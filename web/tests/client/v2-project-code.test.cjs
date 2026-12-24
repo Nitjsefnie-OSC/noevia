@@ -110,6 +110,22 @@ test('the folder used last is there for the next task, so it is only write and S
   await openCode(server, { flags: FLAGS, routes: codeServer().routes, folder: 'gone' }, async (d) => assert.match(d.q('[data-code-folder-choice]').textContent, /Choose a folder/));
 });
 
+test('a task stays at its end while more comes, also when the page hears late of its own scrolling; someone who went up to read is not moved', async () => {
+  const c = codeServer({ tasks: [task({ status: 'running' })] });
+  await openCode(server, { flags: FLAGS, routes: c.routes, task: 't1' }, async (d) => {
+    const el = d.q('.code-scroll');
+    let height = 1000; let top = 0;
+    Object.defineProperties(el, { scrollHeight: { get: () => height }, clientHeight: { get: () => 400 }, scrollTop: { get: () => top, set: (v) => { top = Math.min(v, height - 400); } } });
+    const more = async () => { height += 500; c.tasks = [{ ...c.tasks[0], updatedAt: c.tasks[0].updatedAt + 1, assistantOutput: { text: `More ${height}`, truncated: false } }]; await d.waitFor(() => d.text().includes(`More ${height}`), { what: 'more' }); await d.settle(40); };
+    const heard = () => d.act(async () => { el.dispatchEvent(new d.w.Event('scroll')); });
+    await more(); assert.equal(top, height - 400);
+    height += 300; await heard(); // more has come below before the page hears of its own way down
+    await more(); assert.equal(top, height - 400, 'still at the end');
+    await heard(); top = 100; await heard();
+    await more(); assert.equal(top, 100, 'he reads');
+  });
+});
+
 test('no text written before the update is lost: the draft of the project used last comes by itself, the others are offered while the box is empty, each once; a newer draft is never overwritten', async () => {
   const at = Date.now();
   const open = (drafts, last, fn, c = codeServer()) => openCode(server, { flags: FLAGS, routes: c.routes, hash: '#/code/new', seed: (d) => {

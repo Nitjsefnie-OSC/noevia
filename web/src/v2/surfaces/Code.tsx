@@ -164,6 +164,7 @@ function CodePage({ head, project, projects, code, canAct, taskId, found, task, 
   // A task opens at its end, where the question or the result is, and stays there as more comes. Someone who has scrolled up to read is not moved.
   // An action that is longer than the page is met at its start, once: he reads down to its end, and can then allow it.
   const atEnd = useRef(true);
+  const top = useRef(0);
   const met = useRef('');
   useEffect(() => {
     const el = scroller.current;
@@ -179,7 +180,12 @@ function CodePage({ head, project, projects, code, canAct, taskId, found, task, 
     <div ref={page} className="code-page" data-code-page={taskId ? 'task' : 'new'} data-code-split={split ? '' : undefined} data-code-wide={head ? '' : undefined}>
       <div className="code-side">
         {head}
-        <div ref={scroller} tabIndex={-1} className="code-scroll" onScroll={(e) => { const el = e.currentTarget; atEnd.current = el.scrollHeight - el.scrollTop - el.clientHeight < 60; }}>
+        <div ref={scroller} tabIndex={-1} className="code-scroll" onScroll={(e) => {
+          // Only going up is his: the page's own way to the end is reported late, when more text may have come below it.
+          const el = e.currentTarget;
+          if (el.scrollHeight - el.scrollTop - el.clientHeight < 60) atEnd.current = true; else if (el.scrollTop < top.current) atEnd.current = false;
+          top.current = el.scrollTop;
+        }}>
           <div className="code-column" data-task-id={found?.id} data-status={task?.status}>
             {!state && !missing && <p className="code-quiet">{t('common.loading')}</p>}
             {missing === 'paused' && <PausedNotice />}
