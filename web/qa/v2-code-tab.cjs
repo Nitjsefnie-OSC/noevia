@@ -84,7 +84,7 @@ async function mock(p, { oldServer = false, paused = false } = {}) {
         const m = await p.evaluate((touch) => {
           const seen = (e) => { const r = e.getBoundingClientRect(); return r.width > 1 && r.height > 1 && getComputedStyle(e).visibility !== 'hidden' && !e.closest('[inert]'); };
           const small = !touch ? [] : [...document.querySelectorAll('main [data-code-page] :is(button, summary, select, .code-check), main .code-stop')].filter(seen).filter((e) => e.getBoundingClientRect().height < 43.5).map((e) => `${(e.getAttribute('aria-label') || e.textContent).trim().slice(0, 24)} ${Math.round(e.getBoundingClientRect().height)}`);
-          const act = document.querySelector('[data-code-box], [data-question]')?.getBoundingClientRect(); const bar = document.querySelector('[data-phone-tabs]')?.getBoundingClientRect();
+          const act = document.querySelector('[data-code-box], [data-question], [data-code-paused]')?.getBoundingClientRect(); const bar = document.querySelector('[data-phone-tabs]')?.getBoundingClientRect();
           const cut = [...document.querySelectorAll('[data-question] :is(p, button)')].filter((e) => e.scrollWidth > e.clientWidth + 1).map((e) => e.textContent);
           return { side: document.documentElement.scrollWidth - document.documentElement.clientWidth, inner: [...document.querySelectorAll('.code-scroll, .code-paper')].map((e) => e.scrollWidth - e.clientWidth), small, cut, act: act && { top: act.top, bottom: act.bottom }, floor: bar ? bar.top : window.innerHeight };
         }, phone);
