@@ -65,6 +65,25 @@ door reads her answer to the end.
 A message whose fate is unknown goes back into the box under the same `message_id`, so sending it
 again can never say it twice.
 
+## Writing while she answers
+
+He can go on writing; what he sends leaves at once. Her service takes the messages of this chat one after the
+other and never two together. Her door takes five at once: the one she is at and four that wait.
+
+- The messages leave the page one by one, each after the one before has arrived, so they can't change places.
+  When one is refused, its words and those that would have followed are back in the box.
+- While she is at something, the button says "Send when Novie is done". What waits stands above the box in its order,
+  with a line that says what Stop does: it ends only her answer, then she reads the next one. "Change" and "Take back"
+  both stop the run of a message that waits, so she never reads it. "Change" puts the words into the box; after
+  "Take back" one press still does. Sent again they are a new message, because the door remembers the number of the
+  old one. If she had begun on it in that very moment, the message stays.
+- A message that may not have arrived when the network went is sent once more under the same number. The door
+  says a number twice only as "already sent", with its run.
+- A page that is opened later, or on another device, gets what waits from `status`: `waiting` with the run, the
+  number, his own words and why (`behind`, `asleep`, `kept`). What she keeps over a restart can't be taken back. Of a
+  very long message the door gives only the beginning; the page says so and doesn't offer to take it back. An older
+  door has no such list; then the page says how many wait.
+
 ## When an answer fails, and what she is doing
 
 `reply` with `result` `failed` carries a `code`:

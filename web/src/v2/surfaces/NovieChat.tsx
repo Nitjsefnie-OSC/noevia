@@ -7,7 +7,7 @@ import { Button } from '../components/ui/button';
 import { Textarea } from '../components/ui/textarea';
 import { SessionContext } from '../data/session';
 import { useIsMobile } from '../lib/use-mobile';
-import { useNovieTab, type Card, type Code, type Failed, type Line, type NovieState, type NovieTab } from '../data/novie-tab';
+import { useNovieTab, type Card, type Code, type Failed, type Line, type NovieState, type NovieTab, type Waiting } from '../data/novie-tab';
 import { AgentStopSection } from '../shell/Rail';
 import { SurfaceLayout } from '../shell/SurfaceLayout';
 import { MarkdownPreview } from '../../shared/markdown-preview';
@@ -22,7 +22,7 @@ import './novie-chat.css';
 const WHY = {
   bad_request: 'novie.why.wrong', door_failed: 'novie.why.wrong', not_found: 'novie.why.wrong', already_sent: 'novie.why.wrong', too_large: 'novie.why.tooLarge', locked: 'novie.why.locked',
   touch_refused: 'novie.why.refused', challenge_over: 'novie.why.late', approval_over: 'novie.why.over', too_many: 'novie.why.tooMany', away: 'novie.why.away', lost: 'novie.why.lost',
-  update: 'novie.why.update', cancelled: 'novie.why.cancelled', no_passkey: 'novie.why.noPasskey', not_now: 'novie.why.cancelled',
+  update: 'novie.why.update', cancelled: 'novie.why.cancelled', no_passkey: 'novie.why.noPasskey', not_now: 'novie.why.cancelled', full: 'novie.why.full',
 } as const satisfies Record<Code, string>;
 const FAILED = { kept: 'novie.failed.kept', back: 'novie.failed.back', silent: 'novie.failed.silent', away: 'novie.failed.away', gone: 'novie.failed.gone', model: 'novie.failed.model', too_long: 'novie.failed.tooLong', door: 'novie.failed', failed: 'novie.failed' } as const satisfies Record<Failed, string>;
 const OUTCOME = { once: 'novie.over.once', deny: 'novie.over.deny', expired: 'novie.over.expired', stopped: 'novie.over.stopped' } as const;
@@ -109,7 +109,8 @@ function Talk({ state, tab, name }: { state: NovieState; tab: NovieTab; name: st
   const asked = useRef<string | null>(null);
   const followed = useRef(state.sent);
   const top = useRef(0);
-  const { lines, live, card, sent } = state;
+  const { lines, live, card, waiting, sent } = state;
+  const lastWaiting = waiting[waiting.length - 1]?.id;
   const days = useMemo(() => lines.map((_, i) => whenBefore(lines, i)), [lines]);
   const last = lines[lines.length - 1];
   const newest = last?.id;
@@ -155,8 +156,8 @@ function Talk({ state, tab, name }: { state: NovieState; tab: NovieTab; name: st
     const justSent = followed.current !== sent;
     followed.current = sent;
     if (atEnd.current || justSent) { el.scrollTop = el.scrollHeight; atEnd.current = true; }
-  }, [newest, last, live, card, sent]);
-  useLayoutEffect(lookBelow, [lookBelow, newest, live, card]);
+  }, [newest, last, live, card, sent, waiting.length]); // the list above the box takes room from the talk
+  useLayoutEffect(lookBelow, [lookBelow, newest, live, card, lastWaiting]);
   const goBelow = () => {
     const el = scroll.current;
     if (!el) return;
@@ -187,6 +188,7 @@ function Talk({ state, tab, name }: { state: NovieState; tab: NovieTab; name: st
       <div className="nt-below">
         {below && <button type="button" data-novie-below={below} onClick={goBelow}><ArrowDown aria-hidden className="size-4" /> {t(below === 'question' ? 'novie.newQuestion' : 'novie.new')}</button>}
       </div>
+      <Queue state={state} tab={tab} />
       <Box state={state} tab={tab} />
     </>
   );
@@ -215,6 +217,40 @@ function Doing({ state }: { state: NovieState }) {
     : live.run && !live.attached ? t('novie.stillAnswering')
     : live.text ? '' : live.run ? t('novie.thinking') : t('novie.sending');
   return words ? <p className="nt-doing">{!live.asleepUntil && !live.lost && !state.card && <i aria-hidden />}{words}</p> : null;
+}
+
+/** What waits for her, above the box: in its order, with what becomes of it after Stop, and each can be changed or taken back. */
+function Queue({ state, tab }: { state: NovieState; tab: NovieTab }) {
+  const t = useT();
+  const { waiting, more, tookBack } = state;
+  if (!waiting.length && !more && !tookBack) return null;
+  return (
+    <section className="nt-queue" data-novie-queue="" aria-label={t('novie.waits.label')}>
+      {(waiting.length > 0 || more > 0) && <p className="nt-over" data-novie-after-stop="">{t('novie.waits.head')}</p>}
+      {more > 0 && <p className="nt-over" data-novie-more-wait="">{t.plural('novie.waits.more', more)}</p>}
+      {waiting.length > 0 && <ol>{waiting.map((w, i) => <Waits key={w.id} it={w} first={i === 0 && !more} tab={tab} />)}</ol>}
+      {tookBack && <p role="status" className="nt-over" data-novie-took-back=""><span>{t('novie.waits.taken')}</span> <button type="button" onClick={() => tab.putBack()}>{t('novie.waits.toBox')}</button></p>}
+    </section>
+  );
+}
+function Waits({ it, first, tab }: { it: Waiting; first: boolean; tab: NovieTab }) {
+  const t = useT();
+  const text = it.text.slice(0, 60);
+  return (
+    <li data-novie-waits={it.run ? 'there' : 'going'}>
+      <div dir="auto" className="nt-queued">{it.text}</div>
+      <p className="nt-over">
+        <span>{t(it.taking ? 'novie.waits.taking' : !it.run ? 'novie.sending' : first ? 'novie.waits.next' : 'novie.waits.then')}</span>
+        {it.cut && <span>{t('novie.cut')}</span>}
+        {it.run && !it.cut && !it.taking && (
+          <>
+            <button type="button" data-novie-change="" aria-label={t('novie.waits.changeThis', { text })} onClick={() => { void tab.takeBack(it.id); document.querySelector<HTMLTextAreaElement>('[data-novie-box]')?.focus(); }}>{t('novie.waits.change')}</button>
+            <button type="button" data-novie-take-back="" aria-label={t('novie.waits.takeBackThis', { text })} onClick={() => void tab.takeBack(it.id, false)}>{t('novie.waits.takeBack')}</button>
+          </>
+        )}
+      </p>
+    </li>
+  );
 }
 
 const PAUSE = 30 * 60_000;
@@ -305,7 +341,7 @@ function Ask({ card, state, tab, scroller, locked = false }: { card: Card; state
   );
 }
 
-/** The message box. While she answers it holds what he types next, and its button is Stop. */
+/** The message box. While she answers there is Stop, and Send beside it as soon as he writes: what he sends then waits for her. */
 function Box({ state, tab }: { state: NovieState; tab: NovieTab }) {
   const t = useT();
   const { sendKey } = useAccountPreferences();
@@ -315,11 +351,13 @@ function Box({ state, tab }: { state: NovieState; tab: NovieTab }) {
   useEffect(() => {
     if (window.matchMedia?.('(hover: hover) and (pointer: fine)').matches && (!document.activeElement || document.activeElement === document.body)) box.current?.focus({ preventScroll: true });
   }, []);
+  // She is at something: what he sends now waits until she is done, and the button says so.
+  const waits = !!live && !live.lost && !!draft.trim();
   const minutes = note?.retryAfter ? Math.max(1, Math.ceil(note.retryAfter / 60)) : 0;
   return (
     <div className="nt-box">
       <p role="alert" className="nt-note" data-novie-note={note?.code}>{note && <>{t(WHY[note.code])} {minutes > 0 && note.code === 'too_many' && t.plural('novie.why.inMinutes', minutes)} {note.cameBack && t('novie.why.kept')}</>}</p>
-      <form className="composer forced-outline" onSubmit={(e) => { e.preventDefault(); void tab.send(); }}>
+      <form className="composer forced-outline" data-novie-composer={waits ? 'waits' : undefined} onSubmit={(e) => { e.preventDefault(); void tab.send(); }}>
         <Textarea
           ref={box}
           rows={1} autoComplete="off" value={draft} placeholder={t('novie.box.placeholder')} aria-label={t('novie.box.placeholder')} data-novie-box=""
@@ -333,9 +371,10 @@ function Box({ state, tab }: { state: NovieState; tab: NovieTab }) {
         />
         <div className="comp-row">
           <span className="flex-1" />
-          {live && !live.lost
-            ? <button type="button" className="send stop" data-novie-stop="" aria-label={t(live.stopping ? 'novie.stopping' : 'novie.stop')} disabled={!live.run || live.stopping} onClick={() => void tab.stop()}><Square className="i s fill-current" strokeWidth={2} /></button>
-            : <button type="submit" className="send" data-novie-send="" aria-label={t('common.send')} disabled={!draft.trim()}><ArrowUp className="i s" /></button>}
+          {live && !live.lost && <button type="button" className="send stop" data-novie-stop="" aria-label={t(live.stopping ? 'novie.stopping' : 'novie.stop')} disabled={!live.run || live.stopping} onClick={() => void tab.stop()}><Square className="i s fill-current" strokeWidth={2} /></button>}
+          {/* Steer gets its place here, before the one that waits (feat/novie-choices). */}
+          {waits ? <button type="submit" className="nt-send-later" data-novie-send="later">{t('novie.send.later')}</button>
+            : (!live || live.lost) && <button type="submit" className="send" data-novie-send="" aria-label={t('common.send')} disabled={!draft.trim()}><ArrowUp className="i s" /></button>}
         </div>
       </form>
     </div>

@@ -1104,8 +1104,8 @@ async fn an_answer_for_another_question_or_choice_is_none() {
 #[tokio::test]
 async fn stop_and_deny_work_without_an_unlock_and_allowing_does_not() {
     let (_data, door, him) = tab().await;
-    let (started, mut slow) = him.say_until("#slow", "accepted").await;
     let (card, mut asking) = him.say_until("#command", "approval").await;
+    let (started, mut slow) = him.say_until("#slow", "accepted").await;
     // The twelve hours are over in the middle of an answer.
     door.set(json!({"forget": true}));
     let said = him.post("/approval", {
@@ -1146,6 +1146,73 @@ async fn stop_and_deny_work_without_an_unlock_and_allowing_does_not() {
             assert!(heard.get("pass").is_none(), "{heard}");
         }
     }
+}
+
+/// He writes while she answers: five at once and no more, one after the other in their order, and what still waits can be
+/// taken back without her ever reading it.
+#[tokio::test]
+async fn what_he_writes_while_she_answers_waits_for_its_turn() {
+    let (_data, door, him) = tab().await;
+    let (card, mut first) = him.say_until("#command one", "approval").await;
+    let mut waiting = Vec::new();
+    for text in ["two", "three", "four", "five"] {
+        waiting.push(him.say_until(text, "accepted").await);
+    }
+    let sixth = him.say("six").await;
+    assert_eq!(sixth.last().unwrap()["code"], "too_many");
+    let runs = him.get("/status").await.json()["runs"].clone();
+    let mut want = vec![card["run"].clone()];
+    want.extend(waiting.iter().map(|(e, _)| e["run"].clone()));
+    assert_eq!(runs, json!(want));
+    // A page that is opened now is told what waits, in his own words. An older door has no such list.
+    let told = him.get("/status").await.json()["waiting"].clone();
+    let listed: Vec<(&str, &str, &str)> = told
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|w| {
+            let of = |k: &str| w[k].as_str().unwrap();
+            assert!(w["since"].is_u64() && w["cut"] == false && of("message_id").len() == 36);
+            (of("run"), of("why"), of("text"))
+        })
+        .collect();
+    let same: Vec<(&str, &str, &str)> = waiting
+        .iter()
+        .zip(["two", "three", "four", "five"])
+        .map(|((e, _), text)| (e["run"].as_str().unwrap(), "behind", text))
+        .collect();
+    assert_eq!(listed, same);
+    for older in [json!("days"), json!(true)] {
+        door.set(json!({"older": older}));
+        let status = him.get("/status").await.json();
+        assert_eq!((&status["waiting"], &status["runs"]), (&Value::Null, &runs));
+    }
+    door.set(json!({"older": false}));
+
+    let (three, mut line) = waiting.remove(1);
+    let stop = him.post("/stop", json!({"run": three["run"]})).await;
+    assert_eq!(stop.json(), json!({"stopping": true}));
+    let reply = until(&mut line, "reply").await;
+    assert_eq!(
+        (&reply["result"], &reply["text"]),
+        (&json!("stopped"), &json!(""))
+    );
+
+    him.post("/approval", question(&card, "deny")).await;
+    until(&mut first, "reply").await;
+    for (_, line) in &mut waiting {
+        assert_eq!(until(line, "reply").await["result"], "completed");
+    }
+    let said = him.get("/history").await.json();
+    let his: Vec<&str> = said["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["who"] == "him")
+        .map(|m| m["text"].as_str().unwrap())
+        .collect();
+    assert_eq!(his, ["#command one", "two", "four", "five"]);
+    assert_eq!(door.test(json!({"test": "state"}))["left"], json!(0));
 }
 
 #[tokio::test]
@@ -1253,7 +1320,7 @@ async fn an_older_door_and_a_newer_one_both_work() {
     // What she does is only in the answer itself.
     let status = him.get("/status").await.json();
     let keys: Vec<&String> = status.as_object().unwrap().keys().collect();
-    assert_eq!(keys.len(), 6, "{keys:?}");
+    assert_eq!(keys.len(), 7, "{keys:?}");
 
     door.set(json!({"older": true}));
     let older = him.say("#tool What's my lemon tree called?").await;
