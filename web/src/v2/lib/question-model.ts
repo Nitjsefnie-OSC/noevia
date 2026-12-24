@@ -7,7 +7,7 @@ import { hasStandingAnswer, isNoChange } from './task-model';
 import { SERVER_TEXT, approvalRows, countRows, plainRows, type DiffRow } from './code-diff';
 import '../i18n/projects';
 import '../i18n/common';
-import { t } from '../i18n';
+import { t, tPlural } from '../i18n';
 
 /** The parts of the action itself, whole: what stands above the question. */
 export interface ActionParts {
@@ -96,7 +96,7 @@ export function questionWords(a: CodeApproval): QuestionWords {
   const standing = !review && !plan && hasStandingAnswer(a);
   const lines = change?.known ? countRows(change.rows) : null;
   const detail = !whole ? t('projects.code.q.notWhole') : review ? t('projects.approval.advice')
-    : [lines ? t('projects.code.lineCount', lines) : change ? t('projects.code.q.newText') : '', !plan && !standing ? t('projects.approval.everyTime') : ''].filter(Boolean).join(' · ');
+    : [lines ? tPlural('projects.code.lineCount', lines.added, { removed: lines.removed }) : change ? t('projects.code.q.newText') : '', !plan && !standing ? t('projects.approval.everyTime') : ''].filter(Boolean).join(' · ');
   return {
     title: titleOf(a), detail, whole, decline: t('projects.approval.decline'),
     approve: !whole ? null : review ? (isPipelineCard(a) ? acceptLabel(a) : t('projects.code.q.acceptDo')) : plan ? t('projects.action.approve_plan') : t('projects.approval.allowOnce'),

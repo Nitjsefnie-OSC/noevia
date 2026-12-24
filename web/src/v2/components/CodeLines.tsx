@@ -35,5 +35,5 @@ export function CodeHead({ name, children }: { name: string; children?: ReactNod
 export function LineCount({ rows }: { rows: readonly DiffRow[] }) {
   const t = useT();
   const { added, removed } = countRows(rows);
-  return <span className="code-count"><span aria-hidden="true">+{added} −{removed}</span><span className="sr-only">{t('projects.code.lineCount', { added, removed })}</span></span>;
+  return <span className="code-count"><span aria-hidden="true">+{added} −{removed}</span><span className="sr-only">{t.plural('projects.code.lineCount', added, { removed })}</span></span>;
 }

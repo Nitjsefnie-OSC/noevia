@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Code as a tab of its own, in a real browser over the stub server, with made-up projects and tasks. Phone 320, 390 and 393 wide with touch, computer 1280 and 1440;
-// black, dark and light; English and German. Checks: five tabs whose names are whole, the menu's list, the box in view under a long conversation, nothing sideways,
-// 44 px for a finger, the count of tasks that wait, the paused notice, an older server without an error, and no page error.
+// black, dark and light; English and German. Checks: five tabs whose names are whole, the list, the box or the question in view and whole, only one surface while
+// something waits, the code beside the talk on a computer, nothing sideways, 44 px for a finger, the paused notice, an older server without an error, no page error.
 //   npm run build && QA_SHOTS=<dir> node qa/v2-code-tab.cjs
 'use strict';
 const path = require('node:path');
@@ -33,12 +33,14 @@ const TASKS = {
   ],
   recipes: [
     { ...base, id: 'r1', status: 'running', createdAt: now - 9 * min, updatedAt: now - 5 * min, task: 'Search recipes by ingredient', steps: [{ id: '1', title: 'Read the project', status: 'done' }, { id: '2', title: 'Run the tests', status: 'running' }], assistantOutput: { text: 'I start with the tests, to see what the search does today.', truncated: false } },
+    { ...base, id: 'r3', status: 'waiting_approval', createdAt: now - 2 * min, updatedAt: now - 1 * min, task: 'Update the search library', steps: [{ id: '1', title: 'Read the project', status: 'done' }], assistantOutput: { text: 'The search library has a newer version. I run its tests before I change anything.', truncated: false },
+      approval: { id: 'ap-r3', action: 'execute_command', title: 'Run the search tests', kind: 'execute', command: 'npm test --workspace search -- --grep "ingredient" --reporter spec', paths: [], reason: 'To see what works today', arguments: { command: 'npm test --workspace search -- --grep "ingredient" --reporter spec', cwd: 'packages/search' }, diff: null } },
     { ...base, id: 'r2', status: 'failed', createdAt: now - 1700 * min, updatedAt: now - 1650 * min, task: 'Print one recipe on one page', steps: [], assistantOutput: null },
   ],
   bikes: [{ ...base, id: 'b1', status: 'completed', createdAt: now - 4400 * min, updatedAt: now - 4300 * min, task: 'Export all rides as a table', steps: [], assistantOutput: null, result: { tools: 5 } }],
 };
 const NAMES = { garden: 'Garden site', recipes: 'Recipe box', bikes: 'Bike log' };
-const ROWS = Object.entries(TASKS).flatMap(([projectId, list]) => list.map((t) => ({ id: t.id, projectId, projectName: NAMES[projectId], title: t.task, status: t.status, stage: null, updatedAt: t.updatedAt, approvalAction: t.approval?.action ?? null })));
+const ROWS = Object.entries(TASKS).flatMap(([projectId, list]) => list.filter((t) => t.id !== 'r3').map((t) => ({ id: t.id, projectId, projectName: NAMES[projectId], title: t.task, status: t.status, stage: null, updatedAt: t.updatedAt, approvalAction: t.approval?.action ?? null })));
 const STATE = (id) => ({ repositories: [{ id: `${id}-app` }], capabilities: ['read_repository', 'edit_file', 'execute_command', 'install_dependency', 'network', 'delete', 'git_push'], defaultCapabilities: ['read_repository', 'edit_file'], harnesses: [{ id: 'pi', label: 'pi', version: '1' }],
   promptPreparation: [{ id: 'direct', label: 'x', available: true, reason: 'x' }, { id: 'planner', label: 'y', available: true, reason: 'y' }], sandboxed: true, network: true, networkState: 'ready', tasks: TASKS[id] });
 
@@ -78,30 +80,35 @@ async function mock(p, { oldServer = false, paused = false } = {}) {
       const measure = async (what) => {
         const m = await p.evaluate((touch) => {
           const seen = (e) => { const r = e.getBoundingClientRect(); return r.width > 1 && r.height > 1 && getComputedStyle(e).visibility !== 'hidden' && !e.closest('[inert]'); };
-          const small = !touch ? [] : [...document.querySelectorAll('main .code-column :is(button, summary, a), main [data-code-box] :is(button, select), main .code-options :is(select, label), [data-phone-menu]:not([inert]) :is(.code-row, .code-group)')].filter(seen)
-            .filter((e) => (e.closest('label') === e ? e.querySelector('input[type=checkbox]') : true)).filter((e) => e.getBoundingClientRect().height < 43.5).map((e) => `${(e.getAttribute('aria-label') || e.textContent).trim().slice(0, 24)} ${Math.round(e.getBoundingClientRect().height)}`);
-          const box = document.querySelector('[data-code-box]')?.getBoundingClientRect(); const bar = document.querySelector('[data-phone-tabs]')?.getBoundingClientRect();
-          return { side: document.documentElement.scrollWidth - document.documentElement.clientWidth, inner: [...document.querySelectorAll('.code-scroll')].map((e) => e.scrollWidth - e.clientWidth), small, box: box && { top: box.top, bottom: box.bottom }, floor: bar ? bar.top : window.innerHeight };
+          const small = !touch ? [] : [...document.querySelectorAll('main [data-code-page] :is(button, summary, select, .code-check), main .code-stop')].filter(seen).filter((e) => e.getBoundingClientRect().height < 43.5).map((e) => `${(e.getAttribute('aria-label') || e.textContent).trim().slice(0, 24)} ${Math.round(e.getBoundingClientRect().height)}`);
+          const act = document.querySelector('[data-code-box], [data-question]')?.getBoundingClientRect(); const bar = document.querySelector('[data-phone-tabs]')?.getBoundingClientRect();
+          const cut = [...document.querySelectorAll('[data-question] :is(p, button)')].filter((e) => e.scrollWidth > e.clientWidth + 1).map((e) => e.textContent);
+          return { side: document.documentElement.scrollWidth - document.documentElement.clientWidth, inner: [...document.querySelectorAll('.code-scroll, .code-paper')].map((e) => e.scrollWidth - e.clientWidth), small, cut, act: act && { top: act.top, bottom: act.bottom }, floor: bar ? bar.top : window.innerHeight };
         }, phone);
         check(m.side <= 0 && m.inner.every((x) => x <= 0), `${at} ${what}: nothing sideways (${m.side}, ${m.inner})`);
         if (phone) check(m.small.length === 0, `${at} ${what}: 44 px for a finger (${m.small.join(', ') || 'all'})`);
-        check(m.box && m.box.top > 0 && m.box.bottom <= m.floor + 1, `${at} ${what}: the box is in view`);
+        check(m.act && m.act.top > 0 && m.act.bottom <= m.floor + 1 && m.cut.length === 0, `${at} ${what}: the place he acts in is in view and whole (${m.cut})`);
       };
 
-      await go('#/code/garden/g1', '[data-approval="open"]'); await shot('waits'); await measure('a task that waits');
-      const lines = await p.locator('[data-approval="open"] [data-line]').evaluateAll((all) => all.map((x) => x.dataset.line));
+      await go('#/code/garden/g1', '[data-question]'); await shot('waits'); await measure('a question');
+      const lines = await p.locator('[data-action-code] [data-line]').evaluateAll((all) => all.map((x) => x.dataset.line));
       check(lines.filter((x) => x === 'add').length === 6 && lines.filter((x) => x === 'del').length === 1, `${at}: the edit shows its lines (${lines.join(' ')})`);
-      const tabs = await p.locator(phone ? '[data-phone-tabs] button' : '[data-slim-menu] a').evaluateAll((all) => all.map((b) => { const s = b.querySelector(':scope > span:not(.tab-lit-icon)'); return { name: s.textContent, whole: s.scrollWidth <= s.clientWidth + 1 && s.getBoundingClientRect().width <= b.getBoundingClientRect().width + 1 && s.getClientRects().length === 1 && s.getBoundingClientRect().height < 20 }; }));
+      const surfaces = await p.evaluate(() => { const page = document.querySelector('[data-code-page]'); return [...page.querySelectorAll('*')].filter((e) => { const cs = getComputedStyle(e); const r = e.getBoundingClientRect(); return r.width > 60 && r.height > 30 && cs.backgroundColor !== 'rgba(0, 0, 0, 0)' && cs.backgroundColor !== getComputedStyle(document.body).backgroundColor && !e.closest('[data-question]'); }).map((e) => e.className || e.tagName); });
+      check(surfaces.length === 1, `${at}: nothing but his message and the question is a surface (${surfaces.join(' | ')})`);
+      check((await p.locator('.code-paper').count()) === (phone ? 0 : w >= 1280 ? 1 : 0), `${at}: the code stands ${phone ? 'under' : 'beside'} the talk`);
+      const tabs = await p.locator(phone ? '[data-phone-tabs] button' : '[data-slim-menu] a').evaluateAll((all) => all.map((b) => { const el = b.querySelector(':scope > span:not(.tab-lit-icon, .sr-only)'); return { name: el.textContent, whole: el.scrollWidth <= el.clientWidth + 1 && el.getBoundingClientRect().width <= b.getBoundingClientRect().width + 1 && el.getBoundingClientRect().height < 20 }; }));
       check(tabs.length === (phone ? 5 : 6) && tabs.every((x) => x.whole), `${at}: the names of the menu are whole (${tabs.map((x) => `${x.name}${x.whole ? '' : '!'}`).join(', ')})`);
-      const badge = await p.locator('.tbadge, .slim-badge').allInnerTexts();
-      check(badge.length === 1 && badge[0] === '1', `${at}: one task waits, one is counted (${badge})`);
-      if (phone) { await p.locator('[data-phone-tab="code"]').tap(); await p.locator('[data-phone-menu="code"] .code-row').first().waitFor({ state: 'visible' }); await p.waitForTimeout(500); await shot('menu'); await measureMenu(p, at); }
-      else check((await p.locator('[data-rail-list="code"] .code-row').count()) === 6, `${at}: all six tasks are in the menu`);
-      await go('#/code/garden/g2', '[data-changes] .diff-lines'); await shot('done'); await measure('a finished task');
-      await p.evaluate(() => { document.querySelector('.code-scroll').scrollTop = 0; }); await p.waitForTimeout(150); await shot('done-top');
+      check((await p.locator('.tbadge, .slim-badge').count()) === 0, `${at}: no badge`);
+      if (phone) {
+        await p.evaluate(() => { document.querySelector('.code-scroll').scrollTop = 0; }); await p.waitForTimeout(150); await shot('waits-top');
+        await p.locator('[data-phone-tab="code"]').tap(); await p.locator('[data-phone-menu="code"] .recent').first().waitFor({ state: 'visible' }); await p.waitForTimeout(500); await shot('menu');
+      } else check((await p.locator('[data-rail-list="code"] .recent').count()) === 6, `${at}: all six tasks are in the menu`);
+      await go('#/code/recipes/r3', '[data-question]'); await shot('command'); await measure('a command');
+      await go('#/code/garden/g2', '[data-changes] .code-lines'); await shot('done'); await measure('a finished task');
       await go('#/code/recipes/r1', '.code-box-busy'); await shot('works'); await measure('a task that works');
-      await go('#/code', '[data-code-page="new"] .code-row'); await shot('new'); await measure('a new task');
-      await p.locator('[aria-controls="code-options"], [data-code-box] .chip-btn').first().click(); await p.locator('#code-options').waitFor(); await p.waitForTimeout(200); await shot('options'); await measure('options');
+      if (phone) { await go('#/code', '[data-code-page="list"] .recent'); await shot('list'); check((await p.locator('[data-code-page="list"] .recent').count()) === 6, `${at}: the list is the first page`); }
+      await go('#/code/new', '[data-code-page="new"] [data-code-box]'); await shot('new'); await measure('a new task');
+      await p.locator('.code-word').click(); await p.locator('#code-options').waitFor(); await p.waitForTimeout(200); await shot('options'); await measure('options');
       await p.unrouteAll({ behavior: 'ignoreErrors' }); await mock(p, { paused: true, oldServer: true });
       await go('#/code/garden', '[data-code-paused]'); await shot('paused'); await measure('paused');
       check((await p.locator('[role="alert"]').count()) === 0, `${at}: an older server is no error`);
@@ -113,8 +120,3 @@ async function mock(p, { oldServer = false, paused = false } = {}) {
   console.log(failed ? `${failed} failed` : 'all passed');
   process.exit(failed ? 1 : 0);
 })();
-
-async function measureMenu(p, at) {
-  const m = await p.evaluate(() => { const box = document.querySelector('[data-phone-menu="code"]').getBoundingClientRect(); const rows = [...document.querySelectorAll('[data-phone-menu="code"] .code-row')]; return { n: rows.length, low: rows.filter((r) => r.getBoundingClientRect().height < 44).length, out: rows.filter((r) => r.getBoundingClientRect().right > box.right).length }; });
-  check(m.n === 6 && m.low === 0 && m.out === 0, `${at}: the phone's menu holds all six tasks (${JSON.stringify(m)})`);
-}

@@ -57,7 +57,7 @@ test('an edit that waits shows every line, removed and added ones said and not o
   await open(EDIT({ oldText: 'keep\nold line\nend', newText: 'keep\nnew line\nend' }), async (d) => {
     assert.deepEqual(lines(d), [['same', 'keep'], ['del', 'old line'], ['add', 'new line'], ['same', 'end']]);
     assert.match(d.q('[data-line="del"]').textContent, /Removed: old line/);
-    assert.deepEqual([d.question().title, d.question().detail, d.question().answers], ['Change notes.md?', '1 lines added, 1 removed', ['Decline', 'Allow for this task', 'Allow once']]);
+    assert.deepEqual([d.question().title, d.question().detail, d.question().answers], ['Change notes.md?', '1 line added, 1 removed', ['Decline', 'Allow for this task', 'Allow once']]);
   });
 });
 
@@ -89,7 +89,7 @@ test('a finished task shows what it changed, file by file; what the server left 
     assert.match(box.textContent, /More files changed than are listed here\./);
     const files = [...box.querySelectorAll('button.code-file')];
     assert.deepEqual(files.map((f) => [f.querySelector('.code-head > span').textContent, f.getAttribute('aria-expanded')]), [['a.js', 'true'], ['big.js', 'true']]);
-    assert.match(files[0].textContent, /\+1 −11 lines added, 1 removed/);
+    assert.match(files[0].textContent, /\+1 −11 line added, 1 removed/);
     assert.deepEqual([...box.querySelectorAll('.code-text')].map((x) => x.textContent), ['old', 'new', 'old', 'new']);
     assert.match(box.textContent, /too long to show here/);
     await d.click(files[0]);
