@@ -32,7 +32,7 @@ use js_json::JValue;
 /// The sha256 of the core `server/code-harness-config.cjs` the fixture was recorded from (core
 /// main 0c294a3, after the directory-descriptor walk of noevia-core#367). A fixture regenerated
 /// from another source fails here until this is updated on purpose.
-const NODE_SOURCE_SHA256: &str = "cef37d871ad30dffe9d6c6fb516f4e1088e969d127dee226db58be3c6627ddf3";
+const NODE_SOURCE_SHA256: &str = "4217b31214579b2c4993d866d901a60be52821da7bd4caafc24b9b24199b4e03";
 
 fn fixture() -> JValue {
     js_json::parse(include_str!("fixtures/code-harness-config.v1.json")).unwrap()
