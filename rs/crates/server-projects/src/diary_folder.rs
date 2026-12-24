@@ -483,10 +483,7 @@ mod tests {
                 Diary::of("s3", ""),
             ] {
                 assert!(diary.leaves_out(&project, "Notes/Diary/a.md"), "{own}");
-                assert!(
-                    diary.leaves_out(&project, "Notes/Diary/Text/a.md"),
-                    "{own}"
-                );
+                assert!(diary.leaves_out(&project, "Notes/Diary/Text/a.md"), "{own}");
             }
         }
     }
