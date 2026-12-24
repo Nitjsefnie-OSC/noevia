@@ -352,7 +352,7 @@ test('a search hit on a section of another group lands on that section', async (
         await d.act(async () => { d.q('[data-settings-search]').dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })); });
         await d.waitFor(() => rec.jumps.length > 0, { what: `a jump for the search "${word}"` });
         await d.settle(150);
-        assert.equal(d.w.location.hash, '#/settings/appearance');
+        assert.equal(d.w.location.hash, `#/settings/appearance#${slug}`);
         assert.equal(rec.jumps.at(-1).value, 500, `searching "${word}" lands on ${slug}`);
       } finally {
         rec.restore();

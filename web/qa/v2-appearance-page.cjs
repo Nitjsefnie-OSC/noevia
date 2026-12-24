@@ -63,7 +63,8 @@ const shot = async (p, n) => { if (!SHOTS) return; fs.mkdirSync(SHOTS, { recursi
         await p.goto(`${BASE}/ui-v2.html#/settings`); await p.reload(); await p.locator('[data-settings-page-btn="layout"]').waitFor({ timeout: 10000 }); await p.waitForTimeout(400); await shot(p, `list-${at}`);
         for (const page of ['layout', 'mods']) {
           await p.goto(`${BASE}/ui-v2.html#/settings`); await p.locator(`[data-settings-page-btn="${page}"]`).tap(); await p.locator(`[data-settings-section="${page}"]`).waitFor({ timeout: 10000 }); await p.waitForTimeout(500);
-          check((await p.locator('[data-settings-section]').count()) === 1 && (await p.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)) <= 0, `${at}: ${page} has a page of its own`); await shot(p, `${page}-${at}`);
+          const own = await p.evaluate((x) => ({ others: ['appearance', 'layout', 'mods'].filter((y) => y !== x && document.querySelector(`[data-settings-section="${y}"]`)), five: !!document.querySelector('[data-appearance-page]'), side: document.documentElement.scrollWidth - document.documentElement.clientWidth, title: Math.round(document.querySelector('.sbody h1').getBoundingClientRect().top) }), page);
+          check(own.others.length === 0 && !own.five && own.side <= 0 && own.title >= 44, `${at}: ${page} has a page of its own, and opens on its title (${JSON.stringify(own)})`); await shot(p, `${page}-${at}`);
           await p.locator('[data-settings-back]').tap(); await p.locator('[data-settings-page-btn="mods"]').waitFor({ timeout: 8000 }); check(true, `${at}: and Back leads to the list`);
         }
       }

@@ -397,12 +397,14 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
   const activeGroup: SettingsGroupId = resolved.groupId ?? DEFAULT_SETTINGS_GROUP;
   // On a phone Layout and Mods have a row in the list and a page of their own; their address is `appearance#layout`, the one the old links lead to.
   const alone = isMobile && activeGroup === 'appearance' ? PHONE_PAGES.find((p) => settingsSlug(p) === resolved.sectionId) ?? null : null;
+  const phonePage: SettingsPageName = alone ?? 'Appearance';
   const viewKey: string = isMobile ? alone ?? activeGroup : view.page;
   const pageLabel = (p: SettingsPageName) => settingsPageLabel(t, p);
 
   const groupLabel = (id: SettingsGroupId) => t(GROUP_META[id].title);
   const openGroup = (id: SettingsGroupId, section: string | null = null) => {
-    const own = id === 'appearance' ? PHONE_PAGES.find((p) => settingsSlug(p) === section) : undefined;
+    // A hit on one of the page's own switches counts as the page.
+    const own = id === 'appearance' ? PHONE_PAGES.find((p) => settingsSlug(p) === section || (isFeaturePlace(p) && switchSection(p) === section)) : undefined;
     triggerSection(section);
     selectSettingsPage(own ?? id);
   };
@@ -658,9 +660,9 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
     <Later><AccountsAiPane targetSection={targetSection} targetNonce={targetNonce} switches={switches} /></Later>
   ) : activeGroup === 'appearance' ? (
     // Appearance is its five groups and nothing beside them: Layout and Mods are pages of their own, as on a computer.
-    <section data-settings-section={settingsSlug(alone ?? 'Appearance')} className="flex flex-col gap-5">
-      {renderSectionPane(alone ?? 'Appearance')}
-      {isFeaturePlace(alone ?? 'Appearance') && <><FeatureRows key={alone ?? 'Appearance'} place={alone ?? 'Appearance'} from={switches} /><FeatureRowsFailed from={switches} /></>}
+    <section className="flex flex-col gap-5">
+      {renderSectionPane(phonePage)}
+      {isFeaturePlace(phonePage) && <><FeatureRows key={phonePage} place={phonePage} from={switches} /><FeatureRowsFailed from={switches} /></>}
     </section>
   ) : (
     <div className="flex flex-col gap-8">
@@ -796,7 +798,8 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
         </nav>
       )}
       {!onList && (
-        <div className={cn('sbody', isMobile && 'sbody-only')}>
+        // The whole page is the section here, title included, so an address for Layout lands on its title.
+        <div className={cn('sbody', isMobile && 'sbody-only')} data-settings-section={isMobile && activeGroup === 'appearance' ? settingsSlug(phonePage) : undefined}>
           <div className={cn('row sbody-head', headSrOnly && 'sr-only')}>
             <div className="flex flex-col gap-1">
               <h1 ref={heading} tabIndex={-1} className="outline-none">{pageTitle}</h1>
