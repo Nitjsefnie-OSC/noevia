@@ -221,7 +221,13 @@ async fn only_the_one_who_was_asked_in_their_own_browser() {
             "Content-Type: application/json".into(),
         ]
     };
-    for key in [SVC_A_LOCAL, SVC_B_CHAT, SVC_MULTI_OWNER, DEVICE, LEGACY_TOKEN] {
+    for key in [
+        SVC_A_LOCAL,
+        SVC_B_CHAT,
+        SVC_MULTI_OWNER,
+        DEVICE,
+        LEGACY_TOKEN,
+    ] {
         for body in [DENY, r#"{"decision":"approve"}"#] {
             let r = answer(&b, "qa-write", &bearer(key), body).await;
             assert_eq!(r.status, 403, "{key} {body}: {}", r.body);
@@ -262,7 +268,9 @@ async fn novies_locked_key_answers_nothing_and_his_browser_answers_all() {
     assert_locked(&answer(&b, "qa-write", &hers, DENY).await, "her session");
     assert!(waits(&b, "qa-write"));
     assert_eq!(
-        his(&b, "qa-write", r#"{"decision":"approve"}"#).await.status,
+        his(&b, "qa-write", r#"{"decision":"approve"}"#)
+            .await
+            .status,
         200
     );
 }

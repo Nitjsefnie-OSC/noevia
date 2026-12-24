@@ -1,5 +1,11 @@
 //! A run waits for an answer when the account is locked (plain_no.rs): the plain "no" and the stops get through,
 //! nothing else does, and the run goes on without the file it asked for.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic
+)]
 use super::agents_feed::{allow_a, call, seed_database, start_app, COOKIE_A, COOKIE_B, ON, QA_A};
 use axum::{
     routing::{get, post},
@@ -123,7 +129,8 @@ impl Asked {
     }
 
     fn waits(&self) -> bool {
-        self.app.approvals.kind(QA_A, &self.card).unwrap().is_some()
+        let agents = self.app.agents.as_ref().unwrap();
+        agents.approval_kind(QA_A, &self.card).is_some()
     }
 
     async fn refused(&self, method: &str, path: &str, body: &str) {
@@ -178,6 +185,7 @@ async fn a_locked_account_may_stop_one_run_and_all_of_them() {
     for all in [false, true] {
         let a = asked().await;
         a.lock();
+        assert!(a.waits());
         let path = if all {
             "/api/agents/stop".to_owned()
         } else {
