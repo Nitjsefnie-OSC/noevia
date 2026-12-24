@@ -3,7 +3,7 @@ import { Bot, BookOpen, Cpu, FileText, FolderKanban, MessageCircle, Search, Sett
 import { cn } from '../lib/utils';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '../components/ui/dialog';
 import { projectFileTextSearchOffered, searchChatText, searchProjectFileText } from '../../shared/api';
-import { SEARCH_MAX_QUERY, highlightSegments, mergeProjectFileHits, type ProjectFileTextSearch } from '../../shared/sidebar-search';
+import { FILE_RESULTS_MAX, SEARCH_MAX_QUERY, highlightSegments, mergeProjectFileHits, type ProjectFileTextSearch } from '../../shared/sidebar-search';
 import { useWorkspace } from '../data/workspace';
 import { useNavFacts } from './nav-facts';
 import { ShellContext } from './shell-context';
@@ -77,7 +77,7 @@ export function CommandPalette() {
     const id = window.setTimeout(() => {
       searchProjectFileText(q)
         .then((r) => { if (live) setFileText({ ...r, query: q }); })
-        .catch(() => { if (live) setFileText({ files: [], truncated: false, query: q }); });
+        .catch(() => { if (live) setFileText({ files: [], truncated: false, failed: true, query: q }); });
     }, 300);
     return () => { live = false; window.clearTimeout(id); };
   }, [askFileText, q]);
@@ -87,7 +87,7 @@ export function CommandPalette() {
   const close = () => setOpen(false);
   const openSettings = (slug: string) => { if (shell) shell.openSettings(SETTINGS_PAGES[slug]); else window.location.hash = `/settings/${slug}`; };
 
-  const groups = useMemo(() => {
+  const [groups, filesCut] = useMemo((): [{ label: string; items: Item[] }[], boolean] => {
     const places = (QUICK_PLACES as Place[]).filter((id) => surfaceVisible(id, facts));
     const settingsPages = SETTINGS_PAGE_LIST.filter((n) => facts.isAdmin || !(SETTINGS_ADMIN_ONLY as readonly string[]).includes(n));
     const names = { place: (id: Place) => surfaceLabel(t, id), settings: (page: string) => t('rail.settingsDestination', { page: settingsPageLabel(t, page) }), page: (page: string) => settingsPageLabel(t, page) };
@@ -108,7 +108,7 @@ export function CommandPalette() {
       out.push({ label: t('rail.goTo'), items: jump });
       const recent = [...live].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)).slice(0, MAX_CHATS).map(chatItem);
       if (recent.length) out.push({ label: t('rail.recent'), items: recent });
-      return out;
+      return [out, false];
     }
     const matchedChats = live.filter((c) => (c.title || '').toLowerCase().includes(q) || projects.find((p) => p.id === c.projectId)?.name.toLowerCase().includes(q) || textHits.has(c.id)).slice(0, MAX_CHATS).map(chatItem);
     if (matchedChats.length) out.push({ label: t('rail.allChats'), items: matchedChats });
@@ -122,9 +122,10 @@ export function CommandPalette() {
     const actions = q.length >= 2 ? [newChat, ...newTask, settingsRoot].filter((i) => i.label.toLowerCase().includes(q)) : [];
     if (actions.length || dest.length) out.push({ label: t('rail.goTo'), items: [...actions, ...dest] });
     const byName = fileHits(projects, q).map((f) => ({ id: `${f.projectId}/${f.file}`, projectId: f.projectId, projectName: f.projectName, name: f.file }));
-    const files = mergeProjectFileHits(byName, fileAnswer?.files ?? [], projects).map((f): Item => ({ key: `file:${f.id}`, label: f.name, hint: f.projectName, title: t('rail.fileInProject', { file: f.name, project: f.projectName }), excerpt: f.excerpt, icon: FileText, run: () => goPath('projects', f.projectId, 'file', f.name) }));
+    const found = mergeProjectFileHits(byName, fileAnswer?.files ?? [], projects, FILE_RESULTS_MAX + 1);
+    const files = found.slice(0, FILE_RESULTS_MAX).map((f): Item => ({ key: `file:${f.id}`, label: f.name, hint: f.projectName, title: t('rail.fileInProject', { file: f.name, project: f.projectName }), excerpt: f.excerpt, icon: FileText, run: () => goPath('projects', f.projectId, 'file', f.name) }));
     if (files.length) out.push({ label: t('rail.filesInProjects'), items: files });
-    return out;
+    return [out, found.length > FILE_RESULTS_MAX];
   }, [q, chats, projects, facts, textHits, fileAnswer, t, shell]);
 
   const flat = groups.flatMap((g) => g.items);
@@ -182,7 +183,8 @@ export function CommandPalette() {
           />
         </label>
         <div id="palette-list" ref={listRef} role="listbox" aria-label={t('rail.goTo')} className="palette-list">{body}</div>
-        {fileAnswer?.truncated && <p className="palette-note" role="status">{t('rail.filesTruncated')}</p>}
+        {fileAnswer?.failed && <p className="palette-note" role="status">{t('rail.filesFailed')}</p>}
+        {(fileAnswer?.truncated || filesCut) && <p className="palette-note" role="status">{t('rail.filesTruncated')}</p>}
       </DialogContent>
     </Dialog>
   );

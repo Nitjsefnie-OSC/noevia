@@ -406,6 +406,15 @@ impl Loader {
         body.filter(|b| status.is_success() && matches!(b.get("devices"), JValue::Arr(_)))
     }
 
+    /// Engine Live: the body of a 2xx `GET /api/v1/engine-slots` with an `engines` array, else `None`
+    /// (also what a model manager without the route answers).
+    pub(crate) async fn engine_slots(&self) -> Option<JValue> {
+        let (status, body) = self
+            .get_bounded("/api/v1/engine-slots", "", Duration::from_secs(2))
+            .await?;
+        body.filter(|b| status.is_success() && matches!(b.get("engines"), JValue::Arr(_)))
+    }
+
     /// Core's `embedding-service.cjs` status probe: `GET /api/v1/embedding-service` (4 s timeout),
     /// returning the JSON body of a 2xx answer with `managed: true`, else `None`.
     pub async fn embedding_service(&self) -> Option<JValue> {

@@ -85,6 +85,7 @@ const ROUTES: &[(&str, &str)] = &[
     ("GET", "/api/v1/setups/{section}/card"),
     // Engine Live (native only).
     ("GET", "/api/v1/devices"),
+    ("GET", "/api/v1/engine-slots"),
 ];
 fn matches(pattern: &str, path: &str) -> Option<String> {
     // Python regex '$' also matches before one final newline. A final dynamic
@@ -203,9 +204,18 @@ pub(crate) fn framework(
 pub fn router(state: Arc<StateData>) -> Result<Router, &'static str> {
     validate_owners(&state)?;
     let devices = std::sync::Arc::new(crate::devices::Devices::new(Default::default()));
-    Ok(crate::router(state)
+    let slots = state
+        .backend_stats
+        .clone()
+        .map(crate::engine_slots::EngineSlots::new)
+        .map(std::sync::Arc::new);
+    let mut router = crate::router(state)
         .layer(Extension(Enabled))
-        .layer(Extension(devices)))
+        .layer(Extension(devices));
+    if let Some(slots) = slots {
+        router = router.layer(Extension(slots));
+    }
+    Ok(router)
 }
 #[cfg(test)]
 mod tests;

@@ -40,7 +40,7 @@ pub(crate) fn single<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> 
     value.to_str().ok()
 }
 
-fn token_matches(given: &str, token: &str) -> bool {
+pub(crate) fn token_matches(given: &str, token: &str) -> bool {
     use subtle::ConstantTimeEq;
     let a = Sha256::digest(given.as_bytes());
     let b = Sha256::digest(token.as_bytes());
