@@ -21,9 +21,10 @@ so an unmounted (locked) volume never receives homes in plain text on the array.
 ## The runner's rights
 
 The runner starts as root to give each account's CLI its own uid. Everything below an account's home it does with that
-account's own file rights, so it needs no right over other users' files: it gives up `DAC_OVERRIDE` when it starts,
-whatever the container was given. `compose.cli-runner.yaml` still adds that capability for the pinned image; it goes
-with the next `NOEVIA_RS_REF` bump, together with the list in `deploy/tools/candidate-boot.sh`.
+account's own file rights, so it needs no right over other users' files: `compose.cli-runner.yaml` gives it `SETUID`,
+`SETGID`, `CHOWN` and `KILL` only, and it would give up `DAC_OVERRIDE` when it starts. `deploy/tools/candidate-boot.sh`
+starts it with the same four. A runner pinned before 5dfcdffb needs `DAC_OVERRIDE` back in the compose file: going back
+to one, put it back in the same step.
 
 Web signs every request to the runner for that one request, for at most a minute and one use. A runner built from this
 version needs a web of at least the same version: release web first, then bump the runner. (A newer web works with an
