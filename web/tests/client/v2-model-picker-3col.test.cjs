@@ -366,7 +366,8 @@ test('i18n: all 9 locales + en-US overrides present, translated, no retired path
     'chat.model.unavailableProvider',
     'chat.model.searchPlaceholder',
     'chat.model.projectChatsOnly',
-    'chat.model.cliNote',
+    'chat.model.freshShort',
+    'chat.model.freshNote',
     'chat.model.scopeAria',
     'chat.model.scopeProjectDefault',
     'chat.model.subscriptions',
@@ -387,7 +388,6 @@ test('i18n: all 9 locales + en-US overrides present, translated, no retired path
       const m = new RegExp(`"${k.replace(/\./g, '\\.')}":\\s*"([^"]+)"`).exec(src);
       assert.ok(m && m[1].trim(), `${loc}: missing ${k}`);
       assert.equal(RETIRED.test(m[1]), false, `${loc} ${k} must not name retired settings paths`);
-      if (k === 'chat.model.cliNote') assert.match(m[1], /\{account\}/, `${loc} chat.model.cliNote keeps {account} placeholder`);
       if (k === 'chat.model.signInRow') assert.match(m[1], /\{names\}/, `${loc} chat.model.signInRow keeps {names} placeholder`);
     }
   }
@@ -1422,7 +1422,9 @@ test('r2 MED #5-#10 + LOW #11-#12: disclosures, single Default badge on non-loca
     const cliNote = d.q('[data-cli-note="claude"]');
     assert.ok(cliNote, 'CLI subscription note renders');
     assert.ok(!cliNote.className.includes('sr-only'), 'CLI subscription note is visible (not sr-only)');
-    assert.match(cliNote.textContent, /Each message starts fresh/);
+    assert.equal(cliNote.textContent, 'Starts fresh with every message');
+    assert.match(d.q('[data-accounts-note]').textContent, /Earlier messages, files, project instructions and memories are not sent to them/);
+    assert.ok(!/truncate/.test(cliNote.className + d.q('[data-accounts-note]').className), 'said whole');
 
     // Every rail button has aria-label
     for (const btn of d.qa('[data-provider-rail] button')) {

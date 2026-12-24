@@ -1030,14 +1030,8 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
     const hint = shortcutMap.get(m.id);
     const isFav = favorites.includes(m.id);
     const standard = m.wireModel === g.providerId;
-    // Said once for the account, on its first line; the named models stand under their own heading.
-    const subNote = !standard ? null : g.subscription === 'claude'
-      ? t('chat.model.claudeNote')
-      : g.subscription === 'codex'
-        ? t('chat.model.codexNote')
-        : g.subscription
-          ? t('chat.model.cliNote', { account: cliName(g.providerId, g.label) ?? g.label })
-          : null;
+    // Short on the account's first line; the whole sentence stands once above all of them (data-accounts-note).
+    const subNote = g.subscription && standard ? t('chat.model.freshShort') : null;
     const markLabel = cliName(g.providerId, g.label) ?? g.label;
     // No model is named to the account's program then, so it answers with its standard one: said as a model, not as an account.
     const name = g.subscription && standard ? t('chat.model.standard', { name: m.name }) : m.name;
@@ -1055,17 +1049,17 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
           tabIndex={useMenuRoles ? (stop === m.id || firstFallbackId === m.id ? 0 : -1) : undefined}
           disabled={readOnlyFree || busy}
           onClick={() => selectCloud(g, m)}
-          title={subNote ? `${name} — ${subNote}` : `${name} — ${g.label}`}
+          title={g.subscription ? `${name} — ${t('chat.model.freshNote')}` : `${name} — ${g.label}`}
           className={rowBtn}
         >
           {!hideRowIconOnMobile && <ProviderMark icon={icon} label={markLabel} compact />}
           {subNote ? (
             <span className="flex min-w-0 flex-1 flex-col">
-              <span className="truncate font-medium text-fg">{name}</span>
-              <span data-cli-note={g.subscription} className="truncate text-xs leading-tight text-fg-subtle">{subNote}</span>
+              <span className="break-words font-medium text-fg">{name}</span>
+              <span data-cli-note={g.subscription} className="text-xs leading-tight text-fg-subtle">{subNote}</span>
             </span>
           ) : (
-            <span className="min-w-0 truncate"><span className="font-medium text-fg">{m.name}</span></span>
+            <span className={cn('min-w-0', g.subscription ? 'break-words' : 'truncate')}><span className="font-medium text-fg">{m.name}</span></span>
           )}
           {showDefault && <span data-default-badge className="model-picker-default-badge"> {t('chat.model.defaultBadge')}</span>}
           {!subNote && <span aria-hidden className="min-w-0 flex-1" />}
@@ -1194,6 +1188,8 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
 
         {subCloudList.length > 0 && (
           <div role="group" aria-label={t('chat.model.subscriptions')} data-model-subscriptions className="flex flex-col gap-0.5 pt-0.5">
+            {/* What he has to know before he picks one: whole, never cut. */}
+            <p role="none" data-accounts-note="" className="px-2.5 pt-1.5 pb-1 text-xs text-fg-muted">{t('chat.model.freshNote')}</p>
             {subCloudList.map((g) => {
               const first = g.models.findIndex((m) => m.wireModel !== g.providerId);
               return g.models.map((m, i) => (

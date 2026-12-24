@@ -196,6 +196,29 @@ async function run(browser, { width, height, scheme }) {
   check(await p.locator('[data-model-unavailable^="signin-none"]').count() === 0, `${tag}: and nothing is claimed about an account then`);
   await touch('[data-accounts-failed] button', 'Try again');
   await shot('11-picker-failed');
+  // Narrow phones, English and German: what he has to know before he picks is there whole.
+  if (phone && scheme === 'dark') {
+    await post('/api/qa-sign-ins', NAMED);
+    const storageState = await ctx.storageState();
+    for (const w of [393, 320]) for (const locale of ['en-GB', 'de-DE']) {
+      const c2 = await browser.newContext({ viewport: { width: w, height: 844 }, colorScheme: scheme, hasTouch: true, isMobile: true, reducedMotion: 'reduce', locale, storageState });
+      const n = await c2.newPage();
+      await n.goto(`${base}/ui-v2.html#/chat`);
+      const b = n.locator('[data-control="model"] button').first();
+      await b.waitFor({ timeout: 15000 });
+      await n.waitForTimeout(700);
+      await b.tap();
+      const note = n.locator('[data-accounts-note]');
+      await note.waitFor({ timeout: 8000 });
+      await n.waitForTimeout(500);
+      check(locale === 'de-DE' ? /Frühere Nachrichten/.test(await note.innerText()) : /Earlier messages/.test(await note.innerText()), `${w} ${locale}: the sentence is there in its language`);
+      const cut = await n.locator('[data-model-subscriptions]').evaluate((box) => [...box.querySelectorAll('p, span')].filter((e) => e.getClientRects().length && getComputedStyle(e).overflowX !== 'visible' && e.scrollWidth > e.clientWidth + 1).map((e) => e.textContent.slice(0, 40)));
+      const wide = await n.locator('[data-model-subscriptions]').evaluate((box) => { const right = box.getBoundingClientRect().right + 1; return [...box.querySelectorAll('p, span, button')].filter((e) => e.getClientRects().length && e.getBoundingClientRect().right > right).map((e) => e.textContent.slice(0, 40)); });
+      check(cut.length === 0 && wide.length === 0, `${w} ${locale}: nothing is cut (${[...cut, ...wide].join('|')})`);
+      if (SHOTS) { await note.scrollIntoViewIfNeeded(); await n.screenshot({ path: path.join(SHOTS, `13-narrow-${w}-${locale}.png`) }); }
+      await c2.close();
+    }
+  }
   await ctx.close();
   child.kill();
 }
