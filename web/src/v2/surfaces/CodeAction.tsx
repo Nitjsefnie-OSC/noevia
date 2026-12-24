@@ -69,6 +69,15 @@ export function useChanges(projectId: string, task: CodeTask | undefined, wanted
   return { read, again: () => setN((x) => x + 1) };
 }
 
+/** Whether the lines a finished change is accepted for are on the page: all of them, not yet, some missing because there are too many, or none (a failed read, a server
+ *  without it, nothing left to compare). Only `all` can be accepted. */
+export type LinesHere = 'all' | 'reading' | 'cut' | 'none';
+export function linesHere(read: ChangesRead): LinesHere {
+  if (read.state === 'loading') return 'reading';
+  if (read.state !== 'ready' || !read.changes.available) return 'none';
+  return read.changes.truncated === false && read.changes.files.length > 0 && read.changes.files.every((f) => f.truncated === false) ? 'all' : read.changes.files.length > 0 ? 'cut' : 'none';
+}
+
 /** Why there is no code to show, or that it could not be read. Nothing while it loads, and nothing on an older server. */
 export function ChangesNote({ read, again }: { read: ChangesRead; again: () => void }) {
   const t = useT();

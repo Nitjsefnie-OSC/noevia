@@ -532,6 +532,8 @@ export const NL_NL_PROJECTS: Record<ProjectsKey, string> = {
   "projects.code.q.anything": "Dit toestaan?",
   "projects.code.q.newText": "Dit is de nieuwe tekst. Wat er eerst stond, is niet bekend.",
   "projects.code.q.notWhole": "Dit kan niet volledig worden getoond, dus je kunt alleen weigeren; de assistent gaat dan verder en kan kleinere stappen proberen.",
+  "projects.code.q.linesMissing": "De gewijzigde regels konden niet worden gelezen, dus de wijziging kan nu niet worden geaccepteerd. Probeer het opnieuw of weiger die.",
+  "projects.code.q.linesCut": "Niet alle gewijzigde regels kunnen hier worden getoond, dus de wijziging kan niet worden geaccepteerd. Je kunt die alleen weigeren.",
   "projects.code.q.goesOn.one": "Het gaat hieronder verder",
   "projects.code.q.goesOn.other": "Het gaat hieronder verder: {count} regels in totaal",
   "projects.research.title": "Diepgaand onderzoek",

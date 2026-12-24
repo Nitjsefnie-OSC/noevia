@@ -532,6 +532,8 @@ export const DE_DE_PROJECTS: Record<ProjectsKey, string> = {
   "projects.code.q.anything": "Das erlauben?",
   "projects.code.q.newText": "Das ist der neue Text. Was vorher dort stand, ist nicht bekannt.",
   "projects.code.q.notWhole": "Das lässt sich nicht vollständig zeigen, darum kannst du es nur ablehnen; der Assistent macht dann weiter und kann es in kleineren Schritten versuchen.",
+  "projects.code.q.linesMissing": "Die geänderten Zeilen konnten nicht gelesen werden, deshalb lässt sich die Änderung gerade nicht annehmen. Versuche es noch einmal oder lehne sie ab.",
+  "projects.code.q.linesCut": "Hier lassen sich nicht alle geänderten Zeilen zeigen, deshalb kann die Änderung nicht angenommen werden. Du kannst sie nur ablehnen.",
   "projects.code.q.goesOn.one": "Es geht unten weiter",
   "projects.code.q.goesOn.other": "Es geht unten weiter: {count} Zeilen insgesamt",
   "projects.research.title": "Tiefenrecherche",

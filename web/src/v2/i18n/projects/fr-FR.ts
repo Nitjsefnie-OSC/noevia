@@ -532,6 +532,8 @@ export const FR_FR_PROJECTS: Record<ProjectsKey, string> = {
   "projects.code.q.anything": "Autoriser ceci ?",
   "projects.code.q.newText": "Voici le nouveau texte. On ne sait pas ce qu’il y avait avant.",
   "projects.code.q.notWhole": "Ceci ne peut pas être affiché en entier, vous pouvez donc seulement le refuser ; l’assistant continuera et pourra essayer par étapes plus petites.",
+  "projects.code.q.linesMissing": "Les lignes modifiées n’ont pas pu être lues : la modification ne peut pas être acceptée pour le moment. Réessayez ou refusez-la.",
+  "projects.code.q.linesCut": "Toutes les lignes modifiées ne peuvent pas être affichées ici : la modification ne peut pas être acceptée. Vous pouvez seulement la refuser.",
   "projects.code.q.goesOn.one": "La suite est plus bas",
   "projects.code.q.goesOn.other": "La suite est plus bas : {count} lignes en tout",
   "projects.research.title": "Recherche approfondie",

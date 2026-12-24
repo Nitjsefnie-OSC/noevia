@@ -531,6 +531,8 @@ export const EN_GB_PROJECTS = {
   "projects.code.q.anything": "Allow this?",
   "projects.code.q.newText": "This is the new text. What was there before isn’t known.",
   "projects.code.q.notWhole": "This can’t be shown in full, so you can only decline it; the assistant then carries on and can try smaller steps.",
+  "projects.code.q.linesMissing": "The changed lines could not be read, so the change can’t be accepted now. Try again, or decline it.",
+  "projects.code.q.linesCut": "Not all of the changed lines can be shown here, so the change can’t be accepted. You can only decline it.",
   "projects.code.q.goesOn.one": "It goes on below",
   "projects.code.q.goesOn.other": "It goes on below: {count} lines in all",
   "projects.research.title": "Deep research",

@@ -532,6 +532,8 @@ export const ES_ES_PROJECTS: Record<ProjectsKey, string> = {
   "projects.code.q.anything": "¿Permitir esto?",
   "projects.code.q.newText": "Este es el texto nuevo. No se sabe qué había antes.",
   "projects.code.q.notWhole": "Esto no se puede mostrar completo, así que solo puedes rechazarlo; el asistente seguirá y podrá intentarlo en pasos más pequeños.",
+  "projects.code.q.linesMissing": "No se pudieron leer las líneas cambiadas, así que ahora no se puede aceptar el cambio. Inténtalo de nuevo o recházalo.",
+  "projects.code.q.linesCut": "Aquí no se pueden mostrar todas las líneas cambiadas, así que no se puede aceptar el cambio. Solo puedes rechazarlo.",
   "projects.code.q.goesOn.one": "Continúa más abajo",
   "projects.code.q.goesOn.other": "Continúa más abajo: {count} líneas en total",
   "projects.research.title": "Investigación profunda",

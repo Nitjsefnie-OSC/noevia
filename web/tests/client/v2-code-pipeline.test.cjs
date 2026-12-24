@@ -4,9 +4,9 @@
 // rendered in the Code tab and in the chat's task card. jsdom through Vite SSR (not a real browser).
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { startServer, withDom } = require('./v2-dom-harness.cjs');
+const { startServer, withDom, json } = require('./v2-dom-harness.cjs');
 const { openCode } = require('./v2-project-world.cjs');
-const { task, pipelineTask, PIPELINE_APPROVAL, codeServer } = require('./v2-code-fixtures.cjs');
+const { task, pipelineTask, PIPELINE_APPROVAL, LINES, codeServer } = require('./v2-code-fixtures.cjs');
 
 let server;
 test.before(async () => { server = await startServer(); });
@@ -83,7 +83,7 @@ test('a pipeline task in the Code tab: strip, evidence for the current revision 
 });
 
 test('accepting a pipeline task: the findings by severity, what accepting does, the audit and evidence above the question; Accept and merge or Decline', async () => {
-  const c = codeServer({ tasks: [pipelineTask()] });
+  const c = codeServer({ tasks: [pipelineTask()], changes: LINES });
   await openCode(server, { flags: FLAGS, task: 't9', routes: c.routes }, async (d) => {
     const above = d.q('.code-about');
     assert.deepEqual([...above.querySelectorAll('ul[aria-label="What the reviewer found"] li')].map((li) => li.textContent), ['Minor · a.js: Rename x', 'Blocker: Missing test']);
@@ -99,9 +99,45 @@ test('accepting a pipeline task: the findings by severity, what accepting does, 
   });
 });
 
+test('a finished change is accepted only with all of its lines on the page: not while they are read, not after a failed read, and again once Try again has read them', async () => {
+  let answer = () => json({ error: 'x' }, 502); let slow = null;
+  const c = codeServer({ tasks: [pipelineTask()], changes: () => slow ?? answer() });
+  await openCode(server, { flags: FLAGS, task: 't9', routes: c.routes }, async (d) => {
+    assert.deepEqual(d.question().answers, ['Decline', 'Try again']);
+    assert.match(d.question().detail, /could not be read, so the change can.t be accepted now/);
+    let come; slow = new Promise((done) => { come = done; });
+    await d.click(d.q('[data-question-again]')); await d.settle(50);
+    assert.deepEqual(d.question().answers, ['Decline', 'Accept and merge into main']);
+    assert.equal(d.button('Accept and merge into main').disabled, true, 'while they are read');
+    assert.equal(d.button('Decline').disabled, false);
+    assert.equal(d.w.document.activeElement, d.q('[data-question]'), 'the focus stays with the question');
+    slow = null; await d.act(async () => { come(LINES); }); await d.settle(100);
+    assert.equal(d.q('[data-changes] [data-line="add"] .code-text').textContent, 'new', 'the lines are there');
+    await d.click(d.button('Accept and merge into main')); await d.settle(100);
+    assert.deepEqual(c.decisions, [{ decision: 'approve', approvalId: 'ap9' }]);
+  });
+  const file = LINES.files[0];
+  for (const [why, changes, answers, words] of [
+    ['an older server', undefined, ['Decline', 'Try again'], /could not be read/],
+    ['nothing to compare', { available: false, code: 'gone' }, ['Decline', 'Try again'], /could not be read/],
+    ['no files', { ...LINES, files: [] }, ['Decline', 'Try again'], /could not be read/],
+    ['more files than are listed', { ...LINES, truncated: true }, ['Decline'], /Not all of the changed lines/],
+    ['a file cut short', { ...LINES, files: [file, { ...file, path: 'b.js', truncated: true }] }, ['Decline'], /Not all of the changed lines/],
+    ['nobody says whether it is cut', { ...LINES, truncated: undefined }, ['Decline'], /Not all of the changed lines/],
+  ]) {
+    const other = codeServer({ tasks: [pipelineTask()], changes });
+    await openCode(server, { flags: FLAGS, task: 't9', routes: other.routes }, async (d) => {
+      assert.deepEqual(d.question().answers, answers, why);
+      assert.match(d.question().detail, words, why);
+      await d.click(d.button('Decline')); await d.settle(60);
+      assert.deepEqual(other.decisions, [{ decision: 'deny', approvalId: 'ap9' }], why);
+    });
+  }
+});
+
 test('a withheld merge says why, in words; the answer becomes Accept without merging', async () => {
   const withheld = PIPELINE_APPROVAL({ merge: null, mergeWithheld: { code: 'audit_incomplete', reason: 'raw server reason' } });
-  await openCode(server, { flags: FLAGS, task: 't9', routes: codeServer({ tasks: [pipelineTask({ approval: withheld })] }).routes }, async (d) => {
+  await openCode(server, { flags: FLAGS, task: 't9', routes: codeServer({ tasks: [pipelineTask({ approval: withheld })], changes: LINES }).routes }, async (d) => {
     const why = d.q('[role="group"][aria-label="Why merging is not offered"]');
     assert.match(why.textContent, /Nothing left unresolved: fail/);
     assert.doesNotMatch(why.textContent, /raw server reason/);
@@ -117,7 +153,7 @@ test('a withheld merge says why, in words; the answer becomes Accept without mer
 });
 
 test('an unreviewed change, a task with no commits, and a proposed plan each ask their own question', async () => {
-  const open = (approval, fn) => openCode(server, { flags: FLAGS, task: 't1', routes: codeServer({ tasks: [task({ status: 'waiting_approval', approval })] }).routes }, fn);
+  const open = (approval, fn) => openCode(server, { flags: FLAGS, task: 't1', routes: codeServer({ tasks: [task({ status: 'waiting_approval', approval })], changes: LINES }).routes }, fn);
   const plain = { id: 'r1', action: 'review_change', title: 'Accept', kind: 'review', command: '', paths: [], reason: '', arguments: { branch: 'task/x', baseSha: 'a1', headSha: 'b2' }, diff: null, review: { status: 'failed', reviewer: 'planner', reason: 'The reviewer did not answer.' } };
   await open(plain, async (d) => {
     assert.match(d.text(), /Not reviewed: The reviewer did not answer\./);
