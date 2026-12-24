@@ -8,7 +8,7 @@ import '../i18n/common';
 import '../i18n/projects';
 import { useT } from '../i18n';
 import { isPipelineCard, isPlan, planParts } from '../lib/pipeline-model';
-import { actionLines, isWhole } from '../lib/question-model';
+import { actionLines, isToolName, isWhole } from '../lib/question-model';
 import { ActionCode } from './ActionCode';
 import { AcceptSummary, AcceptWhat, PlanBody, ReviewVerdict } from './PipelineCards';
 import { useSeen } from './use-seen';
@@ -64,7 +64,7 @@ export function TaskApproval({ approval, busy, onDecide, onOpen }: { approval: C
   const end = useRef<HTMLSpanElement>(null);
   const seen = useSeen(noChange ? '' : id, end);
   const shut = busy || seen !== 'seen';
-  const more = approval.title && approval.title !== label && (!approval.command || approval.title.trim() !== approval.command.trim()) && !review && !plan;
+  const more = approval.title && !isToolName(approval) && approval.title !== label && (!approval.command || approval.title.trim() !== approval.command.trim()) && !review && !plan;
   const standing = hasStandingAnswer(approval);
   const note = !onDecide || noChange ? null : review ? t('projects.approval.acceptInCode') : !allow ? t('projects.code.q.notWhole') : !plan && !standing ? t('projects.approval.everyTime') : null;
   return (

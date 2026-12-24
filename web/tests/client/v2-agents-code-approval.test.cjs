@@ -112,6 +112,7 @@ test('an edit as pi sends it, only in the call: both pieces stand on the card as
   await page(pi({ edits: [{ oldText: 'one\n', newText: '1\n' }, { oldText: 'two\n', newText: 'SECOND\n' }] }), async (d, w, { card, answers }) => {
     assert.deepEqual([...card().querySelectorAll('[data-action-change] [data-line]')].map((x) => [x.dataset.line, x.querySelector('.code-text').textContent]), [['del', 'one'], ['add', '1'], ['del', 'two'], ['add', 'SECOND']]);
     assert.doesNotMatch(card().textContent, /oldText|\\n/);
+    assert.doesNotMatch(card().textContent, /— edit/, 'the name of its tool is no title');
     assert.deepEqual(answers(), ['Allow once', 'Decline', 'Allow for this task']);
   });
   await page(pi({}), async (d, w, { answers }) => assert.deepEqual(answers(), ['Decline', 'Open in Code']));

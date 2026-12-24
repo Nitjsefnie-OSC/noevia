@@ -66,11 +66,16 @@ function editInCall(a: CodeApproval): CallEdit | null {
   }
   return typeof args.content === 'string' && args.content !== '' && !('edits' in args) ? { path, keys: ['content'], edits: null, content: args.content } : null;
 }
-/** A list of edits in the call of which one lacks a text: nobody can say what it would do. */
+/** A list of edits in the call of which one lacks a text: nobody can say what it would do. Another assistant's names for the two texts are not judged, only that there is text. */
 const editsLackText = (a: CodeApproval): boolean => {
   const edits = record(a.arguments)?.edits;
-  return a.action === 'edit_file' && Array.isArray(edits) && (edits.length === 0 || edits.some((v) => { const e = record(v); return typeof e?.oldText !== 'string' || typeof e.newText !== 'string'; }));
+  return a.action === 'edit_file' && Array.isArray(edits) && (edits.length === 0 || edits.some((v) => {
+    const e = record(v);
+    return !e || (('oldText' in e || 'newText' in e) && (typeof e.oldText !== 'string' || typeof e.newText !== 'string')) || !textsOf(e).some((x) => x !== '');
+  }));
 };
+/** Only the name of the assistant's own tool ("edit", "write"): no word for a person, and what it does is said anyway. */
+export const isToolName = (a: CodeApproval): boolean => { const title = (a.title ?? '').trim(); return title !== '' && (title === a.kind || (a.action === 'edit_file' && /^(edit|write)$/.test(title))); };
 
 /** The same question is read several times for one drawing; comparing long texts once is enough. */
 const seen = new WeakMap<CodeApproval, ShownChange[]>();
