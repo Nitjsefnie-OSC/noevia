@@ -345,12 +345,50 @@ async function corners(browser) {
   } finally { on.child.kill(); } }));
 }
 
+/** The longest words there are: everything can still be reached and read, with the keyboard, the warning and the whole phone. */
+async function languages(browser) {
+  await Promise.all([PHONES[1], PHONES[2]].map(async (phone) => { const on = await stub('live'); try { for (const lang of ['de-DE', 'es-ES', 'fr-FR', 'it-IT', 'nb-NO', 'nl-NL', 'pt-BR', 'sv-SE']) {
+    const at = `words/${phone.name}/${lang}`;
+    const ctx = await browser.newContext({ viewport: { width: phone.width, height: phone.height }, colorScheme: 'dark', locale: lang, isMobile: true, hasTouch: true, reducedMotion: 'reduce' });
+    const page = await ctx.newPage();
+    const [top, right, bottom, left] = phone.edge;
+    await (await ctx.newCDPSession(page)).send('Emulation.setSafeAreaInsetsOverride', { insets: { top, right, bottom, left } });
+    await page.goto(`${on.base}/`);
+    await signIn(page);
+    await page.goto(`${on.base}/${ADDRESS}`);
+    await live(page);
+    await hand(on.base, 'yours');
+    check((await page.evaluate(() => document.documentElement.lang)).slice(0, 2) === lang.slice(0, 2), `${at}: in that language`);
+    const high = phone.width > phone.height ? 220 : 336;
+    const fits = async (what, low) => {
+      await page.waitForTimeout(250);
+      const bad = await page.locator('.her-screen button:visible, .her-screen-line, .her-screen-before:visible, .her-screen-note').evaluateAll((all, [t, rr, b, l]) => all.map((e) => { const x = e.getBoundingClientRect(); return { what: e.className.toString().slice(0, 24) + e.textContent.slice(0, 40), y: x.y, bottom: x.bottom, over: [e.scrollWidth - e.clientWidth, e.scrollHeight - e.clientHeight], out: x.width > 1 && x.height > 1 && (x.y < t - 0.5 || x.bottom > b + 0.5 || x.x < l - 0.5 || x.right > rr + 0.5) }; }).filter((x) => x.out || (!/her-screen-line/.test(x.what) && (x.over[0] > 1 || x.over[1] > 1))), [top, phone.width - right, low, left]);
+      check(bad.length === 0, `${at}: ${what}`, bad);
+    };
+    await fits('watching', phone.height - bottom);
+    await page.locator('.her-screen-go').click();
+    await page.locator('[data-has-it="mine"]').waitFor();
+    await fits('his', phone.height - bottom);
+    for (const full of [false, true]) {
+      if (full) { await page.locator('.her-screen-zoom').click(); await hand(on.base, JSON.stringify({ soon: 30 })); await fits('the whole phone, the warning', phone.height - bottom); if (lang === 'de-DE') await page.screenshot({ path: path.join(OUT, `words-${phone.name}-full.png`) }); }
+      await page.locator('.her-screen-touch').click();
+      const vv = (h) => page.evaluate((x) => { if (x) Object.defineProperty(visualViewport, 'height', { configurable: true, get: () => innerHeight - x }); else delete visualViewport.height; visualViewport.dispatchEvent(new Event('resize')); }, h);
+      await vv(high);
+      await fits(`${full ? 'the whole phone' : 'the page'}, typing`, phone.height - high);
+      if (lang === 'de-DE') await page.screenshot({ path: path.join(OUT, `words-${phone.name}-typing-${full}.png`) });
+      await vv(0);
+      await page.locator('.her-screen-touch').click();
+    }
+    await ctx.close();
+  } } finally { on.child.kill(); } }));
+}
+
 (async () => {
   fs.mkdirSync(OUT, { recursive: true });
   const browser = await chromium.launch({ executablePath: process.env.QA_CHROME_PATH || undefined });
   const off = await stub('');
   try {
-    await Promise.all([corners(browser), touches(browser)]);
+    await Promise.all([corners(browser), touches(browser), languages(browser)]);
     if (process.env.QA_ONLY === 'corners') return;
     // Every size has its own server, so they can go side by side.
     await Promise.all(SIZES.map(async (size) => { const on = await stub('live'); try { for (const scheme of ['dark', 'light']) {

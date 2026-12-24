@@ -126,7 +126,7 @@ export function NovieComputer({ tools, handTools }: { tools?: ScreenTools; handT
     : live ? t('shell.novieComputer.live')
       : state.at === 'off' ? t('shell.novieComputer.since', { time: formatTime(state.since) })
         : t('shell.novieComputer.connecting');
-  const short = full && live && who.at === 'mine' ? (who.backIn === null ? t('shell.novieComputer.mineShort') : t('shell.novieComputer.soonShort', { seconds: who.backIn })) : null;
+  const short = touch && (full || typing) && live && who.at === 'mine' ? (who.backIn === null ? t('shell.novieComputer.mineShort') : t('shell.novieComputer.soonShort', { seconds: who.backIn })) : null;
   const shape = { '--screen-w': size.width, '--screen-h': size.height } as CSSProperties;
   const soon = who.at === 'mine' && who.backIn !== null;
   const buttons = canTakeOver && (live || who.at !== 'hers');
@@ -186,7 +186,7 @@ export function NovieComputer({ tools, handTools }: { tools?: ScreenTools; handT
         </div>
       )}
       {buttons && <p className="her-screen-before">{t('shell.novieComputer.before')}</p>}
-      <p aria-live="polite" className="her-screen-note">{note && t(note)}</p>
+      <p aria-live="polite" className="her-screen-note">{note && !(typing && note === 'shell.novieComputer.fingers') && t(note)}</p>
     </section>
   );
 }

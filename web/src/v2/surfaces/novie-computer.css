@@ -85,6 +85,7 @@
 /* What he read before he started, he needn't read while he works. */
 .her-screen[data-touch][data-has-it="mine"] .her-screen-before { display: none }
 .her-screen-short { display: none }
+.her-screen[data-touch] .her-screen-zoom { min-width: var(--tap); min-height: var(--tap) }
 /* The whole phone (where it lies: tokens.css): the picture first, then one line, the way out and the buttons. */
 .her-screen[data-full] { gap: var(--sp-2); --edge-top: env(safe-area-inset-top, 0px); --edge-bottom: env(safe-area-inset-bottom, 0px); padding: calc(var(--sp-2) + var(--edge-top)) calc(var(--sp-2) + env(safe-area-inset-right, 0px)) calc(var(--sp-2) + var(--edge-bottom)) calc(var(--sp-2) + env(safe-area-inset-left, 0px)) }
 .her-screen[data-full][data-typing] { --edge-bottom: 0px }
@@ -95,6 +96,10 @@
 /* Upright on a phone everything he needs fits in one row. */
 @media (pointer: coarse) and (max-width: 767px) and (min-height: 481px) {
   .her-screen-act { flex-wrap: nowrap }
+  /* Two lines under the buttons, before and after he takes over: the picture stays where it is. */
+  .her-screen[data-has-it="novie"] .her-screen-note:empty { position: absolute }
+  .her-screen[data-has-it="mine"]:not([data-full], [data-typing]) .her-screen-note { min-height: 40px }
+  .her-screen[data-typing] .her-screen-note:empty { display: none }
   .her-screen-go { flex: 1 1 0; min-width: 0 }
   .her-screen-act > :not(.her-screen-go) { flex: none; min-width: 56px }
   .her-screen-act .her-screen-word { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) }
@@ -104,8 +109,16 @@
   .her-screen { padding-block-start: calc(var(--sp-3) + var(--edge-top)) }
   .her-screen[data-full] { grid-template-columns: minmax(0, 1fr) 120px; column-gap: var(--sp-2) }
   .her-screen[data-full] .her-screen-room { order: 0 }
-  .her-screen[data-full] .her-screen-long:has(+ .her-screen-short) { display: none }
-  .her-screen[data-full] .her-screen-short { display: inline }
+  .her-screen-line { align-items: flex-start }
+  .her-screen-line > .contents > * { margin-top: 6px }
+  .her-screen-long:has(+ .her-screen-short) { display: none }
+  .her-screen-short { display: inline }
+  /* Above the keyboard there is hardly room for three buttons: the words go beside the first one. */
+  .her-screen[data-typing] { row-gap: var(--sp-1) }
+  .her-screen[data-typing] .her-screen-head { flex-wrap: nowrap; align-items: center }
+  .her-screen[data-typing] .her-screen-line { flex: 1 1 0; min-width: 0; font-size: 12px; line-height: 1.2 }
+  .her-screen[data-typing] .her-screen-line > .contents > * { margin-top: 3px }
+  .her-screen[data-typing] .her-screen-note:empty { display: none }
 }
 @media (prefers-reduced-motion: reduce) { .her-screen-mark[data-what="click"] { animation: none } }
 @media (prefers-reduced-motion: reduce) { .her-screen-frame, .her-screen-picture, .her-screen-tip { transition: none } }
