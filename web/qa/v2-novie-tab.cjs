@@ -62,7 +62,9 @@ const layout = (page) => page.evaluate(() => {
   const root = document.querySelector('.nt');
   const small = [...root.querySelectorAll('button, textarea')].filter((b) => b.getClientRects().length).map((b) => { const r = b.getBoundingClientRect(); return { what: b.getAttribute('aria-label') || b.textContent.trim().slice(0, 30), w: Math.round(r.width), h: Math.round(r.height) }; });
   const inside = [...root.querySelectorAll('button, textarea, pre, p, .msg-u')].filter((b) => b.getClientRects().length).every((b) => { const r = b.getBoundingClientRect(); return r.left >= -1 && r.right <= innerWidth + 1; });
-  return { over: document.documentElement.scrollWidth - document.documentElement.clientWidth, inside, small, unnamed: [...root.querySelectorAll('button, textarea')].filter((b) => !(b.getAttribute('aria-label') || b.textContent.trim())).length };
+  // Two lines of his, and what is said about them stands below.
+  const lies = [...root.querySelectorAll('.nt-queue li')].filter((li) => li.children[0].getBoundingClientRect().bottom > li.children[1].getBoundingClientRect().top + 0.5).length;
+  return { lies, over: document.documentElement.scrollWidth - document.documentElement.clientWidth, inside, small, unnamed: [...root.querySelectorAll('button, textarea')].filter((b) => !(b.getAttribute('aria-label') || b.textContent.trim())).length };
 });
 
 async function walk(browser, size, scheme) {
@@ -80,6 +82,7 @@ async function walk(browser, size, scheme) {
     page.on('request', (r) => { if (!r.url().startsWith(base) && !/^(data|blob):/.test(r.url())) wrong.push(`elsewhere: ${r.url()}`); });
     const fits = async (what) => {
       const l = await layout(page);
+      check(l.lies === 0, `${at}: ${what}: nothing lies over his words`);
       check(l.over <= 1 && l.inside, `${at}: ${what}: nothing sticks out`, l);
       check(l.unnamed === 0, `${at}: ${what}: every button has a name`);
       if (size.phone || size.touch) check(l.small.every((b) => b.h >= 44 && b.w >= 44), `${at}: ${what}: big enough for a thumb`, l.small.filter((b) => b.h < 44 || b.w < 44));

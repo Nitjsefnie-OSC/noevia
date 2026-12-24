@@ -77,6 +77,7 @@ test('a long edit is there to its last line, with nothing to press first; signs 
   const long = Array.from({ length: 300 }, (_, i) => `line ${i}`).join('\n');
   await open(EDIT({ oldText: 'x', newText: `${long}\ncut\u202Eoff\r` }), async (d) => {
     assert.equal(lines(d).length, 302);
+    assert.equal(d.q('[role="group"][aria-label="Changes to notes.md"]').style.getPropertyValue('--code-no'), '4ch', 'three figures and a space');
     assert.match(lines(d).at(-1)[1], /cut<U\+202E>off␍/);
   });
 });
