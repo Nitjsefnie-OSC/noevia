@@ -434,7 +434,7 @@ export class NovieTab {
   // ── Speaking ──────────────────────────────────────────────────────────────────────────────
 
   /** His voice to the listening service on his own machine, and the words back. Null when nobody is here any more to read them. */
-  async hear(sound: Uint8Array<ArrayBuffer>, signal: AbortSignal): Promise<Heard> {
+  async writeDown(sound: Uint8Array<ArrayBuffer>, signal: AbortSignal): Promise<Heard> {
     if (this.closed) return null;
     const stop = new AbortController();
     const quiet = this.deps.later(() => stop.abort(), HEAR_MS);

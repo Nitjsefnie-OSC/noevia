@@ -271,24 +271,24 @@ test('the sound goes to the tab’s own address as plain bytes; every code has i
     let answer = async () => new Response(JSON.stringify({ text: 'Hello' }));
     const { tab, asked } = await openTab(d, (init) => answer(init));
     const sound = new Uint8Array(320), signal = new AbortController().signal;
-    assert.deepEqual(await tab.hear(sound, signal), { text: 'Hello' });
+    assert.deepEqual(await tab.writeDown(sound, signal), { text: 'Hello' });
     const { init } = asked.at(-1);
     assert.deepEqual([init.method, init.headers['Content-Type'], init.body], ['POST', 'application/octet-stream', sound]);
     for (const [code, why] of [['too_long', 'too_long'], ['bad_request', 'broken'], ['busy', 'busy'], ['no_room', 'no_room'], ['broken', 'broken'], ['lost', 'away'], ['something_new', 'away']]) {
       answer = async () => no(code);
-      assert.deepEqual(await tab.hear(sound, signal), { why }, code);
+      assert.deepEqual(await tab.writeDown(sound, signal), { why }, code);
     }
     answer = async () => { throw new TypeError('Failed to fetch'); };
-    assert.deepEqual(await tab.hear(sound, signal), { why: 'away' });
+    assert.deepEqual(await tab.writeDown(sound, signal), { why: 'away' });
     answer = async () => new Response('<html>', { status: 502 });
-    assert.deepEqual(await tab.hear(sound, signal), { why: 'away' });
+    assert.deepEqual(await tab.writeDown(sound, signal), { why: 'away' });
     answer = async () => no('locked', 423);
-    assert.equal(await tab.hear(sound, signal), null);
+    assert.equal(await tab.writeDown(sound, signal), null);
     assert.equal(tab.snapshot().at, 'locked');
     // An answer that comes after the sign-out.
     let go;
     answer = () => new Promise((r) => { go = r; });
-    const late = tab.hear(sound, signal);
+    const late = tab.writeDown(sound, signal);
     await tick();
     tab.close();
     go(new Response(JSON.stringify({ text: 'secret' })));

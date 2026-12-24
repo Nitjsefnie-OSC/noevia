@@ -294,7 +294,7 @@ function Ask({ card, state, tab, scroller, locked = false }: { card: Card; state
 
 /** Speaking into the box, while this page is in view and unlocked. What was said goes where the cursor is. */
 function useHearing(tab: NovieTab, box: RefObject<HTMLTextAreaElement | null>, deps?: HearDeps) {
-  const [hearing] = useState(() => new Hearing((sound, signal) => tab.hear(sound, signal), (heard) => {
+  const [hearing] = useState(() => new Hearing((sound, signal) => tab.writeDown(sound, signal), (heard) => {
     if (tab.snapshot().at !== 'open') return;
     const { draft } = tab.snapshot();
     const el = box.current;
