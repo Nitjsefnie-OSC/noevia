@@ -77,4 +77,7 @@ export const NL_NL_NOVIE: Record<NovieKey, string> = {
   "novie.failed.model": "Haar model gaf het op voordat ze klaar was. Je kunt het haar opnieuw vragen.",
   "novie.failed.tooLong": "Dit duurde langer dan drie uur en is daarom gestopt. Je kunt het haar opnieuw vragen, misschien in kleinere delen.",
   "novie.goesOnAt": "Slaapt tot {time}. Daarna gaat ze verder.",
+  "novie.failed.back": "Ze heeft je bericht. Haar antwoord verschijnt hier zodra ze eraan toekomt.",
+  "novie.failed.silent": "Ze heeft je bericht, maar er is al meer dan een uur geen antwoord gekomen.",
+  "novie.foundAsleep": "Slaapt tot {time}. Ze heeft je bericht, en dan gaat het verder.",
 };
