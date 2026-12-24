@@ -1275,7 +1275,8 @@ pub(crate) fn diary_folder(app: &App, user: &str) -> Option<Diary> {
                 // After the row: a folder left in between is in one of the two.
                 Ok(row.map(|(kind, folder)| {
                     server_store::former_diary_folders(r, user).map(|former| {
-                        Diary::of(&kind, &folder).and_former(former.iter().map(String::as_str))
+                        let shut = former.iter().flat_map(|f| f.shut.iter().map(String::as_str));
+                        Diary::of(&kind, &folder).and_former(shut)
                     })
                 }))
             })

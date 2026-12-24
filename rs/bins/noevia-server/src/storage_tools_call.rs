@@ -59,6 +59,8 @@ pub const WEBDAV_ONLY: &str = "The storage file tools work only with a WebDAV st
 
 /// A Diary folder at the storage root: every path would be inside it.
 pub const DIARY_AT_ROOT: &str = "The storage file tools need the Diary in a folder of its own (Settings → Integrations → Storage); while the Diary is the whole storage, they cannot be used.";
+/// noevia#4540: a former place of the Diary closes everything below the present address.
+pub const DIARY_WAS_HERE: &str = "The storage file tools are closed here because the Diary used to be in this storage without a folder that can be set apart. It opens again under Settings → Integrations → Storage, Earlier Diary folders.";
 
 /// The account could not be read right now.
 pub const UNAVAILABLE: &str = "Storage is unavailable right now; try again shortly.";

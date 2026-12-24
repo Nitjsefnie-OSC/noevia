@@ -151,8 +151,8 @@ pub struct Storage {
     pub corpus_root: Vec<u16>,
     /// `String(storage.baseUrl || '')`.
     pub base_url: Vec<u16>,
-    /// The folders that were once the Diary folder, each as private as it (noevia#4540). Not Node's.
-    pub former: Vec<Vec<u16>>,
+    /// The places that were once the Diary folder, address and folder, each as private as it (noevia#4540). Not Node's.
+    pub former: Vec<(Vec<u16>, Vec<u16>)>,
 }
 
 fn starts_with(s: &[u16], prefix: &str) -> bool {
@@ -703,11 +703,11 @@ pub fn tool_refusal(
 ) -> Option<Vec<u16>> {
     refusal_beside_one(provider, name, raw_args, storage).or_else(|| {
         let now = storage?;
-        now.former.iter().find_map(|folder| {
+        now.former.iter().find_map(|(base, folder)| {
             let then = Storage {
                 kind: now.kind.clone(),
                 corpus_root: folder.clone(),
-                base_url: now.base_url.clone(),
+                base_url: base.clone(),
                 former: Vec::new(),
             };
             refusal_beside_one(provider, name, raw_args, Some(&then))
@@ -1116,7 +1116,7 @@ mod tests {
     fn a_former_diary_folder_is_refused_like_the_present_one() {
         let now = nc("New");
         let both = Storage {
-            former: vec![units("Old/Diary")],
+            former: vec![(nc("").base_url, units("Old/Diary"))],
             ..nc("New")
         };
         let read = |path: &str, st: &Storage| {
@@ -1138,10 +1138,25 @@ mod tests {
         assert!(search(&now).is_none() && search(&both).is_some());
         // A name that can't be compared closes storage, as a present folder of that name does.
         let odd = Storage {
-            former: vec![units("Ημερολόγιο")],
+            former: vec![(nc("").base_url, units("Ημερολόγιο"))],
             ..nc("New")
         };
         assert!(read("Work/a.md", &odd).is_some());
+        // The Diary was at the top: nothing can be told apart.
+        let top = Storage {
+            former: vec![(nc("").base_url, Vec::new())],
+            ..nc("New")
+        };
+        assert!(read("2031-01.md", &top).is_some());
+        // It lay below another address of the same files: these paths start at the top of the files.
+        let moved = Storage {
+            former: vec![(
+                units("https://nc.example/remote.php/dav/files/u/Notes"),
+                units("Diary"),
+            )],
+            ..nc("New")
+        };
+        assert!(read("Notes/Diary/a.md", &moved).is_some());
     }
 
     #[test]

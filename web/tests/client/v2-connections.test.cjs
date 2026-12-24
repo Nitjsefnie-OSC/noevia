@@ -64,7 +64,7 @@ function world(over = {}) {
     if (rel === '/api/integrations/storage/test' && method === 'POST') return st.saveError ? json({ error: 'HTTP 401 /api/integrations/storage/test', code: st.saveError }, 401) : { ok: true };
     if (rel === '/api/integrations/storage/former-folder' && method === 'POST') {
       if (st.formerError) return json({ error: 'raw server words' }, 503);
-      st.storage = { ...st.storage, formerFolders: st.storage.formerFolders.filter((f) => f !== body.folder) };
+      st.storage = { ...st.storage, formerFolders: st.storage.formerFolders.filter((f) => f.id !== body.id) };
       return st.storage;
     }
     if (rel === '/api/integrations/storage/space' && method === 'POST') return st.space ? st.space(body) : json({ error: 'raw server words', code: 'storageSpaceNotOffered' }, 404);
@@ -740,32 +740,31 @@ test('Storage: a typed folder the storage does not have is said before it is sav
 });
 
 test('Storage: earlier Diary folders are listed as private and become ordinary only after a second question', async () => {
-  const { handler, st } = world({ storage: { ...DAV, formerFolders: ['Old/Diary', 'Noevia/Diary', 'Notes'] } });
+  const { handler, st } = world({ storage: { ...DAV, formerFolders: [{ id: '7', name: 'Old/Diary', all: false }, { id: '8', name: '', all: true }] } });
   await withDom(server, { handler }, async (d) => {
     await openStorage(d);
     const box = () => d.q('[data-storage-former]');
     const asked = () => d.requests.filter((r) => r.url === '/api/integrations/storage/former-folder');
-    assert.match(box().textContent, /Still private.*Old\/Diary.*Notes/);
-    assert.equal(d.qa('[data-storage-former] button').length, 2, 'the one in use is not offered');
-    await d.click(d.q('[aria-label="No longer private: Old/Diary"]'));
+    assert.match(box().textContent, /Still private.*Old\/Diary.*The whole storage.*can read nothing in this storage/);
+    assert.equal((box().textContent.match(/can read nothing/g) || []).length, 1, 'said only of the one that closes everything');
+    await d.click(d.q('[aria-label="Make ordinary: Old/Diary"]'));
     await d.settle();
-    assert.match(d.q('[role="alertdialog"]').textContent, /Make Old\/Diary an ordinary folder.*cloud model and agents may then read/);
+    assert.match(d.q('[role="alertdialog"]').textContent, /Make “Old\/Diary” ordinary.*cloud model and agents may then read/);
     await d.click(dialogButton(d, 'Cancel'));
     await d.settle();
     assert.equal(asked().length, 0);
-    st.formerError = true;
-    for (const [failed, said] of [[true, /still private/], [false, /Old\/Diary is an ordinary folder now/]]) {
+    for (const [failed, said] of [[true, /still private/], [false, /“Old\/Diary” is ordinary now/]]) {
       st.formerError = failed;
-      await d.click(d.q('[aria-label="No longer private: Old/Diary"]'));
+      await d.click(d.q('[aria-label="Make ordinary: Old/Diary"]'));
       await d.settle();
-      await d.click(dialogButton(d, 'No longer private'));
+      await d.click(dialogButton(d, 'Make ordinary'));
       await d.settle();
-      assert.deepEqual(asked().at(-1).body, { folder: 'Old/Diary' });
+      assert.deepEqual(asked().at(-1).body, { id: '7' });
       assert.match(box().textContent, said);
       assert.ok(!d.text().includes('raw server words'));
     }
-    assert.equal(d.q('[aria-label="No longer private: Old/Diary"]'), null);
-    assert.ok(d.q('[aria-label="No longer private: Notes"]'));
+    assert.equal(d.q('[aria-label="Make ordinary: Old/Diary"]'), null);
+    assert.ok(d.q('[aria-label="Make ordinary: The whole storage"]'));
   });
 });
 
@@ -845,7 +844,7 @@ test('the keep-the-password rule and the failure sentences, field by field', asy
   for (const change of [{ kind: 'nextcloud' }, { baseUrl: 'https://dav.example.com' }, { username: 'Sam' }]) assert.equal(m.keepsSavedSecret({ ...DAV, ...change }, DAV), false, JSON.stringify(change));
   for (const change of [{ bucket: 'other' }, { region: 'eu-west-1' }]) assert.equal(m.keepsSavedSecret({ ...s3, ...change }, s3), false, JSON.stringify(change));
   assert.equal(m.keepsSavedSecret(DAV, { ...DAV, secretConfigured: false }), false);
-  assert.match(m.storageProblem(Object.assign(new Error('raw'), { code: 'storageFolderRefused' }), 'save'), /not a folder name/);
+  assert.match(m.storageProblem(Object.assign(new Error('raw'), { code: 'storageFolderRefused' }), 'save'), /folder name can’t be used/);
   assert.match(m.storageProblem(new Error('WebDAV returned 401'), 'test'), /did not accept that username and password/);
   assert.match(m.storageProblem(new Error('WebDAV returned 404'), 'test'), /address or the folder is not there/);
   assert.match(m.storageProblem(new Error('S3 returned 403 — check the access key and secret'), 'test'), /did not accept/);

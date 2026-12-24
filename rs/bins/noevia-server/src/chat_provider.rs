@@ -297,14 +297,28 @@ pub fn egress_provider(row: &JValue, cloud: bool) -> chat_egress::Provider {
 pub fn egress_storage(
     s: &server_storage_reads::owner_secret::EgressStorage,
 ) -> chat_egress::Storage {
+    let units = |text: &str| text.encode_utf16().collect::<Vec<u16>>();
+    // A name with a space at its end can't be compared: no folder, which closes storage for the turn (noevia#4578).
+    let diary_root = |folder: &str| {
+        if storage_path::space_at_an_edge(folder) {
+            Vec::new()
+        } else {
+            units(folder)
+        }
+    };
+    let base_url = units(&without_userinfo(&s.base_url));
     chat_egress::Storage {
-        kind: Some(s.kind.encode_utf16().collect()),
-        corpus_root: s.corpus_root.encode_utf16().collect(),
-        base_url: without_userinfo(&s.base_url).encode_utf16().collect(),
+        kind: Some(units(&s.kind)),
+        corpus_root: diary_root(&s.corpus_root),
+        base_url: base_url.clone(),
+        // Below the address it had (the tools' paths start at the top of the person's files), and what it closes below this one.
         former: s
-            .former_folders
+            .former
             .iter()
-            .map(|f| f.encode_utf16().collect())
+            .flat_map(|f| {
+                std::iter::once((units(&f.base), diary_root(&f.folder)))
+                    .chain(f.shut.iter().map(|shut| (base_url.clone(), diary_root(shut))))
+            })
             .collect(),
     }
 }

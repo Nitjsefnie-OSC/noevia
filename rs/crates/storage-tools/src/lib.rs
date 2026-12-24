@@ -371,7 +371,8 @@ impl Guard {
     /// Only a WebDAV or Nextcloud connection lists paths relative to a root that contains the
     /// Diary folder. The read engine prefixes every S3 path with the corpus root (everything the
     /// tools reach is inside the Diary folder), and any other kind is not identified: closed,
-    /// as provider-egress `diary_folder` treats them.
+    /// as provider-egress `diary_folder` treats them. A folder with a space at the end of a name is
+    /// closed too: servers keep the space, the path rule trims it, so no path is sure to be told apart.
     fn new(roots: &[&str], kind: Kind) -> Self {
         if roots.is_empty() {
             return Self::Open;
@@ -381,7 +382,10 @@ impl Guard {
         }
         roots
             .iter()
-            .map(|root| normalise(root).filter(|n| !n.is_empty()))
+            .map(|root| {
+                normalise(root)
+                    .filter(|n| !n.is_empty() && !storage_path::space_at_an_edge(root))
+            })
             .collect::<Option<Vec<_>>>()
             .map_or(Self::Closed, Self::Private)
     }

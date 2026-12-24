@@ -26,6 +26,7 @@
 //! [`json`] has Node's `atomicJson` (core `server/workspace.cjs`) write-then-rename, gated the
 //! same way by [`OWNED_JSON_FILES`] and the ownership token.
 
+pub mod former_diary;
 pub mod json;
 pub mod keyed;
 
@@ -35,6 +36,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+
+use former_diary::Former;
 
 /// The database file inside UI_DATA_DIR (core auth.cjs).
 pub const DB_FILE: &str = "cowork.db";
@@ -1139,24 +1142,19 @@ fn former_diary_key(user_id: &str) -> String {
     format!("storage:former-diary-folders:{user_id}")
 }
 
-/// A Diary folder as the list keeps it: no slashes or spaces around it.
-fn bare_folder(folder: &str) -> &str {
-    folder.trim_matches(|c: char| c == '/' || c.is_whitespace())
-}
-
-/// The folders that were once the account's Diary folder (noevia#4540). Choosing another one moves
-/// nothing, so they stay as private as the Diary until the person says otherwise
+/// The places that were once the account's Diary folder ([`former_diary`]), private until the person says otherwise
 /// ([`WriteTx::release_former_diary_folder`]). A list that can't be read is an error, never "none".
 /// Read it after the connection row: a change in between is then seen by one of the two.
-pub fn former_diary_folders(r: &Reader<'_>, user_id: &str) -> Result<Vec<String>, StoreError> {
+pub fn former_diary_folders(r: &Reader<'_>, user_id: &str) -> Result<Vec<Former>, StoreError> {
     let stored: Option<String> = r.row(
         "SELECT value FROM settings WHERE key=?1",
         [former_diary_key(user_id)],
         |row| row.get(0),
     )?;
     stored.map_or(Ok(Vec::new()), |text| {
-        serde_json::from_str(&text)
-            .map_err(|_| StoreError::Sqlite("the list of former Diary folders is damaged".into()))
+        former_diary::read(&text).ok_or_else(|| {
+            StoreError::Sqlite("the list of former Diary folders is damaged".into())
+        })
     })
 }
 
@@ -1414,8 +1412,8 @@ impl WriteTx<'_> {
     /// that completed, saved by the Rust front), under its own capability; the values are already
     /// normalized and the secret sealed by the caller. The audit row is the caller's.
     ///
-    /// The Diary folder this replaces joins the account's former ones in the same transaction
-    /// ([`former_diary_folders`], noevia#4540); a list that can't be read refuses the save.
+    /// The Diary's place this replaces joins the account's former ones in the same transaction, and what they close below
+    /// the new address is worked out ([`former_diary`], noevia#4540); a list that can't be read refuses the save.
     #[allow(clippy::too_many_arguments)]
     pub fn save_storage_connection(
         &self,
@@ -1430,20 +1428,25 @@ impl WriteTx<'_> {
         corpus_root: &str,
         updated_at: i64,
     ) -> Result<usize, StoreError> {
-        let left: Option<String> = self.reader().row(
-            "SELECT corpus_root FROM storage_connections WHERE user_id=?1 AND kind IN ('webdav','nextcloud')",
+        let dav = |kind: &str| matches!(kind, "webdav" | "nextcloud");
+        let left: Option<(String, String, String)> = self.reader().row(
+            "SELECT kind,base_url,corpus_root FROM storage_connections WHERE user_id=?1",
             [user_id],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )?;
-        if let Some(left) = left.as_deref().map(bare_folder) {
-            let mut former = former_diary_folders(&self.reader(), user_id)?;
-            if !left.is_empty()
-                && left != bare_folder(corpus_root)
-                && !former.iter().any(|f| f == left)
-            {
-                former.push(left.to_owned());
-                self.set_former_diary_folders(user_id, &former)?;
-            }
+        let before = former_diary_folders(&self.reader(), user_id)?;
+        let mut former = before.clone();
+        if let Some((_, base, folder)) = left.as_ref().filter(|(kind, _, _)| dav(kind)) {
+            // Away from WebDAV the Diary is somewhere else, whatever the row says.
+            let next = if dav(kind) { (base_url, corpus_root) } else { ("", "") };
+            let id = format!("{updated_at}-{}", former.len());
+            former_diary::leave(&mut former, id, (base, folder), next);
+        }
+        if dav(kind) {
+            former_diary::settle(&mut former, base_url);
+        }
+        if former != before {
+            self.set_former_diary_folders(user_id, &former)?;
         }
         self.storage_open.store(true, Ordering::SeqCst);
         let _close = SettingsWindow(self.storage_open);
@@ -1465,16 +1468,16 @@ impl WriteTx<'_> {
         ])?)
     }
 
-    /// The person says a former Diary folder of theirs is no longer private. `false`: it was not listed.
+    /// The person says that a former Diary folder of theirs (its [`Former::id`]) is no longer private. `false`: it is not listed.
     pub fn release_former_diary_folder(
         &self,
         _storage: RustStorageIntegrations,
         user_id: &str,
-        folder: &str,
+        id: &str,
     ) -> Result<bool, StoreError> {
         let mut former = former_diary_folders(&self.reader(), user_id)?;
         let before = former.len();
-        former.retain(|f| f != bare_folder(folder));
+        former.retain(|f| f.id != id);
         if former.len() == before {
             return Ok(false);
         }
@@ -1482,7 +1485,7 @@ impl WriteTx<'_> {
         Ok(true)
     }
 
-    fn set_former_diary_folders(&self, user_id: &str, list: &[String]) -> Result<(), StoreError> {
+    fn set_former_diary_folders(&self, user_id: &str, list: &[Former]) -> Result<(), StoreError> {
         let key = former_diary_key(user_id);
         self.settings_open.store(true, Ordering::SeqCst);
         let _close = SettingsWindow(self.settings_open);
@@ -1492,7 +1495,7 @@ impl WriteTx<'_> {
         } else {
             self.conn.execute(
                 "INSERT OR REPLACE INTO settings(key,value) VALUES(?1,?2)",
-                [key, serde_json::json!(list).to_string()],
+                [key, former_diary::write(list)],
             )?;
         }
         Ok(())

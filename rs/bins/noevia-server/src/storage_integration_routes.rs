@@ -930,16 +930,18 @@ fn saved_object(p: &owner_secret::ProjectedConnection) -> JValue {
             JValue::Bool(p.secret_needs_reauth()),
         ));
     }
-    if !p.former_folders().is_empty() {
-        items.push((
-            "formerFolders".into(),
-            JValue::Arr(
-                p.former_folders()
-                    .iter()
-                    .map(|f| JValue::Str(f.clone()))
-                    .collect(),
-            ),
-        ));
+    let former: Vec<JValue> = p
+        .former_shown()
+        .map(|f| {
+            JValue::obj([
+                ("id", JValue::Str(f.id.clone())),
+                ("name", JValue::Str(f.folder.clone())),
+                ("all", JValue::Bool(f.shuts_all())),
+            ])
+        })
+        .collect();
+    if !former.is_empty() {
+        items.push(("formerFolders".into(), JValue::Arr(former)));
     }
     JValue::Obj(items)
 }
@@ -1120,10 +1122,17 @@ pub async fn serve(
 }
 
 // ---------------------------------------------------------------------------------------------
-// POST /former-folder {"folder":...}: that former Diary folder is an ordinary one from now on.
+// POST /former-folder {"id":...}: that former Diary folder is an ordinary one from now on.
 
+/// Only for the person in their own browser session: not the shared admin token, which may change the connection.
 async fn former_folder(ctx: &Arc<Ctx>, body: &JValue) -> Response<Body> {
-    let folder = or_empty(body.get("folder"));
+    if !matches!(
+        ctx.id.credential,
+        server_auth::identity::Credential::Session { .. }
+    ) {
+        return error(403, "sign in in the browser to do this");
+    }
+    let former = or_empty(body.get("id"));
     let ctx2 = Arc::clone(ctx);
     let done = tokio::task::spawn_blocking(move || -> Result<bool, StoreError> {
         let user = ctx2.user();
@@ -1132,7 +1141,7 @@ async fn former_folder(ctx: &Arc<Ctx>, body: &JValue) -> Response<Body> {
             let gone = tx.release_former_diary_folder(
                 RustStorageIntegrations::owned(),
                 &user,
-                &folder,
+                &former,
             )?;
             if gone {
                 // No folder name: the log is not the Diary's.
@@ -1159,12 +1168,13 @@ async fn former_folder(ctx: &Arc<Ctx>, body: &JValue) -> Response<Body> {
     answer(StatusCode::OK, &saved)
 }
 
-/// Whether a Diary folder on WebDAV or Nextcloud can't be used as typed (noevia#4578): `.`, `../x`,
-/// ` /Diary`. Saved, it would count as no folder at all. Empty is a choice, not a mistake.
+/// Whether a Diary folder on WebDAV or Nextcloud can't be used as typed (noevia#4578): `.`, `../x`, `Diary `. Saved, it
+/// would count as no folder at all, or be told apart from nothing. Empty is a choice, not a mistake.
 fn folder_refused(folder: &str) -> bool {
-    let bare = folder.trim_matches(|c: char| c == '/' || c.is_whitespace());
+    let bare = folder.trim_matches('/');
     !bare.is_empty()
-        && storage_path::safe_relative_path(folder.trim_matches('/')).map_or(true, |p| p.is_empty())
+        && (storage_path::space_at_an_edge(bare)
+            || storage_path::safe_relative_path(bare).map_or(true, |p| p.is_empty()))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1685,7 +1695,7 @@ async fn cancel(ctx: &Arc<Ctx>, body: &JValue) -> Response<Body> {
 }
 
 async fn poll(ctx: &Arc<Ctx>, body: &JValue) -> Response<Body> {
-    if folder_refused(&or_empty(body.get("corpusRoot"))) {
+    if folder_refused(js_trim(&or_empty(body.get("corpusRoot")))) {
         return coded(400, FOLDER_REFUSED, "storageFolderRefused");
     }
     let flow_id = or_empty(body.get("flowId"));
@@ -2122,7 +2132,7 @@ const SECRET_NEEDED_AGAIN: &str =
 const CHANGED_MEANWHILE: &str =
     "The storage connection was changed somewhere else just now. Load it again, then try once more.";
 const FOLDER_REFUSED: &str =
-    "That is not a folder name. Type the folder's path from the top of the storage, like Notes/Diary.";
+    "That folder name can't be used. Type the folder's path from the top of the storage, like Notes/Diary, without spaces before or after a name.";
 const REGION_INVALID: &str =
     "Region must be 1-32 lowercase letters, digits, or dashes (for example eu-west-1)";
 
@@ -2252,8 +2262,13 @@ async fn put_connection(ctx: &Arc<Ctx>, body: &JValue) -> Response<Body> {
         return error(400, REGION_INVALID);
     }
     let dav = matches!(body.get("kind").as_str(), Some("nextcloud" | "webdav"));
-    if dav && folder_refused(&or_empty(body.get("corpusRoot"))) {
-        return coded(400, FOLDER_REFUSED, "storageFolderRefused");
+    let folder = or_empty(body.get("corpusRoot"));
+    // The one saved already may stay, so that a password can be changed: the guards know such names.
+    if dav && folder_refused(&folder) {
+        let saved = ctx.saved().await.map(|s| or_empty(s.get("corpusRoot")));
+        if saved.as_deref() != Some(folder.as_str()) {
+            return coded(400, FOLDER_REFUSED, "storageFolderRefused");
+        }
     }
     let mut warning = None;
     let mut space = None;

@@ -56,10 +56,17 @@ test('a path-less call is refused, except the bare listing of the root (#1213)',
 test('a folder that was the Diary folder before is refused like the present one; a list that cannot be read refuses all (#4540)', { skip: skipWasm }, () => {
   ran++;
   const ask = (path, more) => pe.toolRefusal({ provider: EXTERNAL_PROVIDER, toolName: 'nc_webdav_read_file', rawArgs: JSON.stringify({ path }), storage: { ...STORAGE, ...more } });
+  const OLD = [{ id: '1', base: STORAGE.baseUrl, folder: 'Old/Diary', shut: ['Old/Diary'] }];
   assert.equal(ask('Old/Diary/a.md', {}), null);
-  for (const path of ['Old/Diary/a.md', 'old/diary', 'Diary/a.md']) assert.match(ask(path, { formerFolders: ['Old/Diary'] }) || '', /in the Diary folder/, path);
-  assert.equal(ask('Old/plan.md', { formerFolders: ['Old/Diary'] }), null);
+  for (const path of ['Old/Diary/a.md', 'old/diary', 'Diary/a.md']) assert.match(ask(path, { formerFolders: OLD }) || '', /in the Diary folder/, path);
+  assert.equal(ask('Old/plan.md', { formerFolders: OLD }), null);
   assert.match(ask('Work/a.md', { formerFolders: null }) || '', /could not be checked/);
+  // Below the address it had, and what it closes below this one.
+  const place = (folder, base, shut) => ({ formerFolders: [{ id: '1', base, folder, shut }] });
+  assert.match(ask('Notes/Diary/a.md', place('Diary', `${STORAGE.baseUrl}/Notes`, [])) || '', /in the Diary folder/);
+  assert.match(ask('Notes/Diary/a.md', place('Diary', 'https://old.example/x', ['Notes/Diary'])) || '', /in the Diary folder/);
+  // The Diary was at the top, or its name can't be compared: everything is closed.
+  for (const more of [place('', STORAGE.baseUrl, ['']), place('Diary ', STORAGE.baseUrl, ['']), { corpusRoot: 'Diary ' }, { corpusRoot: 'Notes /Diary' }]) assert.match(ask('Work/a.md', more) || '', /could not be identified/, JSON.stringify(more));
 });
 
 test('the Diary folder check still refuses a path inside or above the Diary (#1213 keeps #452)', { skip: skipWasm }, () => {

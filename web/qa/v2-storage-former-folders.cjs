@@ -24,15 +24,15 @@ async function run(browser, [w, h, touch], scheme) {
     await ctx.addInitScript((t) => localStorage.setItem('noevia.v2.theme', JSON.stringify(t)), scheme);
     await ctx.request.post(`${BASE}/api/auth/login/password`, { data: { username: 'qa-v2', password: 'qa-v2-password' } });
     p.on('pageerror', (e) => check(false, `${at}: page error ${e.message}`));
-    let saved = { kind: 'webdav', baseUrl: 'https://cloud.qa.invalid/dav', username: 'qa', corpusRoot: 'Notes', secretConfigured: true, formerFolders: ['Old/Diary', LONG] };
+    let saved = { kind: 'webdav', baseUrl: 'https://cloud.qa.invalid/dav', username: 'qa', corpusRoot: 'Notes', secretConfigured: true, formerFolders: [{ id: '1', name: 'Old/Diary', all: false }, { id: '2', name: LONG, all: false }, { id: '3', name: '', all: true }] };
     const asked = [];
     await p.route('**/api/integrations/storage', (r) => r.fulfill({ json: saved }));
-    await p.route('**/api/integrations/storage/former-folder', (r) => { const { folder } = r.request().postDataJSON(); asked.push(folder); saved = { ...saved, formerFolders: saved.formerFolders.filter((f) => f !== folder) }; return r.fulfill({ json: saved }); });
+    await p.route('**/api/integrations/storage/former-folder', (r) => { const { id } = r.request().postDataJSON(); asked.push(id); saved = { ...saved, formerFolders: saved.formerFolders.filter((f) => f.id !== id) }; return r.fulfill({ json: saved }); });
     await p.goto(`${BASE}/ui-v2.html#/settings/integrations`);
     const box = p.locator('[data-storage-former]');
     if (!await box.waitFor({ timeout: 6000 }).then(() => true, () => false)) { await p.getByRole('button', { name: /Integrations|Storage/ }).last().click(); await box.waitFor({ timeout: 6000 }); }
     await box.scrollIntoViewIfNeeded();
-    const open = p.getByRole('button', { name: 'No longer private: Old/Diary' });
+    const open = p.getByRole('button', { name: 'Make ordinary: Old/Diary' });
     const b = await open.boundingBox();
     check(b.height >= (touch ? 44 : 28) && b.x + b.width <= w, `${at}: the button is a full target (${Math.round(b.width)}x${Math.round(b.height)})`);
     check(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${at}: nothing scrolls sideways`);
@@ -41,9 +41,9 @@ async function run(browser, [w, h, touch], scheme) {
     const dialog = p.getByRole('alertdialog');
     await dialog.waitFor(); await shot('2-asked');
     check(asked.length === 0, `${at}: the first press changes nothing`);
-    await dialog.getByRole('button', { name: 'No longer private' }).click();
-    await p.getByText('Old/Diary is an ordinary folder now.').waitFor({ timeout: 4000 });
-    check(asked.join() === 'Old/Diary' && await open.count() === 0 && await box.getByText(LONG, { exact: true }).isVisible(), `${at}: that folder is gone from the list, the other stays`);
+    await dialog.getByRole('button', { name: 'Make ordinary' }).click();
+    await p.getByText('“Old/Diary” is ordinary now.').waitFor({ timeout: 4000 });
+    check(asked.join() === '1' && await open.count() === 0 && await box.getByText(LONG, { exact: true }).isVisible(), `${at}: that folder is gone from the list, the other stays`);
     await box.scrollIntoViewIfNeeded(); await shot('3-done');
   } catch (e) { check(false, `${at}: ${e.message.split('\n')[0]}`); await shot('z-failed'); } finally { await ctx.close(); }
 }

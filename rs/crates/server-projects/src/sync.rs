@@ -59,6 +59,7 @@ const TEXT_EXTENSIONS: [&str; 15] = [
 ];
 const DIARY_STAYS_OUT: &str = "Your Diary folder is never copied into a project.";
 const DIARY_EVERYWHERE: &str = "Your Diary has no folder of its own in this storage, so linked folders are not copied into projects. With WebDAV or Nextcloud you can give it one under Settings, Storage.";
+const DIARY_WAS_HERE: &str = "Your Diary used to be in this storage without a folder that can be set apart, so linked folders are not copied into projects. You can open the storage again under Settings, Storage, Earlier Diary folders.";
 const DIARY_UNREADABLE: &str =
     "Where your Diary is could not be read, so nothing was refreshed. Try again shortly.";
 const BUSY_CODE: &str = "large-document-busy";
@@ -396,6 +397,8 @@ impl Run<'_> {
                 "reason",
                 s(if diary.everywhere() {
                     DIARY_EVERYWHERE
+                } else if diary.everywhere_before() {
+                    DIARY_WAS_HERE
                 } else {
                     DIARY_STAYS_OUT
                 }),
@@ -1794,6 +1797,11 @@ mod tests {
         let skips = skipped(&body);
         assert_eq!(skips[0].get("code").as_str(), Some("diary"));
         assert_eq!(skips[0].get("reason").as_str(), Some(DIARY_EVERYWHERE));
+        // A folder of its own is not enough while the old place is private (#4540).
+        rig.diary = Some(Diary::of("webdav", "Diary").and_former([""]));
+        let (_, body) = rig.sync();
+        assert_eq!(rig.names(), ["root/proj-a/Text/up.md"]);
+        assert_eq!(skipped(&body)[0].get("reason").as_str(), Some(DIARY_WAS_HERE));
         // The way out: a folder of its own.
         rig.diary = Some(Diary::of("webdav", "Diary"));
         rig.sync();

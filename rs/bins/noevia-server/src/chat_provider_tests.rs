@@ -1148,7 +1148,12 @@ fn the_storage_projection_drops_user_information() {
         kind: "nextcloud".into(),
         corpus_root: "Cowork/Diary".into(),
         base_url: "https://qa:secret@qa-files.example/remote.php/dav/files/qa".into(),
-        former_folders: vec!["Alt/Tagebuch".into()],
+        former: vec![server_store::former_diary::Former {
+            id: "1".into(),
+            base: "https://qa-files.example/old".into(),
+            folder: "Tagebuch".into(),
+            shut: vec!["Alt/Tagebuch".into(), "Notiz ".into()],
+        }],
     };
     let p = egress_storage(&s);
     assert_eq!(
@@ -1156,10 +1161,22 @@ fn the_storage_projection_drops_user_information() {
         "https://qa-files.example/remote.php/dav/files/qa"
     );
     assert_eq!(String::from_utf16_lossy(&p.corpus_root), "Cowork/Diary");
+    // Below its own address and below the present one; a name that can't be compared closes storage.
+    let units = |s: &str| s.encode_utf16().collect::<Vec<_>>();
+    let now = "https://qa-files.example/remote.php/dav/files/qa";
     assert_eq!(
         p.former,
-        ["Alt/Tagebuch".encode_utf16().collect::<Vec<_>>()]
+        [
+            (units("https://qa-files.example/old"), units("Tagebuch")),
+            (units(now), units("Alt/Tagebuch")),
+            (units(now), Vec::new()),
+        ]
     );
+    let spaced = server_storage_reads::owner_secret::EgressStorage {
+        corpus_root: "Diary ".into(),
+        ..s
+    };
+    assert!(egress_storage(&spaced).corpus_root.is_empty());
     assert_eq!(
         p.kind.map(|k| String::from_utf16_lossy(&k)),
         Some("nextcloud".into())

@@ -1,5 +1,5 @@
 import { useContext, useEffect, useRef, useState } from 'react';
-import { cancelNextcloud, fetchStorage, findStorageSpace, pollNextcloud, releaseFormerFolder, saveStorage, startNextcloud, testStorage, type StorageConnection, type StorageSaveResult } from '../../shared/api';
+import { cancelNextcloud, fetchStorage, findStorageSpace, pollNextcloud, releaseFormerFolder, saveStorage, startNextcloud, testStorage, type FormerFolder, type StorageConnection, type StorageSaveResult } from '../../shared/api';
 import { AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '../components/ui/alert-dialog';
 import { Button } from '../components/ui/button';
 import { webUrl } from '../lib/safe-url';
@@ -137,7 +137,7 @@ function StorageEditor({ onSaved, pollMs }: { onSaved: (c: StorageConnection) =>
     if (missing()) return;
     setBusy(true);
     try {
-      const saved = await saveStorage({ ...value, secret });
+      const saved = await saveStorage({ ...value, corpusRoot: value.corpusRoot === loaded?.corpusRoot ? value.corpusRoot : value.corpusRoot.trim(), secret });
       setValue(saved); setLoaded(saved); setSecret('');
       setMessage(savedNote(saved, t('account.storage.saved')));
       onSavedRef.current(saved);
@@ -231,18 +231,20 @@ function StorageEditor({ onSaved, pollMs }: { onSaved: (c: StorageConnection) =>
 }
 
 /** Folders that were the Diary folder before (#4540). They stay as private as the Diary until the person says, one by one and asked again, that a
- *  folder is not. The one in use now is left out: it can't stop being private here. */
+ *  folder is not. The server leaves out what the folder in use covers: that can't stop being private here. */
 function FormerFolders({ storage, onChanged }: { storage: StorageConnection; onChanged: (c: StorageConnection) => void }) {
   const t = useT();
-  const [asking, setAsking] = useState('');
+  const [asking, setAsking] = useState<FormerFolder | null>(null);
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState('');
   const [problem, setProblem] = useState('');
-  const folders = (storage.formerFolders ?? []).filter((f) => f !== storage.corpusRoot.replace(/^[/\s]+|[/\s]+$/g, ''));
+  const folders = storage.formerFolders ?? [];
+  const nameOf = (f: FormerFolder | null) => f?.name || t('account.storage.formerTop');
   const release = async () => {
+    if (!asking) return;
     setBusy(true); setProblem('');
-    try { onChanged(await releaseFormerFolder(asking)); setDone(t('account.storage.formerDone', { name: asking })); }
+    try { onChanged(await releaseFormerFolder(asking.id)); setDone(t('account.storage.formerDone', { name: nameOf(asking) })); }
     catch { setProblem(t('account.storage.formerFailed')); } finally { setBusy(false); setOpen(false); }
   };
   if (!folders.length && !done) return null;
@@ -255,8 +257,8 @@ function FormerFolders({ storage, onChanged }: { storage: StorageConnection; onC
         </div>
       )}
       {folders.map((f) => (
-        <Row key={f} label={f}>
-          <Button size="sm" variant="secondary" disabled={busy} aria-label={`${t('account.storage.formerRelease')}: ${f}`} onClick={() => { setDone(''); setProblem(''); setAsking(f); setOpen(true); }}>{t('account.storage.formerRelease')}</Button>
+        <Row key={f.id} label={nameOf(f)} hint={f.all ? t('account.storage.formerAll') : undefined}>
+          <Button size="sm" variant="secondary" disabled={busy} aria-label={`${t('account.storage.formerRelease')}: ${nameOf(f)}`} onClick={() => { setDone(''); setProblem(''); setAsking(f); setOpen(true); }}>{t('account.storage.formerRelease')}</Button>
         </Row>
       ))}
       {done && <p role="status" className="text-xs text-fg-muted">{done}</p>}
@@ -264,7 +266,7 @@ function FormerFolders({ storage, onChanged }: { storage: StorageConnection; onC
       <AlertDialog open={open} onOpenChange={(o) => { if (!o && !busy) setOpen(false); }}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>{t('account.storage.formerAsk', { name: asking })}</AlertDialogTitle>
+            <AlertDialogTitle>{t('account.storage.formerAsk', { name: nameOf(asking) })}</AlertDialogTitle>
             <AlertDialogDescription>{t('account.storage.formerAskHint')}</AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

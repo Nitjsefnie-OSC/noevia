@@ -394,7 +394,8 @@ function createAuth({ dataDir, publicOrigin, rpId, legacyToken = '', legacyCompa
     if (value === undefined) return {};
     try {
       const list = JSON.parse(value);
-      if (Array.isArray(list) && list.every((f) => typeof f === 'string')) return list.length ? { formerFolders: list } : {};
+      const place = (f) => f && typeof f.base === 'string' && typeof f.folder === 'string' && Array.isArray(f.shut) && f.shut.every((s) => typeof s === 'string');
+      if (Array.isArray(list) && list.every(place)) return list.length ? { formerFolders: list } : {};
     } catch { /* damaged: refused below */ }
     return { formerFolders: null };
   }
@@ -422,8 +423,8 @@ function createAuth({ dataDir, publicOrigin, rpId, legacyToken = '', legacyCompa
     },
     // deleteUser is gone (sbstndalton/noevia#2190, #2191 round 9): the Rust front deletes accounts
     // (rust-admin-users.cjs); this process refuses any delete of `users` (rust-auth.cjs).
-    // `formerFolders` (noevia#4540), only when there are any: the folders that were the Diary folder before, as private as it. The Rust front
-    // writes the list (server-store `former_diary_folders`). `null`: it can't be read, so provider-egress.cjs refuses.
+    // `formerFolders` (noevia#4540), only when there are any: the places that were the Diary folder before, as private as it: `base` and `folder`,
+    // and `shut`, the folders each closes below the present address. The Rust front writes the list (server-store `former_diary`). `null`: it can't be read, so provider-egress.cjs refuses.
     getStorage(userId, includeSecret = false) {
       const row = db.prepare('SELECT * FROM storage_connections WHERE user_id=?').get(userId);
       if (!row) return { kind: 'local', baseUrl: '', bucket: '', region: DEFAULT_S3_REGION, username: '', corpusRoot: '' };

@@ -36,17 +36,22 @@ impl Diary {
         }
     }
 
-    /// With the folders that were the Diary folder before. One that names no folder says nothing.
+    /// With what the Diary's former places close below the present address (server-store `Former::shut`). One that names
+    /// no folder closes everything.
     pub fn and_former<'a>(mut self, former: impl IntoIterator<Item = &'a str>) -> Self {
         if let Self::Folders(roots) = &mut self {
             roots.extend(
                 former
                     .into_iter()
-                    .filter_map(normalise)
-                    .filter(|f| !f.is_empty()),
+                    .map(|f| normalise(f).unwrap_or_default()),
             );
         }
         self
+    }
+
+    /// Whether a former place of the Diary closes the whole storage, though the present folder is its own.
+    pub(crate) fn everywhere_before(&self) -> bool {
+        !self.everywhere() && self.roots().iter().any(String::is_empty)
     }
 
     fn roots(&self) -> &[String] {
@@ -364,11 +369,16 @@ mod tests {
 
     #[test]
     fn a_folder_that_was_the_diary_folder_before_is_as_private_as_the_present_one() {
-        let d = Diary::of("webdav", "New").and_former(["Old/Diary", "", "../x"]);
+        let d = Diary::of("webdav", "New").and_former(["Old/Diary"]);
         for p in ["New/a.md", "Old/Diary", "old/diary/2031/a.md"] {
             assert!(d.keeps_out(p) && d.hides(&file(p, "Old")), "{p}");
         }
         assert!(!d.everywhere() && !d.keeps_out("Old/plan.md") && !d.keeps_out("Work/a.md"));
+        for all in ["", "../x"] {
+            let d = Diary::of("webdav", "New").and_former([all]);
+            assert!(d.everywhere_before() && !d.everywhere() && d.keeps_out("Work/a.md"), "{all}");
+        }
+        assert!(!d.everywhere_before());
         // Without a folder of its own the Diary may be anywhere, whatever was before.
         assert!(Diary::of("s3", "").and_former(["Old"]).everywhere());
         assert_eq!(Diary::of("local", "").and_former(["Old"]), Diary::Unknown);

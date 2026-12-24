@@ -317,12 +317,16 @@ async fn prove(dialect: Dialect) {
             call(&app, OWNER, "storage_list_folder", &arguments, false).await
         }
     };
-    former(r#"["QA/sub"]"#);
+    former(r#"[{"id":"1","base":"","folder":"sub","shut":["QA/sub"]}]"#);
     assert!(list("QA/sub").await.error, "{tag}");
     assert!(take_seen(&dav, &mut all).is_empty(), "{tag}");
     assert!(!list("QA").await.error, "{tag}");
     // A list that can't be read closes storage; it never counts as empty.
     take_seen(&dav, &mut all);
+    former(r#"[{"id":"1","base":"","folder":"","shut":[""]}]"#);
+    let closed = list("QA").await;
+    assert_eq!(closed.text, format!("ERROR: {}", storage_tools_call::DIARY_WAS_HERE));
+    assert!(take_seen(&dav, &mut all).is_empty(), "{tag}");
     former("[1");
     assert!(list("QA").await.error, "{tag}");
     assert!(take_seen(&dav, &mut all).is_empty(), "{tag}");

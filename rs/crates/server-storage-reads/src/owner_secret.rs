@@ -3,7 +3,7 @@
 use crate::connection_row::{self, ProjectionError, OWNER_BYTES};
 use crate::protocol::{Connection, Kind};
 use server_auth::{secrets::SecretKeys, Identity, Role};
-use server_store::Store;
+use server_store::{former_diary::Former, Store};
 use zeroize::Zeroizing;
 
 pub const DECRYPTED_BYTES: usize = 65_536;
@@ -49,7 +49,7 @@ impl<'a> OwnerBoundSecretKeys<'a> {
 // No Debug, Clone or serialization of credential-bearing configuration.
 pub struct ProjectedConnection {
     connection: Connection,
-    former_folders: Vec<String>,
+    former: Vec<Former>,
     metadata_kind: String,
     row_present: bool,
     effective_role: Role,
@@ -60,9 +60,22 @@ impl ProjectedConnection {
     pub fn connection(&self) -> &Connection {
         &self.connection
     }
-    /// The folders that were once the Diary folder, still as private as it (noevia#4540).
-    pub fn former_folders(&self) -> &[String] {
-        &self.former_folders
+    /// The folders below this address that a former place of the Diary still closes (noevia#4540). `""`: everything.
+    pub fn shut_folders(&self) -> impl Iterator<Item = &str> {
+        self.former
+            .iter()
+            .flat_map(|f| f.shut.iter().map(String::as_str))
+    }
+    /// The former places the person can open up again. Left out: one that closes nothing the Diary's present folder doesn't.
+    pub fn former_shown(&self) -> impl Iterator<Item = &Former> {
+        let now = path_of(&self.connection.corpus_root);
+        self.former.iter().filter(move |f| {
+            !f.shut.iter().all(|shut| {
+                path_of(shut)
+                    .strip_prefix(now.as_str())
+                    .is_some_and(|rest| now.is_empty() || rest.is_empty() || rest.starts_with('/'))
+            })
+        })
     }
     pub fn effective_role(&self) -> Role {
         self.effective_role
@@ -100,7 +113,7 @@ pub fn project_connection_with(
 ) -> Result<ProjectedConnection, ProjectionError> {
     let bound = OwnerBoundSecretKeys::bind(identity, keys)?;
     let row = connection_row::snapshot(store, &bound.owner)?;
-    let former_folders = connection_row::former_folders(store, &bound.owner)?;
+    let former = connection_row::former_places(store, &bound.owner)?;
     let row_present = row.is_some();
     let metadata_kind = row
         .as_ref()
@@ -145,12 +158,19 @@ pub fn project_connection_with(
     Ok(ProjectedConnection {
         secret_configured: !connection.secret.is_empty(),
         connection,
-        former_folders,
+        former,
         metadata_kind,
         row_present,
         effective_role: bound.role,
         secret_needs_reauth: needs_reauth,
     })
+}
+
+/// A folder as two of them are compared; "" for the top, and for a name that is none.
+fn path_of(folder: &str) -> String {
+    storage_path::safe_relative_path(folder.trim_matches('/'))
+        .unwrap_or_default()
+        .to_lowercase()
 }
 
 /// Node metadata property order; absent rows deliberately omit the two credential flags.
@@ -188,13 +208,22 @@ pub fn metadata_json(projected: &ProjectedConnection) -> String {
             ",\"secretNeedsReauth\":false"
         });
     }
-    if !projected.former_folders.is_empty() {
+    let mut former = projected.former_shown().peekable();
+    if former.peek().is_some() {
         out.push_str(",\"formerFolders\":[");
-        for (index, folder) in projected.former_folders.iter().enumerate() {
+        for (index, f) in former.enumerate() {
             if index != 0 {
                 out.push(',');
             }
-            crate::json::quote_units(&mut out, &folder.encode_utf16().collect::<Vec<_>>());
+            for (start, text) in [("{\"id\":", &f.id), (",\"name\":", &f.folder)] {
+                out.push_str(start);
+                crate::json::quote_units(&mut out, &text.encode_utf16().collect::<Vec<_>>());
+            }
+            out.push_str(if f.shuts_all() {
+                ",\"all\":true}"
+            } else {
+                ",\"all\":false}"
+            });
         }
         out.push(']');
     }
@@ -232,8 +261,8 @@ pub struct EgressStorage {
     pub kind: String,
     pub corpus_root: String,
     pub base_url: String,
-    /// The folders that were once the Diary folder (noevia#4540).
-    pub former_folders: Vec<String>,
+    /// The places that were once the Diary folder (noevia#4540).
+    pub former: Vec<Former>,
 }
 
 pub fn egress_projection(
@@ -242,19 +271,19 @@ pub fn egress_projection(
 ) -> Result<EgressStorage, ProjectionError> {
     let bound = OwnerBoundSecretKeys::bind(identity, None)?;
     let row = connection_row::snapshot(store, &bound.owner)?;
-    let former_folders = connection_row::former_folders(store, &bound.owner)?;
+    let former = connection_row::former_places(store, &bound.owner)?;
     Ok(match row {
         Some(row) => EgressStorage {
             kind: row.kind,
             corpus_root: row.corpus_root,
             base_url: row.base_url,
-            former_folders,
+            former,
         },
         None => EgressStorage {
             kind: "local".into(),
             corpus_root: String::new(),
             base_url: String::new(),
-            former_folders,
+            former,
         },
     })
 }

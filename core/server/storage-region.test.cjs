@@ -77,8 +77,9 @@ test('former Diary folders come with the connection for the guard, and never go 
   const list = (value) => frontRun(root, 'INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)', 'storage:former-diary-folders:u1', value);
   const plain = auth.getStorage('u1');
   assert.equal('formerFolders' in plain, false);
-  list('["Old/Diary"]');
-  assert.deepEqual(auth.getStorage('u1'), { ...plain, formerFolders: ['Old/Diary'] });
+  const place = { id: '1', base: 'https://nas.example/dav', folder: 'Old/Diary', shut: ['Old/Diary'] };
+  list(JSON.stringify([place]));
+  assert.deepEqual(auth.getStorage('u1'), { ...plain, formerFolders: [place] });
   assert.equal('formerFolders' in auth.getStorage('u2'), false, 'another account');
   const requestScope = new AsyncLocalStorage();
   for (const DIARY_TENANT_KEY of ['', 'k'.repeat(64)]) {
@@ -90,7 +91,7 @@ test('former Diary folders come with the connection for the guard, and never go 
     assert.equal('formerFolders' in sent, false);
   }
   // Damaged: the guard gets null and refuses; it is never "none".
-  for (const bad of ['[1', '{}', '[1]']) { list(bad); assert.equal(auth.getStorage('u1').formerFolders, null, bad); }
+  for (const bad of ['[1', '{}', '[1]', '["Old"]', '[{"base":"","folder":"a"}]']) { list(bad); assert.equal(auth.getStorage('u1').formerFolders, null, bad); }
 });
 
 function scopeRegion(headers) {

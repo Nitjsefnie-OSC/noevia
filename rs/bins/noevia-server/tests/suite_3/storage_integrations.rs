@@ -1397,12 +1397,16 @@ async fn put_connection_validates_checks_and_saves() {
         &format!(r#"{{"kind":"local","region":"","userId":"{B}"}}"#),
     )
     .await;
+    let mut body = body;
+    if let Some(id) = body.pointer_mut("/formerFolders/0/id") {
+        *id = "ID".into();
+    }
     assert_eq!(
         (status, body),
         (
             200,
             j(
-                r#"{"kind":"local","baseUrl":"","bucket":"","region":"us-east-1","username":"","corpusRoot":"","secretConfigured":false,"secretNeedsReauth":false,"formerFolders":["Notes"]}"#
+                r#"{"kind":"local","baseUrl":"","bucket":"","region":"us-east-1","username":"","corpusRoot":"","secretConfigured":false,"secretNeedsReauth":false,"formerFolders":[{"id":"ID","name":"Notes","all":false}]}"#
             )
         )
     );
@@ -2534,10 +2538,7 @@ async fn copies_leave_the_projects_when_a_diary_folder_is_chosen_and_at_start_up
     write();
     let (status, saved) = put(f.addr, ADMIN, &save("New")).await;
     assert_eq!(status, 200);
-    assert_eq!(
-        saved["formerFolders"],
-        serde_json::json!(["Elsewhere", "Notes/Diary"])
-    );
+    assert_eq!(names_of(&saved), ["Elsewhere", "Notes/Diary"]);
     assert_eq!(names(), left);
     write();
     noevia_server::source_startup::run(&app).await;
@@ -2546,7 +2547,7 @@ async fn copies_leave_the_projects_when_a_diary_folder_is_chosen_and_at_start_up
     let (_, shown) = raw(f.addr, "GET", CONNECTION, ADMIN, "", b"").await;
     assert_eq!(shown["formerFolders"], saved["formerFolders"]);
     // Only the account itself can say that one is no longer private.
-    let body = r#"{"folder":"Notes/Diary"}"#;
+    let body = &serde_json::json!({"id": saved["formerFolders"][1]["id"]}).to_string();
     assert_eq!(call(f.addr, path, MEMBER, body).await.0, 404);
     assert_eq!(
         raw(f.addr, "POST", path, ADMIN, "", body.as_bytes())
@@ -2557,12 +2558,137 @@ async fn copies_leave_the_projects_when_a_diary_folder_is_chosen_and_at_start_up
     );
     let (status, after) = call(f.addr, path, ADMIN, body).await;
     assert_eq!(status, 200);
-    assert_eq!(after["formerFolders"], serde_json::json!(["Elsewhere"]));
+    assert_eq!(names_of(&after), ["Elsewhere"]);
     assert!(after.get("secret").is_none());
     assert_eq!(call(f.addr, path, ADMIN, body).await.0, 404);
     write();
     assert_eq!(put(f.addr, ADMIN, &save("New")).await.0, 200);
     assert_eq!(names().len(), 3, "an ordinary folder now");
+}
+
+fn names_of(saved: &serde_json::Value) -> Vec<&str> {
+    let list = saved["formerFolders"].as_array();
+    list.map(|l| l.iter().map(|f| f["name"].as_str().unwrap()).collect())
+        .unwrap_or_default()
+}
+
+/// What the cloud guard says to a read of `path`, with the connection as it is stored.
+fn cloud_refuses(dir: &std::path::Path, path: &str) -> bool {
+    let units = |s: &str| s.encode_utf16().collect::<Vec<u16>>();
+    let db = Connection::open(dir.join("cowork.db")).unwrap();
+    let (base, root): (String, String) = db
+        .query_row(
+            "SELECT base_url,corpus_root FROM storage_connections WHERE user_id=?1",
+            [A],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    let list: Option<String> = db
+        .query_row(
+            "SELECT value FROM settings WHERE key=?1",
+            [format!("storage:former-diary-folders:{A}")],
+            |r| r.get(0),
+        )
+        .ok();
+    let former = list.map_or(Vec::new(), |text| {
+        serde_json::from_str::<Vec<serde_json::Value>>(&text)
+            .unwrap()
+            .iter()
+            .map(|f| server_store::former_diary::Former {
+                id: String::new(),
+                base: f["base"].as_str().unwrap().into(),
+                folder: f["folder"].as_str().unwrap().into(),
+                shut: f["shut"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|s| s.as_str().unwrap().into())
+                    .collect(),
+            })
+            .collect()
+    });
+    let storage =
+        noevia_server::chat_provider::egress_storage(&server_storage_reads::owner_secret::EgressStorage {
+            kind: "webdav".into(),
+            corpus_root: root,
+            base_url: base,
+            former,
+        });
+    let provider = provider_egress::Provider {
+        kind: Some(units("openai")),
+        external: true,
+        base_url: units("https://api.example.com/v1"),
+        label: units("Cloud"),
+    };
+    let args = prompt_framing::json::Value::Str(units(&format!(r#"{{"path":"{path}"}}"#)));
+    provider_egress::tool_refusal(Some(&provider), &units("nc_webdav_read_file"), &args, Some(&storage)).is_some()
+}
+
+/// noevia#4540, from the review: the Diary at the top of the storage, and an address that moves on the same server.
+#[tokio::test]
+async fn what_the_diary_leaves_stays_closed_wherever_it_was() {
+    const HOME: &str = "/remote.php/dav/files/alice";
+    for (then, was, next, is, all, entry) in [
+        (HOME, "", HOME, "New", true, "2031-01.md"),
+        (HOME, "Notes/Diary", HOME, "New", false, "Notes/Diary/a.md"),
+        (HOME, "Notes/Diary", "/remote.php/dav/files/alice/Notes", "New", false, "Notes/Diary/a.md"),
+        ("/remote.php/dav/files/alice/Notes", "Diary", HOME, "New", false, "Notes/Diary/a.md"),
+        ("/remote.php/dav/files/alice/Notes", "Diary", HOME, "Diary", false, "Notes/Diary/a.md"),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let _db = seed(d.path());
+        let dav = upstream(false).await;
+        dav.set(|_: &Seen| now(reply("207 Multi-Status", "", "")));
+        let f = front(d.path()).await;
+        let save = |base: &str, root: &str| {
+            serde_json::json!({"kind":"webdav","baseUrl":format!("{}{base}", dav.base("http")),
+                "username":"alice","secret":"synthetic-secret","corpusRoot":root})
+            .to_string()
+        };
+        let tag = format!("{then} {was:?} -> {next} {is:?}");
+        assert_eq!(put(f.addr, ADMIN, &save(then, was)).await.0, 200, "{tag}");
+        assert!(cloud_refuses(d.path(), entry), "{tag}: while it is there");
+        let (status, saved) = put(f.addr, ADMIN, &save(next, is)).await;
+        assert_eq!(status, 200, "{tag}");
+        assert!(cloud_refuses(d.path(), entry), "{tag}: afterwards");
+        assert_eq!(names_of(&saved), [was], "{tag}");
+        assert_eq!(saved["formerFolders"][0]["all"], all, "{tag}");
+        let body = serde_json::json!({"id": saved["formerFolders"][0]["id"]}).to_string();
+        let path = "/api/integrations/storage/former-folder";
+        assert_eq!(call(f.addr, path, ADMIN, &body).await.0, 200, "{tag}");
+        assert!(!cloud_refuses(d.path(), entry), "{tag}: released");
+    }
+}
+
+/// noevia#4540: the shared admin token may change the connection, but not say what is private to the person.
+#[tokio::test]
+async fn the_shared_token_does_not_release_a_former_folder() {
+    let d = tempfile::tempdir().unwrap();
+    let db = seed(d.path());
+    save_row(&db, A, "webdav", "http://127.0.0.1:9/dav", "", "s");
+    let list = r#"[{"id":"7","base":"http://127.0.0.1:9/dav","folder":"Old","shut":["Old"]}]"#;
+    db.execute(
+        "INSERT INTO settings(key,value) VALUES(?1,?2)",
+        [format!("storage:former-diary-folders:{A}").as_str(), list],
+    )
+    .unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let env = HashMap::from([
+        ("NOEVIA_LEGACY_UPSTREAM", "http://127.0.0.1:9".to_string()),
+        ("UI_DATA_DIR", d.path().display().to_string()),
+        ("PUBLIC_ORIGIN", format!("http://{addr}")),
+        ("UI_AUTH_TOKEN", "synthetic-legacy-admin-token".to_string()),
+        ("LEGACY_AUTH_COMPAT", "true".to_string()),
+    ]);
+    let app = App::new(Config::from_lookup(|k| env.get(k).cloned()).unwrap());
+    tokio::spawn(serve(listener, app, Limits::default(), std::future::pending::<()>()));
+    let token = format!("Origin: http://{addr}\r\nAuthorization: Bearer synthetic-legacy-admin-token\r\n");
+    let path = "/api/integrations/storage/former-folder";
+    let (status, _) = raw(addr, "POST", path, "", &token, br#"{"id":"7"}"#).await;
+    assert_eq!(status, 403);
+    let (status, seen) = raw(addr, "GET", CONNECTION, "", &token, b"").await;
+    assert_eq!((status, names_of(&seen)), (200, vec!["Old"]), "it is signed in, and the folder is still listed");
 }
 
 /// noevia#4578: a folder the path rule refuses would be saved as no folder at all.
@@ -2580,11 +2706,15 @@ async fn a_mistyped_diary_folder_is_refused_and_changes_nothing() {
     };
     assert_eq!(put(f.addr, ADMIN, &save("Notes/Diary")).await.0, 200);
     let before = row(&db, A);
-    for root in [".", "..", "./Diary", "a/../b", "\\", " /Diary"] {
+    for root in [".", "..", "./Diary", "a/../b", "\\", " /Diary", "Diary ", "Notes /Diary"] {
         let (status, body) = put(f.addr, ADMIN, &save(root)).await;
         assert_eq!(status, 400, "{root:?}");
         assert_eq!(body["code"], "storageFolderRefused", "{root:?}");
         assert_eq!(row(&db, A), before, "{root:?}");
+        // The sign-in trims what was typed, so a space at its end is none.
+        if root == "Diary " {
+            continue;
+        }
         let poll = serde_json::json!({"flowId":"none","corpusRoot":root}).to_string();
         let (status, body) = call(
             f.addr,
@@ -2598,6 +2728,12 @@ async fn a_mistyped_diary_folder_is_refused_and_changes_nothing() {
             (400, Some("storageFolderRefused"))
         );
     }
+    // One saved by an earlier version stays closed, and its password can still be changed.
+    db.execute("UPDATE storage_connections SET corpus_root='Diary '", []).unwrap();
+    assert!(cloud_refuses(d.path(), "Diary /a.md"));
+    assert_eq!(put(f.addr, ADMIN, &save("Diary ")).await.0, 200);
+    assert_eq!(put(f.addr, ADMIN, &save("New")).await.0, 200);
+    assert!(cloud_refuses(d.path(), "Diary /a.md"), "and afterwards");
     // No folder is a choice, and one with slashes around it is a folder.
     for root in ["", "/", "/Notes/Diary/"] {
         assert_eq!(put(f.addr, ADMIN, &save(root)).await.0, 200, "{root:?}");

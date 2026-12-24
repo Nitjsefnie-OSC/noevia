@@ -1245,7 +1245,9 @@ fn several_private_folders_are_each_left_alone() {
     // One that names no folder closes everything.
     let list = parse(LIST_FOLDER, r#"{"path":"Notes"}"#).unwrap();
     let mut fake = tree();
-    assert!(run_beside(&list, &connection(), &mut fake, &["Diary", ""]).is_err());
+    for odd in ["", "Diary ", "Notes /Diary"] {
+        assert!(run_beside(&list, &connection(), &mut fake, &["New", odd]).is_err(), "{odd:?}");
+    }
     assert!(fake.requests.is_empty());
 }
 

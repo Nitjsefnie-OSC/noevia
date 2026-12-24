@@ -250,9 +250,13 @@ function toolRefusal(args, { wasmLoader = defaultLoader } = {}) {
     return `ERROR: ${name} is not available with ${label}: Diary content is never sent to an external provider.`;
   }
   const now = storageProjection(storage);
-  // Folders that were the Diary folder before are as private as the present one (noevia#4540). A list that can't be read (null) refuses.
+  // Places that were the Diary folder before are as private as the present one (noevia#4540): below the address each had, and what each closes
+  // below the present one. A list that can't be read (null) refuses.
   const former = storage && storage.formerFolders !== undefined ? storage.formerFolders : [];
-  const places = Array.isArray(former) ? [now, ...former.map((folder) => ({ ...now, corpusRoot: String(folder) }))] : [];
+  const places = (Array.isArray(former) ? [now, ...former.flatMap((f) => [{ ...now, corpusRoot: f.folder, baseUrl: withoutUserinfo(f.base) },
+    ...f.shut.map((folder) => ({ ...now, corpusRoot: folder }))])] : [])
+    // A name with a space at its end can't be compared: no folder, which refuses (noevia#4578).
+    .map((place) => (place && /(^|[/\\])\s|\s([/\\]|$)/.test(place.corpusRoot) ? { ...place, corpusRoot: '' } : place));
   const asked = places.map((place) => ask(wasmLoader, (m) => m.providerEgressToolRefusal(projected, name,
     typeof rawArgs === 'string' ? rawArgs : rawArgs || {}, place)));
   if (asked.length && asked.every(Boolean)) return asked.map((port) => port.refusal).find(Boolean) ?? null;

@@ -665,46 +665,67 @@ fn a_replaced_diary_folder_stays_on_the_accounts_list_until_it_is_released() {
     let (dir, node) = node_db();
     let w = Writer::open(dir.path(), RustAuth::owned()).unwrap();
     let cap = RustStorageIntegrations::owned();
-    let save = |user: &str, kind: &str, root: &str| {
+    let save_at = |user: &str, kind: &str, base: &str, root: &str| {
         w.write(|tx| {
-            tx.save_storage_connection(cap, user, kind, "", "", "", "", "", root, 5)?;
+            tx.save_storage_connection(cap, user, kind, base, "", "", "", "", root, 5)?;
             Ok(())
         })
     };
-    let list = |user: &str| w.read(|r| former_diary_folders(r, user));
-    let none: Vec<String> = Vec::new();
+    const NAS: &str = "https://nas.example/dav";
+    let save = |user: &str, kind: &str, root: &str| save_at(user, kind, NAS, root);
+    let raw = |user: &str| w.read(|r| former_diary_folders(r, user));
+    let list = |user: &str| -> Vec<(String, Vec<String>)> {
+        let all = raw(user).unwrap();
+        all.into_iter().map(|f| (f.folder, f.shut)).collect()
+    };
+    let named = |names: &[&str]| -> Vec<(String, Vec<String>)> {
+        names.iter().map(|n| ((*n).to_owned(), vec![(*n).to_owned()])).collect()
+    };
     save("u1", "webdav", "/Old/Diary/").unwrap();
-    assert_eq!(list("u1").unwrap(), none);
+    assert_eq!(list("u1"), []);
     save("u1", "webdav", "Old/Diary").unwrap();
-    assert_eq!(list("u1").unwrap(), none, "the same folder");
+    assert_eq!(list("u1"), [], "the same folder");
     save("u1", "nextcloud", "New").unwrap();
-    save("u1", "local", "").unwrap();
+    save_at("u1", "local", "", "").unwrap();
     save("u1", "s3", "notes").unwrap();
     save("u1", "webdav", "Third").unwrap();
     save("u1", "webdav", "New").unwrap();
     save("u1", "webdav", "Third").unwrap();
-    assert_eq!(list("u1").unwrap(), ["Old/Diary", "New", "Third"]);
-    assert_eq!(list("u2").unwrap(), none, "another account");
-    let release = |user: &str, folder: &str| {
-        w.write(|tx| tx.release_former_diary_folder(cap, user, folder))
+    assert_eq!(list("u1"), named(&["Old/Diary", "New", "Third"]));
+    assert_eq!(list("u2"), [], "another account");
+    // The address moves down a folder and up again: the list follows it.
+    save_at("u1", "webdav", "https://nas.example/dav/Old", "Third").unwrap();
+    assert_eq!(list("u1")[0], ("Old/Diary".into(), vec!["Diary".into()]));
+    save("u1", "webdav", "Third").unwrap();
+    assert_eq!(list("u1")[..3], named(&["Old/Diary", "New", "Third"]));
+    assert_eq!(list("u1")[3], ("Third".into(), vec!["Old/Third".into()]));
+    // The top of the storage is a place too, and closes all of it.
+    save("u1", "webdav", "").unwrap();
+    save("u1", "webdav", "Third").unwrap();
+    assert_eq!(list("u1")[4], (String::new(), vec![String::new()]));
+    let id = |user: &str, at: usize| raw(user).unwrap()[at].id.clone();
+    let release = |user: &str, id: &str| {
+        w.write(|tx| tx.release_former_diary_folder(cap, user, id))
             .unwrap()
     };
-    assert!(!release("u2", "New") && !release("u1", "Old"));
-    assert!(release("u1", "New/") && release("u1", "Third"));
-    assert_eq!(list("u1").unwrap(), ["Old/Diary"]);
+    assert!(!release("u2", &id("u1", 1)) && !release("u1", "Old/Diary"));
+    for _ in 0..4 {
+        assert!(release("u1", &id("u1", 1)));
+    }
+    assert_eq!(list("u1"), named(&["Old/Diary"]));
     // A save that is undone leaves the list as it was.
     let undone: Result<(), StoreError> = w.write(|tx| {
-        tx.save_storage_connection(cap, "u1", "webdav", "", "", "", "", "", "Fourth", 6)?;
+        tx.save_storage_connection(cap, "u1", "webdav", NAS, "", "", "", "", "Fourth", 6)?;
         Err(StoreError::Poisoned)
     });
     assert!(undone.is_err());
-    assert_eq!(list("u1").unwrap(), ["Old/Diary"]);
+    assert_eq!(list("u1"), named(&["Old/Diary"]));
     // A list that can't be read is never "none": nothing is saved over it.
     node.execute_batch(
         "UPDATE settings SET value='[1' WHERE key='storage:former-diary-folders:u1'",
     )
     .unwrap();
-    assert!(list("u1").is_err() && save("u1", "webdav", "Fifth").is_err());
+    assert!(raw("u1").is_err() && save("u1", "webdav", "Fifth").is_err());
     let root: String = node
         .query_row(
             "SELECT corpus_root FROM storage_connections WHERE user_id='u1'",
