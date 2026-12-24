@@ -1314,6 +1314,7 @@ export const SV_SE: Catalogue = {
   'chat.paused.declined': "Inget ändrades: Du avvisade {tools}.",
   'chat.paused.declinedNone': "Inget ändrades.",
   'chat.paused.unanswered': "Inget ändrades: Tiden gick ut innan du svarade. Inte kört: {tools}.",
+  'chat.paused.withdrawn': "Inget ändrades: Sidan stängdes eller laddades om innan du svarade. Inte kört: {tools}.",
   'chat.paused.approved': "Svaret slutade efter steget du godkände, eftersom sidan stängdes eller laddades om. Resultatet står ovanför.",
   'chat.paused.approvedApplied.one': "{count} ändring sparades. Svaret slutade där, eftersom sidan stängdes eller laddades om.",
   'chat.paused.approvedApplied.other': "{count} ändringar sparades. Svaret slutade där, eftersom sidan stängdes eller laddades om.",

@@ -166,10 +166,11 @@ export interface TurnBranch {
 /** Why a reply ended before a final answer, and how many changes it had already saved (#658).
  *  'declined' (#666): the person declined a write on its approval card, so the reply ended with
  *  no model text; `declined` names the tools they declined. 'unanswered' (#2968): the page had gone and
- *  nobody answered the card in time;  `declined` names the tools that did not run. 'approved': the page had gone, the approved step
+ *  nobody answered the card in time;  `declined` names the tools that did not run.
+ *  'withdrawn': the page had gone and the card could not stay open; the same names. 'approved': the page had gone, the approved step
  *  ran, and the reply ended there. */
 export interface ReplyPause {
-  reason: 'supervision' | 'stopped' | 'declined' | 'unanswered' | 'approved' | 'sensitive';
+  reason: 'supervision' | 'stopped' | 'declined' | 'unanswered' | 'withdrawn' | 'approved' | 'sensitive';
   applied: number;
   declined?: string[];
 }

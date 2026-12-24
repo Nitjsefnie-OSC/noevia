@@ -1314,6 +1314,7 @@ export const NL_NL: Catalogue = {
   'chat.paused.declined': "Er is niets gewijzigd: je hebt {tools} geweigerd.",
   'chat.paused.declinedNone': "Er is niets gewijzigd.",
   'chat.paused.unanswered': "Er is niets gewijzigd: de tijd was om voordat je antwoordde. Niet uitgevoerd: {tools}.",
+  'chat.paused.withdrawn': "Er is niets gewijzigd: de pagina werd gesloten of opnieuw geladen voordat je antwoordde. Niet uitgevoerd: {tools}.",
   'chat.paused.approved': "Het antwoord stopte na de stap die je goedkeurde, omdat de pagina werd gesloten of opnieuw geladen. Het resultaat staat hierboven.",
   'chat.paused.approvedApplied.one': "{count} wijziging is opgeslagen. Het antwoord stopte daar, omdat de pagina werd gesloten of opnieuw geladen.",
   'chat.paused.approvedApplied.other': "{count} wijzigingen zijn opgeslagen. Het antwoord stopte daar, omdat de pagina werd gesloten of opnieuw geladen.",

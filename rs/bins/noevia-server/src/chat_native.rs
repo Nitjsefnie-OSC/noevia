@@ -2178,7 +2178,8 @@ impl FrontHost {
     /// timeout, so a reloaded or another tab can answer it. Approved while the transcript still ends with this
     /// turn's user message at the position it had when the turn started, the turn runs that one call ([`Self::hold`] until then) and ends.
     /// Declined, or unanswered until the card ran out, the reply ends saying that (#2968). A Stop or a newer message in the chat
-    /// ends it as stopped. None of these writes anything.
+    /// ends it as stopped. None of these writes anything. A turn that doesn't know its place in the chat keeps no card open: the
+    /// reply ends saying that nothing was changed ("withdrawn").
     async fn wait_after_leaving(
         &self,
         id: &str,
@@ -2189,6 +2190,14 @@ impl FrontHost {
             self.approvals.cancel(&self.user, id);
             return "aborted".into();
         };
+        // The turn started before its own message was saved (it answers a question card, say), so it never knew its place in
+        // the chat and a yes would have nothing to be held against: it would run nothing. No card is kept open for that.
+        if at.is_none() {
+            drop(wait);
+            self.approvals.cancel(&self.user, id);
+            let stopped = self.detach.as_ref().is_some_and(|d| d.stopped());
+            return if stopped { "aborted" } else { "withdrawn" }.into();
+        }
         self.hold.send_replace(true);
         let CardAnswer {
             outcome: answer,
@@ -2216,9 +2225,7 @@ impl FrontHost {
                 self.approved_at.store(accepted, Ordering::SeqCst);
                 return answer;
             }
-            // Nothing runs, so a turn that started before its own message was saved may say it too: the reply is only
-            // appended behind that message anyway.
-            if refused && now.is_some() && (last || at.is_none()) && mark.latest() {
+            if refused && last {
                 self.hold.send_replace(false);
                 return answer;
             }

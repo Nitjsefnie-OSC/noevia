@@ -1314,6 +1314,7 @@ export const DE_DE: Catalogue = {
   'chat.paused.declined': "Es wurde nichts geändert: Du hast {tools} abgelehnt.",
   'chat.paused.declinedNone': "Es wurde nichts geändert.",
   'chat.paused.unanswered': "Es wurde nichts geändert: Die Zeit ist abgelaufen, bevor du geantwortet hast. Nicht ausgeführt: {tools}.",
+  'chat.paused.withdrawn': "Es wurde nichts geändert: Die Seite wurde geschlossen oder neu geladen, bevor du geantwortet hast. Nicht ausgeführt: {tools}.",
   'chat.paused.approved': "Die Antwort endete nach dem Schritt, den du genehmigt hast, weil die Seite geschlossen oder neu geladen wurde. Das Ergebnis steht oben.",
   'chat.paused.approvedApplied.one': "{count} Änderung wurde gespeichert. Die Antwort endete dort, weil die Seite geschlossen oder neu geladen wurde.",
   'chat.paused.approvedApplied.other': "{count} Änderungen wurden gespeichert. Die Antwort endete dort, weil die Seite geschlossen oder neu geladen wurde.",

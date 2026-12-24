@@ -1314,6 +1314,7 @@ export const IT_IT: Catalogue = {
   'chat.paused.declined': "Non è stato modificato nulla: hai rifiutato {tools}.",
   'chat.paused.declinedNone': "Non è stato modificato nulla.",
   'chat.paused.unanswered': "Non è stato modificato nulla: il tempo è scaduto prima della tua risposta. Non eseguito: {tools}.",
+  'chat.paused.withdrawn': "Non è stato modificato nulla: la pagina è stata chiusa o ricaricata prima della tua risposta. Non eseguito: {tools}.",
   'chat.paused.approved': "La risposta è terminata dopo il passaggio che hai approvato, perché la pagina è stata chiusa o ricaricata. Il risultato è qui sopra.",
   'chat.paused.approvedApplied.one': "È stata salvata {count} modifica. La risposta è terminata lì, perché la pagina è stata chiusa o ricaricata.",
   'chat.paused.approvedApplied.other': "Sono state salvate {count} modifiche. La risposta è terminata lì, perché la pagina è stata chiusa o ricaricata.",

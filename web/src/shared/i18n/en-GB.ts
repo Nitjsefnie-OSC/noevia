@@ -1326,6 +1326,7 @@ export const EN_GB = {
   'chat.paused.declined': "No change was made: you declined {tools}.",
   'chat.paused.declinedNone': "No change was made.",
   'chat.paused.unanswered': "No change was made: time ran out before you answered. Not run: {tools}.",
+  'chat.paused.withdrawn': "No change was made: the page was closed or reloaded before you answered. Not run: {tools}.",
   'chat.paused.approved': "The reply ended after the step you approved, because the page was closed or reloaded. The step's result is above.",
   'chat.paused.approvedApplied.one': "{count} change was saved. The reply ended there, because the page was closed or reloaded.",
   'chat.paused.approvedApplied.other': "{count} changes were saved. The reply ended there, because the page was closed or reloaded.",

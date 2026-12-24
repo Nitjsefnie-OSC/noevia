@@ -163,6 +163,8 @@ enum Paused {
     Unanswered {
         applied: f64,
         declined: Vec<String>,
+        /// Not out of time: the card could not stay open once the client had left.
+        withdrawn: bool,
     },
     /// #2968: the client had left, the one call its card asked for was approved and has run, and no model round follows.
     Approved,
@@ -174,6 +176,11 @@ impl Paused {
     fn to_value(&self) -> JValue {
         let (reason, applied) = match self {
             Paused::Declined { applied, .. } => ("declined", applied),
+            Paused::Unanswered {
+                applied,
+                withdrawn: true,
+                ..
+            } => ("withdrawn", applied),
             Paused::Unanswered { applied, .. } => ("unanswered", applied),
             // The record counts its own changes ([`TurnRecord::assistant_entry`]).
             Paused::Approved => ("approved", &0.0),
@@ -861,7 +868,7 @@ fn paused_of(ev: &JValue) -> Paused {
         .filter(|x| x.is_finite() && x.fract() == 0.0 && *x >= 0.0)
         .unwrap_or(0.0);
     match ev.get("reason").as_str() {
-        Some(reason @ ("declined" | "unanswered")) => {
+        Some(reason @ ("declined" | "unanswered" | "withdrawn")) => {
             let mut declined: Vec<String> = Vec::new();
             let list = match ev.get("declined") {
                 JValue::Arr(items) => items.as_slice(),
@@ -880,7 +887,11 @@ fn paused_of(ev: &JValue) -> Paused {
             if reason == "declined" {
                 Paused::Declined { applied, declined }
             } else {
-                Paused::Unanswered { applied, declined }
+                Paused::Unanswered {
+                    applied,
+                    declined,
+                    withdrawn: reason == "withdrawn",
+                }
             }
         }
         Some("approved") => Paused::Approved,
