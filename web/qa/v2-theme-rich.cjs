@@ -68,6 +68,9 @@ const PENDING = [{ id: 'qa-ap-1', kind: 'write', card: { id: 'qa-ap-1', name: 'w
               check((await look()).glow === 'none', `${at}: none with ${name}`);
             }
             await cdp.send('Emulation.setEmulatedMedia', { features: [] });
+            await p.locator('.composer textarea').fill('');
+            check((await look()).glow === 'none', `${at}: out while there is nothing to send`);
+            await p.locator('.composer textarea').fill('Great');
             await p.evaluate(() => document.querySelector('.composer [data-control="send"]').classList.add('stop'));
             check((await look()).glow === 'none', `${at}: out while Stop shows`);
           }
@@ -99,6 +102,13 @@ const PENDING = [{ id: 'qa-ap-1', kind: 'write', card: { id: 'qa-ap-1', name: 'w
       await ctx.close();
     }
     if (SHOTS) {
+      // One tall picture for a phone: the lower part of the chat, today beside richer, three themes, dark and light.
+      const img = (name) => `<div class="c"><img src="data:image/png;base64,${fs.readFileSync(file(name)).toString('base64')}"></div>`;
+      const rows = THEMES.map(([id, label]) => `<h2>${label}</h2>${['dark', 'light'].map((m) => `<div class="r">${['before', 'after'].map((s) => img(`chat-${id}-390-${m}-${s}`)).join('')}</div>`).join('')}`).join('');
+      const tall = await browser.newPage({ viewport: { width: 828, height: 1000 }, deviceScaleFactor: 2 });
+      await tall.setContent(`<style>body{margin:0;padding:16px;background:#777;font:600 22px system-ui,sans-serif;color:#000}h2{font-size:30px;margin:28px 0 10px}.r{display:flex;gap:16px;margin-bottom:16px}.c{width:390px;height:470px;overflow:hidden;border-radius:14px;position:relative}.c img{width:390px;position:absolute;bottom:0}</style><div class="r"><div style="width:390px">Today</div><div>Richer colors</div></div>${rows}`);
+      await tall.screenshot({ path: file('PHONE-SHEET'), fullPage: true });
+      await tall.close();
       const pic = (name) => `data:image/png;base64,${fs.readFileSync(file(name)).toString('base64')}`;
       for (const [preset, label] of THEMES) {
         const cols = [['dark', 'before', 'Dark, today'], ['dark', 'after', 'Dark, richer'], ['light', 'before', 'Light, today'], ['light', 'after', 'Light, richer']];

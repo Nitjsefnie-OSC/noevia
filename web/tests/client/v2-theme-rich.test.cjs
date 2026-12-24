@@ -78,10 +78,10 @@ test('no richer theme sets a warning, danger or success colour, and the approval
   }
 });
 
-test('the glow: 160px at most, inside the message box, 12% and 8%, none for Terracotta, still, out while Stop shows or the glow is off, none with less transparency or forced colours', () => {
+test('the glow: 160px at most, inside the message box, 12% and 8%, none for Terracotta, still, only with something to send, never behind Stop, out when the glow is off, none with less transparency or forced colours', () => {
   const rule = css.match(/\n([^{}\n]*\.composer[^{}\n]*) \{\s*background-image: (radial-gradient[^;]+);\s*\}/);
   assert.ok(rule, 'one rule draws it');
-  assert.match(rule[1], /^:root\[data-rich\]:not\(\[data-ambient="off"\]\) \.composer:has\(\[data-control="send"\]\):not\(:has\(\.stop\)\)$/);
+  assert.match(rule[1], /^:root\[data-rich\]:not\(\[data-ambient="off"\]\) \.composer:has\(\[data-control="send"\]:enabled\):not\(:has\(\.stop\)\)$/);
   assert.ok(Number(rule[2].match(/circle (\d+)px/)[1]) <= 160);
   assert.match(rule[2], /transparent 100%\)$/);
   assert.doesNotMatch(rule[0], /animation|transition/);
