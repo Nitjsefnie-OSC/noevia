@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import { ArrowLeftRight, RotateCcw } from 'lucide-react';
 import { Button } from '../components/ui/button';
 import { PRESETS, type Appearance, type Look, type useTheme } from './theme';
+import type { useColorSource } from './color-source';
+import { formatList } from '../i18n/format';
 import '../i18n/settings';
 import { useT, type V2Key } from '../i18n';
 
@@ -10,7 +12,7 @@ const SLOP_PX = 8;
 
 /** The themes. A tap picks one. Holding one shows the whole app in it until you let go; Compare does the same for the theme you had before, so there is a way
  *  that needs no secret gesture. Nothing is saved by looking. */
-export function ThemePicker({ themeState }: { themeState: ReturnType<typeof useTheme> }) {
+export function ThemePicker({ themeState, colors }: { themeState: ReturnType<typeof useTheme>; colors: ReturnType<typeof useColorSource> }) {
   const t = useT();
   const { appearance, setAppearance, mode, peek } = themeState;
   const [before, setBefore] = useState<Look | null>(null);
@@ -35,20 +37,30 @@ export function ThemePicker({ themeState }: { themeState: ReturnType<typeof useT
   const pick = (preset: Appearance['preset']) => {
     if (swallowClick.current) { swallowClick.current = false; return; } // the end of a hold, not a tap
     peek(null); setComparing(false);
-    if (appearance.custom === null && appearance.preset === preset) return;
-    setBefore({ preset: appearance.preset, custom: appearance.custom });
+    if (appearance.custom === null && appearance.preset === preset && !colors.setting.length) return;
+    setBefore(colors.take());
     setAppearance({ ...appearance, preset, custom: null });
   };
-  const changed = before !== null && (before.preset !== appearance.preset || before.custom !== null) && appearance.custom === null;
+  const changed = before !== null && (before.preset !== appearance.preset || before.custom !== null || (!!before.modColors && !!colors.off)) && appearance.custom === null;
 
   const nameOf = (preset: Appearance['preset']) => t(`settings.preset.${preset}` as V2Key);
   // The outline is on the theme you see, the check on the one that is saved.
   const looking: Look | null = held ? { preset: held, custom: null } : comparing ? before : null;
-  const seen = looking ?? appearance;
-  const line = !looking ? t('settings.theme.hint') : looking.custom ? t('settings.theme.showingBefore') : t('settings.theme.showing', { name: nameOf(looking.preset) });
+  const seen = looking ? (looking.modColors ? null : looking) : colors.setting.length ? null : appearance; // with a change's colours on screen, no theme is
+  const line = !looking ? t('settings.theme.hint') : looking.custom || looking.modColors ? t('settings.theme.showingBefore') : t('settings.theme.showing', { name: nameOf(looking.preset) });
 
   return (
     <div className="flex flex-col gap-3">
+      {(colors.setting.length > 0 || colors.off) && (
+        <div role="status" data-theme-mod={colors.setting.length > 0 ? 'on' : 'off'} className="-mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-fg">
+          <span className="min-w-0 wrap-anywhere">{t(colors.setting.length > 0 ? 'settings.theme.modSets' : 'settings.theme.modOff', { name: formatList((colors.setting.length > 0 ? colors.setting : colors.off!.names).map((n) => `“${n}”`), t.locale) })}</span>
+          {colors.setting.length === 0 && (
+            <Button type="button" size="sm" variant="ghost" className="pointer-coarse:min-h-touch" data-theme-mod-undo="" onClick={() => { peek(null); setComparing(false); setBefore(null); colors.undo(); }}>
+              <RotateCcw aria-hidden strokeWidth={1.75} /> {t('settings.mods.undo')}
+            </Button>
+          )}
+        </div>
+      )}
       <p role="status" data-theme-line="" className="-mt-2 help">{line}</p>
       <div className="preset-grid">
         {PRESETS.map((p) => (
@@ -57,7 +69,7 @@ export function ThemePicker({ themeState }: { themeState: ReturnType<typeof useT
             type="button"
             aria-pressed={appearance.custom === null && appearance.preset === p.id}
             data-held={held === p.id || undefined}
-            data-shown={(seen.custom === null && seen.preset === p.id) || undefined}
+            data-shown={(seen !== null && seen.custom === null && seen.preset === p.id) || undefined}
             className="swatch hold-to-see"
             onClick={() => pick(p.id)}
             onContextMenu={(e) => { if (hold.current) e.preventDefault(); }}
@@ -99,9 +111,9 @@ export function ThemePicker({ themeState }: { themeState: ReturnType<typeof useT
             onClick={() => { peek(comparing ? null : before); setComparing(!comparing); }}>
             <ArrowLeftRight aria-hidden strokeWidth={1.75} /> {comparing ? t('settings.theme.show', { name: nameOf(appearance.preset) }) : t('settings.theme.compare')}
           </Button>
-          <Button type="button" size="sm" variant="ghost" className="pointer-coarse:min-h-touch" onClick={() => { peek(null); setComparing(false); setAppearance({ ...appearance, ...before }); setBefore(null); }}>
+          {!colors.off && <Button type="button" size="sm" variant="ghost" className="pointer-coarse:min-h-touch" onClick={() => { peek(null); setComparing(false); setAppearance({ ...appearance, preset: before.preset, custom: before.custom }); setBefore(null); }}>
             <RotateCcw aria-hidden strokeWidth={1.75} /> {t('settings.mods.undo')}
-          </Button>
+          </Button>}
         </div>
       )}
     </div>

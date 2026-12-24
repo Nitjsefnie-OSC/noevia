@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Playwright check + pictures of the small light (at Send, or at the shield while an approval waits) and of fresh ink (the newest words of a reply cool to
-// the text colour), on the four themes that have a light. 390 and 1440, true black and light. Synthetic data.
+// the text colour), on five of the ten themes. 390 and 1440, true black and light. Synthetic data.
 //   npm run build && QA_SHOTS=<dir> node qa/v2-soft-light.cjs
 'use strict';
 const path = require('node:path');
@@ -47,7 +47,7 @@ const PENDING = [{ id: 'qa-ap-1', kind: 'write', card: { id: 'qa-ap-1', name: 'w
         check(!(await light('.composer')), `${at}: dark while there is nothing to send`);
         await p.locator('.composer textarea').fill('And in winter?');
         await p.waitForTimeout(350);
-        check((await light('.composer')) === (preset !== 'slate'), `${at}: ${preset === 'slate' ? 'a theme without a light stays without' : 'a light at Send for your words'}`);
+        check((await light('.composer')) === true, `${at}: a light at Send for your words`);
         await shot(p, `send-${at}`);
 
         pending = PENDING;

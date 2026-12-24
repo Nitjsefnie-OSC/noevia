@@ -13,7 +13,7 @@ const css = fs.readFileSync(path.join(V2, 'tokens.css'), 'utf8').replace(/\/\*[\
 const pick = (re) => { const m = css.match(re); assert.ok(m, String(re)); return m[1]; };
 const LIGHTS = {
   burgundy: pick(/:root:not\(\[data-preset\]\):not\(\[data-custom\]\) \{ --send-light: (#\w{6}); \}/),
-  ...Object.fromEntries(['cobalt', 'pine', 'terracotta'].map((p) => [p, pick(new RegExp(`:root\\[data-preset="${p}"\\] \\{ --send-light: (#\\w{6}); \\}`))])),
+  ...Object.fromEntries(['cobalt', 'terracotta', 'pine', 'slate', 'violet', 'espresso', 'rose', 'graphite', 'matcha'].map((p) => [p, pick(new RegExp(`:root\\[data-preset="${p}"\\] \\{ --send-light: (#\\w{6}); \\}`))])),
 };
 const PCT = { dark: pick(/--send-glow-pct: (\d+%); \}\n:root\[data-theme="light"\]/), light: pick(/:root\[data-theme="light"\] \{ --send-glow-pct: (\d+%); \}/) };
 const THEMES = [['dark', true], ['dark', false], ['light', false]];
@@ -26,10 +26,9 @@ function fade(rule) {
 const SEND = css.match(/\n([^{}\n]*\.composer:has[^{}\n]*) \{\s*background-image: (radial-gradient[^;]+);\s*\}/);
 const SHIELD = css.match(/\n([^{}\n]*\.nv-approval) \{\s*background-image: (radial-gradient[^;]+);\s*\}/);
 
-test('Burgundy, Cobalt, Pine and Terracotta have a light, dark and light, without the "Richer colors" switch; no other theme and no own colours', () => {
-  assert.equal(new Set(Object.values(LIGHTS)).size, 4);
-  assert.equal([...css.matchAll(/--send-light:/g)].length, 4);
-  assert.doesNotMatch(SEND[1], /data-rich/);
+test('each of the ten themes has a light of its own, dark and light; own colours have none', () => {
+  assert.equal(new Set(Object.values(LIGHTS)).size, 10);
+  assert.equal([...css.matchAll(/--send-light:/g)].length, 10);
 });
 
 test('one light at a time: an approval first, then what you wrote, otherwise dark; never behind Stop, and off with the glow switched off', () => {
@@ -40,15 +39,15 @@ test('one light at a time: an approval first, then what you wrote, otherwise dar
   for (const q of ['prefers-reduced-transparency: reduce', 'forced-colors: active']) assert.ok(new RegExp(`@media \\(${q}\\) \\{ (?::root){3} (?:\\.composer){5}, :root:root \\.nv-approval\\.nv-approval \\{ background-image: none; \\} \\}`).test(css), q);
 });
 
-test('text over the light is 4.5:1 in each of the four, dark, true black and light, with and without richer colours', () => {
+test('text over the light is 4.5:1 in each of the ten, dark, true black and light', () => {
   const low = []; const send = fade(SEND[2]);
-  for (const [mode, oled] of THEMES) for (const [preset, light] of Object.entries(LIGHTS)) for (const rich of preset === 'burgundy' ? [false] : [false, true]) {
-    const vars = { ...rootVars({ mode, oled, preset, rich }), '--send-light': light, '--l': `color-mix(in oklab, ${light} ${PCT[mode]}, transparent)` };
+  for (const [mode, oled] of THEMES) for (const [preset, light] of Object.entries(LIGHTS)) {
+    const vars = { ...rootVars({ mode, oled, preset }), '--send-light': light, '--l': `color-mix(in oklab, ${light} ${PCT[mode]}, transparent)` };
     const box = resolve('var(--elevated)', vars); const glow = resolve('var(--l)', vars);
     // Your words and the model's name at the brightest point. The faintest grey is only used above the row of buttons (a note on a file), never beside Send.
     for (const [role, px] of [['text', 0], ['text-muted', 0], ['text-subtle', 64]]) {
       const got = contrastOf(resolve(`var(--${role})`, vars), over({ ...glow, alpha: glow.alpha * send.at(px) }, box));
-      if (got < 4.5) low.push(`${mode}${oled ? ' black' : ''}/${preset}${rich ? ' richer' : ''}: --${role} ${got.toFixed(2)}:1`);
+      if (got < 4.5) low.push(`${mode}${oled ? ' black' : ''}/${preset}: --${role} ${got.toFixed(2)}:1`);
     }
   }
   assert.deepEqual(low, []);
