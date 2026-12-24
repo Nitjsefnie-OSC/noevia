@@ -112,6 +112,7 @@ function Instructions({ project }: { project: Project }) {
   const leaveActions = () => { if (phone && document.activeElement !== box.current) row.current?.focus({ preventScroll: true }); };
   const save = async () => {
     if (!dirty || busy || changed) return;
+    clearError();
     const text = draft.replace(/\s+$/, '');
     const done = await run(project.id, { instructions: text }, t('projects.cards.instrSaveFailed'), {
       // This page may have read the project a while ago, and another device can save in this very moment: the server compares.
