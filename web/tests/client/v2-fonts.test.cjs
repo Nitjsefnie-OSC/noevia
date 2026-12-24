@@ -92,14 +92,14 @@ test('Settings: one choice of a whole set; the page and the script before it agr
   for (const f of fs.readdirSync(dir).filter((x) => /^[a-z]{2}-[A-Z]{2}\.ts$/.test(x) && x !== 'en-US.ts')) for (const k of ['soft', 'calm', 'clear', 'classic', 'mix', 'sample']) assert.match(fs.readFileSync(path.join(dir, f), 'utf8'), new RegExp(`"settings\\.type\\.${k}": "[^"]+"`), `${f} ${k}`);
 });
 
-test('what somebody had mixed by hand stays as "Your mix" until they pick a set', async () => {
+test('what somebody had mixed by hand stays as "Your mix", also after they pick a set', async () => {
   await withDom(server, { role: 'admin', hash: '#/settings/appearance', handler: () => json({}, 404) }, async (d) => {
     d.w.localStorage.setItem('noevia.v2.appearance', JSON.stringify({ fontUi: 'geometric', fontMono: 'system' }));
     const { SettingsPage } = await d.ssr('/src/v2/shell/SettingsPage.tsx'); const { useTheme } = await d.ssr('/src/v2/shell/theme.ts'); const { useLayout } = await d.ssr('/src/v2/shell/layout.ts');
     await d.mount(d.React.createElement(() => d.React.createElement(SettingsPage, { themeState: useTheme(), layoutState: useLayout(), onResetUi() {} }))); await d.settle(80);
     const root = d.w.document.documentElement; const roles = () => [root.dataset.fontUi, root.dataset.fontDisplay, root.dataset.fontMono];
     assert.deepEqual(roles(), ['geometric', 'fraunces', 'system']); assert.equal(d.q('[data-ap-value="fonts"]').textContent, 'Your mix'); assert.equal(d.qa('[data-font-set]').length, 5);
-    await d.click(d.q('[data-font-set="onest"]')); assert.deepEqual(roles(), ['onest', 'plain', 'suse']); assert.equal(d.qa('[data-font-set]').length, 4);
+    await d.click(d.q('[data-font-set="onest"]')); assert.deepEqual(roles(), ['onest', 'plain', 'suse']); assert.equal(d.qa('[data-font-set]').length, 5, 'the four sets and the mix, to go back to');
   });
 });
 
