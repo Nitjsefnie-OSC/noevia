@@ -12,7 +12,7 @@ test.before(async () => { server = await startServer(); });
 test.after(async () => { await server.close(); });
 const DIR = path.join(__dirname, '..', '..', 'src', 'v2', 'dust');
 const code = (f) => fs.readFileSync(path.join(DIR, f), 'utf8').replace(/^\s*(\/\/|\/\*|\*).*$/gm, '').replace(/\/\*[^]*?\*\//g, '');
-const PAGE = { width: 393, height: 760, top: 56, foot: 620, left: 0, right: 393, end: 300 };
+const PAGE = { width: 393, height: 760, top: 56, foot: 620, words: [[16, 80, 377, 300]] };
 const night = ['#000000', '#f0efec', '#8f8b84', '#d97a8b'], day = ['#faf9f5', '#23201a', '#6c686b', '#8a2a3b'];
 
 /** The engine with a pen that keeps what it drew, and frames that come when the test says so. */
@@ -110,7 +110,7 @@ test('it goes and comes with the page: gone, the canvas is empty and hidden, and
 test('it steps back to a fifth while something waits for him', () => withDom(server, {}, async (d) => {
   const e = await engine(d);
   const bright = () => Math.max(...e.seen.dots.map((x) => level(e.colors, x.paint)));
-  e.set({ messages: 4, page: { ...PAGE, end: 60 } }); e.run(500);
+  e.set({ messages: 4, page: { ...PAGE, words: [] } }); e.run(500);
   const before = bright();
   e.set({ waiting: 1 }); e.run(3000);
   assert.ok(bright() <= before / 5 + 1 && bright() > 0, `${before} to ${bright()}`);
@@ -126,7 +126,7 @@ test('where words stand every grain stays below the step at which text can still
     const quiet = set[2];
     assert.ok(colors.underWords >= 1, 'something may still be seen');
     const check = (what) => { for (const x of e.seen.dots) if (x.y < 700) assert.ok(contrast(quiet, x.paint) >= 4.5, `${what}: ${x.paint} at ${x.y}`); };
-    e.set({ colors, messages: 40, page: { ...PAGE, end: 700 } }); e.run(200);
+    e.set({ colors, messages: 40, page: { ...PAGE, words: [[0, 0, 393, 700]] } }); e.run(200);
     assert.ok(e.seen.dots.length > 500);
     check('a long chat');
     e.set({ here: false });
@@ -136,7 +136,13 @@ test('where words stand every grain stays below the step at which text can still
     e.dust.stop();
   }
   const e = await engine(d);
-  assert.equal(e.dustColors('#000000', '#ffffff', '#777777', '#d97a8b').underWords, 0, 'text that has nothing to spare gets no dust behind it');
+  // One short line across the planet: dim on it, bright beside it.
+  const line = [200, 500, 260, 520];
+  e.set({ messages: 40, page: { ...PAGE, words: [line] } }); e.run(200);
+  const on = e.seen.dots.filter((x) => x.x > line[0] - 3 && x.x < line[2] + 3 && x.y > line[1] - 3 && x.y < line[3] + 3), off = e.seen.dots.filter((x) => x.y > 560);
+  assert.ok(on.length > 20 && on.every((x) => level(e.colors, x.paint) <= e.colors.underWords), 'on the line');
+  assert.ok(off.some((x) => level(e.colors, x.paint) > e.colors.underWords * 3), 'beside it');
+  assert.equal(e.dustColors('#000000', '#ffffff', '#707070', '#d97a8b').underWords, 0, 'text that has nothing to spare gets no dust behind it');
   assert.equal(e.dustColors('', '#ffffff', '#777777', '#d97a8b'), null);
 }));
 
@@ -172,6 +178,7 @@ test('on the page: unseen by a screen reader, untouched by a finger, and it read
   for (const [k, v] of Object.entries({ '--bg': '#000', '--text': '#fff', '--text-subtle': '#999', '--accent': '#d97a8b' })) d.w.document.documentElement.style.setProperty(k, v);
   const box = { main: [0, 0, 393, 760], thread: [0, 56, 393, 300], dock: [0, 620, 393, 760] };
   d.w.Element.prototype.getBoundingClientRect = function rect() { const [left, top, right, bottom] = box[this.tagName === 'MAIN' ? 'main' : this.className] ?? [0, 0, 0, 0]; return { left, top, right, bottom, width: right - left, height: bottom - top }; };
+  d.w.Range.prototype.getClientRects = () => [d.q('.thread').getBoundingClientRect()];
   const h = d.React.createElement;
   const main = (here) => h('main', null, h('div', { className: 'thread' }, 'Is there life on a balcony?'), h('div', { className: 'dock' }), h(DustLayer, { here, moving: false }));
   await d.mount(main(true));

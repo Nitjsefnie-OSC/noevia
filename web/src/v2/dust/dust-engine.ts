@@ -2,12 +2,11 @@
 // timer until the next change. At most 30 pictures a second.
 import type { Colors } from './dust-colors';
 import { STEPS, TINTS } from './dust-colors';
-import { chatPlace, clamp, grains, mix, riseOf, sky, type Page } from './dust-world';
+import { chatPlace, claimed, clamp, grains, mix, riseOf, sky, type Page } from './dust-world';
 
 const EVERY_MS = 30; // so every second frame of a 60 Hz screen, every fourth of a 120 Hz one
 const GATHERED = 2.95; // seconds until the last grain has arrived (dust-world.ts: delay + time)
 const LEAVING = 3.5; // times faster than it came
-const SOFT = 24; // points over which the dust grows brighter below the last words
 
 /** A value on its way: a spring that never swings past, and goes on smoothly when its goal changes meanwhile. */
 interface Way { now: number; speed: number; goal: number; pull: number }
@@ -38,6 +37,7 @@ export function createDust(canvas: HTMLCanvasElement, shown: (on: boolean) => vo
   let last = 0;
   let gathered = 0;
   let on = false;
+  let words: { page: Page; at: (x: number, y: number) => number } | null = null;
   const rise: Way = { now: 0, speed: 0, goal: 0, pull: 4 / 3 };
   const calm: Way = { now: 1, speed: 0, goal: 1, pull: 7 };
   const spot = new Float32Array(3);
@@ -64,6 +64,7 @@ export function createDust(canvas: HTMLCanvasElement, shown: (on: boolean) => vo
     pen.clearRect(0, 0, page.width, page.height);
     if ((gathered > 0) !== on) { on = gathered > 0; shown(on); }
     if (!on) return;
+    if (words?.page !== page) words = { page, at: claimed(page) };
     const g = grains(colors.day), s = sky(page, rise.now), under = (colors.underWords + 0.5) / STEPS;
     if (xs.length !== g.n) { xs = new Float32Array(g.n); ys = new Float32Array(g.n); order = new Uint16Array(g.n); bucket = new Uint8Array(g.n); }
     starts.fill(0);
@@ -82,7 +83,7 @@ export function createDust(canvas: HTMLCanvasElement, shown: (on: boolean) => vo
       light *= calm.now * clamp((Math.min(x, page.width - x) - 2) / 26) * clamp((y - page.top) / 20);
       // Where words stand it is dimmed, so text is read, not deciphered. While it leaves, another page's words may stand anywhere.
       if (!here) light = Math.min(light, under);
-      else if (x > page.left && x < page.right && y < page.end + SOFT) light = Math.min(light, mix(under, 1, clamp((y - page.end) / SOFT)));
+      else { const much = words.at(x, y); if (much > 0) light = Math.min(light, mix(1, under, much)); }
       const level = Math.min(STEPS - 1, Math.floor(light * STEPS));
       if (level < 1) continue;
       const b = level * TINTS + Math.min(TINTS - 1, Math.floor((g.warm[i]! / 0.35) * TINTS));

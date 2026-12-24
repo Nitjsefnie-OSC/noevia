@@ -10,8 +10,26 @@ export interface Page {
   width: number; height: number;
   /** Where the bar at the top ends, and where the box for the next message begins. */
   top: number; foot: number;
-  /** Words stand between `left` and `right`, down to `end`. */
-  left: number; right: number; end: number;
+  /** Where lines of words and small signs stand: left, top, right, bottom. */
+  words: readonly Box[];
+}
+export type Box = readonly [left: number, top: number, right: number, bottom: number];
+
+const CELL = 6, PAD = 9, SOFT = 26;
+/** How much words claim each place on the page: 1 on and close around them, falling to 0 a little further off. */
+export function claimed(page: Page): (x: number, y: number) => number {
+  const across = Math.ceil(page.width / CELL) + 1, down = Math.ceil(page.height / CELL) + 1, much = new Float32Array(across * down);
+  for (const [l, t, r, b] of page.words) {
+    const x0 = Math.max(0, Math.floor((l - PAD - SOFT) / CELL)), x1 = Math.min(across - 1, Math.ceil((r + PAD + SOFT) / CELL));
+    const y0 = Math.max(0, Math.floor((t - PAD - SOFT) / CELL)), y1 = Math.min(down - 1, Math.ceil((b + PAD + SOFT) / CELL));
+    for (let j = y0; j <= y1; j += 1) for (let i = x0; i <= x1; i += 1) {
+      const x = (i + 0.5) * CELL, y = (j + 0.5) * CELL;
+      const off = Math.hypot(Math.max(l - PAD - x, 0, x - r - PAD), Math.max(t - PAD - y, 0, y - b - PAD));
+      const v = 1 - off / SOFT;
+      if (v > much[j * across + i]!) much[j * across + i] = v;
+    }
+  }
+  return (x, y) => much[Math.floor(y / CELL) * across + Math.floor(x / CELL)] ?? 0;
 }
 
 const PLANET = 0, MOON = 1, PATH = 2, LOOSE = 3;

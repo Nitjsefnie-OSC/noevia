@@ -5,7 +5,7 @@ import { usePrefersReducedMotion } from '../lib/motion';
 import { readDustColors, type Colors } from './dust-colors';
 import { createDust, type Dust, type DustInput } from './dust-engine';
 import { useDustFacts } from './dust-facts';
-import type { Page } from './dust-world';
+import type { Box, Page } from './dust-world';
 import './dust.css';
 
 const LOW = 0.2;
@@ -21,6 +21,19 @@ function useLowBattery(): boolean {
     return () => { over = true; for (const e of ['chargingchange', 'levelchange']) battery?.removeEventListener(e, read); };
   }, []);
   return low;
+}
+
+/** Where the lines of what stands in `root` are, and its small signs: rectangles only. That there is a text is asked of the page, never what it says. */
+function linesIn(root: Element, add: (r: DOMRect) => void) {
+  const range = document.createRange();
+  for (const el of [root, ...root.querySelectorAll(':not(svg *)')]) {
+    if (el.matches('svg, img, video, input, textarea')) { add(el.getBoundingClientRect()); continue; }
+    for (const node of el.childNodes) {
+      if (node.nodeType !== Node.TEXT_NODE) continue;
+      range.selectNode(node);
+      for (const r of range.getClientRects()) add(r);
+    }
+  }
 }
 
 const WORDS = '.thread, .chat-home .suggest, .chat-home .greet';
@@ -58,12 +71,18 @@ export function DustLayer({ here, moving }: { here: boolean; moving: boolean }) 
       const top = box ? box.getBoundingClientRect().top - all.top : all.height;
       foot = now === size ? Math.max(foot, top) : top;
       size = now;
-      const at = words.map((e) => e.getBoundingClientRect());
+      const lines: Box[] = [];
+      const add = (r: DOMRect) => { if (r.width > 1 && r.height > 1 && r.bottom > all.top && r.top < all.bottom) lines.push([Math.round(r.left - all.left), Math.round(r.top - all.top), Math.round(r.right - all.left), Math.round(r.bottom - all.top)]); };
+      // Of a long chat only the messages in sight, from the newest up.
+      for (const e of words) for (let i = e.children.length - 1; i >= 0; i -= 1) {
+        const part = e.children[i]!, r = part.getBoundingClientRect();
+        if (r.bottom < all.top) break;
+        if (r.top < all.bottom) linesIn(part, add);
+      }
       const whole = (v: number) => Math.round(Math.min(all.height, Math.max(0, v)));
       return {
         width: Math.round(all.width), height: Math.round(all.height), top: whole(bar ? bar.bottom - all.top : 0), foot: whole(foot),
-        left: Math.round(Math.min(all.width, ...at.map((r) => r.left - all.left))) - 8, right: Math.round(Math.max(0, ...at.map((r) => r.right - all.left))) + 8,
-        end: whole(Math.max(0, ...at.map((r) => r.bottom - all.top))),
+        words: lines,
       };
     };
     look.current = () => {
@@ -80,7 +99,7 @@ export function DustLayer({ here, moving }: { here: boolean; moving: boolean }) 
       dust.set(next);
     };
     look.current();
-    // Scrolling moves the end of the words. It doesn't bubble, so it is heard on the way down.
+    // Scrolling moves the words. It doesn't bubble, so it is heard on the way down.
     main.addEventListener('scroll', again, { capture: true, passive: true });
     const theme = new MutationObserver(() => { const next = readDustColors(); if (next?.key === colors?.key) return; colors = next; again(); });
     theme.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-preset', 'data-custom', 'data-oled', 'style'] });

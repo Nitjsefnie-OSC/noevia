@@ -2,12 +2,12 @@
 import { contrast, luminance, normalizeColor, parseHex, toHex } from '../shell/theme';
 
 /** Steps of brightness, and of tint. A grain is always drawn at the step below what it asked for. */
-export const STEPS = 40;
+export const STEPS = 64;
 export const TINTS = 3;
 type Rgb = [number, number, number];
 export interface Colors { day: boolean; /** `paint[step * TINTS + tint]` */ paint: string[]; /** The brightest step under words. */ underWords: number; key: string }
 
-const PALE = 4.5;
+const PALE = 4.6; // a little over 4.5, for what the browser rounds
 export function dustColors(bg: string, text: string, quiet: string, accent: string): Colors | null {
   const [b, t, a] = [parseHex(bg), parseHex(text), parseHex(accent)];
   if (!b || !t || !a || !parseHex(quiet)) return null;
@@ -26,7 +26,7 @@ export function dustColors(bg: string, text: string, quiet: string, accent: stri
       paint.push(hex);
       readable &&= contrast(quiet, hex) >= PALE;
     }
-    still &&= readable && v <= (day ? 0.16 : 0.13);
+    still &&= readable && v <= 0.16;
     if (still) underWords = step;
   }
   return { day, paint, underWords, key: [bg, text, quiet, accent].join() };

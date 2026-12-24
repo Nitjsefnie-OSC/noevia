@@ -42,8 +42,17 @@ const LOOK = () => {
   const [bg, quiet] = ['--bg', '--text-subtle'].map((n) => rgb(css.getPropertyValue(n).trim()));
   const lum = (p) => { const [r, h, b] = p.map((v) => v / 255).map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)); return 0.2126 * r + 0.7152 * h + 0.0722 * b; };
   const ratio = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
-  const words = [...document.querySelectorAll('.thread, .chat-home .suggest, .chat-home .greet')].map((e) => e.getBoundingClientRect());
-  const end = Math.max(...words.map((r) => r.bottom)) - main.top, left = Math.min(...words.map((r) => r.left)) - main.left, right = Math.max(...words.map((r) => r.right)) - main.left;
+  // Every line of text there is, found another way than the page does it. What stands in a bubble has the bubble behind it.
+  const marks = new Uint8Array(c.width * c.height), range = document.createRange();
+  for (const root of document.querySelectorAll('.thread, .chat-home .suggest, .chat-home .greet')) {
+    const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    while (walk.nextNode()) {
+      const n = walk.currentNode;
+      if (!n.nodeValue.trim() || n.parentElement.closest('.msg-u, .nv-approval, .sr-only')) continue;
+      range.selectNodeContents(n);
+      for (const r of range.getClientRects()) for (let y = Math.max(0, Math.floor((r.top - main.top) * k)); y < Math.min(c.height, (r.bottom - main.top) * k); y += 1) for (let x = Math.max(0, Math.floor((r.left - main.left) * k)); x < Math.min(c.width, (r.right - main.left) * k); x += 1) marks[y * c.width + x] = 1;
+    }
+  }
   const d = g.getImageData(0, 0, c.width, c.height).data;
   let drawn = 0, free = 0, worst = 99, under = 0;
   for (let y = 0; y < c.height; y += 1) for (let x = 0; x < c.width; x += 1) {
@@ -51,7 +60,7 @@ const LOOK = () => {
     if (!a) continue;
     drawn += 1;
     const p = [0, 1, 2].map((i) => d[o + i] * a + bg[i] * (1 - a));
-    if (y / k < end && x / k > left && x / k < right) { under += 1; worst = Math.min(worst, ratio(quiet, p)); } else free = Math.max(free, Math.abs(lum(p) - lum(bg)));
+    if (marks[y * c.width + x]) { under += 1; worst = Math.min(worst, ratio(quiet, p)); } else free = Math.max(free, Math.abs(lum(p) - lum(bg)));
   }
   return { share: drawn / (c.width * c.height), under, worst: Math.round(worst * 100) / 100, plain: Math.round(ratio(quiet, bg) * 100) / 100, free, bg: bg.join(), megabytes: Math.round((c.width * c.height * 4) / 1e5) / 10, on: 'on' in c.dataset };
 };
@@ -85,6 +94,17 @@ const settled = async (page, most = 15_000) => { for (let last = -1, same = 0, t
       const first = await page.evaluate(LOOK);
       check(scheme === 'light' || first.bg === '0,0,0', `${at}: the page is true black`, first.bg);
       check(first.share > 0.0005 && first.share < 0.04, `${at}: most of it is nothing at all`, first);
+      // The first words of a new chat: it rises.
+      const home = page.locator('.home-box textarea');
+      await home.fill('Ferns it is.');
+      await home.press(size.phone ? 'Control+Enter' : 'Enter');
+      if (await home.count() && await home.inputValue().catch(() => '')) await page.getByRole('button', { name: /^Send/ }).first().click();
+      await page.locator('.thread').waitFor();
+      await page.waitForTimeout(3000);
+      check(await settled(page), `${at}: a first answer settles`);
+      await shot('2a-first');
+      const begun = await page.evaluate(LOOK);
+      check(begun.free > (scheme === 'light' ? 0.3 : 0.3) && begun.worst >= 4.5, `${at}: beside the words the planet can be seen, on them they read`, begun);
       await to('#/chat/qa-c1');
       await page.locator('.thread').waitFor();
       await page.waitForTimeout(600);
@@ -102,7 +122,7 @@ const settled = async (page, most = 15_000) => { for (let last = -1, same = 0, t
       await to('#/chat/qa-c1');
       await page.waitForTimeout(600);
       await settled(page);
-      check(waits.on && waits.free < chat.free / 4, `${at}: it steps back while something waits`, { waits, chat });
+      check(waits.on && waits.free < (scheme === 'light' ? 0.3 : 0.035) && chat.free > waits.free * 1.5, `${at}: it steps back while something waits`, { waits, chat });
       const box = page.locator('.dock textarea');
       for (let i = 0; i < 5; i += 1) {
         await box.fill(`QA synthetic message ${i}: ${'a balcony wants ferns, ivy and a little patience. '.repeat(size.phone ? 7 : 22)}`);
@@ -115,12 +135,12 @@ const settled = async (page, most = 15_000) => { for (let last = -1, same = 0, t
       check(await settled(page), `${at}: a long chat settles`);
       await shot('4-long');
       const long = await page.evaluate(LOOK);
-      check(long.under > 500 && long.worst >= 4.5, `${at}: a long chat over the planet reads at 4.5:1 or more`, long);
+      check(long.under > 100 && long.worst >= 4.5, `${at}: a long chat over the planet reads at 4.5:1 or more`, long);
       if (size.phone) for (const preset of PRESETS) {
         await page.evaluate((id) => { const d = document.documentElement.dataset; if (id === 'burgundy') delete d.preset; else d.preset = id; }, preset);
         await page.waitForTimeout(250);
         const p = await page.evaluate(LOOK);
-        check(p.under > 200 && p.worst >= 4.5, `${at}: ${preset}: ${p.worst}:1 under words (${p.plain}:1 without)`, p);
+        check(p.under > 50 && p.worst >= 4.5, `${at}: ${preset}: ${p.worst}:1 under words (${p.plain}:1 without)`, p);
       }
       await page.evaluate(() => { delete document.documentElement.dataset.preset; });
       // Scrolled up and down again, it is as before and still again.
