@@ -66,15 +66,15 @@
 .code-pick select:disabled { cursor: default; opacity: 1 }
 .code-word { flex: none; height: var(--control-sm); padding-inline: var(--sp-2); border-radius: var(--radius-md) }
 .code-word[aria-expanded="true"] { color: var(--text) }
-/* A way out to the network is never cut short, and neither is the project's name for it: with no room beside it the name has a line of its own. */
-.comp-row:has(> .code-word[data-out]) { flex-wrap: wrap }
-.code-word[data-out] { flex: 1 1 150px; min-width: 0; height: auto; min-height: var(--control-sm); color: var(--text); line-height: 1.25; text-align: start; white-space: normal; overflow-wrap: anywhere }
-.code-pick:has(+ .code-word[data-out]) { flex: 0 0 auto; max-width: 100% }
+/* A way out to the network is never cut short, and neither is the project's name for it: on a phone the name has a line of its own, and the word stands beside Send. */
+.code-word[data-out] { flex: 0 1 auto; min-width: 0; height: auto; min-height: var(--control-sm); color: var(--text); line-height: 1.25; text-align: start; white-space: normal; overflow-wrap: anywhere }
+[data-shell="phone"] .comp-row:has(> .code-word[data-out]) { flex-wrap: wrap }
+[data-shell="phone"] .code-pick:has(+ .code-word[data-out]) { flex: 0 1 auto; max-width: 100% }
 :is(.code-pick select, .code-word):focus-visible { outline: 2px solid var(--accent); outline-offset: -2px }
 @media (hover: hover) and (pointer: fine) { :is(.code-word, .code-stop, .code-pick:has(select:enabled)):hover { color: var(--text) } }
 [data-shell="phone"] :is(.code-pick, .code-word) { height: var(--tap) }
 [data-shell="phone"] .code-word { font-size: 16px }
-[data-shell="phone"] .code-word[data-out] { height: auto; min-height: var(--tap) }
+[data-shell="phone"] .code-word[data-out] { flex: 1 1 calc(100% - var(--tap) - var(--sp-4)); height: auto; min-height: var(--tap) }
 
 /* One line per choice, in the look of the list: name left, what it is now right. */
 .code-choices, .code-choice-open { display: flex; flex-direction: column; min-width: 0 }
