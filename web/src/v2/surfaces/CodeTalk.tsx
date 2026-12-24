@@ -1,9 +1,10 @@
-import { useState } from 'react';
+import { useContext, useState } from 'react';
 import { Folder } from 'lucide-react';
 import type { CodeTask } from '../../shared/code/api';
 import { MarkdownPreview } from '../../shared/markdown-preview';
 import { PipelineDetails, PipelineStrip, ReviewVerdict } from '../components/PipelineCards';
-import { folderOf } from '../data/code-folder';
+import { folderOf, foldersHere } from '../data/code-folder';
+import { SessionContext } from '../data/session';
 import { shortAge } from '../data/workspace';
 import { capabilityLine, elapsedText, isActiveCode, isMessageStart, metaLine, networkLines, resultLine, reviewDecision, taskOutcome, taskProblem, taskTitle } from '../lib/code-tab-model';
 import '../i18n/common';
@@ -23,7 +24,8 @@ export function CodeTalk({ task }: { task: CodeTask }) {
   const output = task.assistantOutput?.text?.trim();
   const steps = task.steps ?? [];
   const net = refusedSites(task);
-  const folder = folderOf(task);
+  const user = useContext(SessionContext)?.user.id ?? '';
+  const folder = folderOf(task, foldersHere(user));
   return (
     <>
       {folder && <p data-code-folder="" className="code-quiet code-in"><Folder aria-hidden strokeWidth={1.6} /><span dir="auto">{t('projects.code.worksIn', { folder })}</span></p>}

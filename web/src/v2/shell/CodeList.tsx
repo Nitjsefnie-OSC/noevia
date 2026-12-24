@@ -1,9 +1,10 @@
-import { useMemo, useState } from 'react';
+import { useContext, useMemo, useState } from 'react';
 import { Check, ChevronDown, Search } from 'lucide-react';
 import type { CodeTaskRow } from '../../shared/code/api';
 import { needGroups, refreshCodeTasks, useCodeTasks, type Need } from '../data/code-tasks';
 import { ChoiceSheet } from '../components/ChoiceSheet';
 import { folderOf, foldersHere } from '../data/code-folder';
+import { SessionContext } from '../data/session';
 import { shortAge } from '../data/workspace';
 import { codePaused, isActiveCode, rowEnd } from '../lib/code-tab-model';
 import { usePref } from '../lib/persist';
@@ -34,7 +35,8 @@ export function CodeList({ surface, onNavigate }: { surface: Surface | null; onN
   const [picking, setPicking] = useState(false);
   const names = useMemo(() => [...new Map(tasks.map((x) => [x.projectId, x.projectName])).entries()].sort((a, b) => a[1].localeCompare(b[1])), [tasks]);
   const chosen = names.some(([id]) => id === only) ? only : '';
-  const here = useMemo(foldersHere, [tasks]); // eslint-disable-line react-hooks/exhaustive-deps -- read again with every new list
+  const user = useContext(SessionContext)?.user.id ?? '';
+  const here = useMemo(() => foldersHere(user), [tasks, user]); // eslint-disable-line react-hooks/exhaustive-deps -- read again with every new list
   /** Where the work is, then what it is listed under. Without a known folder only the project. */
   const place = (x: CodeTaskRow): string => [folderOf(x, here), x.projectName].filter(Boolean).join(' · ');
   const find = words.trim().toLocaleLowerCase();

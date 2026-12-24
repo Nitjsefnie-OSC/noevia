@@ -54,7 +54,7 @@ export function useCodeForm(projectId: string, state: CodeState, code: CodeProje
       repository, prompt: draft.text, capabilities: capabilities.filter((a) => online || !needsNetwork(a)), harness, promptPreparation: preparation,
       ...(preparation === PLANNER_PREPARATION && readPlan ? { approvePlan: true } : {}), domains: sites,
     });
-    if (id) { rememberFolder(id, repository); keepFolder(user, repository); draft.clear(); setChoices(forOneTask); onStarted(id); }
+    if (id) { rememberFolder(user, id, repository); keepFolder(user, repository); draft.clear(); setChoices(forOneTask); onStarted(id); }
   };
   return {
     text: draft.text, setText: draft.setText, choose, repository, chooseFolder: (id: string) => { setFolder(id); keepFolder(user, id); },

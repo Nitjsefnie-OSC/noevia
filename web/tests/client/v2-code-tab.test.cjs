@@ -85,12 +85,29 @@ test('the menu lists the tasks of all projects by what they need, the newest fir
 test('a row names the folder where it is known, from the server or from this device, before the project; the search finds it', async () => {
   const { rememberFolder } = await server.ssrLoadModule('/src/v2/data/code-folder.ts');
   await shell({ hash: '#/chat', tasks: [{ ...ROWS[0], folder: { id: 'f1', name: 'soup-app' } }, ROWS[2], ROWS[3]] }, async (d) => {
-    rememberFolder('c', 'garden-app');
+    rememberFolder('u1', 'c', 'garden-app');
     await d.goTo('#/code');
     const under = (id) => menu(d).querySelector(`[data-task-id="${id}"] .code-row-words > span + span`).textContent;
     assert.deepEqual(['a', 'c', 'd'].map(under), ['soup-app · Kitchen', 'garden-app · Kitchen', 'Garage']);
     await d.setValue(menu(d).querySelector('input[type="search"]'), 'garden');
     assert.deepEqual(listed(d), [['Working', 'c']]);
+  });
+});
+
+test('which folder a task works in is kept for the account that started it: another one on this browser sees none of it, and a list without an account goes', async () => {
+  const { rememberFolder } = await server.ssrLoadModule('/src/v2/data/code-folder.ts');
+  await shell({ hash: '#/chat', tasks: [ROWS[0], ROWS[2]] }, async (d) => {
+    const LOOSE = 'noevia.v2.codeTaskFolders';
+    d.w.localStorage.setItem(LOOSE, JSON.stringify([['a', 'nobodys']]));
+    rememberFolder('someone-else', 'c', 'their-folder');
+    await d.goTo('#/code');
+    const under = (id) => menu(d).querySelector(`[data-task-id="${id}"] .code-row-words > span + span`).textContent;
+    assert.deepEqual(['a', 'c'].map(under), ['Kitchen', 'Kitchen']);
+    assert.doesNotMatch(d.text(), /nobodys|their-folder/);
+    assert.equal(d.w.localStorage.getItem(LOOSE), null, 'dropped');
+    assert.match(d.w.localStorage.getItem(`${LOOSE}.someone-else`), /their-folder/, 'the other account keeps its own');
+    await d.goTo('#/code/p1/c');
+    assert.ok(!d.q('[data-code-folder]'), 'nor on the task itself');
   });
 });
 
