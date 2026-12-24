@@ -392,12 +392,9 @@ async fn the_pinned_codex_lists_the_models_the_server_offers() {
             (text("model"), text("displayName"))
         })
         .collect();
-    let pin = include_str!("../../../../deploy/cli-runner/pins.env")
-        .lines()
-        .find_map(|l| l.strip_prefix("CODEX_VERSION="))
-        .unwrap();
+    let version = Some(cli_runner_proto::models::CODEX_VERSION);
     let ours: Vec<(String, String)> =
-        cli_runner_proto::models::documented(cli_runner_proto::Cli::Codex, Some(pin))
+        cli_runner_proto::models::documented(cli_runner_proto::Cli::Codex, version)
             .unwrap()
             .into_iter()
             .map(|m| (m.id, m.name))

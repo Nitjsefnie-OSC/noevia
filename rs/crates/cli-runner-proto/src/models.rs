@@ -30,11 +30,15 @@ impl Model {
     }
 }
 
+/// The versions the lists below were read for.
+pub const CLAUDE_VERSION: &str = "2.1.345";
+pub const CODEX_VERSION: &str = "0.177.4";
+
 /// Claude Code's model aliases (code.claude.com/docs/en/model-config, "Model aliases"; each is older than this
 /// version by the page's version history). Left out: `default` (the row itself), `best` (the same as `opus`),
 /// `opusplan` (plan mode only) and the `[1m]` forms (not a name a chat's pick can carry).
 const CLAUDE: (&str, &[(&str, &str)]) = (
-    "2.1.345",
+    CLAUDE_VERSION,
     &[
         ("opus", "Opus"),
         ("sonnet", "Sonnet"),
@@ -46,7 +50,7 @@ const CLAUDE: (&str, &[(&str, &str)]) = (
 /// The catalogue built into this codex (github.com/openai/codex, tag rust-v0.177.4,
 /// `codex-rs/models-manager/models.json`): the entries it lists (`"visibility": "list"`), in its order.
 const CODEX: (&str, &[(&str, &str)]) = (
-    "0.177.4",
+    CODEX_VERSION,
     &[
         ("gpt-6.3-astra", "GPT-6.3-Astra"),
         ("gpt-6.2-sol", "GPT-6.2-Sol"),
@@ -86,22 +90,26 @@ pub fn documented(cli: Cli, version: Option<&str>) -> Option<Vec<Model>> {
 mod tests {
     use super::*;
 
-    fn pin(key: &str) -> &'static str {
-        include_str!("../../../../deploy/cli-runner/pins.env")
-            .lines()
-            .find_map(|l| l.strip_prefix(key)?.strip_prefix('='))
-            .unwrap()
-    }
-
+    /// Read when the test runs, not when it compiles: the build host's copy of the checkout has no `.env` files, and
+    /// there this check says that it was skipped.
     #[test]
     fn the_lists_are_for_the_pinned_versions() {
-        for (cli, key) in [
-            (Cli::Claude, "CLAUDE_VERSION"),
-            (Cli::Codex, "CODEX_VERSION"),
+        let file = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../deploy/cli-runner/pins.env"
+        );
+        let Ok(pins) = std::fs::read_to_string(file) else {
+            eprintln!("skipped: no pins.env here");
+            return;
+        };
+        for (key, ours) in [
+            ("CLAUDE_VERSION=", CLAUDE_VERSION),
+            ("CODEX_VERSION=", CODEX_VERSION),
         ] {
-            let list = documented(cli, Some(pin(key)));
-            assert!(
-                list.is_some_and(|l| !l.is_empty()),
+            let pinned = pins.lines().find_map(|l| l.strip_prefix(key));
+            assert_eq!(
+                pinned,
+                Some(ours),
                 "{key} moved: read its model names again"
             );
         }
@@ -129,7 +137,7 @@ mod tests {
         assert_eq!(documented(Cli::Claude, Some("9.9.9")), None);
         assert_eq!(documented(Cli::Codex, None), None);
         for cli in [Cli::Agy, Cli::Freebuff] {
-            assert_eq!(documented(cli, Some(pin("AGY_VERSION"))), None);
+            assert_eq!(documented(cli, Some("1.5.31")), None);
         }
     }
 

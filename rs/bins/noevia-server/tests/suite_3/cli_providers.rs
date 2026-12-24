@@ -100,19 +100,20 @@ impl World {
         self.runner_from(sidecar, fixtures()).await
     }
 
-    /// The fake CLIs, saying they are the versions `deploy/cli-runner/pins.env` names.
+    /// The fake CLIs, saying they are the versions the model lists are for.
     async fn pinned_runner(&self) -> cli_runner::Handle {
+        use cli_runner_proto::models::{CLAUDE_VERSION, CODEX_VERSION};
         let bin = self.data.with_file_name("bin");
         std::fs::create_dir_all(&bin).unwrap();
         for (name, said, pin) in [
-            ("claude", "9.9.9", "CLAUDE_VERSION"),
-            ("codex", "9.8.7", "CODEX_VERSION"),
-            ("agy", "1.4.2", "AGY_VERSION"),
+            ("claude", "9.9.9", CLAUDE_VERSION),
+            ("codex", "9.8.7", CODEX_VERSION),
+            ("agy", "1.4.2", "1.5.31"),
         ] {
             std::fs::copy(fixtures().join(name), bin.join(name)).unwrap();
             let text = std::fs::read_to_string(bin.join(name)).unwrap();
             assert!(text.contains(said), "{name}");
-            std::fs::write(bin.join(name), text.replace(said, pin_of(pin))).unwrap();
+            std::fs::write(bin.join(name), text.replace(said, pin)).unwrap();
         }
         self.runner_from(true, bin).await
     }
@@ -134,13 +135,6 @@ impl World {
     fn token(&self, uid: u32, cli: &str) -> String {
         std::fs::read_to_string(self.homes.join(format!("{uid}/{cli}/token.canary"))).unwrap()
     }
-}
-
-fn pin_of(key: &str) -> &'static str {
-    include_str!("../../../../../deploy/cli-runner/pins.env")
-        .lines()
-        .find_map(|l| l.strip_prefix(key)?.strip_prefix('='))
-        .unwrap()
 }
 
 fn python3() -> PathBuf {
@@ -2433,7 +2427,7 @@ async fn a_runner_too_old_for_turns_is_named_as_the_reason() {
     let facts: Vec<Value> = ["claude", "codex", "agy"]
         .iter()
         .map(|cli| {
-            serde_json::json!({"cli": cli, "installed": true, "version": pin_of("CODEX_VERSION"), "state": "signed_in",
+            serde_json::json!({"cli": cli, "installed": true, "version": cli_runner_proto::models::CODEX_VERSION, "state": "signed_in",
                 "plan": null, "email": null, "checkedAt": 1, "loginId": null})
         })
         .collect();
