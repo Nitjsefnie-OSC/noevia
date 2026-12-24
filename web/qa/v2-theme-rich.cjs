@@ -58,9 +58,8 @@ const PENDING = [{ id: 'qa-ap-1', kind: 'write', card: { id: 'qa-ap-1', name: 'w
           const m = await look();
           check(m.rich === (rich ? preset : null), `${at}: ${rich ? 'richer' : 'as it was'}`);
           if (mode === 'dark') check(m.page === 'rgb(0, 0, 0)', `${at}: the page is true black (${m.page})`);
-          const lit = rich && preset !== 'terracotta';
-          check(/radial-gradient/.test(m.glow) === lit || (!lit && !/(0\.12|0\.08)/.test(m.glow)), `${at}: ${lit ? 'a glow behind Send' : 'no glow'}`);
-          if (lit) {
+          check(/radial-gradient/.test(m.glow), `${at}: a light behind Send`);
+          if (rich) {
             check(m.dx <= 5 && m.dy <= 5, `${at}: and Send is in the middle of it (${m.dx.toFixed(1)}, ${m.dy.toFixed(1)})`);
             const cdp = await ctx.newCDPSession(p);
             for (const [name, value] of [['prefers-reduced-transparency', 'reduce'], ['forced-colors', 'active']]) {

@@ -20,7 +20,7 @@ export const PRESETS = [
 ] as const;
 export type PresetId = (typeof PRESETS)[number]['id'];
 
-/** The presets that also come in richer colours: page, cards and lines in their own tint, and for some a glow behind Send (tokens.css `[data-rich]`). */
+/** The presets that also come in richer colours: page, cards and lines in their own tint (tokens.css `[data-rich]`). */
 export const RICH_PRESETS: readonly PresetId[] = ['cobalt', 'pine', 'terracotta'];
 
 export const UI_FONTS = [

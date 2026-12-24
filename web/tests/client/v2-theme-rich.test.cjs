@@ -1,5 +1,5 @@
 'use strict';
-// Richer colors: Cobalt, Pine and Terracotta with a tint of their own, and a glow behind Send. Off until switched on, readable everywhere, and nothing that
+// Richer colors: Cobalt, Pine and Terracotta with a tint of their own. Off until switched on, readable everywhere, and nothing that
 // asks, warns or stops takes a colour from it.
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -17,11 +17,10 @@ const rgb = (v, vars = {}) => resolve(v, vars).rgb.map(Math.round);
 
 function grounds(vars) {
   const solid = Object.fromEntries(['bg', 'surface', 'elevated'].map((k) => [k, resolve(`var(--${k})`, vars)]));
-  if (vars['--send-glow']) solid.glow = over(resolve('var(--send-glow)', vars), solid.elevated);
   return solid;
 }
 
-test('every text and signal colour is 4.5:1 on every surface and on the brightest point of the glow, in light, dark and true black', () => {
+test('every text and signal colour is 4.5:1 on every surface, in light, dark and true black', () => {
   const low = []; let measured = 0;
   for (const [mode, oled] of THEMES) for (const preset of RICH) {
     const vars = rootVars({ mode, oled, preset, rich: true });
@@ -40,7 +39,7 @@ test('every text and signal colour is 4.5:1 on every surface and on the brightes
     need('warning', 'warn-soft', resolve('var(--warn-soft)', vars));
   }
   assert.deepEqual(low, []);
-  assert.ok(measured > 400, `${measured} pairs`);
+  assert.ok(measured > 300, `${measured} pairs`);
 });
 
 test('the memory bar keeps its two tones 3:1 apart and 3:1 from the card', () => {
@@ -60,12 +59,11 @@ test('it changes the page and the cards, not only the accent; true black stays #
     assert.deepEqual([plain.dark['--bg'], plain.dark['--accent'], plain.light['--bg'], plain.light['--accent']], was[preset]);
     for (const [mode, oled] of THEMES) {
       const [a, b] = [false, true].map((rich) => rootVars({ mode, oled, preset, rich }));
-      assert.equal(a['--send-glow'], undefined);
       for (const k of oled ? ['surface', 'elevated'] : ['bg', 'surface', 'elevated']) assert.notDeepEqual(rgb(`var(--${k})`, a), rgb(`var(--${k})`, b), `${mode} ${preset} --${k}`);
       if (oled) assert.deepEqual(rgb('var(--bg)', b), [0, 0, 0]);
     }
   }
-  assert.doesNotMatch(css.replace(/[^{}]*data-rich[^{}]*\{[^{}]*\}/g, ''), /--send-glow:/, 'only the richer themes have a glow');
+  for (const m of css.matchAll(/data-rich[^{}]*\{([^{}]*)\}/g)) assert.doesNotMatch(m[1], /--send-(glow|light)/, 'the light belongs to the theme, not to the switch');
 });
 
 test('no richer theme sets a warning, danger or success colour, and the approval card has its own', () => {
@@ -76,21 +74,6 @@ test('no richer theme sets a warning, danger or success colour, and the approval
     assert.doesNotMatch(sel, /nv-approval/, sel);
     if (/\.stop\s*$/.test(sel)) assert.equal(body.trim(), 'background-color: color-mix(in oklab, var(--text) 11%, transparent);', 'Stop is the neutral it always was');
   }
-});
-
-test('the glow: 160px at most, inside the message box, 12% and 8%, none for Terracotta, still, only with something to send, never behind Stop, out when the glow is off, none with less transparency or forced colours', () => {
-  const rule = css.match(/\n([^{}\n]*\.composer[^{}\n]*) \{\s*background-image: (radial-gradient[^;]+);\s*\}/);
-  assert.ok(rule, 'one rule draws it');
-  assert.match(rule[1], /^:root\[data-rich\]:not\(\[data-ambient="off"\]\) \.composer:has\(\[data-control="send"\]:enabled\):not\(:has\(\.stop\)\)$/);
-  assert.ok(Number(rule[2].match(/circle (\d+)px/)[1]) <= 160);
-  assert.match(rule[2], /transparent 100%\)$/);
-  assert.doesNotMatch(rule[0], /animation|transition/);
-  const alpha = (preset, mode) => { const v = rootVars({ mode, preset, rich: true }); return v['--send-glow'] ? resolve('var(--send-glow)', v).alpha : 0; };
-  for (const mode of ['dark', 'light']) {
-    assert.ok(Math.abs(alpha('cobalt', mode) - 0.12) < 1e-6 && Math.abs(alpha('pine', mode) - 0.08) < 1e-6);
-    assert.equal(alpha('terracotta', mode), 0);
-  }
-  for (const q of ['prefers-reduced-transparency: reduce', 'forced-colors: active']) assert.ok(new RegExp(`@media \\(${q}\\) \\{ (?::root){3}\\[data-rich\\] (?:\\.composer){5} \\{ background-image: none; \\} \\}`).test(css), q);
 });
 
 test('all nine languages have the words', () => {
