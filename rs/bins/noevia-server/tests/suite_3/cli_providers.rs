@@ -1550,6 +1550,7 @@ fn store_router(w: &World, turns: bool) -> axum::Router {
             "NOEVIA_FEATURE_CLI_TURNS",
             if turns { "1" } else { "0" }.to_string(),
         ),
+        ("NOEVIA_FEATURE_PER_CHAT_MODEL", "1".to_string()),
         (
             "NOEVIA_CLI_RUNNER_SOCKET",
             w.run.join("runner.sock").display().to_string(),
@@ -2244,6 +2245,12 @@ async fn logout_and_account_delete_report_unconfirmed_provider_revoke_without_to
 
 // ---- A57: what each sign-in is good for, its models, and the model a chat picks ----
 
+/// A front with `cliTurns` as given and a chat's own model read (`perChatModel`).
+async fn front_picks(w: &World, turns: bool) -> std::net::SocketAddr {
+    let per_chat = [("NOEVIA_FEATURE_PER_CHAT_MODEL", "1".to_string())];
+    front_env(w, true, turns, &per_chat).await
+}
+
 fn entry(list: &[Value], cli: &str) -> Value {
     list.iter().find(|p| p["cli"] == cli).unwrap().clone()
 }
@@ -2267,8 +2274,8 @@ fn ids(models: &Value) -> Vec<&str> {
 async fn the_list_says_what_a_sign_in_is_good_for_and_which_models_it_has() {
     let w = World::new();
     let _runner = Shutdown(Some(w.pinned_runner().await));
-    let on = front_with(&w, true, true).await;
-    let turns_off = front_with(&w, true, false).await;
+    let on = front_picks(&w, true).await;
+    let turns_off = front_picks(&w, false).await;
     let nothing = serde_json::json!({"ok": false, "reason": null});
     let because = |why: &str| serde_json::json!({"ok": false, "reason": why});
 
@@ -2324,12 +2331,19 @@ async fn the_list_says_what_a_sign_in_is_good_for_and_which_models_it_has() {
 
     let off = entry(&cli_list(turns_off, MEMBER).await, "claude");
     assert_eq!(off["uses"]["chat"], because("turns_off"), "{off}");
+    assert_eq!(off["models"], Value::Null, "a pick would not reach it");
+    // A server that does not read a chat's own model: the row is there, no names are.
+    let no_picks = front_with(&w, true, true).await;
+    let plain = entry(&cli_list(no_picks, MEMBER).await, "claude");
+    assert_eq!(plain["uses"]["chat"]["ok"], true, "{plain}");
+    assert_eq!(plain["models"], Value::Null, "{plain}");
     assert!(!lists_row(turns_off, MEMBER, "claude-cli").await);
 
     let r = call(on, "PUT", SWITCH, MEMBER, r#"{"enabled":false}"#).await;
     assert_eq!(r.status, 200, "{}", r.body);
     let off = entry(&cli_list(on, MEMBER).await, "claude");
     assert_eq!(off["uses"]["chat"], because("switched_off"), "{off}");
+    assert_eq!(off["models"], Value::Null, "{off}");
     assert!(!lists_row(on, MEMBER, "claude-cli").await);
 
     // Codex: its own catalogue.
@@ -2354,7 +2368,7 @@ async fn the_list_says_what_a_sign_in_is_good_for_and_which_models_it_has() {
 async fn a_program_of_another_version_has_no_model_list() {
     let w = World::new();
     let _runner = Shutdown(Some(w.runner().await));
-    let on = front_with(&w, true, true).await;
+    let on = front_picks(&w, true).await;
     signed_in_to_claude(on).await;
     let claude = entry(&cli_list(on, MEMBER).await, "claude");
     assert_eq!(claude["uses"]["chat"]["ok"], true, "{claude}");
@@ -2419,7 +2433,7 @@ async fn a_runner_too_old_for_turns_is_named_as_the_reason() {
     let facts: Vec<Value> = ["claude", "codex", "agy"]
         .iter()
         .map(|cli| {
-            serde_json::json!({"cli": cli, "installed": true, "version": "0.0.1", "state": "signed_in",
+            serde_json::json!({"cli": cli, "installed": true, "version": pin_of("CODEX_VERSION"), "state": "signed_in",
                 "plan": null, "email": null, "checkedAt": 1, "loginId": null})
         })
         .collect();
@@ -2434,7 +2448,7 @@ async fn a_runner_too_old_for_turns_is_named_as_the_reason() {
             let _ = s.write_all(answer.as_bytes()).await;
         }
     });
-    let on = front_with(&w, true, true).await;
+    let on = front_picks(&w, true).await;
     let list = cli_list(on, MEMBER).await;
     for (cli, row) in [("codex", "codex-cli"), ("agy", "gemini-cli")] {
         assert_eq!(
@@ -2442,6 +2456,7 @@ async fn a_runner_too_old_for_turns_is_named_as_the_reason() {
             serde_json::json!({"ok": false, "reason": "runner_old"}),
             "{cli}"
         );
+        assert_eq!(entry(&list, cli)["models"], Value::Null, "{cli}");
         assert!(!lists_row(on, MEMBER, row).await, "{cli}");
     }
     assert_eq!(entry(&list, "claude")["uses"]["chat"]["ok"], true);
@@ -2455,7 +2470,7 @@ async fn a_runner_too_old_for_turns_is_named_as_the_reason() {
 async fn a_picked_model_reaches_the_program_only_if_the_account_has_it() {
     let w = World::new();
     let _runner = Shutdown(Some(w.pinned_runner().await));
-    let on = front_with(&w, true, true).await;
+    let on = front_picks(&w, true).await;
     let router = store_router(&w, true);
     let ask = |cli: &str, model: &str| {
         serde_json::json!({"userId": B, "prompt": "hi", "cli": cli, "model": model}).to_string()
@@ -2508,8 +2523,7 @@ async fn a_picked_model_reaches_the_program_only_if_the_account_has_it() {
 async fn a_chat_with_a_model_the_subscription_lacks_is_refused_before_the_relay() {
     let w = World::new();
     let _runner = Shutdown(Some(w.pinned_runner().await));
-    let per_chat = [("NOEVIA_FEATURE_PER_CHAT_MODEL", "1".to_string())];
-    let on = front_env(&w, true, true, &per_chat).await;
+    let on = front_picks(&w, true).await;
     signed_in_to_claude(on).await;
     let chat = |source: &str, model: &str| {
         serde_json::json!({"message": "hi", "chatId": "synthetic-chat", "source": source, "model": model})
@@ -2532,7 +2546,7 @@ async fn a_chat_with_a_model_the_subscription_lacks_is_refused_before_the_relay(
 async fn gemini_s_models_are_known_after_its_first_turn() {
     let w = World::new();
     let _runner = Shutdown(Some(w.pinned_runner().await));
-    let on = front_with(&w, true, true).await;
+    let on = front_picks(&w, true).await;
     let router = store_router(&w, true);
     let ask = |model: &str| {
         serde_json::json!({"userId": B, "prompt": "hi", "cli": "agy", "model": model}).to_string()

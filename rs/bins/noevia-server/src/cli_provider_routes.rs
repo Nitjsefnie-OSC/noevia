@@ -357,9 +357,14 @@ fn no_code(
 }
 
 /// The models the account's sign-in takes by name: only what the program itself gives or documents for exactly the
-/// version that runs. `None`: not known.
-fn models_of(f: &Facts) -> Option<Vec<Model>> {
-    if f.state != "signed_in" {
+/// version that runs, and only where a picked one reaches it: chats can use the sign-in ([`no_chat`]) and a chat's own
+/// model is read (`perChatModel`). `None` otherwise, so no name is offered that would change nothing.
+fn models_of(
+    app: &App,
+    off: &server_projects::cli_provider_prefs::Prefs,
+    f: &Facts,
+) -> Option<Vec<Model>> {
+    if !app.config.per_chat_model || no_chat(app, off, f).is_err() {
         return None;
     }
     let own = f.models.clone().map(|mut l| {
@@ -386,7 +391,7 @@ fn account_row(
             "uses".to_owned(),
             json!({"chat": said(no_chat(app, off, f)), "code": said(no_code(app, off, f))}),
         );
-        o.insert("models".to_owned(), json!(models_of(f)));
+        o.insert("models".to_owned(), json!(models_of(app, off, f)));
     }
     v
 }
@@ -1416,7 +1421,7 @@ async fn picked_model(
     let Some(facts) = facts_of(app, user, cli).await else {
         return Err(Box::new(unavailable()));
     };
-    if models_of(&facts).is_some_and(|l| l.iter().any(|m| m.id == model)) {
+    if models_of(app, &switches(app, user), &facts).is_some_and(|l| l.iter().any(|m| m.id == model)) {
         Ok(Some(model))
     } else {
         Err(Box::new(crate::chat_model::held_response(
