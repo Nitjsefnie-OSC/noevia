@@ -306,6 +306,23 @@ test('instructions: his own save is never called a change from elsewhere, also w
   }
 });
 
+test('instructions: saved here, then the old text is put back on another device: the card shows the old text', async () => {
+  await withDom(async ({ React, load, mount, live, settle, setValue, click, q, byText, world, w }) => {
+    const { InstructionsCard } = await load('/src/v2/surfaces/ProjectCards.tsx');
+    world.projects[0].instructions = 'Old text';
+    await mount(React.createElement(live(InstructionsCard)));
+    await settle();
+    await setValue(q('textarea'), 'New text');
+    await click(byText('button', 'Save instructions'));
+    await settle();
+    assert.equal(q('[role=status]').textContent, 'Saved.');
+    world.projects[0].instructions = 'Old text';
+    w.dispatchEvent(new w.Event('noevia:workspace-changed'));
+    await settle();
+    assert.equal(q('textarea').value, 'Old text');
+  });
+});
+
 test('instructions: the box ends where the server does', async () => {
   const fs = require('node:fs');
   const rust = fs.readFileSync(path.join(ROOT, '..', 'rs', 'crates', 'server-projects', 'src', 'config.rs'), 'utf8');

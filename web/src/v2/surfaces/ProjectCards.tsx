@@ -91,8 +91,11 @@ function Instructions({ project }: { project: Project }) {
   const userId = useContext(SessionContext)?.user.id ?? '';
   // What this card has just learnt from the server itself. It counts until the page has read the project again: that read can fail, and says nothing then.
   const read = project.instructions || '';
-  const [learnt, setLearnt] = useState<{ over: string; text: string } | null>(null);
-  const saved = learnt && learnt.over === read ? learnt.text : read;
+  const readNow = useRef(read);
+  readNow.current = read;
+  const [learnt, setLearnt] = useState<string | null>(null);
+  useLayoutEffect(() => setLearnt(null), [read]);
+  const saved = learnt ?? read;
   const key = `${userId}/${project.id}`;
   const [kept] = useState(() => unsaved.get(key));
   const { draft, setDraft, base, dirty, changed, keepMine, sent, sending } = useDraft(saved, kept);
@@ -121,7 +124,7 @@ function Instructions({ project }: { project: Project }) {
       // This page may have read the project a while ago: newer instructions are never written over without asking.
       ahead: async () => {
         const now = await instructionsNow(project.id);
-        if (now !== null && isDirty(base, now) && isDirty(text, now)) { setLearnt({ over: read, text: now }); return false; }
+        if (now !== null && isDirty(base, now) && isDirty(text, now)) { setLearnt(now); return false; }
         sending(text);
         // Kept with the words: a card that takes this one's place must know that the text is his own.
         const mine = unsaved.get(key);
@@ -134,7 +137,11 @@ function Instructions({ project }: { project: Project }) {
         for (const hear of onFailed) hear(key, message);
       },
     });
-    if (done) { setLearnt({ over: read, text }); setJustSaved(true); leaveActions(); }
+    if (done) {
+      // Not read again after the save: this card knows what is there now.
+      if (readNow.current === read) setLearnt(text);
+      setJustSaved(true); leaveActions();
+    }
   };
   // Phone: Save appears under the box while the on-screen keyboard is up, so bring it above the keyboard, now and when the keyboard changes the room there is.
   useEffect(() => {
