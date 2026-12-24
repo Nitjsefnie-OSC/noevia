@@ -182,7 +182,11 @@ impl Door {
         std::fs::read_to_string(self.dir.path().join("heard"))
             .unwrap_or_default()
             .lines()
-            .map(|l| serde_json::from_str::<Value>(l).unwrap()["came"].as_u64().unwrap())
+            .map(|l| {
+                serde_json::from_str::<Value>(l).unwrap()["came"]
+                    .as_u64()
+                    .unwrap()
+            })
             .collect()
     }
 }
@@ -1568,12 +1572,7 @@ fn tone(bytes: usize) -> Vec<u8> {
     (0..bytes).map(|i| (i % 251) as u8).collect()
 }
 
-async fn send_sound(
-    at: SocketAddr,
-    headers: &[(&str, &str)],
-    kind: &str,
-    sound: Vec<u8>,
-) -> Said {
+async fn send_sound(at: SocketAddr, headers: &[(&str, &str)], kind: &str, sound: Vec<u8>) -> Said {
     let stream = TcpStream::connect(at).await.unwrap();
     let (mut send, conn) =
         hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(stream))
@@ -1656,7 +1655,11 @@ async fn what_he_says_comes_back_as_words_and_goes_nowhere_else() {
         let said = him.speak(sound).await;
         assert_eq!(code(&said), (want.0, want.1.into()));
     }
-    for kind in ["audio/webm", "application/json", "application/octet-stream; x"] {
+    for kind in [
+        "audio/webm",
+        "application/json",
+        "application/octet-stream; x",
+    ] {
         let said = send_sound(him.at, &him.headers(), kind, tone(320)).await;
         assert_eq!(code(&said), (400, "bad_request".into()), "{kind}");
     }
@@ -1844,7 +1847,11 @@ async fn the_microphone_is_open_on_his_page_only() {
         accounts(data.path());
         let dist = data.path().join("dist");
         std::fs::create_dir_all(&dist).unwrap();
-        std::fs::write(dist.join("index.html"), "<!doctype html><title>made up</title>").unwrap();
+        std::fs::write(
+            dist.join("index.html"),
+            "<!doctype html><title>made up</title>",
+        )
+        .unwrap();
         std::fs::write(dist.join("a.js"), "1").unwrap();
         let door = Door::open();
         let mut env = environment(data.path(), None);
@@ -1860,7 +1867,12 @@ async fn the_microphone_is_open_on_his_page_only() {
                 assert_eq!(open, on, "{path} {site}: {}", policy(&said));
                 assert!(policy(&said).contains("camera=()"));
             }
-            for path in ["/a.js", "/api/features", "/api/novie-tab/status", "/nothing/here"] {
+            for path in [
+                "/a.js",
+                "/api/features",
+                "/api/novie-tab/status",
+                "/nothing/here",
+            ] {
                 let said = call(at, "GET", path, &h, "").await;
                 assert!(policy(&said).contains("microphone=()"), "{path}");
             }

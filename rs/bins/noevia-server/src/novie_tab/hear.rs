@@ -154,7 +154,11 @@ impl Why {
             Why::Busy => StatusCode::TOO_MANY_REQUESTS,
             Why::NoRoom | Why::Broken | Why::Lost => StatusCode::SERVICE_UNAVAILABLE,
         };
-        reply::json(status, &json!({"event": "error", "code": self.word()}), true)
+        reply::json(
+            status,
+            &json!({"event": "error", "code": self.word()}),
+            true,
+        )
     }
 }
 
@@ -273,8 +277,16 @@ async fn answer(from: ChildStdout) -> Result<Vec<u8>, Why> {
 #[derive(Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
 enum Said {
-    Text { v: u64, id: String, text: String },
-    Error { v: u64, id: Option<String>, code: String },
+    Text {
+        v: u64,
+        id: String,
+        text: String,
+    },
+    Error {
+        v: u64,
+        id: Option<String>,
+        code: String,
+    },
 }
 
 fn words(line: &[u8], id: &str) -> Result<String, Why> {
@@ -331,7 +343,9 @@ mod tests {
     fn one_line_for_this_request_and_nothing_else() {
         let read = |line: &str| words(line.as_bytes(), "x");
         assert_eq!(
-            read(r#"{"v":1,"id":"x","event":"text","text":"Water the\u0000 lemon tree.","seconds":2.0}"#),
+            read(
+                r#"{"v":1,"id":"x","event":"text","text":"Water the\u0000 lemon tree.","seconds":2.0}"#
+            ),
             Ok("Water the lemon tree.".into())
         );
         assert_eq!(
@@ -339,16 +353,40 @@ mod tests {
             Ok(String::new())
         );
         for (line, why) in [
-            (r#"{"v":1,"id":"y","event":"text","text":"another"}"#, Why::Lost),
+            (
+                r#"{"v":1,"id":"y","event":"text","text":"another"}"#,
+                Why::Lost,
+            ),
             (r#"{"v":1,"event":"text","text":"nobody's"}"#, Why::Lost),
             (r#"{"v":2,"id":"x","event":"text","text":"new"}"#, Why::Lost),
-            (r#"{"v":1,"id":"x","event":"error","code":"busy"}"#, Why::Busy),
-            (r#"{"v":1,"id":null,"event":"error","code":"bad_request"}"#, Why::BadRequest),
-            (r#"{"v":1,"id":"y","event":"error","code":"busy"}"#, Why::Lost),
-            (r#"{"v":1,"id":"x","event":"error","code":"no_room"}"#, Why::NoRoom),
-            (r#"{"v":1,"id":"x","event":"error","code":"too_long"}"#, Why::TooLong),
-            (r#"{"v":1,"id":"x","event":"error","code":"something new"}"#, Why::Lost),
-            (r#"{"v":1,"id":"x","event":"error","code":"broken"}"#, Why::Broken),
+            (
+                r#"{"v":1,"id":"x","event":"error","code":"busy"}"#,
+                Why::Busy,
+            ),
+            (
+                r#"{"v":1,"id":null,"event":"error","code":"bad_request"}"#,
+                Why::BadRequest,
+            ),
+            (
+                r#"{"v":1,"id":"y","event":"error","code":"busy"}"#,
+                Why::Lost,
+            ),
+            (
+                r#"{"v":1,"id":"x","event":"error","code":"no_room"}"#,
+                Why::NoRoom,
+            ),
+            (
+                r#"{"v":1,"id":"x","event":"error","code":"too_long"}"#,
+                Why::TooLong,
+            ),
+            (
+                r#"{"v":1,"id":"x","event":"error","code":"something new"}"#,
+                Why::Lost,
+            ),
+            (
+                r#"{"v":1,"id":"x","event":"error","code":"broken"}"#,
+                Why::Broken,
+            ),
             ("words without a form", Why::Lost),
         ] {
             assert_eq!(read(line), Err(why), "{line}");

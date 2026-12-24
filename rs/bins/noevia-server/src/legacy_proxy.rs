@@ -139,6 +139,7 @@ pub const TAINTED_LOCAL_ONLY_ALLOWLIST: &[(&str, &str)] = &[
     ("/assets/", "Static compiled classic JS/CSS/font assets from local dist/; zero outbound network I/O"),
     ("/favicon.ico", "Static favicon from local dist/; zero outbound network I/O"),
     ("/viewport.js", "Static viewport script from local dist/; zero outbound network I/O"),
+    ("/plain-sound-worklet.js", "Static audio script from local dist/ (speaking into Novie's box); zero outbound network I/O"),
     ("/icon.svg", "Static icon from local dist/; zero outbound network I/O"),
     ("/icon-192.png", "Static icon from local dist/; zero outbound network I/O"),
     ("/icon-512.png", "Static icon from local dist/; zero outbound network I/O"),

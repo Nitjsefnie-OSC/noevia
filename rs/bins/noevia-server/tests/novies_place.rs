@@ -257,7 +257,10 @@ async fn boot(data_dir: &Path, snap_dir: Option<&Path>) -> (SocketAddr, oneshot:
             ),
             // And speaking into its box (novie_tab/hear.rs).
             ("NOEVIA_NOVIE_HEAR".into(), "1".into()),
-            ("NOEVIA_NOVIE_HEAR_AT".into(), "novie-hear@127.0.0.1:9".into()),
+            (
+                "NOEVIA_NOVIE_HEAR_AT".into(),
+                "novie-hear@127.0.0.1:9".into(),
+            ),
             (
                 "NOEVIA_NOVIE_HEAR_KEY_FILE".into(),
                 secret("ear-key", "-----BEGIN OPENSSH PRIVATE KEY-----"),
