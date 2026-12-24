@@ -1,8 +1,10 @@
-import { useContext, useEffect, useState } from 'react';
+import { useCallback, useContext, useEffect, useState } from 'react';
 import { PLANNER_PREPARATION, type CodeAction, type CodeState } from '../../shared/code/api';
 import { effectivePreparationId, offeredPreparations } from '../../shared/code-panel-copy';
 import { domainList, needsDomains, needsNetwork } from '../lib/code-tab-model';
 import { readPref, writePref } from '../lib/persist';
+import { AGAIN, useVisibleInterval } from '../lib/poll';
+import { HeldHash } from '../shell/routes';
 import { useDraft } from './chat-draft';
 import type { CodeProject } from './code-project';
 import { fetchNovieDiary } from './novie-diary';
@@ -27,12 +29,12 @@ export function useCodeForm(projectId: string, state: CodeState, code: CodeProje
   const [choices, setChoices] = useState<Choices>(() => kept(readPref<unknown>(key, null)));
   const choose = (patch: Choices) => { const next = { ...choices, ...patch }; setChoices(next); writePref(key, next); };
   const [pausedNow, setPausedNow] = useState(false);
-  // Asked once per page: with the Diary open to Novie the server starts no task, and the reason belongs here before anything is typed.
-  useEffect(() => {
-    let live = true;
-    fetchNovieDiary().then((d) => { if (live) setPausedNow(d.jobsPaused); }, () => undefined);
-    return () => { live = false; };
-  }, []);
+  // With the Diary open to Novie the server starts no task, and the reason belongs here before anything is typed. Asked when the page opens, on coming back from
+  // Settings (where the switch is), when the project's own answers change about it, and again while it is so.
+  const under = useContext(HeldHash) !== null;
+  const ask = useCallback(() => fetchNovieDiary().then((d) => setPausedNow(d.jobsPaused), () => undefined), []);
+  useEffect(() => { if (!under) void ask(); }, [under, code.paused, ask]);
+  useVisibleInterval(pausedNow, ask, AGAIN.ms);
   const online = state.network === true;
   const offered = offeredPreparations(state.promptPreparation);
   const preparation = effectivePreparationId(offered, choices.preparation ?? 'direct');

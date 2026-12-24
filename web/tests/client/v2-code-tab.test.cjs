@@ -202,11 +202,69 @@ test('while the Diary is open to Novie, New task says that Code is paused and wh
     assert.equal(d.q('textarea[aria-label="What the task should do"]').value, 'Do it', 'his words stay');
   });
   const asks = codeServer({ tasks: [task({ status: 'waiting_approval', approval: APPROVAL })] });
-  await openCode(server, { flags: { codeHarness: true }, task: 't1', routes: withDiary(false, (rel, m, b) => (/approve$/.test(rel) ? json({ error: 'diary_tainted_external_refused' }, 403) : asks.routes(rel, m, b))) }, async (d) => {
+  let shut = false;
+  await openCode(server, { flags: { codeHarness: true }, task: 't1', routes: withDiary(false, (rel, m, b) => { if (/approve$/.test(rel)) shut = true; return shut && /\/code/.test(rel) ? locked() : asks.routes(rel, m, b); }) }, async (d) => {
     await d.click(d.button('Allow once'));
     await d.settle(100);
     assert.match(d.q('[role="alert"]').textContent, /paused while Novie/);
+    shut = false;
+    await d.settle(200);
+    assert.equal(d.q('[role="alert"]'), null, 'over: nothing says paused any more');
   });
+});
+
+test('"Code is paused" goes when the pause is over: on coming back from Settings, and by itself', async () => {
+  const { AGAIN } = await server.ssrLoadModule('/src/v2/lib/poll.ts');
+  const no = () => json({ error: 'diary_tainted_external_refused' }, 403);
+  // `all`: the account is shut and reads out nothing; else only the switch says so.
+  for (const all of [true, false]) for (const settings of [true, false]) {
+    const said = `${all ? 'account shut' : 'switch alone'}, ${settings ? 'Settings' : 'by itself'}`;
+    let on = true; const c = codeServer({ tasks: [] });
+    AGAIN.ms = settings ? 10_000 : 40;
+    try {
+      await shell({ hash: '#/code/p1', tasks: () => (on && all ? no() : { tasks: [], total: 0 }), routes: (rel, m, b) => {
+        if (rel === '/api/diary/hermes-bridge/novie-switch') return diary(on);
+        if (/^\/api\/projects\/p\d\/code/.test(rel)) return on && all ? no() : c.routes(rel, m, b);
+        return undefined;
+      } }, async (d) => {
+        await d.settle(200);
+        assert.ok(d.q('main [data-code-paused]'), `${said}: paused, and stays so while it is`);
+        if (settings) await d.goTo('#/settings/account');
+        on = false;
+        if (settings) await d.goTo('#/code/p1');
+        await d.settle(500);
+        assert.ok(d.q('[data-code-box]'), `${said}: the box`);
+        assert.equal(d.q('main [data-code-paused]'), null, said);
+        if (!settings) assert.doesNotMatch(d.text(), /paused while Novie/, `${said}: the menu too`);
+      });
+    } finally { AGAIN.ms = 10_000; }
+  }
+});
+
+test('a member whose first read got no answer is told so, is asked for again, and then has Code', async () => {
+  const { AGAIN } = await server.ssrLoadModule('/src/v2/lib/poll.ts');
+  const mine = codeServer({ tasks: [task({ id: 'm1', status: 'completed', task: 'Tidy the readme' })] });
+  // A new server, and an older one whose projects are asked one by one.
+  for (const old of [false, true]) {
+    let fail = true;
+    AGAIN.ms = 40;
+    const down = () => json({ error: 'x' }, 502);
+    try {
+      await shell({ role: 'member', hash: '#/code', tasks: () => (old ? missing() : fail ? down() : { tasks: [ROWS[0]], total: 1 }),
+        routes: (rel, m, b) => (/^\/api\/projects\/p\d\/code$/.test(rel) ? (fail ? down() : mine.routes('/api/projects/p1/code', m, b)) : undefined) }, async (d) => {
+        assert.match(d.q('[data-code-unreachable]').textContent, /It will keep trying/);
+        assert.ok(!slim(d).includes('code'));
+        assert.equal(d.q('[data-code-off]'), null, 'no answer is not a no');
+        fail = false;
+        await d.settle(400);
+        assert.ok(slim(d).includes('code'), old ? 'older server' : 'new server');
+        assert.equal(d.q('[data-code-unreachable]'), null);
+        const asked = count(d.requests, /\/api\/code\/tasks$/);
+        await d.goTo('#/chat'); await d.settle(200);
+        assert.ok(count(d.requests, /\/api\/code\/tasks$/) <= asked + 1, 'answered: not asked on and on');
+      });
+    } finally { AGAIN.ms = 10_000; }
+  }
 });
 
 test('the project is chosen in the box and kept for the next task; from a finished task the box starts a new one in the same project', async () => {
