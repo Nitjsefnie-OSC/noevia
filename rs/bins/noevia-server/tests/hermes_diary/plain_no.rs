@@ -214,7 +214,9 @@ async fn only_the_one_who_was_asked_in_their_own_browser() {
         (sha256_hex(DEVICE), grant, n, n + DAY_MS),
     )
     .unwrap();
-    let b = boot(d.path(), None, None).await;
+    // Device tokens count only behind a trusted proxy.
+    let proxy = [("TRUST_PROXY", "true".to_owned())];
+    let b = boot_inner(d.path(), None, None, false, None, &proxy).await;
     let bearer = |t: &str| {
         vec![
             format!("Authorization: Bearer {t}"),
