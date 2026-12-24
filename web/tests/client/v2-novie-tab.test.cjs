@@ -443,6 +443,62 @@ test('Stop from the menus also takes back what waits, and says honestly when it 
   });
 });
 
+test('Stop from the menus: his words are in the box as he wrote them, whichever comes back first', async () => {
+  await withDom(server, {}, async (d) => {
+    const { useHer } = await d.ssr('/src/v2/data/novie-mood.ts');
+    let her;
+    function Menu() { her = useHer(); return null; }
+    await d.mount(d.React.createElement(Menu));
+    const NovieTab = await load(d);
+    const stopped = (m, n) => { m.on(n).say({ event: 'reply', run: `r_${n}`, result: 'stopped', code: null, text: '', cut: false, pictures: 0 }, { event: 'end' }); m.on(n).cut(); };
+    for (const order of [[2, 3], [3, 2]]) {
+      let m, tab;
+      await d.act(async () => { ({ m, tab } = await three(NovieTab)); });
+      m.she.messages = [line('m_1', 'him', 'One')];
+      tab.type('and this');
+      await d.act(async () => { void her.stop(); await tick(); for (const n of order) { stopped(m, n); await tick(20); } });
+      assert.equal(tab.snapshot().draft, 'Two\n\nThree\n\nand this', String(order));
+      // Sent, and nothing of it comes back with the next one.
+      await d.act(async () => { void tab.send(); await tick(); m.on(4).say({ event: 'accepted', run: 'r_4' }); await tick(); void tab.takeBack(tab.snapshot().waiting[0].id); await tick(); stopped(m, 4); await tick(20); });
+      assert.equal(tab.snapshot().draft, 'Two\n\nThree\n\nand this', String(order));
+      await d.act(async () => { tab.close(); });
+    }
+    // After a reload there is no line of theirs; the answers come in any order.
+    const wait = (n, text) => ({ run: `r_${n}`, message_id: `id-w${n}`, since: Date.now() - 60000 + n, why: 'behind', text, cut: false });
+    for (const slow of [2, 3]) {
+      const m = madeUp(), tab = new NovieTab('u1', m.deps), late = held(() => new Response('{"stopping":true}', { status: 200 }));
+      Object.assign(m.she, { novie: 'answering', runs: ['r_1', 'r_2', 'r_3'], messages: [line('m_1', 'him', 'One')], waiting: [wait(2, 'Two'), wait(3, 'Three')] });
+      await d.act(async () => { await tab.open(); await tick(); });
+      m.she.answer['/stop'] = () => (m.asked.at(-1).body.run === `r_${slow}` ? late.answer() : new Response('{"stopping":true}', { status: 200 }));
+      await d.act(async () => { void her.stop(); await tick(20); late.go(); await tick(30); });
+      assert.equal(tab.snapshot().draft, 'Two\n\nThree', `r_${slow} is slow`);
+      await d.act(async () => { tab.close(); });
+    }
+  });
+});
+
+test('found again after a reload: the next message is refused, and her answer, her question and what Stop reaches stay', async () => {
+  await withDom(server, {}, async (d) => {
+    const NovieTab = await load(d);
+    for (const code of ['too_large', 'too_many', 'away', 'door_failed']) for (const waiting of [true, false]) {
+      const m = madeUp(), tab = new NovieTab('u1', m.deps), what = `${code}, ${waiting ? 'one waits' : 'alone'}`;
+      Object.assign(m.she, { novie: 'answering', runs: ['r_1'], waiting: [], messages: [line('m_1', 'him', 'One')], approval: card() });
+      await tab.open(); await tick();
+      if (waiting) {
+        tab.type('Two'); void tab.send(); await tick(); m.say({ event: 'accepted', run: 'r_2' }); await tick();
+        m.she.runs = ['r_1', 'r_2'];
+      }
+      m.she.send = () => refuse(code, 503);
+      tab.type('Long'); await tab.send(); await tick(20);
+      const { live, draft, note } = tab.snapshot();
+      assert.deepEqual([live?.run, tab.snapshot().card?.request, waits(tab), draft, note.code, texts(tab)], ['r_1', 'a_1', waiting ? ['Two r_2'] : [], 'Long', code, ['him One']], what);
+      void tab.stop(); await tick();
+      assert.deepEqual(m.asked.filter((a) => a.p === '/stop').map((a) => a.body.run), ['r_1'], `${what}: Stop reaches the one he sees`);
+      tab.close();
+    }
+  });
+});
+
 test('while she works the button says that it waits; what waits stands above the box, can be changed or taken back, and what Stop does is said', async () => {
   await withDom(server, {}, async (d) => {
     const m = madeUp();

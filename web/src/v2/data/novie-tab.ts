@@ -132,7 +132,7 @@ interface Owed { mine: Said; line: Said; since: number; looks: number; kept: boo
 
 /** One message of his and the line her answer comes on. */
 interface Talk {
-  id: string; text: string; cut: boolean; line: Said; since: number;
+  id: string; text: string; cut: boolean; line: Said; since: number; /** Which one it was on this page: two can be written in the same moment. */ nth: number;
   run: string | null;
   /** It has left this page, whether or not it arrived. */ posted: boolean;
   /** It is about to leave or its line is open. */ busy: boolean;
@@ -172,6 +172,8 @@ export class NovieTab {
   private kept: { id: string; text: string } | null = null;
   private now: Talk | null = null;
   private talks: Talk[] = [];
+  /** What has come back into the box and still stands at its beginning. */
+  private cameBack: Pick<Talk, 'text' | 'since' | 'nth'>[] = [];
   /** Until the message before has arrived. */
   private leaving: Promise<void> = Promise.resolve();
   private lastHeard = 0;
@@ -228,7 +230,7 @@ export class NovieTab {
   };
 
   /** Forgets everything and reads no further (another account, a sign-out). She goes on by herself. */
-  close(): void { this.closed = true; for (const t of this.going()) t.stream?.abort(); this.waiting?.(); this.state = START; this.kept = null; this.unknown = null; this.owed = []; this.now = null; this.talks = []; this.tell(); }
+  close(): void { this.closed = true; for (const t of this.going()) t.stream?.abort(); this.waiting?.(); this.state = START; this.kept = null; this.unknown = null; this.owed = []; this.now = null; this.talks = []; this.cameBack = []; this.tell(); }
 
   private async ask<T>(method: 'GET' | 'POST', path: string, body?: unknown): Promise<T> {
     if (this.closed) throw new Refused('lost');
@@ -516,6 +518,7 @@ export class NovieTab {
     const at = this.deps.now();
     const talk = aTalk(id, text, at, at + this.skew);
     this.set({ draft: '', note: null, tookBack: null });
+    this.cameBack = [];
     if (first) {
       // What is being asked just now would be older than this message, so it is dropped and made up for afterwards.
       if (this.asking || (this.unknown && this.unknown.id !== id)) this.gap = true;
@@ -659,7 +662,8 @@ export class NovieTab {
   /** His words go back into the box, before anything he has typed since, and with them what would have followed and hasn't left yet. */
   private giveBack(mine: { id: string; text: string }, code: Code, retryAfter: number | null = null): void {
     const { draft, lines } = this.state;
-    const first = !this.now || this.now.id === mine.id;
+    // Her answer that was found again after a reload has no message of this page: it and her question stay, and Stop stays with it.
+    const first = this.now ? this.now.id === mine.id : !this.state.live?.run;
     const words = [mine.text, ...this.talks.filter((t) => !t.posted && t.id !== mine.id).map((t) => t.text), draft];
     this.talks = this.talks.filter((t) => t.posted && t.id !== mine.id);
     if (first) this.now = null;
@@ -710,8 +714,15 @@ export class NovieTab {
   private dropTo(talk: Talk, box: boolean): void {
     this.talks = this.talks.filter((t) => t !== talk);
     if (box && !talk.toBox) this.set({ tookBack: talk.text });
-    else if (box) this.set({ draft: joined([talk.text, this.state.draft]) }); // sent again it is a new message: her door remembers the number of this one
+    else if (box) this.toBox(talk); // sent again it is a new message: her door remembers the number of this one
     this.tellWaiting();
+  }
+  /** Before what stands in the box. Several that come back stand there as he wrote them, whichever is first to come. */
+  private toBox(one: Pick<Talk, 'text' | 'since' | 'nth'>): void {
+    const { draft } = this.state, before = joined(this.cameBack.map((t) => t.text));
+    const there = !!before && (draft === before || draft.startsWith(`${before}\n\n`));
+    this.cameBack = [...(there ? this.cameBack : []), { text: one.text, since: one.since, nth: one.nth }].sort((a, b) => a.since - b.since || a.nth - b.nth);
+    this.set({ draft: joined([...this.cameBack.map((t) => t.text), there ? draft.slice(before.length + 2) : draft]) });
   }
 
   private async read(body: ReadableStream<Uint8Array>, stream: AbortController, tell: (e: Record<string, unknown>) => void): Promise<void> {
@@ -838,9 +849,10 @@ function allAnswered(history: Said[], at: number): boolean {
 const FAILED = new Set<unknown>(['kept', 'away', 'model', 'too_long', 'door']);
 /** An older door gives no reason, a newer one may give one that this page doesn't know. */
 const failedBy = (code: unknown): Failed => (FAILED.has(code) ? code as Failed : 'failed');
+let written = 0;
 /** `at` on this device's clock, `since` on the server's. */
 const aTalk = (id: string, text: string, at: number, since: number): Talk => ({
-  id, text, cut: false, line: { kind: 'said', id, who: 'him', at: new Date(at).toISOString(), text, cut: false, pictures: 0 }, since,
+  id, text, cut: false, line: { kind: 'said', id, who: 'him', at: new Date(at).toISOString(), text, cut: false, pictures: 0 }, since, nth: (written += 1),
   run: null, posted: false, busy: false, stream: null, early: [], over: false, taking: false, toBox: true, unread: false, fresh: false, asked: false,
 });
 /** Her whole answer as a line. At her step limit she stopped by herself and summed up: that is her answer, not a fault. */
