@@ -41,9 +41,13 @@ export function useProjectSave(firstError: string | null = null) {
 }
 
 /** Typing that is not saved yet, by person and project, for as long as the page is open: opening another tab or chat takes the card down, not the words. `base` is the
- *  saved text the typing started from, `error` why the last try to save it failed. */
-interface Unsaved { draft: string; base: string; error: string | null }
+ *  saved text the typing started from, `sent` the text a save of this page sent off last, `error` why the last try to save failed. */
+interface Unsaved { draft: string; base: string; sent: string | null; error: string | null }
 const unsaved = new Map<string, Unsaved>();
+/** A save can fail after its card is gone and another one stands in its place: every card of that person and project hears of it. */
+const onFailed = new Set<(key: string, message: string) => void>();
+/** What the server keeps of instructions, counted as it counts (UTF-16 units). More could be typed but not saved, so the box ends here. */
+const INSTRUCTIONS_MAX = 8000;
 
 /** What the server holds for a project right now, not what this page last read. */
 async function instructionsNow(projectId: string): Promise<string | null> {
@@ -60,7 +64,7 @@ async function instructionsNow(projectId: string): Promise<string | null> {
 function useDraft(saved: string, kept: Unsaved | undefined) {
   const [draft, setDraft] = useState(kept?.draft ?? saved);
   const [base, setBase] = useState(kept?.base ?? saved);
-  const sent = useRef<string | null>(null);
+  const sent = useRef<string | null>(kept?.sent ?? null);
   const own = sent.current !== null && !isDirty(sent.current, saved);
   // Before the page is drawn, so nothing is claimed for a moment that is not so.
   useLayoutEffect(() => {
@@ -69,7 +73,7 @@ function useDraft(saved: string, kept: Unsaved | undefined) {
   }, [saved]);
   const dirty = isDirty(saved, draft);
   useLayoutEffect(() => { if (!dirty) setBase(saved); }, [dirty, saved]);
-  return { draft, setDraft, base, dirty, changed: dirty && !own && isDirty(base, saved), keepMine: () => setBase(saved), sending: (text: string) => { sent.current = text; } };
+  return { draft, setDraft, base, dirty, changed: dirty && !own && isDirty(base, saved), keepMine: () => setBase(saved), sent, sending: (text: string) => { sent.current = text; } };
 }
 
 /**
@@ -85,12 +89,23 @@ function Instructions({ project }: { project: Project }) {
   const t = useT();
   const phone = useIsMobile();
   const userId = useContext(SessionContext)?.user.id ?? '';
-  const saved = project.instructions || '';
+  // What this card has just learnt from the server itself. It counts until the page has read the project again: that read can fail, and says nothing then.
+  const read = project.instructions || '';
+  const [learnt, setLearnt] = useState<{ over: string; text: string } | null>(null);
+  const saved = learnt && learnt.over === read ? learnt.text : read;
   const key = `${userId}/${project.id}`;
   const [kept] = useState(() => unsaved.get(key));
-  const { draft, setDraft, base, dirty, changed, keepMine, sending } = useDraft(saved, kept);
-  const { busy, error, run, clearError } = useProjectSave(kept?.error);
-  useEffect(() => { if (dirty) unsaved.set(key, { draft, base, error }); else unsaved.delete(key); }, [key, dirty, draft, base, error]);
+  const { draft, setDraft, base, dirty, changed, keepMine, sent, sending } = useDraft(saved, kept);
+  const { busy, error: ownError, run, clearError: clearOwnError } = useProjectSave(kept?.error);
+  const [lateError, setLateError] = useState<string | null>(null);
+  useEffect(() => {
+    const hear = (which: string, message: string) => { if (which === key) setLateError(message); };
+    onFailed.add(hear);
+    return () => { onFailed.delete(hear); };
+  }, [key]);
+  const error = ownError ?? lateError;
+  const clearError = () => { clearOwnError(); setLateError(null); };
+  useEffect(() => { if (dirty) unsaved.set(key, { draft, base, sent: sent.current, error }); else unsaved.delete(key); }, [key, dirty, draft, base, error]);
   const [justSaved, setJustSaved] = useState(false);
   const [open, setOpen] = useState(dirty);
   const bodyId = useId();
@@ -106,13 +121,20 @@ function Instructions({ project }: { project: Project }) {
       // This page may have read the project a while ago: newer instructions are never written over without asking.
       ahead: async () => {
         const now = await instructionsNow(project.id);
-        if (now !== null && isDirty(base, now) && isDirty(text, now)) return false;
+        if (now !== null && isDirty(base, now) && isDirty(text, now)) { setLearnt({ over: read, text: now }); return false; }
         sending(text);
+        // Kept with the words: a card that takes this one's place must know that the text is his own.
+        const mine = unsaved.get(key);
+        if (mine) unsaved.set(key, { ...mine, sent: text });
         return true;
       },
-      failed: (message) => { const mine = unsaved.get(key); if (mine) unsaved.set(key, { ...mine, error: message }); },
+      failed: (message) => {
+        const mine = unsaved.get(key);
+        if (mine) unsaved.set(key, { ...mine, error: message });
+        for (const hear of onFailed) hear(key, message);
+      },
     });
-    if (done) { setJustSaved(true); leaveActions(); }
+    if (done) { setLearnt({ over: read, text }); setJustSaved(true); leaveActions(); }
   };
   // Phone: Save appears under the box while the on-screen keyboard is up, so bring it above the keyboard, now and when the keyboard changes the room there is.
   useEffect(() => {
@@ -147,6 +169,7 @@ function Instructions({ project }: { project: Project }) {
             onChange={(e) => { setDraft(e.target.value); setJustSaved(false); clearError(); }}
             onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); void save(); } }}
             rows={4}
+            maxLength={INSTRUCTIONS_MAX}
             placeholder={t('projects.cards.instrPlaceholder')}
             aria-label={t('projects.cards.instrAria')}
             className={BOX}
