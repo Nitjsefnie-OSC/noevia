@@ -71,4 +71,13 @@ export const NL_NL_NOVIE: Record<NovieKey, string> = {
   "novie.newQuestion": "Novie heeft een vraag voor je",
   "novie.noLine": "Geen verbinding",
   "novie.lostAnswer": "De verbinding is weg. Haar antwoord verschijnt hier zodra die terug is.",
+  "novie.failed.kept": "Novie start opnieuw op. Ze heeft je bericht en antwoordt zodra ze terug is.",
+  "novie.failed.away": "De verbinding met Novie is verbroken. Misschien antwoordt ze nog; dan verschijnt het hier.",
+  "novie.failed.gone": "De verbinding met Novie is verbroken en er kwam geen antwoord. Je kunt het haar opnieuw vragen.",
+  "novie.failed.model": "Haar model gaf het op voordat ze klaar was. Je kunt het haar opnieuw vragen.",
+  "novie.failed.tooLong": "Dit duurde langer dan drie uur en is daarom gestopt. Je kunt het haar opnieuw vragen, misschien in kleinere delen.",
+  "novie.goesOnAt": "Slaapt tot {time}. Daarna gaat ze verder.",
+  "novie.failed.back": "Ze heeft je bericht. Haar antwoord verschijnt hier zodra ze eraan toekomt.",
+  "novie.failed.silent": "Ze heeft je bericht, maar er is al meer dan een uur geen antwoord gekomen.",
+  "novie.foundAsleep": "Slaapt tot {time}. Ze heeft je bericht, en dan gaat het verder.",
 };
