@@ -53,6 +53,9 @@ header.nt-bar { flex: none; padding: var(--sp-4) var(--sp-5) 0 }
 .nt-below { position: relative; flex: none; height: 0 }
 .nt-below button { position: absolute; bottom: var(--sp-2); left: 50%; display: flex; align-items: center; gap: var(--sp-2); min-height: 36px; padding-inline: var(--sp-4); border-radius: var(--radius-full); background: var(--text); color: var(--bg); font-size: 14px; font-weight: 600; white-space: nowrap; transform: translateX(-50%) }
 .nt-below button[data-novie-below="question"] { background: var(--warning) }
+/* While she asks something it has a row of its own: it must never lie over the buttons of her question. */
+.nt[data-asks] .nt-below { height: auto }
+.nt[data-asks] .nt-below button { position: static; margin: var(--sp-2) auto; transform: none }
 .nt-box { flex: none; width: 100%; max-width: var(--prose-max); margin-inline: auto; padding: 0 var(--sp-3) var(--sp-4) }
 .nt-note { padding: 0 var(--sp-2) var(--sp-2); color: var(--text-muted); font-size: 14px }
 .nt-note:empty { display: none }

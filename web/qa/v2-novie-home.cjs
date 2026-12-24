@@ -120,6 +120,30 @@ async function walk(browser, size, scheme) {
     await page.waitForFunction(() => /word6/.test(document.querySelector('[data-novie-live]')?.textContent || ''), null, { timeout: 8000 });
     await shot(page, '5-works');
     await page.locator('[data-novie-stop]').click(); await answered(3);
+    // Her question, and something new below it: the line never lies over a button of the question, at any place of the page, with the keyboard open too.
+    await say('#long tidy up');
+    // He reads further up while it comes, so there is something new below.
+    await page.locator('.nt-scroll').evaluate((el) => { el.scrollTop = 0; el.dispatchEvent(new Event('scroll')); });
+    await page.locator('[data-novie-ask]').waitFor({ timeout: 8000 });
+    for (const [what, width, height] of size.phone ? [['', size.width, size.height], [', keyboard open', size.width, Math.round(size.height * 0.55)]] : [['', 1440, 900], [', 1024 wide', 1024, 768], [', 820 wide', 820, 1180]]) {
+      await page.setViewportSize({ width, height }); await page.waitForTimeout(200);
+      const seen = await page.evaluate(async () => {
+        const el = document.querySelector('.nt-scroll'), over = []; const kinds = new Set(); let looks = 0;
+        for (let y = 0; y < el.scrollHeight - el.clientHeight - 60; y += 40) {
+          el.scrollTop = y; await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+          const pill = document.querySelector('[data-novie-below]')?.getBoundingClientRect();
+          kinds.add(document.querySelector('[data-novie-below]')?.dataset.novieBelow);
+          looks += 1; if (!pill) continue;
+          for (const b of document.querySelectorAll('[data-novie-ask] button')) { const r = b.getBoundingClientRect(); if (r.left < pill.right && r.right > pill.left && r.top < pill.bottom && r.bottom > pill.top) over.push([y, b.textContent.trim()]); }
+        }
+        return { over: over.slice(0, 5), kinds: [...kinds], looks };
+      });
+      check(seen.kinds.includes('new') && seen.over.length === 0, `${at}: the line below never covers a button of her question${what}`, seen);
+      await page.evaluate(() => { const el = document.querySelector('.nt-scroll'), ask = document.querySelector('[data-novie-ask]'); el.scrollTop = Math.max(0, ask.offsetTop - el.clientHeight + 40); });
+      await page.waitForTimeout(150); await shot(page, `8-question${what.replace(/\W+/g, '-')}`);
+    }
+    await page.setViewportSize({ width: size.width, height: size.height });
+    await page.locator('[data-novie-deny]').click(); await answered(4);
     const touches = (await door(base)).touches;
     await door(base, { wakes: new Date().setHours(5, 0, 0, 0), novie: 'asleep' });
     await say('#asleep Remind me about the ferns tomorrow.');
