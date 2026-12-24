@@ -61,6 +61,52 @@ test('a project whose code the server does not give, or cannot read, says so in 
   });
 });
 
+const SITES = 'input[aria-label="Sites it may reach"]';
+const word = (d) => d.q('.code-word').textContent;
+/** Chooses the network and names sites, with the choices open; then closes them. */
+const wayOut = async (d, sites) => {
+  await d.choose('What this task may do'); await d.choose('Reach the network'); await d.click(d.q('[data-choice-back]'));
+  if (sites) { await d.choose('Sites it may reach'); await d.setValue(d.q(SITES), sites); await d.click(d.q('[data-choice-back]')); }
+};
+test('the network line says what is true: nothing until a site is named, then those sites without asking; the closed word says that it is on', async () => {
+  await openCode(server, { flags: FLAGS, routes: codeServer().routes }, async (d) => {
+    const line = async () => { await d.choose('What this task may do'); const v = d.choices().find(([n]) => n === 'Reach the network')[1]; await d.click(d.q('[data-choice-back]')); return v; };
+    await wayOut(d, '');
+    assert.equal(await line(), 'nothing until you name a site');
+    await d.click(d.q('.code-word')); assert.equal(word(d), 'Options · network');
+    for (const [sites, said] of [['pypi.org', 'pypi.org'], ['pypi.org, npmjs.org crates.io', '3 sites']]) {
+      await d.click(d.q('.code-word')); assert.equal(word(d), 'Options', 'open, the lines say it');
+      await d.choose('Sites it may reach'); await d.setValue(d.q(SITES), sites); await d.click(d.q('[data-choice-back]'));
+      assert.equal(await line(), 'only the sites you name, without asking');
+      await d.click(d.q('.code-word')); assert.equal(word(d), `Options · network: ${said}`);
+    }
+  });
+});
+
+test('the network and its sites are for one task: the next starts without them, and an older stored choice of them is not taken', async () => {
+  const c = codeServer();
+  let key; let stored;
+  const write = (d, text) => d.setValue(d.q('textarea[aria-label="What the task should do"]'), text);
+  await openCode(server, { flags: FLAGS, routes: c.routes }, async (d) => {
+    await wayOut(d, 'pypi.org');
+    await d.choose('What this task may do'); await d.choose('Run commands'); await d.click(d.q('[data-choice-back]'));
+    await write(d, 'One'); await d.click(d.button('Start task')); await d.settle(100);
+    [[key, stored]] = Object.entries({ ...d.w.localStorage }).filter(([k]) => k.includes('codeChoices'));
+    assert.doesNotMatch(stored, /network|pypi/, 'not kept on the device');
+    c.tasks = [{ ...c.tasks[0], status: 'completed' }]; await d.goTo('#/code/new');
+    assert.equal(word(d), 'Options');
+    await write(d, 'Two'); await d.click(d.button('Start task')); await d.settle(100);
+  });
+  assert.deepEqual(c.starts.map((s) => [s.capabilities, s.domains]), [[['read_repository', 'edit_file', 'network', 'execute_command'], ['pypi.org']], [['read_repository', 'edit_file', 'execute_command'], []]]);
+  const old = codeServer();
+  const seed = (d) => d.w.localStorage.setItem(key, JSON.stringify({ capabilities: ['read_repository', 'network', 'delete'], domains: 'evil.example' }));
+  await openCode(server, { flags: FLAGS, routes: old.routes, options: false, seed }, async (d) => {
+    assert.equal(word(d), 'Options');
+    await write(d, 'Three'); await d.click(d.button('Start task')); await d.settle(100);
+    assert.deepEqual([old.starts[0].capabilities, old.starts[0].domains], [['read_repository', 'delete'], []], 'the others are remembered');
+  });
+});
+
 test('New task is only the box: a short question, the project, one word for the choices, and Send, off until something is typed', async () => {
   await openCode(server, { flags: FLAGS, hash: '#/code/new', routes: codeServer().routes, options: false }, async (d) => {
     assert.equal(d.q('.code-column').textContent, '', 'no paragraph over it');

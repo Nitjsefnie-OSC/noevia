@@ -494,7 +494,8 @@ pub fn list(
     Ok(out)
 }
 
-fn terminal(status: &JValue) -> bool {
+/// Whether a task with this status has ended.
+pub fn terminal(status: &JValue) -> bool {
     matches!(
         status.as_str(),
         Some("completed" | "failed" | "cancelled" | "interrupted")
