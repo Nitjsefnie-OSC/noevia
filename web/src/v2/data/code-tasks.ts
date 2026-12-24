@@ -20,7 +20,7 @@ export interface CodeTasksState {
   unfinishedOnly: boolean;
   loaded: boolean;
   failed: boolean;
-  /** The Diary is locked for this account: the server then reads out no task at all. */
+  /** The account is locked after a Diary read: the server then reads out no task at all. */
   paused: boolean;
   /** The server let this account read at least one list. For a member that is the answer to "do I have Code". */
   readable: boolean;
@@ -42,7 +42,11 @@ const status = (e: unknown): number => (e as { status?: number } | null)?.status
 async function olderServer(admin: boolean, projects: readonly Project[]): Promise<Pick<CodeTasksState, 'tasks' | 'total' | 'unfinishedOnly' | 'readable'>> {
   if (admin) {
     const r = await apiFetch('/api/code/active');
-    if (!r.ok) { await r.body?.cancel?.().catch(() => undefined); throw Object.assign(new Error('not ok'), { status: r.status }); }
+    if (!r.ok) {
+      // The code goes along: the Diary lock is said as what it is here too.
+      const code = ((await r.json().catch(() => null)) as { error?: unknown } | null)?.error;
+      throw Object.assign(new Error(typeof code === 'string' ? code : 'not ok'), { status: r.status });
+    }
     return { ...parseActiveTasks(await r.json()), unfinishedOnly: true, readable: true };
   }
   const own = projects.filter((p) => !p.archived).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)).slice(0, MEMBER_PROJECTS);

@@ -477,7 +477,7 @@ export const IT_IT_PROJECTS: Record<ProjectsKey, string> = {
   "projects.code.changesGone": "Il server non ha più le modifiche di questa attività.",
   "projects.code.changesAdmin": "Solo un amministratore può vedere cosa ha modificato.",
   "projects.code.changesFailed": "Impossibile caricare le modifiche.",
-  "projects.code.paused": "Le attività di codifica sono in pausa finché Novie può usare il tuo diario, così niente può uscirne attraverso di esse.",
+  "projects.code.paused": "Codice è bloccato dopo la lettura del Diario. Funzionerà di nuovo quando il blocco viene tolto nelle Impostazioni, in «Chiavi per le app».",
   "projects.code.pausedOpen": "Apri impostazioni",
   "projects.code.boxWorks": "Un’attività è in corso.",
   "projects.code.boxWaits": "Un’attività aspetta la tua risposta.",

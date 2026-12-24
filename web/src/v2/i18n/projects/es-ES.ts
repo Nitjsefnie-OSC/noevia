@@ -477,7 +477,7 @@ export const ES_ES_PROJECTS: Record<ProjectsKey, string> = {
   "projects.code.changesGone": "El servidor ya no tiene los cambios de esta tarea.",
   "projects.code.changesAdmin": "Solo un administrador puede ver qué cambió.",
   "projects.code.changesFailed": "No se pudieron cargar los cambios.",
-  "projects.code.paused": "Las tareas de programación están en pausa mientras Novie pueda usar tu diario, para que nada de él salga a través de una.",
+  "projects.code.paused": "Código está bloqueado tras leer el Diario. Volverá a funcionar cuando se quite el bloqueo en Ajustes, en «Claves para apps».",
   "projects.code.pausedOpen": "Abrir Ajustes",
   "projects.code.boxWorks": "Una tarea está en marcha.",
   "projects.code.boxWaits": "Una tarea espera tu respuesta.",

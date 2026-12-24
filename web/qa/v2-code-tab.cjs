@@ -51,9 +51,9 @@ async function mock(p, { oldServer = false, paused = false } = {}) {
   await p.route(/\/api\/workspace$/, async (route) => { const r = await route.fetch(); const w = await r.json(); w.projects = Object.entries(NAMES).map(([id, name], i) => ({ ...w.projects[0], id, name, chats: [], files: [], memories: [], updatedAt: now - i * min })); await route.fulfill({ response: r, json: w }); });
   await p.route(/\/api\/code\/tasks$/, (route) => (oldServer ? j(route, { error: 'Not found.' }, 404) : j(route, { tasks: ROWS, total: ROWS.length })));
   await p.route(/\/api\/code\/active$/, (route) => { const t = ROWS.filter((r) => ['running', 'waiting_approval'].includes(r.status)); return j(route, { tasks: t, total: t.length }); });
-  await p.route(/\/api\/projects\/(garden|recipes|bikes)\/code$/, (route) => j(route, STATE(/projects\/(\w+)/.exec(route.request().url())[1])));
+  await p.route(/\/api\/projects\/(garden|recipes|bikes)\/code$/, (route) => (paused && /garden/.test(route.request().url()) ? j(route, { error: 'diary_tainted_external_refused' }, 403) : j(route, STATE(/projects\/(\w+)/.exec(route.request().url())[1]))));
   await p.route(/\/api\/projects\/\w+\/code\/\w+\/changes$/, (route) => (oldServer ? j(route, { error: 'Not found.' }, 404) : j(route, { available: true, baseSha: 'a', headSha: 'b', truncated: false, files: [{ path: 'src/calendar.ts', patch: PATCH, truncated: false }] })));
-  await p.route(/\/novie-switch$/, (route) => j(route, { available: true, enabled: paused, state: paused ? 'on' : 'off', candidateTokens: [], jobsPaused: paused }));
+  await p.route(/\/novie-switch$/, (route) => j(route, { available: true, enabled: true, state: 'on', candidateTokens: [], jobsPaused: true }));
 }
 
 (async () => {
@@ -84,7 +84,7 @@ async function mock(p, { oldServer = false, paused = false } = {}) {
         const m = await p.evaluate((touch) => {
           const seen = (e) => { const r = e.getBoundingClientRect(); return r.width > 1 && r.height > 1 && getComputedStyle(e).visibility !== 'hidden' && !e.closest('[inert]'); };
           const small = !touch ? [] : [...document.querySelectorAll('main [data-code-page] :is(button, summary, select, .code-check), main .code-stop')].filter(seen).filter((e) => e.getBoundingClientRect().height < 43.5).map((e) => `${(e.getAttribute('aria-label') || e.textContent).trim().slice(0, 24)} ${Math.round(e.getBoundingClientRect().height)}`);
-          const act = document.querySelector('[data-code-box], [data-question]')?.getBoundingClientRect(); const bar = document.querySelector('[data-phone-tabs]')?.getBoundingClientRect();
+          const act = document.querySelector('[data-code-box], [data-question], [data-code-paused]')?.getBoundingClientRect(); const bar = document.querySelector('[data-phone-tabs]')?.getBoundingClientRect();
           const cut = [...document.querySelectorAll('[data-question] :is(p, button)')].filter((e) => e.scrollWidth > e.clientWidth + 1).map((e) => e.textContent);
           return { side: document.documentElement.scrollWidth - document.documentElement.clientWidth, inner: [...document.querySelectorAll('.code-scroll, .code-paper')].map((e) => e.scrollWidth - e.clientWidth), small, cut, act: act && { top: act.top, bottom: act.bottom }, floor: bar ? bar.top : window.innerHeight };
         }, phone);
@@ -137,9 +137,10 @@ async function mock(p, { oldServer = false, paused = false } = {}) {
       check((await p.locator('main [role="tablist"]').count()) === 0, `${at}: a project page without a pill`);
       await p.locator('[data-project-code]').click(); await p.locator('.code-column [data-task-id]').first().waitFor(); await p.waitForTimeout(300); await shot('from-project'); await measure('the tasks of a project');
       await p.unrouteAll({ behavior: 'ignoreErrors' }); await mock(p, { paused: true, oldServer: true });
-      await go('#/code/garden', '[data-code-paused]'); await shot('paused'); await measure('paused');
+      await go('#/code/garden', '[data-code-paused]'); await shot('paused'); await measure('locked');
       check((await p.locator('[role="alert"]').count()) === 0, `${at}: an older server is no error`);
       await go('#/projects/recipes/code', '[data-code-box]');
+      check((await p.locator('[data-code-paused]').count()) === 0, `${at}: Novie's Diary switch being on says nothing about his own tasks`);
       check((await p.evaluate(() => location.hash)) === '#/code/recipes', `${at}: the old address opens here`);
       await ctx.close();
     }));

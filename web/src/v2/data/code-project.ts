@@ -16,7 +16,8 @@ export interface CodeProject {
   error: string;
   /** What is being sent right now ('start', 'decide:<task>', 'cancel:<task>'), or empty. */
   busy: string;
-  /** The server refused because the Diary is open to Novie. */
+  /** The server refused a read, a start or an answer because the account is locked after a Diary read. Novie's Diary switch says nothing about it: his own
+   *  tasks run while she may read (rs diary_lock_jobs.rs). */
   paused: boolean;
   running: boolean;
   load: () => Promise<void>;

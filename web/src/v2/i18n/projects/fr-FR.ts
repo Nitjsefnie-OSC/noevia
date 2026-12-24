@@ -477,7 +477,7 @@ export const FR_FR_PROJECTS: Record<ProjectsKey, string> = {
   "projects.code.changesGone": "Le serveur n’a plus les modifications de cette tâche.",
   "projects.code.changesAdmin": "Seul un administrateur peut voir ce qu’elle a modifié.",
   "projects.code.changesFailed": "Impossible de charger les modifications.",
-  "projects.code.paused": "Les tâches de codage sont en pause tant que Novie peut utiliser votre journal, pour que rien n’en sorte par leur biais.",
+  "projects.code.paused": "Code est verrouillé après une lecture du Journal. Il fonctionnera de nouveau quand le verrou sera levé dans les Réglages, sous « Clés pour les apps ».",
   "projects.code.pausedOpen": "Ouvrir les réglages",
   "projects.code.boxWorks": "Une tâche est en cours.",
   "projects.code.boxWaits": "Une tâche attend votre réponse.",

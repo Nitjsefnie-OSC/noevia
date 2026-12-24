@@ -477,7 +477,7 @@ export const DE_DE_PROJECTS: Record<ProjectsKey, string> = {
   "projects.code.changesGone": "Der Server hat die Änderungen dieser Aufgabe nicht mehr.",
   "projects.code.changesAdmin": "Was sie geändert hat, kann nur ein Administrator sehen.",
   "projects.code.changesFailed": "Die Änderungen konnten nicht geladen werden.",
-  "projects.code.paused": "Coding-Aufgaben pausieren, solange Novie dein Tagebuch nutzen darf, damit nichts daraus über sie nach außen gelangt.",
+  "projects.code.paused": "Code ist nach einem Tagebuch-Zugriff gesperrt. Es geht wieder, sobald die Sperre in den Einstellungen unter „App-Schlüssel“ aufgehoben ist.",
   "projects.code.pausedOpen": "Einstellungen öffnen",
   "projects.code.boxWorks": "Eine Aufgabe läuft.",
   "projects.code.boxWaits": "Eine Aufgabe wartet auf deine Antwort.",
