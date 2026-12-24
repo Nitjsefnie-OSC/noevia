@@ -61,6 +61,7 @@ import '../i18n/chat';
 import { useT, type Translate } from '../i18n';
 import { formatCount } from '../i18n/format';
 import { MarkdownPreview } from '../../shared/markdown-preview';
+import { useFreshInk } from '../lib/fresh-ink';
 import { linkParts, parseSearchResults, publicRead, readableResult, sourceChips, webSources } from '../../shared/source-chips';
 import { GenUi } from '../genui/Renderer';
 import { validateSpec } from '../genui/schema';
@@ -318,6 +319,12 @@ export function PausedNote({ pause }: { pause: NonNullable<Message['paused']> })
   const t = useSharedT();
   return <p role="note" data-paused={pause.reason} className="break-words text-sm text-fg-muted">{pausedNoteText(t, pause)}</p>;
 }
+/** The answer itself. Its newest words cool from the theme's light tone while it is being written. */
+function ReplyProse({ text, live }: { text: string; live: boolean }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useFreshInk(ref, text.length, live);
+  return <div ref={ref} dir="auto" className={live ? 'break-words text-prose text-fg nv-streaming-prose' : 'break-words text-prose text-fg'}><MarkdownPreview text={text} autolink /></div>;
+}
 function AssistantMessage({ m, prev, last, arrive, chat, project, resetModel, contextLimit }: { m: Message; prev?: Message; last: boolean; arrive?: boolean; chat: ChatApi; project?: Project | null; /** #223: takes this chat's own model choice away (shown when the server refused it). */ resetModel?: () => void; contextLimit?: number | null }) {
   const t = useT();
   const shell = useContext(ShellContext);
@@ -355,7 +362,7 @@ function AssistantMessage({ m, prev, last, arrive, chat, project, resetModel, co
         </div>
       )}
       {live && !atCard && !m.content && !m.reasoning && !m.routePending && <p role="status" data-kept-running={m.keptRunning ? 'true' : undefined} data-queue={m.queue ? m.queue.state : undefined} data-wait={m.queue ? undefined : m.processingStatusId} className={cn('text-sm motion-safe:animate-pulse', m.processingStatusId ? 'text-fg-muted' : 'text-fg-subtle')}>{replyWaitLine(t, m) || t('chat.waitingModel')}</p>}
-      {m.content && (m.error ? <div className="whitespace-pre-wrap break-words text-prose text-fg">{m.content}{live && <span aria-hidden="true" data-streaming-caret="" className="nv-caret" />}</div> : <div dir="auto" className={live ? 'break-words text-prose text-fg nv-streaming-prose' : 'break-words text-prose text-fg'}><MarkdownPreview text={m.content} autolink /></div>)}
+      {m.content && (m.error ? <div className="whitespace-pre-wrap break-words text-prose text-fg">{m.content}{live && <span aria-hidden="true" data-streaming-caret="" className="nv-caret" />}</div> : <ReplyProse text={m.content} live={live} />)}
       {/* web#301: the reply so far of a turn the server is still writing; the saved reply replaces it when it lands. */}
       {live && !atCard && m.keptRunning && m.content && <p data-kept-running="true" className="text-sm text-fg-subtle motion-safe:animate-pulse">{t('chat.keptRunning')}</p>}
       {m.ui && !m.error && <ReplyCard m={m} last={last} live={live} chat={chat} />}

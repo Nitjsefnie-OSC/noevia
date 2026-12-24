@@ -52,6 +52,8 @@
   --ambient-pct: 16%;
   --ambient: color-mix(in oklab, var(--accent) var(--ambient-pct), transparent);
   --accent-soft: color-mix(in oklab, var(--accent) 16%, transparent);
+  /* Where the newest words of a reply start (fresh ink): the accent, light enough to be read as text and not as an error. */
+  --ink-fresh: color-mix(in oklab, var(--accent) 50%, var(--text));
   --warn-soft: color-mix(in oklab, var(--warning) 11%, var(--surface));
   /* Shapes are told apart by TONE, never by an outline (2026-11-30, owner): --surface and --elevated are solid steps up from --bg,
      --field is a translucent wash (inputs, chips, tonal buttons) that lifts off whatever it sits on. Only floating layers get a shadow. */
@@ -157,6 +159,7 @@
   --warning: #8a5a00;
   --danger: #b3261e;
   --overlay: #0000004d;
+  --ink-fresh: color-mix(in oklab, var(--accent) 75%, var(--text));
   --ambient-pct: 9%;
   --ambient: color-mix(in oklab, var(--accent) var(--ambient-pct), transparent);
   --glass-base: var(--bg);
@@ -185,359 +188,431 @@
   [data-theme="light"] { --glass-strength: 70%; --glass-blur: 64px; }
 }
 
-/* Curated presets. "burgundy" (the default) is the two blocks above. Contrast floors for every block
-   are checked in tests/client/ui-v2-shell.test.cjs. */
+/* The ten themes, drawn on 2026-12-24. Each colours six things, also on true black: cards, lines, the person's own message (--bubble), the quiet greys, the accent and the
+   light at Send. Approvals, warnings and Stop take nothing from here. Burgundy is the default and the absence of a data-preset; a person's own colours (data-custom) start
+   from the two blocks above and have no --bubble. How far apart any two are, the distance to the approval's amber, and every contrast: tests/client/v2-themes.test.cjs. */
+[data-theme="dark"]:not([data-preset]):not([data-custom]) {
+  --bg: #180609;
+  --surface: #290c13;
+  --elevated: #34131a;
+  --border: #5d2b36;
+  --border-strong: #956e75;
+  --bubble: #68132d;
+  --text: #f7f2f3;
+  --text-muted: #cbb8bb;
+  --text-subtle: #ad999b;
+  --accent: #df7b90;
+  --accent-fg: #15090b;
+  --field: color-mix(in oklab, #fec2cc 7%, transparent);
+  --field-hover: color-mix(in oklab, #fec2cc 11%, transparent);
+  --hover: color-mix(in oklab, #fec2cc 7%, transparent);
+  --selected: color-mix(in oklab, #fec2cc 11%, transparent);
+  --glass-base: #250e13;
+  --glass-card: color-mix(in oklab, var(--glass-base) 88%, #fec2cc);
+  --glass-field: color-mix(in oklab, var(--glass-base) 85%, #fec2cc);
+  --glass-chosen: color-mix(in oklab, var(--glass-base) 82%, #fec2cc);
+}
+[data-theme="light"]:not([data-preset]):not([data-custom]) {
+  --bg: #fff8f9;
+  --surface: #fbdbe0;
+  --elevated: #ffffff;
+  --border: #e1aeb6;
+  --border-strong: #9b747a;
+  --bubble: #efa7b1;
+  --text: #261c1e;
+  --text-muted: #5b4b4d;
+  --text-subtle: #69575a;
+  --accent: #881f38;
+  --accent-fg: #ffffff;
+  --field: color-mix(in oklab, #56212d 5%, transparent);
+  --field-hover: color-mix(in oklab, #56212d 8%, transparent);
+  --hover: color-mix(in oklab, #56212d 5%, transparent);
+  --selected: color-mix(in oklab, #56212d 8%, transparent);
+  --warn-soft: color-mix(in oklab, var(--warning) 9%, #ffffff);
+}
 [data-theme="dark"][data-preset="cobalt"] {
-  --bg: #0e1320;
-  --surface: #131a2b;
-  --elevated: #1a2236;
-  --border: #263049;
-  --border-strong: #5f6c8c;
-  --text: #eef1f8;
-  --text-muted: #b9c1d6;
-  --text-subtle: #8d97b0;
-  --accent: #7aa2ff;
-  --accent-fg: #0e1320;
+  --bg: #060e1f;
+  --surface: #0c1833;
+  --elevated: #13203d;
+  --border: #2a4378;
+  --border-strong: #6b7b99;
+  --bubble: #183ea0;
+  --text: #f1f3f8;
+  --text-muted: #b4bed2;
+  --text-subtle: #949fb4;
+  --accent: #7ba5fe;
+  --accent-fg: #070d1a;
+  --field: color-mix(in oklab, #bfd5fe 7%, transparent);
+  --field-hover: color-mix(in oklab, #bfd5fe 11%, transparent);
+  --hover: color-mix(in oklab, #bfd5fe 7%, transparent);
+  --selected: color-mix(in oklab, #bfd5fe 11%, transparent);
+  --glass-base: #0c152a;
+  --glass-card: color-mix(in oklab, var(--glass-base) 88%, #bfd5fe);
+  --glass-field: color-mix(in oklab, var(--glass-base) 85%, #bfd5fe);
+  --glass-chosen: color-mix(in oklab, var(--glass-base) 82%, #bfd5fe);
 }
 [data-theme="light"][data-preset="cobalt"] {
-  --bg: #f6f8fc;
-  --surface: #edf1f8;
+  --bg: #f8faff;
+  --surface: #dde8fe;
   --elevated: #ffffff;
-  --border: #dbe2ee;
-  --border-strong: #7d88a1;
-  --text: #141a2a;
-  --text-muted: #48526a;
-  --text-subtle: #5c6680;
-  --accent: #2f5bd3;
+  --border: #a8c1f2;
+  --border-strong: #71809f;
+  --bubble: #9dbdfe;
+  --text: #1c1f27;
+  --text-muted: #4a505c;
+  --text-subtle: #585f6d;
+  --accent: #2150c9;
   --accent-fg: #ffffff;
+  --field: color-mix(in oklab, #1f335e 5%, transparent);
+  --field-hover: color-mix(in oklab, #1f335e 8%, transparent);
+  --hover: color-mix(in oklab, #1f335e 5%, transparent);
+  --selected: color-mix(in oklab, #1f335e 8%, transparent);
+  --warn-soft: color-mix(in oklab, var(--warning) 9%, #ffffff);
 }
 [data-theme="dark"][data-preset="terracotta"] {
-  --bg: #1a1714;
-  --surface: #211d19;
-  --elevated: #29241f;
-  --border: #36302a;
-  --border-strong: #70675d;
-  --text: #f3eee7;
-  --text-muted: #c9bfb2;
-  --text-subtle: #998f83;
-  --accent: #e08a63;
-  --accent-fg: #1a1714;
+  --bg: #200f09;
+  --surface: #31180e;
+  --elevated: #3b2015;
+  --border: #6c402f;
+  --border-strong: #957163;
+  --bubble: #943f19;
+  --text: #f7f2f0;
+  --text-muted: #cdb9b1;
+  --text-subtle: #af9991;
+  --accent: #eb8b61;
+  --accent-fg: #170905;
+  --field: color-mix(in oklab, #fdc6b1 7%, transparent);
+  --field-hover: color-mix(in oklab, #fdc6b1 11%, transparent);
+  --hover: color-mix(in oklab, #fdc6b1 7%, transparent);
+  --selected: color-mix(in oklab, #fdc6b1 11%, transparent);
+  --glass-base: #231009;
+  --glass-card: color-mix(in oklab, var(--glass-base) 88%, #fdc6b1);
+  --glass-field: color-mix(in oklab, var(--glass-base) 85%, #fdc6b1);
+  --glass-chosen: color-mix(in oklab, var(--glass-base) 82%, #fdc6b1);
 }
 [data-theme="light"][data-preset="terracotta"] {
-  --bg: #faf6f0;
-  --surface: #f2ece3;
-  --elevated: #fffdf9;
-  --border: #e5dccf;
-  --border-strong: #8c8273;
-  --text: #2a211b;
-  --text-muted: #5c5045;
-  --text-subtle: #6e6357;
-  --accent: #a84b28;
+  --bg: #fff9f6;
+  --surface: #ffe1d0;
+  --elevated: #ffffff;
+  --border: #eab89c;
+  --border-strong: #997865;
+  --bubble: #f8a87e;
+  --text: #261d1a;
+  --text-muted: #5b4c46;
+  --text-subtle: #6b5a54;
+  --accent: #a0421d;
   --accent-fg: #ffffff;
+  --field: color-mix(in oklab, #552706 5%, transparent);
+  --field-hover: color-mix(in oklab, #552706 8%, transparent);
+  --hover: color-mix(in oklab, #552706 5%, transparent);
+  --selected: color-mix(in oklab, #552706 8%, transparent);
+  --warn-soft: color-mix(in oklab, var(--warning) 9%, #ffffff);
 }
 [data-theme="dark"][data-preset="pine"] {
-  --bg: #101814;
-  --surface: #15201a;
-  --elevated: #1b2821;
-  --border: #26362d;
-  --border-strong: #5b7064;
-  --text: #ecf3ee;
-  --text-muted: #b6c6bb;
-  --text-subtle: #879a8d;
-  --accent: #6fc29a;
-  --accent-fg: #101814;
+  --bg: #04110b;
+  --surface: #081e15;
+  --elevated: #10271d;
+  --border: #1c4d38;
+  --border-strong: #5f8472;
+  --bubble: #035137;
+  --text: #f0f5f2;
+  --text-muted: #aec4b9;
+  --text-subtle: #8ea599;
+  --accent: #60c599;
+  --accent-fg: #02110a;
+  --field: color-mix(in oklab, #abe3c7 7%, transparent);
+  --field-hover: color-mix(in oklab, #abe3c7 11%, transparent);
+  --hover: color-mix(in oklab, #abe3c7 7%, transparent);
+  --selected: color-mix(in oklab, #abe3c7 11%, transparent);
+  --glass-base: #091a13;
+  --glass-card: color-mix(in oklab, var(--glass-base) 88%, #abe3c7);
+  --glass-field: color-mix(in oklab, var(--glass-base) 85%, #abe3c7);
+  --glass-chosen: color-mix(in oklab, var(--glass-base) 82%, #abe3c7);
 }
 [data-theme="light"][data-preset="pine"] {
-  --bg: #f5f8f4;
-  --surface: #ecf1ea;
+  --bg: #f6fcf9;
+  --surface: #cbefdc;
   --elevated: #ffffff;
-  --border: #d9e2d6;
-  --border-strong: #78877a;
-  --text: #18231c;
-  --text-muted: #47554a;
-  --text-subtle: #5a685d;
-  --accent: #2d7a52;
+  --border: #9bcab3;
+  --border-strong: #658a78;
+  --bubble: #8dd3b1;
+  --text: #19221d;
+  --text-muted: #45544c;
+  --text-subtle: #516259;
+  --accent: #136b4b;
   --accent-fg: #ffffff;
+  --field: color-mix(in oklab, #01402b 5%, transparent);
+  --field-hover: color-mix(in oklab, #01402b 8%, transparent);
+  --hover: color-mix(in oklab, #01402b 5%, transparent);
+  --selected: color-mix(in oklab, #01402b 8%, transparent);
+  --warn-soft: color-mix(in oklab, var(--warning) 9%, #ffffff);
 }
 [data-theme="dark"][data-preset="slate"] {
-  --bg: #161a1f;
-  --surface: #1c2128;
-  --elevated: #232931;
-  --border: #2f363f;
-  --border-strong: #656e79;
-  --text: #eceff3;
-  --text-muted: #bcc3cc;
-  --text-subtle: #8e96a0;
-  --accent: #88c0d0;
-  --accent-fg: #161a1f;
+  --bg: #101b1f;
+  --surface: #16282e;
+  --elevated: #1e3138;
+  --border: #3c5b65;
+  --border-strong: #58828f;
+  --bubble: #345a67;
+  --text: #eff4f6;
+  --text-muted: #acc2ca;
+  --text-subtle: #8fa6ae;
+  --accent: #93c7da;
+  --accent-fg: #011015;
+  --field: color-mix(in oklab, #a0e0f4 7%, transparent);
+  --field-hover: color-mix(in oklab, #a0e0f4 11%, transparent);
+  --hover: color-mix(in oklab, #a0e0f4 7%, transparent);
+  --selected: color-mix(in oklab, #a0e0f4 11%, transparent);
+  --glass-base: #0b181d;
+  --glass-card: color-mix(in oklab, var(--glass-base) 88%, #a0e0f4);
+  --glass-field: color-mix(in oklab, var(--glass-base) 85%, #a0e0f4);
+  --glass-chosen: color-mix(in oklab, var(--glass-base) 82%, #a0e0f4);
 }
 [data-theme="light"][data-preset="slate"] {
-  --bg: #f4f6f8;
-  --surface: #eaeef2;
+  --bg: #f5fbfd;
+  --surface: #d7e6ec;
   --elevated: #ffffff;
-  --border: #d8dee5;
-  --border-strong: #7a8490;
-  --text: #1c232b;
-  --text-muted: #4a5560;
-  --text-subtle: #5c6773;
-  --accent: #3b6e8f;
+  --border: #aac3cc;
+  --border-strong: #5f8796;
+  --bubble: #b3d0db;
+  --text: #182124;
+  --text-muted: #435359;
+  --text-subtle: #4d5f65;
+  --accent: #256377;
   --accent-fg: #ffffff;
+  --field: color-mix(in oklab, #013c4b 5%, transparent);
+  --field-hover: color-mix(in oklab, #013c4b 8%, transparent);
+  --hover: color-mix(in oklab, #013c4b 5%, transparent);
+  --selected: color-mix(in oklab, #013c4b 8%, transparent);
+  --warn-soft: color-mix(in oklab, var(--warning) 9%, #ffffff);
 }
 [data-theme="dark"][data-preset="violet"] {
-  --bg: #121016;
-  --surface: #18151d;
-  --elevated: #1f1b26;
-  --border: #2c2734;
-  --border-strong: #685f74;
-  --text: #f0edf5;
-  --text-muted: #c4bcd0;
-  --text-subtle: #958ca3;
-  --accent: #b493f5;
-  --accent-fg: #121016;
+  --bg: #10081d;
+  --surface: #1c1031;
+  --elevated: #24183b;
+  --border: #4d347a;
+  --border-strong: #7d7495;
+  --bubble: #59239f;
+  --text: #f4f2f8;
+  --text-muted: #bfbad0;
+  --text-subtle: #a09ab2;
+  --accent: #b596fb;
+  --accent-fg: #0f0a18;
+  --field: color-mix(in oklab, #d9cbfd 7%, transparent);
+  --field-hover: color-mix(in oklab, #d9cbfd 11%, transparent);
+  --hover: color-mix(in oklab, #d9cbfd 7%, transparent);
+  --selected: color-mix(in oklab, #d9cbfd 11%, transparent);
+  --glass-base: #19102a;
+  --glass-card: color-mix(in oklab, var(--glass-base) 88%, #d9cbfd);
+  --glass-field: color-mix(in oklab, var(--glass-base) 85%, #d9cbfd);
+  --glass-chosen: color-mix(in oklab, var(--glass-base) 82%, #d9cbfd);
 }
 [data-theme="light"][data-preset="violet"] {
-  --bg: #f8f6fb;
-  --surface: #f0edf6;
+  --bg: #faf9fe;
+  --surface: #eee9fe;
   --elevated: #ffffff;
-  --border: #e0dbea;
-  --border-strong: #847c93;
-  --text: #1e1828;
-  --text-muted: #514862;
-  --text-subtle: #645b75;
-  --accent: #6a3fc4;
+  --border: #ccbef0;
+  --border-strong: #837a9b;
+  --bubble: #d3c3ff;
+  --text: #201e26;
+  --text-muted: #514d5b;
+  --text-subtle: #625f6e;
+  --accent: #6b32ba;
   --accent-fg: #ffffff;
+  --field: color-mix(in oklab, #3b2b59 5%, transparent);
+  --field-hover: color-mix(in oklab, #3b2b59 8%, transparent);
+  --hover: color-mix(in oklab, #3b2b59 5%, transparent);
+  --selected: color-mix(in oklab, #3b2b59 8%, transparent);
+  --warn-soft: color-mix(in oklab, var(--warning) 9%, #ffffff);
 }
 [data-theme="dark"][data-preset="espresso"] {
-  --bg: #17120e;
-  --surface: #1e1813;
-  --elevated: #261f19;
-  --border: #342a22;
-  --border-strong: #6e6053;
-  --text: #f4ede4;
-  --text-muted: #cbbfb0;
-  --text-subtle: #9c8f80;
-  --accent: #e6a94e;
-  --accent-fg: #17120e;
+  --bg: #100c06;
+  --surface: #1d160d;
+  --elevated: #261e14;
+  --border: #473726;
+  --border-strong: #8e755a;
+  --bubble: #4b3417;
+  --text: #f6f3ef;
+  --text-muted: #cbbba9;
+  --text-subtle: #ac9b89;
+  --accent: #decab0;
+  --accent-fg: #150b01;
+  --field: color-mix(in oklab, #f4cca3 7%, transparent);
+  --field-hover: color-mix(in oklab, #f4cca3 11%, transparent);
+  --hover: color-mix(in oklab, #f4cca3 7%, transparent);
+  --selected: color-mix(in oklab, #f4cca3 11%, transparent);
+  --glass-base: #1b150e;
+  --glass-card: color-mix(in oklab, var(--glass-base) 88%, #f4cca3);
+  --glass-field: color-mix(in oklab, var(--glass-base) 85%, #f4cca3);
+  --glass-chosen: color-mix(in oklab, var(--glass-base) 82%, #f4cca3);
 }
 [data-theme="light"][data-preset="espresso"] {
-  --bg: #faf6ef;
-  --surface: #f3ece1;
-  --elevated: #fffcf6;
-  --border: #e6dccb;
-  --border-strong: #8b7f6d;
-  --text: #2a1f14;
-  --text-muted: #5c4e3e;
-  --text-subtle: #6e604f;
-  --accent: #8f5a12;
+  --bg: #fef9f4;
+  --surface: #ece1d3;
+  --elevated: #ffffff;
+  --border: #c9b7a3;
+  --border-strong: #947b60;
+  --bubble: #d8c4ac;
+  --text: #241e18;
+  --text-muted: #584e43;
+  --text-subtle: #655a4e;
+  --accent: #654529;
   --accent-fg: #ffffff;
+  --field: color-mix(in oklab, #4c2e00 5%, transparent);
+  --field-hover: color-mix(in oklab, #4c2e00 8%, transparent);
+  --hover: color-mix(in oklab, #4c2e00 5%, transparent);
+  --selected: color-mix(in oklab, #4c2e00 8%, transparent);
+  --warn-soft: color-mix(in oklab, var(--warning) 9%, #ffffff);
 }
 [data-theme="dark"][data-preset="rose"] {
-  --bg: #1a1517;
-  --surface: #211a1d;
-  --elevated: #292125;
-  --border: #372d32;
-  --border-strong: #706269;
-  --text: #f6eef1;
-  --text-muted: #cdbfc5;
-  --text-subtle: #9e8f96;
-  --accent: #f0a3bc;
-  --accent-fg: #1a1517;
+  --bg: #201318;
+  --surface: #301c24;
+  --elevated: #39242d;
+  --border: #794a5f;
+  --border-strong: #926e7d;
+  --bubble: #994a70;
+  --text: #f7f2f4;
+  --text-muted: #ceb6c0;
+  --text-subtle: #b197a1;
+  --accent: #f7b9d3;
+  --accent-fg: #17080f;
+  --field: color-mix(in oklab, #fac2d9 7%, transparent);
+  --field-hover: color-mix(in oklab, #fac2d9 11%, transparent);
+  --hover: color-mix(in oklab, #fac2d9 7%, transparent);
+  --selected: color-mix(in oklab, #fac2d9 11%, transparent);
+  --glass-base: #201117;
+  --glass-card: color-mix(in oklab, var(--glass-base) 88%, #fac2d9);
+  --glass-field: color-mix(in oklab, var(--glass-base) 85%, #fac2d9);
+  --glass-chosen: color-mix(in oklab, var(--glass-base) 82%, #fac2d9);
 }
 [data-theme="light"][data-preset="rose"] {
-  --bg: #fbf6f7;
-  --surface: #f5ecef;
+  --bg: #fef8fa;
+  --surface: #ffeef5;
   --elevated: #ffffff;
-  --border: #ebdde2;
-  --border-strong: #8f7e85;
-  --text: #2a1c21;
-  --text-muted: #5e4a52;
-  --text-subtle: #705c64;
-  --accent: #b03a65;
+  --border: #f5c9dd;
+  --border-strong: #987485;
+  --bubble: #ffcee4;
+  --text: #251c20;
+  --text-muted: #5a4b51;
+  --text-subtle: #6f5e65;
+  --accent: #ae3876;
   --accent-fg: #ffffff;
+  --field: color-mix(in oklab, #52223c 5%, transparent);
+  --field-hover: color-mix(in oklab, #52223c 8%, transparent);
+  --hover: color-mix(in oklab, #52223c 5%, transparent);
+  --selected: color-mix(in oklab, #52223c 8%, transparent);
+  --warn-soft: color-mix(in oklab, var(--warning) 9%, #ffffff);
 }
 [data-theme="dark"][data-preset="graphite"] {
-  --bg: #111111;
-  --surface: #181818;
-  --elevated: #202020;
-  --border: #2c2c2c;
-  --border-strong: #676767;
-  --text: #f2f2f2;
-  --text-muted: #c2c2c2;
-  --text-subtle: #919191;
-  --accent: #e6e6e6;
-  --accent-fg: #111111;
+  --bg: #191919;
+  --surface: #252525;
+  --elevated: #2e2e2e;
+  --border: #525252;
+  --border-strong: #7a7a7a;
+  --bubble: #505050;
+  --text: #f3f3f3;
+  --text-muted: #bebebe;
+  --text-subtle: #a1a1a1;
+  --accent: #eeeeee;
+  --accent-fg: #0d0d0d;
+  --field: color-mix(in oklab, #d4d4d4 7%, transparent);
+  --field-hover: color-mix(in oklab, #d4d4d4 11%, transparent);
+  --hover: color-mix(in oklab, #d4d4d4 7%, transparent);
+  --selected: color-mix(in oklab, #d4d4d4 11%, transparent);
+  --glass-base: #161616;
+  --glass-card: color-mix(in oklab, var(--glass-base) 88%, #d4d4d4);
+  --glass-field: color-mix(in oklab, var(--glass-base) 85%, #d4d4d4);
+  --glass-chosen: color-mix(in oklab, var(--glass-base) 82%, #d4d4d4);
 }
 [data-theme="light"][data-preset="graphite"] {
   --bg: #fafafa;
-  --surface: #f1f1f1;
+  --surface: #e1e1e1;
   --elevated: #ffffff;
-  --border: #e0e0e0;
-  --border-strong: #838383;
-  --text: #161616;
-  --text-muted: #4d4d4d;
-  --text-subtle: #606060;
-  --accent: #262626;
+  --border: #b7b7b7;
+  --border-strong: #808080;
+  --bubble: #cacaca;
+  --text: #1f1f1f;
+  --text-muted: #505050;
+  --text-subtle: #5b5b5b;
+  --accent: #1f1f1f;
   --accent-fg: #ffffff;
+  --field: color-mix(in oklab, #353535 5%, transparent);
+  --field-hover: color-mix(in oklab, #353535 8%, transparent);
+  --hover: color-mix(in oklab, #353535 5%, transparent);
+  --selected: color-mix(in oklab, #353535 8%, transparent);
+  --warn-soft: color-mix(in oklab, var(--warning) 9%, #ffffff);
 }
 [data-theme="dark"][data-preset="matcha"] {
-  --bg: #141712;
-  --surface: #1a1e17;
-  --elevated: #21261d;
-  --border: #2d3328;
-  --border-strong: #64715b;
-  --text: #eef1e8;
-  --text-muted: #c0c7b5;
-  --text-subtle: #909986;
-  --accent: #a9c97a;
-  --accent-fg: #141712;
+  --bg: #131708;
+  --surface: #1d240b;
+  --elevated: #252c12;
+  --border: #4a5530;
+  --border-strong: #757f5e;
+  --bubble: #58682d;
+  --text: #f2f4ef;
+  --text-muted: #bac2aa;
+  --text-subtle: #9aa289;
+  --accent: #c5dc8e;
+  --accent-fg: #0b0f02;
+  --field: color-mix(in oklab, #ccdca9 7%, transparent);
+  --field-hover: color-mix(in oklab, #ccdca9 11%, transparent);
+  --hover: color-mix(in oklab, #ccdca9 7%, transparent);
+  --selected: color-mix(in oklab, #ccdca9 11%, transparent);
+  --glass-base: #131806;
+  --glass-card: color-mix(in oklab, var(--glass-base) 88%, #ccdca9);
+  --glass-field: color-mix(in oklab, var(--glass-base) 85%, #ccdca9);
+  --glass-chosen: color-mix(in oklab, var(--glass-base) 82%, #ccdca9);
 }
 [data-theme="light"][data-preset="matcha"] {
-  --bg: #f7f6ee;
-  --surface: #efeee2;
-  --elevated: #fffef8;
-  --border: #dfddcc;
-  --border-strong: #82826d;
-  --text: #22251b;
-  --text-muted: #50543f;
-  --text-subtle: #63674f;
-  --accent: #55732a;
+  --bg: #f9fbf3;
+  --surface: #ebf5d6;
+  --elevated: #ffffff;
+  --border: #c3d2a0;
+  --border-strong: #7b8564;
+  --bubble: #d0e5a2;
+  --text: #1e2019;
+  --text-muted: #4e5245;
+  --text-subtle: #616657;
+  --accent: #57691a;
   --accent-fg: #ffffff;
+  --field: color-mix(in oklab, #2f3b00 5%, transparent);
+  --field-hover: color-mix(in oklab, #2f3b00 8%, transparent);
+  --hover: color-mix(in oklab, #2f3b00 5%, transparent);
+  --selected: color-mix(in oklab, #2f3b00 8%, transparent);
+  --warn-soft: color-mix(in oklab, var(--warning) 9%, #ffffff);
 }
 
-/* Tone ladder for every curated preset (and the default), derived from the preset's own canvas and text so each of the ten reads the
-   same: a card is a clear but soft step above the page, a floating layer one step more. Theme Studio keeps its own picked surface. */
-[data-theme="dark"]:not([data-custom]) {
-  --surface: color-mix(in oklab, var(--bg) 95%, var(--text));
-  --elevated: color-mix(in oklab, var(--bg) 91%, var(--text));
-}
-[data-theme="light"]:not([data-custom]) {
-  --surface: color-mix(in oklab, var(--bg) 95%, var(--text));
-}
+/* The light behind Send, in the theme's colour. A person's own colours have none. */
+:root { --send-glow: color-mix(in oklab, var(--send-light, transparent) var(--send-glow-pct), transparent); --send-glow-pct: 27%; }
+:root[data-theme="light"] { --send-glow-pct: 17%; }
+:root:not([data-preset]):not([data-custom]) { --send-light: #d4284f; }
+:root[data-preset="cobalt"] { --send-light: #326af3; }
+:root[data-preset="terracotta"] { --send-light: #e65018; }
+:root[data-preset="pine"] { --send-light: #09a976; }
+:root[data-preset="slate"] { --send-light: #64b1cb; }
+:root[data-preset="violet"] { --send-light: #8747e5; }
+:root[data-preset="espresso"] { --send-light: #cda273; }
+:root[data-preset="rose"] { --send-light: #f08dba; }
+:root[data-preset="graphite"] { --send-light: #dedede; }
+:root[data-preset="matcha"] { --send-light: #b0ca6c; }
+:root[data-theme="dark"][data-preset="graphite"] { --send-glow-pct: 19%; } /* a white light is brighter: the model's name beside it stays readable */
 
-/* True black (Settings > Appearance, dark only): the canvas is #000 for every preset and for Theme Studio colours; only the background role
-   changes. Surfaces step up from black in the preset's own text tint (the oklab mix is perceptual, so 20% and 26% land near sRGB 20 and 34, about 8% and
-   13% lighter than black), still told apart by tone and never by an outline. */
-:root[data-theme="dark"][data-oled] {
-  --bg: #000000;
+/* True black (Settings > Appearance, dark only): the page is #000 for every theme and for Theme Studio colours. A theme keeps its own cards on it; for a person's own
+   colours the cards step up from black in their text tint (the oklab mix is perceptual, so 20% and 26% land near sRGB 20 and 34). */
+:root[data-theme="dark"][data-oled] { --bg: #000000; }
+:root[data-theme="dark"][data-oled][data-custom] {
   --surface: color-mix(in oklab, #000000 80%, var(--text));
   --elevated: color-mix(in oklab, #000000 74%, var(--text));
   --border: color-mix(in oklab, #000000 78%, var(--text));
 }
 
-/* Richer colors (Settings > Themes, off until switched on): Cobalt, Pine and Terracotta with a page, cards, rows and lines of their own tint, over the preset of the same
-   name, which stays as it was. data-rich carries the theme's name. True black keeps the page #000000. Approvals, warnings and Stop take nothing from here.
-   Contrast on every surface and on the brightest point of the glow: tests/client/v2-theme-rich.test.cjs. */
-[data-theme="dark"][data-preset][data-rich="cobalt"] {
-  --glass-card: color-mix(in oklab, var(--glass-base) 88%, #b9ccff);
-  --glass-field: color-mix(in oklab, var(--glass-base) 85%, #b9ccff);
-  --glass-chosen: color-mix(in oklab, var(--glass-base) 82%, #b9ccff);
-  --field: color-mix(in oklab, #b9ccff 7%, transparent);
-  --field-hover: color-mix(in oklab, #b9ccff 11%, transparent);
-  --hover: color-mix(in oklab, #b9ccff 7%, transparent);
-  --selected: color-mix(in oklab, #b9ccff 11%, transparent);
-  --bg: #0a0f1a;
-  --surface: #101725;
-  --elevated: #141c2e;
-  --border: #26344f;
-  --border-strong: #5f6f94;
-  --text: #f5f5f5;
-  --text-muted: #bdbdbd;
-  --text-subtle: #a8a8a8;
-  --glass-base: #111827;
-  --send-glow: color-mix(in oklab, #578aff 12%, transparent);
-}
-[data-theme="light"][data-preset][data-rich="cobalt"] {
-  --field: color-mix(in oklab, #1b2c66 5.5%, transparent);
-  --field-hover: color-mix(in oklab, #1b2c66 9%, transparent);
-  --hover: color-mix(in oklab, #1b2c66 5%, transparent);
-  --selected: color-mix(in oklab, #1b2c66 8%, transparent);
-  --warn-soft: color-mix(in oklab, var(--warning) 9%, #ffffff);
-  --bg: #f4f7ff;
-  --surface: #e6edfc;
-  --elevated: #fbfcff;
-  --border: #cfdbf4;
-  --border-strong: #7484a8;
-  --text: #222222;
-  --text-muted: #555555;
-  --text-subtle: #5c5c5c;
-  --send-glow: color-mix(in oklab, #578aff 12%, transparent);
-}
-[data-theme="dark"][data-preset][data-rich="pine"] {
-  --glass-card: color-mix(in oklab, var(--glass-base) 88%, #b4e6cc);
-  --glass-field: color-mix(in oklab, var(--glass-base) 85%, #b4e6cc);
-  --glass-chosen: color-mix(in oklab, var(--glass-base) 82%, #b4e6cc);
-  --field: color-mix(in oklab, #b4e6cc 7%, transparent);
-  --field-hover: color-mix(in oklab, #b4e6cc 11%, transparent);
-  --hover: color-mix(in oklab, #b4e6cc 7%, transparent);
-  --selected: color-mix(in oklab, #b4e6cc 11%, transparent);
-  --bg: #0a120e;
-  --surface: #101c17;
-  --elevated: #14221b;
-  --border: #274034;
-  --border-strong: #57715f;
-  --text: #f5f5f5;
-  --text-muted: #bdbdbd;
-  --text-subtle: #a8a8a8;
-  --glass-base: #101914;
-  --send-glow: color-mix(in oklab, #54c794 8%, transparent);
-}
-[data-theme="light"][data-preset][data-rich="pine"] {
-  --field: color-mix(in oklab, #12402a 5.5%, transparent);
-  --field-hover: color-mix(in oklab, #12402a 9%, transparent);
-  --hover: color-mix(in oklab, #12402a 5%, transparent);
-  --selected: color-mix(in oklab, #12402a 8%, transparent);
-  --warn-soft: color-mix(in oklab, var(--warning) 9%, #ffffff);
-  --bg: #f4f8f2;
-  --surface: #e4eee6;
-  --elevated: #fbfdfa;
-  --border: #cbdccf;
-  --border-strong: #6f8777;
-  --text: #222222;
-  --text-muted: #555555;
-  --text-subtle: #5c5c5c;
-  --accent: #28704b;
-  --send-glow: color-mix(in oklab, #54c794 8%, transparent);
-}
-[data-theme="dark"][data-preset][data-rich="terracotta"] {
-  --glass-card: color-mix(in oklab, var(--glass-base) 88%, #ffd0b8);
-  --glass-field: color-mix(in oklab, var(--glass-base) 85%, #ffd0b8);
-  --glass-chosen: color-mix(in oklab, var(--glass-base) 82%, #ffd0b8);
-  --field: color-mix(in oklab, #ffd0b8 7%, transparent);
-  --field-hover: color-mix(in oklab, #ffd0b8 11%, transparent);
-  --hover: color-mix(in oklab, #ffd0b8 7%, transparent);
-  --selected: color-mix(in oklab, #ffd0b8 11%, transparent);
-  --bg: #170f0c;
-  --surface: #211713;
-  --elevated: #291c17;
-  --border: #48342a;
-  --border-strong: #806757;
-  --text: #f5f5f5;
-  --text-muted: #bdbdbd;
-  --text-subtle: #a8a8a8;
-  --glass-base: #1f1713;
-}
-[data-theme="light"][data-preset][data-rich="terracotta"] {
-  --field: color-mix(in oklab, #5a2712 5.5%, transparent);
-  --field-hover: color-mix(in oklab, #5a2712 9%, transparent);
-  --hover: color-mix(in oklab, #5a2712 5%, transparent);
-  --selected: color-mix(in oklab, #5a2712 8%, transparent);
-  --warn-soft: color-mix(in oklab, var(--warning) 9%, #ffffff);
-  --bg: #fff7ef;
-  --surface: #f4e6da;
-  --elevated: #fffcf8;
-  --border: #e6d2c1;
-  --border-strong: #93796a;
-  --text: #222222;
-  --text-muted: #555555;
-  --text-subtle: #5c5c5c;
-}
-:root[data-theme="dark"][data-oled][data-rich] { --bg: #000000; }
 /* An amber notice on a tinted card would lose contrast, so its ground is its own. */
-[data-theme="light"][data-rich] :is(.bg-warning\/10, .bg-warning\/15) { background-color: var(--warn-soft); }
-:root[data-rich] .composer .send.stop { background-color: color-mix(in oklab, var(--text) 11%, transparent); } /* the row tint is not for Stop */
-/* The glow behind Send: a small light at the button, inside the message box, still. It is there only when there is something to send, never behind Stop. */
-:root[data-rich]:not([data-ambient="off"]) .composer:has([data-control="send"]:enabled):not(:has(.stop)) {
-  background-image: radial-gradient(circle 112px at right 30px bottom 28px, var(--send-glow, transparent) 0%, color-mix(in oklab, var(--send-glow, transparent) 50%, transparent) 40%, color-mix(in oklab, var(--send-glow, transparent) 14%, transparent) 72%, transparent 100%);
+[data-theme="light"]:not([data-custom]) :is(.bg-warning\/10, .bg-warning\/15) { background-color: var(--warn-soft); }
+.composer .send.stop.stop { background-color: color-mix(in oklab, var(--text) 11%, transparent); } /* the row tint is not for Stop */
+/* The glow behind Send: a small light at the button, inside the message box, still. One light at a time: an approval has it first (amber, at the shield), then what you
+   wrote, otherwise it is dark. Never behind Stop. The fade is the drawn one (reach 101px), measured from it. */
+:root:not([data-ambient="off"]):not(:has([data-approval="open"])) .composer:has([data-control="send"]:enabled):not(:has(.stop)) {
+  background-image: radial-gradient(circle 101px at right 30px bottom 28px, var(--send-glow) 0%, color-mix(in oklab, var(--send-glow) 100%, transparent) 20%, color-mix(in oklab, var(--send-glow) 74%, transparent) 30%, color-mix(in oklab, var(--send-glow) 50%, transparent) 40%, color-mix(in oklab, var(--send-glow) 22%, transparent) 55%, color-mix(in oklab, var(--send-glow) 7%, transparent) 70%, transparent 100%);
 }
 
 /* Theme Studio: four picked colours (inline on :root), everything else derived so text stays legible. */
@@ -2075,9 +2150,9 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
   @media (prefers-reduced-transparency: reduce) { :root:root:not([data-custom], [data-glass="solid"]) .nv-glass { background: var(--glass-base); -webkit-backdrop-filter: none; backdrop-filter: none; } }
 }
 @media (forced-colors: active) { :root:root:root .nv-glass { background: Canvas; border: 1px solid CanvasText; -webkit-backdrop-filter: none; backdrop-filter: none; } }
-/* The glow behind Send (richer colors, above) goes with it. */
-@media (prefers-reduced-transparency: reduce) { :root:root:root[data-rich] .composer.composer.composer.composer.composer { background-image: none; } }
-@media (forced-colors: active) { :root:root:root[data-rich] .composer.composer.composer.composer.composer { background-image: none; } }
+/* The light at Send and at an approval goes with it. */
+@media (prefers-reduced-transparency: reduce) { :root:root:root .composer.composer.composer.composer.composer, :root:root .nv-approval.nv-approval { background-image: none; } }
+@media (forced-colors: active) { :root:root:root .composer.composer.composer.composer.composer, :root:root .nv-approval.nv-approval { background-image: none; } }
 /* A bottom sheet has no bottom edge. */
 .nv-drawer.nv-glass { border-bottom: 0; }
 /* A tint carries text too (a notice, "Restore defaults"), so on the glass it sits on the solid card colour. A button keeps its own hover and phone look. */
@@ -2194,6 +2269,7 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
   --field-hover: #524427;
   --hover: #f5f0e714;
   --approval-edge: #e9b762;
+  --approval-light: #e0921e38;
   /* design-lint: allow side-tab — the approval edge in the owner's approved mockup; no other box may have one */
   border-left: 3px solid var(--approval-edge);
   border-radius: 0 var(--radius-md) var(--radius-md) 0;
@@ -2245,7 +2321,25 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
   --field-hover: #e6cf9f;
   --hover: #2a211312;
   --approval-edge: #a96c06;
+  --approval-light: #e0921e2e;
 }
+
+/* A small amber light at the shield, not at the button, so it does not push. The card under it stays solid. */
+:root:not([data-ambient="off"]) .nv-approval {
+  background-image: radial-gradient(circle 71px at left 24px top 26px, var(--approval-light) 0%, color-mix(in oklab, var(--approval-light) 90%, transparent) 20%, color-mix(in oklab, var(--approval-light) 68%, transparent) 28%, color-mix(in oklab, var(--approval-light) 38%, transparent) 42%, color-mix(in oklab, var(--approval-light) 7%, transparent) 63%, transparent 100%);
+}
+
+/* Fresh ink: the newest words of a reply cool from the theme's light tone to the text colour in 0.7s (lib/fresh-ink.ts). Paint only. */
+::highlight(nv-ink-0) { color: color-mix(in oklab, var(--ink-fresh) 100%, var(--text)); }
+::highlight(nv-ink-1) { color: color-mix(in oklab, var(--ink-fresh) 86%, var(--text)); }
+::highlight(nv-ink-2) { color: color-mix(in oklab, var(--ink-fresh) 73%, var(--text)); }
+::highlight(nv-ink-3) { color: color-mix(in oklab, var(--ink-fresh) 61%, var(--text)); }
+::highlight(nv-ink-4) { color: color-mix(in oklab, var(--ink-fresh) 49%, var(--text)); }
+::highlight(nv-ink-5) { color: color-mix(in oklab, var(--ink-fresh) 38%, var(--text)); }
+::highlight(nv-ink-6) { color: color-mix(in oklab, var(--ink-fresh) 28%, var(--text)); }
+::highlight(nv-ink-7) { color: color-mix(in oklab, var(--ink-fresh) 19%, var(--text)); }
+::highlight(nv-ink-8) { color: color-mix(in oklab, var(--ink-fresh) 11%, var(--text)); }
+::highlight(nv-ink-9) { color: color-mix(in oklab, var(--ink-fresh) 4%, var(--text)); }
 
 .nv-list-item {
   animation: nv-list-in var(--dur-sm) var(--ease-emphasized) backwards;
