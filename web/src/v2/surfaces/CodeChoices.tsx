@@ -5,7 +5,7 @@ import { Input } from '../components/ui/input';
 import type { CodeForm } from '../data/code-form';
 import { useServerSwitches } from '../data/server-switches';
 import { useSession } from '../data/session';
-import { actionName, domainList, harnessLabel, needsNetwork, prepWords } from '../lib/code-tab-model';
+import { actionName, harnessLabel, needsNetwork, prepWords } from '../lib/code-tab-model';
 import { fixedFor, switchesFor } from '../lib/feature-places';
 import { KNOWN_ACTIONS, actionLabel } from '../lib/task-model';
 import { FeatureRows } from '../shell/FeatureRows';
@@ -47,7 +47,10 @@ export function CodeChoices({ state, form: f }: { state: CodeState; form: CodeFo
   const prepared = (id: string) => prepWords(state.promptPreparation.find((m) => m.id === id)).label;
   const allowed = (a: CodeAction): string => {
     if (!f.online && needsNetwork(a)) return t(state.networkState === 'unavailable' ? 'projects.code.may.notNow' : 'projects.code.may.notHere');
-    return !f.capabilities.includes(a) ? t('projects.code.may.never') : t(a === 'read_repository' ? 'projects.code.may.yes' : 'projects.code.may.asks');
+    if (!f.capabilities.includes(a)) return t('projects.code.may.never');
+    // The server lets a task reach the sites he names without asking, and no others (code-actions `decide`, the grant in code-harness `claim`).
+    if (a === 'network') return t(f.sites.length > 0 ? 'projects.code.may.named' : 'projects.code.may.unnamed');
+    return t(a === 'read_repository' ? 'projects.code.may.yes' : 'projects.code.may.asks');
   };
   return (
     <div ref={box} id="code-choices" className="code-choices" onKeyDown={(e) => { if (e.key === 'Escape' && open) { e.stopPropagation(); setOpen(''); } }}>
@@ -57,7 +60,7 @@ export function CodeChoices({ state, form: f }: { state: CodeState; form: CodeFo
         {f.offered.length > 1 && line('preparation', t('projects.code.prepares'), prepared(f.preparation))}
         {f.preparation === PLANNER_PREPARATION && <button type="button" data-choice="plan" role="switch" aria-checked={f.readPlan} disabled={f.held} onClick={() => f.choose({ readPlan: !f.readPlan })}><span>{t('projects.code.readPlan')}</span><span>{t(f.readPlan ? 'projects.code.may.yes' : 'projects.code.may.no')}</span></button>}
         {line('may', t('projects.code.mayDo'), maySummary(t, f.capabilities, f.online))}
-        {f.asksSites && line('sites', t('projects.code.sites'), domainList(f.domains).join(', ') || t('projects.code.may.noSites'))}
+        {f.asksSites && line('sites', t('projects.code.sites'), f.sites.join(', ') || t('projects.code.may.noSites'))}
         {server && line('server', t('settings.everyone'), '')}
       </>}
       {open === 'repository' && one(t('projects.code.repository'), state.repositories.map((r) => ({ id: r.id, name: r.id })), f.repository, (repository) => f.choose({ repository }))}

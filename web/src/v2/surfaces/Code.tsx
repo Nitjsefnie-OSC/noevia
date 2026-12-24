@@ -152,13 +152,18 @@ function CodePage({ head, project, projects, code, canAct, taskId, found, task, 
   const seen = useSeen(approval?.id ?? '', end, split);
   const scroller = useRef<HTMLDivElement>(null);
   // A task opens at its end, where the question or the result is, and stays there as more comes. Someone who has scrolled up to read is not moved.
-  // An action that is longer than the page is met at its start: he reads down to its end, and can then allow it.
+  // An action that is longer than the page is met at its start, once: he reads down to its end, and can then allow it.
   const atEnd = useRef(true);
+  const met = useRef('');
   useEffect(() => {
     const el = scroller.current;
     if (!el || !task || !atEnd.current) return;
     const from = start.current && el.contains(start.current) ? start.current.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop : null;
-    el.scrollTop = from !== null && el.scrollHeight - from > el.clientHeight ? from - 12 : el.scrollHeight;
+    if (from === null || el.scrollHeight - from <= el.clientHeight) { el.scrollTop = el.scrollHeight; return; }
+    const id = task.approval?.id ?? '';
+    if (met.current === id) return;
+    met.current = id;
+    el.scrollTop = from - 12;
   }, [task, read]);
   return (
     <div ref={page} className="code-page" data-code-page={taskId ? 'task' : 'new'} data-code-split={split ? '' : undefined} data-code-wide={head ? '' : undefined}>
