@@ -73,6 +73,8 @@ jobs:
           | jq -r 'select(.reason=="compiler-artifact" and .profile.test and .executable != null) | .executable' \
           | tail -n 1 > "$RUNNER_TEMP/testbin"
         test -x "$(cat "$RUNNER_TEMP/testbin")"
+    - name: Pull the image the live Docker tests need
+      run: docker pull python:3-alpine
     - name: Agents tests once
       run: cargo test --locked -p noevia-server --lib agents_
       id: osc_test_run

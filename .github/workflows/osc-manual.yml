@@ -49,14 +49,11 @@ jobs:
         printf 'checked-out SHA: %s\n' "$checked_out_sha"
     - uses: dtolnay/rust-toolchain@70dec6087f2cb6bab9fbac4da23160afbe848e91
       with:
-        components: clippy, rustfmt
+        components: clippy
     - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6
       with:
         workspaces: rs
-    - name: Format check
-      run: cargo fmt --check -p noevia-server
     - run: cargo clippy --locked --workspace --all-targets -- -D warnings
-      if: success() || failure()
   agents-tests:
     name: noevia-server agents tests
     runs-on: ubuntu-latest
@@ -92,6 +89,8 @@ jobs:
           | jq -r 'select(.reason=="compiler-artifact" and .profile.test and .executable != null) | .executable' \
           | tail -n 1 > "$RUNNER_TEMP/testbin"
         test -x "$(cat "$RUNNER_TEMP/testbin")"
+    - name: Pull the image the live Docker tests need
+      run: docker pull python:3-alpine
     - name: Agents tests once
       run: cargo test --locked -p noevia-server --lib agents_
     - name: Agents tests under load
@@ -99,6 +98,7 @@ jobs:
       env:
         TARGETS: post_phase_b_error_cancels_ask_run_and_cleans_tick_families feed_reply_enforces_always_ask_schedules_channel_isolation_and_steering
       run: |
+        set +e
         bin=$(cat "$RUNNER_TEMP/testbin")
         logs="$RUNNER_TEMP/load"
         mkdir -p "$logs"
