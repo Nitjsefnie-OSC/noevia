@@ -20,9 +20,17 @@ export interface CodeReview {
   corrected?: boolean; code?: string; reason?: string; files?: number | null;
 }
 
+export interface CodeCallChange { path: string | null; oldText: string | null; newText: string | null; oldCut: boolean; newCut: boolean }
+
 export interface CodeApproval {
   id: string; action: CodeAction; title: string; kind: string; command: string; paths: string[];
   reason: string; arguments: unknown; diff: { path: string; oldText: string | null; newText: string | null } | null;
+  /** Every change of the call, in order, and how many the call holds (noevia#4626). All is here exactly when the numbers agree and nothing is cut. `oldText` null: the
+   *  agent gave no old text, for a new file or for one that is written over; which, nobody says. A block that cannot be shown has no path and is cut on both sides. Neither field: a server from before them. */
+  changes?: CodeCallChange[];
+  changesTotal?: number;
+  /** What the assistant wrote beside a command. */
+  notes?: { text: string; cut: boolean }[];
   /** Only on a `review_change` card: the verdict, or why there is none. */
   review?: CodeReview | null;
   /** Only on a pipeline task's accept card (#705/#706). */

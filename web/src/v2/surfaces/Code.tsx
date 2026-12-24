@@ -145,7 +145,7 @@ function CodePage({ head, project, projects, code, canAct, taskId, found, task, 
   const block = approval && inCode ? <div ref={start}><ActionCode approval={approval} />{endMark}</div> : changes ? <div><ChangedCode changes={changes} waiting={review} />{lined && endMark}</div> : null;
   const split = beside && !!block;
   const seen = useSeen(approval && (!review || lined) ? approval.id : '', end, split);
-  const length = !approval || approval.action === 'approve_plan' ? 1 : lined ? changes!.files.reduce((n, f) => n + patchRows(f.patch).length, 0) : actionLines(approval);
+  const length = !approval ? 1 : lined ? changes!.files.reduce((n, f) => n + patchRows(f.patch).length, 0) : actionLines(approval);
   const scroller = useRef<HTMLDivElement>(null);
   // A task opens at its end, where the question or the result is, and stays there as more comes. Someone who has scrolled up to read is not moved.
   // An action that is longer than the page is met at its start, once: he reads down to its end, and can then allow it.
