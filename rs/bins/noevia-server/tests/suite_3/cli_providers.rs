@@ -2514,6 +2514,8 @@ async fn a_picked_model_reaches_the_program_only_if_the_account_has_it() {
 /// A stand-in for core: lets every chat in at its gate and answers each relayed turn 200. The bodies of the turns.
 async fn stand_in_core() -> (String, Arc<std::sync::Mutex<Vec<Value>>>) {
     const GATE: &str = "/internal/inference-admission/lease/";
+    // No lease is issued before a start of core is registered with this process.
+    let _ = engine_admission::authority::global().node_session("cli-providers-test", 1);
     let turns: Arc<std::sync::Mutex<Vec<Value>>> = Arc::default();
     let kept = Arc::clone(&turns);
     let app = axum::Router::new().fallback(
