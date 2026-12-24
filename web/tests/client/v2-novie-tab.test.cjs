@@ -296,6 +296,21 @@ test('taken back: she never reads it, his words are in the box, and sent again t
     m.she.answer['/stop'] = () => refuse('away', 503);
     await tab.takeBack(tab.snapshot().waiting[1].id);
     assert.deepEqual([waits(tab), tab.snapshot().waiting[1].taking, tab.snapshot().note.code, tab.snapshot().draft], [['Two r_2', 'Three r_3'], false, 'away', '']);
+
+    // Refused at first, then she had it, and he takes it back: the number is used up all the same.
+    ({ m, tab } = await three(NovieTab));
+    m.she.send = () => refuse('too_many', 429);
+    tab.type('Four'); await tab.send();
+    m.she.send = null;
+    void tab.send(); await tick();
+    m.on(4).say({ event: 'accepted', run: 'r_4' }); await tick();
+    const fours = () => sent(m).filter((b) => b.text === 'Four').map((b) => b.message_id);
+    assert.equal(new Set(fours()).size, 1, 'the same words again after a refusal keep their number');
+    void tab.takeBack(fours()[0]); await tick();
+    m.on(4).say({ event: 'reply', run: 'r_4', result: 'stopped', code: null, text: '', cut: false, pictures: 0 }, { event: 'end' }); m.on(4).cut(); await tick(20);
+    assert.equal(tab.snapshot().draft, 'Four');
+    void tab.send(); await tick();
+    assert.equal(new Set(fours()).size, 2);
   });
 });
 
@@ -324,6 +339,24 @@ test('the network goes while messages wait: each is found again, and one that ma
   });
 });
 
+test('one may not have arrived: what he sends next does not overtake it', async () => {
+  await withDom(server, {}, async (d) => {
+    const { m, tab } = await three(await load(d));
+    m.she.send = () => { throw new TypeError('Failed to fetch'); };
+    tab.type('Four'); await tab.send(); await tick();
+    m.she.send = null;
+    tab.type('Five'); void tab.send(); await tick();
+    assert.deepEqual([sent(m).map((b) => b.text), waits(tab)], [['One', 'Two', 'Three', 'Four'], ['Two r_2', 'Three r_3', 'Four ', 'Five ']]);
+    await whole(m.on(1), 'r_1', 'First.'); await whole(m.on(2), 'r_2', 'Second.');
+    m.she.runs = ['r_3'];
+    m.on(3).cut(); await tick(20); // she is asked after, and now both leave, in their order
+    m.say({ event: 'accepted', run: 'r_4' }); await tick(20);
+    assert.deepEqual(sent(m).map((b) => b.text).slice(3), ['Four', 'Four', 'Five']);
+    assert.equal(sent(m)[3].message_id, sent(m)[4].message_id);
+    tab.close();
+  });
+});
+
 test('opened after he sent them: the page says how many wait, not which, and never drops one it has just sent', async () => {
   await withDom(server, {}, async (d) => {
     const m = madeUp();
@@ -348,6 +381,9 @@ test('after a reload the page shows what waits in his own words, and what she ke
     const { tab } = await page(d, m);
     assert.deepEqual([waits(tab), tab.snapshot().more, texts(tab)], [['Two r_2', 'Three r_3'], 0, ['him One']]);
     assert.deepEqual(d.qa('[data-novie-waits] p span').map((p) => p.textContent), ['She reads this next.', 'After that, this one.']);
+    // The next look doesn't list them twice.
+    await d.act(async () => { await tab.open(); await tick(); });
+    assert.deepEqual(waits(tab), ['Two r_2', 'Three r_3']);
     // Taken back here, although another page has sent it.
     m.she.runs = ['r_1', 'r_2']; m.she.waiting = [wait(2, 'Two')];
     await d.click(d.qa('[data-novie-change]')[1]);
@@ -1187,6 +1223,16 @@ test('nothing asks and nothing reads on after a sign-out, whatever the page was 
     await tick();
     tab.close(); begin.go(); await unlocking;
     assert.deepEqual([m.touches, m.asked.length], [[], 2]);
+    // Nor for "Allow once".
+    m = madeUp(); Object.assign(m.she, { runs: ['r_1'], approval: card() }); tab = new NovieTab('u1', m.deps);
+    await tab.open();
+    const once = held(() => new Response(JSON.stringify({ challenge_id: 'c_2', options: {} }), { status: 200 }));
+    m.she.answer['/approval begin'] = once.answer;
+    const allowing = tab.allow();
+    await tick();
+    const asked = m.asked.length;
+    tab.close(); once.go(); await allowing;
+    assert.deepEqual([m.touches, m.asked.length], [[], asked]);
   });
 });
 
