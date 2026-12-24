@@ -18,6 +18,7 @@
 //! and UTF-8 bytes exactly as Node does (a surrogate pair split across two message chunks is
 //! joined, a lone surrogate written as U+FFFD).
 
+use crate::changes::changes_of;
 use crate::files;
 use crate::tool_schemas::{reject_outcome, ExecutorGuard, GuardHooks, GuardOptions};
 use crate::{meta, Thrown};
@@ -668,6 +669,7 @@ impl Session {
                 data: None,
             });
         }
+        let (changes, changes_total) = changes_of(&tool_call);
         let request = JValue::obj([
             ("taskId", s(&self.task.task_id)),
             ("action", action.clone()),
@@ -681,6 +683,8 @@ impl Session {
                 nullish_or(tool_call.get("rawInput"), JValue::Null),
             ),
             ("diff", diff_of(&tool_call)),
+            ("changes", changes),
+            ("changesTotal", changes_total),
         ]);
         self.event("approval.requested", request.clone())?;
         let answer = if self.ended.is_ended() {
@@ -1745,6 +1749,8 @@ fn can_stand(action: &str) -> bool {
     action != "delete" && action != "git_push"
 }
 
+/// The first change only, its texts cut without a word: what older pages and journals read.
+/// [`changes_of`] has all of them.
 fn diff_of(tool_call: &JValue) -> JValue {
     let JValue::Arr(blocks) = tool_call.get("content") else {
         return JValue::Null;

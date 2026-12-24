@@ -323,6 +323,19 @@ read-only that says `none` or `open`, a space and the time in Unix seconds, writ
   `error.code`). A claims file that is missing or older than five minutes refuses it too.
 - It waits up to five minutes for the model (504 `wake_timeout`). It starts no owner hold.
 
+**Live status.** `INFERENCE_GATE_LIVE_STATUS=1` (off otherwise) lets a client follow its own request:
+`GET /gate/v1/events` with the request's ticket (`X-Noevia-Ticket`) and the credential of its lane
+(`X-Noevia-Class-Token`) is an event stream: waiting, loading, reading, writing, and how it ended.
+`?once=1` answers with one JSON object. `GET /gate/v1/state` is the engine as a whole, for any credential.
+
+- Numbers and codes only: no text, no model names, nothing about whose the other work is. The admin token
+  opens no feed. A wrong ticket, a wrong credential and a request that never came are all
+  `404 no_such_ticket` after ten seconds (at once with `once=1`).
+- Limits: 32 feeds at once (`503 feeds_full`), 1024 tickets, one event a second unless the state changes.
+- A followed streamed request is sent to the engine with `return_progress`. The gate takes those events out
+  of the answer again, unless the client asked for them itself. The engine gets no extra request.
+- While it is on, the log lines carry no `ticket`: a ticket then opens a feed.
+
 **Active-model alias.** `INFERENCE_GATE_ACTIVE_MODEL_ALIAS` (off when unset) is a model name that
 always means the chat model that is loaded now, so a client's default never has to name one.
 
