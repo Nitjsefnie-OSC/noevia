@@ -2,6 +2,7 @@
 import type { SettingsKey } from './en-GB';
 export const EN_US_SETTINGS: Partial<Record<SettingsKey, string>> = {
   "settings.mode.customHint": "Custom colors choose light or dark from your background.",
+  "settings.theme.rich": "Richer colors",
   "settings.studio.hint": "Pick four colors; borders, raised surfaces, secondary text and the glow are derived.",
   "settings.color.aria": "{label} color",
   "settings.studio.showing": "Showing {preset}. Change a color to start a custom theme.",

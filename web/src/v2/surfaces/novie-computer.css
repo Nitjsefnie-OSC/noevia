@@ -2,6 +2,8 @@
 .her-screen { display: flex; flex: 1; flex-direction: column; gap: var(--sp-3); min-height: 0; --edge-top: env(safe-area-inset-top, 0px); --edge-bottom: 0px; padding: calc(var(--sp-4) + var(--edge-top)) var(--sp-5) calc(var(--sp-5) + var(--edge-bottom)) }
 /* On a phone upright the tab bar stands on the home indicator. On its side, wide enough for the computer's layout, this page is the last thing above it. */
 [data-shell="desktop"] .her-screen:not([data-typing]) { --edge-bottom: env(safe-area-inset-bottom, 0px) }
+/* A notice stands above it and has the notch already. */
+.her-screen:not(:first-child) { --edge-top: 0px }
 .her-screen-head { display: flex; flex: none; align-items: center; justify-content: space-between; gap: var(--sp-3) }
 .her-screen-head h1 { font-size: 17px; font-weight: 600 }
 .her-screen-line { display: flex; align-items: center; gap: var(--sp-2); min-height: 20px; color: var(--text-muted); font-size: 13px }
@@ -55,7 +57,7 @@
 @media (max-width: 767px) { .her-screen-zoom .her-screen-word { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) } }
 /* A phone on its side: the picture needs the height, so everything else stands beside it. */
 @media (max-height: 480px) {
-  .her-screen { display: grid; grid-template: auto auto auto minmax(0, 1fr) / minmax(0, 1fr) 168px; column-gap: var(--sp-3); row-gap: var(--sp-2); padding-block: calc(var(--sp-3) + var(--edge-top)) calc(var(--sp-2) + var(--edge-bottom)) }
+  .her-screen { display: grid; grid-template: auto auto auto minmax(0, 1fr) / minmax(0, 1fr) 168px; column-gap: var(--sp-3); row-gap: var(--sp-2); padding-block: calc(var(--sp-2) + var(--edge-top)) calc(var(--sp-2) + var(--edge-bottom)) }
   .her-screen-room { grid-area: 1 / 1 / -1 / 2; height: 100%; aspect-ratio: auto }
   .her-screen-head { flex-wrap: wrap; gap: var(--sp-2); grid-area: 1 / 2 }
   .her-screen-head > .min-w-0 { display: contents }
@@ -70,4 +72,54 @@
   .her-screen-act > :not(.her-screen-go) { flex: 1 1 0 }
   .her-screen-word, .her-screen-head h1 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) }
 }
+/* Fingers instead of a mouse (use-her-fingers.ts): the picture has all the room there is and grows into it when it is pinched. The room never changes for that, so
+   the buttons under it stay where they are. */
+.her-screen[data-touch] .her-screen-room { position: relative; flex: 1 1 0; aspect-ratio: auto; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none }
+.her-screen[data-touch] .her-screen-frame { position: absolute; aspect-ratio: auto; margin: 0 }
+.her-screen[data-touch] .her-screen-picture { position: absolute }
+/* Where a click landed, or what is being held. */
+.her-screen-mark { position: absolute; width: 36px; height: 36px; margin: -18px 0 0 -18px; border: 2px solid var(--accent); border-radius: var(--radius-full); box-shadow: 0 0 0 1px var(--bg), inset 0 0 0 1px var(--bg); pointer-events: none }
+.her-screen-mark[data-what="click"] { animation: her-screen-click var(--dur-menu) var(--ease-out) forwards }
+.her-screen-mark[data-what="held"] { width: 56px; height: 56px; margin: -28px 0 0 -28px }
+@keyframes her-screen-click { from { transform: scale(.5) } 60% { opacity: 1 } to { opacity: 0 } }
+/* What he read before he started, he needn't read while he works. */
+.her-screen[data-touch][data-has-it="mine"] .her-screen-before { display: none }
+.her-screen-short { display: none }
+.her-screen[data-touch] .her-screen-zoom { min-width: var(--tap); min-height: var(--tap) }
+/* The whole phone (where it lies: tokens.css): the picture first, then one line, the way out and the buttons. */
+.her-screen[data-full] { gap: var(--sp-2); --edge-top: env(safe-area-inset-top, 0px); --edge-bottom: env(safe-area-inset-bottom, 0px); padding: calc(var(--sp-2) + var(--edge-top)) calc(var(--sp-2) + env(safe-area-inset-right, 0px)) calc(var(--sp-2) + var(--edge-bottom)) calc(var(--sp-2) + env(safe-area-inset-left, 0px)) }
+.her-screen[data-full][data-typing] { --edge-bottom: 0px }
+.her-screen[data-full] .her-screen-room { order: -1 }
+.her-screen[data-full] [data-menu-button], .her-screen[data-full] .her-screen-note:empty { display: none }
+.her-screen[data-full] .her-screen-head { align-items: center }
+.her-screen[data-full] .her-screen-head h1 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) }
+/* Upright on a phone everything he needs fits in one row. */
+@media (pointer: coarse) and (max-width: 767px) and (min-height: 481px) {
+  .her-screen-act { flex-wrap: nowrap }
+  /* Two lines under the buttons, before and after he takes over: the picture stays where it is. */
+  .her-screen[data-has-it="novie"] .her-screen-note:empty { position: absolute }
+  .her-screen[data-has-it="mine"]:not([data-full], [data-typing]) .her-screen-note { min-height: 40px }
+  .her-screen[data-typing] .her-screen-note:empty { display: none }
+  .her-screen-go { flex: 1 1 0; min-width: 0 }
+  .her-screen-act > :not(.her-screen-go) { flex: none; min-width: 56px }
+  .her-screen-act .her-screen-word { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) }
+}
+@media (pointer: coarse) and (max-height: 480px) {
+  /* A little further from the round corners of the glass. */
+  .her-screen { padding-block-start: calc(var(--sp-3) + var(--edge-top)) }
+  .her-screen[data-full] { grid-template-columns: minmax(0, 1fr) 120px; column-gap: var(--sp-2) }
+  .her-screen[data-full] .her-screen-room { order: 0 }
+  .her-screen-line { align-items: flex-start }
+  .her-screen-line > .contents > * { margin-top: 6px }
+  .her-screen-long:has(+ .her-screen-short) { display: none }
+  .her-screen-short { display: inline }
+  .her-screen-note { font-size: 12px; line-height: 1.35 }
+  /* Above the keyboard there is hardly room for three buttons: the words go beside the first one. */
+  .her-screen[data-typing] { row-gap: var(--sp-1) }
+  .her-screen[data-typing] .her-screen-head { flex-wrap: nowrap; align-items: center }
+  .her-screen[data-typing] .her-screen-line { flex: 1 1 0; min-width: 0; font-size: 12px; line-height: 1.2 }
+  .her-screen[data-typing] .her-screen-line > .contents > * { margin-top: 3px }
+  .her-screen[data-typing] .her-screen-note:empty { display: none }
+}
+@media (prefers-reduced-motion: reduce) { .her-screen-mark[data-what="click"] { animation: none } }
 @media (prefers-reduced-motion: reduce) { .her-screen-frame, .her-screen-picture, .her-screen-tip { transition: none } }

@@ -1863,6 +1863,14 @@ deadline and connect failures have their own words, and so does a bridge to Node
 crates/server-projects task_journals.rs); Node refuses them (core rust-task-reads.cjs, `RUST_TASK_READS_OWNED`). Node keeps
 every POST, the running tasks, and is still the only writer of these journals.
 
+**Two reads Node never had (Dec 2026, the Code tab).** `GET /api/code/tasks` answers `{tasks, total}` in the rows of
+`/api/code/active`, finished tasks too: the caller's own visible projects, unfinished first, then newest first, at most
+200. A member reads it in a browser session, because each row is part of their own per-project read; a device token never.
+`GET /api/projects/{projectId}/code/{task}/changes` answers `{available: true, baseSha, headSha, files: [{path, patch,
+truncated}], truncated}`, the `git diff` between the two commits the task's own workspace record names, or `{available:
+false, code}` (`not_released`, `no_workspace`, `no_change`, `too_large`, ...). Administrators only: today's reads give a
+member no finished change. At most 200 files, 128 KiB a file, 1 MiB in all, two reads at once; every cut is marked.
+
 **Reading beside Node's append.** jobs.cjs writes each event in one write, and cuts a newline-less last line back before
 the next append. The reader takes a read only if size, mtime and inode did not move across it, drops an unterminated last
 line of a plain journal as Node does, and judges a line that does not parse only once the file has stopped moving, so an

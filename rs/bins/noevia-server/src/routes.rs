@@ -317,8 +317,10 @@ const PROJECT_ROUTES: &[&str] = &[
     RESEARCH_CANCEL,
     RESEARCH_SAVE,
     CODE_ACTIVE,
+    CODE_TASKS,
     PROJECT_CODE,
     PROJECT_CODE_TASK,
+    PROJECT_CODE_CHANGES,
     PROJECT_CODE_APPROVE,
     PROJECT_CODE_CANCEL,
     PROJECT_BROWSER,
@@ -342,8 +344,10 @@ pub(crate) const RESEARCH_SAVE: &str = "/api/projects/{projectId}/research/{job}
 /// method of these paths (code_routes.rs, track R7; core's routes/code.cjs is gone). The Browser POSTs stay
 /// Node's unless NOEVIA_RUST_BROWSER is on (browser_routes.rs).
 pub(crate) const CODE_ACTIVE: &str = "/api/code/active";
+pub(crate) const CODE_TASKS: &str = "/api/code/tasks";
 pub(crate) const PROJECT_CODE: &str = "/api/projects/{projectId}/code";
 pub(crate) const PROJECT_CODE_TASK: &str = "/api/projects/{projectId}/code/{task}";
+pub(crate) const PROJECT_CODE_CHANGES: &str = "/api/projects/{projectId}/code/{task}/changes";
 pub(crate) const PROJECT_CODE_APPROVE: &str = "/api/projects/{projectId}/code/{task}/approve";
 pub(crate) const PROJECT_CODE_CANCEL: &str = "/api/projects/{projectId}/code/{task}/cancel";
 pub(crate) const PROJECT_BROWSER: &str = "/api/projects/{projectId}/browser";
@@ -1810,8 +1814,10 @@ mod tests {
         for (m, p) in [
             ("GET", "/api/code/active".to_owned()),
             ("POST", "/api/code/active".to_owned()),
+            ("GET", "/api/code/tasks".to_owned()),
             ("GET", "/api/projects/p1/code".to_owned()),
             ("GET", format!("/api/projects/p1/code/{task}")),
+            ("GET", format!("/api/projects/p1/code/{task}/changes")),
             ("GET", "/api/projects/p1/browser".to_owned()),
             ("GET", format!("/api/projects/p1/browser/{task}")),
         ] {

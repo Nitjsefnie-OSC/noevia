@@ -1,7 +1,7 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import {
   Archive, ArchiveRestore, ArrowLeft, Bot, BookOpen, LogOut, Cpu, Download, FolderInput, FolderKanban, Layers, LayoutGrid, ListFilter,
-  ChevronDown, Folder, MessageCircle, MoreHorizontal, PanelLeftClose, Pencil, Pin, PinOff, Plus, Search, Settings, SlidersHorizontal, SquarePen, Trash2, Waves,
+  ChevronDown, Folder, MessageCircle, MoreHorizontal, PanelLeftClose, Pencil, Pin, PinOff, Plus, Paperclip, Search, Settings, Share2, SlidersHorizontal, SquarePen, Trash2, Waves,
   ChevronRight, Code2, FileText, Hash, Library, Users, type LucideIcon, ListChecks, OctagonX, Monitor, Play , Workflow } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { MOTION_DURATION } from '../lib/motion';
@@ -22,6 +22,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel,
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from '../components/ui/alert-dialog';
+import { useSharingHidden } from '../data/diary-sharing';
 import { useActiveTasks } from '../data/active-tasks';
 import { useSession } from '../data/session';
 import { shortAge, useWorkspace, type ChatRow } from '../data/workspace';
@@ -37,7 +38,7 @@ import { FILTER_TAG_EVENT } from '../components/ChatLinks';
 import { currentRoute, go, goPath, useHashParts, useSubroute, useSurface, type Surface } from './routes';
 import { visibleRailSections, type RailEntry } from './layout-model';
 import { useAgentStop } from './AgentStop';
-import { MODE_LABEL } from './ModeSwitch';
+import { useAgentLabel } from './ModeSwitch';
 import { RECENT_RUNS, useRecentRuns } from './agent-recent';
 import {
   createAgentChannel,
@@ -49,6 +50,7 @@ import {
 import { useAgentsAvailable } from '../data/agents-availability';
 import { ARCHIVED_EVENT, takeArchivedRequest } from '../lib/entry-routes';
 import '../i18n/common';
+import '../i18n/projects';
 import '../i18n/shell';
 import { useT } from '../i18n';
 import '../i18n/engine';
@@ -57,6 +59,7 @@ import { surfaceLabel } from '../i18n/labels';
 import { WIRE_CODE_TASK_MODE } from '../../shared/legacy-wire-names';
 import { openPalette } from './CommandPalette';
 import type { RailMode } from './rail-mode';
+import { CodeList } from './CodeList';
 
 /** Each surface's icon. Its name comes from surfaceLabel(t, id): the interface language, not a string kept here. */
 export const SURFACE_META: Record<Surface, { icon: LucideIcon }> = {
@@ -1093,28 +1096,37 @@ function AgentsList({ surface, collapsed, agentNav, nav, onNavigate, sheet, plac
   );
 }
 
-/** Diary's list: the two things you do in a diary. Sharing, Extras and Storage are settings, reached from Diary's own page. */
+/** Diary's list: its sections. Where it is kept, its backup and the apps with access are settings (Settings > Integrations and Devices). */
 function DiaryList({ collapsed, nav }: { collapsed: boolean; nav: Nav }) {
   const t = useT();
   const sub = useSubroute();
-  const onFiles = sub === 'files';
+  const hidden = useSharingHidden();
+  const sharing = hidden === false || hidden === null;
+  const sections: { id: string; icon: LucideIcon; label: string }[] = [
+    { id: 'files', icon: FileText, label: t('diary.tab.files') },
+    ...(sharing ? [{ id: 'sharing', icon: Share2, label: t('diary.tab.sharing') }] : []),
+    { id: 'extras', icon: Paperclip, label: t('diary.tab.extras') },
+  ];
   return (
     <>
-      <RailRow icon={BookOpen} label={t('diary.tab.journal')} collapsed={collapsed} active={!onFiles} onClick={() => nav('diary')} />
-      <RailRow icon={FileText} label={t('diary.tab.files')} collapsed={collapsed} active={onFiles} onClick={() => nav('diary', 'files')} />
+      <RailRow icon={BookOpen} label={t('diary.tab.journal')} collapsed={collapsed} active={!sections.some((x) => x.id === sub)} onClick={() => nav('diary')} />
+      {sections.map((x) => <RailRow key={x.id} icon={x.icon} label={x.label} collapsed={collapsed} active={sub === x.id} onClick={() => nav('diary', x.id)} />)}
     </>
   );
 }
 
 /**
- * The slot under Search that follows the mode: New chat, New task, or nothing in Diary (its list is the two things you do there).
+ * The slot under Search that follows the mode: New chat, Everything, Code's New task, or nothing in Diary (its list is its sections).
  * Agents' New task opens the composer; the Tasks row under it is the task list page (#/agents/tasks), a different page.
  */
 export function RailPrimary({ mode, collapsed, onNavigate }: { mode: RailMode; collapsed: boolean; onNavigate?: () => void }) {
   const t = useT();
+  const admin = useSession().user.role === 'admin';
   const parts = useHashParts();
   const surface = useSurface();
   if (mode === 'diary') return null;
+  // Only an administrator starts a task.
+  if (mode === 'code') return admin && <RailRow icon={SquarePen} label={t('projects.code.newTask')} collapsed={collapsed} primary active={surface === 'code' && (!parts[0] || parts[0] === 'new')} onClick={() => { goPath('code', 'new'); onNavigate?.(); }} />;
   const agents = mode === 'agents';
   const onEverything = agents && surface === 'agents' && parts[0] !== 'tasks' && parts[0] !== 'workflows' && parts[0] !== 'channels';
   return (
@@ -1129,7 +1141,7 @@ export function RailPrimary({ mode, collapsed, onNavigate }: { mode: RailMode; c
   );
 }
 
-/** The mode's own list: the only part of the rail that differs between Chat, Agents and Diary. */
+/** The mode's own list: the only part of the rail that differs between Chat, Agents, Code and Diary. */
 export function RailList({ mode, surface, collapsed, rail, agentNav, onNavigate, sheet, place, computer, extra }: {
   mode: RailMode; surface: Surface | null; collapsed: boolean; rail: RailEntry[]; agentNav: AgentNav; onNavigate?: () => void; place?: RailPlace; computer?: RailPlace;
   /** Drawn in the phone's menu, which has its own place for Stop all agents. */
@@ -1141,6 +1153,7 @@ export function RailList({ mode, surface, collapsed, rail, agentNav, onNavigate,
   return (
     <div data-rail-list={mode} className="flex flex-col gap-3 pb-3">
       {mode === 'agents' ? <AgentsList surface={surface} collapsed={collapsed} agentNav={agentNav} nav={nav} onNavigate={onNavigate} sheet={sheet} place={place} computer={computer} extra={extra} />
+        : mode === 'code' ? <CodeList surface={surface} onNavigate={onNavigate} />
         : mode === 'diary' ? <DiaryList collapsed={collapsed} nav={nav} />
         : <ChatList surface={surface} collapsed={collapsed} rail={rail} nav={nav} sheet={sheet} extra={extra} />}
     </div>
@@ -1194,10 +1207,11 @@ export function Rail({
   surface, mode, rail, onClose, onSettings, agentNav, place, computer,
 }: { surface: Surface | null; mode: RailMode; rail: RailEntry[]; onClose: () => void; onSettings: () => void; agentNav: AgentNav; place?: RailPlace; computer?: RailPlace }) {
   const t = useT();
+  const agentLabel = useAgentLabel();
   return (
     <nav aria-label={t('shell.nav.main')} data-rail-mode={mode} className="side print:hidden">
       <div className="side-head">
-        {mode === 'chat' ? <RailSearch /> : <h2 className="side-title">{mode === 'diary' ? surfaceLabel(t, 'diary') : t(MODE_LABEL.agent)}</h2>}
+        {mode === 'chat' ? <RailSearch /> : <h2 className="side-title">{mode === 'diary' || mode === 'code' ? surfaceLabel(t, mode) : t(agentLabel)}</h2>}
         <button type="button" className="icon-btn" aria-label={t('rail.collapse')} onClick={onClose}><PanelLeftClose className="i" strokeWidth={1.6} /></button>
       </div>
       <div className="side-top">

@@ -2,12 +2,17 @@ import { useEffect, useRef, useState } from 'react';
 import { readPref, writePref } from '../lib/persist';
 import { parseHash } from './routes';
 import { modeOfRoute, setModeIntent, type ModeIntent } from './mode-intent';
+import { useFeature } from '../data/features';
 import '../i18n/shell';
 
 type Mode = ModeIntent;
 
 /** The mode names, for places that label a mode outside the switch (the menus and the phone's tabs). */
 export const MODE_LABEL = { agent: 'shell.mode.agent', classic: 'shell.mode.classic' } as const;
+/** Agents is called Novie for the one account whose tab is her (`novieTab`, said by the server; never from this browser's remembered switches). */
+export function useAgentLabel(): typeof MODE_LABEL.agent | 'shell.mode.novie' {
+  return useFeature('novieTab').on ? 'shell.mode.novie' : MODE_LABEL.agent;
+}
 /** What Make is called where it sits in the Agents menu (the phone). Once the tab really is Novie it becomes "What she made": change it here, together with the name above. */
 export const AGENTS_MAKE_LABEL = 'shell.make.title' as const;
 /** A mode is a view of the current route. Only an explicit choice changes the next
@@ -23,6 +28,7 @@ export function useStartMode(userId: string, canOpen: boolean, settled = true) {
   const last = useRef<Record<Mode, string>>({
     agent: '#/agents',
     classic: '#/chat',
+    code: '#/code',
     diary: '#/diary',
   });
 
@@ -51,8 +57,8 @@ export function useStartMode(userId: string, canOpen: boolean, settled = true) {
 
   const choose = (mode: Mode) => {
     setModeIntent(mode);
-    // Diary is a place to go, not a start page: only Agents and Chat are remembered as where the next visit begins.
-    if (mode !== 'diary') writePref(key, mode);
+    // Code and Diary are places to go, not a start page: only Agents and Chat are remembered as where the next visit begins.
+    if (mode !== 'diary' && mode !== 'code') writePref(key, mode);
     window.location.hash = last.current[mode];
   };
   return { landing, choose, key };

@@ -9,7 +9,7 @@ import { useT } from '../i18n';
 import { surfaceLabel } from '../i18n/labels';
 import { openPalette } from './CommandPalette';
 import type { RailEntry } from './layout-model';
-import { AGENTS_MAKE_LABEL, MODE_LABEL } from './ModeSwitch';
+import { AGENTS_MAKE_LABEL, MODE_LABEL, useAgentLabel } from './ModeSwitch';
 import { AgentStopSection, RailList, RailPrimary, RailRow, RailSearch, type AgentNav, type RailPlace } from './Rail';
 import type { RailMode } from './rail-mode';
 import { go, type Surface } from './routes';
@@ -41,7 +41,8 @@ export function PhoneMenu({ panel, mode, surface, open, mounted, rail, agentNav,
   onHome: () => boolean; onClose: () => void;
 }) {
   const t = useT();
-  const title = mode === 'diary' ? surfaceLabel(t, 'diary') : t(mode === 'agents' ? MODE_LABEL.agent : MODE_LABEL.classic);
+  const agentLabel = useAgentLabel();
+  const title = mode === 'diary' || mode === 'code' ? surfaceLabel(t, mode) : t(mode === 'agents' ? agentLabel : MODE_LABEL.classic);
   const to = (s: Surface) => { go(s); onClose(); };
   const make = <RailRow icon={LayoutGrid} label={t(AGENTS_MAKE_LABEL)} collapsed={false} active={surface === 'make'} onClick={() => to('make')} />;
   const extra: ReactNode = mode === 'agents' ? (

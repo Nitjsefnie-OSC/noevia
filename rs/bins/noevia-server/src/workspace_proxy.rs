@@ -1341,7 +1341,9 @@ pub async fn serve(
             match workspace_token::verify(app, token.clone()).await {
                 Ok(info) => {
                     // The Diary lock goes by the key that was verified here, whatever else the request carries: a cookie
-                    // beside a locked key does not open it.
+                    // beside a locked key does not open it. The account comes first: a change of account
+                    // (a cookie of somebody else's) forgets the key.
+                    crate::egress::set_current_tenant(&info.user_id);
                     crate::egress::set_current_credential_scope(
                         crate::egress::CredentialScope::ServiceToken {
                             token_id: info.token_id,
