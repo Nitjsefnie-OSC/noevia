@@ -6,7 +6,7 @@
 .step-fill::after { content: ""; position: absolute; inset-block: 0; right: 0; width: 120px; border-radius: inherit; background: radial-gradient(circle at calc(100% - 24px) 50%, color-mix(in oklab, var(--accent) 35%, white), transparent 70%); opacity: calc(.1 + .7 * var(--p)); transition: opacity var(--dur-md) ease }
 .step-dot { position: absolute; top: 21px; left: calc(21px + var(--at) * (100% - 48px)); width: 6px; height: 6px; border-radius: 50%; background: var(--text-subtle) }
 .step-dot[data-under] { background: var(--accent-fg); opacity: .7 }
-.step-knob { position: absolute; top: 4px; left: 4px; width: 40px; height: 40px; border-radius: 50%; background: var(--text); transform: translateX(calc(var(--p) * (100cqw - 48px))); transition: transform var(--dur-md) var(--ease-menu) }
+.step-knob { position: absolute; top: 4px; left: 4px; width: 40px; height: 40px; border-radius: 50%; background: color-mix(in oklab, white 96%, var(--accent)); transform: translateX(calc(var(--p) * (100cqw - 48px))); transition: transform var(--dur-md) var(--ease-menu) }
 .step-slider[data-dragging] :is(.step-knob, .step-fill, .step-fill::after) { transition: none }
 [dir="rtl"] .step-slider { transform: scaleX(-1) }
 .step-slider[aria-disabled="true"] { cursor: default }
