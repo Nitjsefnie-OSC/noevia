@@ -289,12 +289,19 @@ enum Said {
     },
 }
 
+/// A sign that nobody can see, or that turns the reading direction. The joiners some scripts need stay.
+fn unseen(c: char) -> bool {
+    (c.is_control() && c != '\n')
+        || matches!(c, '\u{ad}' | '\u{61c}' | '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}'
+            | '\u{2060}'..='\u{206f}' | '\u{feff}')
+}
+
 fn words(line: &[u8], id: &str) -> Result<String, Why> {
     match serde_json::from_slice(line).map_err(|_| Why::Lost)? {
         // Foreign text: the page shows it as plain text, in a box. Signs that nobody can see stay out of it.
         Said::Text { v: 1, id: of, text } if of == id => Ok(text
             .chars()
-            .filter(|c| !c.is_control() || *c == '\n')
+            .filter(|c| !unseen(*c))
             .collect()),
         Said::Error { v: 1, id: of, code } if of.as_deref().is_none_or(|of| of == id) => {
             Err(match code.as_str() {
@@ -344,7 +351,7 @@ mod tests {
         let read = |line: &str| words(line.as_bytes(), "x");
         assert_eq!(
             read(
-                r#"{"v":1,"id":"x","event":"text","text":"Water the\u0000 lemon tree.","seconds":2.0}"#
+                r#"{"v":1,"id":"x","event":"text","text":"Water the\u0000 lemon\u202e tree\u200b.","seconds":2.0}"#
             ),
             Ok("Water the lemon tree.".into())
         );

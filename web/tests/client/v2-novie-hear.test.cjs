@@ -74,11 +74,14 @@ function madeUp({ seconds = 1, silent = false } = {}) {
   const m = { opened: 0, stopped: 0, dropped: 0, sent: [], put: [], time: 0, ended: null, fail: null, hold: null, reply: async () => ({ text: 'Water the lemon tree.' }) };
   let beat = null;
   m.deps = {
-    open: async (ended) => {
+    open: async (ended, gone) => {
       if (m.hold) await m.hold;
       if (m.fail) throw m.fail;
       m.opened += 1; m.ended = ended;
-      return { rate: 16000, stop: async () => { m.stopped += 1; return [silent ? new Float32Array(16000 * seconds) : tone(16000, seconds, [440, 0.4])]; }, drop: () => { m.dropped += 1; } };
+      let live = true;
+      const shut = () => { if (live) { live = false; m.dropped += 1; } };
+      if (gone.aborted) shut(); else gone.addEventListener('abort', shut);
+      return { rate: 16000, stop: async () => { live = false; m.stopped += 1; return [silent ? new Float32Array(16000 * seconds) : tone(16000, seconds, [440, 0.4])]; } };
     },
     now: () => m.time,
     every: (fn) => { beat = fn; return () => { beat = null; }; },
@@ -389,7 +392,7 @@ test('in the box: every reason has its sentence, said to a screen reader too, an
     const m = madeUp();
     await boxOf(d, m);
     const said = new Set();
-    for (const why of ['refused', 'reload', 'none', 'in_use', 'cannot', 'nothing', 'too_long', 'busy', 'no_room', 'away', 'broken']) {
+    for (const why of ['refused', 'not_ready', 'reload', 'none', 'in_use', 'cannot', 'nothing', 'too_long', 'busy', 'no_room', 'away', 'broken']) {
       m.fail = new NoEar(why);
       await d.click(speak(d));
       await d.settle(10);
@@ -401,7 +404,7 @@ test('in the box: every reason has its sentence, said to a screen reader too, an
       // After a word was heard he is told that it is gone.
       if (['too_long', 'busy', 'no_room', 'away', 'broken'].includes(why)) assert.match(line.textContent, /What you said wasn’t kept/, why);
     }
-    assert.equal(said.size, 11);
+    assert.equal(said.size, 12);
   });
 });
 

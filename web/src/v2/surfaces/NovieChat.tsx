@@ -29,7 +29,7 @@ const WHY = {
 } as const satisfies Record<Code, string>;
 const FAILED = { kept: 'novie.failed.kept', back: 'novie.failed.back', silent: 'novie.failed.silent', away: 'novie.failed.away', gone: 'novie.failed.gone', model: 'novie.failed.model', too_long: 'novie.failed.tooLong', door: 'novie.failed', failed: 'novie.failed' } as const satisfies Record<Failed, string>;
 const HEAR_WHY = {
-  refused: 'novie.hear.refused', reload: 'novie.hear.reload', none: 'novie.hear.none', in_use: 'novie.hear.inUse', cannot: 'novie.hear.cannot', nothing: 'novie.hear.nothing', too_long: 'novie.hear.tooLong',
+  refused: 'novie.hear.refused', not_ready: 'novie.hear.notReady', reload: 'novie.hear.reload', none: 'novie.hear.none', in_use: 'novie.hear.inUse', cannot: 'novie.hear.cannot', nothing: 'novie.hear.nothing', too_long: 'novie.hear.tooLong',
   busy: 'novie.hear.busy', no_room: 'novie.hear.noRoom', away: 'novie.hear.away', broken: 'novie.hear.broken',
 } as const satisfies Record<HearWhy, string>;
 const OUTCOME = { once: 'novie.over.once', deny: 'novie.over.deny', expired: 'novie.over.expired', stopped: 'novie.over.stopped' } as const;
@@ -354,8 +354,10 @@ export function Box({ state, tab, deps }: { state: NovieState; tab: NovieTab; /*
   const mayHear = useFeature('novieHears').on || !!deps;
   // Her answer has begun: its Stop needs the button.
   const answering = !!live && !live.lost;
-  useEffect(() => { if (answering) void hearing.finish(); }, [answering, hearing]);
+  useEffect(() => { if (answering) hearing.hidden(); }, [answering, hearing]);
   const listening = at === 'listening';
+  // From the first moment there is a line that says so, and a way out beside it.
+  const doing = at === 'off' ? '' : t(listening ? 'novie.hear.listening' : at === 'asking' ? 'novie.hear.asking' : 'novie.hear.writing');
   const speak = mayHear && !answering && (listening || !draft.trim());
   return (
     <div className="nt-box" data-novie-hears={at}>
@@ -364,10 +366,10 @@ export function Box({ state, tab, deps }: { state: NovieState; tab: NovieTab; /*
         <>
           <p role="alert" className="nt-note" data-novie-hear-why={why ?? undefined}>{why && t(HEAR_WHY[why])}</p>
           {why === 'reload' && <Button type="button" variant="secondary" size="sm" className="nt-reload pointer-coarse:min-h-touch" onClick={() => window.location.reload()}>{t('novie.hear.reloadNow')}</Button>}
-          <p role="status" className="sr-only">{listening ? t('novie.hear.listening') : at === 'writing' ? t('novie.hear.writing') : ''}</p>
-          {(listening || at === 'writing') && (
+          <p role="status" className="sr-only">{doing}</p>
+          {doing && (
             <div className="nt-hear">
-              <span aria-hidden>{listening && <i />}{t(listening ? 'novie.hear.listening' : 'novie.hear.writing')}</span>
+              <span aria-hidden>{listening && <i />}{doing}</span>
               {listening && <span role="timer" aria-live="off">{t('novie.hear.time', { time: clock(seconds), max: clock(LONGEST_S) })}</span>}
               <Button type="button" variant="ghost" size="sm" className="pointer-coarse:min-h-touch" data-novie-hear-cancel="" onClick={() => hearing.cancel()}><X aria-hidden /> {t('common.cancel')}</Button>
             </div>

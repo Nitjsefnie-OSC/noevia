@@ -130,7 +130,8 @@ was said comes back as text **in the box**, where it can be changed. Nothing is 
   fixed arguments as for her door, but with **a key, a user and a pinned host key of its own**: one JSON line, the sound, one JSON line back. The format is that of the
   listening service (`integrations/dictation/README.md` in the novie repository).
 - **The microphone** opens with a press only. It is let go with the second press, after two minutes, when the page is hidden, with Cancel, at a lock, a sign-out, or
-  when the page is left. The last four throw away what was heard. Words that come after a sign-out are dropped by the server and by the page.
+  when the page is left. The last four throw away what was heard. All of them work from the first moment, also while the browser still asks or the sound file loads:
+  whatever is open by then is shut before the page says "off", and a "yes" that comes too late shuts it again at once. Words that come after a sign-out are dropped by the server and by the page.
 - **The header.** Every answer of the app carries `Permissions-Policy: microphone=()`. Only the app's own page, for that one account and with this switch on, gets
   `microphone=(self)`. After signing in on a page that was loaded before, it takes one reload; the page says so.
 - **What is kept.** Nothing: no sound, no text, no length of a text, in no file, storage or log. A log line is `[novie-tab] hear`, one word for how it went, and

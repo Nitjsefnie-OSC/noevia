@@ -48,7 +48,14 @@ const watchMicrophones = () => {
   window.__open = [];
   if (!navigator.mediaDevices) return; // about:blank
   const ask = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
-  navigator.mediaDevices.getUserMedia = async (c) => { const s = await ask(c); window.__open.push(...s.getTracks()); return s; };
+  // `__hold` keeps one step from ending until `__go()`: the question to him, the sound file, or the start of the audio thread.
+  let go = null;
+  const held = (what) => (window.__hold === what ? new Promise((r) => { go = r; window.__held = what; }) : null);
+  window.__go = () => { window.__hold = null; go?.(); go = null; };
+  navigator.mediaDevices.getUserMedia = async (c) => { await held('asking'); const s = await ask(c); window.__open.push(...s.getTracks()); return s; };
+  const add = AudioWorklet.prototype.addModule, resume = AudioContext.prototype.resume;
+  AudioWorklet.prototype.addModule = async function addModule(...a) { await held('module'); return add.apply(this, a); };
+  AudioContext.prototype.resume = async function start() { await held('resume'); return resume.apply(this); };
   document.addEventListener('securitypolicyviolation', (e) => { (window.__blocked ??= []).push(e.violatedDirective); });
 };
 const live = (page) => page.evaluate(() => window.__open.filter((t) => t.readyState === 'live').length);
@@ -228,6 +235,54 @@ async function themed(browser) {
   } catch (e) { check(false, `themes: ${String(e).split('\n')[0]}`); } finally { child.kill(); }
 }
 
+/** In every step on the way, every way out: no microphone may be open while the page says "off", and none may open afterwards. */
+async function shutting(browser) {
+  const { child, base } = await stub(true);
+  try {
+    const { ctx, page, wrong } = await openChat(browser, base, { width: 390, height: 844, phone: true }, 'dark');
+    const at = () => page.evaluate(() => document.querySelector('[data-novie-hears]')?.dataset.novieHears ?? 'gone');
+    const seen = (v) => page.evaluate((x) => { Object.defineProperty(document, 'visibilityState', { value: x, configurable: true }); document.dispatchEvent(new Event('visibilitychange')); }, v);
+    const OUT_BY = {
+      Cancel: () => page.locator('[data-novie-hear-cancel]').tap(),
+      'a hidden page': () => seen('hidden'),
+      'another page of Noevia': () => page.evaluate(() => { window.location.hash = '#/chat'; }),
+      Escape: () => page.locator('[data-novie-box]').press('Escape'),
+    };
+    for (const step of ['asking', 'module', 'resume', 'listening', 'writing']) for (const [how, leave] of Object.entries(OUT_BY)) {
+      const name = `${step}, then ${how}`;
+      await page.evaluate((s) => { window.__open = []; window.__held = null; window.__hold = ['asking', 'module', 'resume'].includes(s) ? s : null; }, step);
+      await page.locator(speak).tap();
+      if (['asking', 'module', 'resume'].includes(step)) {
+        for (let i = 0; i < 50 && await page.evaluate(() => window.__held) !== step; i += 1) await page.waitForTimeout(40);
+        check(await at() === 'asking' && await page.locator('[data-novie-hear-cancel]').isVisible() && await live(page) === (step === 'asking' ? 0 : 1), `${name}: the step is reached, and Cancel is there`, [await at(), await live(page)]);
+      } else {
+        await page.locator('[data-novie-hears="listening"]').waitFor();
+        await page.waitForTimeout(450);
+        if (step === 'writing') { await page.locator(speak).tap(); await page.locator('[data-novie-hears="writing"]').waitFor(); }
+      }
+      await leave();
+      await page.waitForTimeout(60);
+      const now = await live(page);
+      await page.evaluate(() => window.__go()); // the late yes, the file after all
+      await page.waitForTimeout(350);
+      check(now === 0 && await live(page) === 0, `${name}: shut at once, and nothing opens afterwards`, [now, await live(page)]);
+      if (how === 'a hidden page') await seen('visible');
+      if (how === 'another page of Noevia') await page.evaluate(() => { window.location.hash = '#/agents'; });
+      // Hidden while it listened or wrote: his words come into the box all the same.
+      if (how === 'a hidden page' && ['listening', 'writing'].includes(step)) for (let i = 0; i < 40 && !(await page.locator('[data-novie-box]').inputValue()); i += 1) await page.waitForTimeout(50);
+      await page.locator('[data-novie-box]').waitFor({ timeout: 8000 });
+      if (await page.locator('[data-novie-box]').inputValue()) await page.locator('[data-novie-box]').fill('');
+      await page.locator('[data-novie-speak="off"]').waitFor({ timeout: 8000 });
+    }
+    await page.evaluate(() => { window.__hold = 'asking'; });
+    await page.locator(speak).tap();
+    await page.locator('.nt-hear').waitFor();
+    await page.screenshot({ path: path.join(OUT, '390x844-dark-1b-asking.png') });
+    check(wrong.length === 0, 'every way out: no error', wrong.slice(0, 3));
+    await ctx.close();
+  } catch (e) { check(false, `every way out: ${String(e).split('\n')[0]}`); } finally { child.kill(); }
+}
+
 async function off(browser) {
   const { child, base } = await stub(false);
   try {
@@ -244,7 +299,7 @@ async function off(browser) {
   const browser = await chromium.launch({ executablePath: process.env.QA_CHROME_PATH || undefined, args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'] });
   try {
     const wanted = SIZES.filter((s) => !process.env.QA_SIZE || process.env.QA_SIZE.split(',').includes(s.name));
-    await Promise.all([off(browser), themed(browser), languages(browser), ...wanted.map(async (size) => { for (const scheme of ['dark', 'light']) await walk(browser, size, scheme); })]);
+    await Promise.all([off(browser), shutting(browser), themed(browser), languages(browser), ...wanted.map(async (size) => { for (const scheme of ['dark', 'light']) await walk(browser, size, scheme); })]);
   } finally { await browser.close(); }
   console.log(`${passed} passed, ${failed} failed`);
   process.exit(failed ? 1 : 0);
