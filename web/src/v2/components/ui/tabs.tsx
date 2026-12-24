@@ -31,7 +31,7 @@ function useOpenTabInView() {
     };
     show();
     list.addEventListener('scroll', edges, { passive: true });
-    const opened = typeof MutationObserver === 'undefined' ? null : new MutationObserver(show);
+    const opened = typeof MutationObserver === 'undefined' ? null : new MutationObserver((records) => { if (records.some((x) => x.type === 'attributes')) show(); else edges(); });
     opened?.observe(list, { subtree: true, childList: true, attributes: true, attributeFilter: ['data-state'] });
     const sized = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(show);
     sized?.observe(list);

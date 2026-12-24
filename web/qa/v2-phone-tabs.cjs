@@ -153,6 +153,20 @@ async function phone(browser, base, colorScheme) {
   const preview = card.locator('[data-instructions-preview]');
   check((await preview.innerText()).startsWith('Suggest dinners') && (await preview.boundingBox()).height <= 46, `${tag}: closed: its first lines, two at most`);
   await shot(p, `${tag}-instructions-text`);
+  // Another device changes them while words here are not saved yet.
+  await row.tap();
+  await p.locator(BOX).fill('Suggest dinners for two.');
+  await config(ctx, base, { instructions: 'Suggest dinners for six.\nOne of them eats no fish.' });
+  await save.tap();
+  const changed = card.locator('[data-instructions-changed]');
+  await changed.waitFor();
+  await changed.scrollIntoViewIfNeeded();
+  await p.waitForTimeout(300);
+  check((await changed.innerText()).includes('One of them eats no fish.') && await save.count() === 0, `${tag}: newer instructions from another device are shown and not written over`);
+  check(await changed.locator('button').evaluateAll((e) => e.every((b) => { const r = b.getBoundingClientRect(); return r.height >= 44 && r.right <= window.innerWidth; })), `${tag}: both choices fit and are at least 44 px high`);
+  await shot(p, `${tag}-instructions-changed`);
+  await changed.getByRole('button', { name: 'Use the new text' }).tap();
+  check((await p.locator(BOX).inputValue()).startsWith('Suggest dinners for six.') && await changed.count() === 0, `${tag}: the new text is taken`);
   await ctx.close();
 }
 
