@@ -49,6 +49,7 @@ export const NL_NL_PROJECTS: Record<ProjectsKey, string> = {
   "projects.tabs.sections": "Projectonderdelen",
   "projects.cards.instrSaveFailed": "De instructies konden niet worden opgeslagen. Je tekst staat er nog, dus probeer het opnieuw.",
   "projects.cards.instructions": "Instructies",
+  "projects.cards.instrNone": "Nog geen",
   "projects.cards.instrHint": "Vertel de assistent hoe die in dit project moet werken. Elke chat hier volgt ze.",
   "projects.cards.instrPlaceholder": "Bijvoorbeeld: Antwoord kort en laat altijd de opdrachten zien die ik moet uitvoeren.",
   "projects.cards.instrAria": "Projectinstructies",

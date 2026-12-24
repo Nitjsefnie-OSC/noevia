@@ -49,6 +49,7 @@ export const SV_SE_PROJECTS: Record<ProjectsKey, string> = {
   "projects.tabs.sections": "Projektavsnitt",
   "projects.cards.instrSaveFailed": "Instruktionerna kunde inte sparas. Din text finns kvar, så försök igen.",
   "projects.cards.instructions": "Instruktioner",
+  "projects.cards.instrNone": "Inga än",
   "projects.cards.instrHint": "Berätta för assistenten hur den ska arbeta i det här projektet. Alla chattar här följer dem.",
   "projects.cards.instrPlaceholder": "Till exempel: Svara kort och visa alltid kommandona jag ska köra.",
   "projects.cards.instrAria": "Projektinstruktioner",
