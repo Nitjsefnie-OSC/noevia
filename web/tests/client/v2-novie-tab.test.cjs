@@ -479,7 +479,9 @@ test('told, and it went nowhere: his words are in the box again with the reason,
       assert.deepEqual([tab.snapshot().note.code, tab.snapshot().note.cameBack, tab.snapshot().live.run], [code, true, 'r_1'], code);
       assert.equal(tab.snapshot().steers, code !== 'bad_request', 'a door that says it doesn\u2019t know it gets no button for it');
       tab.type('Look left'); void tab.send(); await tick();
-      assert.equal(sent(m).at(-1).message_id, 'id-2', code);
+      // Refused at once, it keeps its number. Stopped before she read it, her door may still know that one and call it already sent.
+      assert.equal(sent(m).at(-1).message_id, code === 'not_read' ? 'id-3' : 'id-2', code);
+      assert.equal(sent(m).length, 3, 'and nothing was sent by itself');
       tab.close();
     }
   });
@@ -504,6 +506,7 @@ test('told, and the line breaks: the words stay in sight while it is found out, 
       assert.deepEqual([places(tab, 'Look left'), m.waiting()], [['told'], [60000, 5000]], what);
       m.she.down = false; set(m);
       await m.next(5000); await tick(10);
+      if (where === 'box') { assert.deepEqual(places(tab, 'Look left'), ['told'], 'one look is not enough'); await m.next(2000); await tick(10); }
       assert.deepEqual([places(tab, 'Look left'), tab.snapshot().live.text], [where ? [where] : [], 'Hm. '], `${what}: her own line goes on`);
       if (what === 'she has it') { m.she.added = []; m.she.messages = [line('m_1', 'him', 'One'), line('m_2', 'him', 'Look left')]; await m.next(5000); await tick(10); assert.deepEqual(told(tab), [], 'and then it is in the history'); }
       if (where === 'box') assert.deepEqual([tab.snapshot().note.code, tab.snapshot().note.cameBack], ['lost', true]);
@@ -518,6 +521,36 @@ test('told, and the line breaks: the words stay in sight while it is found out, 
     Object.assign(m.she, { down: false, runs: [], messages: [line('m_1', 'him', 'One'), line('m_2', 'him', 'Look left'), line('m_3', 'novie', 'Found it.')] });
     await tab.open(); await tick(20);
     assert.deepEqual([texts(tab), told(tab), tab.snapshot().draft], [['him One', 'him Look left', 'novie Found it.'], [], '']);
+    tab.close();
+  });
+});
+
+test('told in a long thought: when a step begins the same hint says so, also after a reload; a restart of her door brings it back into the box, never out by itself', async () => {
+  await withDom(server, {}, async (d) => {
+    const m = madeUp();
+    const hint = (at) => [{ run: 'r_1', message_id: 'id-7', since: Date.now() - 5000, at, text: 'Look left', cut: false }];
+    Object.assign(m.she, { steer: true, waiting: [], runs: ['r_1'], novie: 'answering', messages: [line('m_1', 'him', 'One')], added: hint('thought') });
+    const { tab } = await page(d, m);
+    const under = () => d.q('[data-novie-told]').nextElementSibling.textContent;
+    assert.match(under(), /in the middle of one long thought/);
+    m.she.added = hint('step');
+    await d.act(async () => { await tab.open(); await tick(); });
+    assert.deepEqual([under(), d.qa('[data-novie-told]').length], ['Novie reads this at the next step.', 1]);
+    await d.act(async () => { tab.close(); });
+  });
+  await withDom(server, {}, async (d) => {
+    const { m, tab } = await busy(await load(d));
+    tab.type('Look left'); void tab.tellNow(); await tick();
+    m.on(2).say({ event: 'added', run: 'r_1', at: 'thought' }); await tick();
+    m.on(2).say({ event: 'added', run: 'r_1', at: 'step' }); await tick();
+    assert.deepEqual(told(tab), ['Look left step']);
+    // Her door starts again: every line breaks, it no longer knows the hint nor the answer, but it does know the number.
+    Object.assign(m.she, { runs: [], added: [], messages: [line('m_1', 'him', 'One')] });
+    m.on(1).cut(); m.on(2).cut(); await tick(30);
+    for (let i = 0; i < 3 && tab.snapshot().told.length; i += 1) { await m.next(2000); await tick(10); }
+    assert.deepEqual([places(tab, 'Look left'), tab.snapshot().draft, sent(m).length], [['box'], 'Look left', 2]);
+    void tab.send(); await tick();
+    assert.deepEqual([sent(m).length, sent(m)[2].message_id === sent(m)[1].message_id, 'while' in sent(m)[2]], [3, false, false]);
     tab.close();
   });
 });
@@ -543,6 +576,7 @@ test('told, then a reload, a lock, or two presses: nothing is lost and nothing g
     m.she.runs = ['r_1'];
     m.on(1).cut(); await tick(20);
     await tab.unlock(); await tick(20);
+    await m.next(2000); await tick(10);
     assert.deepEqual([tab.snapshot().at, places(tab, 'Look left')], ['open', ['box']], 'she never had it');
     tab.close();
     ({ m, tab } = await busy(NovieTab));

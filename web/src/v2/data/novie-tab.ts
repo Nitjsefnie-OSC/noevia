@@ -157,7 +157,7 @@ interface Talk {
 }
 
 /** One hint of his and the line on which it is said what became of it. */
-interface Hint { id: string; text: string; line: Said; since: number; run: string; how: Told['how']; stream: AbortController | null }
+interface Hint { id: string; text: string; line: Said; since: number; run: string; how: Told['how']; stream: AbortController | null; /** How often it was looked for and was nowhere. */ missed: number }
 
 interface Unsent { userId: string; draft: string; kept: { id: string; text: string } | null }
 
@@ -555,7 +555,7 @@ export class NovieTab {
     if (!steers || !run || live.lost || live.stopping) { await this.send(); return; }
     const id = this.kept?.text === text ? this.kept.id : this.deps.uuid(), now = this.deps.now();
     const { line } = aTalk(id, text, now, now + this.skew);
-    const hint: Hint = { id, text, line, since: now + this.skew, run, how: 'going', stream: new AbortController() };
+    const hint: Hint = { id, text, line, since: now + this.skew, run, how: 'going', stream: new AbortController(), missed: 0 };
     this.told.push(hint);
     this.set({ draft: '', note: null, tookBack: null, sent: id });
     this.tellHints();
@@ -609,7 +609,8 @@ export class NovieTab {
   private hintBack(hint: Hint, code: Code, retryAfter: number | null = null): void {
     this.told = this.told.filter((h) => h !== hint);
     this.tellHints();
-    this.kept = { id: hint.id, text: hint.text };
+    // Her door had it and it is nowhere now (a Stop, a restart of the door): it may still know the number, and would call it already sent. So it gets a new one.
+    this.kept = code === 'lost' || code === 'not_read' ? null : { id: hint.id, text: hint.text };
     if (code === 'bad_request') this.set({ steers: false }); // her door can't, whatever it said before
     this.set({ draft: joined([hint.text, this.state.draft]), note: { code, cameBack: true, retryAfter } });
   }
@@ -626,15 +627,16 @@ export class NovieTab {
     const added = status.added ?? [];
     for (const { run, message_id: id, since, at, text } of added) {
       const how = at === 'step' ? 'step' as const : 'thought' as const, mine = this.told.find((h) => h.id === id);
-      if (!mine) this.told.push({ id, text, line: aTalk(id, text, since - this.skew, since).line, since, run, how, stream: null }); else if (!mine.stream) mine.how = how;
+      if (!mine) this.told.push({ id, text, line: aTalk(id, text, since - this.skew, since).line, since, run, how, stream: null, missed: 0 }); else if (!mine.stream) Object.assign(mine, { how, missed: 0 });
     }
     for (const hint of this.told.filter((h) => !h.stream && !added.some((a) => a.message_id === h.id))) {
       // It is her next message by now, or she has read it: either way it is on the page from there.
       if (this.going().some((t) => t.id === hint.id) || history.some((l) => isIt(l, hint))) this.told = this.told.filter((h) => h !== hint);
-      else if (hint.how !== 'read') this.hintBack(hint, 'lost');
+      // Nowhere, twice: it could have been on its way from one place to the other. Back into the box, and never sent on by the page itself.
+      else if (hint.how !== 'read') { hint.missed += 1; hint.how = 'asking'; if (hint.missed > 1) this.hintBack(hint, 'lost'); }
     }
     this.tellHints();
-    if (this.told.some((h) => !h.stream && h.how !== 'read')) this.lookAfterHints(5000);
+    if (this.told.some((h) => !h.stream && h.how !== 'read')) this.lookAfterHints(this.told.some((h) => h.missed) ? 2000 : 5000);
   }
   /** Also while her answer is still being read: `refresh` doesn't ask then. */
   private lookAfterHints(ms: number): void {

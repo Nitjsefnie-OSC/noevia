@@ -1240,6 +1240,34 @@ async fn a_hint_is_read_goes_on_as_the_next_message_or_comes_back() {
     let reply = until(&mut answer, "reply").await;
     assert_eq!(reply["text"], "Thanks, that helped: left folder");
 
+    // First one long thought, then a step begins: the same hint says so.
+    let (_, mut thinks) = him.say_until("#thinks #steps", "accepted").await;
+    let run = him.get("/status").await.json()["runs"][0].clone();
+    let told = all(him.post("/send", hint(&run, "left folder first")).await);
+    let at: Vec<&Value> = told
+        .iter()
+        .filter(|e| e["event"] == "added")
+        .map(|e| &e["at"])
+        .collect();
+    assert_eq!(at, [&json!("thought"), &json!("step")]);
+    assert_eq!(told[told.len() - 2]["event"], "read");
+    until(&mut thinks, "end").await;
+
+    // Her door starts again: the hint is gone from it without a word, its number is not.
+    let (_, mut thinks) = him.say_until("#thinks", "accepted").await;
+    let run = him.get("/status").await.json()["runs"][0].clone();
+    let body = hint(&run, "forgotten folder");
+    let mut waits = start_hint(&him, &body).await;
+    until(&mut waits, "added").await;
+    door.set(json!({"forgetHints": true}));
+    assert_eq!(until(&mut waits, "error").await["code"], "lost");
+    assert_eq!(him.get("/status").await.json()["added"], json!([]));
+    assert_eq!(
+        all(him.post("/send", body).await)[0]["code"],
+        "already_sent"
+    );
+    until(&mut thinks, "end").await;
+
     // One long thought, and a page that is opened now is told what she has and hasn't read.
     let (_, mut slow) = him.say_until("#slow", "text").await;
     let run = him.get("/status").await.json()["runs"][0].clone();
@@ -1261,6 +1289,10 @@ async fn a_hint_is_read_goes_on_as_the_next_message_or_comes_back() {
     assert_eq!(names(&late), ["queued", "text", "reply", "end"]);
     assert_ne!(late[0]["run"], run);
     let said = him.get("/history").await.json();
+    assert!(
+        !said.to_string().contains("forgotten folder"),
+        "it was never sent on by itself"
+    );
     let count = |text: &str| {
         said["messages"]
             .as_array()
