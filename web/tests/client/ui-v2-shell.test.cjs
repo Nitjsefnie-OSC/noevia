@@ -317,7 +317,8 @@ test('parity: Stop generating, global shortcuts, one Search chats button in the 
 test('QA batch: replies render Markdown, the Thinking panel folds, sample-data pages say so, and real data feeds the badge, Engine, Projects and the Tools sheet', () => {
   const read = (...p) => fs.readFileSync(path.join(V2, ...p), 'utf8');
   const chat = read('surfaces', 'Chat.tsx');
-  assert.match(chat, /MarkdownPreview text=\{m\.content\} autolink/);
+  assert.match(chat, /<ReplyProse text=\{m\.content\}/);
+  assert.match(chat, /function ReplyProse[\s\S]{0,400}MarkdownPreview text=\{text\} autolink/);
   assert.match(chat, /function ThinkingPanel[\s\S]*useEffect\(\(\) => \{ if \(!touched\.current\) setOpen\(noAnswer\)/);
   // Pages that still show sample data carry the Preview note; the rail badge counts real code tasks only.
   for (const f of ['Agents.tsx', 'Projects.tsx']) assert.doesNotMatch(read('surfaces', f), /data\/mock|preview=/, `${f} shows no sample data`);

@@ -33,18 +33,17 @@ function rulesOf(css) {
  * A Theme Studio palette passes `custom: true` (no preset block, the :root[data-custom] block instead, and [data-accent-fg="dark"] when `accentFgDark`)
  * and `inline`, the properties theme.ts sets on the root element (a null value is not set), which win over every stylesheet rule.
  */
-function rootVars({ mode, preset = 'burgundy', oled = false, rich = false, custom = false, accentFgDark = false, inline = {}, css = fs.readFileSync(TOKENS, 'utf8') }) {
+function rootVars({ mode, preset = 'burgundy', oled = false, custom = false, accentFgDark = false, inline = {}, css = fs.readFileSync(TOKENS, 'utf8') }) {
   const rules = rulesOf(css);
   const wanted = [
     [':root'],
     [`[data-theme="${mode}"]`],
-    ...(custom ? [] : [[`[data-theme="${mode}"][data-preset="${preset}"]`], [`[data-theme="${mode}"]:not([data-custom])`]]),
+    // Burgundy, the default, is the absence of a preset.
+    ...(custom ? [] : [[preset === 'burgundy' ? `[data-theme="${mode}"]:not([data-preset]):not([data-custom])` : `[data-theme="${mode}"][data-preset="${preset}"]`]]),
     // :root[data-custom] has the lower specificity of the two, so true black (below) wins where both set a property.
     ...(custom ? [[':root[data-custom]']] : []),
     ...(oled ? [[`:root[data-theme="${mode}"][data-oled]`]] : []),
-    // Richer colours come after true black, which keeps the page black by a rule of its own.
-    ...(rich ? [[`[data-theme="${mode}"][data-preset][data-rich="${preset}"]`]] : []),
-    ...(rich && oled ? [[':root[data-theme="dark"][data-oled][data-rich]']] : []),
+    ...(oled && custom ? [[`:root[data-theme="${mode}"][data-oled][data-custom]`]] : []),
     ...(custom && accentFgDark ? [[':root[data-custom][data-accent-fg="dark"]']] : []),
   ];
   const vars = {};

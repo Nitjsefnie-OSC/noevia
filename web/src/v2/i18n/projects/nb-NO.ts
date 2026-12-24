@@ -467,7 +467,7 @@ export const NB_NO_PROJECTS: Record<ProjectsKey, string> = {
   "projects.code.changesGone": "Serveren har ikke lenger endringene fra denne oppgaven.",
   "projects.code.changesAdmin": "Bare en administrator kan se hva den endret.",
   "projects.code.changesFailed": "Kunne ikke laste endringene.",
-  "projects.code.paused": "Kodeoppgaver er satt på pause så lenge Novie kan bruke dagboken din, slik at ingenting derfra kan komme ut gjennom dem.",
+  "projects.code.paused": "Kode er låst etter lesing i dagboken. Det virker igjen når låsen er fjernet i Innstillinger, under «Appnøkler».",
   "projects.code.pausedOpen": "Åpne innstillinger",
   "projects.code.boxWorks": "En oppgave arbeider.",
   "projects.code.boxWaits": "En oppgave venter på svaret ditt.",

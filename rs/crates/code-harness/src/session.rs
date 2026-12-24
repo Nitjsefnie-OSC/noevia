@@ -1001,8 +1001,14 @@ impl Session {
                 if let Some(hit) = self.never_hit(&st, update) {
                     return self.stopped(st, hit);
                 }
+                let mut size = None;
                 if done {
                     if let Some(key) = key_of(id) {
+                        // The diff may have come with the call or with an update before its end.
+                        let call = st.calls.iter().find(|(k, _)| *k == key).map(|(_, c)| c);
+                        size = (status == Some("completed"))
+                            .then(|| crate::diff_size::of_call(update, call))
+                            .flatten();
                         st.calls.retain(|(k, _)| *k != key);
                     }
                 } else {
@@ -1022,15 +1028,19 @@ impl Session {
                         ]));
                     }
                     drop(st);
-                    self.event(
-                        "tool.completed",
-                        JValue::obj([
-                            ("id", id.clone()),
-                            ("failed", JValue::Bool(status == Some("failed"))),
-                            ("exitCode", exit),
-                            ("content", summarize_content(update.get("content"))),
-                        ]),
-                    )?;
+                    let mut data = vec![
+                        ("id", id.clone()),
+                        ("failed", JValue::Bool(status == Some("failed"))),
+                        ("exitCode", exit),
+                        ("content", summarize_content(update.get("content"))),
+                    ];
+                    if let Some(size) = size {
+                        data.push(("files", JValue::Num(size.files as f64)));
+                        if let Some(lines) = size.lines {
+                            data.push(("lines", JValue::Num(lines as f64)));
+                        }
+                    }
+                    self.event("tool.completed", JValue::obj(data))?;
                 }
             }
             Some("plan") => {

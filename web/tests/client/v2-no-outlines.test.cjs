@@ -73,19 +73,23 @@ test('the shared components are filled, not outlined: button outline is tonal, i
 test('the tokens carry the tone ladder and no hairline: --field wash, derived --surface and --elevated, shadows without a 1px ring', () => {
   const css = fs.readFileSync(path.join(V2, 'tokens.css'), 'utf8');
   assert.match(css, /--field: color-mix\(in oklab, var\(--text\) 7%, transparent\)/);
-  assert.match(css, /\[data-theme="dark"\]:not\(\[data-custom\]\) \{\s*--surface: color-mix\(in oklab, var\(--bg\) 95%, var\(--text\)\);\s*--elevated: /);
   assert.match(css, /--color-field: var\(--field\);/);
   for (const m of css.matchAll(/--shadow-(?:raised|overlay): ([^;]+);/g)) assert.doesNotMatch(m[1], /0 0 0 (?:0\.5|1)px/, `the shadow token has no hairline ring: ${m[1]}`);
   const md = fs.readFileSync(path.join(V2, 'markdown.css'), 'utf8');
   assert.doesNotMatch(md, /box-shadow:\s*0 0 0 1px/, 'code blocks, inline code and tables have no hairline ring');
 });
 
-test('every curated preset still has distinguishable tones: the derived surface and elevated come after every preset block, so they apply to all ten', () => {
+test('every theme still has distinguishable tones: a card is a step from the page, a floating layer one more, dark, true black and light', () => {
+  const { rootVars, resolve } = require('./css-color-eval.cjs');
   const css = fs.readFileSync(path.join(V2, 'tokens.css'), 'utf8');
-  const last = css.lastIndexOf('[data-preset=');
-  const ladder = css.indexOf('[data-theme="dark"]:not([data-custom])');
-  assert.ok(ladder > last, 'the ladder block is after the last preset block');
-  assert.equal([...css.matchAll(/^\[data-theme="dark"\]\[data-preset="/gm)].length, 9, 'nine named presets plus the default (burgundy)');
+  const names = ['burgundy', ...[...css.matchAll(/^\[data-theme="dark"\]\[data-preset="([a-z]+)"\]/gm)].map((m) => m[1])];
+  assert.equal(names.length, 10, 'nine named presets plus the default (burgundy)');
+  const light = ({ rgb: [r, g, b] }) => 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  for (const preset of names) for (const [mode, oled] of [['dark', false], ['dark', true], ['light', false]]) {
+    const v = rootVars({ mode, oled, preset }); const [bg, card, top] = ['bg', 'surface', 'elevated'].map((k) => light(resolve(`var(--${k})`, v)));
+    if (mode === 'dark') assert.ok(card - bg >= 5 && top - card >= 2.5, `${preset} ${oled}: ${bg.toFixed(1)} ${card.toFixed(1)} ${top.toFixed(1)}`);
+    else assert.ok(bg - card >= 6 && top > bg, `${preset} light: ${bg.toFixed(1)} ${card.toFixed(1)} ${top.toFixed(1)}`);
+  }
 });
 
 test('forced-colors mode gives the border-less fields and buttons their edge back', () => {
