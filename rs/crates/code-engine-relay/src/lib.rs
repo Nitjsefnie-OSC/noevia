@@ -120,6 +120,8 @@ impl std::fmt::Debug for Secret {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LocalEngine {
     pub key: Option<Secret>,
+    /// The task was started by a person: the caller may put their requests in that person's lane.
+    pub person: bool,
 }
 
 /// One forwarded request: `POST {url}` with `Content-Type: application/json`, this `Accept` and this
@@ -786,7 +788,9 @@ impl<M: Machines> Relay<M> {
     /// Open the relay for one Executor run on the engine of this machine (noevia#2122). `engine` is
     /// its address as this process reaches it (`/v1` included), `model` the one model the run may
     /// generate with, `api_key` the engine's key (kept here, never given to the harness). Nothing is
-    /// asked of the engine. Refuses when there is no relay, no model or no http address.
+    /// asked of the engine. `person`: a person started the task ([`LocalEngine::person`]). Refuses when
+    /// there is no relay, no model or no http address.
+    #[allow(clippy::too_many_arguments)]
     pub fn open_local(
         &self,
         owner: &str,
@@ -795,6 +799,7 @@ impl<M: Machines> Relay<M> {
         model: Option<&str>,
         api_key: Option<&str>,
         context_tokens: Option<f64>,
+        person: bool,
     ) -> Result<Opened, Refusal> {
         let (base_url, engine, model) = self.validate_local(engine, model)?;
         let target = Target {
@@ -807,6 +812,7 @@ impl<M: Machines> Relay<M> {
             key: api_key
                 .filter(|k| !k.is_empty())
                 .map(|k| Secret(k.to_string())),
+            person,
         };
         self.lease(
             owner,

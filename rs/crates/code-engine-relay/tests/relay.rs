@@ -1235,6 +1235,7 @@ fn local(r: &Rig, key: Option<&str>) -> code_engine_relay::Opened {
             Some(MODEL),
             key,
             None,
+            false,
         )
         .unwrap()
 }
@@ -1373,6 +1374,7 @@ fn a_local_lease_is_refused_without_a_relay_a_model_or_an_address() {
                 model,
                 Some(ENGINE_KEY),
                 None,
+                false,
             )
             .map(|_| ())
             .map_err(|e| e.code)
@@ -1448,6 +1450,7 @@ async fn a_local_lease_expires_after_ttl_and_logs_expired() {
             Some(MODEL),
             Some(ENGINE_KEY),
             None,
+            false,
         )
         .unwrap();
     let token = lease.token.clone();
