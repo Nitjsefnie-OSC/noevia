@@ -129,7 +129,7 @@ jobs:
         if [ "${{ matrix.shard }}" = 1 ]; then
           run="$run && node --test --test-concurrency=1 tests/server/code-actions-performance.qualification.cjs"
         fi
-        docker run --rm -e DAV_PARSE_WASM_REQUIRED=1 -v "$RUNNER_TEMP/app:/app" -w /app "$NODE_IMAGE" sh -c "$run" 2>&1 | tee "$RUNNER_TEMP/shard.log"
+        docker run --rm -e DAV_PARSE_WASM_REQUIRED=1 -v "$RUNNER_TEMP/app:/app" -v "$PWD/rs/contracts/features/catalog.json:/rs/contracts/features/catalog.json:ro" -w /app "$NODE_IMAGE" sh -c "$run" 2>&1 | tee "$RUNNER_TEMP/shard.log"
         test "${PIPESTATUS[0]}" = 0
         grep -E '^# (tests|pass|fail|skipped|cancelled)' "$RUNNER_TEMP/shard.log"
   web-static:
