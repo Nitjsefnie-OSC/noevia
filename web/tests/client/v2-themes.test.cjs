@@ -165,6 +165,18 @@ test('a theme\'s little picture has that theme\'s colours, Burgundy\'s too, what
   }
 });
 
+test('two changes set colours: Light switches off the one that sets the page, the other goes on, and Undo is there and gives back everything, own colours included', async () => {
+  const had = { bg: '#202030', surface: '#2a2a3a', text: '#eeeeee', accent: '#aa3344' };
+  await withDom(server, world, async (d) => {
+    const p = await open(d, [mod('Night', { bg: '#101020', text: '#ffffff' }), mod('Sea', { accent: '#00aaff' })], { custom: had, trueBlack: false });
+    await d.click(d.q('[data-theme-choice="light"]'));
+    assert.equal(p.root.dataset.theme, 'light'); assert.equal(p.inline('accent'), '#00aaff'); assert.equal(p.look().custom, null);
+    assert.deepEqual(d.qa('[data-theme-mod]').map((x) => x.dataset.themeMod), ['on', 'off'], 'both are said'); assert.ok(p.undo());
+    await d.click(p.undo());
+    assert.deepEqual(p.look().custom, had); assert.equal(p.stored().length, 2); assert.ok(p.stored().every((m) => !m.colorsOff)); assert.equal(p.inline('bg'), '#101020'); assert.equal(p.root.dataset.theme, 'dark');
+  });
+});
+
 test('holding a theme and Compare show what they say while a change sets the colours', async () => {
   await withDom(server, world, async (d) => {
     const p = await open(d, [mod('Sea', { accent: '#00aaff' })], { preset: 'slate' });
