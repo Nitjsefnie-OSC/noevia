@@ -17,8 +17,11 @@ use p256::ecdsa::{signature::Verifier as _, Signature, VerifyingKey};
 /// The Hermes session every read under the switch carries. Fixed: the switch is for Novie, not for
 /// one of her threads.
 pub const SWITCH_SESSION_ID: &str = "novie-diary-switch";
-/// `v1.<unix ms>.<nonce>.<base64url DER signature>` over one request.
+/// `v1.<unix ms>.<nonce>.<base64url DER signature>` over one request, or `v2.…`, which signs the
+/// chat number in [`CHAT_ID_HEADER`] as well.
 pub const PROOF_HEADER: &str = "x-noevia-grant-proof";
+/// Which of Novie's chats asks. Believed only when a v2 proof signs it.
+pub const CHAT_ID_HEADER: &str = "x-novie-chat-id";
 /// Who on the Mac asked, as the bridge there saw it. A label for the audit log, never a credential.
 pub const CALLER_HEADER: &str = "x-noevia-caller";
 /// The server's clock, on a refusal for a proof made too long ago or ahead of time.
@@ -115,6 +118,24 @@ pub fn proof_message(
     )
 }
 
+/// The text a v2 proof signs: the same parts, and the chat number on a line of its own after the
+/// nonce.
+pub fn proof_message_v2(
+    method: &str,
+    target: &str,
+    at_ms: i64,
+    nonce: &str,
+    chat_id: &str,
+    body: &[u8],
+    bearer: &str,
+) -> String {
+    format!(
+        "noevia-diary-proof-v2\n{method}\n{target}\n{at_ms}\n{nonce}\n{chat_id}\n{}\n{}",
+        hex_encode(&sha256_bytes(body)),
+        hex_encode(&sha256_bytes(bearer.as_bytes()))
+    )
+}
+
 /// The text a pickup signs: the key speaks for this service token, now.
 pub fn pickup_message(service_token: &str, public_key: &str, at_ms: i64, nonce: &str) -> String {
     format!(
@@ -138,7 +159,8 @@ fn take_nonce(app: &App, scope: &str, at_ms: i64, nonce: &str, now_ms: i64) -> b
     true
 }
 
-/// Checks the signature a key-bound grant needs on every request.
+/// Checks the signature a key-bound grant needs on every request. Answers with the chat number the
+/// signature covers: `None` for a v1 proof, and for a grant without a key, which signs nothing.
 pub(super) fn check_proof(
     app: &App,
     grant: &PersistentGrant,
@@ -146,17 +168,29 @@ pub(super) fn check_proof(
     body: &[u8],
     bearer: &str,
     now_ms: i64,
-) -> Result<(), &'static str> {
+) -> Result<Option<String>, &'static str> {
     let Some(key) = grant.device_key.as_deref() else {
-        return Ok(());
+        return Ok(None);
     };
     let mut headers = parts.headers.get_all(PROOF_HEADER).iter();
     let (Some(header), None) = (headers.next(), headers.next()) else {
         return Err("grant_proof_required");
     };
     let fields: Vec<&str> = header.to_str().unwrap_or_default().split('.').collect();
-    let ["v1", at, nonce, signature] = fields.as_slice() else {
+    let [version, at, nonce, signature] = fields.as_slice() else {
         return Err("grant_proof_invalid");
+    };
+    let mut chat_headers = parts.headers.get_all(CHAT_ID_HEADER).iter();
+    let chat_id = match (*version, chat_headers.next(), chat_headers.next()) {
+        ("v1", None, None) => None,
+        ("v2", Some(id), None) => Some(
+            id.to_str()
+                .ok()
+                .filter(|id| is_safe_ascii_id(id))
+                .ok_or("grant_proof_invalid")?,
+        ),
+        // Among them a number beside a v1 proof: nobody signed it.
+        _ => return Err("grant_proof_invalid"),
     };
     let at_ms: i64 = at.parse().map_err(|_| "grant_proof_invalid")?;
     let key = decode_key(key).ok_or("grant_proof_invalid")?;
@@ -164,7 +198,11 @@ pub(super) fn check_proof(
         .uri
         .path_and_query()
         .map_or_else(|| parts.uri.path(), |pq| pq.as_str());
-    let message = proof_message(parts.method.as_str(), target, at_ms, nonce, body, bearer);
+    let method = parts.method.as_str();
+    let message = match chat_id {
+        None => proof_message(method, target, at_ms, nonce, body, bearer),
+        Some(id) => proof_message_v2(method, target, at_ms, nonce, id, body, bearer),
+    };
     if !is_nonce(nonce) || !signed_by(&key, &message, signature) {
         return Err("grant_proof_invalid");
     }
@@ -174,7 +212,7 @@ pub(super) fn check_proof(
     if !take_nonce(app, &grant.grant_id, at_ms, nonce, now_ms) {
         return Err("grant_proof_replayed");
     }
-    Ok(())
+    Ok(chat_id.map(str::to_owned))
 }
 
 /// Tells a caller with a wrong clock what time it is here, so it can sign again.

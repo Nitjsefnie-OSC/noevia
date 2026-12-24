@@ -76,7 +76,8 @@ pub const ALLOW_LOOPBACK_ENV: &str = "NOEVIA_HERMES_DIARY_ALLOW_LOOPBACK";
 
 mod novie_switch;
 pub use novie_switch::{
-    pickup_message, proof_message, CALLER_HEADER, PROOF_HEADER, PROOF_WINDOW_MS, SWITCH_SESSION_ID,
+    pickup_message, proof_message, proof_message_v2, CALLER_HEADER, CHAT_ID_HEADER, PROOF_HEADER,
+    PROOF_WINDOW_MS, SWITCH_SESSION_ID,
 };
 
 pub const OWNER_PREFIX: &str = "/api/diary/hermes-bridge";

@@ -300,6 +300,11 @@ the service token it already has.
 
 `X-Noevia-Grant-Proof: v1.<unix ms>.<nonce>.<signature>` over
 `noevia-diary-proof-v1\n<METHOD>\n<path?query>\n<unix ms>\n<nonce>\n<sha256 of the body>\n<sha256 of the grant>`.
+`v2.<unix ms>.<nonce>.<signature>` also names the chat that asks: its number (`[A-Za-z0-9._:-]`, 1 to 128) goes in
+`X-Novie-Chat-Id` and is signed as a line of its own after the nonce, under the first line `noevia-diary-proof-v2`. A
+v2 proof without exactly one such header, or with a number other than the signed one, and a v1 proof beside such a
+header are `grant_proof_invalid`. A nonce used with one version is used up for the other. A grant without a device key
+signs nothing, so a number beside it is ignored.
 A proof is good for one request within 60 seconds. On `grant_proof_stale` and `pickup_proof_stale` the reply
 carries `X-Noevia-Server-Time-Ms`. `X-Noevia-Caller` is a label for the audit log, never a credential.
 
