@@ -846,6 +846,13 @@ mod fetch_site_tests {
     }
 
     #[test]
+    fn a_former_diary_folder_is_released_in_the_browser_only() {
+        let path = "/api/integrations/storage/former-folder";
+        assert!(browser_only_path(path, "POST"));
+        assert!(!browser_only_path(path, "GET"));
+    }
+
+    #[test]
     fn the_header_is_read_case_insensitively_and_joined() {
         let c = Creds::from_headers(
             "POST",

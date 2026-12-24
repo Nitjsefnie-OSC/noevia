@@ -500,7 +500,9 @@ fn fixture_parity_all_cases() {
             Some(other) => panic!("unnamed difference {other}"),
             None if node.is_none()
                 && policy_leaves::diary_scope::is_diary_tool(name)
-                && (e.external || e.cloud_route() || provider_egress::external_strict(Some(&p))) =>
+                && (e.external
+                    || e.cloud_route()
+                    || provider_egress::external_strict(Some(&p))) =>
             {
                 // #4249: the frozen fixture was recorded when provider-egress.cjs matched only
                 // lowercase `/^diary_/`. Both Node (provider-egress.cjs) and Rust (check_call)
@@ -533,7 +535,10 @@ fn fixture_parity_all_cases() {
         }
     }
     assert!(total > 2000 && differences > 50, "{total} {differences}");
-    assert_eq!(strict_diary_4249, 112, "expected exact 112 #4249 strict Diary refusals");
+    assert_eq!(
+        strict_diary_4249, 112,
+        "expected exact 112 #4249 strict Diary refusals"
+    );
 
     for t in items(f, "hold") {
         total += 1;

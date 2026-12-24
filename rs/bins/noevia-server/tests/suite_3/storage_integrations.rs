@@ -1402,7 +1402,7 @@ async fn put_connection_validates_checks_and_saves() {
         (
             200,
             j(
-                r#"{"kind":"local","baseUrl":"","bucket":"","region":"us-east-1","username":"","corpusRoot":"","secretConfigured":false,"secretNeedsReauth":false}"#
+                r#"{"kind":"local","baseUrl":"","bucket":"","region":"us-east-1","username":"","corpusRoot":"","secretConfigured":false,"secretNeedsReauth":false,"formerFolders":["Notes"]}"#
             )
         )
     );
