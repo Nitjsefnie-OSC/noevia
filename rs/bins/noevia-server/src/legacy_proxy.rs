@@ -859,7 +859,7 @@ mod tests {
     }
 
     /// A locked token must never make the container look broken or strip the sign-in page: the address the health check
-    /// asks and every file at the top of the web app stay open.
+    /// asks and every file the web app is served with as it is (web/public) stay open.
     #[test]
     fn the_health_check_and_every_static_file_are_on_the_allowlist() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
@@ -873,11 +873,21 @@ mod tests {
             is_canonical_tainted_path_allowed(&format!("/{probe}"), false),
             "health check: /{probe}"
         );
-        let mut files = 0;
-        for entry in std::fs::read_dir(root.join("web/public")).unwrap() {
-            let entry = entry.unwrap();
-            if entry.file_type().unwrap().is_file() {
-                let path = format!("/{}", entry.file_name().to_str().unwrap());
+        // The folders too: the icons moved into one (#4634).
+        let public = root.join("web/public");
+        let (mut folders, mut files) = (vec![public.clone()], 0);
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(folder).unwrap() {
+                let entry = entry.unwrap();
+                if entry.file_type().unwrap().is_dir() {
+                    folders.push(entry.path());
+                    continue;
+                }
+                let inside = entry.path();
+                let path = format!(
+                    "/{}",
+                    inside.strip_prefix(&public).unwrap().to_str().unwrap()
+                );
                 assert!(is_canonical_tainted_path_allowed(&path, false), "{path}");
                 files += 1;
             }
