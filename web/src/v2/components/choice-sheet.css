@@ -1,7 +1,5 @@
 /* What a choice holds, one line each: the name, and how it is now. */
 .choice-sheet { display: flex; flex-direction: column; gap: var(--sp-3); min-width: 0; overflow: hidden auto; overscroll-behavior: contain }
-/* Read against the page's own colour, never through it. */
-:root:root:root .nv-drawer:has(> .choice-sheet) { background: var(--glass-base); -webkit-backdrop-filter: none; backdrop-filter: none }
 /* The sheet's title already says it. */
 [data-slot="drawer-content"] .choice-group[data-titled] > p { display: none }
 [data-slot="drawer-content"] .choice-sheet { padding: 0 var(--sp-3) var(--sp-4) }
