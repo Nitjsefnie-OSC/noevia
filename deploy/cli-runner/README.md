@@ -118,7 +118,9 @@ person signs in again (one click and the provider's own page); no backup can eve
 - **Pre-run script:** the plugin's `preRunScript` (and `extraPreRunScript` when `extraScripts` is `own`) must be the
   executable entry `/usr/local/emhttp/plugins/noevia-cli/backup-prerun` that `array-hooks.sh install` writes at every
   boot (the plugin skips a script that is not executable, and nothing on the vfat flash is); `backup-check` refuses
-  otherwise. The plugin **ignores the pre-run script's exit code** and backs up anyway, so `backup-prerun.sh`'s only job
+  otherwise. The one other script it accepts is the host's backup guard (`/usr/local/sbin/ops-safety/backup-guard.sh`),
+  and only when that guard's settings call the entry (`OPS_NEXT_PRERUN`, given once) and nobody but root can change
+  the guard, its directory or its settings. The plugin **ignores the pre-run script's exit code** and backs up anyway, so `backup-prerun.sh`'s only job
   when the check refuses is to make sure nothing of the homes is mounted when it returns: `release-hooks.sh stop`, or,
   if that fails (it does not depend on the caller's working directory), `docker stop` of the two containers by name
   and `cli-homes.sh close`; then it verifies the homes are neither open nor mounted, and alerts when they still are.
