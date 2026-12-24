@@ -79,15 +79,15 @@ test('item 6: stopped marker renders with icon and muted text for stopped:true c
     const stoppedEarlier = replies[0].querySelector('[data-stopped="true"]');
     assert.ok(stoppedEarlier, 'earlier stopped content reply renders stopped marker');
     assert.ok(stoppedEarlier.querySelector('svg'), 'earlier stopped marker includes an icon');
-    assert.match(stoppedEarlier.textContent, /You stopped this reply\./);
+    assert.match(stoppedEarlier.textContent, /Stopped\./);
 
     assert.equal(replies[1].querySelector('[data-stopped="true"]'), null, 'finished reply has no stopped marker');
-    assert.doesNotMatch(replies[1].textContent, /You stopped this reply\./);
+    assert.doesNotMatch(replies[1].textContent, /Stopped\./);
 
     const stoppedLast = replies[2].querySelector('[data-stopped="true"]');
     assert.ok(stoppedLast, 'last stopped content reply renders stopped marker');
     assert.ok(stoppedLast.querySelector('svg'), 'last stopped marker includes an icon');
-    assert.match(stoppedLast.textContent, /You stopped this reply\./);
+    assert.match(stoppedLast.textContent, /Stopped\./);
   });
 });
 

@@ -23,7 +23,13 @@
     root.dataset.preset = appearance.preset;
   }
   root.dataset.theme = theme;
-  for (const [key, attribute] of [['fontUi', 'fontUi'], ['fontDisplay', 'fontDisplay'], ['fontMono', 'fontMono'], ['ambient', 'ambient'], ['radius', 'radius']]) {
+  // The font set (theme.ts FONT_SETS and resolveAppearance: the same table and the same rule). Its files are asked for now, before the page paints.
+  const sets = { soft: ['onest', 'kodchasan', 'suse'], onest: ['onest', 'plain', 'suse'], suse: ['suse', 'plain', 'suse'], classic: null };
+  const own = [['fontUi', 'inter'], ['fontDisplay', 'fraunces'], ['fontMono', 'jetbrains']];
+  const font = Object.hasOwn(sets, String(appearance.font)) ? appearance.font : own.every(([k, d]) => (appearance[k] ?? d) === d) ? 'soft' : 'classic';
+  own.forEach(([k, d], i) => { const v = sets[font] ? sets[font][i] : appearance[k] ?? d; if (/^[a-z0-9-]+$/.test(String(v))) root.dataset[k] = v; });
+  for (const link of document.querySelectorAll('link[rel="font-of-set"]')) if (link.dataset.set.split(' ').includes(font)) link.rel = 'preload';
+  for (const [key, attribute] of [['ambient', 'ambient'], ['radius', 'radius']]) {
     if (typeof appearance[key] === 'string' && /^[a-z0-9-]+$/.test(appearance[key])) root.dataset[attribute] = appearance[key];
   }
   if (appearance.reduceMotion === true) root.dataset.motion = 'reduce';

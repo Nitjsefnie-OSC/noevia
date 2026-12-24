@@ -17,7 +17,7 @@ import {
 } from './layout';
 import {
   AMBIENTS, CUSTOM_KEYS, DISPLAY_FONTS, MONO_FONTS, RADII, UI_FONTS,
-  contrastIssues, parseHex, readPresetColors,
+  FONT_SETS, type FontSet, contrastIssues, parseHex, readPresetColors,
   type Appearance, type CustomColors, type ThemeChoice, type useTheme,
 } from './theme';
 import { Later, lazyNamed } from './lazy';
@@ -290,9 +290,12 @@ function AppearancePane({ themeState, modsState }: { themeState: ReturnType<type
       </Section>
 
       <Section title={t('settings.type.title')}>
+        <Segmented label={t('settings.type.set')} options={(Object.keys(FONT_SETS) as FontSet[]).map((id) => ({ id, label: id === 'onest' ? 'Onest' : id === 'suse' ? 'SUSE' : t(`settings.type.${id}` as V2Key) }))} value={appearance.font} onChange={(v) => set('font', v)} />
+        {appearance.font === 'classic' && <>
         <Segmented label={t('settings.type.ui')} options={fontOptions(t, 'ui', UI_FONTS)} value={appearance.fontUi} onChange={(v) => set('fontUi', v)} />
         <Segmented label={t('settings.type.display')} options={fontOptions(t, 'display', DISPLAY_FONTS)} value={appearance.fontDisplay} onChange={(v) => set('fontDisplay', v)} />
         <Segmented label={t('settings.type.code')} options={fontOptions(t, 'mono', MONO_FONTS)} value={appearance.fontMono} onChange={(v) => set('fontMono', v)} />
+        </>}
       </Section>
 
       <Section title={t('settings.surface.title')}>

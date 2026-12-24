@@ -645,6 +645,9 @@
   /* Font roles (Settings → Appearance). Faces are used when installed; each stack falls back cleanly. */
   --ui-font: "Inter Variable", Inter, system-ui, -apple-system, "Segoe UI", sans-serif;
   --display-font: "Fraunces Variable", Fraunces, "Source Serif 4 Variable", "Iowan Old Style", Georgia, serif;
+  /* What a Diary entry is written and read in: the serif, whatever set the rest of the app uses. */
+  --diary-font: "Fraunces Variable", Fraunces, "Source Serif 4 Variable", "Iowan Old Style", Georgia, serif;
+  --title-font: var(--ui-font);
   --mono-font: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
 
   /* Layout measures (§2.4) */
@@ -680,8 +683,15 @@
 :root[data-font-ui="system"] { --ui-font: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
 :root[data-font-ui="geometric"] { --ui-font: "Plus Jakarta Sans", "Avenir Next", Avenir, "Century Gothic", system-ui, sans-serif; }
 :root[data-font-ui="technical"] { --ui-font: "IBM Plex Sans", "Helvetica Neue", Arial, system-ui, sans-serif; }
-:root[data-font-display="editorial"] { --display-font: "Iowan Old Style", Charter, "Palatino Linotype", Palatino, Georgia, serif; }
-:root[data-font-display="sans"] { --display-font: var(--ui-font); }
+:root[data-font-display="editorial"] { --display-font: "Iowan Old Style", Charter, "Palatino Linotype", Palatino, Georgia, serif; --diary-font: var(--display-font); }
+:root[data-font-display="sans"] { --display-font: var(--ui-font); --diary-font: var(--ui-font); }
+/* The softer sets (shell/theme.ts FONT_SETS). Kodchasan has one weight and is for titles only. */
+:root[data-font-ui="onest"] { --ui-font: Onest, "Onest Stand-in", system-ui, -apple-system, "Segoe UI", sans-serif; }
+:root[data-font-ui="suse"] { --ui-font: SUSE, "SUSE Stand-in", system-ui, -apple-system, "Segoe UI", sans-serif; }
+:root[data-font-display="kodchasan"] { --display-font: Kodchasan, "Kodchasan Stand-in", var(--ui-font); --title-font: var(--display-font); }
+:root[data-font-display="plain"] { --display-font: var(--ui-font); }
+:root[data-font-mono="suse"] { --mono-font: "SUSE Mono", ui-monospace, SFMono-Regular, Menlo, monospace; }
+:root:is([data-font-display="kodchasan"], [data-font-display="plain"]) :is(.display, .sbody h1, .font-display, .journal-heading) { font-weight: var(--font-weight-heading); letter-spacing: 0; }
 :root[data-font-mono="system"] { --mono-font: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
 
 @media (pointer: coarse) {
@@ -1026,6 +1036,7 @@
 @utility pb-safe { padding-bottom: env(safe-area-inset-bottom); }
 @utility pt-safe { padding-top: env(safe-area-inset-top); }
 /* design-lint: allow font-weight — spec C1: the display greeting is weight 300 at opsz 48 */
+@utility font-diary { font-family: var(--diary-font); }
 @utility font-display-greeting { font-variation-settings: "opsz" 48; font-weight: 300; }
 @utility font-display-body { font-variation-settings: "opsz" 14; }
 
@@ -1276,7 +1287,7 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
 .palette-empty { padding: var(--sp-6) var(--sp-4); font-size: var(--fs-row); color: var(--text-subtle); text-align: center }
 
 .top { position: relative; display: flex; align-items: center; gap: var(--sp-2); height: var(--topbar-h); padding: 0 var(--sp-3) 0 var(--sp-4); border-bottom: 1px solid var(--border); flex: none; background: var(--bg) }
-.top .title { font-size: 14px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: calc(50% - 96px); min-width: 0 }
+.top .title { font-family: var(--title-font); font-size: 14px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: calc(50% - 96px); min-width: 0 }
 /* L31 phone bar: an iOS-style navigation bar. Its height counts the notch inset (the old bar squeezed its 48 px row under it in an installed
    app). Menu or back on the left, the page name next to it once the page's own large heading has scrolled away (SurfaceLayout usePhoneBar),
    actions on the right, and a hairline only once something has scrolled under it. */

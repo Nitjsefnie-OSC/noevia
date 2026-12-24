@@ -48,6 +48,7 @@
 .greet { display: flex; flex-direction: column; align-items: center; gap: var(--sp-4); margin-bottom: var(--sp-7); text-align: center }
 .greet .logo { width: 30px; height: 30px }
 .greet h1 { font-size: var(--text-display) }
+.greet-more { margin-top: calc(var(--sp-2) * -1); font-size: 15px; line-height: 1.5; color: var(--text-muted) }
 .under { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: var(--sp-2); margin-top: var(--sp-3); font-size: var(--fs-label); color: var(--text-subtle); text-align: center }
 .banner { display: flex; flex-wrap: wrap; align-items: flex-start; gap: var(--row-gap); padding: var(--sp-3) var(--card-pad); border-radius: var(--radius-lg); background: var(--surface); font-size: 14px; line-height: 1.5; margin-bottom: var(--sp-6) }
 .banner > .i { height: 1.5em }
@@ -136,7 +137,7 @@
 /* A phone on its side has room for about two lines above the box: one small line of greeting, then the starters. */
 @media (max-height: 30rem) {
   [data-home-docked] .chat-home .greet { margin-block: 0 var(--sp-1); padding-block: 0 }
-  [data-home-docked] .chat-home .greet .logo { display: none }
+  [data-home-docked] .chat-home .greet :is(.logo, .greet-more) { display: none }
   [data-home-docked] .chat-home .greet h1 { font-size: var(--text-lg); line-height: 24px }
   /* The greeting has no spare room to share here, so the box itself takes it: always at the bottom. */
   [data-home-docked] .home-box { margin-block-start: auto }
