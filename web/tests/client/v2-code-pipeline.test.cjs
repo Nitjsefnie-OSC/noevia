@@ -36,8 +36,8 @@ test('words: tests, checks, severity, accept labels and withheld reasons are pla
   assert.equal(m.checkName('tests-measured'), 'Tests were run and measured');
   assert.equal(m.checkName('some-new-check'), 'some new check');
   assert.equal(m.acceptLabel(PIPELINE_APPROVAL()), 'Accept and merge into main');
-  assert.equal(m.acceptLabel(PIPELINE_APPROVAL({ merge: null })), 'Accept without merging');
-  assert.equal(m.acceptLabel({ action: 'review_change', arguments: {} }), 'Accept the change', 'a reviewed task that is not a pipeline task');
+  assert.equal(m.acceptLabel(PIPELINE_APPROVAL({ merge: null })), 'It’s all right', 'nothing is taken over, so it is not called accepting');
+  assert.equal(m.acceptLabel({ action: 'review_change', arguments: {} }), 'It’s all right', 'a reviewed task that is not a pipeline task');
   assert.match(m.withheldText({ code: 'base_moved', reason: 'ref moved at /srv/x:12' }), /base branch has moved on/);
   assert.equal(m.withheldText({ code: 'weird', reason: 'ENOENT /srv/x:12' }), 'Merging is not offered for this change.');
   assert.match(m.acceptSentence(PIPELINE_APPROVAL()), /moves main forward to 2222222, the reviewed commit of task\/fix/);
@@ -96,7 +96,7 @@ test('accepting a pipeline task: the findings by severity, what accepting does, 
     assert.match(above.textContent, /Changed files2/);
     assert.match(above.textContent, /Audit.*Incomplete — Almost there/);
     assert.match(above.textContent, /Evidencer2 · 2222222 · Passed/);
-    assert.deepEqual([d.question().title, d.question().answers], ['Accept the finished change?', ['Decline', 'Accept and merge into main']], 'no standing answer');
+    assert.deepEqual([d.question().title, d.question().answers], ['Is the finished change all right?', ['Decline', 'Accept and merge into main']], 'no standing answer');
     assert.match(d.question().detail, /verdict is advice/);
     await d.click(d.button('Accept and merge into main'));
     await d.settle(150);
@@ -140,13 +140,13 @@ test('a finished change is accepted only with all of its lines on the page: not 
   }
 });
 
-test('a withheld merge says why, in words; the answer becomes Accept without merging', async () => {
+test('a withheld merge says why, in words; his yes is only noted', async () => {
   const withheld = PIPELINE_APPROVAL({ merge: null, mergeWithheld: { code: 'audit_incomplete', reason: 'raw server reason' } });
   await openCode(server, { flags: FLAGS, task: 't9', routes: codeServer({ tasks: [pipelineTask({ approval: withheld })], changes: LINES }).routes }, async (d) => {
     const why = d.q('[role="group"][aria-label="Why merging is not offered"]');
     assert.match(why.textContent, /Nothing left unresolved: fail/);
     assert.doesNotMatch(why.textContent, /raw server reason/);
-    assert.ok(d.button('Accept without merging'));
+    assert.ok(d.button('It’s all right'));
     assert.match(d.text(), /Nothing is merged\./);
   });
   const moved = PIPELINE_APPROVAL({ merge: null, mergeWithheld: { code: 'base_moved', reason: 'ENOENT /srv/x:3' } });
@@ -157,12 +157,29 @@ test('a withheld merge says why, in words; the answer becomes Accept without mer
   });
 });
 
+test('a finished task says where its work lies: on its own copy, and the next task starts without it; merged, it is in the folder; nothing is said where nobody can tell', async () => {
+  const STAYS = 'This work is kept on its own copy. The next task starts without it.';
+  const said = (over, changes) => { let text; return openCode(server, { flags: FLAGS, task: 't1', routes: codeServer({ tasks: [task({ status: 'completed', result: { tools: 1 }, ...over })], changes }).routes }, async (d) => { text = d.q('[data-work-lies]')?.textContent ?? ''; assert.doesNotMatch(d.text(), /You accepted|saved to|taken over/i); }).then(() => text); };
+  const review = (accepted, decision) => ({ review: { status: 'completed', reviewer: 'planner', verdict: 'approve', summary: 'Good', findings: [] }, result: { tools: 1, review: { reviewed: true, verdict: 'approve', accepted, decision, headSha: 'b2' } } });
+  assert.equal(await said({}, LINES), STAYS, 'an ordinary task');
+  assert.equal(await said({ status: 'cancelled' }, LINES), STAYS, 'one he stopped');
+  assert.equal(await said(review(true, 'approve'), LINES), STAYS, 'his yes to the reviewer changes nothing about it');
+  assert.equal(await said(review(false, 'deny'), LINES), STAYS);
+  assert.equal(await said({ result: { tools: 1, pipeline: true, accepted: true } }, LINES), STAYS, 'a pipeline that did not merge');
+  assert.equal(await said({ result: { tools: 1, pipeline: true, accepted: true, merged: true } }, LINES), 'This work is in the folder. The next task starts with it.');
+  assert.equal(await said({}, { available: false, code: 'too_large' }), STAYS);
+  for (const none of [{ available: false, code: 'no_change' }, { available: false, code: 'not_released' }, undefined]) assert.equal(await said({}, none), '', JSON.stringify(none));
+  await openCode(server, { flags: FLAGS, task: 't1', routes: codeServer({ tasks: [task()], changes: LINES }).routes }, async (d) => assert.ok(!d.q('[data-work-lies]'), 'not while it works'));
+});
+
 test('an unreviewed change, a task with no commits, and a proposed plan each ask their own question', async () => {
   const open = (approval, fn) => openCode(server, { flags: FLAGS, task: 't1', routes: codeServer({ tasks: [task({ status: 'waiting_approval', approval })], changes: LINES }).routes }, fn);
   const plain = { id: 'r1', action: 'review_change', title: 'Accept', kind: 'review', command: '', paths: [], reason: '', arguments: { branch: 'task/x', baseSha: 'a1', headSha: 'b2' }, diff: null, review: { status: 'failed', reviewer: 'planner', reason: 'The reviewer did not answer.' } };
   await open(plain, async (d) => {
     assert.match(d.text(), /Not reviewed: The reviewer did not answer\./);
-    assert.deepEqual(d.question().answers, ['Decline', 'Accept the change']);
+    assert.deepEqual([d.question().title, d.question().answers], ['Is the finished change all right?', ['Decline', 'It’s all right']]);
+    assert.equal(d.question().detail, 'Your answer is only noted. The work stays on its own copy, and the next task starts without it.');
+    assert.doesNotMatch(d.q('[data-question]').textContent, /accept|saved|done/i, 'no word that says more');
   });
   await open({ ...plain, arguments: { baseSha: 'same', headSha: 'same' }, review: { status: 'failed', reviewer: 'planner', code: 'no_change' } }, async (d) => {
     assert.deepEqual([d.question().title, d.question().answers], ['There was no change to accept.', ['Close']]);
@@ -258,9 +275,9 @@ test('the same cards show in the chat: a pipeline task started from Task mode sh
     await d.settle(150);
     assert.ok(d.q('ol[aria-label="Stages of this task"]'));
     assert.ok(d.q('section[aria-label="Evidence for revision 2"]'));
-    const card = d.q('[role="group"][aria-label="Accept the finished change"]');
+    const card = d.q('[role="group"][aria-label="Check the finished change"]');
     assert.deepEqual([...card.querySelectorAll('button')].map((b) => b.textContent), ['Decline', 'Open in Code'], 'no accept where the changed lines are not');
-    assert.match(card.textContent, /The changed lines are in Code\. Open it there to accept the change/);
+    assert.match(card.textContent, /The changed lines are in Code\. Open it there to answer/);
     assert.doesNotMatch(card.textContent, /Only your answer accepts/);
     assert.deepEqual([...d.qa('ul[aria-label="What the reviewer found"] li')].map((li) => li.textContent), ['Minor · a.js: Rename x', 'Blocker: Missing test']);
     await d.click(d.byText('button', 'Open in Code'));

@@ -96,6 +96,8 @@ export interface CodeTask {
     network?: NetworkActivity;
     /** A pipeline task's own outcome (code-pipeline.cjs): `accepted` is the person's answer on its Accept card. */
     pipeline?: boolean; accepted?: boolean; decision?: string;
+    /** Its work is in the folder: the branch the next task starts from was moved to it. */
+    merged?: boolean;
     review?: { reviewed: boolean; verdict: 'approve' | 'request_changes' | null; accepted: boolean; decision: string; headSha: string | null } } | null;
 }
 export interface Harness { id: string; label: string; version: string | null }

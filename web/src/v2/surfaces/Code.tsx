@@ -15,7 +15,7 @@ import { useCodeForm } from '../data/code-form';
 import { useCodeProject, type CodeProject } from '../data/code-project';
 import { useCodeTasks } from '../data/code-tasks';
 import { patchRows } from '../lib/code-diff';
-import { isActiveCode, rowEnd, taskTitle } from '../lib/code-tab-model';
+import { isActiveCode, rowEnd, taskTitle, whereWorkLies } from '../lib/code-tab-model';
 import { actionLines, questionWords } from '../lib/question-model';
 import { usePref } from '../lib/persist';
 import { goPath, useHashParts } from '../shell/routes';
@@ -142,6 +142,7 @@ function CodePage({ head, project, projects, code, canAct, taskId, found, task, 
   const approval = task?.status === 'waiting_approval' ? task.approval : null;
   const { read, again } = useChanges(project.id, task, !!task && (!isActiveCode(task) || approval?.action === 'review_change'), canAct);
   const changes = read.state === 'ready' && read.changes.available ? read.changes : null;
+  const lies = task ? whereWorkLies(task, read.changes) : '';
   const start = useRef<HTMLDivElement>(null);
   const end = useRef<HTMLSpanElement>(null);
   const endMark = <span ref={end} data-action-end="" aria-hidden="true" className="code-end-mark" />;
@@ -188,6 +189,7 @@ function CodePage({ head, project, projects, code, canAct, taskId, found, task, 
             {approval && (inCode ? <ActionWords approval={approval} /> : <div ref={start}><ActionWords approval={approval} /></div>)}
             {approval && !inCode && !lined && endMark}
             {!split && block}
+            {lies && <p data-work-lies="" className="code-lies">{lies}</p>}
             {task && <div className="code-foot">{approval && canAct && <AnswersMean approval={approval} />}<TaskDetails task={task} /></div>}
             {state && !taskId && <MemberStart state={state} />}
           </div>

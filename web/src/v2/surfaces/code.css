@@ -31,6 +31,7 @@
 .code-problem { margin: 0; color: var(--danger); font-size: 14px; line-height: 21px; overflow-wrap: anywhere }
 .code-fold > div { display: flex; flex-direction: column; gap: var(--sp-2); padding-block: var(--sp-1) var(--sp-2) }
 .code-fold ul { margin: 0; padding-inline-start: var(--sp-4); list-style: disc }
+.code-lies { margin: 0; color: var(--text) }
 .code-about { display: flex; flex-direction: column; gap: var(--sp-2); color: var(--text-muted) }
 .code-column > .code-end-mark { margin-top: calc(-1 * var(--sp-5)) }
 .code-paper .code-head { margin-bottom: var(--sp-5) }

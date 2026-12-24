@@ -1,6 +1,6 @@
 // The Code tab and the header's active-tasks line. Pure wording and rules (no React), loaded directly by
 // tests/client/v2-project-code.test.cjs and v2-code-pipeline.test.cjs.
-import type { CodeAction, CodeState, CodeTask, NetworkActivity, PreparationMode } from '../../shared/code/api';
+import type { CodeAction, CodeChanges, CodeState, CodeTask, NetworkActivity, PreparationMode } from '../../shared/code/api';
 import type { ActiveTask } from '../../shared/code/active-tasks';
 import { plainError } from './errors';
 import { KNOWN_ACTIONS, actionLabel } from './task-model';
@@ -68,8 +68,7 @@ export function metaLine(meta: NonNullable<CodeTask['meta']>): string {
 export function reviewDecision(task: CodeTask): string {
   const d = task.result?.review;
   if (!d || !task.review) return '';
-  const first = d.accepted ? t('projects.code.accepted') : task.review.code === 'no_change' ? t('projects.code.noChange') : d.decision === 'timeout' ? t('projects.code.timeout') : t('projects.code.notAcceptedSentence');
-  return `${first} ${t('projects.code.branchStays')}`;
+  return d.accepted ? t('projects.code.accepted') : task.review.code === 'no_change' ? t('projects.code.noChange') : d.decision === 'timeout' ? t('projects.code.timeout') : t('projects.code.notAcceptedSentence');
 }
 
 // ── Starting a task ──────────────────────────────────────────────────────────────────────────
@@ -124,6 +123,13 @@ export function rowEnd(status: CodeTask['status'], project: string): string {
 }
 /** The server keeps the first 120 characters of a message as the task's name, and nothing more of it. */
 export const isMessageStart = (task: Pick<CodeTask, 'task'>): boolean => (task.task?.length ?? 0) >= 120;
+/** Where the work of a stopped task lies. The next one starts from the folder as it is, and only a merge puts a finished task's work into it (hub lanes/ui/PLAN-code-import.md, 7).
+ *  Nothing is said where nobody can tell whether there is work: the changes were not read, or there are none. */
+export function whereWorkLies(task: CodeTask, changes: CodeChanges | null): string {
+  if (isActiveCode(task) || !changes) return '';
+  if (task.lifecycle === 'merged' || task.result?.merged === true) return t('projects.code.workTaken');
+  return (changes.available ? changes.files.length > 0 : changes.code === 'too_large') ? t('projects.code.workStays') : '';
+}
 /** Why a stopped task shows no changes. */
 export function changesMissing(code: string): string {
   if (code === 'no_change') return t('projects.code.changesNone');

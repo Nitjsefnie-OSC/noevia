@@ -2,7 +2,7 @@
 // The rules are TaskApproval.tsx's: the same three answers, the same server checks; "Allow for this task" only where that card offers it.
 import type { CodeApproval } from '../../shared/code/api';
 import { showDirectionControls } from '../../shared/visible-controls';
-import { acceptLabel, isPipelineCard, isPlan } from './pipeline-model';
+import { acceptLabel, isPlan } from './pipeline-model';
 import { hasStandingAnswer, isNoChange } from './task-model';
 import { SERVER_TEXT, approvalRows, countRows, plainRows, type DiffRow } from './code-diff';
 import '../i18n/projects';
@@ -116,11 +116,11 @@ export function questionWords(a: CodeApproval): QuestionWords {
   const change = actionParts(a).change;
   const standing = !review && !plan && hasStandingAnswer(a);
   const lines = change?.known ? countRows(change.rows) : null;
-  const detail = !whole ? t('projects.code.q.notWhole') : review ? t('projects.approval.advice')
+  const detail = !whole ? t('projects.code.q.notWhole') : review ? t(a.merge ? 'projects.approval.advice' : 'projects.code.q.noted')
     : [lines ? tPlural('projects.code.lineCount', lines.added, { removed: lines.removed }) : change ? t('projects.code.q.newText') : '', !plan && !standing ? t('projects.approval.everyTime') : ''].filter(Boolean).join(' · ');
   return {
     title: titleOf(a), detail, whole, decline: t('projects.approval.decline'),
-    approve: !whole ? null : review ? (isPipelineCard(a) ? acceptLabel(a) : t('projects.code.q.acceptDo')) : plan ? t('projects.action.approve_plan') : t('projects.approval.allowOnce'),
+    approve: !whole ? null : review ? acceptLabel(a) : plan ? t('projects.action.approve_plan') : t('projects.approval.allowOnce'),
     standing: whole && standing ? t('projects.approval.allowTask') : null,
   };
 }
