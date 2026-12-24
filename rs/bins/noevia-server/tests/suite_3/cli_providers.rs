@@ -2511,28 +2511,67 @@ async fn a_picked_model_reaches_the_program_only_if_the_account_has_it() {
     assert_eq!(thread["params"]["model"], "gpt-6-sol", "{thread}");
 }
 
+/// A stand-in for core: lets every chat in at its gate and answers each relayed turn 200. The bodies of the turns.
+async fn stand_in_core() -> (String, Arc<std::sync::Mutex<Vec<Value>>>) {
+    const GATE: &str = "/internal/inference-admission/lease/";
+    let turns: Arc<std::sync::Mutex<Vec<Value>>> = Arc::default();
+    let kept = Arc::clone(&turns);
+    let app = axum::Router::new().fallback(
+        move |method: axum::http::Method, uri: axum::http::Uri, body: String| {
+            let kept = Arc::clone(&kept);
+            async move {
+                let ticket = uri.path().strip_prefix(GATE).unwrap_or_default();
+                if method == "PUT" && !ticket.is_empty() && !ticket.contains('/') {
+                    let lease = serde_json::json!({"lease": ticket, "ttlMs": 30000});
+                    return (axum::http::StatusCode::CREATED, lease.to_string());
+                }
+                if uri.path() == "/internal/chat/turn" {
+                    let turn = serde_json::from_str(&body).unwrap();
+                    kept.lock().unwrap().push(turn);
+                }
+                (axum::http::StatusCode::OK, "{}".to_owned())
+            }
+        },
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    (base, turns)
+}
+
 /// `POST /api/chat` with a pick the account does not have is answered here with 409, before anything is relayed; a
-/// pick it has, and the row's own id, go on to core (which these tests do not run: 502).
+/// pick it has, the row's own id and another provider's model go on to core as they came.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_chat_with_a_model_the_subscription_lacks_is_refused_before_the_relay() {
     let w = World::new();
     let _runner = Shutdown(Some(w.pinned_runner().await));
-    let on = front_picks(&w, true).await;
+    let (core, turns) = stand_in_core().await;
+    let settings = [
+        ("NOEVIA_FEATURE_PER_CHAT_MODEL", "1".to_string()),
+        ("NOEVIA_LEGACY_UPSTREAM", core),
+        ("NOEVIA_PROJECT_STORE_TOKEN", STORE_TOKEN.to_string()),
+    ];
+    let on = front_env(&w, true, true, &settings).await;
     signed_in_to_claude(on).await;
     let chat = |source: &str, model: &str| {
         serde_json::json!({"message": "hi", "chatId": "synthetic-chat", "source": source, "model": model})
             .to_string()
     };
-    let r = call(on, "POST", "/api/chat", MEMBER, &chat("cli:claude-cli", "gpt-6-sol")).await;
+    let body = chat("cli:claude-cli", "gpt-6-sol");
+    let r = call(on, "POST", "/api/chat", MEMBER, &body).await;
     assert_eq!(r.status, 409, "{}", r.body);
     assert_eq!(r.json()["code"], "chat_model_unavailable", "{}", r.body);
-    for model in ["opus", "claude-cli"] {
-        let r = call(on, "POST", "/api/chat", MEMBER, &chat("cli:claude-cli", model)).await;
-        assert_eq!(r.status, 502, "{model}: {}", r.body);
+    assert!(turns.lock().unwrap().is_empty(), "nothing was relayed");
+    for (source, model) in [
+        ("cli:claude-cli", "opus"),
+        ("cli:claude-cli", "claude-cli"),
+        ("provider:p-1", "gpt-6-sol"),
+    ] {
+        let r = call(on, "POST", "/api/chat", MEMBER, &chat(source, model)).await;
+        assert_eq!(r.status, 200, "{model}: {}", r.body);
+        let sent = turns.lock().unwrap().pop().unwrap();
+        assert_eq!(sent["model"], model, "{sent}");
     }
-    // Another provider's model is not this check's.
-    let r = call(on, "POST", "/api/chat", MEMBER, &chat("provider:p-1", "gpt-6-sol")).await;
-    assert_eq!(r.status, 502, "{}", r.body);
 }
 
 /// Gemini's models are the ones agy named in the account's last turn: not known before it, picked by name after it.

@@ -1658,7 +1658,9 @@ fn relayed_pick(bytes: &[u8]) -> Option<RelayedPick> {
             .ok()
             .and_then(|source| source.as_str().map(str::to_owned))
     });
-    let sourced = source.as_ref().is_some_and(|s| s.as_deref() != Some("local"));
+    let sourced = source
+        .as_ref()
+        .is_some_and(|s| s.as_deref() != Some("local"));
     let model = wtf16::parse(written("model")?)
         .ok()
         .and_then(|v| v.as_str().map(str::to_owned));

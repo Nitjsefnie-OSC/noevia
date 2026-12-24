@@ -553,7 +553,12 @@ mod tests {
         let grouped = json!([{"group": "a", "name": "A", "options": flat},
             {"group": "b", "name": "B", "options": [{"value": "m1", "name": "again"}, {"value": "-x", "name": "X"}, {"name": "none"}]}]);
         assert_eq!(names(grouped), both);
-        for none in [json!([]), json!(null), json!("m1"), json!([{"value": "a b"}])] {
+        for none in [
+            json!([]),
+            json!(null),
+            json!("m1"),
+            json!([{"value": "a b"}]),
+        ] {
             assert_eq!(names(none.clone()), None, "{none}");
         }
     }

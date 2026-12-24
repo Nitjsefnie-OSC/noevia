@@ -376,11 +376,7 @@ fn models_of(
 }
 
 /// One entry of the account's list: the provider object, its switch, what it is good for and its models.
-fn account_row(
-    app: &App,
-    off: &server_projects::cli_provider_prefs::Prefs,
-    f: &Facts,
-) -> Value {
+fn account_row(app: &App, off: &server_projects::cli_provider_prefs::Prefs, f: &Facts) -> Value {
     let mut v = with_enabled(provider(f), off);
     let said = |r: Result<(), Option<&'static str>>| match r {
         Ok(()) => json!({"ok": true, "reason": null}),
@@ -1421,7 +1417,8 @@ async fn picked_model(
     let Some(facts) = facts_of(app, user, cli).await else {
         return Err(Box::new(unavailable()));
     };
-    if models_of(app, &switches(app, user), &facts).is_some_and(|l| l.iter().any(|m| m.id == model)) {
+    if models_of(app, &switches(app, user), &facts).is_some_and(|l| l.iter().any(|m| m.id == model))
+    {
         Ok(Some(model))
     } else {
         Err(Box::new(crate::chat_model::held_response(
