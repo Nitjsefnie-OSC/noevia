@@ -15,25 +15,28 @@ use unicode_normalization::UnicodeNormalization;
 /// Where the account's Diary is in its storage.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Diary {
-    /// The Diary folder, normalised: that folder and everything in it.
+    /// The Diary folder, normalised: that folder and everything in it. Empty: the Diary has no folder of its
+    /// own there, so everything in the storage may be the Diary's (S3, or a Diary at the top; #4565).
     Folder(String),
-    /// It cannot be told, or cannot be set apart from the rest.
+    /// There is no storage a folder could be linked from.
     Unknown,
 }
 
 impl Diary {
     /// From the account's storage connection: its kind and its Diary folder. The rule is the one the
     /// storage file tools follow (crates/storage-tools `Guard`): only WebDAV and Nextcloud list paths
-    /// from a root that holds the Diary folder; anything else, or a Diary folder at the root of the
-    /// storage, cannot be set apart.
+    /// from a root that holds the Diary folder; on S3 every path lies under the Diary's root.
     pub fn of(kind: &str, folder: &str) -> Self {
-        if !matches!(kind, "webdav" | "nextcloud") {
-            return Self::Unknown;
-        }
-        match normalise(folder) {
-            Some(root) if !root.is_empty() => Self::Folder(root),
+        match kind {
+            "webdav" | "nextcloud" => Self::Folder(normalise(folder).unwrap_or_default()),
+            "s3" => Self::Folder(String::new()),
             _ => Self::Unknown,
         }
+    }
+
+    /// Whether the Diary has no folder of its own in the storage.
+    pub(crate) fn everywhere(&self) -> bool {
+        matches!(self, Self::Folder(root) if root.is_empty())
     }
 
     /// Whether the file text search leaves this file out. A file the person uploaded came from no
@@ -46,8 +49,7 @@ impl Diary {
             }
     }
 
-    /// Whether a refresh leaves this storage path out. [`Diary::Unknown`] leaves nothing out: there
-    /// every linked folder would have to go, project folders included.
+    /// Whether this storage path is the Diary's, or may be.
     pub(crate) fn keeps_out(&self, path: &str) -> bool {
         matches!(self, Self::Folder(root) if inside(path, root))
     }
@@ -101,7 +103,7 @@ fn own_upload(project: &JValue, path: &str, root: &str) -> bool {
     {
         return false;
     }
-    let depth = root.split('/').count();
+    let depth = root.split('/').filter(|n| !n.is_empty()).count();
     let own_is_diary = normalise(own).is_some_and(|o| o.split('/').count() == depth);
     !own_is_diary
         || normalise(path).is_some_and(|p| {
@@ -121,10 +123,11 @@ fn normalise(path: &str) -> Option<String> {
 
 /// Whether `path` is `root` (normalised) or in it. A path the storage rule refuses counts as inside.
 fn inside(path: &str, root: &str) -> bool {
-    normalise(path).filter(|p| !p.is_empty()).is_none_or(|p| {
-        p.strip_prefix(root)
-            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
-    })
+    root.is_empty()
+        || normalise(path).filter(|p| !p.is_empty()).is_none_or(|p| {
+            p.strip_prefix(root)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+        })
 }
 
 /// The name of a file's stored text, when it is one Noevia gives.
@@ -286,12 +289,57 @@ mod tests {
             Diary::of("webdav", "Diary ").keeps_out("Diary /a.md")
                 && Diary::of("webdav", "A /Diary").keeps_out("A /Diary/x")
         );
-        // Where it cannot be told a refresh goes on as before; the search hides every linked file.
-        for (kind, folder) in [("webdav", ""), ("nextcloud", "../x"), ("s3", "Notes/Diary")] {
+        // No folder of its own: everything may be the Diary's.
+        for (kind, folder) in [
+            ("webdav", ""),
+            ("nextcloud", "/"),
+            ("nextcloud", "../x"),
+            ("s3", "Notes/Diary"),
+        ] {
             let d = Diary::of(kind, folder);
-            assert_eq!(d, Diary::Unknown);
-            assert!(!d.keeps_out("Notes/Diary/a.md") && d.hides(&file("a.md", "Notes")));
+            assert!(
+                d.everywhere() && d.keeps_out("Work/a.md") && d.hides(&file("a.md", "Work")),
+                "{kind} {folder}"
+            );
         }
+        for kind in ["local", ""] {
+            assert_eq!(Diary::of(kind, "Notes"), Diary::Unknown);
+        }
+        assert!(!Diary::of("webdav", "Notes").everywhere());
+    }
+
+    #[test]
+    fn without_a_folder_of_its_own_linked_copies_go_and_the_projects_own_folder_stays() {
+        let (root, dir) = account(
+            serde_json::json!({"projects":[{"id":"p1","projectFolder":"noevia projects/p1","files":[
+            {"name":"Work/plan.md","source":"Work","content":"may be anything"},
+            {"name":"noevia projects/p1/Text/up.md","source":"noevia projects/p1","content":"upload"},
+            {"name":"upload.md","content":"upload"}]}]}),
+        );
+        for kind in ["local", ""] {
+            assert_eq!(drop_copies(at(root.path()), &Diary::of(kind, "")), Ok(0));
+        }
+        assert_eq!(
+            drop_copies(at(root.path()), &Diary::of("s3", "diary")),
+            Ok(1)
+        );
+        assert_eq!(
+            listed(&dir),
+            [
+                "noevia projects/p1/Text/up.md from noevia projects/p1",
+                "upload.md from -"
+            ]
+        );
+        // A project folder of one name is no Diary folder either: what is loose in it stays.
+        let (root, dir) = account(
+            serde_json::json!({"projects":[{"id":"p1","projectFolder":"p1","files":[
+            {"name":"p1/plan.md","source":"p1","content":"loose"}]}]}),
+        );
+        assert_eq!(
+            drop_copies(at(root.path()), &Diary::of("webdav", "")),
+            Ok(0)
+        );
+        assert_eq!(listed(&dir), ["p1/plan.md from p1"]);
     }
 
     #[test]

@@ -509,8 +509,9 @@ answers its 404, so routes.toml lists the row as Node's. Other methods are never
   chat attachments, specialists) and archived projects.
 - The Diary: a linked storage folder can be, or hold, the Diary folder. A refresh leaves that folder out and copies
   of it go (`server-projects` `diary_folder`, #4557); should one be there all the same, files with a `source` in the account's Diary folder (`storage_connections.corpus_root`, compared as the
-  storage file tools compare it) are left out. When it cannot be set apart (no storage row, a kind other than
-  WebDAV or Nextcloud, a Diary folder at the storage root) every file with a `source` is left out.
+  storage file tools compare it) are left out. Where the Diary has no folder
+  of its own (S3, a Diary at the storage root; #4565) no linked folder is copied, only the project's own one, and every
+  file with a `source` is left out here; so it is without a storage row.
 - Caps (crates/server-projects `file_search::Limits::DEFAULT`): 20 files in the answer, 2000 files read, the
   first 4 MiB of one file's text, 48 MiB in all, 2 s (checked before each file). `truncated` is `true` when any
   of them ended or shortened the scan.

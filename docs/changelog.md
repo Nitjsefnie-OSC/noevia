@@ -8,7 +8,7 @@ prior to this cleanup can still contain the earlier text.
 
 ## Unreleased
 
-The Diary folder is never copied into a project. A storage folder linked to a project can be, or hold, the folder the Diary lives in; a refresh now leaves that folder out and says so, so its text no longer reaches the project's chats. Copies made earlier go when the server starts, and when another Diary folder is chosen, with their stored text and index entries. The files in the storage stay as they are. Not covered: storage where the Diary has no folder of its own (S3, or a Diary at the top of the storage).
+The Diary folder is never copied into a project. A storage folder linked to a project can be, or hold, the folder the Diary lives in; a refresh now leaves that folder out and says so, so its text no longer reaches the project's chats. Copies made earlier go when the server starts, and when another Diary folder is chosen, with their stored text and index entries. The files in the storage stay as they are. Where the Diary has no folder of its own (S3, or a Diary at the top of the storage), linked folders are not copied into projects at all, and the refresh says how to change that.
 
 Novie's computer: **Take over** and **Give back** (off unless `NOEVIA_NOVIE_SCREEN_HAND_PORT` is set). The person who may watch can use her desktop by touch, mouse and keyboard. A small program on her computer (`rs/bins/novie-hand`) checks the passkey itself and takes it back after 5 minutes without a touch, when the connection breaks, or after an hour; the web server holds no password for it. Closed while the account's Diary lock is on. Nothing typed is stored or logged.
 
