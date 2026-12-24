@@ -168,6 +168,7 @@ async function run(browser, { width, height, scheme }) {
   await post('/api/qa-sign-ins', { ...NOW, failProviders: true });
   await openPicker();
   check(await p.locator('[data-accounts-failed]').count() === 1, `${tag}: a failed request is said`);
+  check(await p.locator('[data-model-unavailable^="signin-none"]').count() === 0, `${tag}: and nothing is claimed about an account then`);
   await touch('[data-accounts-failed] button', 'Try again');
   await shot('11-picker-failed');
   await ctx.close();

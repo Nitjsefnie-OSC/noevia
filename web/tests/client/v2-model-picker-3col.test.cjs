@@ -1194,7 +1194,7 @@ test('T3 picker: duplicate Gemini bug fixed (providers gemini-cli + cliProviders
     includeCloud: true,
     projectDefault: false,
     localLabel: 'Local',
-    labels: { failed: 'Failed', missing: 'Missing', notServable: 'Not servable', providerUnavailable: 'Unavailable', projectOnly: 'Only as a project's own model' },
+    labels: { failed: 'Failed', missing: 'Missing', notServable: 'Not servable', providerUnavailable: 'Unavailable', projectOnly: "Only as a project's own model" },
   });
   const geminiUnavail = unavail.filter((u) => /gemini|agy/i.test(`${u.id} ${u.name}`));
   assert.equal(geminiUnavail.length, 1, `expected exactly 1 Gemini unavailable row, got ${JSON.stringify(geminiUnavail)}`);
@@ -1397,7 +1397,7 @@ test('r2 HIGH #3: buildRailProviders and collectUnavailableModels dedup by id so
     includeCloud: true,
     projectDefault: false,
     localLabel: 'Local',
-    labels: { failed: 'Failed', missing: 'Missing', notServable: 'Not servable', providerUnavailable: 'Unavailable', projectOnly: 'Only as a project's own model' },
+    labels: { failed: 'Failed', missing: 'Missing', notServable: 'Not servable', providerUnavailable: 'Unavailable', projectOnly: "Only as a project's own model" },
   });
   const unavailIds = unavail.map((u) => u.providerId);
   assert.ok(unavailIds.includes('chatgpt-work') && unavailIds.includes('chatgpt-home'), 'both enabled chatgpt-oauth rows collected when not plain-chat enabled');

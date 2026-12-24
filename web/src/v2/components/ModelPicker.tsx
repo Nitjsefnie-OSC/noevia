@@ -455,10 +455,11 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
         notServable: t('chat.model.unavailableNotServable'),
         providerUnavailable: t('chat.model.unavailableProvider'),
         projectOnly: t('chat.model.projectChatsOnly'),
-        signInNone: (p) => noneWords(t, p.uses?.chat?.ok === false ? p.uses.chat.reason : null),
+        // Only from lists that were read: after a failed request nobody knows what an account gives.
+        signInNone: accounts !== 'read' ? undefined : (p) => noneWords(t, p.uses?.chat?.ok === false ? p.uses.chat.reason : null),
       },
     }),
-    [allInstalled, providers, providerStatus, cliProviders, includeCloud, projectDefaultScope, engineHost, t],
+    [accounts, allInstalled, providers, providerStatus, cliProviders, includeCloud, projectDefaultScope, engineHost, t],
   );
 
   const canEffort = project ? !busy : Boolean(effort?.admin || memberPlainPerChat);

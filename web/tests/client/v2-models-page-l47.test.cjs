@@ -102,7 +102,7 @@ test('one way per provider: the old server sign-in for ChatGPT is offered only w
     await d.settle(200);
     assert.equal(d.q('[data-account="chatgpt"]'), null, 'no second ChatGPT beside it');
   });
-  await withDom(server, { role: 'admin', hash: '#/engine', handler: handler({ flags: { chatgptOAuth: true } }) }, async (d) => {
+  await withDom(server, { role: 'admin', hash: '#/engine', handler: handler({ flags: { chatgptOAuth: true, cliSignIn: false } }) }, async (d) => {
     await open(d);
     await d.waitFor(() => d.q('[data-account="chatgpt"] h3'), { what: 'the server sign-in, the only way there' });
   });

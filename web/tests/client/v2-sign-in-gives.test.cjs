@@ -171,6 +171,7 @@ test('a failed request is a failed request, with Try again, on the card and in t
     await picker(d, { chatModel: { choice: { routing: 'manual', source: 'cli:claude-cli', model: 'claude-cli' }, onChoose() {} } });
     assert.ok(d.q('[data-accounts-failed]'));
     assert.equal(d.q('[data-model-gone]'), null, 'a failed list does not say a model is gone');
+    assert.equal(d.q('[data-model-unavailable^="signin-none"]'), null, 'nor that an account gives none');
     st.fail = false;
     await d.click(d.q('[data-accounts-failed] button'));
     await d.waitFor(() => d.q('[data-subscription-row="claude-cli"]'), { what: 'the models after Try again' });
