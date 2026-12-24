@@ -392,6 +392,7 @@ fn remove_files(
     if !safe.is_empty() {
         gone(archive_file(dir, &safe));
         gone(crate::assistant_record::origins_file(dir, &safe));
+        gone(crate::suggested::file_for(dir, &safe));
     }
     fault(Step::TranscriptRemoved)?;
     for id in &ids {
@@ -541,7 +542,9 @@ pub fn reap_deleted(ctx: Ctx<'_>, limit: usize) -> usize {
         }
         let safe = safe_chat_id(id);
         let possible = (!safe.is_empty()
-            && (exists(history_file(&dir, &safe)) || exists(archive_file(&dir, &safe))))
+            && (exists(history_file(&dir, &safe))
+                || exists(archive_file(&dir, &safe))
+                || exists(crate::suggested::file_for(&dir, &safe))))
             || forms.iter().any(|raw| {
                 exists(context_window::state_file(&dir, raw))
                     || exists(context_window::checkpoint_file(&dir, raw))

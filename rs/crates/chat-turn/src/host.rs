@@ -359,6 +359,16 @@ pub trait Host: Sync {
         let _ = entry;
         eprintln!("{line}");
     }
+    /// Notes the fact a finished reply suggested, checked once more against the chat as it is now, so that the person
+    /// can keep it: `(id, line)`, or `None` when no card is to be shown. The default never shows one.
+    fn note_suggestion(
+        &self,
+        _project: &str,
+        _chat: &str,
+        _line: &str,
+    ) -> impl Future<Output = Option<(String, String)>> + Send {
+        async { None }
+    }
     /// Runs one call (and redeems its grant first, when it carries one).
     fn execute_tool(&self, run: &ToolRun) -> impl Future<Output = Ran> + Send;
 

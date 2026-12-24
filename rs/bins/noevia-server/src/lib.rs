@@ -69,6 +69,7 @@ pub mod chat_sampling;
 #[cfg(feature = "rust-storage-reads")]
 pub mod chat_provider;
 pub mod chat_saves;
+pub mod chat_suggest;
 pub mod chat_tool_move_native;
 pub mod chat_turn;
 pub mod chat_wire;

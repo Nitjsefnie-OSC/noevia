@@ -439,7 +439,11 @@ pub fn prepare_with_options(
         .project
         .as_ref()
         .map_or(&JValue::Undefined, |p| p.project.get("memories"));
-    let memory_part = memory::part(turn.memory, project_memories);
+    let suggested = turn
+        .project
+        .as_ref()
+        .map_or(&JValue::Undefined, |p| p.project.get("suggestedMemories"));
+    let memory_part = memory::part_with(turn.memory, project_memories, suggested);
     match &turn.project {
         None => {
             if let Some(p) = memory_part {

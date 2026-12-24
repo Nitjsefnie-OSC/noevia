@@ -174,16 +174,20 @@ impl<H: Host> Turn<'_, H> {
         })
     }
 
-    /// `render_ui`, or its start while the name still streams in (unless an offered tool is called just that).
+    /// `render_ui` or `suggest_project_fact`, or the start of one while the name still streams in (unless an offered tool is
+    /// called just that).
     fn card_name(&self, name: &str) -> bool {
-        name == super::RENDER_UI
-            || (!name.is_empty()
-                && super::RENDER_UI.starts_with(name)
-                && !self
-                    .p
-                    .tools
-                    .iter()
-                    .any(|t| t.get("function").get("name").as_str() == Some(name)))
+        let offered = |n: &str| {
+            (self.p.tools.iter()).any(|t| t.get("function").get("name").as_str() == Some(n))
+        };
+        [
+            (self.p.genui, super::RENDER_UI),
+            (self.p.suggest, super::SUGGEST_FACT),
+        ]
+        .into_iter()
+        .any(|(on, own)| {
+            on && (name == own || (!name.is_empty() && own.starts_with(name) && !offered(name)))
+        })
     }
 
     fn effects(&mut self, out: Vec<Effect>) {
@@ -206,10 +210,10 @@ impl<H: Host> Turn<'_, H> {
                             .emit(&event("delta", vec![("text", js::s(shown))]));
                     }
                 }
-                // The card is what the person sees of a render_ui call: no tool row, and its text is not sent twice.
+                // The card is what the person sees of a render_ui call: no tool row, and its text is not sent twice. Of a
+                // suggestion there is nothing to see before the reply is over.
                 Effect::Event(v)
-                    if self.p.genui
-                        && v.get("name").as_str().is_some_and(|n| self.card_name(n))
+                    if v.get("name").as_str().is_some_and(|n| self.card_name(n))
                         && v.get("type")
                             .as_str()
                             .is_some_and(|t| t.starts_with("tool")) => {}

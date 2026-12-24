@@ -1050,6 +1050,7 @@ async fn drive_prepared(
         None => (false, false),
     };
     if let (Some((chat, list)), true) = (&graph, read_ok) {
+        let before = p.suggest.then(|| p.messages.clone());
         chat_graph::add_context_guarded_with(
             true,
             &data_dir,
@@ -1062,6 +1063,11 @@ async fn drive_prepared(
             mem,
         )
         .await;
+        // Notes from other chats are in front of the model now, and nobody can say what those had read.
+        if before.is_some_and(|before| before != p.messages) {
+            p.suggest = false;
+            crate::chat_suggest::offer(&mut p.tools, false);
+        }
     }
     // #3867: the turn's sent / received / processing-started times, in front of the latest user message with the
     // brain block (no compaction: it answers no question). Nothing before that message changes.
@@ -3581,6 +3587,40 @@ impl Host for FrontHost {
         });
     }
 
+    async fn note_suggestion(
+        &self,
+        project: &str,
+        chat: &str,
+        line: &str,
+    ) -> Option<(String, String)> {
+        if !self.app.config.memory_suggest
+            || self.egress
+            || self.diary_turn.load(Ordering::SeqCst)
+            || crate::hermes_diary_bridge::diary_egress_tainted_for_ctx(&self.app, &self.user).await
+        {
+            return None;
+        }
+        let (data, dir, user) = (
+            self.data_dir.clone(),
+            self.user_dir.clone(),
+            self.user.clone(),
+        );
+        let (project, chat, line) = (project.to_owned(), chat.to_owned(), line.to_owned());
+        let id = format!("ms_{}", self.uuid());
+        tokio::task::spawn_blocking(move || {
+            // As the chat is now: another turn may have brought something in meanwhile.
+            if !crate::chat_suggest::his_chat(&data, &user, &chat) {
+                return None;
+            }
+            let secret = &crate::chat_suggest::secret;
+            let line = server_projects::suggested::note(&dir, &project, &chat, &id, &line, secret)?;
+            Some((id, line))
+        })
+        .await
+        .ok()
+        .flatten()
+    }
+
     async fn execute_tool(&self, run: &ToolRun) -> Ran {
         // The gate asked [`Host::confirm_call`] just before this; a call that reaches the executor some other
         // way while a late approval is held is checked here as well.
@@ -3680,6 +3720,12 @@ impl FrontHost {
         // (A parallel chunk sets the flag for all its calls before any starts: [`Host::batch_planned`].)
         if crate::chat_graph::is_diary_tool(&run.name) {
             self.diary_turn.store(true, Ordering::SeqCst);
+        }
+        // What any tool brings is foreign, and the mark is there before it is (chat_suggest.rs).
+        if let (true, Some(chat)) = (self.app.config.memory_suggest, run.chat_key.clone()) {
+            let dir = self.user_dir.clone();
+            let _ =
+                tokio::task::spawn_blocking(move || crate::chat_suggest::mark(&dir, &chat)).await;
         }
         let native = !self.egress;
         // Track R13: read_project_file answered here when NOEVIA_RUST_READ_FILE is on and the call is one

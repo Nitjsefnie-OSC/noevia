@@ -119,6 +119,7 @@ pub mod staging;
 pub mod storage_latch;
 pub mod store;
 pub mod store_api;
+pub mod suggested;
 pub mod sync;
 mod task_authority;
 pub mod task_journals;

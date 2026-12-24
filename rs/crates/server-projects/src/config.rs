@@ -36,7 +36,7 @@
 //! one deployed, never did it). A `null` body is Node's TypeError, a 500, as before.
 
 use crate::lifecycle::{self, Catalogue};
-use crate::{chats, files, js, outbox, source_limits, sources, store, Ctx, Reply};
+use crate::{chats, files, js, outbox, source_limits, sources, store, suggested, Ctx, Reply};
 use js_json::{wtf16, JValue};
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -71,6 +71,8 @@ pub struct Env<'a> {
     pub provider_known: &'a dyn Fn(&str) -> bool,
     /// `isChatGenerationModel(name, labels)` for the model as the local engine serves it.
     pub chat_model: &'a dyn Fn(&str) -> bool,
+    /// Answers to suggested memory lines (suggested.rs); `None` where there are none.
+    pub suggest: Option<suggested::Env<'a>>,
 }
 
 /// How the closure ended.
@@ -670,6 +672,14 @@ fn patch_project(
             "memories",
             JValue::Arr(kept.into_iter().map(JValue::Str).collect()),
         );
+        // A line he has changed is his from then on.
+        if let JValue::Arr(from) = stored.get(suggested::FIELD) {
+            let left = match project.get("memories") {
+                JValue::Arr(lines) => from.iter().filter(|l| lines.contains(l)).cloned().collect(),
+                _ => Vec::new(),
+            };
+            put(&mut project, suggested::FIELD, JValue::Arr(left));
+        }
     }
     let (mut index, mut gone) = (Vec::new(), Vec::new());
     if let JValue::Arr(patch_files) = patch.get("files") {
@@ -717,6 +727,15 @@ fn post_with(
         Ok(d) => d,
         Err(e) => return chats::store_failure(&e),
     };
+    // The answer to a suggested line is a request of its own: nothing else can ride along.
+    if lifecycle::has_own(&patch, "suggestion") {
+        return match (&env.suggest, &patch) {
+            (Some(suggest), JValue::Obj(fields)) if fields.len() == 1 => {
+                suggested::answer(ctx, &dir, &id, patch.get("suggestion"), suggest)
+            }
+            _ => Reply::error(400, "Invalid suggestion"),
+        };
+    }
     // The memory that is kept, for a client that asked for it to be compared.
     let compared = !matches!(patch.get("was").get("memories"), JValue::Undefined);
     let mut kept = None;
@@ -922,6 +941,7 @@ mod tests {
             default_provider: "default",
             provider_known: provider,
             chat_model: chat,
+            suggest: None,
         }
     }
 
@@ -1206,6 +1226,19 @@ mod tests {
         for n in 0..8 {
             assert!(kept.contains(&format!("line {n}")), "{kept}");
         }
+    }
+
+    #[test]
+    fn a_suggested_line_he_changes_is_his() {
+        let f = Fixture::new(&BASE.replace(
+            r#""memories":[]"#,
+            r#""memories":["one","two"],"suggestedMemories":["one","two"]"#,
+        ));
+        assert_eq!(run(&f, r#"{"memories":["one!","two"]}"#).0, 200);
+        let left = wtf16::stringify(f.project().get("suggestedMemories")).unwrap();
+        assert_eq!(left, r#"["two"]"#);
+        // Without the switch there is nothing to answer.
+        assert_eq!(run(&f, r#"{"suggestion":{"do":"forget"}}"#).0, 400);
     }
 
     #[test]

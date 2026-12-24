@@ -3839,6 +3839,33 @@ async fn serve(
     // Cards (`generativeUi`): offered whenever the switch is on and the model takes tools. The name is the server's own,
     // so any other tool that has it is left out, with the switch on or off.
     let cards = generative_ui && !compact && template_allows_tools(&model);
+    // A fact for the project's memory (chat_suggest.rs): only in a chat where nothing foreign is in front of the model.
+    let suggest = app.config.memory_suggest && !compact && record && {
+        use crate::chat_suggest::{his_chat, mark, may_offer, Offer, Turn as Brings};
+        let offer = may_offer(&Brings {
+            body: &body,
+            project: project_for_prep.filter(|_| explicit_project),
+            memory: &mem,
+            tools: &offered.resolved.tools,
+            boxes: &cat.boxes,
+            code_tasks: code_tasks.len(),
+        });
+        let chat = raw_chat_id.as_str().unwrap_or("").to_owned();
+        let (data, dir, user) = (data_dir.clone(), user_dir.clone(), authn.user.id.clone());
+        match offer {
+            Offer::No => false,
+            Offer::Foreign => {
+                let _ = tokio::task::spawn_blocking(move || mark(&dir, &chat)).await;
+                false
+            }
+            Offer::Ask => {
+                template_allows_tools(&model)
+                    && tokio::task::spawn_blocking(move || his_chat(&data, &user, &chat))
+                        .await
+                        .unwrap_or(false)
+            }
+        }
+    };
 
     // 8. Build the `prepared` frame (matching rust-chat-native.cjs `preparedTurn`).
     let mut frame_fields = vec![
@@ -3886,6 +3913,7 @@ async fn serve(
         if k == "tools" {
             if let JValue::Arr(mut tools) = v {
                 offer_card(&mut tools, cards);
+                crate::chat_suggest::offer(&mut tools, suggest);
                 v = JValue::Arr(if stable_tool_schema {
                     chat_prepare::prompt_prefix::stabilize_tools(&tools)
                 } else {
@@ -3900,6 +3928,9 @@ async fn serve(
     }
     if cards {
         frame_fields.push(("genui".to_string(), JValue::Bool(true)));
+    }
+    if suggest {
+        frame_fields.push(("suggest".to_string(), JValue::Bool(true)));
     }
     if provenance {
         frame_fields.push(("provenance".to_string(), JValue::Bool(true)));

@@ -174,6 +174,9 @@ pub struct Config {
     /// `NOEVIA_FEATURE_PER_CHAT_MODEL` (the `perChatModel` flag, default off): a chat may hold its own
     /// `routing` / `model` (see `chat_model.rs`). Off is today's behaviour, and the rollback switch.
     pub per_chat_model: bool,
+    /// `NOEVIA_MEMORY_SUGGEST` (default off): in a chat of a project the assistant may suggest a fact for the project's
+    /// memory; nothing is kept without the person's tap (chat_suggest.rs).
+    pub memory_suggest: bool,
     /// `NOEVIA_FEATURE_AI_PROVIDERS` (the `aiProviders` flag, default off): driver registry, driver/machine fields, and status poller.
     pub ai_providers: bool,
     /// `NOEVIA_FEATURE_AI_SLOTS` (the `aiSlots` flag, default off): whether chat routing consumes the
@@ -1254,6 +1257,9 @@ impl Config {
         let per_chat_model = server_features::parse_env(get(PER_CHAT_MODEL).as_deref())
             .map_err(|e| format!("{PER_CHAT_MODEL}: {e}"))?
             .unwrap_or(false);
+        let memory_suggest = server_features::parse_env(get(crate::chat_suggest::SWITCH).as_deref())
+            .map_err(|e| format!("{}: {e}", crate::chat_suggest::SWITCH))?
+            .unwrap_or(false);
         let ai_providers = server_features::parse_env(get(AI_PROVIDERS).as_deref())
             .map_err(|e| format!("{AI_PROVIDERS}: {e}"))?
             .unwrap_or(false);
@@ -1450,6 +1456,7 @@ impl Config {
             system_one_deadline_ms,
             front_only,
             per_chat_model,
+            memory_suggest,
             ai_providers,
             ai_slots,
             ai_pane,

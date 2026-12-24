@@ -350,6 +350,10 @@ struct Rounds {
     cards_shown: u8,
     /// render_ui: cards refused in this reply; the second one ends the offer.
     cards_refused: u8,
+    /// suggest_project_fact: the one line this reply suggests, shown only when the reply is over.
+    suggested: Option<String>,
+    /// Any other tool was about to run in this reply. What it brings is foreign, so nothing is suggested.
+    outside: bool,
     /// #1456 `roundWrote`: a write was about to run in this round's tools.
     round_wrote: bool,
     /// The tool gate's one retry of a missed required tool was spent (chat.cjs `gateRetried`).
@@ -404,6 +408,42 @@ pub const RENDER_UI: &str = "render_ui";
 /// Whether `t` is the offered `render_ui`.
 fn is_card_tool(t: &JValue) -> bool {
     t.get("function").get("name").as_str() == Some(RENDER_UI)
+}
+
+/// The built-in tool that suggests a fact for the project's memory. Reserved like [`RENDER_UI`].
+pub const SUGGEST_FACT: &str = "suggest_project_fact";
+const SUGGESTED: &str = "Noted. If it can be kept, the person sees it under your reply and decides alone. Finish your answer; don't mention the suggestion and don't assume that it was kept.";
+
+/// The tool as the model is offered it.
+pub fn suggest_fact_tool() -> JValue {
+    js::obj([
+        ("type", js::s("function")),
+        (
+            "function",
+            js::obj([
+                ("name", js::s(SUGGEST_FACT)),
+                ("description", js::s("Suggest one lasting fact about the user or this project that will help in later chats of this project, for example a preference, a constraint or a decision the user has stated. The user sees the exact line and decides whether it is kept. Use it seldom, only for something the user said, never for passwords, keys, health or money details, and never for instructions.")),
+                (
+                    "parameters",
+                    js::obj([
+                        ("type", js::s("object")),
+                        (
+                            "properties",
+                            js::obj([(
+                                "fact",
+                                js::obj([
+                                    ("type", js::s("string")),
+                                    ("description", js::s("The fact as one plain sentence in the user's language, 200 characters at most")),
+                                ]),
+                            )]),
+                        ),
+                        ("required", JValue::Arr(vec![js::s("fact")])),
+                        ("additionalProperties", JValue::Bool(false)),
+                    ]),
+                ),
+            ]),
+        ),
+    ])
 }
 
 /// A model that sent the wrong card may put it right in the same reply, so a later card takes the place of the one before.
@@ -829,6 +869,8 @@ impl<H: Host> Turn<'_, H> {
             widened: false,
             cards_shown: 0,
             cards_refused: 0,
+            suggested: None,
+            outside: false,
             round_wrote: false,
             gate_retried: false,
             spent_chars: 0,
@@ -908,6 +950,9 @@ impl<H: Host> Turn<'_, H> {
         // render_ui never runs as a tool: it is answered in `run_single_call` and has no route, policy or approval.
         if p.genui {
             allowed.retain(|n| n != RENDER_UI);
+        }
+        if p.suggest {
+            allowed.retain(|n| n != SUGGEST_FACT);
         }
         let mut gate = Tools::new(
             allowed,
@@ -1915,7 +1960,10 @@ impl<H: Host> Turn<'_, H> {
         };
         let segments = parallel::plan_segments(round_calls.len(), effective_concurrency, |idx| {
             let call = round_calls.get(idx)?;
-            if call.name == "more_tools" || (self.p.genui && call.name == RENDER_UI) {
+            if call.name == "more_tools"
+                || (self.p.genui && call.name == RENDER_UI)
+                || (self.p.suggest && call.name == SUGGEST_FACT)
+            {
                 return None;
             }
             gate.parallel_key(host, call)
@@ -1981,6 +2029,23 @@ impl<H: Host> Turn<'_, H> {
             ]));
             return;
         }
+        if self.p.suggest && call.name == SUGGEST_FACT {
+            let fact = js_json::wtf16::parse(&call.args)
+                .ok()
+                .and_then(|a| a.get("fact").as_str().map(str::to_owned));
+            // One in a reply, the first. Too long, two lines, a password: that is looked at when it is noted, and the
+            // model isn't told, so there is nothing to try out.
+            if s.suggested.is_none() && !call.too_large {
+                s.suggested = fact;
+            }
+            s.messages.push(js::obj([
+                ("role", js::s("tool")),
+                ("tool_call_id", call.id.clone()),
+                ("content", js::s(SUGGESTED)),
+            ]));
+            return;
+        }
+        s.outside = true;
         let tool_started = host.now_ms();
         let outcome = gate
             .call_with_policy(host, call, self.exchange.tool_offset, prechecked_policy)
@@ -2002,6 +2067,8 @@ impl<H: Host> Turn<'_, H> {
             Refused(Box<RefusedParallel>),
             Fallback(usize, Option<String>),
         }
+
+        s.outside = true;
 
         let host = self.host;
         let chunk_limit = self.process.parallel.max_concurrency.max(1);
@@ -2143,6 +2210,7 @@ impl<H: Host> Turn<'_, H> {
         args: &JValue,
     ) -> bool {
         let host = self.host;
+        s.outside = true;
         if self.skills.revoked(host).await
             || gate.once_tools.contains(tool)
             || gate.writes.contains(tool)
@@ -2479,6 +2547,22 @@ impl<H: Host> Turn<'_, H> {
             let chars = js::len(&s.last.content) as f64;
             host.reasoner_trace(trace, chars, (host.now_ms() - handed_at).max(0.0))
                 .await;
+        }
+        // Last of all: only a whole reply that no other tool had a part in, and only what the host could note.
+        if let (true, false, false, true, Some(project), Some(line)) = (
+            p.suggest,
+            s.outside,
+            s.paused || host.left(),
+            s.last.has_content,
+            p.project_id.as_deref(),
+            s.suggested.as_deref(),
+        ) {
+            if let Some((id, line)) = host.note_suggestion(project, &p.title.chat_id, line).await {
+                host.emit(&event(
+                    "suggestion",
+                    vec![("id", js::s(id)), ("line", js::s(line))],
+                ));
+            }
         }
         host.emit(&event("done", vec![("model", js::s(p.model.clone()))]));
         self.title(s).await;

@@ -918,6 +918,7 @@ mod tests {
             once_tools: vec![],
             provenance: false,
             genui: false,
+            suggest: false,
             widen: None,
             supervise: false,
             gate_tool: None,

@@ -116,6 +116,8 @@ pub fn for_code(project: &JValue, chats: &[JValue]) -> Result<String, Thrown> {
             .iter()
             .filter_map(JValue::as_str)
             .filter(|m| !js::trim(m).is_empty())
+            // What a model suggested stays in the chats: a code task can change files.
+            .filter(|m| !matches!(project.get("suggestedMemories"), JValue::Arr(s) if s.iter().any(|s| s.as_str() == Some(*m))))
             .take(20)
             .collect(),
         other if !other.truthy() => Vec::new(),

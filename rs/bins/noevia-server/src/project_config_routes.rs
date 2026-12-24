@@ -185,6 +185,9 @@ async fn run_config(work: Config) -> Response<Body> {
         crate::project_catalogue::get(&app).await
     };
     let ai_providers = app.config.ai_providers;
+    // Answers to suggested memory lines: none while suggestions are off or the Diary lock is on.
+    let suggests = app.config.memory_suggest
+        && !crate::hermes_diary_bridge::diary_egress_tainted_for_ctx(&app, &user).await;
     let done = tokio::task::spawn_blocking(move || {
         if let Err(response) = regate.again(&data_dir, &user) {
             return *response;
@@ -207,11 +210,16 @@ async fn run_config(work: Config) -> Response<Body> {
             kind.is_none_or(|k| k.is_chat_capable())
                 && crate::model_kind::is_chat_generation_model(&roles, name, None)
         };
+        let fine = |chat: &str| !crate::chat_graph::used_diary(&data_dir, &user, chat);
         let env = server_projects::config::Env {
             catalogue: catalogue.as_ref(),
             default_provider: &default_provider,
             provider_known: &known,
             chat_model: &chat,
+            suggest: suggests.then_some(server_projects::suggested::Env {
+                secret: &crate::chat_suggest::secret,
+                fine: &fine,
+            }),
         };
         respond(server_projects::config::post(
             ctx(&data_dir, &user),

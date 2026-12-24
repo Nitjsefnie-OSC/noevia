@@ -145,6 +145,12 @@ impl Host for ScriptHost {
         false
     }
 
+    /// Notes whatever it is asked to, unless the line says otherwise.
+    async fn note_suggestion(&self, project: &str, chat: &str, line: &str) -> Option<(String, String)> {
+        assert!(!project.is_empty() && !chat.is_empty());
+        (!line.contains("password")).then(|| ("ms_1".to_owned(), line.trim().to_owned()))
+    }
+
     async fn title_auto_named(&self, _l: Option<&str>, _c: &str, _f: &str) -> bool {
         false
     }
@@ -581,4 +587,79 @@ fn a_name_that_streams_in_pieces_leaves_no_row() {
     let events = host.events();
     assert_eq!(of(&events, "ui").len(), 1, "{events:?}");
     assert!(of(&events, "tool").is_empty(), "{events:?}");
+}
+
+// ── suggest_project_fact ──
+
+const FACT: &str = r#"{"fact":"Cooks for four, one of them without fish."}"#;
+
+fn suggesting(on: bool, replies: Vec<Vec<String>>) -> ScriptHost {
+    let mut p = prepared_with_search("qa-model", "medium");
+    p.suggest = on;
+    p.project_id = Some("p1".to_owned());
+    p.title.chat_id = "c1".to_owned();
+    if on {
+        p.tools.push(native::suggest_fact_tool());
+    }
+    let host = ScriptHost::new(replies);
+    let ended = block_on(native::run(&host, &Process::default(), &helpers(), &p));
+    assert!(matches!(ended, Ended::Done));
+    host
+}
+
+fn suggest(args: &str) -> Vec<String> {
+    vec![sse_tool_call("c1", "suggest_project_fact", args), done()]
+}
+
+#[test]
+fn a_suggestion_comes_after_the_whole_reply_and_leaves_no_row() {
+    let host = suggesting(true, vec![suggest(FACT), answer("Here is a plan.")]);
+    let events = host.events();
+    let shown = of(&events, "suggestion");
+    assert_eq!(shown.len(), 1);
+    assert_eq!(shown[0].get("id").as_str(), Some("ms_1"));
+    assert_eq!(
+        shown[0].get("line").as_str(),
+        Some("Cooks for four, one of them without fish.")
+    );
+    assert!(of(&events, "tool").is_empty() && of(&events, "tool_result").is_empty());
+    let last: Vec<_> = events.iter().rev().take(2).map(|e| e.get("type").as_str()).collect();
+    assert_eq!(last, [Some("done"), Some("suggestion")]);
+    let told = told(&host, 1);
+    assert!(told[0].contains("decides alone") && !told[0].contains("fish"), "{told:?}");
+}
+
+#[test]
+fn one_in_a_reply_and_none_that_cannot_be_noted() {
+    let second = r#"{"fact":"Another."}"#;
+    let host = suggesting(true, vec![suggest(FACT), suggest(second), answer("Done.")]);
+    let events = host.events();
+    let shown = of(&events, "suggestion");
+    assert_eq!(shown.len(), 1);
+    assert!(shown[0].get("line").as_str().unwrap().starts_with("Cooks"));
+    for args in [r#"{"fact":"my password is x"}"#, r#"{"fact":7}"#, "{}", "not json"] {
+        let host = suggesting(true, vec![suggest(args), answer("Done.")]);
+        assert!(of(&host.events(), "suggestion").is_empty(), "{args}");
+        assert!(!told(&host, 1)[0].contains("password"), "{args}");
+    }
+}
+
+/// Before the tool or after it: what a tool brings is foreign.
+#[test]
+fn a_reply_another_tool_had_a_part_in_suggests_nothing() {
+    let search = || vec![sse_tool_call("c9", "tavily_search", r#"{"query":"soup"}"#), done()];
+    for replies in [
+        vec![search(), suggest(FACT), answer("Done.")],
+        vec![suggest(FACT), search(), answer("Done.")],
+    ] {
+        let host = suggesting(true, replies);
+        assert!(of(&host.events(), "suggestion").is_empty());
+    }
+}
+
+#[test]
+fn with_the_suggestions_off_the_name_is_an_unknown_tool() {
+    let host = suggesting(false, vec![suggest(FACT), answer("Done.")]);
+    assert!(of(&host.events(), "suggestion").is_empty());
+    assert!(!told(&host, 1)[0].contains("decides alone"));
 }

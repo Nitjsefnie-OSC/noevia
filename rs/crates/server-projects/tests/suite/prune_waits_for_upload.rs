@@ -110,6 +110,7 @@ fn save_config(root: &Path, patch: &str) -> Reply {
         default_provider: "default",
         provider_known: &provider_known,
         chat_model: &chat_model,
+        suggest: None,
     };
     config::post(ctx(root), PROJECT, patch.as_bytes(), false, &env)
 }

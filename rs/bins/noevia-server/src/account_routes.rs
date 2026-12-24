@@ -298,6 +298,13 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
                 r,
             );
             let r = crate::chat_model::with_flag_named(
+                app.config.memory_suggest,
+                &request.method,
+                &request.path,
+                crate::chat_suggest::FLAG,
+                r,
+            );
+            let r = crate::chat_model::with_flag_named(
                 crate::specialists_routes::serves_runs(),
                 &request.method,
                 &request.path,
