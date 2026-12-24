@@ -64,6 +64,7 @@ export const DE_DE_PROJECTS: Record<ProjectsKey, string> = {
   "projects.cards.discard": "Verwerfen",
   "projects.cards.saveInstr": "Anweisungen speichern",
   "projects.cards.memSaveFailed": "Die Erinnerung konnte nicht gespeichert werden. Dein Text ist noch da, versuche es also noch einmal.",
+  "projects.cards.memChanged": "Diese Erinnerung wurde woanders geändert, seit du angefangen hast. Deshalb wurde noch nichts gespeichert.",
   "projects.cards.forgetFailed": "Das ließ sich nicht vergessen. Versuche es noch einmal.",
   "projects.cards.onlyYou": "Nur du",
   "projects.cards.editMemory": "Erinnerung bearbeiten",

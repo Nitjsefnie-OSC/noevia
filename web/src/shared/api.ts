@@ -531,17 +531,23 @@ export function saveProjectConfig(
   return postJson(`/api/projects/${encodeURIComponent(projectId)}/config`, patch);
 }
 
-/** Saves a project's instructions unless they changed since `was`, the text the writing started from. The server compares and saves in one go, so nothing fits in
- *  between. `now` is the text that is there instead; then nothing was saved. */
-export async function saveInstructions(projectId: string, instructions: string, was: string): Promise<{ saved: true } | { saved: false; now: string }> {
-  const res = await postApiJson(`/api/projects/${encodeURIComponent(projectId)}/config`, { instructions, was: { instructions: was } });
+/** What a save that asks to be compared comes to: `saved` with what is kept, or, when somebody else's change would be written over, nothing saved and `now`. */
+export type Compared<T> = { saved: true; kept: T } | { saved: false; now: T };
+
+/** Saves one text or list of a project unless it changed since `was`, what the writing started from. The server compares and saves in one go, so nothing fits in
+ *  between. */
+async function saveCompared<T>(projectId: string, field: 'instructions' | 'memories', next: T, was: T): Promise<Compared<T>> {
+  const res = await postApiJson(`/api/projects/${encodeURIComponent(projectId)}/config`, { [field]: next, was: { [field]: was } });
   if (res.status === 409) {
     const body = await res.clone().json().catch(() => null) as { changed?: unknown; now?: unknown } | null;
-    if (body?.changed === 'instructions' && typeof body.now === 'string') return { saved: false, now: body.now };
+    if (body?.changed === field && typeof body.now === typeof was) return { saved: false, now: body.now as T };
   }
-  await readApiJson(res);
-  return { saved: true };
+  const answer = await readApiJson<Record<string, unknown> | null>(res);
+  return { saved: true, kept: (answer?.[field] as T | undefined) ?? next };
 }
+export const saveInstructions = (projectId: string, text: string, was: string) => saveCompared(projectId, 'instructions', text, was);
+/** Lines that only came or went in other places are put together by the server: `kept` can hold more, or fewer, than were sent. */
+export const saveMemories = (projectId: string, lines: string[], was: string[]) => saveCompared(projectId, 'memories', lines, was);
 
 /** Decide a pending write tool call. 'approve_all' also stops asking for the
  *  rest of this chat; there is deliberately no global "never ask". */

@@ -6,6 +6,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('node:path');
+const { configure, together } = require('../../qa/project-was.cjs');
 
 const ROOT = path.join(__dirname, '..', '..');
 
@@ -49,10 +50,7 @@ async function withDom(fn, { projects = [project()], onRequest } = {}) {
     let m;
     if (rel === '/api/workspace') return json({ projects: world.projects, freeChats: [] });
     if ((m = /^\/api\/projects\/([^/]+)\/config$/.exec(rel))) {
-      const p = world.projects.find((x) => x.id === m[1]), { was, ...patch } = body;
-      // As the server does (rs/crates/server-projects config.rs): instructions are never written over unseen.
-      if (was && was.instructions !== (p.instructions || '') && patch.instructions !== p.instructions) return json({ error: 'Project changed; retry.', changed: 'instructions', now: p.instructions || '' }, 409);
-      Object.assign(p, patch); return json({ ok: true });
+      const [status, said] = configure(world.projects.find((x) => x.id === m[1]), body); return json(said, status);
     }
     if ((m = /^\/api\/projects\/([^/]+)\/files$/.exec(rel)) && method === 'DELETE') {
       const p = world.projects.find((x) => x.id === m[1]); p.files = p.files.filter((f) => f.name !== body.path); return json({ ok: true });
@@ -549,6 +547,88 @@ test('memory: a failed save says so in plain words and keeps the edit open', asy
     assert.equal(q('textarea').value, 'One\nTwo');
     assert.deepEqual(world.projects[0].memories, ['One']);
   });
+});
+
+test('memory: the made-up server puts two lists together as the real one does', () => {
+  const { cases } = require('../../../rs/contracts/project-memory/together.v1.json');
+  for (const c of cases) assert.deepEqual(together(c.was, c.mine, c.now), c.then, c.name);
+});
+
+/** The card with three facts, opened for editing when `edit` is there. */
+const memoryCard = async (d, edit) => {
+  const { MemoryCard } = await d.load('/src/v2/surfaces/ProjectCards.tsx');
+  d.world.projects[0].memories = ['One', 'Two', 'Three'];
+  await d.mount(d.React.createElement(d.live(MemoryCard)));
+  await d.settle();
+  if (edit) { await d.click(d.q('button[aria-label="Edit memory"]')); await d.setValue(d.q('textarea'), edit); }
+};
+const asks = (q) => q('[data-memory-changed]');
+
+test('memory: a line that came from elsewhere meanwhile stays, and nobody is asked', async () => {
+  await withDom(async (d) => {
+    await memoryCard(d, 'One\nTwo and a half\nThree\nMine');
+    d.world.projects[0].memories = ['One', 'Two', 'Three', 'From elsewhere'];
+    await d.click(d.byText('button', 'Save memory'));
+    await d.settle();
+    assert.deepEqual(d.world.projects[0].memories, ['One', 'Two and a half', 'Three', 'Mine', 'From elsewhere']);
+    assert.equal(!!d.q('textarea') || !!asks(d.q), false);
+    assert.match(d.q('[data-slot=card]').textContent, /From elsewhere/, 'and he sees it');
+  });
+});
+
+test('memory: the same line changed on both sides asks; the new text can be taken, or his kept and saved', async () => {
+  for (const pick of ['Use the new text', 'Keep mine']) {
+    await withDom(async (d) => {
+      await memoryCard(d, 'One\nTwo, mine\nThree');
+      d.world.projects[0].memories = ['One', 'Two, theirs', 'Three'];
+      await d.click(d.byText('button', 'Save memory'));
+      await d.settle();
+      assert.match(asks(d.q).textContent, /changed somewhere else since you started, so nothing was saved yet.*Two, theirs/s);
+      assert.deepEqual(d.world.projects[0].memories, ['One', 'Two, theirs', 'Three']);
+      assert.equal(d.q('textarea').value, 'One\nTwo, mine\nThree', 'his words are still there');
+      assert.equal(!!d.byText('button', 'Save memory'), false, 'no way past the question');
+      await d.click(d.byText('button', pick));
+      assert.equal(!!asks(d.q), false);
+      if (pick === 'Use the new text') { assert.equal(d.q('textarea').value, 'One\nTwo, theirs\nThree'); assert.equal(d.byText('button', 'Save memory').disabled, true); return; }
+      await d.click(d.byText('button', 'Save memory'));
+      await d.settle();
+      assert.deepEqual(d.world.projects[0].memories, ['One', 'Two, mine', 'Three']);
+    });
+  }
+});
+
+test('memory: Forget takes the line that was asked about, also when the list moved under the question', async () => {
+  await withDom(async (d) => {
+    await memoryCard(d);
+    await d.click(d.q('button[aria-label="Forget: Two"]'));
+    d.world.projects[0].memories = ['New first', 'One', 'Two', 'Three'];
+    d.w.dispatchEvent(new d.w.Event('noevia:workspace-changed'));
+    await d.settle();
+    assert.match(d.q('[role=alertdialog]').textContent, /“Two”/);
+    await d.click(d.byText('[role=alertdialog] button', 'Forget'));
+    await d.settle();
+    assert.deepEqual([...d.world.projects[0].memories].sort(), ['New first', 'One', 'Three']);
+  });
+});
+
+test('memory: a line corrected elsewhere is not forgotten unseen; the card says so and shows it, even when the page cannot be read again', async () => {
+  let down = false;
+  await withDom(async (d) => {
+    await memoryCard(d);
+    await d.click(d.q('button[aria-label="Forget: Two"]'));
+    d.world.projects[0].memories = ['One', 'Two, corrected', 'Three'];
+    down = true;
+    await d.click(d.byText('[role=alertdialog] button', 'Forget'));
+    await d.settle();
+    assert.equal(asks(d.q).getAttribute('role'), 'alert');
+    assert.deepEqual(d.world.projects[0].memories, ['One', 'Two, corrected', 'Three']);
+    await d.click(d.q('button[aria-label="Forget: Two, corrected"]'));
+    await d.click(d.byText('[role=alertdialog] button', 'Forget'));
+    await d.settle();
+    assert.deepEqual(d.world.projects[0].memories, ['One', 'Three']);
+    assert.equal(!!asks(d.q), false);
+    assert.equal(!!d.q('button[aria-label="Forget: Two, corrected"]'), false);
+  }, { onRequest: (u, method) => (down && method === 'GET' && u.endsWith('/api/workspace') ? json({ error: 'HTTP 500' }, 500) : undefined) });
 });
 
 // ── 3. Archive and restore ───────────────────────────────────────────────────────────────────

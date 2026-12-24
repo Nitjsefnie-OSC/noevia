@@ -64,6 +64,7 @@ export const SV_SE_PROJECTS: Record<ProjectsKey, string> = {
   "projects.cards.discard": "Förkasta",
   "projects.cards.saveInstr": "Spara instruktioner",
   "projects.cards.memSaveFailed": "Minnet kunde inte sparas. Din text finns kvar, så försök igen.",
+  "projects.cards.memChanged": "Det här minnet ändrades någon annanstans efter att du började, så inget har sparats än.",
   "projects.cards.forgetFailed": "Det gick inte att glömma det. Försök igen.",
   "projects.cards.onlyYou": "Bara du",
   "projects.cards.editMemory": "Redigera minne",

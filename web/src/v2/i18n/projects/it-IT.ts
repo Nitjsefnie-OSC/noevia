@@ -64,6 +64,7 @@ export const IT_IT_PROJECTS: Record<ProjectsKey, string> = {
   "projects.cards.discard": "Scarta",
   "projects.cards.saveInstr": "Salva istruzioni",
   "projects.cards.memSaveFailed": "Non è stato possibile salvare la memoria. Il tuo testo è ancora qui, quindi riprova.",
+  "projects.cards.memChanged": "Questa memoria è stata modificata altrove da quando hai iniziato, quindi non è stato ancora salvato nulla.",
   "projects.cards.forgetFailed": "Non è stato possibile dimenticarlo. Riprova.",
   "projects.cards.onlyYou": "Solo tu",
   "projects.cards.editMemory": "Modifica ricordo",

@@ -64,6 +64,7 @@ export const NL_NL_PROJECTS: Record<ProjectsKey, string> = {
   "projects.cards.discard": "Weggooien",
   "projects.cards.saveInstr": "Instructies opslaan",
   "projects.cards.memSaveFailed": "Het geheugen kon niet worden opgeslagen. Je tekst staat er nog, dus probeer het opnieuw.",
+  "projects.cards.memChanged": "Dit geheugen is ergens anders gewijzigd sinds je begon, dus er is nog niets opgeslagen.",
   "projects.cards.forgetFailed": "Dat kon niet worden vergeten. Probeer het opnieuw.",
   "projects.cards.onlyYou": "Alleen jij",
   "projects.cards.editMemory": "Herinnering bewerken",

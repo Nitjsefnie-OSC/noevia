@@ -8,7 +8,7 @@ prior to this cleanup can still contain the earlier text.
 
 ## Unreleased
 
-A project's instructions are never written over unseen: Save sends the text the writing started from, and the server compares and saves under one lock. When another device saved in between, nothing is saved, and the page shows the newer text and asks. (`POST /api/projects/<id>/config` takes `was: {"instructions": …}` and answers 409 with the text that is there; without `was` it works as before.)
+A project's instructions and memory are never written over unseen: Save sends what the writing started from, and the server compares and saves under one lock. When the instructions changed on another device in between, or the same line of the memory did, nothing is saved, and the page shows what is there now and asks. Lines of the memory that were only added, or changed in other places, are put together without a question. (`POST /api/projects/<id>/config` takes `was: {"instructions": …, "memories": […]}` and answers 409 with what is there; without `was` it works as before.)
 
 The Agents tab as a chat with Novie (off unless `NOEVIA_NOVIE_TAB=1`): for one account, named in the settings, the Agents tab is a plain chat with her. It opens with a passkey, for 12 hours per browser. When she wants to run something that needs a yes, a card shows the whole command; “Allow once” works after its end was in view and takes a touch of its own, “Deny” and Stop take none. The app holds no key of hers: it talks to a small program on her side over SSH, with a pinned host key and nothing else allowed. Nothing said there is stored or logged in Noevia. For every other account, and with the switch off, nothing changes and nothing of it shows. Setup: [novie-tab.md](novie-tab.md).
 

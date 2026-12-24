@@ -64,6 +64,7 @@ export const NB_NO_PROJECTS: Record<ProjectsKey, string> = {
   "projects.cards.discard": "Forkast",
   "projects.cards.saveInstr": "Lagre instruksjoner",
   "projects.cards.memSaveFailed": "Minnet kunne ikke lagres. Teksten din er fortsatt her, så prøv igjen.",
+  "projects.cards.memChanged": "Dette minnet ble endret et annet sted etter at du begynte, så ingenting er lagret ennå.",
   "projects.cards.forgetFailed": "Kunne ikke glemme det. Prøv igjen.",
   "projects.cards.onlyYou": "Bare du",
   "projects.cards.editMemory": "Rediger minne",

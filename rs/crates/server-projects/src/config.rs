@@ -18,11 +18,13 @@
 //! again, #1919, #1914). The documents and originals of a source that left are pruned once the
 //! list without it is on disk.
 //!
-//! `was: {"instructions": "<the text the writing started from>"}` beside new instructions makes them a save
-//! that writes over nothing unseen: when the project holds another text by now, the answer is 409
-//! `{ error, changed: "instructions", now: "<that text>" }` and nothing of the patch is saved. The look and the
-//! save happen under the store's one lock, so no other save fits between them. A client that sends no `was`
-//! is served as before.
+//! `was: {"instructions": "<text>"}`, `was: {"memories": [<lines>]}` or both, beside the new ones, name what the
+//! writing started from and make a save that writes over nothing unseen. When the project holds other
+//! instructions by now, or a line of its memory was changed or forgotten here and there, the answer is 409
+//! `{ error, changed: "instructions" | "memories", now }` and nothing of the patch is saved. Memory that only
+//! grew, or changed in other lines, is put together ([`together`]), and the answer names the list that is
+//! kept (`memories`). The look and the save happen under the store's one lock, so no other save fits
+//! between them. A client that sends no `was` is served as before.
 //!
 //! What the route needs of the outside is passed in [`Env`]: core's published catalogue (the project
 //! icons, the toolbox ids), whether a provider is registered, and whether the engine can serve a
@@ -36,6 +38,7 @@
 use crate::lifecycle::{self, Catalogue};
 use crate::{chats, files, js, outbox, source_limits, sources, store, Ctx, Reply};
 use js_json::{wtf16, JValue};
+use std::collections::BTreeSet;
 use std::path::Path;
 
 /// http.cjs readBody's default limit.
@@ -44,6 +47,8 @@ pub const BODY_LIMIT: usize = 1024 * 1024;
 const NAME_MAX: usize = lifecycle::NAME_MAX;
 /// The longest instructions, in UTF-16 units; the page's box ends there too (web ProjectCards.tsx).
 const INSTRUCTIONS_MAX: usize = 8000;
+/// The most lines of a project's memory.
+const MEMORIES_MAX: usize = 50;
 /// reasoning-effort.cjs EFFORTS.
 const EFFORTS: [&str; 3] = ["default", "low", "high"];
 /// routing-modes.cjs MODES / WHEN_SENSITIVE.
@@ -386,33 +391,98 @@ fn same_text(dir: &Path, project: &str, a: &JValue, b: &JValue) -> bool {
     read(a) == read(b)
 }
 
-/// The refusal of a save that would write over instructions its writer has not seen; `None` lets it go on.
-/// What the project already holds is no change, whoever saved it. Anything but the one known field is
-/// refused: a client must never believe that something was compared when it was not.
-fn unseen(stored: &JValue, patch: &JValue) -> Option<Reply> {
-    if !lifecycle::has_own(patch, "was") {
+/// The memory lines a patch names, as they are stored.
+fn memory_lines(memories: &[JValue]) -> Vec<String> {
+    memories
+        .iter()
+        .filter_map(|m| m.as_str())
+        .filter(|m| !js::trim(m).is_empty())
+        .map(|m| wtf16::slice(js::trim(m), 500))
+        .take(MEMORIES_MAX)
+        .collect()
+}
+
+/// Two lists that both started from `was`: `mine`, without what was forgotten in `now` and with what was
+/// added there. `None` when only the person can say: a line went on both sides and something else came
+/// (one of them may have corrected what the other forgot), or there is no room for all the lines.
+fn together(was: &[String], mine: Vec<String>, now: &[String]) -> Option<Vec<String>> {
+    if now == was || now == mine {
+        return Some(mine);
+    }
+    let came = |list: &[String]| -> BTreeSet<String> {
+        let new = list.iter().filter(|l| !was.contains(l));
+        new.cloned().collect()
+    };
+    let both = |l: &String| !mine.contains(l) && !now.contains(l);
+    let theirs = came(now);
+    if was.iter().any(both) && came(&mine) != theirs {
         return None;
     }
-    let was = match patch.get("was") {
-        JValue::Obj(items) if items.len() == 1 => typed_str(patch.get("was").get("instructions")),
-        _ => None,
-    };
-    let (Some(was), Some(text)) = (was, typed_str(patch.get("instructions"))) else {
-        return Some(Reply::error(
-            400,
-            "was may only hold the instructions, beside new ones",
-        ));
-    };
-    let now = typed_str(stored.get("instructions")).unwrap_or("");
-    if now == was || now == wtf16::slice(text, INSTRUCTIONS_MAX) {
-        return None;
+    let mut all: Vec<String> = mine
+        .into_iter()
+        .filter(|l| !was.contains(l) || now.contains(l))
+        .collect();
+    for line in now.iter().filter(|l| theirs.contains(*l)) {
+        if !all.contains(line) {
+            all.push(line.clone());
+        }
     }
+    (all.len() <= MEMORIES_MAX).then_some(all)
+}
+
+/// 409: `field` holds `now`, which the writer has not seen.
+fn changed(field: &str, now: JValue) -> Reply {
     let body = JValue::obj([
         ("error", JValue::from("Project changed; retry.")),
-        ("changed", JValue::from("instructions")),
-        ("now", JValue::from(now)),
+        ("changed", JValue::from(field)),
+        ("now", now),
     ]);
-    Some(wtf16::stringify(&body).map_or_else(Reply::internal, |text| Reply::json(409, text)))
+    wtf16::stringify(&body).map_or_else(Reply::internal, |text| Reply::json(409, text))
+}
+
+/// Compares what the writer started from (`was`) with what the project holds. `Err` is the answer to a save that
+/// would write over something unseen; otherwise the memory to keep, when the patch brings one. What the
+/// project already holds is no change, whoever saved it. Anything but the known fields is refused: a client
+/// must never believe that something was compared when it was not.
+fn unseen(stored: &JValue, patch: &JValue) -> Result<Option<Vec<String>>, Reply> {
+    if !lifecycle::has_own(patch, "was") {
+        return Ok(None);
+    }
+    let odd = || {
+        Reply::error(
+            400,
+            "was may only hold instructions and memories, beside new ones",
+        )
+    };
+    let was = match patch.get("was") {
+        JValue::Obj(items) if !items.is_empty() => items,
+        _ => return Err(odd()),
+    };
+    let mut keep = None;
+    for (field, was) in was {
+        match (field.as_str(), was, patch.get(field)) {
+            ("instructions", JValue::Str(was), JValue::Str(text)) => {
+                let now = typed_str(stored.get("instructions")).unwrap_or("");
+                if now != was && now != wtf16::slice(text, INSTRUCTIONS_MAX) {
+                    return Err(changed("instructions", JValue::from(now)));
+                }
+            }
+            ("memories", JValue::Arr(was), JValue::Arr(mine)) => {
+                let now = match stored.get("memories") {
+                    JValue::Arr(now) => memory_lines(now),
+                    _ => Vec::new(),
+                };
+                let was = memory_lines(was);
+                let Some(all) = together(&was, memory_lines(mine), &now) else {
+                    let now = now.into_iter().map(JValue::Str).collect();
+                    return Err(changed("memories", JValue::Arr(now)));
+                };
+                keep = Some(all);
+            }
+            _ => return Err(odd()),
+        }
+    }
+    Ok(keep)
 }
 
 /// The patch applied to the (healed) stored project, in Node's order. `Err` is the answer to send.
@@ -427,9 +497,7 @@ fn patch_project(
     if matches!(patch, JValue::Null) {
         return Err(Reply::internal());
     }
-    if let Some(reply) = unseen(stored, patch) {
-        return Err(reply);
-    }
+    let together = unseen(stored, patch)?;
     let wants_icon = lifecycle::has_own(patch, "icon");
     let look = if wants_icon || lifecycle::has_own(patch, "color") {
         let icons: Vec<String> = match (env.catalogue, wants_icon) {
@@ -596,14 +664,12 @@ fn patch_project(
         );
     }
     if let JValue::Arr(memories) = patch.get("memories") {
-        let kept: Vec<JValue> = memories
-            .iter()
-            .filter_map(|m| m.as_str())
-            .filter(|m| !js::trim(m).is_empty())
-            .map(|m| JValue::Str(wtf16::slice(js::trim(m), 500)))
-            .take(50)
-            .collect();
-        put(&mut project, "memories", JValue::Arr(kept));
+        let kept = together.unwrap_or_else(|| memory_lines(memories));
+        put(
+            &mut project,
+            "memories",
+            JValue::Arr(kept.into_iter().map(JValue::Str).collect()),
+        );
     }
     let (mut index, mut gone) = (Vec::new(), Vec::new());
     if let JValue::Arr(patch_files) = patch.get("files") {
@@ -651,6 +717,9 @@ fn post_with(
         Ok(d) => d,
         Err(e) => return chats::store_failure(&e),
     };
+    // The memory that is kept, for a client that asked for it to be compared.
+    let compared = !matches!(patch.get("was").get("memories"), JValue::Undefined);
+    let mut kept = None;
     let done = store::update(&dir, ctx.switch, |projects| {
         let Ok(at) = chats::locate(projects, &id) else {
             return (Err(Reply::internal()), false);
@@ -675,6 +744,7 @@ fn post_with(
             Ok(v) => v,
             Err(reply) => return (Err(reply), healed),
         };
+        kept = compared.then(|| project.get("memories").clone());
         // #1886: a patch that leaves every field as stored is a read.
         if deep_equal(&project, &stored) {
             return (Ok(Done::Unchanged), healed);
@@ -692,7 +762,7 @@ fn post_with(
         (Ok(Done::Saved { index, gone, prune }), true)
     });
     match done {
-        Ok(Ok(Done::Unchanged)) => Reply::json(200, "{\"ok\":true,\"unchanged\":true}".into()),
+        Ok(Ok(Done::Unchanged)) => saved(true, kept),
         Ok(Ok(Done::Saved {
             index,
             gone,
@@ -708,11 +778,24 @@ fn post_with(
                     );
                 }
             }
-            Reply::json(200, "{\"ok\":true}".into())
+            saved(false, kept)
         }
         Ok(Err(reply)) => reply,
         Err(e) => chats::save_failure(&e, SAVE_FAILED),
     }
+}
+
+/// 200 `{ ok: true }`, with `unchanged` when nothing was written and the memory that is kept when it was compared.
+fn saved(unchanged: bool, kept: Option<JValue>) -> Reply {
+    let mut body = vec![("ok".to_string(), JValue::Bool(true))];
+    if unchanged {
+        body.push(("unchanged".to_string(), JValue::Bool(true)));
+    }
+    if let Some(memories) = kept {
+        body.push(("memories".to_string(), memories));
+    }
+    wtf16::stringify(&JValue::Obj(body))
+        .map_or_else(Reply::internal, |text| Reply::json(200, text))
 }
 
 /// The index outbox's jobs for the sources that changed or left (best effort: the list is saved,
@@ -1065,6 +1148,66 @@ mod tests {
         assert_eq!(f.project().get("instructions").as_str(), Some("first"));
     }
 
+    /// The cases the web client's made-up server answers too, through the route, with the file on disk.
+    #[test]
+    fn two_devices_and_one_memory() {
+        let cases = wtf16::parse(include_str!(
+            "../../../contracts/project-memory/together.v1.json"
+        ))
+        .unwrap();
+        let JValue::Arr(cases) = cases.get("cases") else {
+            panic!("cases")
+        };
+        assert!(cases.len() > 15);
+        for case in cases {
+            let text = |key: &str| wtf16::stringify(case.get(key)).unwrap();
+            let name = case.get("name").as_str().unwrap();
+            let f = Fixture::new(&BASE.replace(
+                r#""memories":[]"#,
+                &format!(r#""memories":{}"#, text("now")),
+            ));
+            let before = f.raw();
+            let (status, body) = run(
+                &f,
+                &format!(
+                    r#"{{"memories":{},"was":{{"memories":{}}}}}"#,
+                    text("mine"),
+                    text("was")
+                ),
+            );
+            let said = wtf16::parse(&body).unwrap();
+            if matches!(case.get("then"), JValue::Null) {
+                assert_eq!(status, 409, "{name}: {body}");
+                assert_eq!(said.get("changed").as_str(), Some("memories"), "{name}");
+                assert_eq!(said.get("now"), case.get("now"), "{name}");
+                assert_eq!(f.raw(), before, "{name}");
+            } else {
+                assert_eq!(status, 200, "{name}: {body}");
+                assert_eq!(said.get("memories"), case.get("then"), "{name}");
+                assert_eq!(f.project().get("memories"), case.get("then"), "{name}");
+            }
+        }
+    }
+
+    /// Many devices at once, each with a line of its own: none is lost.
+    #[test]
+    fn lines_added_at_the_same_moment_are_all_kept() {
+        let f = Fixture::new(BASE);
+        std::thread::scope(|s| {
+            for n in 0..8 {
+                let f = &f;
+                s.spawn(move || {
+                    let patch = format!(r#"{{"memories":["line {n}"],"was":{{"memories":[]}}}}"#);
+                    assert_eq!(run(f, &patch).0, 200);
+                });
+            }
+        });
+        let kept = wtf16::stringify(f.project().get("memories")).unwrap();
+        for n in 0..8 {
+            assert!(kept.contains(&format!("line {n}")), "{kept}");
+        }
+    }
+
     #[test]
     fn a_comparison_that_is_not_made_is_refused() {
         let f = Fixture::new(BASE);
@@ -1077,6 +1220,9 @@ mod tests {
             r#"{"instructions":"x","was":{"instructions":"i","goal":"g"}}"#,
             r#"{"goal":"x","was":{"goal":"g"}}"#,
             r#"{"goal":"x","was":{"instructions":"i"}}"#,
+            r#"{"memories":["x"],"was":{"instructions":"i"}}"#,
+            r#"{"memories":["x"],"was":{"memories":"a"}}"#,
+            r#"{"memories":null,"was":{"memories":[]}}"#,
         ] {
             assert_eq!(run(&f, patch).0, 400, "{patch}");
         }

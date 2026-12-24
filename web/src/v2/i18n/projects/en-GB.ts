@@ -63,6 +63,7 @@ export const EN_GB_PROJECTS = {
   "projects.cards.discard": "Discard",
   "projects.cards.saveInstr": "Save instructions",
   "projects.cards.memSaveFailed": "Could not save the memory. Your text is still here, so try again.",
+  "projects.cards.memChanged": "This memory was changed somewhere else since you started, so nothing was saved yet.",
   "projects.cards.forgetFailed": "Could not forget that. Try again.",
   "projects.cards.onlyYou": "Only you",
   "projects.cards.editMemory": "Edit memory",
