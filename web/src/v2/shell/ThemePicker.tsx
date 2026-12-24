@@ -67,8 +67,6 @@ export function ThemePicker({ themeState, colors }: { themeState: ReturnType<typ
           </Button>
         </div>
       )}
-        </div>
-      )}
       <div className="preset-grid">
         {PRESETS.map((p) => (
           <button
