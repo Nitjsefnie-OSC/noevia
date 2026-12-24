@@ -58,6 +58,8 @@ async function walk(browser, size, scheme) {
       const small = [...document.querySelectorAll('[data-phone-tabs] button, .nt button, .nt textarea, main [data-menu-button]')].filter(seen).map((e) => { const r = e.getBoundingClientRect(); return { t: (e.getAttribute('aria-label') || e.textContent).slice(0, 24), w: Math.round(r.width), h: Math.round(r.height) }; }).filter((r) => r.w < 44 || r.h < 44);
       return { over: document.documentElement.scrollWidth - innerWidth, cut, small };
     });
+    const off = await page.evaluate((phone) => { const n = document.querySelector('.nt-bar :is(b, h1)'), page = document.querySelector(phone ? '[data-shell]' : 'main').getBoundingClientRect(); if (!n) return null; const range = document.createRange(); range.selectNodeContents(n); const r = range.getBoundingClientRect(); return r.x + r.width / 2 - (page.x + page.width / 2); }, !!size.phone);
+    if (what !== 'menu') check(off !== null && Math.abs(off) <= 1, `${at}: ${what}: her name is in the middle`, off);
     check(l.over <= 0 && l.cut.length === 0, `${at}: ${what}: nothing sticks out or is cut`, l);
     if (size.phone) check(l.small.length === 0, `${at}: ${what}: big enough for a thumb`, l.small);
   };
@@ -137,6 +139,7 @@ async function walk(browser, size, scheme) {
     await page.locator('[data-novie-ask]').waitFor({ timeout: 8000 });
     for (const [what, width, height] of size.phone ? [['', size.width, size.height], [', keyboard open', size.width, Math.round(size.height * 0.55)]] : [['', 1440, 900], [', 1024 wide', 1024, 768], [', 820 wide', 820, 1180]]) {
       await page.setViewportSize({ width, height }); await page.waitForTimeout(200);
+      if (size.phone) check(await page.evaluate(() => { const b = [...document.querySelectorAll('[data-phone-tabs] button')].map((x) => [...x.children].filter((c) => !c.classList.contains('sr-only')).map((c) => c.getBoundingClientRect())); const ends = b.map((r) => [Math.min(...r.map((q) => q.left)), Math.max(...r.map((q) => q.right))]); return ends.every((e, i) => e[0] >= 0 && e[1] <= innerWidth && (!i || e[0] >= ends[i - 1][1] + 2)); }), `${at}: the names of the bar keep apart${what}`);
       const seen = await page.evaluate(async () => {
         const el = document.querySelector('.nt-scroll'), over = []; const kinds = new Set(); let looks = 0;
         for (let y = 0; y < el.scrollHeight - el.clientHeight - 60; y += 40) {

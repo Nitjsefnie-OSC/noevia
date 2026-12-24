@@ -26,5 +26,7 @@
   .tabbar-novie button { font-size: 11px }
   .tabbar-novie .novie-sign + span { font-size: 12px }
 }
+/* Narrow and low: no room for the names beside the signs. */
+@media (max-width: 359px) and (max-height: 30rem) { .phone-shell .tabbar-novie button { grid-auto-flow: row; align-content: center; justify-content: stretch; gap: 0 } }
 /* In forced colours a colour of its own may vanish. */
 @media (forced-colors: active) { .novie-sun-lit { fill: CanvasText; stroke: CanvasText } .novie-sign[data-novie-sign] .novie-sun { stroke: CanvasText } }
