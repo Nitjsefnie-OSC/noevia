@@ -500,10 +500,11 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
   const searchFor = (next: string) => {
     setQuery(next);
     if (isMobile || !next.trim()) return;
-    // The page on screen stays while it still matches; otherwise the best match opens.
+    // The page on screen stays while it still matches, unless it is only about the word and another page is called so ("back": Backups, not the background colour).
     const found = searchSettingsPages(sidebarPages, next, pageLabel, keywords);
     const best = bestPage(found, next);
-    if (best && !found.some((m) => m.page === view.page)) openPage(best);
+    const here = found.find((m) => m.page === view.page);
+    if (best && (!here || (!here.byName && found.some((m) => m.byName)))) openPage(best);
   };
 
   // "/" jumps to the search box (as long as the person is not already typing somewhere).

@@ -73,7 +73,7 @@ test('Transparency says what is so: it works with own colours that allow it, and
     assert.equal(p.root.dataset.ownGlass, undefined); assert.match(p.value('transparency'), /^Off with your own colou?rs$/); assert.ok(d.q('[data-glass-note]')); assert.ok(d.qa('.glass-mini').every((i) => i.dataset.t === 'off'), 'and the pictures are solid');
     await d.click(d.q('[data-transparency-choice="off"]')); assert.equal(p.value('transparency'), 'Off'); assert.equal(d.q('[data-glass-note]'), null);
   });
-  await withDom(server, world(), async (d) => { const p = await open(d, { preset: 'pine' }, [mod('Pale', { bg: PALE.bg, surface: PALE.surface, text: PALE.text })]); assert.match(p.value('transparency'), /^Off with your own/, 'a change that sets the page counts as well'); });
+  await withDom(server, world(), async (d) => { const p = await open(d, { preset: 'pine' }, [mod('Pale', PALE)]); assert.match(p.value('transparency'), /^Off with your own/, 'a change that sets the page counts as well'); });
 });
 
 test('"Your mix" stays: after a set is picked it can be chosen again, and Undo brings it back; an old glow too', async () => {

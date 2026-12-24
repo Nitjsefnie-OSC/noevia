@@ -66,6 +66,12 @@ const shot = async (p, n) => { if (!SHOTS) return; fs.mkdirSync(SHOTS, { recursi
           await p.locator('[data-settings-search]:visible').first().fill(''); await p.locator('[data-ap="colors"] h3 button').click(); await p.waitForTimeout(200);
         } await shot(p, `own-${at}`);
         await press(p.locator('[data-colors-back]')); check((await p.locator('[data-ap-value="colors"]').textContent()) === 'From the theme', `${at}: and back`);
+        if (!phone) { // a change that sets the page but no accent: its words are too pale for glass over the theme's accent as well, and the row says it is solid
+          const q = await p.context().newPage(); await q.addInitScript((m) => localStorage.setItem('noevia.v2.mods', m), JSON.stringify([{ id: 'qa-pale', name: 'Pale', version: '1.0.0', enabled: true, theme: { bg: '#002b36', surface: '#073642', text: '#839496' } }]));
+          await q.goto(p.url()); const row = q.locator('[data-ap-value="transparency"]'); await row.waitFor({ timeout: 15000 }); await q.waitForTimeout(300);
+          const said = await row.textContent(); const solid = await q.evaluate(() => { const c = getComputedStyle(document.querySelector('.nv-glass')); return c.backdropFilter === 'none' && !/\/ /.test(c.backgroundColor); });
+          check(/^Off with your own colou?rs$/.test(said) && solid, `${at}: under a pale change the glass is solid and says so (${said}, ${solid})`); await q.close(); await p.evaluate(() => localStorage.removeItem('noevia.v2.mods'));
+        }
       }
       if (phone && locale === 'en-US') {
         await p.goto(`${BASE}/ui-v2.html#/settings`); await p.reload(); await p.locator('[data-settings-page-btn="layout"]').waitFor({ timeout: 10000 }); await p.waitForTimeout(400); await shot(p, `list-${at}`);
