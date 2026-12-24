@@ -43,10 +43,7 @@ const shot = async (p, n) => { if (!SHOTS) return; fs.mkdirSync(SHOTS, { recursi
         if (!phone) { const b = await p.evaluate((x) => { const a = document.querySelector('[data-ap="themes"] h3').getBoundingClientRect(); const c = document.querySelector(`[data-ap="${x}"] .ap-panel`).getBoundingClientRect(); return [Math.round(a.right), Math.round(c.left), Math.round(c.top - a.top)]; }, g); check(b[1] > b[0] && Math.abs(b[2]) <= 4, `${at}: ${g} stands beside the list (${b})`); }
       }
       if (phone) {
-        const folds = await p.locator('[data-settings-fold]').evaluateAll((b) => b.map((x) => `${x.dataset.settingsFold}:${x.getAttribute('aria-expanded')}`));
-        check(folds.join() === 'layout:false,mods:false', `${at}: Layout and Mods are two closed rows (${folds})`);
-        const all = await p.evaluate(() => { const e = document.querySelector('[data-settings-section="mods"]').getBoundingClientRect(); return Math.round(e.bottom - document.querySelector('[data-appearance-page]').getBoundingClientRect().top); });
-        console.log(`HEIGHT ${at} with transparency open ${all}px`);
+        check((await p.locator('[data-settings-section]').count()) === 1, `${at}: nothing beside the five groups`);
       }
       if (phone) { await press(row('transparency')); await p.waitForTimeout(260); check((await openNow()).length === 0, `${at}: all closed`); await fits('all closed'); await shot(p, `closed-${at}`); }
       else if (locale === 'en-US') {
@@ -63,15 +60,19 @@ const shot = async (p, n) => { if (!SHOTS) return; fs.mkdirSync(SHOTS, { recursi
         await press(p.locator('[data-colors-back]')); check((await p.locator('[data-ap-value="colors"]').textContent()) === 'From the theme', `${at}: and back`);
       }
       if (phone && locale === 'en-US') {
-        await p.goto(`${BASE}/ui-v2.html#/settings/layout`); await p.reload(); await p.locator('[data-settings-fold="layout"][aria-expanded="true"]').waitFor({ timeout: 10000 }); await p.waitForTimeout(900);
-        check(await p.getByRole('radiogroup', { name: 'Screen layout' }).count() === 1 && (await p.locator('[data-settings-fold="mods"]').getAttribute('aria-expanded')) === 'false', `${at}: an address for Layout opens Layout`); await shot(p, `layout-${at}`);
+        await p.goto(`${BASE}/ui-v2.html#/settings`); await p.reload(); await p.locator('[data-settings-page-btn="layout"]').waitFor({ timeout: 10000 }); await p.waitForTimeout(400); await shot(p, `list-${at}`);
+        for (const page of ['layout', 'mods']) {
+          await p.goto(`${BASE}/ui-v2.html#/settings`); await p.locator(`[data-settings-page-btn="${page}"]`).tap(); await p.locator(`[data-settings-section="${page}"]`).waitFor({ timeout: 10000 }); await p.waitForTimeout(500);
+          check((await p.locator('[data-settings-section]').count()) === 1 && (await p.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)) <= 0, `${at}: ${page} has a page of its own`); await shot(p, `${page}-${at}`);
+          await p.locator('[data-settings-back]').tap(); await p.locator('[data-settings-page-btn="mods"]').waitFor({ timeout: 8000 }); check(true, `${at}: and Back leads to the list`);
+        }
       }
       await ctx.close();
     }
     if (SHOTS) {
       const img = (n) => `<img src="data:image/png;base64,${fs.readFileSync(file(n)).toString('base64')}">`;
       const page = await browser.newPage({ viewport: { width: 4 * 406 + 16, height: 800 }, deviceScaleFactor: 1.5 });
-      await page.setContent(`<style>body{margin:0;padding:16px;background:#666;display:flex;flex-wrap:wrap;gap:16px;width:${4 * 406}px}.p img{width:390px;border-radius:14px;display:block}.c img{width:804px;border-radius:14px;display:block}div{display:contents}</style><div class="p">${['themes', 'closed', 'colors', 'fonts', 'shape', 'transparency'].map((g) => img(`${g}-390-dark-en-US`)).join('')}${img('themes-390-light-en-US')}${img('themes-390-dark-de-DE')}</div><div class="c">${img('themes-1280-dark-en-US')}${img('themes-1280-light-en-US')}${img('fonts-1280-dark-en-US')}${img('transparency-1280-dark-en-US')}</div>`);
+      await page.setContent(`<style>body{margin:0;padding:16px;background:#666;display:flex;flex-wrap:wrap;gap:16px;width:${4 * 406}px}.p img{width:390px;border-radius:14px;display:block}.c img{width:804px;border-radius:14px;display:block}div{display:contents}</style><div class="p">${['themes', 'closed', 'colors', 'fonts', 'shape', 'transparency'].map((g) => img(`${g}-390-dark-en-US`)).join('')}${img('themes-390-light-en-US')}${img('themes-390-dark-de-DE')}${img('list-390-dark-en-US')}${img('layout-390-dark-en-US')}${img('mods-390-dark-en-US')}${img('own-390-dark-en-US')}</div><div class="c">${img('themes-1280-dark-en-US')}${img('themes-1280-light-en-US')}${img('fonts-1280-dark-en-US')}${img('transparency-1280-dark-en-US')}</div>`);
       await page.screenshot({ path: file('SHEET-page'), fullPage: true }); await page.close();
     }
   } catch (e) { failed++; console.log(`FAIL: ${e && e.message}`); } finally { await browser.close(); server.kill(); }

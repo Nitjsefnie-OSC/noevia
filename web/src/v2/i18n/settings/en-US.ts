@@ -2,6 +2,7 @@
 import type { SettingsKey } from './en-GB';
 export const EN_US_SETTINGS: Partial<Record<SettingsKey, string>> = {
   "settings.theme.modSets": "Your change {name} sets the colors.",
+  "settings.cat.appearanceSub": "Themes, colors & fonts",
   "settings.ap.colors": "Colors",
   "settings.ap.colorsHint": "Change one and the colors are yours.",
   "settings.theme.modOff": "The colors of {name} are off.",

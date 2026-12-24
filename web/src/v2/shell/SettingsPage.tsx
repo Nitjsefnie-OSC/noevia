@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  Archive, ChevronDown, ArrowDown, ArrowUp, Bot, Brain, Cpu, Database, Globe, GripVertical, HardDriveDownload, Info, Keyboard, KeyRound, LayoutDashboard,
+  Archive, ArrowDown, ArrowUp, Bot, Brain, Cpu, Database, Globe, GripVertical, HardDriveDownload, Info, Keyboard, KeyRound, LayoutDashboard,
   MessageSquare, Palette, PenLine, Plug, Puzzle, RotateCcw, ScrollText, Server, Shield, SlidersHorizontal, Smartphone, Sparkles, User, Users, Workflow,
   type LucideIcon,
 } from 'lucide-react';
@@ -95,6 +95,9 @@ const GROUP_META: Record<SettingsGroupId, { title: V2Key; subtitle: V2Key; Icon:
   'privacy-data': { title: 'settings.cat.privacyData', subtitle: 'settings.cat.privacyDataSub', Icon: Shield },
   system: { title: 'settings.cat.system', subtitle: 'settings.cat.systemSub', Icon: SlidersHorizontal },
 };
+/** Pages of the Appearance group that a phone's list names on their own, right after Appearance. */
+const PHONE_PAGES = ['Layout', 'Mods'] as const;
+const PHONE_PAGE_SUB = { Layout: 'settings.cat.layoutSub', Mods: 'settings.cat.modsSub' } as const satisfies Record<(typeof PHONE_PAGES)[number], V2Key>;
 /** The desktop sidebar's icons. */
 const PAGE_ICONS: Record<SettingsPageName, LucideIcon> = {
   General: SlidersHorizontal, Appearance: Palette, Layout: LayoutDashboard, Mods: Puzzle, Keybindings: Keyboard, Account: User,
@@ -308,24 +311,6 @@ export function SettingsPage(props: PageProps) {
   return shown.current ? <SettingsPageBody {...props} /> : null;
 }
 
-/** A page of the Appearance group on a phone, as one closed row. An address or a search result that asks for it opens it. */
-function FoldedPage({ slug, title, asked, children }: { slug: string; title: string; asked: boolean; children: React.ReactNode }) {
-  const [open, setOpen] = useState(asked);
-  useEffect(() => { if (asked) setOpen(true); }, [asked]);
-  return (
-    <section data-settings-section={slug} className="ap ap-fold">
-      <h2>
-        <button type="button" aria-expanded={open} aria-controls={`settings-fold-${slug}`} data-settings-fold={slug} onClick={() => setOpen(!open)}>
-          <span className="ap-name">{title}</span>
-          <span className="ap-value" />
-          <ChevronDown className="ap-chevron" strokeWidth={1.75} aria-hidden />
-        </button>
-      </h2>
-      <div id={`settings-fold-${slug}`} className="ap-panel ap-page" hidden={!open}>{children}</div>
-    </section>
-  );
-}
-
 function WorkspacesJumpSection() {
   const t = useT();
   const hermes = useFeature('workspaceHermes').on;
@@ -410,13 +395,16 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
   // On a phone `#/settings` alone shows the clean 6-group home list; desktop opens Accounts & AI first.
   const onList = isMobile && !resolved.groupId;
   const activeGroup: SettingsGroupId = resolved.groupId ?? DEFAULT_SETTINGS_GROUP;
-  const viewKey: string = isMobile ? activeGroup : view.page;
+  // On a phone Layout and Mods have a row in the list and a page of their own; their address is `appearance#layout`, the one the old links lead to.
+  const alone = isMobile && activeGroup === 'appearance' ? PHONE_PAGES.find((p) => settingsSlug(p) === resolved.sectionId) ?? null : null;
+  const viewKey: string = isMobile ? alone ?? activeGroup : view.page;
   const pageLabel = (p: SettingsPageName) => settingsPageLabel(t, p);
 
   const groupLabel = (id: SettingsGroupId) => t(GROUP_META[id].title);
   const openGroup = (id: SettingsGroupId, section: string | null = null) => {
+    const own = id === 'appearance' ? PHONE_PAGES.find((p) => settingsSlug(p) === section) : undefined;
     triggerSection(section);
-    selectSettingsPage(id);
+    selectSettingsPage(own ?? id);
   };
   const openPage = (page: SettingsPageName, section: string | null = null) => {
     triggerSection(section);
@@ -669,13 +657,11 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
   ) : activeGroup === 'accounts-ai' ? (
     <Later><AccountsAiPane targetSection={targetSection} targetNonce={targetNonce} switches={switches} /></Later>
   ) : activeGroup === 'appearance' ? (
-    <div>
-      {/* The five rows of Appearance first; Layout and Mods are two more closed rows under them, not two long pages. */}
-      {visibleSections.map((s) => (s.page === 'Appearance'
-        ? <section key={s.slug} data-settings-section={s.slug}>{renderSectionPane(s.page)}</section>
-        : <FoldedPage key={s.slug} slug={s.slug} title={settingsPageLabel(t, s.page)} asked={targetSection === s.slug || pendingScroll === s.slug}>{renderSectionPane(s.page)}{isFeaturePlace(s.page) && <FeatureRows place={s.page} from={switches} />}</FoldedPage>))}
-      {visibleSections.some((s) => isFeaturePlace(s.page)) && <FeatureRowsFailed from={switches} />}
-    </div>
+    // Appearance is its five groups and nothing beside them: Layout and Mods are pages of their own, as on a computer.
+    <section data-settings-section={settingsSlug(alone ?? 'Appearance')} className="flex flex-col gap-5">
+      {renderSectionPane(alone ?? 'Appearance')}
+      {isFeaturePlace(alone ?? 'Appearance') && <><FeatureRows key={alone ?? 'Appearance'} place={alone ?? 'Appearance'} from={switches} /><FeatureRowsFailed from={switches} /></>}
+    </section>
   ) : (
     <div className="flex flex-col gap-8">
       {visibleSections.map((s) => (
@@ -694,9 +680,9 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
     </div>
   );
 
-  const pageTitle = isMobile ? groupLabel(activeGroup) : pageLabel(view.page);
-  // Appearance has it as the last line of Colors; a phone shows Layout under it on the same page.
-  const restoreInHead = !isMobile && view.page === 'Layout';
+  const pageTitle = !isMobile ? pageLabel(view.page) : alone ? pageLabel(alone) : groupLabel(activeGroup);
+  // Appearance has it as the last line of Colors.
+  const restoreInHead = (isMobile ? alone : view.page) === 'Layout';
 
   // Keeps the open page's entry inside the list's own scroll box (scrollIntoView would move the boxes above it too).
   const revealCurrent = useCallback((list: HTMLElement | null) => {
@@ -761,11 +747,11 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
       {onList && (
         <nav aria-label={t('settings.pagesNav')} className="snav snav-list">
           <div role="group" data-settings-group="consolidated" className="snav-group">
-            {matches.map((m) => {
+            {matches.flatMap((m) => {
               const { Icon, subtitle } = GROUP_META[m.groupId];
               const label = groupLabel(m.groupId);
               const value = values[m.groupId];
-              return (
+              const row = (
                 <button
                   key={m.groupId}
                   type="button"
@@ -789,6 +775,21 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
                   </span>
                 </button>
               );
+              if (m.groupId !== 'appearance') return [row];
+              // While searching, each row is there for what its own page has.
+              const has = (p: SettingsPageName) => !searching || pageMatches.some((x) => x.page === p);
+              return [...(has('Appearance') || !PHONE_PAGES.some(has) ? [row] : []), ...PHONE_PAGES.filter(has).map((p) => {
+                const PageIcon = PAGE_ICONS[p];
+                return (
+                  <button key={p} type="button" data-settings-page-btn={settingsSlug(p)} onClick={() => openTargetPage(p)}>
+                    <PageIcon aria-hidden strokeWidth={1.75} className="mt-0.5 size-4 shrink-0 text-fg-subtle" />
+                    <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                      <span className="font-medium text-fg">{pageLabel(p)}</span>
+                      <span data-settings-sub className="text-xs font-normal text-fg-subtle">{t(PHONE_PAGE_SUB[p])}</span>
+                    </span>
+                  </button>
+                );
+              })];
             })}
           </div>
           {noMatch && pane}
@@ -799,7 +800,7 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
           <div className={cn('row sbody-head', headSrOnly && 'sr-only')}>
             <div className="flex flex-col gap-1">
               <h1 ref={heading} tabIndex={-1} className="outline-none">{pageTitle}</h1>
-              {isMobile && <p className="text-sm text-fg-muted">{t(GROUP_META[activeGroup].subtitle)}</p>}
+              {isMobile && !alone && <p className="text-sm text-fg-muted">{t(GROUP_META[activeGroup].subtitle)}</p>}
             </div>
             <span className="sp" />
             {restoreInHead && !noMatch && <ResetUiButton onReset={onResetUi} />}
@@ -816,7 +817,7 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
       <SettingsDialog
         onClose={closeSettingsPage}
         onBack={isMobile && !onList ? () => selectSettingsPage(undefined) : undefined}
-        group={isMobile && !onList ? groupLabel(activeGroup) : undefined}
+        group={isMobile && !onList ? pageTitle : undefined}
         onEscape={(e) => {
           if (query && e.target instanceof HTMLElement && e.target.hasAttribute('data-settings-search')) { e.preventDefault(); setQuery(''); }
         }}
@@ -828,7 +829,7 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
 
   return (
     <SurfaceLayout
-      title={onList || !isMobile ? t('common.settings') : groupLabel(activeGroup)}
+      title={onList || !isMobile ? t('common.settings') : pageTitle}
       back={isMobile && !onList ? { label: t('common.settings'), onClick: () => selectSettingsPage(undefined), testId: 'settings' } : undefined}
     >
       {body}

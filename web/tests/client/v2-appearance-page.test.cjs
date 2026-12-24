@@ -86,15 +86,26 @@ test('every theme\'s little picture is drawn from that theme\'s own tokens, on b
   const css = fs.readFileSync(path.join(V2, 'shell', 'appearance.css'), 'utf8'); assert.doesNotMatch(css, /#[0-9a-f]{3,8}\b|rgb\(/i);
 });
 
-test('on a phone Layout and Mods are two closed rows under the five, and an address opens the one it asks for', async () => {
+test('on a phone the page is his five groups and nothing beside them; Layout and Mods are rows of the list with pages of their own', async () => {
   const phone = (d) => { d.w.matchMedia = (q) => ({ matches: /max-width:\s*767px/.test(q), media: q, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} }); };
-  const folds = (d) => d.qa('[data-settings-fold]').map((b) => [b.dataset.settingsFold, b.getAttribute('aria-expanded'), d.w.document.getElementById(b.getAttribute('aria-controls')).hidden]);
-  await withDom(server, world(), async (d) => {
+  const sections = (d) => d.qa('[data-settings-section]').map((x) => x.dataset.settingsSection);
+  await withDom(server, world(), async (d) => { phone(d); await open(d); assert.equal(d.qa('[data-ap]').length, 5); assert.deepEqual(sections(d), ['appearance']); assert.equal(d.q('h1').textContent, 'Appearance'); });
+  await withDom(server, world('#/settings'), async (d) => {
     phone(d); await open(d);
-    assert.equal(d.qa('[data-ap]').length, 5); assert.deepEqual(folds(d), [['layout', 'false', true], ['mods', 'false', true]]);
-    await d.click(d.q('[data-settings-fold="mods"]')); assert.deepEqual(folds(d)[1], ['mods', 'true', false]);
+    const rows = d.qa('.snav-list button').map((b) => b.dataset.settingsPageBtn ?? b.dataset.settingsGroupBtn); const at = rows.indexOf('appearance');
+    assert.deepEqual(rows.slice(at, at + 3), ['appearance', 'layout', 'mods']); assert.equal(rows.length, 8);
+    await d.click(d.q('[data-settings-page-btn="mods"]')); await d.settle(80);
+    assert.deepEqual(sections(d), ['mods']); assert.equal(d.q('h1').textContent, 'Mods'); assert.equal(d.q('[data-appearance-page]'), null);
   });
-  await withDom(server, world('#/settings/layout'), async (d) => { phone(d); await open(d); assert.deepEqual(folds(d), [['layout', 'true', false], ['mods', 'false', true]]); });
+  // Every address there has been leads to the page.
+  for (const [hash, want] of [['#/settings/layout', 'layout'], ['#/settings/appearance#layout', 'layout'], ['#/settings/advanced', 'layout'], ['#/settings/mods', 'mods'], ['#/settings/appearance#mods', 'mods']]) {
+    await withDom(server, world(hash), async (d) => { phone(d); await open(d); await d.settle(80); assert.deepEqual(sections(d), [want], hash); });
+  }
+  await withDom(server, world('#/settings'), async (d) => {
+    phone(d); await open(d); await d.setValue(d.q('[data-settings-search]'), 'sidebar'); await d.settle(60);
+    assert.ok(d.q('[data-settings-page-btn="layout"]'), 'the search finds Layout'); assert.equal(d.q('[data-settings-group-btn="appearance"]'), null, 'and does not send to Appearance for it');
+    await d.click(d.q('[data-settings-page-btn="layout"]')); await d.settle(80); assert.deepEqual(sections(d), ['layout']);
+  });
 });
 
 test('nine languages', () => {

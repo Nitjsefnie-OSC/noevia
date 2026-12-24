@@ -241,7 +241,7 @@ test('a used deep link does not reopen its section on a later visit', async () =
     await d.waitFor(() => d.q('[data-section-toggle="engine"]')?.getAttribute('aria-expanded') === 'true', { what: 'engine expanded' });
     await d.settle(120);
     d.w.location.hash = '#/settings/appearance';
-    await d.waitFor(() => d.q('[data-settings-section="layout"]'), { what: 'appearance shown' });
+    await d.waitFor(() => d.q('[data-settings-section="appearance"]'), { what: 'appearance shown' });
     d.w.location.hash = '#/settings/accounts-ai';
     await d.waitFor(() => d.q('[data-section-toggle="engine"]'), { what: 'accounts again' });
     assert.equal(d.q('[data-section-toggle="engine"]').getAttribute('aria-expanded'), 'false');
