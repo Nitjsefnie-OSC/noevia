@@ -86,6 +86,17 @@ test('every theme\'s little picture is drawn from that theme\'s own tokens, on b
   const css = fs.readFileSync(path.join(V2, 'shell', 'appearance.css'), 'utf8'); assert.doesNotMatch(css, /#[0-9a-f]{3,8}\b|rgb\(/i);
 });
 
+test('on a phone Layout and Mods are two closed rows under the five, and an address opens the one it asks for', async () => {
+  const phone = (d) => { d.w.matchMedia = (q) => ({ matches: /max-width:\s*767px/.test(q), media: q, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} }); };
+  const folds = (d) => d.qa('[data-settings-fold]').map((b) => [b.dataset.settingsFold, b.getAttribute('aria-expanded'), d.w.document.getElementById(b.getAttribute('aria-controls')).hidden]);
+  await withDom(server, world(), async (d) => {
+    phone(d); await open(d);
+    assert.equal(d.qa('[data-ap]').length, 5); assert.deepEqual(folds(d), [['layout', 'false', true], ['mods', 'false', true]]);
+    await d.click(d.q('[data-settings-fold="mods"]')); assert.deepEqual(folds(d)[1], ['mods', 'true', false]);
+  });
+  await withDom(server, world('#/settings/layout'), async (d) => { phone(d); await open(d); assert.deepEqual(folds(d), [['layout', 'true', false], ['mods', 'false', true]]); });
+});
+
 test('nine languages', () => {
   const dir = path.join(V2, 'i18n', 'settings'); const files = fs.readdirSync(dir).filter((f) => /^[a-z]{2}-[A-Z]{2}\.ts$/.test(f) && f !== 'en-US.ts'); assert.equal(files.length, 9);
   const en = [...fs.readFileSync(path.join(dir, 'en-GB.ts'), 'utf8').matchAll(/"(settings\.(?:ap|glass|preset\.short)\.\w+)"/g)].map((m) => m[1]); assert.ok(en.length >= 24);

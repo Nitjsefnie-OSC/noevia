@@ -42,6 +42,12 @@ const shot = async (p, n) => { if (!SHOTS) return; fs.mkdirSync(SHOTS, { recursi
         await fits(g); await p.locator('[data-appearance-page]').evaluate((el) => el.scrollIntoView({ block: 'start' })); await shot(p, `${g}-${at}`);
         if (!phone) { const b = await p.evaluate((x) => { const a = document.querySelector('[data-ap="themes"] h3').getBoundingClientRect(); const c = document.querySelector(`[data-ap="${x}"] .ap-panel`).getBoundingClientRect(); return [Math.round(a.right), Math.round(c.left), Math.round(c.top - a.top)]; }, g); check(b[1] > b[0] && Math.abs(b[2]) <= 4, `${at}: ${g} stands beside the list (${b})`); }
       }
+      if (phone) {
+        const folds = await p.locator('[data-settings-fold]').evaluateAll((b) => b.map((x) => `${x.dataset.settingsFold}:${x.getAttribute('aria-expanded')}`));
+        check(folds.join() === 'layout:false,mods:false', `${at}: Layout and Mods are two closed rows (${folds})`);
+        const all = await p.evaluate(() => { const e = document.querySelector('[data-settings-section="mods"]').getBoundingClientRect(); return Math.round(e.bottom - document.querySelector('[data-appearance-page]').getBoundingClientRect().top); });
+        console.log(`HEIGHT ${at} with transparency open ${all}px`);
+      }
       if (phone) { await press(row('transparency')); await p.waitForTimeout(260); check((await openNow()).length === 0, `${at}: all closed`); await fits('all closed'); await shot(p, `closed-${at}`); }
       else if (locale === 'en-US') {
         // The Settings panel itself is glass: what the choice does is seen at once.
@@ -55,6 +61,10 @@ const shot = async (p, n) => { if (!SHOTS) return; fs.mkdirSync(SHOTS, { recursi
         await p.locator('[data-ap="colors"] h3 button').evaluate((b) => { if (b.getAttribute('aria-expanded') !== 'true') b.click(); }); await p.locator('[data-ap="colors"] .ap-hex').nth(3).fill('#33aa55'); await p.waitForTimeout(250);
         check((await p.locator('[data-ap-value="colors"]').textContent()) === 'Your own', `${at}: one's own colour is said`); await shot(p, `own-${at}`);
         await press(p.locator('[data-colors-back]')); check((await p.locator('[data-ap-value="colors"]').textContent()) === 'From the theme', `${at}: and back`);
+      }
+      if (phone && locale === 'en-US') {
+        await p.goto(`${BASE}/ui-v2.html#/settings/layout`); await p.reload(); await p.locator('[data-settings-fold="layout"][aria-expanded="true"]').waitFor({ timeout: 10000 }); await p.waitForTimeout(900);
+        check(await p.getByRole('radiogroup', { name: 'Screen layout' }).count() === 1 && (await p.locator('[data-settings-fold="mods"]').getAttribute('aria-expanded')) === 'false', `${at}: an address for Layout opens Layout`); await shot(p, `layout-${at}`);
       }
       await ctx.close();
     }

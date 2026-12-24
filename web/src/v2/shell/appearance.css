@@ -2,7 +2,7 @@
 .ap { container-type: inline-size; min-width: 0 }
 .ap-groups { display: grid; grid-template-columns: minmax(0, 1fr) }
 .ap-groups > section { min-width: 0; border-bottom: 1px solid var(--border) }
-.ap h3 > button { display: flex; align-items: center; gap: var(--sp-2); width: 100%; min-height: 52px; text-align: left; border-radius: var(--radius-md) }
+.ap :is(h2, h3) > button { display: flex; align-items: center; gap: var(--sp-2); width: 100%; min-height: 52px; text-align: left; border-radius: var(--radius-md) }
 .ap-name { flex: none; font-size: 16px; font-weight: 600; color: var(--text) }
 .ap-value { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: right; font-size: 15px; color: var(--text-muted) }
 .ap [aria-expanded="true"] .ap-value { visibility: hidden }
@@ -10,6 +10,11 @@
 .ap [aria-expanded="true"] .ap-chevron { transform: rotate(180deg) }
 .ap-panel { display: flex; flex-direction: column; gap: var(--sp-3); min-width: 0; padding: var(--sp-1) 0 var(--sp-5) }
 .ap-panel[hidden] { display: none }
+
+/* Layout and Mods on a phone: two more rows, a little apart from the five. */
+.ap-fold { border-bottom: 1px solid var(--border) }
+section:not(.ap-fold) + .ap-fold { margin-top: var(--sp-6); border-top: 1px solid var(--border) }
+.ap-page { gap: var(--sp-5); padding-top: var(--sp-3) }
 
 .ap-mode { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--sp-half); padding: var(--sp-half); border-radius: var(--radius-lg); background: var(--surface) }
 .ap-mode button { min-height: var(--tap); border-radius: var(--radius-lg); font-size: 15px; color: var(--text-muted) }

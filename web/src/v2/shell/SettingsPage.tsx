@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  Archive, ArrowDown, ArrowUp, Bot, Brain, Cpu, Database, Globe, GripVertical, HardDriveDownload, Info, Keyboard, KeyRound, LayoutDashboard,
+  Archive, ChevronDown, ArrowDown, ArrowUp, Bot, Brain, Cpu, Database, Globe, GripVertical, HardDriveDownload, Info, Keyboard, KeyRound, LayoutDashboard,
   MessageSquare, Palette, PenLine, Plug, Puzzle, RotateCcw, ScrollText, Server, Shield, SlidersHorizontal, Smartphone, Sparkles, User, Users, Workflow,
   type LucideIcon,
 } from 'lucide-react';
@@ -306,6 +306,24 @@ export function SettingsPage(props: PageProps) {
   const shown = useRef(false);
   if (ready) shown.current = true;
   return shown.current ? <SettingsPageBody {...props} /> : null;
+}
+
+/** A page of the Appearance group on a phone, as one closed row. An address or a search result that asks for it opens it. */
+function FoldedPage({ slug, title, asked, children }: { slug: string; title: string; asked: boolean; children: React.ReactNode }) {
+  const [open, setOpen] = useState(asked);
+  useEffect(() => { if (asked) setOpen(true); }, [asked]);
+  return (
+    <section data-settings-section={slug} className="ap ap-fold">
+      <h2>
+        <button type="button" aria-expanded={open} aria-controls={`settings-fold-${slug}`} data-settings-fold={slug} onClick={() => setOpen(!open)}>
+          <span className="ap-name">{title}</span>
+          <span className="ap-value" />
+          <ChevronDown className="ap-chevron" strokeWidth={1.75} aria-hidden />
+        </button>
+      </h2>
+      <div id={`settings-fold-${slug}`} className="ap-panel ap-page" hidden={!open}>{children}</div>
+    </section>
+  );
 }
 
 function WorkspacesJumpSection() {
@@ -650,6 +668,14 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
     </section>
   ) : activeGroup === 'accounts-ai' ? (
     <Later><AccountsAiPane targetSection={targetSection} targetNonce={targetNonce} switches={switches} /></Later>
+  ) : activeGroup === 'appearance' ? (
+    <div>
+      {/* The five rows of Appearance first; Layout and Mods are two more closed rows under them, not two long pages. */}
+      {visibleSections.map((s) => (s.page === 'Appearance'
+        ? <section key={s.slug} data-settings-section={s.slug}>{renderSectionPane(s.page)}</section>
+        : <FoldedPage key={s.slug} slug={s.slug} title={settingsPageLabel(t, s.page)} asked={targetSection === s.slug || pendingScroll === s.slug}>{renderSectionPane(s.page)}{isFeaturePlace(s.page) && <FeatureRows place={s.page} from={switches} />}</FoldedPage>))}
+      {visibleSections.some((s) => isFeaturePlace(s.page)) && <FeatureRowsFailed from={switches} />}
+    </div>
   ) : (
     <div className="flex flex-col gap-8">
       {visibleSections.map((s) => (
