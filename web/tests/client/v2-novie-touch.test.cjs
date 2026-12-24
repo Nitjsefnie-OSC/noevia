@@ -169,19 +169,27 @@ test('an old picture takes no touch, and a finger from before it broke or before
     await p.finger('touchstart', f);
     await d.act(() => { const e = new d.w.Event('close'); e.code = 4005; p.views[0].line.dispatchEvent(e); });
     await d.waitFor(() => p.views.length === 2, { what: 'the next view' });
-    for (const what of ['connecting']) {
-      assert.equal(d.q('[data-novie-computer]').dataset.novieComputer, what);
-      await p.finger('touchstart', f); await p.finger('touchend');
-      await p.finger('touchstart', f); await p.finger('touchmove', go(f, 0, 60)); await p.finger('touchend');
-      await p.finger('touchstart', f); await d.act(() => wait(HOLD)); await p.finger('touchend');
-      assert.deepEqual(p.heard(), [], what);
-    }
+    assert.equal(d.q('[data-novie-computer]').dataset.novieComputer, 'connecting');
+    await p.finger('touchstart', f); await p.finger('touchend');
+    await p.finger('touchstart', f); await p.finger('touchmove', go(f, 0, 60)); await p.finger('touchend');
+    await p.finger('touchstart', f); await d.act(() => wait(HOLD)); await p.finger('touchend');
+    assert.deepEqual(p.heard(), [], 'connecting');
     await p.finger('touchstart', f);
     await p.show(1);
     await p.finger('touchend');
     assert.deepEqual(p.heard(), [], 'put down on the old picture, lifted on the new one');
     await p.finger('touchstart', f); await p.finger('touchend');
     assert.equal(p.heard().length, 3, 'live again');
+  });
+  await withPage(async (p, d) => {
+    const f = await drag(p, d);
+    await d.act(() => { const e = new d.w.Event('close'); e.code = 4005; p.views[0].line.dispatchEvent(e); });
+    await d.waitFor(() => p.views.length === 2, { what: 'the next view' });
+    await p.show(1);
+    p.heard();
+    await p.finger('touchmove', go(f, 40, 0));
+    await p.finger('touchend');
+    assert.deepEqual(p.heard(), [], 'a drag does not go on in the next view');
   });
   await withPage(async (p) => {
     await p.finger('touchstart', at(300, 300));
