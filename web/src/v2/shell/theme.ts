@@ -114,7 +114,7 @@ const LIGHT_FG_HEX = toHex([255, 255, 255])!;
 const toLinear = (c: number) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
 const fromLinear = (c: number) => (c <= 0.0031308 ? 12.92 * c : 1.055 * c ** (1 / 2.4) - 0.055);
 
-function rgbToOklab([r, g, b]: [number, number, number]): [number, number, number] {
+export function rgbToOklab([r, g, b]: [number, number, number]): [number, number, number] {
   const [R, G, B] = [r, g, b].map((v) => toLinear(v / 255));
   const l = Math.cbrt(0.4122214708 * R + 0.5363325363 * G + 0.0514459929 * B);
   const m = Math.cbrt(0.2119034982 * R + 0.6806995451 * G + 0.1073969566 * B);
@@ -126,7 +126,7 @@ function rgbToOklab([r, g, b]: [number, number, number]): [number, number, numbe
   ];
 }
 
-function oklabToRgb([L, a, b]: [number, number, number]): [number, number, number] {
+export function oklabToRgb([L, a, b]: [number, number, number]): [number, number, number] {
   const l = (L + 0.3963377774 * a + 0.2158037573 * b) ** 3;
   const m = (L - 0.1055613458 * a - 0.0638541728 * b) ** 3;
   const s = (L - 0.0894841775 * a - 1.291485548 * b) ** 3;

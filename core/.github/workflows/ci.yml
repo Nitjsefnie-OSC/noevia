@@ -509,6 +509,7 @@ jobs:
           # noevia #1243: the web image copies noevia/build/web-supervisor.sh and builds the Rust front
           # from rs/ when present (empty here: the CI image carries the Node front only).
           cp ws/build/web-supervisor.sh "$t/noevia/build/web-supervisor.sh"
+          cp ws/THIRD_PARTY_NOTICES.md "$t/noevia/THIRD_PARTY_NOTICES.md" # a client test reads it
           git -C "$WEB" archive HEAD | tar -x -C "$t/web"
           git -C "$CORE" archive HEAD | tar -x -C "$t/core"
           printf 'NOEVIA_SHA=%s\nNOEVIA_WEB_SHA=%s\nNOEVIA_CORE_SHA=%s\nNOEVIA_SERVICES_SHA=%s\n' "$(git -C ws rev-parse HEAD)" \

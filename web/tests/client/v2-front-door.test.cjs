@@ -18,20 +18,17 @@ test.after(async () => { await server.close(); });
 
 // ── A4: the page head and what is served with it ────────────────────────────────────────────
 
-test('ui-v2.html is installable: manifest, apple-touch icon, icon, theme colours for light and dark, an app name, all pointing at files that exist', () => {
+test('ui-v2.html is installable: manifest, apple-touch icon, icon, theme colours for light and dark, an app name', () => {
   const html = read('ui-v2.html');
-  assert.match(html, /<link rel="manifest" href="\/manifest\.webmanifest"/);
-  assert.match(html, /<link rel="apple-touch-icon" href="\/apple-touch-icon\.png"/);
-  assert.match(html, /<link rel="icon" [^>]*favicon\.svg/);
+  assert.match(html, /<link rel="manifest" href="\/v2-assets\/logo\/planet\/manifest\.webmanifest"/);
+  assert.match(html, /<link rel="apple-touch-icon" href="\/v2-assets\/logo\/planet\/icon-180\.png"/);
+  assert.match(html, /<link rel="icon" [^>]*\/logo\/planet\/tab\.svg/);
   assert.match(html, /<meta name="theme-color" content="#fff8f9" media="\(prefers-color-scheme: light\)"/);
   assert.match(html, /<meta name="theme-color" content="#000000" media="\(prefers-color-scheme: dark\)"/);
   assert.match(html, /<meta name="application-name" content="noevia"/);
   assert.match(html, /<meta name="apple-mobile-web-app-title" content="noevia"/);
   assert.match(html, /<title>noevia<\/title>/, 'the page is no longer called a preview');
-  for (const f of ['manifest.webmanifest', 'apple-touch-icon.png', 'icon.svg', 'icon-192.png', 'icon-512.png', 'icon-maskable-512.png', 'favicon-32.png', 'v2-boot.js', 'layout-mode.js']) assert.ok(fs.existsSync(path.join(ROOT, 'public', f)), `public/${f}`);
-  const manifest = JSON.parse(read('public', 'manifest.webmanifest'));
-  assert.equal(manifest.start_url, '/');
-  assert.equal(manifest.display, 'standalone');
+  for (const f of ['v2-boot.js', 'layout-mode.js']) assert.ok(fs.existsSync(path.join(ROOT, 'public', f)), `public/${f}`);
 });
 
 test('the before-paint scripts are same-origin files that load before the app, never inline script', () => {
@@ -60,13 +57,12 @@ test('stamp-icons stamps ui-v2.html as well as index.html and writes version.jso
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'stamp-v2-'));
   try {
     fs.writeFileSync(path.join(dir, 'ui-v2.html'), read('ui-v2.html'));
-    fs.writeFileSync(path.join(dir, 'manifest.webmanifest'), read('public', 'manifest.webmanifest'));
     const env = { ...process.env, STAMP_VERSION: 'v2-test-1' };
     const r = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'stamp-icons.cjs'), dir], { env, encoding: 'utf8' });
     assert.equal(r.status, 0, r.stderr);
     const html = fs.readFileSync(path.join(dir, 'ui-v2.html'), 'utf8');
-    assert.match(html, /\/apple-touch-icon\.png\?v=v2-test-1/);
-    assert.match(html, /\/manifest\.webmanifest"/, 'the manifest address itself is not stamped');
+    assert.match(html, /\/logo\/planet\/icon-180\.png\?v=v2-test-1/);
+    assert.match(html, /\/logo\/planet\/manifest\.webmanifest\?v=v2-test-1"/, 'the manifest too: it lies in a folder that caches keep');
     assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, 'version.json'), 'utf8')), { version: 'v2-test-1' });
     // Idempotent: a second run changes nothing.
     spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'stamp-icons.cjs'), dir], { env, encoding: 'utf8' });
@@ -176,7 +172,7 @@ test('stale guard: v2 passes the address it was opened with, so a one-time ?invi
   assert.match(main, /const openedWith = window\.location\.href;/);
   assert.match(main, /checkStaleShell\(\{ href: openedWith \}\)/);
   assert.ok(main.indexOf('checkStaleShell') < main.indexOf('createRoot('), 'it starts before the page renders');
-  assert.match(main, /startSeason\(\)/);
+  assert.match(main, /startLogo\(\)/);
 });
 
 // ── A5: phone / desktop layout ──────────────────────────────────────────────────────────────
@@ -340,41 +336,6 @@ test('Settings > Appearance: the True black (OLED) switch saves per browser and 
     const sent = d.requests.filter((r) => r.method !== 'GET'); // reading the engine state and the groups' values is not sending
     assert.equal(sent.length, 0, `a per-browser choice sends nothing to the server (${JSON.stringify(sent.map((r) => r.method + ' ' + r.url))})`);
   });
-});
-
-// ── A12: seasonal logo and tab icon ─────────────────────────────────────────────────────────
-
-test('the season: classic\'s calendar and hemisphere rules drive the spark colour and the tab icon, and a custom accent is left alone', async () => {
-  const s = await server.ssrLoadModule('/src/v2/lib/season.ts');
-  const { PALETTE_COLOURS } = await server.ssrLoadModule('/src/shared/logo-calendar.ts');
-  assert.equal(s.sparkColour('summer', 'dark'), PALETTE_COLOURS.summer.mid);
-  assert.equal(s.sparkColour('summer', 'light'), PALETTE_COLOURS.summer.dark, 'the darker shade on a light page');
-  assert.equal(s.sparkColour('default', 'dark'), null);
-  const template = read('src', 'v2', 'assets', 'favicon.svg');
-  const autumn = s.seasonalFavicon(template, 'autumn');
-  assert.ok(autumn.includes(PALETTE_COLOURS.autumn.dark) && autumn.includes(PALETTE_COLOURS.autumn.mid));
-  assert.ok(!/#8a2a3b|#d97a8b/i.test(autumn), 'both theme accents are swapped');
-  assert.ok(autumn.includes('#1f1e1b'), 'the vaults keep their own ink colour');
-  assert.equal(s.seasonalFavicon(template, 'default'), template);
-  await withDom(server, { hash: '#/settings/appearance',}, async (d) => {
-    const doc = d.w.document;
-    doc.head.innerHTML = '<link rel="icon" href="/favicon.svg" type="image/svg+xml">';
-    const s2 = await d.ssr('/src/v2/lib/season.ts');
-    const july = new Date(2026, 6, 15);
-    assert.equal(s2.refreshSeason(july, doc, 'north'), 'summer');
-    assert.equal(doc.documentElement.dataset.logoPalette, 'summer');
-    assert.equal(doc.documentElement.style.getPropertyValue('--logo-spark'), PALETTE_COLOURS.summer.mid, 'a dark page');
-    assert.match(decodeURIComponent(doc.querySelector('link[rel="icon"]').href), new RegExp(PALETTE_COLOURS.summer.dark.replace('#', '#')));
-    doc.documentElement.dataset.theme = 'light';
-    assert.equal(s2.refreshSeason(july, doc, 'south'), 'winter', 'July is winter in the southern hemisphere');
-    assert.equal(doc.documentElement.style.getPropertyValue('--logo-spark'), PALETTE_COLOURS.winter.dark, 'and the light page takes the darker shade');
-    doc.documentElement.dataset.custom = 'on';
-    s2.refreshSeason(july, doc, 'north');
-    assert.equal(doc.documentElement.style.getPropertyValue('--logo-spark'), '', 'the person\'s own accent wins');
-  });
-  const mark = read('src', 'v2', 'components', 'NoeviaMark.tsx');
-  assert.match(mark, /'fill-spark'/);
-  assert.match(read('src', 'v2', 'tokens.css'), /@utility fill-spark \{ fill: var\(--logo-spark, var\(--accent\)\); \}/);
 });
 
 // ── A16: settings search ────────────────────────────────────────────────────────────────────

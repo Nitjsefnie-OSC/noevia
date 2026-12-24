@@ -348,6 +348,13 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
                 .extensions
                 .get::<crate::eof_watch::EofWatchHandle>()
                 .map(crate::eof_watch::EofWatchHandle::enter);
+            // Followed by its ticket, when it carries one and the live status is on.
+            let is_chat = path == "/v1/chat/completions";
+            let mut turn = gate
+                .live
+                .as_ref()
+                .filter(|_| is_chat)
+                .and_then(|live| live.turn(lane, &parts.headers, lease, false));
             match admit_request(
                 &gate,
                 &model,
@@ -360,10 +367,14 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
                 &client,
                 client_source,
                 following,
+                turn.as_ref(),
             )
             .await
             {
                 Ok(Some(mut guard)) => {
+                    if is_chat {
+                        guard.begin_live(turn.take());
+                    }
                     if by_hold.is_none() && goes_on_in_owner_hold(&gate, &meta, guard.model()) {
                         // The listing behind this can be some seconds old: the model may be gone.
                         parts.uri = with_autoload_false(&parts.uri);
@@ -403,6 +414,10 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
                         }
                         guard.set_session(conv_id);
                     }
+                    if let (Some(live), Outgoing::Buffered(body)) = (guard.live(), &mut outgoing) {
+                        let session = parts.headers.contains_key("x-conversation-id");
+                        *body = live.ask(std::mem::take(body), session);
+                    }
                     send_model_request(
                         &gate,
                         &parts,
@@ -418,6 +433,9 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
                     .await
                 }
                 Ok(None) => {
+                    if let Some(turn) = turn.take() {
+                        turn.refused(Refusal::EngineUnavailable);
+                    }
                     // Fail closed: an automated request that reached Arrival::Pass (e.g. model
                     // unloaded mid-flight) must never forward to upstream.
                     if forced_no_autoload {
@@ -446,10 +464,16 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
                     )
                     .await
                 }
-                Err(Refusal::AutomatedLoadDenied) if following.is_some() => {
-                    no_chat_model(&gate, false)
+                Err(refusal) => {
+                    if let Some(turn) = turn.take() {
+                        turn.refused(refusal);
+                    }
+                    if refusal == Refusal::AutomatedLoadDenied && following.is_some() {
+                        no_chat_model(&gate, false)
+                    } else {
+                        refuse(&gate, refusal)
+                    }
                 }
-                Err(refusal) => refuse(&gate, refusal),
             }
         }
         Class::Resume { conv_id } => {
@@ -1190,6 +1214,9 @@ async fn send_model_request(
             }
         } else {
             if let Some(mut guard) = guard {
+                if let Some(live) = guard.live() {
+                    live.error_answer(up_parts.status.as_u16(), &err_bytes);
+                }
                 guard.mark_upstream_ended();
             }
             let mut resp = Response::new(Body::from(err_bytes));
@@ -1359,6 +1386,9 @@ fn respond_with(
     }
     let guard = guard.map(|mut guard| {
         guard.mark_headers_received();
+        if let Some(live) = guard.live() {
+            live.headers(up_parts.status.as_u16(), event_stream);
+        }
         guard
     });
     let decode_budget = guard.as_ref().and_then(|g| {
@@ -1375,7 +1405,11 @@ fn respond_with(
             None
         }
     });
-    let has_decode_budget = decode_budget.is_some();
+    let strips = guard
+        .as_ref()
+        .and_then(InflightGuard::live_ref)
+        .is_some_and(crate::live::LiveCall::strips);
+    let shortened = decode_budget.is_some() || strips;
     let body = match guard {
         Some(guard) => {
             let stats_scanner = guard
@@ -1391,6 +1425,9 @@ fn respond_with(
                 tail_sent: false,
                 trailing_newlines: 2,
                 strip_no_persist,
+                strips,
+                late: None,
+                late_waited: false,
                 guard: Some(guard),
             })
         }
@@ -1409,7 +1446,7 @@ fn respond_with(
     let listed = connection_listed(&up_parts.headers);
     for (name, value) in &up_parts.headers {
         if forwardable(name, &listed)
-            && !(has_decode_budget && name == "content-length")
+            && !(shortened && name == "content-length")
             && (!strip_no_persist || name != crate::prefill_policy::NO_PERSIST_HEADER)
         {
             response.headers_mut().append(name.clone(), value.clone());
@@ -1664,6 +1701,11 @@ struct GuardedBody {
     tail_sent: bool,
     trailing_newlines: u8,
     strip_no_persist: bool,
+    /// The live status takes its progress events out of the stream.
+    strips: bool,
+    /// What came after the last, incomplete line of such a stream.
+    late: Option<Result<Frame<Bytes>, hyper::Error>>,
+    late_waited: bool,
     guard: Option<InflightGuard>,
 }
 
@@ -1717,10 +1759,29 @@ impl GuardedBody {
         }
     }
 
+    /// The part of a line the live status still holds back.
+    fn held_back(&mut self) -> Bytes {
+        self.guard
+            .as_mut()
+            .and_then(InflightGuard::live)
+            .map(crate::live::LiveCall::rest)
+            .unwrap_or_default()
+    }
+
+    fn preempt_tail(&mut self, include_length: bool) -> Bytes {
+        let held = self.held_back();
+        update_trailing_newlines(&mut self.trailing_newlines, &held);
+        let tail = make_preempt_tail(include_length, self.trailing_newlines);
+        if held.is_empty() {
+            return tail;
+        }
+        [held, tail].concat().into()
+    }
+
     fn begin_preempt_tail(&mut self, include_length: bool) {
         self.inner = None;
         self.decode_budget = None;
-        self.tail = Some(make_preempt_tail(include_length, self.trailing_newlines));
+        self.tail = Some(self.preempt_tail(include_length));
         // Release the scheduler slot immediately alongside dropping upstream so client TCP
         // backpressure before the next `poll_frame` cannot pin the slot.
         self.release_preempted_guard();
@@ -1734,14 +1795,10 @@ impl GuardedBody {
         self.release_preempted_guard();
         Poll::Ready(Some(Ok(Frame::data(tail))))
     }
-}
 
-impl HttpBody for GuardedBody {
-    type Data = Bytes;
-    type Error = hyper::Error;
-
-    fn poll_frame(
-        mut self: Pin<&mut Self>,
+    /// The next frame of the answer, as the client gets it; an empty one when all of it was taken out.
+    fn poll_answer(
+        &mut self,
         cx: &mut Context<'_>,
     ) -> Poll<Option<Result<Frame<Bytes>, hyper::Error>>> {
         if let Some(tail) = self.tail.take() {
@@ -1751,11 +1808,11 @@ impl HttpBody for GuardedBody {
             match budget.poll_signals(cx) {
                 YieldDecision::Continue => {}
                 YieldDecision::YieldWithLength => {
-                    let tail = make_preempt_tail(true, self.trailing_newlines);
+                    let tail = self.preempt_tail(true);
                     return self.emit_tail_now(tail);
                 }
                 YieldDecision::YieldDoneOnly => {
-                    let tail = make_preempt_tail(false, self.trailing_newlines);
+                    let tail = self.preempt_tail(false);
                     return self.emit_tail_now(tail);
                 }
             }
@@ -1765,6 +1822,24 @@ impl HttpBody for GuardedBody {
         };
         let mut poll = Pin::new(inner).poll_frame(cx);
         let is_end = self.inner.as_ref().is_some_and(HttpBody::is_end_stream);
+        let raw = match &poll {
+            Poll::Ready(Some(Ok(frame))) => frame.data_ref().cloned(),
+            _ => None,
+        };
+        let mut held = Bytes::new();
+        if let Some(raw) = &raw {
+            if let Some(live) = self.guard.as_mut().and_then(InflightGuard::live) {
+                let mut out = live.feed(raw);
+                if is_end && live.holds() {
+                    out = [out, live.rest()].concat().into();
+                }
+                poll = Poll::Ready(Some(Ok(Frame::data(out))));
+            }
+        } else if poll.is_ready() {
+            // The answer ends, or breaks off, in the middle of a line that was held back: the client
+            // gets that part first.
+            held = self.held_back();
+        }
         if self.strip_no_persist {
             if let Poll::Ready(Some(Ok(ref mut frame))) = poll {
                 strip_no_persist_from_frame(frame);
@@ -1837,10 +1912,51 @@ impl HttpBody for GuardedBody {
             }
             _ => {}
         }
+        if !held.is_empty() {
+            if let Poll::Ready(late) = poll {
+                self.late = late;
+            }
+            return Poll::Ready(Some(Ok(Frame::data(held))));
+        }
         poll
+    }
+}
+
+impl HttpBody for GuardedBody {
+    type Data = Bytes;
+    type Error = hyper::Error;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, hyper::Error>>> {
+        if let Some(late) = self.late.take() {
+            if late.is_err() && !std::mem::replace(&mut self.late_waited, true) {
+                // An error ends the connection at once: what was sent just before has to leave first,
+                // which it does when this says that nothing is ready.
+                self.late = Some(late);
+                cx.waker().wake_by_ref();
+                return Poll::Pending;
+            }
+            return Poll::Ready(Some(late));
+        }
+        loop {
+            let polled = self.poll_answer(cx);
+            let nothing_left = self.strips
+                && matches!(&polled, Poll::Ready(Some(Ok(f))) if f.data_ref().is_some_and(Bytes::is_empty));
+            if !nothing_left {
+                return polled;
+            }
+            if self.is_end_stream() {
+                return Poll::Ready(None);
+            }
+        }
     }
 
     fn is_end_stream(&self) -> bool {
+        if self.late.is_some() {
+            return false;
+        }
         match (&self.inner, &self.tail) {
             (Some(inner), None) => inner.is_end_stream(),
             (None, Some(_)) => false,
@@ -1851,9 +1967,9 @@ impl HttpBody for GuardedBody {
 
     fn size_hint(&self) -> SizeHint {
         // Never expose an exact upstream Content-Length while decode budgeting may truncate the
-        // stream early; otherwise hyper HTTP/1.1 re-synthesizes Content-Length and aborts the
+        // stream early, or the live status takes events out of it; otherwise hyper HTTP/1.1 re-synthesizes Content-Length and aborts the
         // client response on preemption.
-        if self.decode_budget.is_some() || self.tail.is_some() || self.tail_sent {
+        if self.strips || self.decode_budget.is_some() || self.tail.is_some() || self.tail_sent {
             return SizeHint::default();
         }
         match &self.inner {
@@ -2279,6 +2395,9 @@ mod trailer_tests {
             tail: None,
             tail_sent: false,
             trailing_newlines: 2,
+            strips: false,
+            late: None,
+            late_waited: false,
             strip_no_persist: true,
             guard: None,
         };
@@ -2302,6 +2421,9 @@ mod trailer_tests {
             tail: None,
             tail_sent: false,
             trailing_newlines: 2,
+            strips: false,
+            late: None,
+            late_waited: false,
             strip_no_persist: false,
             guard: None,
         };
