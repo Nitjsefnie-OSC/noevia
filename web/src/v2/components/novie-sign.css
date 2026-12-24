@@ -1,0 +1,6 @@
+/* Her sign (NovieSign.tsx): a touch larger than its neighbours, its row no taller. */
+.tabbar .novie-sign { width: 23px; height: 23px; margin-block: -2px -1px }
+.slim-item .novie-sign { width: 25px; height: 25px; margin-block: -2px -1px }
+.novie-sun-lit { fill: var(--accent); stroke: var(--accent) }
+/* In forced colours a fill of its own may vanish. */
+@media (forced-colors: active) { .novie-sun-lit { fill: CanvasText; stroke: CanvasText } }

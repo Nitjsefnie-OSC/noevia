@@ -285,5 +285,18 @@ export const EN_GB_SHELL = {
   "shell.novieComputer.endUnable": "Taking over isn't possible right now. Watching still works.",
   "shell.novieComputer.pasteLong": "That's too long to paste. 4,000 characters at most.",
   "shell.novieComputer.pasteNo": "Your browser doesn't allow pasting here. Use the keyboard.",
+  "rail.hers.talk": "Our talk",
+  "rail.hers.earlier": "Earlier tasks",
+  "rail.hers.stop": "Stop all tasks",
+  "rail.hers.resume": "Resume tasks",
+  "rail.hers.stopTitle": "Stop all tasks?",
+  "rail.hers.stopBody": "Every running task ends now, and none starts until you resume them. To stop Novie herself, unlock her first.",
+  "rail.hers.resumed": "Tasks resumed.",
+  "rail.hers.stopped.one": "Stopped. 1 task ended.",
+  "rail.hers.stopped.other": "Stopped. {count} tasks ended.",
+  "rail.hers.working": "Working",
+  "rail.hers.stopAll": "Stop everything",
+  "rail.hers.stopAllTitle": "Stop everything?",
+  "rail.hers.stopAllBody": "Novie stops what she is doing. Every running task ends too, and none starts until you resume them.",
 };
 export type ShellKey = keyof typeof EN_GB_SHELL;

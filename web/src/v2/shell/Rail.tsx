@@ -39,6 +39,8 @@ import { currentRoute, go, goPath, useHashParts, useSubroute, useSurface, type S
 import { visibleRailSections, type RailEntry } from './layout-model';
 import { useAgentStop } from './AgentStop';
 import { useAgentLabel } from './ModeSwitch';
+import { useNovieHome } from './novie-home';
+import { useHer } from '../data/novie-mood';
 import { RECENT_RUNS, useRecentRuns } from './agent-recent';
 import {
   createAgentChannel,
@@ -790,7 +792,7 @@ function ChatList({ surface, collapsed, rail, nav, sheet, extra }: { surface: Su
 }
 
 /** Isolated #Channels section inside the Agents rail: each channel owns its own backing store, memory namespace, persona, and worker lane. */
-function ChannelsList({
+export function ChannelsList({
   activeChannel,
   runs,
   onOpen,
@@ -1024,9 +1026,9 @@ export function AgentStopSection({ collapsed }: { collapsed: boolean }) {
   return stop.shown && (
     <section aria-label={t('rail.agent.controls')} data-agent-stop={stop.paused ? 'paused' : 'running'} className="flex flex-col gap-0.5 border-t border-border pt-3">
       {stop.paused
-        ? <RailRow icon={Play} label={t('rail.agent.resume')} collapsed={collapsed} disabled={stop.busy} onClick={stop.resume}
+        ? <RailRow icon={Play} label={stop.names.resume} collapsed={collapsed} disabled={stop.busy} onClick={stop.resume}
             trailing={<span className="text-xs text-warning">{t('rail.agent.pausedBadge')}</span>} />
-        : <RailRow icon={OctagonX} label={t('rail.agent.stop')} collapsed={collapsed} danger disabled={stop.busy} onClick={stop.askStop} />}
+        : <RailRow icon={OctagonX} label={stop.names.stop} collapsed={collapsed} danger disabled={stop.busy} onClick={stop.askStop} />}
       {!collapsed && <p role="status" className={cn('px-2 text-xs', stop.note?.tone === 'error' ? 'text-danger' : 'text-fg-subtle')}>{stop.note?.text ?? ''}</p>}
       {stop.dialog}
     </section>
@@ -1096,6 +1098,28 @@ function AgentsList({ surface, collapsed, agentNav, nav, onNavigate, sheet, plac
   );
 }
 
+/** Novie's menu: her computer and her place; then one way to what the old page still holds until it has a new home. */
+function HerList({ surface, nav, sheet, place, computer, extra }: { surface: Surface | null; nav: Nav; sheet?: boolean; place?: RailPlace; computer?: RailPlace; extra?: ReactNode }) {
+  const t = useT();
+  const parts = useHashParts();
+  const onHers = surface === 'agents';
+  const old = useAgentsAvailable();
+  const runs = useRecentRuns();
+  const waiting = (runs ?? []).filter((r) => r.state === 'needs-input').length;
+  return (
+    <>
+      {computer && <RailRow icon={Monitor} label={computer.name} collapsed={false} active={computer.open} onClick={computer.go} />}
+      {place && <RailRow icon={Waves} label={place.name} collapsed={false} active={place.open} onClick={place.go} />}
+      {extra}
+      {old && (
+        <RailRow icon={ListChecks} label={t('rail.hers.earlier')} collapsed={false} active={onHers && !!parts[0]} onClick={() => nav('agents', 'tasks')}
+          trailing={waiting > 0 ? <span aria-label={t('rail.waiting', { count: waiting })} className="badge">{waiting}</span> : null} />
+      )}
+      {!sheet && <AgentStopSection collapsed={false} />}
+    </>
+  );
+}
+
 /** Diary's list: its sections. Where it is kept, its backup and the apps with access are settings (Settings > Integrations and Devices). */
 function DiaryList({ collapsed, nav }: { collapsed: boolean; nav: Nav }) {
   const t = useT();
@@ -1124,10 +1148,13 @@ export function RailPrimary({ mode, collapsed, onNavigate }: { mode: RailMode; c
   const admin = useSession().user.role === 'admin';
   const parts = useHashParts();
   const surface = useSurface();
+  const novie = useNovieHome().on;
+  const { working } = useHer();
   if (mode === 'diary') return null;
   // Only an administrator starts a task.
   if (mode === 'code') return admin && <RailRow icon={SquarePen} label={t('projects.code.newTask')} collapsed={collapsed} primary active={surface === 'code' && (!parts[0] || parts[0] === 'new')} onClick={() => { goPath('code', 'new'); onNavigate?.(); }} />;
   const agents = mode === 'agents';
+  if (agents && novie) return <RailRow icon={MessageCircle} label={t('rail.hers.talk')} collapsed={collapsed} active={surface === 'agents' && !parts[0]} onClick={() => { go('agents'); onNavigate?.(); }} trailing={working ? <span className="end">{t('rail.hers.working')}</span> : null} />;
   const onEverything = agents && surface === 'agents' && parts[0] !== 'tasks' && parts[0] !== 'workflows' && parts[0] !== 'channels';
   return (
     <RailRow
@@ -1150,9 +1177,11 @@ export function RailList({ mode, surface, collapsed, rail, agentNav, onNavigate,
   extra?: ReactNode;
 }) {
   const nav: Nav = (s, sub) => { go(s, sub); onNavigate?.(); };
+  const novie = useNovieHome().on;
   return (
     <div data-rail-list={mode} className="flex flex-col gap-3 pb-3">
-      {mode === 'agents' ? <AgentsList surface={surface} collapsed={collapsed} agentNav={agentNav} nav={nav} onNavigate={onNavigate} sheet={sheet} place={place} computer={computer} extra={extra} />
+      {mode === 'agents' && novie ? <HerList surface={surface} nav={nav} sheet={sheet} place={place} computer={computer} extra={extra} />
+        : mode === 'agents' ? <AgentsList surface={surface} collapsed={collapsed} agentNav={agentNav} nav={nav} onNavigate={onNavigate} sheet={sheet} place={place} computer={computer} extra={extra} />
         : mode === 'code' ? <CodeList surface={surface} onNavigate={onNavigate} />
         : mode === 'diary' ? <DiaryList collapsed={collapsed} nav={nav} />
         : <ChatList surface={surface} collapsed={collapsed} rail={rail} nav={nav} sheet={sheet} extra={extra} />}
@@ -1208,10 +1237,13 @@ export function Rail({
 }: { surface: Surface | null; mode: RailMode; rail: RailEntry[]; onClose: () => void; onSettings: () => void; agentNav: AgentNav; place?: RailPlace; computer?: RailPlace }) {
   const t = useT();
   const agentLabel = useAgentLabel();
+  // Her name stands once, above the talk.
+  const hers = useNovieHome().on && mode === 'agents';
   return (
     <nav aria-label={t('shell.nav.main')} data-rail-mode={mode} className="side print:hidden">
       <div className="side-head">
-        {mode === 'chat' ? <RailSearch /> : <h2 className="side-title">{mode === 'diary' || mode === 'code' ? surfaceLabel(t, mode) : t(agentLabel)}</h2>}
+        {mode === 'chat' ? <RailSearch /> : <h2 className={cn('side-title', hers && 'sr-only')}>{mode === 'diary' || mode === 'code' ? surfaceLabel(t, mode) : t(agentLabel)}</h2>}
+        {hers && <span className="sp" />}
         <button type="button" className="icon-btn" aria-label={t('rail.collapse')} onClick={onClose}><PanelLeftClose className="i" strokeWidth={1.6} /></button>
       </div>
       <div className="side-top">

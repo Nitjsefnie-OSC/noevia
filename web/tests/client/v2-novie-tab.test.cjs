@@ -48,6 +48,7 @@ function madeUp() {
     now: () => Date.now(),
     later: (fn, ms) => { const w = { fn, ms, off: false }; waits.push(w); return () => { w.off = true; }; },
     visible: () => true,
+    opening: { take: () => false, still: () => false },
   };
   const say = (...events) => line.enqueue(new TextEncoder().encode(frames(...events)));
   return { she, asked, touches, deps, say, cut: () => line.close(), next: async (ms) => { const w = waits.filter((x) => !x.off && x.ms === ms).pop(); assert.ok(w, `nothing waits ${ms} ms`); w.off = true; await w.fn(); await tick(); } };
@@ -308,7 +309,7 @@ test('locked: one button, the sentence about the finger until he has unlocked on
     const { tab } = await page(d, m);
     assert.equal(d.qa('[data-novie-tab] button').length, 1);
     assert.equal(d.q('[data-novie-unlock]').textContent.trim(), 'Unlock with your passkey');
-    assert.equal(d.q('[data-novie-first]').textContent, 'Good to know, once: if the tab asks for your finger and you didn’t just press something, press Deny.');
+    assert.equal(d.q('[data-novie-first]').textContent, 'Noevia asks for your finger or face once when you open it, to unlock Novie. If it asks any other time and you didn’t just press something, press Deny.');
     assert.equal(d.q('[data-novie-box]'), null);
     m.deps.touch = async () => { throw Object.assign(new Error('no'), { name: 'NotAllowedError' }); };
     await d.click(d.q('[data-novie-unlock]'));
@@ -320,7 +321,7 @@ test('locked: one button, the sentence about the finger until he has unlocked on
     await d.click(d.q('[data-novie-unlock]'));
     await d.waitFor(() => d.q('[data-novie-box]'), { what: 'the chat' });
     assert.equal(d.q('[data-novie-box]').value, 'half a thought');
-    assert.match(d.q('[data-novie-hello]').textContent, /Your tab, Someone\.I’m Novie\./);
+    assert.match(d.q('[data-novie-hello]').textContent, /Hello, Someone\.I’m Novie\./);
     assert.equal(tab.heard(), true);
   });
 });
@@ -440,7 +441,7 @@ test('the names: Novie only when the server says so for this account, never from
 test('the shell shows her page only behind the switch, and asks her routes nothing without it', () => {
   const src = (p) => fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'v2', p), 'utf8');
   const shell = src('shell/AppShell.tsx');
-  assert.match(shell, /const novie = useFeature\('novieTab'\)\.on;\n\s*const plain = useSubroute\(\) === '';\n\s*if \(novie && plain\) return <NovieChat \/>;/);
+  assert.match(shell, /const novie = useNovieHome\(\);\n\s*const plain = useSubroute\(\) === '';\n\s*if \(novie\.on && plain\) return <NovieChat \/>;/);
   assert.equal(shell.match(/<NovieChat/g).length, 1);
   assert.match(shell, /const NovieChat = lazyNamed\(/, 'its code is not even fetched');
   const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(dir, e.name)) : [path.join(dir, e.name)]));

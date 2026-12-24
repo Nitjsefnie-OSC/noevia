@@ -66,6 +66,8 @@ async function walk(browser, size, scheme) {
   const { child, base } = await stub(true);
   const ctx = await browser.newContext({ viewport: { width: size.width, height: size.height }, colorScheme: scheme, isMobile: !!size.phone, hasTouch: !!(size.phone || size.touch), reducedMotion: 'reduce' });
   try {
+    // This script presses the button. What the page asks by itself has a script of its own (v2-novie-home.cjs).
+    await ctx.addInitScript(() => { Document.prototype.hasFocus = () => false; });
     await ctx.addInitScript((s) => { try { localStorage.setItem('noevia.v2.theme', JSON.stringify(s)); } catch { /* none */ } }, scheme);
     const page = await ctx.newPage();
     const wrong = [];
@@ -88,9 +90,10 @@ async function walk(browser, size, scheme) {
     if (!page.url().endsWith('#/agents')) await page.goto(`${base}/#/agents`);
     await page.locator('[data-novie-tab="locked"]').waitFor({ timeout: 20000 });
     await page.waitForTimeout(400);
-    check(await page.locator('.nt button').count() === 1, `${at}: locked: one button`);
+    check(await page.locator('.nt-middle button').count() === 1 && await page.locator('.nt-stop button').count() === 1, `${at}: locked: one button, and below it what stops the old tasks`);
     check(await page.locator('[data-novie-first]').isVisible(), `${at}: the sentence about the finger, before the first use`);
     if (!size.touch) check(/Novie/.test(await page.locator(size.phone ? '[data-phone-tab="agent"]' : '.slim-item').first().innerText()), `${at}: the tab is called Novie`);
+    check(await page.locator('.second-menu, main [data-menu-button]').count() === 0, `${at}: locked: no menu`);
     await fits('locked');
     await shot('1-locked');
     // Without a passkey on this device: still locked, in words.

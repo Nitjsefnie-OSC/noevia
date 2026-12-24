@@ -9,17 +9,30 @@ import { useEffect, useMemo, useSyncExternalStore } from 'react';
 import { apiFetch } from '../../shared/api';
 import { safeLocal } from '../../shared/safe-storage';
 import { registerNovieClearer } from './streaming-state';
+import { tellHer } from './novie-mood';
+import { stillOpening, takeOpening } from '../shell/novie-opening';
 
 const BASE = '/api/novie-tab';
 export const FIVE_MINUTES = 300_000;
 /** The door says something every 15 s. */
 export const QUIET_MS = 60_000;
+/**
+ * When his passkey is asked for: 'opening' (by itself, once, right after the app was loaded: shell/novie-opening.ts; everywhere else the button) or 'press' (only
+ * the button). This one line decides. The limits are Security's (Dec 24, 2026); "Allow once" never asks by itself.
+ */
+export type Asks = 'press' | 'opening';
+export const UNLOCK_ASKS: Asks = 'opening';
+/** After a No nothing asks by itself for an hour, a reload included. */
+const NO = 'noevia.v2.novieTab.no.';
+const AN_HOUR = 3_600_000;
+/** A browser that wants a press first refuses at once. Nobody says no that fast. */
+const AT_ONCE = 1000;
 const HEARD = 'noevia.v2.novieTab.heard.';
 const PAGE = 50;
 
-/** Why something did not work: the server's codes, `lost` for a line that broke or never came up, `cancelled` for a passkey window that was closed. */
+/** Why something did not work: the server's codes, `lost` for a line that broke or never came up, `cancelled` for a passkey window that was closed, `not_now` for one that was not opened. */
 export type Code = 'bad_request' | 'too_large' | 'locked' | 'touch_refused' | 'challenge_over' | 'not_found' | 'approval_over' | 'already_sent' | 'too_many'
-  | 'away' | 'door_failed' | 'lost' | 'update' | 'cancelled' | 'no_passkey';
+  | 'away' | 'door_failed' | 'lost' | 'update' | 'cancelled' | 'no_passkey' | 'not_now';
 export type Mood = 'awake' | 'answering' | 'asleep' | 'away';
 export type Outcome = 'once' | 'deny' | 'expired' | 'stopped';
 
@@ -27,7 +40,7 @@ export interface Card { run: string; request: string; generation: number; comman
 export type Line =
   | { kind: 'said'; id: string; who: 'him' | 'novie'; at: string; text: string; cut: boolean; pictures: number; result?: 'completed' | 'stopped' | 'failed' }
   | { kind: 'answered'; id: string; outcome: Outcome };
-export interface Live { run: string | null; text: string; aside: string; tool: string | null; asleepUntil: string | null; stopping: boolean; /** Read from her line; otherwise found again and asked after. */ attached: boolean }
+export interface Live { run: string | null; text: string; aside: string; tool: string | null; asleepUntil: string | null; stopping: boolean; /** She has begun to do something about his message, so she has read it. */ read: boolean; /** Read from her line; otherwise found again and asked after. */ attached: boolean }
 
 export interface NovieState {
   at: 'checking' | 'locked' | 'open' | 'unreachable';
@@ -59,6 +72,8 @@ export interface Deps {
   now: () => number;
   later: (fn: () => void, ms: number) => () => void;
   visible: () => boolean;
+  /** The moment right after loading: `take` is true once, `still` as long as it lasts, in view and with the focus. */
+  opening: { take: () => boolean; still: () => boolean };
 }
 
 const realDeps: Deps = {
@@ -68,6 +83,7 @@ const realDeps: Deps = {
   now: () => Date.now(),
   later: (fn, ms) => { const timer = setTimeout(fn, ms); return () => clearTimeout(timer); },
   visible: () => typeof document === 'undefined' || document.visibilityState === 'visible',
+  opening: { take: takeOpening, still: stillOpening },
 };
 
 class Refused extends Error {
@@ -85,7 +101,7 @@ const START: NovieState = {
   at: 'checking', why: null, mood: 'awake', wakes: null, lines: [], older: null, loadingOlder: false, live: null, card: null, cardEnds: 0, cardBusy: false, cardWhy: null,
   unlocking: false, unlockWhy: null, draft: '', note: null,
 };
-const newLive = (over: Partial<Live> = {}): Live => ({ run: null, text: '', aside: '', tool: null, asleepUntil: null, stopping: false, attached: true, ...over });
+const newLive = (over: Partial<Live> = {}): Live => ({ run: null, text: '', aside: '', tool: null, asleepUntil: null, stopping: false, read: false, attached: true, ...over });
 
 /** The events of a stream as the ordinary chat's are framed: `data: {...}` and an empty line. */
 export function* framesOf(buffer: { text: string }): Generator<Record<string, unknown>> {
@@ -110,19 +126,29 @@ export class NovieTab {
   /** The server's clock minus this device's. */
   private skew = 0;
   private readonly answered = new Set<string>();
+  /** Her door itself said "not unlocked", and no question of hers waits. */
+  private onlyLocked = false;
 
-  constructor(readonly userId: string, private readonly deps: Deps = realDeps) {}
+  constructor(readonly userId: string, private readonly deps: Deps = realDeps, readonly asks: Asks = UNLOCK_ASKS) {}
 
   subscribe = (fn: () => void): (() => void) => { this.listeners.add(fn); return () => { this.listeners.delete(fn); }; };
   snapshot = (): NovieState => this.state;
   private set(next: Partial<NovieState>): void {
     if (this.closed) return;
     this.state = { ...this.state, ...next };
+    this.tell();
     for (const fn of [...this.listeners]) fn();
   }
+  /** What the menus may know: only what is really known. */
+  private tell(): void {
+    const { at, mood, live } = this.state;
+    if (this.closed) { tellHer(null); return; }
+    tellHer({ at, mood: at !== 'open' || mood === 'away' ? null : mood === 'asleep' ? 'asleep' : 'awake', working: at === 'open' && !!live?.run, stop: this.stopHer });
+  }
+  private readonly stopHer = (): Promise<void> => this.stop();
 
   /** Forgets everything and reads no further (another account, a sign-out). She goes on by herself. */
-  close(): void { this.closed = true; this.stream?.abort(); this.stopPolling?.(); this.state = START; this.kept = null; }
+  close(): void { this.closed = true; this.stream?.abort(); this.stopPolling?.(); this.state = START; this.kept = null; this.tell(); }
 
   private async ask<T>(method: 'GET' | 'POST', path: string, body?: unknown): Promise<T> {
     let res: Response;
@@ -149,16 +175,20 @@ export class NovieTab {
       if (this.deps.now() - this.lastHeard > QUIET_MS) this.stream.abort();
       return;
     }
+    const opening = this.deps.opening.take() && this.asks === 'opening';
     await this.sync();
+    const no = Number(safeLocal.get(NO + this.userId));
+    if (opening && this.onlyLocked && this.state.at === 'locked' && !(no && Math.abs(this.deps.now() - no) < AN_HOUR) && this.deps.opening.still()) await this.unlock(true);
   }
 
   /** Asks how things are, and for what was said. `pending` is a message whose fate is not known. */
   private async sync(pending?: { id: string; text: string }): Promise<void> {
     this.stopPolling?.();
     this.stopPolling = null;
+    this.onlyLocked = false;
     try {
       const status = await this.ask<{ unlocked: boolean; novie?: Mood; wakes?: string | null; runs?: string[]; approval?: Card | null }>('GET', '/status');
-      if (!status.unlocked) { if (pending) this.giveBack(pending, 'locked'); this.lock(); return; }
+      if (!status.unlocked) { if (pending) this.giveBack(pending, 'locked'); if (status.approval) this.show(status.approval); this.lock(); this.onlyLocked = !this.state.card && !this.state.live; return; }
       const page = await this.ask<HistoryPage>('GET', `/history?limit=${PAGE}`);
       const lines = page.messages.map(said);
       // She has it when something runs, or when these words are there once more than before. Wrong the other way round only costs a second press: same id.
@@ -240,15 +270,27 @@ export class NovieTab {
     }
   }
 
-  async unlock(): Promise<void> {
+  /** `byItself`: nobody pressed (open() decides). It says nothing when the browser wants a press first: the button is there. */
+  async unlock(byItself = false): Promise<void> {
     if (this.state.unlocking) return;
     this.set({ unlocking: true, unlockWhy: null });
+    let shown = 0;
     try {
-      const answer = await this.touch(() => this.ask('POST', '/unlock', { step: 'begin' }));
+      const answer = await this.touch(async () => {
+        const asked = await this.ask<{ challenge_id: string; options: unknown }>('POST', '/unlock', { step: 'begin' });
+        if (this.closed || (byItself && !this.deps.opening.still())) throw new Refused('not_now');
+        shown = this.deps.now();
+        return asked;
+      });
       await this.ask('POST', '/unlock', { step: 'answer', ...answer });
       safeLocal.set(HEARD + this.userId, '1');
       if (this.stream) this.set({ at: 'open' }); else await this.sync();
-    } catch (e) { this.set({ unlockWhy: codeOf(e).code }); } finally { this.set({ unlocking: false }); }
+    } catch (e) {
+      const { code } = codeOf(e);
+      const browsers = byItself && code === 'cancelled' && this.deps.now() - shown < AT_ONCE;
+      if (!browsers && ['cancelled', 'no_passkey', 'touch_refused', 'challenge_over'].includes(code)) safeLocal.set(NO + this.userId, String(this.deps.now()));
+      this.set({ unlockWhy: browsers || code === 'not_now' ? null : code });
+    } finally { this.set({ unlocking: false }); }
   }
   /** Whether he has already been told about a finger asked for out of nowhere. */
   heard(): boolean { return safeLocal.get(HEARD + this.userId) === '1'; }
@@ -320,10 +362,10 @@ export class NovieTab {
     switch (e.event) {
       case 'accepted': heard.accepted = true; this.kept = null; this.set({ mood: 'answering', live: { ...live, run: String(e.run) } }); return;
       case 'asleep': this.set({ mood: 'asleep', wakes: String(e.until), live: { ...live, asleepUntil: String(e.until) } }); return;
-      case 'text': this.set({ mood: 'answering', live: { ...live, text: live.text + String(e.add), tool: null, asleepUntil: null } }); return;
-      case 'aside': this.set({ live: { ...live, aside: String(e.text), asleepUntil: null } }); return;
-      case 'tool': this.set({ live: { ...live, tool: e.state === 'started' ? String(e.name) : null, asleepUntil: null } }); return;
-      case 'approval': this.show(e as unknown as Card); return;
+      case 'text': this.set({ mood: 'answering', live: { ...live, text: live.text + String(e.add), read: true, tool: null, asleepUntil: null } }); return;
+      case 'aside': this.set({ live: { ...live, aside: String(e.text), read: true, asleepUntil: null } }); return;
+      case 'tool': this.set({ live: { ...live, tool: e.state === 'started' ? String(e.name) : null, read: true, asleepUntil: null } }); return;
+      case 'approval': this.set({ live: { ...live, read: true } }); this.show(e as unknown as Card); return;
       case 'approval_over': this.decided(String(e.request), e.result as Outcome); return;
       case 'reply': {
         const line: Line = { kind: 'said', id: `reply-${String(e.run)}`, who: 'novie', at: new Date(this.deps.now()).toISOString(), text: String(e.text), cut: e.cut === true, pictures: Number(e.pictures) || 0, result: e.result as 'completed' };

@@ -40,6 +40,8 @@ import { WorkflowsSurface } from './Workflows';
 import { MissionsPage } from './Missions';
 import { NativeWorkflowsSurface } from './NativeWorkflows';
 import { go, goPath, useHashParts, useSubroute } from '../shell/routes';
+import { useNovieHome } from '../shell/novie-home';
+import { ChannelsList } from '../shell/Rail';
 
 import { useAreas } from '../data/areas';
 import { useActiveTasks } from '../data/active-tasks';
@@ -743,6 +745,7 @@ function Inspector({ tab, onTab, runs, onSelectRun, remoteBrowser }: { tab: Insp
 
 /** The one agents page: write a task, see what needs you, what is running and what finished. Tasks and Access are plain pages one step away; there are no tabs. */
 export function AgentsSurface() {
+  const novie = useNovieHome().on;
   const t = useT();
   const sub = useSubroute();
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>('run');
@@ -793,14 +796,14 @@ export function AgentsSurface() {
 
   if (sub === 'tasks' || sub === 'access') {
     return (
-      <SurfaceLayout title={t('agents.title')} inspectorTitle={t('agents.console.run')} inspector={sub === 'tasks' ? inspector : undefined}>
+      <SurfaceLayout title={novie ? t('rail.hers.earlier') : t('agents.title')} inspectorTitle={t('agents.console.run')} inspector={sub === 'tasks' ? inspector : undefined}>
         <Column width="composer" className="flex flex-col gap-6 py-8">
           <Button variant="ghost" size="sm" className="self-start" onClick={() => go('agents')}>
-            <ArrowLeft /> {t('agents.home.backHome')}
+            <ArrowLeft /> {novie ? t('rail.hers.talk') : t('agents.home.backHome')}
           </Button>
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="font-display text-xl">{sub === 'tasks' ? t('agents.tab.tasks') : t('agents.access.page')}</h2>
-            {sub === 'tasks' && nativeWorkflows && flagsSettled && (
+            <h2 className="font-display text-xl">{sub === 'tasks' ? t(novie ? 'rail.hers.earlier' : 'agents.tab.tasks') : t('agents.access.page')}</h2>
+            {sub === 'tasks' && !novie && nativeWorkflows && flagsSettled && (
               <Button variant="ghost" size="sm" data-tasks-open-workflows="" onClick={() => go('agents', 'workflows')}>
                 <Workflow className="size-4" aria-hidden /> {t('agents.workflows.title')}
               </Button>
@@ -816,6 +819,8 @@ export function AgentsSurface() {
               onArchiveRun={backend.archiveRun}
             />
           ) : <AccessTab />}
+          {/* The old channels keep their texts and talks here until those have a new home. */}
+          {sub === 'tasks' && novie && live && <ChannelsList activeChannel={null} runs={backend.runs} onOpen={(name) => goPath('agents', 'channels', name)} />}
         </Column>
       </SurfaceLayout>
     );

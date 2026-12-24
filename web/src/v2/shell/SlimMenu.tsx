@@ -1,5 +1,6 @@
 import type { MouseEvent, ReactNode } from 'react';
 import { BookOpen, Bot, Code2, Hourglass, LayoutGrid, MessageCircle, Settings, type LucideIcon } from 'lucide-react';
+import { NovieSign } from '../components/NovieSign';
 import { useEngineStats } from '../data/engine-status';
 import { useQueueSize } from '../data/inference-queue';
 import { useT } from '../i18n';
@@ -7,6 +8,7 @@ import { formatCount } from '../i18n/format';
 import { surfaceLabel } from '../i18n/labels';
 import { MODE_LABEL, useAgentLabel } from './ModeSwitch';
 import type { ModeIntent } from './mode-intent';
+import { useNovieHome } from './novie-home';
 import '../i18n/chat';
 import '../i18n/common';
 import '../i18n/shell';
@@ -25,6 +27,7 @@ function Item({ entry, label, current, onPage, menuOpen, onPick, children }: {
   menuOpen?: boolean; onPick: (entry: MenuEntry) => void; children?: ReactNode;
 }) {
   const Icon = ICON[entry];
+  const hers = useNovieHome().on && entry === 'agent';
   return (
     // A real link, so a modified click opens the place in a new tab. A plain one goes there, or on the current entry slides its second menu out and back.
     <a
@@ -40,7 +43,7 @@ function Item({ entry, label, current, onPage, menuOpen, onPick, children }: {
         onPick(entry);
       }}
     >
-      <Icon className="i" strokeWidth={1.6} aria-hidden />
+      {hers ? <NovieSign /> : <Icon className="i" strokeWidth={1.6} aria-hidden />}
       <span>{label}</span>
       {children}
     </a>

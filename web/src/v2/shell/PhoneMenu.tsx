@@ -22,6 +22,8 @@ import './phone-menu.css';
 export interface PhonePlaces {
   projects: boolean;
   assistants: boolean;
+  /** Noevia is Novie's: that menu holds only what is hers, and Make sits in Chat's. */
+  novie: boolean;
   /** Whether there is an Agents tab: without one, Make sits in Chat's menu, and Novie's Place and her computer in Settings. */
   agents: boolean;
   /** Novie's Place, while it answers. */
@@ -49,14 +51,14 @@ export function PhoneMenu({ panel, mode, surface, open, mounted, rail, agentNav,
     <>
       {places.place && <RailRow icon={Waves} label={places.place.name} collapsed={false} active={places.place.open} onClick={() => { places.place?.go(); onClose(); }} />}
       {places.computer && <RailRow icon={Monitor} label={places.computer.name} collapsed={false} active={places.computer.open} onClick={() => { places.computer?.go(); onClose(); }} />}
-      {make}
+      {!places.novie && make}
     </>
   ) : mode === 'chat' ? (
     <>
       {/* The Projects section has its own way in; hidden in Settings > Layout, the page still has one here. */}
       {places.projects && !rail.some((r) => r.id === 'projects' && r.visible) && <RailRow icon={FolderKanban} label={surfaceLabel(t, 'projects')} collapsed={false} active={surface === 'projects'} onClick={() => to('projects')} />}
       {places.assistants && <RailRow icon={Users} label={surfaceLabel(t, 'assistants')} collapsed={false} active={surface === 'assistants'} onClick={() => to('assistants')} />}
-      {!places.agents && make}
+      {(!places.agents || places.novie) && make}
     </>
   ) : null;
   return (

@@ -6,6 +6,8 @@ import { buttonVariants } from '../components/ui/button';
 import { useAgentsAvailable } from '../data/agents-availability';
 import { AGENTS_CHANGED, announceAgentsChanged, fetchAgentsSettings, putAgentsSettings, stopAllAgents, type AgentsSettings } from '../data/agents-api';
 import { useT } from '../i18n';
+import { useHer } from '../data/novie-mood';
+import { useNovieHome } from './novie-home';
 import '../i18n/common';
 import '../i18n/shell';
 
@@ -20,7 +22,16 @@ export interface AgentStop {
   resume: () => void;
   /** The confirmation; render it once next to the control. */
   dialog: ReactNode;
+  /** What the two controls are called. */
+  names: { stop: string; resume: string };
 }
+
+/** Beside Novie what this stops is called tasks. While her talk is open, it stops her too; locked, the app doesn't know what she does, and says so. */
+const WORDS = {
+  agents: { stop: 'rail.agent.stop', resume: 'rail.agent.resume', title: 'rail.agent.stopTitle', body: 'rail.agent.stopBody', stopped: 'rail.agent.stopped', resumed: 'rail.agent.resumed' },
+  everything: { stop: 'rail.hers.stopAll', resume: 'rail.hers.resume', title: 'rail.hers.stopAllTitle', body: 'rail.hers.stopAllBody', stopped: 'rail.hers.stopped', resumed: 'rail.hers.resumed' },
+  novie: { stop: 'rail.hers.stop', resume: 'rail.hers.resume', title: 'rail.hers.stopTitle', body: 'rail.hers.stopBody', stopped: 'rail.hers.stopped', resumed: 'rail.hers.resumed' },
+} as const;
 
 /**
  * The global agent Stop, kept outside the customizable Agents layout (redesign 1G slice 07): Stop all cancels every running run of this
@@ -29,6 +40,8 @@ export interface AgentStop {
  */
 export function useAgentStop(): AgentStop {
   const t = useT();
+  const her = useHer();
+  const words = WORDS[!useNovieHome().on ? 'agents' : her.at === 'open' ? 'everything' : 'novie'];
   // Nothing is requested until the availability probe says the agents API answers for this account (no request that can only be a 404).
   const available = useAgentsAvailable();
   const [settings, setSettings] = useState<AgentsSettings | null>(null);
@@ -50,8 +63,9 @@ export function useAgentStop(): AgentStop {
   const stop = async () => {
     setBusy(true); setNote(null);
     try {
+      if (words === WORDS.everything && her.working) await her.stop?.();
       const { cancelled } = await stopAllAgents();
-      setNote({ tone: 'ok', text: t.plural('rail.agent.stopped', cancelled) });
+      setNote({ tone: 'ok', text: t.plural(words.stopped, cancelled) });
       announceAgentsChanged('shell');
     } catch { setNote({ tone: 'error', text: t('rail.agent.failed') }); } finally { setBusy(false); }
   };
@@ -59,7 +73,7 @@ export function useAgentStop(): AgentStop {
     setBusy(true); setNote(null);
     try {
       setSettings(await putAgentsSettings({ paused: false }));
-      setNote({ tone: 'ok', text: t('rail.agent.resumed') });
+      setNote({ tone: 'ok', text: t(words.resumed) });
       announceAgentsChanged('shell');
     } catch { setNote({ tone: 'error', text: t('rail.agent.failed') }); } finally { setBusy(false); }
   };
@@ -68,8 +82,8 @@ export function useAgentStop(): AgentStop {
     <AlertDialog open={confirm} onOpenChange={setConfirm}>
       <AlertDialogContent>
         <AlertDialogHeader>
-          <AlertDialogTitle>{t('rail.agent.stopTitle')}</AlertDialogTitle>
-          <AlertDialogDescription>{t('rail.agent.stopBody')}</AlertDialogDescription>
+          <AlertDialogTitle>{t(words.title)}</AlertDialogTitle>
+          <AlertDialogDescription>{t(words.body)}</AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
           <AlertDialogCancel>{t('common.cancel')}</AlertDialogCancel>
@@ -78,5 +92,5 @@ export function useAgentStop(): AgentStop {
       </AlertDialogContent>
     </AlertDialog>
   );
-  return { shown: settings !== null, paused: settings?.paused === true, busy, note, askStop: () => setConfirm(true), resume: () => void resume(), dialog };
+  return { shown: settings !== null, paused: settings?.paused === true, busy, note, askStop: () => setConfirm(true), resume: () => void resume(), dialog, names: { stop: t(words.stop), resume: t(words.resume) } };
 }
