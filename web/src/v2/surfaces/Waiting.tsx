@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { ChevronRight, ShieldAlert } from 'lucide-react';
 import { useActiveTasks } from '../data/active-tasks';
+import { useFeature } from '../data/features';
 import { useWaiting, WAITING_MS, waitingFrom } from '../data/waiting';
 import { actionName } from '../lib/code-tab-model';
 import { useVisibleInterval } from '../lib/poll';
@@ -32,9 +33,10 @@ export function WaitingSurface() {
   const mode = useModeIntent();
   const back = waitingFrom.get() || HOME[mode ?? 'classic'];
   const came = parseHash(back);
-  // Her tab carries her name; the tasks on this list are still the agents'.
+  // Where the tab is Novie, its menu calls the agents' tasks "Earlier tasks". They are not hers, so this list never says that something of Novie's waits.
   const agentLabel = useAgentLabel();
-  const places = [{ name: surfaceLabel(t, 'code'), read: code }, { name: surfaceLabel(t, 'agents'), read: agents }];
+  const hers = useFeature('novieTab').on;
+  const places = [{ name: surfaceLabel(t, 'code'), read: code }, { name: hers ? t('rail.hers.earlier') : surfaceLabel(t, 'agents'), read: agents }];
   const names = { code: places[0].name, agents: places[1].name };
   const items = [...code.items, ...agents.items];
   const unsure = places.some(({ read }) => read.failed || read.locked);

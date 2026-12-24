@@ -1106,8 +1106,7 @@ function HerList({ surface, nav, place, computer, extra }: { surface: Surface | 
   const parts = useHashParts();
   const onHers = surface === 'agents';
   const old = useAgentsAvailable();
-  const runs = useRecentRuns();
-  const waiting = (runs ?? []).filter((r) => r.state === 'needs-input').length;
+  const waiting = useWaiting().agents.items.length;
   return (
     <>
       {computer && <RailRow icon={Monitor} label={computer.name} collapsed={false} active={computer.open} onClick={computer.go} />}

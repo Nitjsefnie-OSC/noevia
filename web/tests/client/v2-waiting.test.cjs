@@ -193,6 +193,17 @@ test('each account is asked only for what it has: a member only for agents, and 
   });
 });
 
+test('where the tab is Novie the list uses the name of her menu, never hers, and the menu shows the same number', async () => {
+  await shell(world({ flags: { codeHarness: true, agents: true, novieTab: true } }), { hash: '#/agents' }, async (d) => {
+    const earlier = await d.waitFor(() => d.byText('nav[data-rail-mode="agents"] button', 'Earlier tasks'), { what: 'the row' });
+    assert.equal(earlier.querySelector('.badge').textContent, '1');
+    await d.goTo('#/waiting');
+    assert.equal(d.q('[data-waiting-item="agents/r1"] .waiting-about').textContent, 'Earlier tasks');
+    assert.match(page(d).textContent, /Only Code and Earlier tasks are on this list/);
+    assert.doesNotMatch(page(d).textContent, /Novie|Agents/);
+  });
+});
+
 test('more code tasks than the server lists: the page says that one may be missing', async () => {
   await shell(world({ total: 140 }), { hash: '#/waiting' }, async (d) => { assert.match(page(d).textContent, /Showing 1 of 140 active tasks/); });
 });
