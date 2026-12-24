@@ -109,9 +109,8 @@ mod tests {
         let one = call(r#"{"content":[{"type":"diff","path":"a","oldText":"a","newText":"b"}]}"#);
         let end = call(r#"{"content":[{"type":"text","text":"ok"}]}"#);
         assert_eq!(of_call(&end, Some(&one)), size(1, Some(2)));
-        let two = call(
-            r#"{"content":[{"type":"diff","path":"a","oldText":"a\nb","newText":"c\nd"}]}"#,
-        );
+        let two =
+            call(r#"{"content":[{"type":"diff","path":"a","oldText":"a\nb","newText":"c\nd"}]}"#);
         assert_eq!(of_call(&two, Some(&one)), size(1, Some(4)));
     }
 
@@ -119,7 +118,10 @@ mod tests {
     fn what_is_not_known_is_not_there() {
         assert_eq!(of_call(&call("{}"), None), None);
         assert_eq!(
-            of_call(&call(r#"{"content":[{"type":"text","text":"+1 -1"}]}"#), None),
+            of_call(
+                &call(r#"{"content":[{"type":"text","text":"+1 -1"}]}"#),
+                None
+            ),
             None
         );
         let no_text = call(
@@ -127,7 +129,13 @@ mod tests {
         );
         assert_eq!(of_call(&no_text, None), size(2, None));
         let many = |c: &str| (0..2100).map(|n| format!("{c}{n}\n")).collect::<String>();
-        assert_eq!(changed_lines(&many("a"), &many("b"), &mut { MAX_CELLS }), None);
-        assert_eq!(changed_lines(&many("a"), &many("a"), &mut { MAX_CELLS }), Some(0));
+        assert_eq!(
+            changed_lines(&many("a"), &many("b"), &mut { MAX_CELLS }),
+            None
+        );
+        assert_eq!(
+            changed_lines(&many("a"), &many("a"), &mut { MAX_CELLS }),
+            Some(0)
+        );
     }
 }
