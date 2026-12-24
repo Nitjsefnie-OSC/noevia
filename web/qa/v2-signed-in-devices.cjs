@@ -39,6 +39,8 @@ async function run(browser, port, { mode, width, height, scheme, locale = 'en-GB
     const others = p.locator('[data-sign-out-others]');
     // The page scrolls itself to the linked group first.
     await p.waitForTimeout(1500);
+    // It holds that place until the person scrolls; this script's own scrolling doesn't count as that.
+    await p.evaluate(() => window.dispatchEvent(new Event('wheel')));
     await others.scrollIntoViewIfNeeded();
     await settle();
     const names = await p.locator('[data-device-name]').allTextContents();

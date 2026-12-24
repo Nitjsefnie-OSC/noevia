@@ -104,7 +104,7 @@ export function SignedInDevices({ sessions, onSignOut, onEnd, reload }: {
     <Section title={t('settings.devices.title')}>
       <ul className="flex flex-col gap-3">
         {thisDevice && <DeviceRow key={thisDevice.id} session={thisDevice} isThis onSignOut={onSignOut} />}
-        {others.slice(0, othersShown).map((s) => <DeviceRow key={s.id} session={s} onSignOut={() => onEnd(s.id)} />)}
+        {others.slice(0, othersShown).map((s) => <DeviceRow key={s.id} session={s} onSignOut={() => { setResult(null); onEnd(s.id); }} />)}
       </ul>
       {others.length > OTHERS_FIRST && (
         <>
@@ -125,7 +125,7 @@ export function SignedInDevices({ sessions, onSignOut, onEnd, reload }: {
               <AlertDialogTitle>{t('settings.devices.othersAsk')}</AlertDialogTitle>
               <AlertDialogDescription>{t('settings.devices.othersBody')}</AlertDialogDescription>
             </AlertDialogHeader>
-            <p className="text-sm text-fg-muted">{t('settings.devices.othersKeeps')}</p>
+            <p className="text-sm text-fg-muted">{t('settings.devices.othersKeeps')} {t('settings.devices.othersLost', { page: t('settings.cat.accountsAi') })}</p>
             <AlertDialogFooter className="flex-wrap">
               <AlertDialogCancel>{t('common.cancel')}</AlertDialogCancel>
               <AlertDialogAction className={buttonVariants({ variant: 'destructive' })} onClick={() => void endOthers()}>{t('settings.devices.othersConfirm')}</AlertDialogAction>
