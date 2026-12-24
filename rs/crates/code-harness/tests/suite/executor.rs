@@ -12,6 +12,7 @@
     clippy::panic
 )]
 
+use crate::added::without_added;
 use code_acp::Transport;
 use code_harness::executor::{
     engine_host, Approvals, Deps, Egress, Engine, Executor, Fail, Jobs, Lease, StartRequest,
@@ -530,7 +531,7 @@ fn replay_capturing(
         let journal: Vec<JValue> = rows
             .unwrap()
             .lines()
-            .map(|l| norm(&wtf16::parse(l).unwrap(), &tree, &b))
+            .map(|l| norm(&without_added(&wtf16::parse(l).unwrap()), &tree, &b))
             .collect();
         if std::env::var("QA_SHOW").is_ok() {
             for r in &journal {
@@ -563,7 +564,7 @@ fn replay_capturing(
         );
         let asked = JValue::Arr(approvals.asked.lock().unwrap().clone());
         assert_eq!(
-            text(&norm(&asked, &tree, &b)),
+            text(&norm(&without_added(&asked), &tree, &b)),
             text(sc.get("asked")),
             "{name}: approval cards"
         );

@@ -11,6 +11,7 @@
     clippy::panic
 )]
 
+use crate::added::without_added;
 use code_acp::Transport;
 use code_harness::executor::StartRequest;
 use code_harness::executor::{Approvals, Deps, Egress, Engine, Executor, Fail, Jobs};
@@ -248,6 +249,18 @@ fn sandbox(
                     .unwrap();
                 git(Path::new(&tree), &["add", "NEW.md"]);
                 git(Path::new(&tree), &["commit", "-qm", "QA change"]);
+            } else if let Some(n) = step.get("files").as_num() {
+                let tree = lines
+                    .iter()
+                    .map(|l| wtf16::parse(l).unwrap())
+                    .find(|m| m.get("method").as_str() == Some("session/new"))
+                    .map(|m| m.get("params").get("cwd").as_str().unwrap().to_string())
+                    .unwrap();
+                for i in 0..n as usize {
+                    fs::write(Path::new(&tree).join(format!("qa-{i}.txt")), "qa\n").unwrap();
+                }
+                git(Path::new(&tree), &["add", "."]);
+                git(Path::new(&tree), &["commit", "-qm", "QA files"]);
             } else if step.get("lock").as_bool() == Some(true) {
                 let tree = lines
                     .iter()
@@ -290,7 +303,11 @@ fn replay(name: &str, sc: &JValue) {
     let ran = run(name, sc);
     let (tree, b) = (ran.tree.clone(), ran.base.clone());
     let same = |what: &str, got: JValue, want: &JValue| {
-        assert_eq!(text(&norm(&got, &tree, &b)), text(want), "{name}: {what}");
+        assert_eq!(
+            text(&norm(&without_added(&got), &tree, &b)),
+            text(want),
+            "{name}: {what}"
+        );
     };
     same("started", ran.started.clone(), sc.get("started"));
     let JValue::Arr(want) = sc.get("journal") else {
@@ -373,7 +390,7 @@ fn run(name: &str, sc: &JValue) -> Ran {
     let sink = logs.clone();
     let jobs = Arc::new(StoreJobs(store));
     let executor = Executor::new(Deps {
-            turn_times: None,
+        turn_times: None,
         jobs: jobs.clone(),
         workspaces,
         egress: sc
@@ -560,6 +577,64 @@ fn run_request(extra: &[&str]) -> Ran {
         ]),
     );
     run("run-requested", &sc)
+}
+
+/// noevia#4607: the review card lists 200 files at most; it says when that is not all of them.
+#[test]
+fn the_review_card_says_when_its_files_are_not_all() {
+    let f = wtf16::parse(&fs::read_to_string(FIXTURE).unwrap()).unwrap();
+    // NEW.md is the change's other file.
+    for (files, listed, cut) in [(0.0, 1, false), (199.0, 200, false), (200.0, 200, true)] {
+        let mut sc = f.get("scenarios").get("approved-and-accepted").clone();
+        let JValue::Obj(items) = &mut sc else {
+            panic!()
+        };
+        let Some((_, JValue::Arr(script))) = items.iter_mut().find(|(k, _)| k == "script") else {
+            panic!()
+        };
+        let at = script
+            .iter()
+            .position(|st| st.get("commit").as_bool() == Some(true))
+            .unwrap();
+        if files > 0.0 {
+            script.insert(at + 1, JValue::obj([("files", JValue::Num(files))]));
+        }
+        let ran = run("many-files", &sc);
+        let card = row(&ran, "approval.requested").get("data");
+        let JValue::Arr(shown) = card.get("arguments").get("files") else {
+            panic!("{}", text(card))
+        };
+        assert_eq!(shown.len(), listed, "{files}");
+        assert_eq!(*card.get("filesCut"), JValue::Bool(cut), "{files}");
+        let JValue::Arr(asked) = &ran.asked else {
+            panic!()
+        };
+        assert_eq!(
+            text(&asked[0]),
+            text(card),
+            "the person's card is the journal's"
+        );
+    }
+}
+
+/// noevia#4607: a change nobody could read lists no file, and does not pass for an empty one.
+#[test]
+fn the_review_card_of_an_unread_change_says_its_files_are_missing() {
+    let f = wtf16::parse(&fs::read_to_string(FIXTURE).unwrap()).unwrap();
+    let JValue::Obj(all) = f.get("scenarios") else {
+        panic!()
+    };
+    // Both list no file; only the first one hides something.
+    for (name, cut) in [
+        ("release-failed", true),
+        ("nothing-changed-card-timeout", false),
+    ] {
+        let (_, sc) = all.iter().find(|(n, _)| n == name).unwrap();
+        let ran = run(name, sc);
+        let card = row(&ran, "approval.requested").get("data");
+        assert_eq!(text(card.get("arguments").get("files")), "[]", "{name}");
+        assert_eq!(*card.get("filesCut"), JValue::Bool(cut), "{name}");
+    }
 }
 
 fn row<'a>(ran: &'a Ran, kind: &str) -> &'a JValue {
