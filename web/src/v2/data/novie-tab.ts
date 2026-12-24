@@ -502,7 +502,7 @@ export class NovieTab {
           if (this.kept?.id === talk.id) this.kept = null;
           arrived();
         }
-        this.heard(talk, e);
+        this.lineSays(talk, e);
       });
       if (!ended) throw new Refused('lost');
     } catch (e) { failure = codeOf(e); }
@@ -514,7 +514,7 @@ export class NovieTab {
   }
 
   /** Something on the line of one message. Before its turn it is kept; that there is something at all can mean that the turn has come. */
-  private heard(talk: Talk, e: Record<string, unknown>): void {
+  private lineSays(talk: Talk, e: Record<string, unknown>): void {
     if (e.event === 'alive') return;
     if (talk.taking && e.event === 'reply' && e.result === 'stopped' && !String(e.text).trim()) { talk.unread = true; return; }
     if (talk === this.now) { this.hear(e); return; }
