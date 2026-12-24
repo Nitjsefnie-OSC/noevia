@@ -12,7 +12,7 @@ import { AccountChangedScreen, LinkWhileSignedInScreen } from '../shell/GetIn';
 import { StartupMark } from '../shell/StartupMark';
 import { signInWithPasskey } from './passkeys';
 import { setCodeActor } from '../../shared/code/api';
-import { clearChatStreams } from './streaming-state';
+import { clearChatStreams, signedInAs } from './streaming-state';
 import { readSetupState } from './setup-api';
 import { modeForUser, type WizardMode } from '../lib/setup-core';
 
@@ -139,7 +139,7 @@ export function SessionGate({ signIn, guided, children }: { signIn: (props: Sign
       if (phaseKind.current === 'signed-out' || phaseKind.current === 'mfa') return;
       // The session is gone, so what this account typed or opened must not wait on the device for the next person (as signing out does).
       clearDeviceState();
-      clearChatStreams();
+      clearChatStreams('ran-out');
       setPhase({ kind: 'signed-out', error: t('auth.session.ended') });
     };
     // #1643: another tab signed in as someone else. Nothing of this tab's account stays on screen while the page reloads; if the
@@ -269,6 +269,6 @@ export function SessionGate({ signIn, guided, children }: { signIn: (props: Sign
  *  and clears any background chat streams when the signed-in account tree unmounts or switches users. */
 function CodeActor({ admin, userId }: { admin: boolean; userId: string }) {
   useEffect(() => { setCodeActor(admin); return () => setCodeActor(false); }, [admin]);
-  useEffect(() => () => clearChatStreams(), [userId]);
+  useEffect(() => { signedInAs(userId); return () => clearChatStreams('unmounted'); }, [userId]);
   return null;
 }

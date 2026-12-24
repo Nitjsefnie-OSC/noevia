@@ -1,48 +1,62 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useContext, useEffect, useState } from 'react';
 import { PLANNER_PREPARATION, type CodeAction, type CodeState } from '../../shared/code/api';
 import { effectivePreparationId, offeredPreparations } from '../../shared/code-panel-copy';
 import { domainList, needsDomains, needsNetwork } from '../lib/code-tab-model';
+import { readPref, writePref } from '../lib/persist';
+import { AGAIN, useVisibleInterval } from '../lib/poll';
+import { HeldHash } from '../shell/routes';
 import { useDraft } from './chat-draft';
 import type { CodeProject } from './code-project';
 import { fetchNovieDiary } from './novie-diary';
+import { SessionContext } from './session';
 
-/** What the box holds and what is sent from it. No look: surfaces/CodeBox.tsx draws it. The draft is the project's, so it outlives a question that takes the box's place. */
+/** What he chose for tasks in one project, kept on this device for his account. A choice he never made is absent and follows the server's default. */
+interface Choices { repository?: string; harness?: string; preparation?: string; readPlan?: boolean; capabilities?: CodeAction[]; domains?: string }
+
+/** Only what the server still offers comes back from the device: a permission that is not in its list is never sent. */
+function kept(value: unknown): Choices {
+  const v = (value && typeof value === 'object' && !Array.isArray(value) ? value : {}) as Record<string, unknown>;
+  const text = (k: string) => (typeof v[k] === 'string' ? (v[k] as string) : undefined);
+  return { repository: text('repository'), harness: text('harness'), preparation: text('preparation'), domains: text('domains'), readPlan: typeof v.readPlan === 'boolean' ? v.readPlan : undefined,
+    capabilities: Array.isArray(v.capabilities) ? v.capabilities.filter((x): x is CodeAction => typeof x === 'string') : undefined };
+}
+
+/** What the box holds and what is sent from it. No look: surfaces/CodeBox.tsx and CodeChoices.tsx draw it. The draft is the project's, so it outlives a question that takes the box's place. */
 export function useCodeForm(projectId: string, state: CodeState, code: CodeProject, onStarted: (taskId: string) => void) {
   const draft = useDraft(`code-${projectId}`);
-  const [repository, setRepository] = useState(state.repositories[0]?.id ?? '');
-  const [capabilities, setCapabilities] = useState<CodeAction[]>(state.defaultCapabilities ?? []);
-  const [domains, setDomains] = useState('');
-  const [harness, setHarness] = useState(state.harnesses[0]?.id ?? '');
-  const [preparation, setPreparation] = useState('direct');
-  const [reviewPlan, setReviewPlan] = useState(true);
+  const user = useContext(SessionContext)?.user.id ?? '';
+  const key = `codeChoices.${user}.${projectId}`;
+  const [choices, setChoices] = useState<Choices>(() => kept(readPref<unknown>(key, null)));
+  const choose = (patch: Choices) => { const next = { ...choices, ...patch }; setChoices(next); writePref(key, next); };
   const [pausedNow, setPausedNow] = useState(false);
-  // Asked once per page: with the Diary open to Novie the server starts no task, and the reason belongs here before anything is typed.
-  useEffect(() => {
-    let live = true;
-    fetchNovieDiary().then((d) => { if (live) setPausedNow(d.jobsPaused); }, () => undefined);
-    return () => { live = false; };
-  }, []);
+  // With the Diary open to Novie the server starts no task, and the reason belongs here before anything is typed. Asked when the page opens, on coming back from
+  // Settings (where the switch is), when the project's own answers change about it, and again while it is so.
+  const under = useContext(HeldHash) !== null;
+  const ask = useCallback(() => fetchNovieDiary().then((d) => setPausedNow(d.jobsPaused), () => undefined), []);
+  useEffect(() => { if (!under) void ask(); }, [under, code.paused, ask]);
+  useVisibleInterval(pausedNow, ask, AGAIN.ms);
   const online = state.network === true;
   const offered = offeredPreparations(state.promptPreparation);
-  const prep = effectivePreparationId(offered, preparation);
-  const noRepositories = state.repositories.length === 0;
-  const noHarnesses = state.harnesses.length === 0;
-  const activeHarness = state.harnesses.some((h) => h.id === harness) ? harness : (state.harnesses[0]?.id ?? '');
+  const preparation = effectivePreparationId(offered, choices.preparation ?? 'direct');
+  const readPlan = choices.readPlan ?? true;
+  const domains = choices.domains ?? '';
+  const capabilities = (choices.capabilities ?? state.defaultCapabilities ?? []).filter((a) => state.capabilities.includes(a));
+  const repository = state.repositories.some((r) => r.id === choices.repository) ? choices.repository! : state.repositories[0]?.id ?? '';
+  const harness = state.harnesses.some((h) => h.id === choices.harness) ? choices.harness! : state.harnesses[0]?.id ?? '';
   const held = code.running || !!code.busy;
-  const ready = !!draft.text.trim() && !!repository && !noHarnesses && !held;
+  const ready = !!draft.text.trim() && !!repository && !!harness && !held;
   const start = async () => {
     if (!ready) return;
     const id = await code.start({
-      repository, prompt: draft.text, capabilities: capabilities.filter((a) => online || !needsNetwork(a)), harness: activeHarness, promptPreparation: prep,
-      ...(prep === PLANNER_PREPARATION && reviewPlan ? { approvePlan: true } : {}), domains: domainList(domains),
+      repository, prompt: draft.text, capabilities: capabilities.filter((a) => online || !needsNetwork(a)), harness, promptPreparation: preparation,
+      ...(preparation === PLANNER_PREPARATION && readPlan ? { approvePlan: true } : {}), domains: domainList(domains),
     });
     if (id) { draft.clear(); onStarted(id); }
   };
   return {
-    text: draft.text, setText: draft.setText, repository, setRepository, capabilities, domains, setDomains, harness: activeHarness, setHarness, preparation: prep, setPreparation, reviewPlan, setReviewPlan,
-    toggle: (a: CodeAction) => setCapabilities((list) => (list.includes(a) ? list.filter((x) => x !== a) : [...list, a])),
-    paused: pausedNow || code.paused, online, offered, noRepositories, noHarnesses, held, ready, start,
-    asksSites: needsDomains(state, capabilities), sitesNamed: online && needsDomains(state, capabilities) && domainList(domains).length > 0,
+    text: draft.text, setText: draft.setText, choose, repository, harness, preparation, readPlan, capabilities, domains, online, offered, held, ready, start,
+    toggle: (a: CodeAction) => choose({ capabilities: capabilities.includes(a) ? capabilities.filter((x) => x !== a) : [...capabilities, a] }),
+    paused: pausedNow || code.paused, noRepositories: state.repositories.length === 0, noHarnesses: state.harnesses.length === 0, asksSites: needsDomains(state, capabilities),
   };
 }
 export type CodeForm = ReturnType<typeof useCodeForm>;

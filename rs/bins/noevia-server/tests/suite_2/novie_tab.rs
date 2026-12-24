@@ -1,0 +1,1418 @@
+//! `/api/novie-tab/*` (novie_tab.rs) against the made-up door (`rs/contracts/novie-door/made-up-door.cjs`): who gets in,
+//! what the door hears, what a page is told, and that nothing said here is left anywhere. Synthetic accounts and words.
+//! In place of `ssh` the app finds a script in its `PATH` that writes its arguments down and asks the made-up door.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic
+)]
+
+use super::workspace_proxy::{hex, seed, A, ADMIN, MEMBER};
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine as _;
+use bytes::Bytes;
+use http_body_util::{BodyExt, Full};
+use hyper::body::Incoming;
+use hyper::{Request, Response};
+use noevia_server::config::Config;
+use noevia_server::serve::{serve, Limits};
+use serde_json::{json, Value};
+use server_store::rusqlite::Connection;
+use std::collections::{BTreeSet, HashMap};
+use std::io::{BufRead, Read, Write};
+use std::net::SocketAddr;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::Duration;
+use tokio::net::{TcpListener, TcpStream};
+
+const EXAMPLES: &str = include_str!("../../../../contracts/novie-door/examples.v1.json");
+const OURS: &str = "http://127.0.0.1:18021";
+/// The site the app's own passkeys are for: the host of its address.
+const SITE: &str = "127.0.0.1";
+const C: &str = "cccccccc-cccc-cccc-cccc-cccccccccccc";
+const OTHER_ADMIN: &str = "cowork_session=other-admin-token; cowork_csrf=csrf";
+const MARKER: &str = "MARKERword";
+const DOORS_MARKER: &str = "MARKER-not-for-the-app";
+/// The app's old shared token: it acts as the oldest administrator, who is him.
+const SHARED: &str = "Bearer qa-shared-token-0123456789";
+const UUID: &str = "e2b1c3d4-2222-4a5b-8c6d-7e8f9a0b1c04";
+
+struct Door {
+    dir: tempfile::TempDir,
+    process: Child,
+}
+
+impl Drop for Door {
+    fn drop(&mut self) {
+        let _ = self.process.kill();
+        let _ = self.process.wait();
+    }
+}
+
+impl Door {
+    fn open() -> Door {
+        let node = std::env::var_os("PATH")
+            .and_then(|p| {
+                std::env::split_paths(&p)
+                    .map(|d| d.join("node"))
+                    .find(|f| f.exists())
+            })
+            .expect("these tests need node");
+        let program = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../contracts/novie-door/made-up-door.cjs");
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        let (socket, args) = (dir.path().join("s"), dir.path().join("args"));
+        let ssh = format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> {}\nexec {} {} --ask {}\n",
+            args.display(),
+            node.display(),
+            program.display(),
+            socket.display()
+        );
+        write(&bin.join("ssh"), &ssh, 0o700);
+        write(
+            &dir.path().join("key"),
+            "-----BEGIN OPENSSH PRIVATE KEY-----\nmade up\n",
+            0o400,
+        );
+        write(
+            &dir.path().join("host"),
+            &format!("novie-door ssh-ed25519 {}\n", "MadeUp".repeat(11)),
+            0o444,
+        );
+        let mut process = Command::new(&node)
+            .arg(&program)
+            .arg("--serve")
+            .arg(&socket)
+            .args([SITE, OURS])
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut ready = String::new();
+        std::io::BufReader::new(process.stdout.take().unwrap())
+            .read_line(&mut ready)
+            .unwrap();
+        assert_eq!(ready, "ready\n");
+        Door { dir, process }
+    }
+
+    /// What only a test may ask the made-up door.
+    fn test(&self, ask: Value) -> Value {
+        let mut s = std::os::unix::net::UnixStream::connect(self.dir.path().join("s")).unwrap();
+        s.write_all(format!("{ask}\n").as_bytes()).unwrap();
+        let mut said = String::new();
+        s.read_to_string(&mut said).unwrap();
+        serde_json::from_str(&said).unwrap()
+    }
+
+    fn heard(&self) -> Vec<Value> {
+        self.test(json!({"test": "heard"}))["heard"]
+            .as_array()
+            .unwrap()
+            .clone()
+    }
+
+    fn set(&self, what: Value) {
+        let mut ask = json!({"test": "set"});
+        ask.as_object_mut()
+            .unwrap()
+            .extend(what.as_object().unwrap().clone());
+        self.test(ask);
+    }
+
+    fn touch(&self, challenge: &Value) -> Value {
+        self.test(json!({"test": "touch", "options": challenge["options"]}))
+    }
+
+    fn settings(&self) -> HashMap<&'static str, String> {
+        let at = |name: &str| self.dir.path().join(name).display().to_string();
+        HashMap::from([
+            ("NOEVIA_NOVIE_TAB", "1".into()),
+            ("NOEVIA_NOVIE_TAB_ACCOUNT", A.into()),
+            ("NOEVIA_NOVIE_TAB_DOOR", "novie@127.0.0.1:2222".into()),
+            ("NOEVIA_NOVIE_TAB_KEY_FILE", at("key")),
+            ("NOEVIA_NOVIE_TAB_HOST_KEY_FILE", at("host")),
+            ("NOEVIA_NOVIE_TAB_SILENCE_MS", "1500".into()),
+            ("PATH", at("bin")),
+        ])
+    }
+}
+
+fn write(path: &Path, text: &str, mode: u32) {
+    std::fs::write(path, text).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+}
+
+fn accounts(dir: &Path) {
+    seed(dir);
+    let db = Connection::open(dir.join("cowork.db")).unwrap();
+    let now = noevia_server::identity::now_ms();
+    let later = now + 86_400_000;
+    db.execute(
+        "INSERT INTO users(id,username,username_norm,display_name,role,password_hash,webauthn_user_id,created_at,updated_at) VALUES(?1,?1,?1,'Synthetic','admin','x',?1,1,1)",
+        [C],
+    )
+    .unwrap();
+    db.execute("UPDATE users SET created_at=0 WHERE id=?1", [A])
+        .unwrap();
+    for (token, user) in [("other-admin-token", C), ("second-session", A)] {
+        db.execute(
+            "INSERT INTO sessions VALUES(?1,?2,?3,?4,?4,?5,'ua','127.0.0.1')",
+            (hex(token), user, hex("csrf"), now, later),
+        )
+        .unwrap();
+    }
+    db.execute(
+        "INSERT INTO device_grants VALUES('qa-dev',?1,'Phone',?2,?2,?3,'127.0.0.1','ua')",
+        (A, now, later),
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO device_tokens VALUES(?1,'qa-dev','access',?2,?3,NULL,NULL)",
+        (hex("nva_qa-device"), now, later),
+    )
+    .unwrap();
+}
+
+fn environment(data: &Path, door: Option<&Door>) -> HashMap<&'static str, String> {
+    let mut env: HashMap<&str, String> = HashMap::from([
+        ("NOEVIA_LEGACY_UPSTREAM", "http://127.0.0.1:9".into()),
+        ("UI_PORT", "1".into()),
+        ("UI_DATA_DIR", data.display().to_string()),
+        ("NOEVIA_WEB_DIST", data.join("dist").display().to_string()),
+        ("PUBLIC_ORIGIN", OURS.into()),
+        ("LEGACY_AUTH_COMPAT", "true".into()),
+        ("UI_AUTH_TOKEN", SHARED.replace("Bearer ", "")),
+        ("NOEVIA_HERMES_DIARY_BRIDGE", "1".into()),
+        ("NOEVIA_HERMES_DIARY_ALLOW_LOOPBACK", "1".into()),
+        ("NOEVIA_HERMES_DIARY_ALLOWED_IPS", "127.0.0.1".into()),
+    ]);
+    if let Some(door) = door {
+        env.extend(door.settings());
+    }
+    env
+}
+
+async fn front(data: &Path, door: Option<&Door>) -> SocketAddr {
+    front_of(environment(data, door)).await
+}
+
+async fn front_of(env: HashMap<&'static str, String>) -> SocketAddr {
+    let app = noevia_server::App::new(Config::from_lookup(|k| env.get(k).cloned()).unwrap());
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(serve(
+        listener,
+        app,
+        Limits::default(),
+        std::future::pending(),
+    ));
+    addr
+}
+
+type Headers<'a> = Vec<(&'a str, &'a str)>;
+
+struct Said {
+    status: u16,
+    headers: Vec<(String, String)>,
+    text: String,
+}
+
+impl Said {
+    fn json(&self) -> Value {
+        serde_json::from_str(&self.text).unwrap_or_else(|_| panic!("{} {}", self.status, self.text))
+    }
+    fn cookies(&self) -> Vec<&str> {
+        self.headers
+            .iter()
+            .filter(|(k, _)| k == "set-cookie")
+            .map(|(_, v)| v.as_str())
+            .collect()
+    }
+    /// Without what differs from one call to the next.
+    fn same(&self) -> (u16, Vec<(String, String)>, String) {
+        let mut headers = self.headers.clone();
+        headers.retain(|(k, _)| k != "date");
+        headers.sort();
+        (self.status, headers, self.text.clone())
+    }
+}
+
+async fn start(
+    at: SocketAddr,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: &str,
+) -> Response<Incoming> {
+    let stream = TcpStream::connect(at).await.unwrap();
+    let (mut send, conn) =
+        hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(stream))
+            .await
+            .unwrap();
+    tokio::spawn(conn);
+    let mut b = Request::builder()
+        .method(method)
+        .uri(path)
+        .header("host", "front.test");
+    for (k, v) in headers {
+        b = b.header(*k, *v);
+    }
+    let req = b
+        .body(Full::new(Bytes::copy_from_slice(body.as_bytes())))
+        .unwrap();
+    send.send_request(req).await.unwrap()
+}
+
+async fn call(
+    at: SocketAddr,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: &str,
+) -> Said {
+    let all = async {
+        let res = start(at, method, path, headers, body).await;
+        let (status, headers) = (res.status().as_u16(), res.headers().clone());
+        let bytes = res.into_body().collect().await.unwrap().to_bytes();
+        Said {
+            status,
+            headers: headers
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_str().unwrap().to_owned()))
+                .collect(),
+            text: String::from_utf8_lossy(&bytes).into_owned(),
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(20), all)
+        .await
+        .unwrap_or_else(|_| panic!("no answer to {method} {path}"))
+}
+
+/// His browser: his session, and her unlock once he has it.
+struct Him {
+    at: SocketAddr,
+    cookie: String,
+}
+
+impl Him {
+    fn new(at: SocketAddr) -> Him {
+        Him {
+            at,
+            cookie: ADMIN.into(),
+        }
+    }
+    fn headers(&self) -> Headers<'_> {
+        vec![
+            ("cookie", &self.cookie),
+            ("origin", OURS),
+            ("x-csrf-token", "csrf"),
+            ("sec-fetch-site", "same-origin"),
+        ]
+    }
+    async fn get(&self, path: &str) -> Said {
+        call(
+            self.at,
+            "GET",
+            &format!("/api/novie-tab{path}"),
+            &self.headers(),
+            "",
+        )
+        .await
+    }
+    async fn post(&self, path: &str, body: Value) -> Said {
+        self.post_text(path, &body.to_string()).await
+    }
+    async fn post_text(&self, path: &str, body: &str) -> Said {
+        call(
+            self.at,
+            "POST",
+            &format!("/api/novie-tab{path}"),
+            &self.headers(),
+            body,
+        )
+        .await
+    }
+    async fn unlock(&mut self, door: &Door) {
+        let asked = self.post("/unlock", json!({"step": "begin"})).await.json();
+        let answer = json!({"step": "answer", "challenge_id": asked["challenge_id"], "credential": door.touch(&asked)});
+        let said = self.post("/unlock", answer).await;
+        assert_eq!(said.status, 200, "{}", said.text);
+        self.keep(&said);
+    }
+    fn keep(&mut self, said: &Said) {
+        let first = said.cookies()[0].split(';').next().unwrap().to_owned();
+        self.cookie = format!("{ADMIN}; {first}");
+    }
+    async fn say(&self, text: &str) -> Vec<Value> {
+        let said = self
+            .post("/send", json!({"message_id": uuid(), "text": text}))
+            .await;
+        assert_eq!(said.status, 200, "{}", said.text);
+        events(&said.text)
+    }
+    /// Sends and reads on until `event`; the rest of the answer is still to come.
+    async fn say_until(&self, text: &str, event: &str) -> (Value, Incoming) {
+        let body = json!({"message_id": uuid(), "text": text}).to_string();
+        let res = start(
+            self.at,
+            "POST",
+            "/api/novie-tab/send",
+            &self.headers(),
+            &body,
+        )
+        .await;
+        assert_eq!(res.status(), 200);
+        let mut body = res.into_body();
+        let found = until(&mut body, event).await;
+        (found, body)
+    }
+    async fn once(&self, card: &Value, door: &Door) -> (Value, Value) {
+        let which = question(card, "once");
+        let mut ask = which.clone();
+        ask["step"] = json!("begin");
+        let asked = self.post("/approval", ask).await;
+        assert_eq!(asked.status, 200, "{}", asked.text);
+        let asked = asked.json();
+        let mut answer = which;
+        answer["challenge_id"] = asked["challenge_id"].clone();
+        answer["credential"] = door.touch(&asked);
+        (answer, asked)
+    }
+}
+
+async fn until(body: &mut Incoming, event: &str) -> Value {
+    let read = async {
+        let mut text = String::new();
+        loop {
+            let frame = body.frame().await.expect("the answer ended early").unwrap();
+            text.push_str(std::str::from_utf8(frame.data_ref().unwrap()).unwrap());
+            if let Some(found) = events(&text).into_iter().find(|e| e["event"] == event) {
+                return found;
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(15), read)
+        .await
+        .unwrap_or_else(|_| panic!("no {event}"))
+}
+
+fn uuid() -> String {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static N: AtomicU32 = AtomicU32::new(1);
+    format!(
+        "e2b1c3d4-2222-4a5b-8c6d-7e8f{:08x}",
+        N.fetch_add(1, Ordering::Relaxed)
+    )
+}
+
+fn events(text: &str) -> Vec<Value> {
+    text.split("\n\n")
+        .filter_map(|f| f.strip_prefix("data: "))
+        .filter_map(|v| serde_json::from_str(v).ok())
+        .collect()
+}
+
+fn names(events: &[Value]) -> Vec<&str> {
+    let mut names: Vec<&str> = events
+        .iter()
+        .map(|e| e["event"].as_str().unwrap())
+        .filter(|e| *e != "alive")
+        .collect();
+    names.dedup();
+    names
+}
+
+fn question(card: &Value, choice: &str) -> Value {
+    json!({"step": "answer", "run": card["run"], "request": card["request"], "generation": card["generation"], "choice": choice})
+}
+
+fn code(said: &Said) -> (u16, String) {
+    (
+        said.status,
+        said.json()["code"].as_str().unwrap_or("none").to_owned(),
+    )
+}
+
+async fn tab() -> (tempfile::TempDir, Door, Him) {
+    let data = tempfile::tempdir().unwrap();
+    accounts(data.path());
+    let door = Door::open();
+    let at = front(data.path(), Some(&door)).await;
+    let mut him = Him::new(at);
+    him.unlock(&door).await;
+    (data, door, him)
+}
+
+#[tokio::test]
+async fn a_plain_chat_from_the_first_touch_to_the_history() {
+    let data = tempfile::tempdir().unwrap();
+    accounts(data.path());
+    let door = Door::open();
+    let at = front(data.path(), Some(&door)).await;
+    let mut him = Him::new(at);
+    // Locked: nothing but the way in.
+    assert_eq!(him.get("/status").await.json(), json!({"unlocked": false}));
+    let locked = him.get("/history").await;
+    assert_eq!(code(&locked), (423, "locked".into()));
+    let hello = json!({"message_id": UUID, "text": "What's up?"});
+    assert_eq!(
+        code(&him.post("/send", hello.clone()).await),
+        (423, "locked".into())
+    );
+
+    let asked = him.post("/unlock", json!({"step": "begin"})).await.json();
+    assert_eq!(asked["options"]["userVerification"], "required");
+    let answer = json!({"step": "answer", "challenge_id": asked["challenge_id"], "credential": door.touch(&asked)});
+    let said = him.post("/unlock", answer).await;
+    // The pass goes into the cookie of this browser, for these two addresses, and is in no body.
+    assert_eq!(said.json().as_object().unwrap().len(), 1, "{}", said.text);
+    let cookies = said.cookies();
+    assert_eq!(cookies.len(), 2);
+    for (cookie, path) in cookies.iter().zip(["/api/novie-tab", "/api/auth/logout"]) {
+        let parts: Vec<&str> = cookie.split("; ").collect();
+        assert!(parts[0].starts_with("noevia_novie_pass="), "{cookie}");
+        assert_eq!(parts[1], format!("Path={path}"));
+        let age: u32 = parts[2].strip_prefix("Max-Age=").unwrap().parse().unwrap();
+        assert!((43_100..=43_200).contains(&age), "{age}");
+        assert_eq!(parts[3..], ["HttpOnly", "Secure", "SameSite=Strict"]);
+    }
+    him.keep(&said);
+
+    let state = him.get("/status").await.json();
+    assert_eq!(
+        (&state["unlocked"], &state["novie"]),
+        (&json!(true), &json!("awake"))
+    );
+    assert_eq!(
+        him.get("/history").await.json(),
+        json!({"messages": [], "older": null})
+    );
+
+    let answer = him.say("#tool What's my lemon tree called?").await;
+    assert_eq!(
+        names(&answer),
+        ["accepted", "aside", "tool", "text", "reply", "end"]
+    );
+    let reply = answer.iter().find(|e| e["event"] == "reply").unwrap();
+    assert_eq!(
+        (&reply["text"], &reply["result"]),
+        (&json!("Bertha, of course."), &json!("completed"))
+    );
+    let kept = him.get("/history?limit=1").await.json();
+    assert_eq!(kept["messages"][0]["text"], "Bertha, of course.");
+    let before = kept["older"].as_str().unwrap();
+    let older = him
+        .get(&format!("/history?limit=50&before={before}"))
+        .await
+        .json();
+    assert_eq!(
+        (&older["messages"][0]["who"], &older["older"]),
+        (&json!("him"), &Value::Null)
+    );
+
+    // The same message again is not sent again, and says which answer it belongs to.
+    let body = json!({"message_id": UUID, "text": "Hello"});
+    let first = events(&him.post("/send", body.clone()).await.text);
+    let again = events(&him.post("/send", body).await.text);
+    assert_eq!(
+        (&again[0]["code"], &again[0]["run"]),
+        (&json!("already_sent"), &first[0]["run"])
+    );
+
+    // What the door heard has exactly the fields of the format, request by request.
+    let file: Value = serde_json::from_str(EXAMPLES).unwrap();
+    let shape =
+        |v: &Value| -> BTreeSet<String> { v.as_object().unwrap().keys().cloned().collect() };
+    let allowed: Vec<BTreeSet<String>> = file["exchanges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| shape(&e["request"]))
+        .collect();
+    for heard in door.heard() {
+        let mut keys = shape(&heard);
+        keys.remove("before");
+        assert!(allowed.contains(&keys), "{keys:?}");
+    }
+    // And `ssh` was told the same every time: his words are never among the arguments.
+    let args = std::fs::read_to_string(door.dir.path().join("args")).unwrap();
+    let different: BTreeSet<&str> = args.lines().collect();
+    assert_eq!(different.len(), 1, "{different:?}");
+    // The real `ssh`, where there is one, reads them as they are meant.
+    let args = different.first().unwrap();
+    let Ok(said) = Command::new("ssh").arg("-G").args(args.split(' ')).output() else {
+        eprintln!("no ssh on this machine: its reading of the arguments is not checked");
+        return;
+    };
+    let why = String::from_utf8_lossy(&said.stderr).into_owned();
+    assert!(said.status.success(), "{why}");
+    let said = String::from_utf8(said.stdout).unwrap();
+    for line in [
+        "user novie",
+        "hostname 127.0.0.1",
+        "port 2222",
+        "batchmode yes",
+        "stricthostkeychecking true",
+        "hostkeyalias novie-door",
+        "clearallforwardings yes",
+        "forwardagent no",
+        "forwardx11 no",
+        "identitiesonly yes",
+        "requesttty false",
+    ] {
+        assert!(said.lines().any(|l| l == line), "{line}\n{said}");
+    }
+}
+
+#[tokio::test]
+async fn for_everybody_else_the_address_does_not_exist() {
+    // What `GET /api/features` tells whom is checked in tests/novies_place.rs.
+    let data = tempfile::tempdir().unwrap();
+    accounts(data.path());
+    // The other administrator has the Diary too: that is a role, not a person.
+    Connection::open(data.path().join("cowork.db"))
+        .unwrap()
+        .execute(
+            "INSERT INTO user_features(user_id,diary_enabled,updated_at) SELECT id,1,1 FROM users",
+            [],
+        )
+        .unwrap();
+    let door = Door::open();
+    let on = front(data.path(), Some(&door)).await;
+    let off = front(data.path(), None).await;
+    let (us, site, token) = (
+        ("origin", OURS),
+        ("sec-fetch-site", "same-origin"),
+        ("x-csrf-token", "csrf"),
+    );
+    let him = ("cookie", ADMIN);
+    let everybody: Vec<(&str, SocketAddr, Headers, bool)> = vec![
+        ("signed out", on, vec![us, site, token], true),
+        (
+            "a member",
+            on,
+            vec![("cookie", MEMBER), us, site, token],
+            true,
+        ),
+        (
+            "another admin",
+            on,
+            vec![("cookie", OTHER_ADMIN), us, site, token],
+            true,
+        ),
+        (
+            "the old shared token",
+            on,
+            vec![("authorization", SHARED), us, site],
+            true,
+        ),
+        (
+            "his phone's token",
+            on,
+            vec![("authorization", "Bearer nva_qa-device"), us, site],
+            true,
+        ),
+        (
+            "from another site",
+            on,
+            vec![him, us, token, ("sec-fetch-site", "cross-site")],
+            true,
+        ),
+        (
+            "a sister site",
+            on,
+            vec![him, us, token, ("sec-fetch-site", "same-site")],
+            true,
+        ),
+        ("him, switched off", off, vec![him, us, site, token], true),
+        // A write needs what every other write needs.
+        (
+            "a page elsewhere",
+            on,
+            vec![him, token, ("origin", "https://evil.test")],
+            false,
+        ),
+        ("without the token", on, vec![him, us, site], false),
+        (
+            "with a wrong token",
+            on,
+            vec![him, us, site, ("x-csrf-token", "guess")],
+            false,
+        ),
+        ("a page that doesn't say", on, vec![him, token], false),
+    ];
+    let body = json!({"step": "begin"}).to_string();
+    for (who, at, headers, reads) in &everybody {
+        for (method, path) in [
+            ("GET", "/status"),
+            ("GET", "/history"),
+            ("POST", "/unlock"),
+            ("POST", "/send"),
+            ("POST", "/stop"),
+            ("POST", "/approval"),
+        ] {
+            if method == "GET" && !reads {
+                continue;
+            }
+            let here = call(
+                *at,
+                method,
+                &format!("/api/novie-tab{path}"),
+                headers,
+                &body,
+            )
+            .await;
+            let nowhere = call(
+                *at,
+                method,
+                &format!("/api/novie-tap{path}"),
+                headers,
+                &body,
+            )
+            .await;
+            assert!(here.status >= 400, "{who} {path}: {}", here.status);
+            assert_eq!(here.same(), nowhere.same(), "{who} {method} {path}");
+        }
+    }
+    assert!(door.heard().is_empty(), "the door was asked");
+    assert!(!door.dir.path().join("args").exists());
+
+    let he = Him::new(on);
+    assert_eq!(he.get("/status").await.status, 200);
+    // Losing the role ends it at once.
+    Connection::open(data.path().join("cowork.db"))
+        .unwrap()
+        .execute("UPDATE users SET role='member' WHERE id=?1", [A])
+        .unwrap();
+    assert!(he.get("/status").await.status >= 400);
+}
+
+/// Stands where the app passes on what it doesn't answer itself, and keeps every byte that arrives.
+async fn the_old_part() -> (SocketAddr, std::sync::Arc<std::sync::Mutex<String>>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let heard = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (at, keeps) = (listener.local_addr().unwrap(), heard.clone());
+    tokio::spawn(async move {
+        while let Ok((mut io, _)) = listener.accept().await {
+            let keeps = keeps.clone();
+            tokio::spawn(async move {
+                let mut piece = [0u8; 4096];
+                // Until nothing more comes for a moment: the whole request, body included.
+                while let Ok(Ok(n)) =
+                    tokio::time::timeout(Duration::from_millis(300), io.read(&mut piece)).await
+                {
+                    if n == 0 {
+                        break;
+                    }
+                    let text = String::from_utf8_lossy(&piece[..n]).into_owned();
+                    keeps.lock().unwrap().push_str(&text);
+                }
+                let _ = io
+                    .write_all(b"HTTP/1.1 401 Unauthorized\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}")
+                    .await;
+            });
+        }
+    });
+    (at, heard)
+}
+
+/// His session has just run out, or it is somebody else: his words and the unlock stay in the app.
+#[tokio::test]
+async fn a_request_that_is_turned_down_leaves_its_words_and_the_unlock_behind() {
+    let (data, door, him) = tab().await;
+    let pass = him.cookie.rsplit("; ").next().unwrap().to_owned();
+    let secret = pass.split('.').nth(1).unwrap().to_owned();
+    let (old, heard) = the_old_part().await;
+    let mut env = environment(data.path(), Some(&door));
+    env.insert("NOEVIA_LEGACY_UPSTREAM", format!("http://{old}"));
+    let at = front_of(env).await;
+    let body = json!({"message_id": UUID, "text": MARKER}).to_string();
+    for session in ["run-out", "other-admin-token", "member-token"] {
+        heard.lock().unwrap().clear();
+        let cookie = format!("a=1; cowork_session={session}; {pass}; cowork_csrf=csrf");
+        let headers = [
+            ("cookie", cookie.as_str()),
+            ("origin", OURS),
+            ("x-csrf-token", "csrf"),
+            ("sec-fetch-site", "same-origin"),
+            ("content-type", "application/json"),
+        ];
+        let said = call(at, "POST", "/api/novie-tab/send", &headers, &body).await;
+        assert_eq!(said.status, 401, "{session}: {}", said.text);
+        let heard = heard.lock().unwrap().clone();
+        assert!(heard.starts_with("POST /api/novie-tab/send "), "{heard}");
+        for word in [MARKER, UUID, "noevia_novie_pass", secret.as_str()] {
+            assert!(!heard.contains(word), "{session}: {word} went on: {heard}");
+        }
+        // The rest is as it was.
+        let kept = format!("cookie: a=1; cowork_session={session}; cowork_csrf=csrf");
+        assert!(heard.to_lowercase().contains(&kept), "{heard}");
+    }
+    // The stand-in does hear a body when one is passed on.
+    heard.lock().unwrap().clear();
+    let headers = [("cookie", "cowork_session=run-out"), ("origin", OURS)];
+    call(at, "POST", "/api/novie-tap/send", &headers, &body).await;
+    assert!(heard.lock().unwrap().contains(MARKER));
+}
+
+#[tokio::test]
+async fn a_field_or_a_route_of_the_wider_api_is_refused_before_the_door() {
+    let (_data, door, him) = tab().await;
+    let before = door.heard().len();
+    let (stop, deny) = (
+        json!({"run": "r_1"}),
+        json!({"step": "answer", "run": "r_1", "request": "a_1", "generation": 7, "choice": "deny"}),
+    );
+    let send = json!({"message_id": UUID, "text": "Hello"});
+    let begin = json!({"step": "begin"});
+    for (route, good) in [
+        ("/send", &send),
+        ("/stop", &stop),
+        ("/approval", &deny),
+        ("/unlock", &begin),
+    ] {
+        for (name, value) in [
+            ("model", json!("other")),
+            ("provider", json!("other")),
+            ("model_options", json!({"x": 1})),
+            ("system_message", json!("be someone else")),
+            ("session_id", json!("another")),
+            ("choice", json!("always")),
+            ("resolve_all", json!(true)),
+            ("pass", json!("p_made-up-pass-made-up")),
+        ] {
+            let mut body = good.clone();
+            body[name] = value;
+            let said = him.post(route, body).await;
+            assert_eq!(code(&said), (400, "bad_request".into()), "{route} {name}");
+        }
+    }
+    for body in ["", "[]", "{", "null", "{\"text\":\"x\"}"] {
+        assert_eq!(him.post_text("/send", body).await.status, 400, "{body}");
+    }
+    for text in ["", "  \n ", "a\0b"] {
+        let said = him
+            .post("/send", json!({"message_id": UUID, "text": text}))
+            .await;
+        assert_eq!(said.status, 400);
+    }
+    let bad_id = him
+        .post("/send", json!({"message_id": "1", "text": "Hello"}))
+        .await;
+    assert_eq!(bad_id.status, 400);
+    let long = "x".repeat(64 * 1024 + 1);
+    let said = him
+        .post("/send", json!({"message_id": UUID, "text": long}))
+        .await;
+    assert_eq!(code(&said), (413, "too_large".into()));
+    let far_too_long = "x".repeat(500 * 1024);
+    let said = him
+        .post("/send", json!({"message_id": UUID, "text": far_too_long}))
+        .await;
+    assert_eq!(code(&said), (413, "too_large".into()));
+    for query in [
+        "?limit=0",
+        "?limit=101",
+        "?limit=x",
+        "?before=a/b",
+        "?session=x",
+        "?limit=1&chat=2",
+    ] {
+        assert_eq!(
+            him.get(&format!("/history{query}")).await.status,
+            400,
+            "{query}"
+        );
+    }
+    for (method, path) in [
+        ("GET", "/sessions"),
+        ("DELETE", "/history"),
+        ("PATCH", "/status"),
+        ("POST", "/jobs"),
+        ("GET", "/send"),
+        ("POST", "/status"),
+        ("GET", "/v1/runs/r_1/approval"),
+        ("GET", "/status/"),
+        ("GET", "/../novie-tab/status"),
+        ("GET", "//status"),
+    ] {
+        let path = format!("/api/novie-tab{path}");
+        let said = call(him.at, method, &path, &him.headers(), "").await;
+        assert!(said.status >= 400, "{method} {path}: {}", said.text);
+    }
+    assert_eq!(door.heard().len(), before, "the door was asked");
+}
+
+#[tokio::test]
+async fn ids_the_door_did_not_give_out_get_nothing() {
+    let (_data, door, him) = tab().await;
+    let foreign = "r_4Xk9pS6dYv1HaM8tGj5CzE";
+    let said = him.post("/stop", json!({"run": foreign})).await;
+    assert_eq!(code(&said), (409, "not_found".into()));
+    let said = him
+        .get("/history?limit=5&before=m_4Xk9pS6dYv1HaM8tGj5CzE")
+        .await;
+    assert_eq!(code(&said), (409, "not_found".into()));
+
+    let (card, _rest) = him.say_until("#command", "approval").await;
+    let mut other = question(&card, "deny");
+    other["run"] = json!(foreign);
+    assert_eq!(
+        code(&him.post("/approval", other).await),
+        (409, "not_found".into())
+    );
+    for (name, value) in [("request", json!(foreign)), ("generation", json!(8))] {
+        let mut other = question(&card, "deny");
+        other[name] = value;
+        assert_eq!(
+            code(&him.post("/approval", other).await),
+            (409, "approval_over".into())
+        );
+    }
+    assert_eq!(
+        door.test(json!({"test": "state"}))["history"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn a_touch_opens_one_thing_once() {
+    let (_data, door, him) = tab().await;
+    let fresh = Him::new(him.at);
+
+    // Used twice, too late, or for something else: no pass, no cookie.
+    let asked = fresh.post("/unlock", json!({"step": "begin"})).await.json();
+    let answer = json!({"step": "answer", "challenge_id": asked["challenge_id"], "credential": door.touch(&asked)});
+    assert_eq!(fresh.post("/unlock", answer.clone()).await.status, 200);
+    let again = fresh.post("/unlock", answer).await;
+    assert_eq!(code(&again), (409, "challenge_over".into()));
+    assert!(again.cookies().is_empty());
+
+    door.set(json!({"challengeMs": 30}));
+    let asked = fresh.post("/unlock", json!({"step": "begin"})).await.json();
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    let late = json!({"step": "answer", "challenge_id": asked["challenge_id"], "credential": door.touch(&asked)});
+    let late = fresh.post("/unlock", late).await;
+    assert_eq!(code(&late), (409, "challenge_over".into()));
+    assert!(late.cookies().is_empty());
+    door.set(json!({"challengeMs": 120_000}));
+
+    let (card, mut rest) = him.say_until("#command", "approval").await;
+    let one = fresh.post("/unlock", json!({"step": "begin"})).await.json();
+    let two = fresh.post("/unlock", json!({"step": "begin"})).await.json();
+    let swapped = json!({"step": "answer", "challenge_id": one["challenge_id"], "credential": door.touch(&two)});
+    let swapped = fresh.post("/unlock", swapped).await;
+    assert_eq!(code(&swapped), (403, "touch_refused".into()));
+    assert!(swapped.cookies().is_empty());
+
+    // A touch for the unlock allows nothing.
+    let unlock = him.post("/unlock", json!({"step": "begin"})).await.json();
+    let mut once = question(&card, "once");
+    once["challenge_id"] = unlock["challenge_id"].clone();
+    once["credential"] = door.touch(&unlock);
+    assert_eq!(
+        code(&him.post("/approval", once).await),
+        (403, "touch_refused".into())
+    );
+    // "Once" without a touch, "deny" with one, and a "begin" for "deny" are no requests at all.
+    let (good, asked) = him.once(&card, &door).await;
+    let mut without = good.clone();
+    without.as_object_mut().unwrap().remove("credential");
+    let mut deny = good.clone();
+    deny["choice"] = json!("deny");
+    let mut begin = question(&card, "deny");
+    begin["step"] = json!("begin");
+    let asked_before = door.heard().len();
+    for body in [question(&card, "once"), without, deny, begin] {
+        assert_eq!(
+            code(&him.post("/approval", body).await),
+            (400, "bad_request".into())
+        );
+    }
+    // Another browser of his that isn't unlocked can't allow either.
+    assert_eq!(
+        code(&fresh.post("/approval", good.clone()).await),
+        (423, "locked".into())
+    );
+    // None of them got as far as the door.
+    assert_eq!(door.heard().len(), asked_before);
+    // Its own touch, made for this question: she goes on.
+    assert_eq!(
+        him.post("/approval", good.clone()).await.json(),
+        json!({"choice": "once"})
+    );
+    assert_eq!(
+        until(&mut rest, "approval_over").await["result"],
+        json!("once")
+    );
+    assert_eq!(
+        until(&mut rest, "reply").await["text"],
+        json!("I want to clear out a folder. Done. The folder is gone.")
+    );
+    // And not a second time, for the next question.
+    let (next, _rest) = him.say_until("#command", "approval").await;
+    let mut replay = question(&next, "once");
+    replay["challenge_id"] = asked["challenge_id"].clone();
+    replay["credential"] = good["credential"].clone();
+    assert_eq!(
+        code(&him.post("/approval", replay).await),
+        (409, "challenge_over".into())
+    );
+}
+
+/// A door that is not hers any more: whatever it sends, his touch is good for nothing else.
+#[tokio::test]
+async fn a_false_door_gets_no_touch_it_could_use() {
+    let (data, door, him) = tab().await;
+    let (card, _rest) = him.say_until("#command", "approval").await;
+    let mut once = question(&card, "once");
+    once["step"] = json!("begin");
+    let asks = [("/unlock", json!({"step": "begin"})), ("/approval", once)];
+
+    // It names another purpose than what he pressed, or sends no 32 bytes: nothing reaches the browser.
+    let short = URL_SAFE_NO_PAD.encode([7u8; 31]);
+    let long = URL_SAFE_NO_PAD.encode([7u8; 33]);
+    for (route, body) in &asks {
+        let other = if *route == "/unlock" {
+            "once"
+        } else {
+            "unlock"
+        };
+        for falsely in [
+            json!({"for": other}),
+            json!({"for": "sign-in"}),
+            json!({"options": {"challenge": short}}),
+            json!({"options": {"challenge": long}}),
+            json!({"options": {"challenge": ""}}),
+            json!({"options": {"rpId": "elsewhere.example"}}),
+            json!({"options": {"rpId": ""}}),
+        ] {
+            door.set(json!({"falsely": falsely}));
+            let said = him.post(route, body.clone()).await;
+            assert_eq!(
+                code(&said),
+                (503, "door_failed".into()),
+                "{route} {falsely}"
+            );
+            assert!(!said.text.contains("options"), "{}", said.text);
+        }
+        // More fields than the five are left behind.
+        door.set(json!({"falsely": {"options": {"extensions": {"appid": "https://elsewhere.invalid"}, "hints": ["x"],
+            "allowCredentials": [{"type": "public-key", "id": "k", "transports": ["usb"]}]}}}));
+        let said = him.post(route, body.clone()).await.json();
+        let keys =
+            |v: &Value| -> BTreeSet<String> { v.as_object().unwrap().keys().cloned().collect() };
+        let five = [
+            "allowCredentials",
+            "challenge",
+            "rpId",
+            "timeout",
+            "userVerification",
+        ];
+        let want =
+            |names: &[&str]| -> BTreeSet<String> { names.iter().map(|n| n.to_string()).collect() };
+        assert_eq!(keys(&said["options"]), want(&five));
+        let key = &said["options"]["allowCredentials"][0];
+        assert_eq!(keys(key), want(&["id", "type"]));
+    }
+
+    // The same passkey signs him in to the app.
+    let key = door.test(json!({"test": "key"}));
+    let part = |name: &str| URL_SAFE_NO_PAD.decode(key[name].as_str().unwrap()).unwrap();
+    let mut cose = vec![0xa5, 1, 2, 3, 0x26, 0x20, 1, 0x21, 0x58, 0x20];
+    cose.extend(part("x"));
+    cose.extend([0x22, 0x58, 0x20]);
+    cose.extend(part("y"));
+    Connection::open(data.path().join("cowork.db"))
+        .unwrap()
+        .execute(
+            "INSERT INTO passkeys(id,user_id,name,public_key,webauthn_user_id,counter,device_type,backed_up,transports,created_at,rp_id) VALUES(?1,?2,'k',?3,?2,0,'singleDevice',0,'[]',1,NULL)",
+            (key["id"].as_str().unwrap(), A, cose),
+        )
+        .unwrap();
+    let somebody = [("origin", OURS), ("content-type", "application/json")];
+    let at = him.at;
+    let sign_in = |step: &'static str, body: Value| async move {
+        let path = format!("/api/auth/login/passkey/{step}");
+        call(at, "POST", &path, &somebody, &body.to_string()).await
+    };
+    let begin = || async {
+        let said = sign_in("options", json!({"username": A})).await;
+        assert_eq!(said.status, 200, "{}", said.text);
+        said.json()
+    };
+    let answer = |begun: &Value, signed: Value| json!({"challengeToken": begun["challengeToken"], "response": signed});
+    let has_session = |said: &Said| {
+        said.cookies()
+            .iter()
+            .any(|c| c.starts_with("cowork_session="))
+    };
+
+    // His own sign-in works with it, so the refusals below are not refusals of the passkey.
+    let begun = begin().await;
+    let own = sign_in("verify", answer(&begun, door.touch(&begun))).await;
+    assert!(own.status == 200 && has_session(&own), "{}", own.text);
+
+    // A thief begins a sign-in as him and has the false door ask for that very challenge.
+    for (route, body) in &asks {
+        let begun = begin().await;
+        let options = &begun["options"];
+        door.set(json!({"falsely": {"options": {"challenge": options["challenge"], "rpId": options["rpId"]}}}));
+        let asked = him.post(route, body.clone()).await.json();
+        assert_eq!(asked["options"]["rpId"], options["rpId"]);
+        assert_ne!(asked["options"]["challenge"], options["challenge"]);
+        let touched = door.touch(&asked);
+        let stolen = sign_in("verify", answer(&begun, touched)).await;
+        assert_eq!(stolen.status, 401, "{route}: {}", stolen.text);
+        assert!(
+            stolen.cookies().is_empty(),
+            "{route}: {:?}",
+            stolen.cookies()
+        );
+    }
+}
+
+#[tokio::test]
+async fn stop_and_deny_work_without_an_unlock_and_allowing_does_not() {
+    let (_data, door, him) = tab().await;
+    let (started, mut slow) = him.say_until("#slow", "accepted").await;
+    let (card, mut asking) = him.say_until("#command", "approval").await;
+    // The twelve hours are over in the middle of an answer.
+    door.set(json!({"forget": true}));
+    let said = him.post("/approval", {
+        let mut b = question(&card, "once");
+        b["step"] = json!("begin");
+        b
+    });
+    let said = said.await;
+    assert_eq!(code(&said), (423, "locked".into()));
+    // Her door no longer knows the unlock, so the browser is told to forget it.
+    assert_eq!(said.cookies().len(), 2);
+    assert!(said.cookies().iter().all(|c| c.contains("Max-Age=0")));
+
+    let locked = Him::new(him.at);
+    assert_eq!(
+        locked
+            .post("/approval", question(&card, "deny"))
+            .await
+            .json(),
+        json!({"choice": "deny"})
+    );
+    assert_eq!(
+        until(&mut asking, "reply").await["text"],
+        json!("I want to clear out a folder. Fine, I left it alone.")
+    );
+    let run = json!({"run": started["run"]});
+    assert_eq!(
+        locked.post("/stop", run.clone()).await.json(),
+        json!({"stopping": true})
+    );
+    assert_eq!(until(&mut slow, "reply").await["result"], json!("stopped"));
+    assert_eq!(
+        code(&locked.post("/stop", run).await),
+        (409, "not_found".into())
+    );
+    for heard in door.heard() {
+        if heard["do"] == "stop" || heard["choice"] == "deny" {
+            assert!(heard.get("pass").is_none(), "{heard}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn she_goes_on_when_the_phone_is_gone() {
+    let (_data, door, him) = tab().await;
+    let (_, rest) = him.say_until("#slow", "text").await;
+    drop(rest);
+    let state = him.get("/status").await.json();
+    assert_eq!(state["novie"], "answering");
+    assert_eq!(state["runs"].as_array().unwrap().len(), 1);
+    let mut whole = Value::Null;
+    for _ in 0..300 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        if him.get("/status").await.json()["runs"] == json!([]) {
+            whole = him.get("/history").await.json();
+            break;
+        }
+    }
+    let text = whole["messages"][1]["text"].as_str().unwrap().to_owned();
+    assert!(
+        text.starts_with("word1 word2") && text.ends_with("word400"),
+        "{}",
+        text.len()
+    );
+    // The door never noticed: the app read on, so an approval in between could still have been answered.
+    assert_eq!(door.test(json!({"test": "state"}))["left"], json!(0));
+}
+
+#[tokio::test]
+async fn a_line_that_breaks_goes_quiet_or_says_too_much() {
+    let (_data, door, him) = tab().await;
+    let last = |events: Vec<Value>| events.last().unwrap().clone();
+    let lost = json!({"event": "error", "code": "lost", "retry_after": null});
+    assert_eq!(last(him.say("#cut").await), lost);
+    let since = std::time::Instant::now();
+    assert_eq!(last(him.say("#silent").await), lost);
+    assert!(since.elapsed() >= Duration::from_millis(1400));
+
+    let much = him.say("#extra #newer").await;
+    assert_eq!(names(&much), ["accepted", "tool", "text", "reply", "end"]);
+    let heard = json!(much).to_string();
+    assert!(!heard.contains(DOORS_MARKER), "{heard}");
+
+    assert_eq!(last(him.say("#away").await)["code"], "away");
+    let failed = him.say("#fail").await;
+    let reply = failed.iter().find(|e| e["event"] == "reply").unwrap();
+    assert_eq!(reply["result"], "failed");
+
+    door.set(json!({"fail": "too_many"}));
+    assert_eq!(code(&him.get("/status").await), (429, "too_many".into()));
+    door.set(json!({"fail": "something_new"}));
+    assert_eq!(code(&him.get("/status").await), (503, "door_failed".into()));
+    door.set(json!({"fail": null, "version": 2}));
+    assert_eq!(code(&him.get("/status").await), (503, "update".into()));
+    drop(door);
+    assert_eq!(code(&him.get("/status").await), (503, "lost".into()));
+}
+
+#[tokio::test]
+async fn signing_out_locks_the_door_and_a_new_session_starts_locked() {
+    let (_data, door, him) = tab().await;
+    let pass = him.cookie.rsplit("; ").next().unwrap().to_owned();
+    // His cookie in another session of his, or in somebody else's, opens nothing.
+    for session in ["second-session", "other-admin-token"] {
+        let other = Him {
+            at: him.at,
+            cookie: format!("cowork_session={session}; cowork_csrf=csrf; {pass}"),
+        };
+        let state = other.get("/status").await;
+        assert!(state.status >= 400 || state.json() == json!({"unlocked": false}));
+        // Nor does somebody else's sign-out lock him out.
+        let out = call(him.at, "POST", "/api/auth/logout", &other.headers(), "{}").await;
+        assert_eq!(out.status, 200, "{}", out.text);
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(him.get("/status").await.json()["unlocked"], json!(true));
+
+    let out = call(him.at, "POST", "/api/auth/logout", &him.headers(), "{}").await;
+    assert_eq!(out.status, 200, "{}", out.text);
+    let cookies = out.cookies();
+    let gone = cookies
+        .iter()
+        .filter(|c| c.starts_with("noevia_novie_pass=;"));
+    assert_eq!(gone.count(), 2, "{cookies:?}");
+    for _ in 0..50 {
+        if door.test(json!({"test": "state"}))["passes"] == json!(0) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("the door was not told");
+}
+
+#[tokio::test]
+async fn the_diary_lock_does_not_close_his_chat_and_opens_nothing_for_others() {
+    let (data, _door, him) = tab().await;
+    let now = noevia_server::identity::now_ms();
+    let lock = json!({"version": 3, "taint": {
+        "tainted": true, "firstTaintedAtMs": now - 60_000, "lastReadAtMs": now - 60_000,
+        "minClearAtMs": now + 86_400_000, "lastGrantId": "g", "lastTokenId": "t", "clearedAtMs": null
+    }});
+    for account in [A, C] {
+        let dir = data.path().join("users").join(account);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("hermes-diary-tainted.json"), lock.to_string()).unwrap();
+    }
+    // The lock is really on: an address that may lead out is refused.
+    let out = call(him.at, "GET", "/api/novie-tap/status", &him.headers(), "").await;
+    assert_eq!(out.status, 403, "{}", out.text);
+    assert_eq!(him.get("/status").await.json()["unlocked"], json!(true));
+    assert_eq!(
+        names(&him.say("Hello").await),
+        ["accepted", "text", "reply", "end"]
+    );
+    let other = [("cookie", OTHER_ADMIN), ("origin", OURS)];
+    let other = call(him.at, "GET", "/api/novie-tab/status", &other, "").await;
+    assert_eq!(other.status, 403);
+}
+
+fn files_with(root: PathBuf, word: &str) -> Vec<PathBuf> {
+    let (mut todo, mut found) = (vec![root], Vec::new());
+    while let Some(p) = todo.pop() {
+        if p.is_dir() {
+            todo.extend(std::fs::read_dir(p).unwrap().map(|e| e.unwrap().path()));
+        } else if std::fs::read(&p)
+            .unwrap_or_default()
+            .windows(word.len())
+            .any(|w| w == word.as_bytes())
+        {
+            found.push(p);
+        }
+    }
+    found
+}
+
+/// The running program. It ends with the test, however the test ends.
+struct Program(Child);
+
+impl Drop for Program {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// The real program, with its real log.
+#[tokio::test]
+async fn nothing_he_or_she_says_is_left_in_the_app() {
+    let data = tempfile::tempdir().unwrap();
+    accounts(data.path());
+    let door = Door::open();
+    let port = test_ports::free_port();
+    let logs = tempfile::tempdir().unwrap();
+    let log = |name: &str| std::fs::File::create(logs.path().join(name)).unwrap();
+    let mut env = environment(data.path(), Some(&door));
+    env.insert("UI_PORT", port.to_string());
+    env.insert("UI_HOST", "127.0.0.1".into());
+    env.insert("RUST_BACKTRACE", "1".into());
+    let app = Command::new(env!("CARGO_BIN_EXE_noevia-server"))
+        .env_clear()
+        .envs(&env)
+        .stdin(Stdio::null())
+        .stdout(log("out"))
+        .stderr(log("err"))
+        .spawn()
+        .unwrap();
+    let mut app = Program(app);
+    let at = SocketAddr::from(([127, 0, 0, 1], port));
+    for _ in 0..200 {
+        if TcpStream::connect(at).await.is_ok() {
+            break;
+        }
+        assert!(
+            app.0.try_wait().unwrap().is_none(),
+            "{}",
+            std::fs::read_to_string(logs.path().join("err")).unwrap()
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let mut him = Him::new(at);
+    him.unlock(&door).await;
+    let pass = him.cookie.rsplit('.').next().unwrap().to_owned();
+    let mut told = Vec::new();
+    let word = format!("My {MARKER} lemon #extra");
+    for text in [
+        word.as_str(),
+        &format!("{MARKER} #cut"),
+        &format!("{MARKER} #fail #away"),
+    ] {
+        let said = him
+            .post("/send", json!({"message_id": uuid(), "text": text}))
+            .await;
+        told.push(("send", said));
+    }
+    let (card, _rest) = him
+        .say_until(&format!("{MARKER} #command"), "approval")
+        .await;
+    told.push(("deny", him.post("/approval", question(&card, "deny")).await));
+    // Refused, with the word in it: the answer must not quote it.
+    for (route, body) in [
+        (
+            "/send",
+            format!("{{\"message_id\":\"{UUID}\",\"text\":\"{MARKER}\",\"{MARKER}\":1}}"),
+        ),
+        ("/send", format!("{{\"text\":\"{MARKER}")),
+        (
+            "/send",
+            format!("{{\"message_id\":\"{MARKER}\",\"text\":\"{MARKER}\"}}"),
+        ),
+        ("/stop", format!("{{\"run\":\"{MARKER}\"}}")),
+        ("/unlock", format!("{{\"step\":\"{MARKER}\"}}")),
+    ] {
+        let said = him.post_text(route, &body).await;
+        assert!(said.status >= 400);
+        assert!(!said.text.contains(MARKER), "{route}: {}", said.text);
+        told.push((route, said));
+    }
+    let history = him.get("/history").await;
+    assert!(history.text.contains(MARKER), "she does remember");
+    told.push(("history", history));
+    told.push(("status", him.get("/status").await));
+    told.push(("lock", him.post("/unlock", json!({"step": "lock"})).await));
+    for (what, said) in &told {
+        let store = said.headers.iter().find(|(k, _)| k == "cache-control");
+        assert!(
+            store.is_some_and(|(_, v)| v.starts_with("no-store")),
+            "{what} {store:?}"
+        );
+        assert!(
+            !said.text.contains(&pass) && !said.text.contains(DOORS_MARKER),
+            "{what}"
+        );
+    }
+    // The other places a word could turn up for him.
+    for path in [
+        "/api/workspace",
+        "/api/freechats",
+        "/api/export/conversations",
+        "/api/features",
+    ] {
+        let said = call(at, "GET", path, &him.headers(), "").await;
+        assert!(!said.text.contains(MARKER), "{path}");
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    drop(app);
+
+    let err = std::fs::read_to_string(logs.path().join("err")).unwrap();
+    let out = std::fs::read_to_string(logs.path().join("out")).unwrap();
+    for secret in [
+        MARKER,
+        DOORS_MARKER,
+        pass.as_str(),
+        "Bertha",
+        "made-up-folder",
+        "rm -rf",
+    ] {
+        assert!(
+            !err.contains(secret) && !out.contains(secret),
+            "{secret} is in the log"
+        );
+        assert_eq!(
+            files_with(data.path().to_path_buf(), secret),
+            Vec::<PathBuf>::new(),
+            "{secret}"
+        );
+    }
+    // The log does say what happened: the kind, one word, and how long.
+    let ours: Vec<&str> = err.lines().filter(|l| l.contains("novie-tab")).collect();
+    assert!(ours.len() >= 10, "{err}");
+    for line in &ours {
+        let words: Vec<&str> = line.split(' ').collect();
+        assert_eq!(words.len(), 4, "{line}");
+        assert!(
+            words[0] == "[novie-tab]" && words[3].starts_with("ms="),
+            "{line}"
+        );
+    }
+    for want in [
+        "send ok",
+        "send lost",
+        "send away",
+        "history ok",
+        "unlock ok",
+        "approval ok",
+        "stop not_found",
+    ] {
+        assert!(ours.iter().any(|l| l.contains(want)), "{want}: {ours:?}");
+    }
+}

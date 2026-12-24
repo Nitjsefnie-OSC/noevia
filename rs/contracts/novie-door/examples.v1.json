@@ -1,0 +1,99 @@
+{
+"about":"The format between the app and the door behind the Agents tab, version 1: its example lines, once. The tests of the app and of the door both read this file. Everything in it is made up; the passkey fields only show the shape.",
+"version":1,
+"what_his_passkey_signs":[
+ {"for":"unlock","label":"noevia/agents-door/unlock/v1","door":"bWFkZS11cC1jaGFsbGVuZ2UtMDAwMDAwMDAwMDAwMDE","browser":"lk4StUPfcOo4oQ5BewOWJ-CAs8_uV9d3ymhgfe6QdjU"},
+ {"for":"once","label":"noevia/agents-door/once/v1","door":"bWFkZS11cC1jaGFsbGVuZ2UtMDAwMDAwMDAwMDAwMDI","browser":"MG74zQ-NXNFsKd6rsfDF8lyO8GdyXCpEuz46rXowzKU"}
+],
+"exchanges":[
+{"name":"unlock begin",
+ "request":{"v":1,"id":"0b6f8a52-6a0e-4a55-9c57-0d6f3f1f1a01","do":"unlock","step":"begin"},
+ "answer":[
+  {"v":1,"id":"0b6f8a52-6a0e-4a55-9c57-0d6f3f1f1a01","n":0,"event":"challenge","challenge_id":"c_7Qm2vT8kZr4WnB1sXy6LpA","for":"unlock","options":{"challenge":"bWFkZS11cC1jaGFsbGVuZ2UtMDAwMDAwMDAwMDAwMDE","rpId":"app.example","allowCredentials":[{"type":"public-key","id":"bWFkZS11cC1rZXk"}],"userVerification":"required","timeout":120000},"expires":"2026-12-24T14:02:00Z"},
+  {"v":1,"id":"0b6f8a52-6a0e-4a55-9c57-0d6f3f1f1a01","n":1,"event":"end"}
+ ]},
+{"name":"unlock answer",
+ "request":{"v":1,"id":"5a0d0c0e-3f0b-4c5e-8a11-2f6b7f0c1a02","do":"unlock","step":"answer","challenge_id":"c_7Qm2vT8kZr4WnB1sXy6LpA","credential":{"id":"bWFkZS11cC1rZXk","rawId":"bWFkZS11cC1rZXk","type":"public-key","response":{"clientDataJSON":"bWFkZS11cA","authenticatorData":"bWFkZS11cA","signature":"bWFkZS11cA","userHandle":"bWFkZS11cA"},"clientExtensionResults":{},"authenticatorAttachment":"platform"}},
+ "answer":[
+  {"v":1,"id":"5a0d0c0e-3f0b-4c5e-8a11-2f6b7f0c1a02","n":0,"event":"unlocked","pass":"p_made-up-pass-made-up-pass-made-up-pass-0001","until":"2026-12-25T02:00:00Z"},
+  {"v":1,"id":"5a0d0c0e-3f0b-4c5e-8a11-2f6b7f0c1a02","n":1,"event":"end"}
+ ]},
+{"name":"send",
+ "request":{"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","do":"send","pass":"p_made-up-pass-made-up-pass-made-up-pass-0001","message_id":"e2b1c3d4-2222-4a5b-8c6d-7e8f9a0b1c04","text":"What's my lemon tree called?"},
+ "answer":[
+  {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":0,"event":"accepted","run":"r_4Xk9pS6dYv1HaM8tGj5CzE"},
+  {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":1,"event":"tool","name":"memory","state":"started"},
+  {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":2,"event":"tool","name":"memory","state":"completed"},
+  {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":3,"event":"text","add":"Bertha, "},
+  {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":4,"event":"text","add":"of course."},
+  {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":5,"event":"reply","run":"r_4Xk9pS6dYv1HaM8tGj5CzE","result":"completed","text":"Bertha, of course.","cut":false,"pictures":0},
+  {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":6,"event":"end"}
+ ]},
+{"name":"stop",
+ "request":{"v":1,"id":"1f2e3d4c-3333-4b5a-8d7c-6b5a4f3e2d05","do":"stop","run":"r_4Xk9pS6dYv1HaM8tGj5CzE"},
+ "answer":[
+  {"v":1,"id":"1f2e3d4c-3333-4b5a-8d7c-6b5a4f3e2d05","n":0,"event":"stopping","run":"r_4Xk9pS6dYv1HaM8tGj5CzE"},
+  {"v":1,"id":"1f2e3d4c-3333-4b5a-8d7c-6b5a4f3e2d05","n":1,"event":"end"}
+ ]},
+{"name":"approval deny",
+ "request":{"v":1,"id":"2a3b4c5d-4444-4c6b-9e8d-7c6b5a4f3e06","do":"approval","step":"answer","run":"r_4Xk9pS6dYv1HaM8tGj5CzE","request":"a_81LzoP5rKf3VqT7wBn9IxU","generation":7,"choice":"deny"},
+ "answer":[
+  {"v":1,"id":"2a3b4c5d-4444-4c6b-9e8d-7c6b5a4f3e06","n":0,"event":"answered","request":"a_81LzoP5rKf3VqT7wBn9IxU","choice":"deny"},
+  {"v":1,"id":"2a3b4c5d-4444-4c6b-9e8d-7c6b5a4f3e06","n":1,"event":"end"}
+ ]},
+{"name":"approval once, begin",
+ "request":{"v":1,"id":"3b4c5d6e-5555-4d7c-8f9e-8d7c6b5a4f07","do":"approval","step":"begin","pass":"p_made-up-pass-made-up-pass-made-up-pass-0001","run":"r_4Xk9pS6dYv1HaM8tGj5CzE","request":"a_81LzoP5rKf3VqT7wBn9IxU","generation":7,"choice":"once"},
+ "answer":[
+  {"v":1,"id":"3b4c5d6e-5555-4d7c-8f9e-8d7c6b5a4f07","n":0,"event":"challenge","challenge_id":"c_9Rt5hJ3mQe7UcD0gFb2NwK","for":"once","options":{"challenge":"bWFkZS11cC1jaGFsbGVuZ2UtMDAwMDAwMDAwMDAwMDI","rpId":"app.example","allowCredentials":[{"type":"public-key","id":"bWFkZS11cC1rZXk"}],"userVerification":"required","timeout":120000},"expires":"2026-12-24T14:03:00Z"},
+  {"v":1,"id":"3b4c5d6e-5555-4d7c-8f9e-8d7c6b5a4f07","n":1,"event":"end"}
+ ]},
+{"name":"approval once, answer",
+ "request":{"v":1,"id":"4c5d6e7f-6666-4e8d-9a0f-9e8d7c6b5a08","do":"approval","step":"answer","pass":"p_made-up-pass-made-up-pass-made-up-pass-0001","run":"r_4Xk9pS6dYv1HaM8tGj5CzE","request":"a_81LzoP5rKf3VqT7wBn9IxU","generation":7,"choice":"once","challenge_id":"c_9Rt5hJ3mQe7UcD0gFb2NwK","credential":{"id":"bWFkZS11cC1rZXk","rawId":"bWFkZS11cC1rZXk","type":"public-key","response":{"clientDataJSON":"bWFkZS11cA","authenticatorData":"bWFkZS11cA","signature":"bWFkZS11cA","userHandle":null}}},
+ "answer":[
+  {"v":1,"id":"4c5d6e7f-6666-4e8d-9a0f-9e8d7c6b5a08","n":0,"event":"answered","request":"a_81LzoP5rKf3VqT7wBn9IxU","choice":"once"},
+  {"v":1,"id":"4c5d6e7f-6666-4e8d-9a0f-9e8d7c6b5a08","n":1,"event":"end"}
+ ]},
+{"name":"history",
+ "request":{"v":1,"id":"6e7f8a9b-7777-4f9e-8b1a-0f9e8d7c6b09","do":"history","pass":"p_made-up-pass-made-up-pass-made-up-pass-0001","limit":50},
+ "answer":[
+  {"v":1,"id":"6e7f8a9b-7777-4f9e-8b1a-0f9e8d7c6b09","n":0,"event":"message","message":"m_01uE8yGs4RbN6cHk2ZjWqD","at":"2026-12-24T13:59:50Z","who":"him","text":"What's my lemon tree called?","cut":false,"pictures":0},
+  {"v":1,"id":"6e7f8a9b-7777-4f9e-8b1a-0f9e8d7c6b09","n":1,"event":"message","message":"m_02fA5tXm9LvJ1pQe7ToYrB","at":"2026-12-24T13:59:58Z","who":"novie","text":"Bertha, of course.","cut":false,"pictures":0},
+  {"v":1,"id":"6e7f8a9b-7777-4f9e-8b1a-0f9e8d7c6b09","n":2,"event":"page","older":null},
+  {"v":1,"id":"6e7f8a9b-7777-4f9e-8b1a-0f9e8d7c6b09","n":3,"event":"end"}
+ ]},
+{"name":"status",
+ "request":{"v":1,"id":"7f8a9b0c-8888-4a0f-9c2b-1a0f9e8d7c10","do":"status","pass":"p_made-up-pass-made-up-pass-made-up-pass-0001"},
+ "answer":[
+  {"v":1,"id":"7f8a9b0c-8888-4a0f-9c2b-1a0f9e8d7c10","n":0,"event":"state","unlocked":true,"until":"2026-12-25T02:00:00Z","novie":"answering","wakes":null,"runs":["r_4Xk9pS6dYv1HaM8tGj5CzE"],"approval":null},
+  {"v":1,"id":"7f8a9b0c-8888-4a0f-9c2b-1a0f9e8d7c10","n":1,"event":"end"}
+ ]},
+{"name":"status without a pass",
+ "request":{"v":1,"id":"8a9b0c1d-9999-4b1a-8d3c-2b1a0f9e8d11","do":"status"},
+ "answer":[
+  {"v":1,"id":"8a9b0c1d-9999-4b1a-8d3c-2b1a0f9e8d11","n":0,"event":"state","unlocked":false},
+  {"v":1,"id":"8a9b0c1d-9999-4b1a-8d3c-2b1a0f9e8d11","n":1,"event":"end"}
+ ]}
+],
+"also_in_a_send":[
+ {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":1,"event":"asleep","until":"2026-12-24T10:00:00Z"},
+ {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":2,"event":"aside","text":"Let me look that up."},
+ {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":3,"event":"tool","name":"memory","state":"failed"},
+ {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":4,"event":"approval","run":"r_4Xk9pS6dYv1HaM8tGj5CzE","request":"a_81LzoP5rKf3VqT7wBn9IxU","generation":7,"command":"rm -rf /tmp/made-up-folder","reason":"deletes a folder with everything in it","choices":["once","deny"],"expires":"2026-12-24T14:05:00Z"},
+ {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":5,"event":"approval_over","request":"a_81LzoP5rKf3VqT7wBn9IxU","result":"expired"},
+ {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":6,"event":"alive"},
+ {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":7,"event":"reply","run":"r_4Xk9pS6dYv1HaM8tGj5CzE","result":"stopped","text":"Bertha","cut":false,"pictures":1}
+],
+"errors":[
+ {"v":1,"id":null,"n":0,"event":"error","code":"bad_request","retry_after":null},
+ {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":0,"event":"error","code":"too_large","retry_after":null},
+ {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":0,"event":"error","code":"locked","retry_after":null},
+ {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":0,"event":"error","code":"touch_refused","retry_after":null},
+ {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":0,"event":"error","code":"challenge_over","retry_after":null},
+ {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":0,"event":"error","code":"not_found","retry_after":null},
+ {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":0,"event":"error","code":"approval_over","retry_after":null},
+ {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":0,"event":"error","code":"already_sent","retry_after":null,"run":"r_4Xk9pS6dYv1HaM8tGj5CzE"},
+ {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":0,"event":"error","code":"too_many","retry_after":10},
+ {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":0,"event":"error","code":"away","retry_after":null},
+ {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":0,"event":"error","code":"door_failed","retry_after":null}
+]
+}

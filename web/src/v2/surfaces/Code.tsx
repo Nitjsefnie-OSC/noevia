@@ -8,17 +8,16 @@ import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from '../components/ui/alert-dialog';
 import { SessionContext } from '../data/session';
-import { useWorkspace } from '../data/workspace';
+import { shortAge, useWorkspace } from '../data/workspace';
 import { useCodeForm } from '../data/code-form';
 import { useCodeProject, type CodeProject } from '../data/code-project';
 import { useCodeTasks } from '../data/code-tasks';
-import { isActiveCode, taskTitle } from '../lib/code-tab-model';
-import { questionWords } from '../lib/question-model';
+import { isActiveCode, rowEnd, taskBadge, taskTitle } from '../lib/code-tab-model';
+import { actionLines, questionWords } from '../lib/question-model';
 import { usePref } from '../lib/persist';
 import { goPath, useHashParts } from '../shell/routes';
 import { SurfaceLayout } from '../shell/SurfaceLayout';
 import { useShell } from '../shell/shell-context';
-import { CodeFeatureRows } from '../shell/FeatureRows';
 import { CodeList } from '../shell/CodeList';
 import '../i18n/common';
 import '../i18n/projects';
@@ -86,7 +85,7 @@ export function CodeSurface() {
   return (
     <SurfaceLayout bare calm ownHeading title={title} actions={stop}>
       <CodePage key={`${project.id}/${taskId}`} head={wide ? <header className="code-title"><h1 dir="auto">{title}</h1>{stop}</header> : null}
-        project={project} projects={open} code={code} canAct={canAct} taskId={taskId} found={found} task={task} onProject={(id) => { setLast(id); goPath('code', id); }} />
+        project={project} projects={open} code={code} canAct={canAct} taskId={taskId} found={found} task={task} own={!!projectId} onProject={(id) => { setLast(id); goPath('code', 'new'); }} />
       <AlertDialog open={!!stopping} onOpenChange={(o) => { if (!o) setStopping(null); }}>
         <AlertDialogContent>
           <AlertDialogHeader>
@@ -119,8 +118,24 @@ function useBeside(): [React.RefObject<HTMLDivElement | null>, boolean] {
   return [ref, room && !isMobile];
 }
 
-function CodePage({ head, project, projects, code, canAct, taskId, found, task, onProject }: {
-  head: React.ReactNode; project: Project; projects: Project[]; code: CodeProject; canAct: boolean; taskId: string; found?: CodeTask | UnreadableTask; task?: CodeTask; onProject: (id: string) => void;
+/** Whether the end of the action `id` has been in view, wherever it stands and scrolls: not known in the first moment, then `below` or `seen`. Without a way to tell it
+ *  stays `below`. */
+function useSeen(id: string, end: React.RefObject<HTMLElement | null>, split: boolean): 'unknown' | 'below' | 'seen' {
+  const [seen, setSeen] = useState('');
+  const [below, setBelow] = useState('');
+  useEffect(() => {
+    if (!id || seen === id || !end.current) return undefined;
+    if (typeof IntersectionObserver === 'undefined') { setBelow(id); return undefined; }
+    const look = new IntersectionObserver((found) => { if (found.some((f) => f.isIntersecting)) setSeen(id); else setBelow(id); });
+    look.observe(end.current);
+    return () => look.disconnect();
+  }, [id, seen, end, split]);
+  return seen === id ? 'seen' : below === id ? 'below' : 'unknown';
+}
+
+function CodePage({ head, project, projects, code, canAct, taskId, found, task, own, onProject }: {
+  /** The address names this project. */
+  own: boolean; head: React.ReactNode; project: Project; projects: Project[]; code: CodeProject; canAct: boolean; taskId: string; found?: CodeTask | UnreadableTask; task?: CodeTask; onProject: (id: string) => void;
 }) {
   const t = useT();
   const { state, missing, error } = code;
@@ -128,12 +143,23 @@ function CodePage({ head, project, projects, code, canAct, taskId, found, task, 
   const approval = task?.status === 'waiting_approval' ? task.approval : null;
   const { read, again } = useChanges(project.id, task, !!task && (!isActiveCode(task) || approval?.action === 'review_change'), canAct);
   const changes = read.state === 'ready' && read.changes.available ? read.changes : null;
-  const block = approval && hasActionCode(approval) ? <ActionCode approval={approval} /> : changes ? <ChangedCode changes={changes} /> : null;
+  const start = useRef<HTMLDivElement>(null);
+  const end = useRef<HTMLSpanElement>(null);
+  const endMark = <span ref={end} data-action-end="" aria-hidden="true" className="code-end-mark" />;
+  const inCode = !!approval && hasActionCode(approval);
+  const block = approval && inCode ? <div ref={start}><ActionCode approval={approval} />{endMark}</div> : changes ? <ChangedCode changes={changes} /> : null;
   const split = beside && !!block;
+  const seen = useSeen(approval?.id ?? '', end, split);
   const scroller = useRef<HTMLDivElement>(null);
   // A task opens at its end, where the question or the result is, and stays there as more comes. Someone who has scrolled up to read is not moved.
+  // An action that is longer than the page is met at its start: he reads down to its end, and can then allow it.
   const atEnd = useRef(true);
-  useEffect(() => { const el = scroller.current; if (el && task && atEnd.current) el.scrollTop = el.scrollHeight; }, [task, read]);
+  useEffect(() => {
+    const el = scroller.current;
+    if (!el || !task || !atEnd.current) return;
+    const from = start.current && el.contains(start.current) ? start.current.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop : null;
+    el.scrollTop = from !== null && el.scrollHeight - from > el.clientHeight ? from - 12 : el.scrollHeight;
+  }, [task, read]);
   return (
     <div ref={page} className="code-page" data-code-page={taskId ? 'task' : 'new'} data-code-split={split ? '' : undefined} data-code-wide={head ? '' : undefined}>
       <div className="code-side">
@@ -152,14 +178,15 @@ function CodePage({ head, project, projects, code, canAct, taskId, found, task, 
             {task && <ChangesNote read={read} again={again} />}
             {approval && !canAct && <p className="code-about">{questionWords(approval).title}</p>}
             {approval && <ActionWords approval={approval} />}
+            {approval && !inCode && endMark}
             {!split && block}
             {task && <div className="code-foot">{approval && canAct && <AnswersMean approval={approval} />}<TaskDetails task={task} /></div>}
-            {state && !taskId && <NewTask project={project} state={state} canAct={canAct} />}
+            {state && !taskId && <NewTask project={project} state={state} canAct={canAct} own={own} />}
           </div>
         </div>
         <div className="code-bottom">
           {error && <p role="alert" className="code-problem">{error}</p>}
-          {state && canAct && (!taskId || found) && <Bottom project={project} projects={projects} code={code} state={state} task={task} scroller={scroller} onProject={onProject} />}
+          {state && canAct && (!taskId || found) && <Bottom project={project} projects={projects} code={code} state={state} task={task} scroller={scroller} seen={seen} onRead={() => end.current?.scrollIntoView({ block: 'center' })} onProject={onProject} />}
           {state && !canAct && <p className="code-quiet">{t('projects.code.onlyAdminActs')}</p>}
         </div>
       </div>
@@ -170,8 +197,10 @@ function CodePage({ head, project, projects, code, canAct, taskId, found, task, 
 
 /** The one place he acts in: the message box, or the question that waits, in its place. The question never takes the focus. While he is in the middle of writing it
  *  only says that it is there, and comes when he stops; what he wrote is kept and is back after his answer. */
-function Bottom({ project, projects, code, state, task, scroller, onProject }: {
-  project: Project; projects: Project[]; code: CodeProject; state: CodeState; task?: CodeTask; scroller: React.RefObject<HTMLDivElement | null>; onProject: (id: string) => void;
+function Bottom({ project, projects, code, state, task, scroller, seen, onRead, onProject }: {
+  project: Project; projects: Project[]; code: CodeProject; state: CodeState; task?: CodeTask; scroller: React.RefObject<HTMLDivElement | null>;
+  /** Whether the end of the action has been in view. */
+  seen: 'unknown' | 'below' | 'seen'; onRead: () => void; onProject: (id: string) => void;
 }) {
   const t = useT();
   const form = useCodeForm(project.id, state, code, (id) => goPath('code', project.id, id));
@@ -195,6 +224,7 @@ function Bottom({ project, projects, code, state, task, scroller, onProject }: {
       <p role="status" className="sr-only">{words ? `${t('common.approvalNeeded')}: ${words.title} ${words.detail}` : ''}</p>
       {words && approval && !later
         ? <Question id={approval.id} title={words.title} detail={words.detail} warn={!words.whole} busy={!!code.busy}
+            unread={seen !== 'seen' && words.approve ? { label: seen === 'below' ? t.plural('projects.code.q.goesOn', actionLines(approval)) : '', onRead } : undefined}
             decline={{ label: words.decline, onAnswer: answer('deny') }}
             more={words.standing ? { label: words.standing, onAnswer: answer('approve_all') } : undefined}
             approve={words.approve ? { label: words.approve, onAnswer: answer('approve') } : undefined} />
@@ -206,27 +236,24 @@ function Bottom({ project, projects, code, state, task, scroller, onProject }: {
   );
 }
 
-/** Before a task (for a member: Code itself). The tasks are in the list; here only what it does not hold: records nobody can read, and on a server without the full
- *  list the finished tasks of this project. */
-function NewTask({ project, state, canAct }: { project: Project; state: CodeState; canAct: boolean }) {
+/** Before a task there is only the box. A project's own address also lists the tasks it has, as its page and old links promise, and so does a server without the full
+ *  list. What the list cannot hold, a record nobody can read, is said here. A member reads which repositories there are. */
+function NewTask({ project, state, canAct, own }: { project: Project; state: CodeState; canAct: boolean; own: boolean }) {
   const t = useT();
   const { unfinishedOnly } = useCodeTasks();
   const damaged = state.tasks.filter(isUnreadableTask);
-  const rows = unfinishedOnly ? state.tasks.filter((x): x is CodeTask => !isUnreadableTask(x) && !isActiveCode(x)) : [];
+  const rows = own || unfinishedOnly ? state.tasks.filter((x): x is CodeTask => !isUnreadableTask(x) && (own || !isActiveCode(x))) : [];
   return (
     <>
-      <div className="code-intro">
-        {canAct ? <p>{t('projects.code.intro')}</p> : state.repositories.length > 0 && <p>{t('projects.code.repository')} {state.repositories.map((r) => r.id).join(', ')}</p>}
-        {state.tasks.length === 0 && <p data-code-empty="">{t(canAct ? 'projects.code.noTasks' : 'projects.code.noTasksMember')}</p>}
-      </div>
+      {!canAct && state.repositories.length > 0 && <p className="code-quiet">{t('projects.code.repository')} {state.repositories.map((r) => r.id).join(', ')}</p>}
+      {!canAct && state.tasks.length === 0 && <p data-code-empty="" className="code-quiet">{t('projects.code.noTasksMember')}</p>}
       {rows.length > 0 && (
-        <section aria-label={t('projects.code.tasksOf', { project: project.name })} className="code-rows">
+        <section aria-label={t('projects.code.tasksOf', { project: project.name })} className="code-choices">
           <h2>{t('projects.code.tasksOf', { project: project.name })}</h2>
-          {rows.map((x) => <button key={x.id} type="button" data-task-id={x.id} onClick={() => goPath('code', project.id, x.id)}>{taskTitle(x)}</button>)}
+          {rows.map((x) => <button key={x.id} type="button" data-task-id={x.id} onClick={() => goPath('code', project.id, x.id)}><span dir="auto">{taskTitle(x)}</span><span>{isActiveCode(x) ? taskBadge(x) : rowEnd(x.status, shortAge(x.updatedAt))}</span></button>)}
         </section>
       )}
       {damaged.map((x) => <p key={x.id} data-task-id={x.id} className="code-quiet">{t('projects.code.unreadable')}</p>)}
-      {canAct && <CodeFeatureRows />}
     </>
   );
 }

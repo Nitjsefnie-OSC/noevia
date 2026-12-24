@@ -68,15 +68,11 @@ test('the member view has no way to act: no box, no form control, no Start, Stop
   }
 });
 
-test('R4-4: a member with no tasks reads one coherent read-only empty state, never "Describe one below"', async () => {
+test('R4-4: a member with no tasks reads one coherent read-only empty state', async () => {
   await openMember(memberServer({ tasks: [] }), '', async (d) => {
     const empty = await d.waitFor(() => d.byText('p', 'No tasks yet'), { what: 'the empty task list' });
     assert.equal(empty.textContent, 'No tasks yet. When an administrator starts one, it shows here.');
     assert.equal(d.text().split(LINE).length - 1, 1, 'the read-only line, once');
-  });
-  await openCode(server, { flags: FLAGS, routes: codeServer({ tasks: [] }).routes }, async (d) => {
-    const empty = await d.waitFor(() => d.byText('p', 'No tasks yet'), { what: 'the empty task list' });
-    assert.match(empty.textContent, /Describe one below/, 'an administrator has the box');
   });
 });
 
@@ -87,8 +83,7 @@ test('an administrator has every control and no read-only line', async () => {
     assert.ok(d.button('Stop this task…') && d.button('Allow once') && d.button('Decline'), 'the answers');
     await d.goTo('#/code/p1');
     await d.click(d.button('Options'));
-    assert.ok(d.q('select[aria-label="Repository"]') && d.q('select[aria-label="Coding assistant"]'));
-    assert.ok(d.byText('legend', 'What this task may do'), 'the capability boxes');
+    assert.deepEqual(d.choices().map(([n]) => n), ['Repository', 'How it prepares', 'What this task may do']);
   });
 });
 

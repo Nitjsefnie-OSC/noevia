@@ -86,7 +86,8 @@ export function prepWords(mode: Pick<PreparationMode, 'id' | 'label' | 'reason'>
   if (mode.id === 'planner') return { label: t('projects.code.prepPlanner'), reason: t('projects.code.prepPlannerWhy') };
   return { label: plainError(new Error(mode.label), mode.id), reason: plainError(new Error(mode.reason), '') };
 }
-export const harnessLabel = (h: { id: string; label: string }): string => (h.id === 'pi' ? t('projects.code.assistant') : plainError(new Error(h.label), t('projects.code.assistant')));
+/** An assistant's own short name, so that two of them can be told apart. Anything that does not read as a name gets the general word. */
+export const harnessLabel = (h: { id: string; label: string }): string => (h.id !== 'pi' && /^[\p{L}\p{N}][\p{L}\p{N} .+_-]{0,39}$/u.test(h.label.trim()) ? h.label.trim() : t('projects.code.assistant'));
 
 export const startFailed = (): string => t('projects.code.startFailed');
 export const readFailed = (): string => t('projects.code.readFailed');

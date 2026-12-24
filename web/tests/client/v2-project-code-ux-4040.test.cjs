@@ -1,8 +1,7 @@
 'use strict';
 // #4040: Project Code tab UX fixes:
 // 1. No duplicate "Coding assistant: Coding assistant" label for the single built-in harness.
-// 2. Sandbox copy says "no network at all" when no site allowlist is active/populated, and switches
-//    to "except the sites listed below" once network + domains are entered.
+// 2. (The sandbox line is gone: only a missing sandbox is said, v2-project-code.test.cjs.)
 // 3. Run commands approval card shows the command once clearly (no triple repetition across heading,
 //    command pre, and expanded JSON arguments), with collapsible raw JSON details.
 // 4. Direct #/code/<id> deep link refreshes workspace when <id> is absent from cache.
@@ -12,13 +11,12 @@ const { startServer, withDom, json } = require('./v2-dom-harness.cjs');
 const { openCode } = require('./v2-project-world.cjs');
 const { codeServer, task } = require('./v2-code-fixtures.cjs');
 const FLAGS = { codeHarness: true };
-const box = (d, label) => d.qa('label').find((l) => l.textContent.includes(label))?.querySelector('input');
 
 let server;
 test.before(async () => { server = await startServer(); });
 test.after(async () => { await server.close(); });
 
-test('#4040: no duplicate Coding assistant label, accurate sandbox network copy, and single-display command approval card', async () => {
+test('#4040: no duplicate Coding assistant label, and the command is shown once', async () => {
   const cmd = 'ls -la';
   const c = codeServer({
     tasks: [task({
@@ -43,19 +41,6 @@ test('#4040: no duplicate Coding assistant label, accurate sandbox network copy,
     assert.equal(d.q('[role="group"][aria-label="Command"] .code-text').textContent, cmd);
     assert.equal(d.question().title, 'Run this command?');
     assert.equal(d.qa('[data-action-rest]').length, 0);
-  });
-});
-
-test('#4040: the sandbox line follows the sites a task may reach', async () => {
-  await openCode(server, { flags: FLAGS, routes: codeServer().routes }, async (d) => {
-    assert.match(d.text(), /sandbox: no passwords or keys, and no network at all\./);
-    // Enabling network + listing a domain switches to "except the sites listed below".
-    await d.click(box(d, 'Reach the network'));
-    await d.settle(50);
-    assert.match(d.text(), /no network at all\./, 'still no network when sites input is empty');
-    await d.setValue(d.q('input[aria-label="Sites it may reach"]'), 'registry.npmjs.org');
-    await d.settle(50);
-    assert.match(d.text(), /except the sites listed below/);
   });
 });
 

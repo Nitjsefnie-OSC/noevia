@@ -93,6 +93,9 @@ test('the switches of code tasks are on the Code page: only while they are on, f
     const c = codeServer({ tasks: [] });
     await openCode(server, { role, flags: { codeHarness: true }, routes: (rel, method, body, requests, w) => (rel.startsWith('/api/admin/features') ? st.handler(rel, method, body) : c.routes(rel, method, body, requests, w)) }, async (d) => {
       await d.settle(200);
+      const line = role === 'admin' ? d.q('[data-choice="server"]') : null;
+      assert.equal(!!line, shows.length > 0, 'a line of its own among the choices, while there is one to show');
+      if (line) { await d.click(line); await d.settle(60); }
       assert.deepEqual(drawn(d), shows, `${role}, ${on ? 'on' : 'off'}`);
       if (role === 'member') { assert.deepEqual(d.requests.filter((r) => r.url.startsWith('/api/admin/')), []); return; }
       if (!on) return;

@@ -5,7 +5,7 @@ import { useQueueSize } from '../data/inference-queue';
 import { useT } from '../i18n';
 import { formatCount } from '../i18n/format';
 import { surfaceLabel } from '../i18n/labels';
-import { MODE_LABEL } from './ModeSwitch';
+import { MODE_LABEL, useAgentLabel } from './ModeSwitch';
 import type { ModeIntent } from './mode-intent';
 import '../i18n/chat';
 import '../i18n/common';
@@ -55,9 +55,10 @@ export function SlimMenu({ modes, pending, current, onPage, menuOpen, needsYou, 
   modes: readonly ModeIntent[]; pending: boolean; current: MenuEntry; onPage: boolean; menuOpen?: boolean; needsYou: number; onPick: (entry: MenuEntry) => void;
 }) {
   const t = useT();
+  const agentLabel = useAgentLabel();
   const stats = useEngineStats();
   const waiting = useQueueSize()?.waiting ?? 0;
-  const label = (e: MenuEntry) => (e === 'make' ? t('shell.make.title') : e === 'settings' ? t('common.settings') : e === 'diary' || e === 'code' ? surfaceLabel(t, e) : t(MODE_LABEL[e]));
+  const label = (e: MenuEntry) => (e === 'make' ? t('shell.make.title') : e === 'settings' ? t('common.settings') : e === 'diary' || e === 'code' ? surfaceLabel(t, e) : t(e === 'agent' ? agentLabel : MODE_LABEL[e]));
   const item = (entry: MenuEntry, children?: ReactNode) => (
     <Item key={entry} entry={entry} label={label(entry)} current={current === entry} onPage={onPage} menuOpen={current === entry ? menuOpen : undefined} onPick={onPick}>{children}</Item>
   );

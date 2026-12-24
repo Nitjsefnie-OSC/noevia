@@ -6,7 +6,7 @@ import { SessionContext } from './session';
 import { useFeature } from './features';
 import { useOptionalWorkspace } from './workspace';
 import { latestRequestGate } from './latest-request';
-import { useVisibleInterval } from '../lib/poll';
+import { AGAIN, useVisibleInterval } from '../lib/poll';
 import { apiFetch } from '../../shared/api';
 import { fetchCode, fetchCodeTasks, isUnreadableTask, type CodeTaskRow } from '../../shared/code/api';
 import { CODE_TASK_ANSWERED, parseActiveTasks } from '../../shared/code/active-tasks';
@@ -46,8 +46,11 @@ async function olderServer(admin: boolean, projects: readonly Project[]): Promis
     return { ...parseActiveTasks(await r.json()), unfinishedOnly: true, readable: true };
   }
   const own = projects.filter((p) => !p.archived).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)).slice(0, MEMBER_PROJECTS);
-  const answers = await Promise.all(own.map((p) => fetchCode(p.id).then((c) => ({ p, c }), () => null)));
+  let failure: unknown = null;
+  const answers = await Promise.all(own.map((p) => fetchCode(p.id).then((c) => ({ p, c }), (e: unknown) => { if (![403, 404].includes(status(e))) failure = e; return null; })));
   const read = answers.filter((x) => x !== null);
+  // No answer at all is not a no.
+  if (read.length === 0 && failure) throw failure;
   const tasks = read.flatMap(({ p, c }) => c.tasks.flatMap((x): CodeTaskRow[] => (isUnreadableTask(x) ? []
     : [{ id: x.id, projectId: p.id, projectName: p.name, title: x.task, status: x.status, stage: x.stage, updatedAt: x.updatedAt, approvalAction: x.approval?.action ?? null }])));
   return { tasks, total: tasks.length, unfinishedOnly: false, readable: read.length > 0 };
@@ -80,19 +83,20 @@ export const refreshCodeTasks = (): Promise<void> => asker();
 const subscribe = (l: () => void) => { listeners.add(l); return () => { listeners.delete(l); }; };
 export const useCodeTasks = (): CodeTasksState => useSyncExternalStore(subscribe, () => state, () => EMPTY);
 
-/** Whether this person has Code: an administrator where the server's switch is on; a member once the server let them read a list of their own. */
-export function useCodeAccess(): 'checking' | 'allowed' | 'off' {
+/** Whether this person has Code: an administrator where the server's switch is on; a member once the server let them read a list of their own.
+ *  `failed`: the server gave a member no answer; it is asked again. */
+export function useCodeAccess(): 'checking' | 'allowed' | 'off' | 'failed' {
   const feature = useFeature('codeHarness');
   const role = useContext(SessionContext)?.user.role;
-  const { loaded, readable, paused } = useCodeTasks();
+  const { loaded, failed, readable, paused } = useCodeTasks();
   if (!feature.known) return 'checking';
   if (!feature.on || !role) return 'off';
   if (role === 'admin' || readable || paused) return 'allowed';
-  return loaded ? 'off' : 'checking';
+  return failed ? 'failed' : loaded ? 'off' : 'checking';
 }
 
 /** Keeps the list current; mounted once, by the shell. `open`: the list is on screen. Closed, an administrator's is not asked for at all (the count on the
- *  tab comes from active-tasks.tsx) and a member's once, to know whether there is one. */
+ *  tab comes from active-tasks.tsx) and a member's until the server has answered, to know whether there is one. */
 export function useCodeTasksFeed(open: boolean): void {
   const user = useContext(SessionContext)?.user;
   const on = useFeature('codeHarness').on;
@@ -101,7 +105,7 @@ export function useCodeTasksFeed(open: boolean): void {
   const ready = on && !!user && (admin || workspace?.loaded === true);
   useEffect(() => reset, [user?.id]);
   asker = () => (ready ? load(admin, workspace?.projects ?? []) : Promise.resolve());
-  const { tasks, loaded } = useCodeTasks();
+  const { tasks, loaded, failed, readable, paused } = useCodeTasks();
   useEffect(() => { if (ready && (open || (!admin && !loaded))) void asker(); }, [ready, open, admin, loaded]);
   useEffect(() => {
     if (!ready || !open) return undefined;
@@ -109,7 +113,9 @@ export function useCodeTasksFeed(open: boolean): void {
     window.addEventListener(CODE_TASK_ANSWERED, answered);
     return () => window.removeEventListener(CODE_TASK_ANSWERED, answered);
   }, [ready, open]);
-  useVisibleInterval(ready && open, () => asker(), tasks.some(isActiveCode) ? 5_000 : 20_000);
+  useVisibleInterval(ready && open, () => asker(), paused ? AGAIN.ms : tasks.some(isActiveCode) ? 5_000 : 20_000);
+  // Closed, a member's list that gave no answer, or was shut, is asked for again: without it there would be no Code until the page is loaded anew.
+  useVisibleInterval(ready && !open && !admin && ((failed && !readable) || paused), () => asker(), AGAIN.ms);
 }
 
 export type Need = 'waiting' | 'working' | 'earlier';
