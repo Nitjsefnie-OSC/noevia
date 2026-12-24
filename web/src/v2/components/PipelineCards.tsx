@@ -1,9 +1,11 @@
-import type { CodeApproval, CodeReview, CodeTask, PipelineCheckStatus, PipelineEvidence, PipelineTests } from '../../shared/code/api';
+import type { CodeAction, CodeApproval, CodeReview, CodeTask, PipelineCheckStatus, PipelineEvidence, PipelineTests } from '../../shared/code/api';
 import { cn } from '../lib/utils';
 import {
-  checkStatus, stageState, acceptSentence, changedFileCount, checkName, severityWord, shortHash, shortSha, stageStrip, testsLine, verdictLine, withheldText, isPipelineCard, planView,
+  checkStatus, stageState, acceptSentence, changedFileCount, checkName, severityWord, shortHash, shortSha, stageStrip, testsLine, verdictLine, withheldText, isPipelineCard, planParts, type PlanField, type PlanPart,
 } from '../lib/pipeline-model';
 import { plainError } from '../lib/errors';
+import { KNOWN_ACTIONS, actionLabel } from '../lib/task-model';
+import { showDirectionControls } from '../../shared/visible-controls';
 import '../i18n/projects';
 import { useT } from '../i18n';
 
@@ -77,6 +79,30 @@ function EvidenceFacts({ evidence }: { evidence: PipelineEvidence }) {
   );
 }
 
+const PLAN_NAME = {
+  goal: 'projects.pipe.goal', context: 'projects.plan.context', constraints: 'projects.pipe.rules', investigation: 'projects.plan.investigation', steps: 'projects.plan.steps', capabilities: 'projects.plan.capabilities',
+  approval_boundaries: 'projects.plan.boundaries', verification: 'projects.plan.verification', completion: 'projects.plan.completion', non_goals: 'projects.plan.nonGoals',
+} as const satisfies Record<PlanField, string>;
+/** A plan, every field of it, in full and as plain text. */
+export function PlanBody({ parts }: { parts: readonly PlanPart[] }) {
+  const t = useT();
+  const shown = (part: PlanPart, text: string) => showDirectionControls(part.field === 'capabilities' && KNOWN_ACTIONS.has(text as CodeAction) ? actionLabel(text as CodeAction) : text);
+  return (
+    <>
+      {parts.map((p) => {
+        const name = p.field ? t(PLAN_NAME[p.field]) : showDirectionControls(p.name);
+        const items = p.items.map((x, i) => <li key={i} className="whitespace-pre-wrap break-words">{shown(p, x.text)}{x.doneWhen && <span className="block text-xs text-fg-muted">{t('projects.pipe.doneWhen', { text: showDirectionControls(x.doneWhen) })}</span>}</li>);
+        return (
+          <div key={p.name} data-plan-field={p.name} className="flex min-w-0 flex-col gap-0.5">
+            {p.list ? <><p className="font-medium">{name}</p>{p.field === 'steps' ? <ol className="flex list-decimal flex-col gap-1 pl-5">{items}</ol> : <ul className="flex list-disc flex-col gap-0.5 pl-5">{items}</ul>}</>
+              : <p className="whitespace-pre-wrap break-words"><strong className="font-medium">{name}</strong> {p.items.map((x) => shown(p, x.text)).join('')}</p>}
+          </div>
+        );
+      })}
+    </>
+  );
+}
+
 /** The evidence for the current revision and the sections behind it: the planner's plan, the auditor's report and earlier revisions. */
 export function PipelineDetails({ task }: { task: CodeTask }) {
   const t = useT();
@@ -86,7 +112,7 @@ export function PipelineDetails({ task }: { task: CodeTask }) {
   const evidence = pipeline.evidence.find((e) => e.revision === n);
   const earlier = pipeline.evidence.filter((e) => e.revision < n).sort((a, b) => b.revision - a.revision);
   const audit = pipeline.audit;
-  const plan = planView(pipeline.plan?.plan);
+  const plan = planParts(pipeline.plan?.plan);
   return (
     <div className="flex min-w-0 flex-col gap-2 text-sm">
       <section aria-label={t('projects.pipe.evidenceFor', { n })} className="flex flex-col gap-1.5 rounded-md p-2.5 bg-field">
@@ -97,13 +123,11 @@ export function PipelineDetails({ task }: { task: CodeTask }) {
           {audit && audit.revision === n && <><h5 className="pt-1 text-xs font-medium">{t('projects.pipe.completeness')}</h5><Checks checks={audit.checks} /></>}
         </> : <p className="text-xs text-fg-muted">{t('projects.pipe.noEvidence')}</p>}
       </section>
-      {plan && (
+      {plan.length > 0 && (
         <details className="rounded-md p-2.5 text-xs bg-field">
           <summary className="cursor-pointer font-medium">{t('projects.pipe.thePlan')}</summary>
           <div className="flex flex-col gap-1.5 pt-1.5">
-            {plan.goal && <p><strong className="font-medium">{t('projects.pipe.goal')}</strong> {plan.goal}</p>}
-            {plan.steps.length > 0 && <ol className="flex list-decimal flex-col gap-1 pl-4">{plan.steps.map((s, i) => <li key={i}>{s.text}{s.doneWhen && <span className="block text-fg-muted">{t('projects.pipe.doneWhen', { text: s.doneWhen })}</span>}</li>)}</ol>}
-            {plan.constraints.length > 0 && <><h5 className="font-medium">{t('projects.pipe.rules')}</h5><ul className="flex list-disc flex-col gap-0.5 pl-4">{plan.constraints.map((c, i) => <li key={i}>{c}</li>)}</ul></>}
+            <PlanBody parts={plan} />
           </div>
         </details>
       )}

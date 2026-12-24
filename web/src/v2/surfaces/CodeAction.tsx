@@ -88,24 +88,27 @@ export function ChangesNote({ read, again }: { read: ChangesRead; again: () => v
 
 /** With more than this many lines in all, the files start closed. */
 const OPEN_LINES = 400;
-export function ChangedCode({ changes }: { changes: Extract<CodeChanges, { available: true }> }) {
+/** `waiting`: he is asked to accept them. Then every file stands open and cannot be folded away. */
+export function ChangedCode({ changes, waiting = false }: { changes: Extract<CodeChanges, { available: true }>; waiting?: boolean }) {
   const t = useT();
   const files = changes.files.map((f) => ({ ...f, rows: patchRows(f.patch) }));
   const open = files.length === 1 || files.reduce((n, f) => n + f.rows.length, 0) <= OPEN_LINES;
   return (
     <section aria-label={t('projects.code.changes')} className="code-parts" data-changes="">
-      {files.map((f) => <ChangedFile key={f.path} path={f.path} rows={f.rows} cut={f.truncated} open={open} />)}
+      {files.map((f) => <ChangedFile key={f.path} path={f.path} rows={f.rows} cut={f.truncated} open={open} waiting={waiting} />)}
       {changes.truncated && <p>{t('projects.code.filesCut')}</p>}
     </section>
   );
 }
 
-function ChangedFile({ path, rows, cut, open }: { path: string; rows: ReturnType<typeof patchRows>; cut: boolean; open: boolean }) {
+function ChangedFile({ path, rows, cut, open, waiting }: { path: string; rows: ReturnType<typeof patchRows>; cut: boolean; open: boolean; waiting: boolean }) {
   const t = useT();
-  const [shown, setShown] = useState(open);
+  const [unfolded, setShown] = useState(open);
+  const shown = waiting || unfolded;
+  const head = <CodeHead name={path}><LineCount rows={rows} /></CodeHead>;
   return (
     <section>
-      <button type="button" className="code-file" aria-expanded={shown} onClick={() => setShown(!shown)}><CodeHead name={path}><LineCount rows={rows} /></CodeHead></button>
+      {waiting ? head : <button type="button" className="code-file" aria-expanded={shown} onClick={() => setShown(!shown)}>{head}</button>}
       {shown && rows.length > 0 && <CodeLines label={t('projects.approval.changesTo', { path })} rows={rows} />}
       {shown && rows.length === 0 && !cut && <p className="code-quiet">{t('projects.code.noLines')}</p>}
       {shown && cut && <p>{t('projects.code.diffCut')}</p>}

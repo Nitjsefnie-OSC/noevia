@@ -5,8 +5,8 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { startServer, withDom, json } = require('./v2-dom-harness.cjs');
-const { openCode } = require('./v2-project-world.cjs');
-const { task, pipelineTask, PIPELINE_APPROVAL, LINES, codeServer } = require('./v2-code-fixtures.cjs');
+const { openCode, standInView } = require('./v2-project-world.cjs');
+const { task, pipelineTask, PIPELINE_APPROVAL, LINES, PLAN, PLAN_CARD, codeServer } = require('./v2-code-fixtures.cjs');
 
 let server;
 test.before(async () => { server = await startServer(); });
@@ -42,10 +42,15 @@ test('words: tests, checks, severity, accept labels and withheld reasons are pla
   assert.equal(m.withheldText({ code: 'weird', reason: 'ENOENT /srv/x:12' }), 'Merging is not offered for this change.');
   assert.match(m.acceptSentence(PIPELINE_APPROVAL()), /moves main forward to 2222222, the reviewed commit of task\/fix/);
   assert.match(m.acceptSentence(PIPELINE_APPROVAL({ merge: null })), /Nothing is merged\./);
-  const plan = m.planView({ plan: { goal: 'G', steps: [{ do: 'one', done_when: 'x' }, { nope: 1 }], constraints: ['c', 4] } });
-  assert.deepEqual(plan, { goal: 'G', steps: [{ text: 'one', doneWhen: 'x' }], constraints: ['c'] });
-  assert.equal(m.planView(null), null);
-  assert.equal(m.planView({}), null);
+  const brief = (plan) => m.planParts(plan).map((p) => [p.field, p.name, ...p.items.map((x) => (x.doneWhen ? `${x.text} / ${x.doneWhen}` : x.text))]);
+  assert.deepEqual(brief(PLAN).map((p) => p[1]), [...m.PLAN_FIELDS], 'all ten, in one order');
+  // Nothing is left out: an unknown field, another shape, a step with more to it or in another place, an entry that is no text.
+  assert.deepEqual(brief({ plan: { steps: [{ do: 'one', done_when: 'x' }, { n: 7, do: 'two' }, { do: 'three', secret: 1 }], goal: 'G', constraints: ['c', 4], completion: ['a'], new_field: { deep: 'D' } }, planHash: 'h' }), [
+    ['goal', 'goal', 'G'], ['constraints', 'constraints', 'c', '4'], ['steps', 'steps', 'one / x', '{\n  "n": 7,\n  "do": "two"\n}', '{\n  "do": "three",\n  "secret": 1\n}'], ['completion', 'completion', 'a'],
+    [null, 'new_field', '{\n  "deep": "D"\n}'], [null, 'planHash', 'h']]);
+  assert.deepEqual(brief({ goal: 'G', context: [], completion: '', non_goals: null }), [['goal', 'goal', 'G']], 'an empty field has no line');
+  for (const none of [null, {}, 'x', [], { goal: '' }]) assert.equal(m.isPlan(none), false);
+  assert.equal(m.isPlan({ context: ['c'] }), false);
 });
 
 test('a pipeline task in the Code tab: strip, evidence for the current revision with the test output as text, the plan, the audit with its gaps, and earlier revisions', async () => {
@@ -165,6 +170,76 @@ test('an unreviewed change, a task with no commits, and a proposed plan each ask
   await open({ id: 'pl1', action: 'approve_plan', title: 'Plan', kind: 'plan', command: '', paths: [], reason: '', arguments: { goal: 'x' }, diff: null, plan: { goal: 'Ship the fix', steps: [{ do: 'Write a failing test', done_when: 'It fails' }], constraints: ['Keep it small'] } }, async (d) => {
     for (const re of [/Goal: Ship the fix/, /Write a failing test/, /Keep it small/]) assert.match(d.text(), re);
     assert.deepEqual([d.question().title, d.question().answers], ['Start with this plan?', ['Decline', 'Approve the plan']]);
+  });
+});
+
+/** The card of one waiting question in chat. */
+async function inChat(approval, fn, inView = true) {
+  const t = task({ status: 'waiting_approval', approval });
+  const handler = (rel, method) => (rel === '/api/features' ? { flags: FLAGS } : rel === '/api/workspace' ? { projects: [], freeChats: [] } : rel === '/api/projects/p1/code/t1' && method === 'GET' ? t : rel.startsWith('/api/tool-approvals') ? { pending: [] } : undefined);
+  await withDom(server, { role: 'admin', hash: '#/chat', handler }, async (d) => {
+    const { reveal, restore } = standInView(d, inView);
+    try {
+      const { TaskCard } = await d.ssr('/src/v2/components/TaskCard.tsx');
+      await d.mount(d.React.createElement(TaskCard, { task: { projectId: 'p1', taskId: 't1', repository: 'web' }, onRetry() {}, disabled: false }));
+      await d.settle(150);
+      await fn(d, { reveal, button: (name) => d.qa('[data-approval] button').find((x) => x.textContent === name) });
+    } finally { restore(); }
+  });
+}
+const FIELDS = [['goal', 'Goal: GOAL'], ['context', 'What it starts fromCONTEXT'], ['constraints', 'Rules to keep toCONSTRAINT'], ['investigation', 'To look into firstINVESTIGATE'], ['steps', 'StepsSTEPDone when: STEPDONE'],
+  ['capabilities', 'What it may useReach the network'], ['approval_boundaries', 'Needs your approvalBOUNDARY'], ['verification', 'How it is checkedVERIFY'], ['completion', 'Finished when: COMPLETION'], ['non_goals', 'Not part of this taskNONGOAL']];
+const drawn = (d) => d.qa('[role="group"][aria-label="The proposed plan"] [data-plan-field]').map((x) => [x.dataset.planField, x.textContent]);
+
+test('a plan is approved only as it stands there: all ten fields under plain names, an unknown one under its own, its end in view; in Code and in chat', async () => {
+  const inCode = (approval, fn, inView = true) => openCode(server, { flags: FLAGS, task: 't1', inView, routes: codeServer({ tasks: [task({ status: 'waiting_approval', approval })] }).routes }, fn);
+  const more = PLAN_CARD({ ...PLAN, new_field: ['UNKNOWN'] });
+  await inCode(more, async (d) => {
+    assert.deepEqual(drawn(d), [...FIELDS, ['new_field', 'new_fieldUNKNOWN']]);
+    assert.equal(d.button('Approve the plan').disabled, true, 'until its end was in view');
+    assert.ok(d.qa('[data-plan-field]').at(-1).compareDocumentPosition(d.q('[data-action-end]')) & 4, 'which comes after the last field');
+    await d.reveal();
+    assert.equal(d.button('Approve the plan').disabled, false);
+  }, false);
+  await inChat(more, async (d, { reveal, button }) => {
+    assert.deepEqual(drawn(d), [...FIELDS, ['new_field', 'new_fieldUNKNOWN']]);
+    assert.equal(button('Approve the plan').disabled, true);
+    assert.ok(d.qa('[data-plan-field]').at(-1).compareDocumentPosition(d.q('[data-action-end]')) & 4);
+    await reveal();
+    assert.equal(button('Approve the plan').disabled, false);
+  }, false);
+  // Signs nobody can see, in any field; and markup is text.
+  const planted = PLAN_CARD({ ...PLAN, goal: 'a\u202Eb', non_goals: ['<img src=x> c\u200Bd'], steps: [{ n: 1, do: 'run\u001B[8m', done_when: 'x\u2066y' }] });
+  for (const place of [inCode, inChat]) await place(planted, async (d) => {
+    const text = drawn(d).map((x) => x[1]).join(' ');
+    for (const sign of ['a<U+202E>b', 'c<U+200B>d', 'run<U+001B>[8m', 'x<U+2066>y', '<img src=x>']) assert.ok(text.includes(sign), `${sign}: ${text}`);
+    assert.equal(d.qa('[data-plan-field] img').length, 0);
+  });
+  // The plan itself did not come: what the call names of it is shown, and cannot be approved.
+  for (const none of [null, {}, { context: ['CONTEXT'] }]) {
+    await inCode({ ...PLAN_CARD(), plan: none }, async (d) => { assert.deepEqual(d.question().answers, ['Decline']); assert.match(d.text(), /GOAL/); });
+    await inChat({ ...PLAN_CARD(), plan: none }, async (d, { button }) => assert.ok(!button('Approve the plan') && button('Decline')));
+  }
+});
+
+test('a finished change of more than 400 lines stands open while he is asked, its end after its last line; afterwards it can be folded as before', async () => {
+  const patch = (n) => `diff --git a/x b/x\n@@ -0,0 +1,${n} @@\n${Array.from({ length: n }, (_, i) => `+l${i}`).join('\n')}`;
+  const changes = { ...LINES, files: ['one.js', 'two.js'].map((path) => ({ path, patch: patch(201), truncated: false })) };
+  const c = codeServer({ tasks: [pipelineTask()], changes });
+  await openCode(server, { flags: FLAGS, task: 't9', routes: c.routes, inView: false }, async (d) => {
+    assert.equal(d.qa('[data-changes] [data-line]').length, 402);
+    assert.equal(d.qa('[data-changes] .code-file').length, 0, 'nothing to fold');
+    assert.ok(d.qa('[data-changes] [data-line]').at(-1).compareDocumentPosition(d.q('[data-action-end]')) & 4);
+    assert.equal(d.qa('[data-action-end]').length, 1);
+    assert.equal(d.button('Accept and merge into main').disabled, true);
+    assert.match(d.q('[data-question-more]').textContent, /402 lines in all/);
+    await d.reveal();
+    await d.click(d.button('Accept and merge into main')); await d.settle(60);
+    assert.deepEqual(c.decisions, [{ decision: 'approve', approvalId: 'ap9' }]);
+  });
+  const done = codeServer({ tasks: [pipelineTask({ status: 'completed', approval: null })], changes });
+  await openCode(server, { flags: FLAGS, task: 't9', routes: done.routes }, async (d) => {
+    assert.deepEqual(d.qa('[data-changes] .code-file').map((x) => x.getAttribute('aria-expanded')), ['false', 'false']);
   });
 });
 
