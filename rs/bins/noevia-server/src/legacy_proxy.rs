@@ -46,6 +46,8 @@ type BoxError = Box<dyn std::error::Error + Send + Sync>;
 /// `/api/web-search`, `/api/providers`, `/api/mcp`, `/api/research`, `/api/flows`, `/api/agents`,
 /// `/api/code`, `/app/n8n/*`, `/app/hermes/*`, and any newly added route) is refused with
 /// `403 diary_tainted_external_refused`. Each entry MUST carry a one-line non-egress reason.
+/// `/app/hermes/*` is let past this list by `lib.rs::answer` alone, to `workspace_proxy::serve`, which refuses by the
+/// key it verified.
 pub const TAINTED_LOCAL_ONLY_ALLOWLIST: &[(&str, &str)] = &[
     // Owner-explicit Diary bridge control/grant/clear/status endpoints (loopback Diary reader & local SQLite only; required to clear taint).
     (

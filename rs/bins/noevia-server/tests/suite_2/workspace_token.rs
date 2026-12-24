@@ -9,7 +9,7 @@
 )]
 
 use crate::workspace_proxy::{
-    call, front_x, hermes_standin, hex, seed, token_file, workspace, ws_open, Reply, Seen, ADMIN,
+    call, front_env, front_x, hermes_standin, hex, seed, token_file, workspace, ws_open, Reply, Seen, A, ADMIN,
     B, MEMBER, OWN, TOKEN,
 };
 use bytes::Bytes;
@@ -35,17 +35,22 @@ struct Stand {
 }
 
 async fn stand(recheck_ms: Option<u64>) -> Stand {
+    stand_env(recheck_ms, &[]).await
+}
+
+async fn stand_env(recheck_ms: Option<u64>, more: &[(&'static str, &str)]) -> Stand {
     let data = tempfile::tempdir().unwrap();
     seed(data.path());
     let tf = token_file(data.path());
     let (n8n_at, n8n) = workspace().await;
     let (hermes, seen) = hermes_standin(Arc::default()).await;
-    let front = front_x(
+    let front = front_env(
         data.path(),
         Some(n8n_at),
         Some(hermes),
         Some(&tf),
         recheck_ms,
+        more,
     )
     .await;
     Stand {
@@ -330,6 +335,151 @@ async fn echoes(sock: &mut TcpStream) {
         .expect("echo")
         .unwrap();
     assert_eq!(&got, b"HELLO");
+}
+
+/// A Diary lock of the administrator's account: on these keys, or on all of it.
+fn diary_lock(dir: &std::path::Path, keys: &[&str], whole_account: bool) {
+    use std::os::unix::fs::PermissionsExt as _;
+    let now = noevia_server::identity::now_ms();
+    let times = |tainted: bool, at: i64| {
+        serde_json::json!({ "tainted": tainted, "firstTaintedAtMs": at, "lastReadAtMs": at,
+            "minClearAtMs": at, "lastGrantId": null, "clearedAtMs": null })
+    };
+    let mut account = times(whole_account, if whole_account { now } else { 0 });
+    account["lastTokenId"] = serde_json::Value::Null;
+    account["migratedFromV3"] = false.into();
+    let mut tokens = serde_json::Map::new();
+    for key in keys {
+        let mut lock = times(true, now);
+        lock["tokenId"] = (*key).into();
+        lock["labelSnapshot"] = "qa".into();
+        lock["readCount"] = 1.into();
+        tokens.insert((*key).to_owned(), lock);
+    }
+    let user = dir.join("users").join(A);
+    std::fs::create_dir_all(&user).unwrap();
+    let file = user.join("hermes-diary-tainted.json");
+    let doc = serde_json::json!({ "version": 4, "accountTaint": account,
+        "tokens": tokens, "sessionLineages": {} });
+    std::fs::write(&file, doc.to_string()).unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+}
+
+const PER_KEY: &[(&str, &str)] = &[("NOEVIA_DIARY_TAINT_SCOPE", "token")];
+const LOCKED: &str = "diary_tainted_external_refused";
+
+/// Another key has read the Diary and is locked. The phone app keeps working, in every way it may carry its own key.
+#[tokio::test]
+async fn the_phone_app_works_while_another_key_has_the_diary_lock() {
+    let s = stand_env(None, PER_KEY).await;
+    let (_, phone) = mint(s.front, "phone", &["workspace:hermes"]).await;
+    let (reader, _) = mint(s.front, "reader", &["workspace:hermes"]).await;
+    diary_lock(s.data.path(), &[&reader], false);
+    // The lock is on: who says nothing about itself is refused elsewhere.
+    let r = call(s.front, "GET", "/app/n8n/", &[]).await;
+    assert!(r.0 == 403 && r.2.contains(LOCKED), "{} {}", r.0, r.2);
+
+    // The app's first question, before it shows its key.
+    let r = call(s.front, "GET", STATUS, &[]).await;
+    assert_eq!(r.0, 200, "{}", r.2);
+    let said: serde_json::Value = serde_json::from_str(&r.2).unwrap();
+    let nothing_more =
+        serde_json::json!({"auth_required": false, "auth_providers": [], "auth_flows": []});
+    assert_eq!(said, nothing_more);
+    assert!(s.seen.lock().unwrap().is_empty(), "Hermes was not asked");
+
+    let auth = bearer(&phone);
+    for app in [
+        ("x-noevia-proxy-token", phone.as_str()),
+        ("x-hermes-session-token", phone.as_str()),
+        ("authorization", auth.as_str()),
+    ] {
+        let r = call(s.front, "GET", STATUS, &[app]).await;
+        assert_eq!(r.0, 200, "{app:?} {}", r.2);
+        let sessions = "/app/hermes/api/sessions";
+        assert_eq!(call(s.front, "GET", sessions, &[app]).await.0, 200);
+        assert_eq!(send(s.front, "POST", sessions, &[app], "{}").await.0, 200);
+        let (st, head, mut sock) = ws_open(s.front, "/app/hermes/api/ws", &[app]).await;
+        assert_eq!(st, 101, "{head}");
+        echoes(&mut sock).await;
+    }
+    let path = format!("/app/hermes/api/ws?token={phone}");
+    assert_eq!(ws_open(s.front, &path, &[]).await.0, 101);
+    // The signed-in browser too; nobody and a wrong key hear that they are not signed in.
+    assert_eq!(get_with(s.front, "/app/hermes/", "cookie", ADMIN).await.0, 200);
+    assert_eq!(call(s.front, "GET", "/app/hermes/", &[]).await.0, 401);
+    let r = get_with(s.front, STATUS, "x-noevia-proxy-token", "nvs_wrong").await;
+    assert_eq!(r.0, 401);
+}
+
+/// The lock's own promise: a locked key gets nowhere, whatever it brings along.
+#[tokio::test]
+async fn a_key_with_the_diary_lock_never_reaches_hermes() {
+    let s = stand_env(None, PER_KEY).await;
+    let (_, phone) = mint(s.front, "phone", &["workspace:hermes"]).await;
+    let (id, reader) = mint(s.front, "reader", &["workspace:hermes"]).await;
+    diary_lock(s.data.path(), &[&id], false);
+    let auth = bearer(&reader);
+    for key in [
+        ("x-noevia-proxy-token", reader.as_str()),
+        ("x-hermes-session-token", reader.as_str()),
+        ("authorization", auth.as_str()),
+    ] {
+        for with in [vec![key], vec![key, ("cookie", ADMIN)]] {
+            for path in [STATUS, "/app/hermes/", "/app/hermes/api/sessions"] {
+                let r = call(s.front, "GET", path, &with).await;
+                assert!(r.0 == 403 && r.2.contains(LOCKED), "{with:?} {path}: {} {}", r.0, r.2);
+            }
+            let r = send(s.front, "POST", "/app/hermes/api/sessions", &with, "{}").await;
+            assert_eq!(r.0, 403, "{with:?}");
+            assert_eq!(ws_open(s.front, "/app/hermes/api/ws", &with).await.0, 403);
+        }
+    }
+    let path = format!("/app/hermes/api/ws?token={reader}");
+    for with in [&[][..], &[("cookie", ADMIN)][..]] {
+        assert_eq!(ws_open(s.front, &path, with).await.0, 403);
+    }
+    // Beside a free key it is one of two, and neither counts.
+    let two = [
+        ("x-noevia-proxy-token", phone.as_str()),
+        ("authorization", auth.as_str()),
+    ];
+    assert_eq!(call(s.front, "GET", "/app/hermes/", &two).await.0, 401);
+    // An address below /app/hermes/ that means another one is not let past the lock.
+    for path in [
+        "/app/hermes/../../api/web/search",
+        "/app/hermes/%2e%2e/%2e%2e/api/chat",
+        "/app/hermes/../n8n/",
+        "/app/hermesx",
+    ] {
+        let r = call(s.front, "GET", path, &[]).await;
+        assert!(r.0 == 403 && r.2.contains(LOCKED), "{path}: {} {}", r.0, r.2);
+    }
+    // A lock on the whole account holds the phone and the browser as well.
+    diary_lock(s.data.path(), &[], true);
+    for app in [("x-noevia-proxy-token", phone.as_str()), ("cookie", ADMIN)] {
+        let r = call(s.front, "GET", "/app/hermes/api/sessions", &[app]).await;
+        assert!(r.0 == 403 && r.2.contains(LOCKED), "{app:?}: {} {}", r.0, r.2);
+    }
+    assert!(s.seen.lock().unwrap().is_empty(), "Hermes was never asked");
+}
+
+/// A key that gets the lock while its chat is open loses the chat.
+#[tokio::test]
+async fn an_open_chat_closes_when_its_key_gets_the_diary_lock() {
+    let s = stand_env(Some(100), PER_KEY).await;
+    let (id, token) = mint(s.front, "phone", &["workspace:hermes"]).await;
+    let app = [("x-noevia-proxy-token", token.as_str())];
+    let (st, head, mut sock) = ws_open(s.front, "/app/hermes/api/ws", &app).await;
+    assert_eq!(st, 101, "{head}");
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    echoes(&mut sock).await;
+    diary_lock(s.data.path(), &[&id], false);
+    let mut rest = Vec::new();
+    tokio::time::timeout(Duration::from_secs(5), sock.read_to_end(&mut rest))
+        .await
+        .expect("the chat is closed")
+        .ok();
 }
 
 #[tokio::test]

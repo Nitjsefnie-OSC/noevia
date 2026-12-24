@@ -148,7 +148,22 @@ pub(crate) async fn front_x(
     hermes_token_file: Option<&Path>,
     recheck_ms: Option<u64>,
 ) -> SocketAddr {
+    front_env(data, upstream, hermes, hermes_token_file, recheck_ms, &[]).await
+}
+
+/// [`front_x`] with settings of the test's own.
+pub(crate) async fn front_env(
+    data: &Path,
+    upstream: Option<SocketAddr>,
+    hermes: Option<impl std::fmt::Display>,
+    hermes_token_file: Option<&Path>,
+    recheck_ms: Option<u64>,
+    more: &[(&'static str, &str)],
+) -> SocketAddr {
     let mut env: HashMap<&str, String> = HashMap::new();
+    for (name, value) in more {
+        env.insert(name, (*value).to_owned());
+    }
     if let Some(ms) = recheck_ms {
         env.insert("NOEVIA_WORKSPACE_HERMES_WS_RECHECK_MS", ms.to_string());
     }

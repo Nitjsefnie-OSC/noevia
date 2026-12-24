@@ -146,9 +146,9 @@ export function storedFailure(h: Pick<HistoryEntry, 'role' | 'failure'>): string
 /** The `paused` field read back from a saved history entry, if it is well formed. */
 export function storedPause(h: Pick<HistoryEntry, 'paused'>): Message['paused'] {
   const p = h.paused;
-  if (!p || (p.reason !== 'supervision' && p.reason !== 'stopped' && p.reason !== 'declined' && p.reason !== 'unanswered' && p.reason !== 'approved' && p.reason !== 'sensitive') || !Number.isInteger(p.applied) || p.applied < 0) return undefined;
+  if (!p || (p.reason !== 'supervision' && p.reason !== 'stopped' && p.reason !== 'declined' && p.reason !== 'unanswered' && p.reason !== 'withdrawn' && p.reason !== 'approved' && p.reason !== 'sensitive') || !Number.isInteger(p.applied) || p.applied < 0) return undefined;
   // A decline whose names did not survive still reads as a decline, in general words.
-  if (p.reason === 'declined' || p.reason === 'unanswered') return { reason: p.reason, applied: p.applied, declined: declinedNames(p.declined) };
+  if (p.reason === 'declined' || p.reason === 'unanswered' || p.reason === 'withdrawn') return { reason: p.reason, applied: p.applied, declined: declinedNames(p.declined) };
   return { reason: p.reason, applied: p.applied };
 }
 
