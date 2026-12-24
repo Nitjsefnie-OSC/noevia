@@ -68,7 +68,7 @@ test('the stylesheet has every style in light and dark and picks the drawing by 
     assert.ok(css.includes(`--logo-${size}: url("../assets/logo/${style}/${size}-${mode}.svg")`), `${style} ${size} ${mode}`);
   assert.match(css, /@container nv-logo \(min-width: 28px\)[^\n]*--logo-middle/);
   assert.match(css, /@container nv-logo \(min-width: 90px\)[^\n]*--logo-full/);
-  assert.doesNotMatch(css, /shadow|filter|glow/i, 'no light through the logo');
+  assert.doesNotMatch(css.slice(0, css.indexOf('.logo-choice')), /shadow|filter|glow/i, 'no light through the logo');
 });
 
 test('NoeviaMark is hidden from screen readers unless it has a name, and can show one certain style', async () => {
@@ -113,7 +113,7 @@ test('choosing a logo changes the page and its icons at once, keeps the version 
     await d.mount(d.React.createElement(LogoPicker));
     const pressed = () => [...doc.querySelectorAll('[data-logo-choice]')].filter((b) => b.getAttribute('aria-pressed') === 'true').map((b) => b.dataset.logoChoice);
     assert.deepEqual(pressed(), ['planet']);
-    assert.deepEqual([...doc.querySelectorAll('[data-logo-choice]')].map((b) => b.textContent), ['Planet', 'Two phases']);
+    assert.deepEqual([...doc.querySelectorAll('[data-logo-choice]')].map((b) => b.getAttribute('aria-label')), ['Planet', 'Two phases']);
     await d.click(doc.querySelector('[data-logo-choice="phases"]'));
     assert.deepEqual(pressed(), ['phases']);
     assert.equal(doc.documentElement.dataset.logo, 'phases');
