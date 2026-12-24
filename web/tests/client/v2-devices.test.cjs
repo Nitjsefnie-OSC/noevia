@@ -31,6 +31,8 @@ function world(over = {}) {
     }
     if ((m = /^\/api\/profile\/app-passwords\/([^/]+)$/.exec(rel)) && method === 'DELETE') { if (st.failRevoke) return json({ error: 'HTTP 500' }, 500); st.passwords = st.passwords.filter((p) => p.id !== m[1]); return { ok: true }; }
     if (rel === '/api/profile' && method === 'GET') return { user: { id: 'u1', username: 'sam', displayName: 'Sam', role: 'member', disabled: false, diaryEnabled: true }, passkeys: [], sessions: [] };
+    // Files are shared only from a Diary on this server, so that is where this one is; the look-up that fails has its tests in v2-diary-share.test.cjs.
+    if (rel === '/api/integrations/storage' && method === 'GET') return { kind: 'local', baseUrl: '', username: '', corpusRoot: '' };
     if (rel === '/api/features') return st.failFeatures ? json({}, 500) : { flags: { nativeClientAuth: st.native } };
     if (rel === '/api/auth/devices' && method === 'GET') return st.failDevices ? json({ error: 'HTTP 500' }, 500) : { devices: st.devices };
     if ((m = /^\/api\/auth\/devices\/([^/]+)$/.exec(rel)) && method === 'DELETE') { if (st.failDeviceRevoke) return json({ error: 'HTTP 500' }, 500); st.devices = st.devices.filter((x) => x.id !== m[1]); return { ok: true }; }
