@@ -147,6 +147,11 @@ test('plain names from what a browser says about itself', async () => {
     [`Mozilla/5.0 (iPad; CPU OS 18_7 like Mac OS X) ${ios} CriOS/143.0.0.0 Mobile/15E148 Safari/604.1`, 'Chrome', 'iPad'],
     // The phone edition of Chrome asking for the desktop page is no Mac.
     [`Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) ${ios} CriOS/143.0.0.0 Safari/605.1.15`, 'Chrome', null],
+    [`Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) ${ios} Version/26.1 Safari/605.1.15 Ddg/26.1`, 'DuckDuckGo', 'Mac'],
+    [`Mozilla/5.0 (X11; Linux x86_64) ${ios} Version/16.0 Safari/605.1.15 Epiphany/605.1.15`, 'GNOME Web', 'Linux'],
+    // They borrow Safari's text and don't say who they are.
+    [`Mozilla/5.0 (X11; Linux x86_64) ${ios} Version/26.0 Safari/605.1.15`, null, 'Linux'],
+    ['Mozilla/5.0 (Linux; U; Android 4.0.3; de-de) AppleWebKit/534.30 (KHTML, like Gecko) Version/4.0 Mobile Safari/534.30', null, 'Android'],
     ['Noevia/1.0 (Macintosh; Mac OS X 26.1)', 'noevia', 'Mac'],
     ['Noevia/1 CFNetwork/3860 Darwin/25.1.0', 'noevia', null],
     ['Mozilla/5.0 (Windows Phone 10.0; Android 6.0.1; Microsoft; Lumia 950) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/52.0 Mobile Safari/537.36 Edge/15.0', 'Edge', null],
@@ -154,7 +159,7 @@ test('plain names from what a browser says about itself', async () => {
   ]) {
     const got = deviceName(text);
     assert.deepEqual([got.app, got.system], [app, system], String(text));
-    assert.equal(got.mayBeIpad, app === 'Safari' && system === 'Mac', `iPad note: ${text}`);
+    assert.equal(got.mayBeIpad, ['Safari', 'DuckDuckGo'].includes(app) && system === 'Mac', `iPad note: ${text}`);
   }
 });
 
@@ -212,8 +217,8 @@ test('Sign out all other devices asks first, says what it does and does not do, 
     await d.click(othersButton(d));
     await d.settle();
     const text = d.q('[role="alertdialog"]').textContent;
-    assert.match(text, /Everything else in this list has to sign in again\. This device stays signed in\./);
-    assert.match(text, /App access keys, app passwords and apps you approved with a code keep working\./);
+    assert.match(text, /They have to sign in again\. This device doesn’t\./);
+    assert.match(text, /App keys, app passwords and approved apps stay\. Lost a device\? Remove its passkey in Accounts & AI, and its app password or app in Devices\./);
     assert.equal(s.asked(), 0, 'nothing happens before the confirmation');
     await d.click([...d.qa('[role="alertdialog"] button')].find((b) => b.textContent === 'Cancel'));
     await d.settle();
@@ -234,6 +239,19 @@ test('success is never reported from the answer alone: a device still in the lis
     assert.deepEqual(rows(d).map(rowName), ['Safari on Mac', 'Safari on iPhone']);
     assert.ok(othersButton(d), 'it can be tried again');
   });
+});
+
+test('the line about devices still signed in goes when another one is signed out by itself', async () => {
+  for (const end of [(l) => l.filter((x) => x.id !== 's1'), () => { throw new Error('no'); }]) {
+    await withDom(server, { role: 'member', handler: othersWorld(end).handler }, async (d) => {
+      await open(d);
+      await confirmOthers(d);
+      assert.notEqual(result(d), '');
+      await d.click(signOutOf(rows(d)[1]));
+      await d.settle();
+      assert.equal(result(d), '');
+    });
+  }
 });
 
 test('a refusal and a list that cannot be read again are said as such', async () => {
@@ -275,7 +293,7 @@ test('no button when this device is the only one, or when the server does not sa
 test('every locale has the new strings, translated, with the same placeholders', async () => {
   const names = { 'en-GB': 'EN_GB', 'de-DE': 'DE_DE', 'es-ES': 'ES_ES', 'fr-FR': 'FR_FR', 'it-IT': 'IT_IT', 'nb-NO': 'NB_NO', 'nl-NL': 'NL_NL', 'pt-BR': 'PT_BR', 'sv-SE': 'SV_SE' };
   const keys = ['showMore', 'count', 'signOutNamed', 'appOn', 'noeviaApp', 'details', 'detailsNamed', 'says', 'mayBeIpad', 'others', 'othersBusy', 'othersAsk', 'othersBody',
-    'othersKeeps', 'othersConfirm', 'othersDone', 'othersSomeLeft', 'othersFailed', 'othersUnchecked'].map((k) => `settings.devices.${k}`);
+    'othersKeeps', 'othersLost', 'othersConfirm', 'othersDone', 'othersSomeLeft', 'othersFailed', 'othersUnchecked'].map((k) => `settings.devices.${k}`);
   const en = (await server.ssrLoadModule('/src/v2/i18n/settings/en-GB.ts')).EN_GB_SETTINGS;
   for (const [loc, id] of Object.entries(names)) {
     const cat = (await server.ssrLoadModule(`/src/v2/i18n/settings/${loc}.ts`))[`${id}_SETTINGS`];

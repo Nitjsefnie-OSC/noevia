@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Browser QA for Settings > Your Noevia account > Signed-in devices: plain names, the raw text under Details and "Sign out all other
-// devices", on qa/v2-stub-server.cjs with QA_DEVICES (synthetic devices only). 390 and 1440 wide, light and dark, plus the longest
-// language. Screenshots go to QA_SHOTS (default: the system temp folder). One "PASS: ..." line per check.
+// devices", on qa/v2-stub-server.cjs with QA_DEVICES (synthetic devices only). 390 and 1440 wide, light and dark, plus the other
+// eight languages on a phone. Screenshots go to QA_SHOTS (default: the system temp folder). One "PASS: ..." line per check.
 'use strict';
 const path = require('node:path');
 const fs = require('node:fs');
@@ -39,6 +39,8 @@ async function run(browser, port, { mode, width, height, scheme, locale = 'en-GB
     const others = p.locator('[data-sign-out-others]');
     // The page scrolls itself to the linked group first.
     await p.waitForTimeout(1500);
+    // It holds that place until the person scrolls; this script's own scrolling doesn't count as that.
+    await p.evaluate(() => window.dispatchEvent(new Event('wheel')));
     await others.scrollIntoViewIfNeeded();
     await settle();
     const names = await p.locator('[data-device-name]').allTextContents();
@@ -65,7 +67,7 @@ async function run(browser, port, { mode, width, height, scheme, locale = 'en-GB
     const dialog = p.locator('[role="alertdialog"]');
     await dialog.waitFor();
     await settle();
-    check(await fits(), `${label}: the question fits`);
+    check(await fits(), `${label}: the question fits (${Math.round((await dialog.boundingBox()).height)} px high)`);
     await shot('ask');
     await p.keyboard.press('Escape');
     await dialog.waitFor({ state: 'detached' });
@@ -98,7 +100,7 @@ async function run(browser, port, { mode, width, height, scheme, locale = 'en-GB
   try {
     const jobs = [];
     for (const size of [phone, desk]) for (const scheme of ['light', 'dark']) jobs.push({ mode: '1', scheme, ...size });
-    for (const locale of ['fr-FR', 'es-ES']) jobs.push({ mode: '1', scheme: 'light', locale, ...phone });
+    for (const locale of ['de-DE', 'es-ES', 'fr-FR', 'it-IT', 'nb-NO', 'nl-NL', 'pt-BR', 'sv-SE']) jobs.push({ mode: '1', scheme: 'light', locale, ...phone });
     for (const mode of ['some', 'fail']) jobs.push({ mode, scheme: 'light', ...phone });
     // Each has its own server and page, so three run side by side.
     await Promise.all([0, 1, 2].map(async () => { for (let job = jobs.shift(); job; job = jobs.shift()) await run(browser, port++, job); }));
