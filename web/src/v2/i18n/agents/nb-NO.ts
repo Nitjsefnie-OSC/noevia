@@ -43,8 +43,6 @@ export const NB_NO_AGENTS: Record<AgentsKey, string> = {
   "agents.code.sendFailed": "Kunne ikke sende svaret ditt.",
   "agents.code.loading": "Laster forespørselen …",
   "agents.code.notWaiting": "Denne oppgaven venter ikke lenger på en forespørsel.",
-  "agents.code.fileRemoved": "(fil fjernet)",
-  "agents.code.allowTask": "Tillat for denne oppgaven",
   "agents.code.cancelFailed": "Kunne ikke avbryte oppgaven.",
   "agents.code.title": "Kodeoppgaver",
   "agents.code.running": "{running} kjører",

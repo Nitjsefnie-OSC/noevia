@@ -3,19 +3,22 @@ import '../../shared/i18n/assistants';
 import { t as sharedT } from '../../shared/i18n';
 import { listSpaces, type Space } from '../../shared/spaces-api';
 import type { ToolCallView } from '../../shared/types';
-import { ApprovalCard, ApproveButton, DenyButton, WholeText } from './ApprovalCard';
+import { ApprovalCard, ApproveButton, CallArguments, DenyButton, WholeText } from './ApprovalCard';
 import { showDirectionControls } from '../../shared/visible-controls';
 
-function parsePageSaveArgs(args: string, target?: string): { spaceId: string; title: string; draft: string } {
+/** `rest`: the call holds something the card has no line for (another field, a value of another kind, no JSON at all). Then the call is shown as it is, too. */
+function parsePageSaveArgs(args: string, target?: string): { spaceId: string; title: string; draft: string; rest: boolean } {
   try {
     const parsed = JSON.parse(args || '{}') as Record<string, unknown>;
+    const draftIn = typeof parsed.content === 'string' ? 'content' : 'draft';
     return {
+      rest: Object.entries(parsed).some(([k, v]) => !(['spaceId', 'title', draftIn].includes(k) && typeof v === 'string')),
       spaceId: typeof parsed.spaceId === 'string' && parsed.spaceId ? parsed.spaceId : (target || ''),
       title: typeof parsed.title === 'string' ? parsed.title : '',
       draft: typeof parsed.content === 'string' ? parsed.content : (typeof parsed.draft === 'string' ? parsed.draft : ''),
     };
   } catch {
-    return { spaceId: target || '', title: '', draft: '' };
+    return { spaceId: target || '', title: '', draft: '', rest: !!args };
   }
 }
 
@@ -29,7 +32,7 @@ export function PageSaveCard({
   onDecide?: (approvalId: string, d: 'approve' | 'deny' | 'approve_all') => void;
   provenanceNode?: ReactNode;
 }) {
-  const { spaceId, title, draft } = parsePageSaveArgs(call.args, call.target);
+  const { spaceId, title, draft, rest } = parsePageSaveArgs(call.args, call.target);
   const [spacesState, setSpacesState] = useState<'loading' | 'failed' | Space[]>(spaceId ? 'loading' : []);
   useEffect(() => {
     if (!spaceId) { setSpacesState([]); return; }
@@ -79,6 +82,7 @@ export function PageSaveCard({
           <WholeText text={draft} label={sharedT('pageSave.draftLabel')} />
         </div>
       )}
+      {rest && <CallArguments args={call.args} />}
       {provenanceNode}
     </ApprovalCard>
   );

@@ -43,8 +43,6 @@ export const NL_NL_AGENTS: Record<AgentsKey, string> = {
   "agents.code.sendFailed": "Je antwoord kon niet worden verzonden.",
   "agents.code.loading": "Het verzoek wordt geladen…",
   "agents.code.notWaiting": "Deze taak wacht niet meer op een verzoek.",
-  "agents.code.fileRemoved": "(bestand verwijderd)",
-  "agents.code.allowTask": "Toestaan voor deze taak",
   "agents.code.cancelFailed": "De taak kon niet worden geannuleerd.",
   "agents.code.title": "Codetaken",
   "agents.code.running": "{running} bezig",

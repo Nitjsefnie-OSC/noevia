@@ -1,5 +1,7 @@
 //! Grouped integration test binary for code-harness to reduce link overhead.
 
+mod added;
+mod changes;
 mod executor;
 mod files;
 mod fixtures;
