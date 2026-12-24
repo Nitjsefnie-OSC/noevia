@@ -74,7 +74,7 @@ async function widthsAndFlow(browser, base) {
   const { ctx, p } = await signedInPage(browser, base, { viewport: { width: 1440, height: 900 }, colorScheme: 'light' });
   await p.goto(`${base}/ui-v2.html#/chat`);
   await p.locator('.slim-menu').waitFor({ state: 'visible', timeout: 15000 });
-  check(JSON.stringify(await segments(p)) === JSON.stringify(['agent', 'classic', 'diary', 'make', 'settings']), 'the menu is Agents, Chat, Diary, Make, Settings');
+  check(JSON.stringify(await segments(p)) === JSON.stringify(['agent', 'classic', 'code', 'diary', 'make', 'settings']), 'the menu is Agents, Chat, Code, Diary, Make, Settings');
   check(await p.locator('.slim-menu').count() === 1, 'one menu on the page');
   check(await p.locator('[role="tablist"][aria-label="Chat or Agent"]').count() === 0, 'no second Chat | Agent segment under the composer');
   await p.locator('textarea[aria-label="Message"]').waitFor({ state: 'visible', timeout: 10000 }).catch(() => undefined);
@@ -117,7 +117,7 @@ async function widthsAndFlow(browser, base) {
   check(await phone.p.locator('.slim-menu').count() === 0, '390: no slim menu (the bottom bar is the one mode control)');
   const barNames = (await phone.p.locator('nav[data-phone-tabs] button').allInnerTexts()).map((x) => x.trim().split('\n')[0]);
   // The same order in every mode; a mode the account does not have (Agents off, Diary off) has no tab.
-  check(['Agents', 'Chat', 'Diary', 'Settings'].filter((n) => barNames.includes(n)).join() === barNames.join() && barNames.includes('Chat') && barNames.at(-1) === 'Settings', `390: the bar reads ${barNames.join(', ')} (Agents, Chat, Diary, Settings in that order)`);
+  check(['Agents', 'Chat', 'Code', 'Diary', 'Settings'].filter((n) => barNames.includes(n)).join() === barNames.join() && barNames.includes('Chat') && barNames.at(-1) === 'Settings', `390: the bar reads ${barNames.join(', ')} (Agents, Chat, Code, Diary, Settings in that order)`);
   await shot(phone.p, 'fix-f1-switch-390');
   await phone.ctx.close();
 }

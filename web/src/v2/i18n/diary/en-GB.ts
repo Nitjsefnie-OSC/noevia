@@ -299,6 +299,7 @@ export const EN_GB_DIARY = {
   "diary.sh.connIntro": "A connector lets one other app read and write your Diary files. It carries no other access: not your chats, projects or settings. You can revoke it here at any time.",
   "diary.sh.loadingConn": "Loading your connectors…",
   "diary.sh.noApp": "No app is connected.",
+  "diary.sh.connOff": "Your Diary is off, so these apps can’t read it now. They can again when you switch it on.",
   "diary.sh.added": "Added {date}",
   "diary.sh.revokeName": "Revoke {name}",
   "diary.sh.nameIt": "Name this connector",

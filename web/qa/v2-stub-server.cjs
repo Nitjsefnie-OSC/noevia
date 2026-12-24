@@ -2151,6 +2151,12 @@ http.createServer(async (req, res) => {
   if (process.env.QA_INFERENCE_DOWN === '1' && p === '/api/qa-health' && req.method === 'POST') { if (typeof b.inferenceUp === 'boolean') state.inferenceUp = b.inferenceUp; return json({ inferenceUp: state.inferenceUp }); }
   if (p === '/api/stats') return json({ up: true, tokensPerSecond: ENGINE_VIEW ? Math.round((38.5 + 7 * Math.sin(Date.now() / 7000)) * 10) / 10 : 38.5, timeToFirstToken: 0.4, inputTokens: 120, outputTokens: 46, inputTokensTotal: 1200, outputTokensTotal: 460, requestCount: state.chatCalls, cpuPercent: 12, gpuPercent: 63, vramGb: ENGINE_VIEW ? 21.6 : 17.9, memoryGb: 21.4 });
   if (p === '/api/code/active') return json({ tasks: state.codeTasks, total: state.codeTasks.length });
+  // The Code tab's list (a member's: their own two). Without QA_CODE it is not there, as on a server from before it.
+  if (p === '/api/code/tasks' && CODE_ON && (USER.role === 'admin' || MEMBER_CODE)) {
+    const rows = USER.role === 'admin' ? state.codeTasks : memberTasks().map((x) => ({ id: x.id, projectId: 'proj-qa1', projectName: 'QA HomeLab', title: x.task, status: x.status, stage: x.stage, updatedAt: x.updatedAt, approvalAction: x.approval?.action ?? null }));
+    return json({ tasks: rows, total: rows.length });
+  }
+  if (p === '/api/code/tasks') return json({ error: 'Not found.' }, 404);
   if (p === '/api/models/capabilities' && req.method === 'GET') return json({ kind: 'llamacpp', enabled: true, admin: USER.role === 'admin', routing: true, load: true, unload: true, download: true, deleteCached: true, runtimeOptions: false, hardware: false, presets: true, autotune: true, modelManagement: USER.role === 'admin' });
   if (p === '/api/models/installed') return json(process.env.QA_NOMODEL === '1' ? [] : state.models);
   if (p === '/api/models/load' || p === '/api/models/unload') {
