@@ -332,7 +332,7 @@ async function menu(d) {
 
 test('the Diary’s menu holds its sections and marks the open one; Sharing is there only for a Diary on this server', async () => {
   const { sharingHidden } = await server.ssrLoadModule('/src/v2/lib/diary-storage-model.ts');
-  assert.deepEqual(['local', 'nextcloud', 'webdav', 's3', null].map(sharingHidden), [false, true, true, true, false], 'one rule; a failed read hides nothing');
+  assert.deepEqual(['local', 'nextcloud', 'webdav', 's3', null].map(sharingHidden), [false, true, true, true, null], 'one rule; a failed read is unknown');
   await withDom(server, { role: 'member', hash: '#/diary/extras', handler: world().handler }, async (d) => {
     const rows = await menu(d);
     assert.deepEqual(rows(), ['Journal', 'Files', 'Sharing', 'Extras*']);
@@ -378,5 +378,60 @@ test('with Sharing hidden, Settings > Devices lists the connectors and sharing t
   await withDom(server, { role: 'member', handler: world({ storageKind: 'local' }).handler }, async (d) => {
     await mount(d);
     assert.equal(d.q('[data-diary-access]'), null, 'a Diary with its own Sharing entry is not listed twice');
+  });
+});
+
+// ── The storage look-up gives no answer: who has access is still in view ──────────────────────
+
+const REVOKE = 'button[aria-label="Revoke Notes app"]';
+const withApp = (over) => world({ storageKind: 'webdav', connectors: [{ id: 'c1', name: 'Notes app', createdAt: 1700000000000 }], ...over });
+/** The world with `look.up` deciding what the storage look-up answers. */
+const looking = (w, look) => (rel, method, body, requests) => (rel === '/api/integrations/storage' ? look.up(() => w.handler(rel, method, body, requests)) : w.handler(rel, method, body, requests));
+const failing = () => new Response('{"error":"boom"}', { status: 503, headers: { 'content-type': 'application/json' } });
+/** The Diary's menu and, when `devices`, the list in Settings > Devices beside it, as with Settings open over the Diary. */
+async function places(d, devices) {
+  const { RailList } = await d.ssr('/src/v2/shell/Rail.tsx');
+  const { DiaryAccess } = await d.ssr('/src/v2/surfaces/DiaryShare.tsx');
+  const h = d.React.createElement;
+  await d.mount(h('div', null, h(RailList, { key: 'menu', mode: 'diary', surface: 'diary', collapsed: false, rail: [], agentNav: {} }), devices ? h(DiaryAccess, { key: 'devices' }) : null));
+}
+const inMenu = (d) => d.qa('[data-rail-list="diary"] button').some((b) => b.textContent.trim() === 'Sharing');
+
+test('the storage look-up fails: the menu shows Sharing and Devices lists the connectors with Revoke', async () => {
+  await withDom(server, { role: 'member', hash: '#/diary', handler: looking(withApp(), { up: failing }) }, async (d) => {
+    (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache();
+    await places(d, true);
+    await d.settle(200);
+    assert.ok(inMenu(d));
+    assert.ok(d.q(REVOKE));
+  });
+});
+
+test('the storage look-up fails after an earlier "webdav": the open menu has no Sharing, so Devices lists the connectors with Revoke', async () => {
+  const look = { up: (answer) => answer() };
+  await withDom(server, { role: 'member', hash: '#/diary', handler: looking(withApp(), look) }, async (d) => {
+    const { clearRequestCache } = await d.ssr('/src/shared/request-cache.ts');
+    clearRequestCache();
+    await places(d, false);
+    await d.settle(200);
+    assert.equal(inMenu(d), false);
+    look.up = failing;
+    clearRequestCache();
+    await places(d, true);
+    await d.settle(200);
+    assert.equal(inMenu(d), false, 'the menu behind Settings still goes by its own answer');
+    assert.ok(d.q(REVOKE));
+  });
+});
+
+test('a storage look-up that does not answer: nothing is drawn too early in the menu, and after a moment both places show who has access', async () => {
+  await withDom(server, { role: 'member', hash: '#/diary', handler: looking(withApp(), { up: () => new Promise(() => {}) }) }, async (d) => {
+    (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache();
+    await places(d, true);
+    await d.settle(100);
+    assert.equal(inMenu(d), false, 'no entry that might have to go again');
+    await d.settle(1200);
+    assert.ok(inMenu(d));
+    assert.ok(d.q(REVOKE));
   });
 });

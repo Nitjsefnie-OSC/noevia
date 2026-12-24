@@ -79,8 +79,8 @@ export function showsImportOffer(mode: StorageStatus['mode'] | null | undefined,
 }
 
 /** The one rule for the Diary's Sharing entry. The server shares files only from a Diary on its own disk; one kept in the person's own storage (Nextcloud,
- *  WebDAV, S3) is opened with that storage's app, so the entry is hidden. What already has access is then listed in Settings > Devices. */
-export const sharingHidden = (kind: string | null | undefined): boolean => !!kind && kind !== 'local';
+ *  WebDAV, S3) is opened with that storage's app, so the entry is hidden. What already has access is then listed in Settings > Devices. null: the storage could not be read, so it is not known. */
+export const sharingHidden = (kind: string | null | undefined): boolean | null => (kind ? kind !== 'local' : null);
 
 export interface ImportPreview { fingerprint: string; fileCount: number; bytes: number; files: { path: string; bytes: number }[] }
 

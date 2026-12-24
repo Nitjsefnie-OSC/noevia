@@ -209,7 +209,7 @@ export function DiarySurface() {
             <Later><DiaryFiles userId={userId} storage={storage} active={tab === 'files'} /></Later>
           </div>
         )}
-        {tab === 'sharing' && hideSharing === false && <div data-diary-section="sharing"><Later><DiaryShare /></Later></div>}
+        {tab === 'sharing' && (hideSharing === false || hideSharing === null) && <div data-diary-section="sharing"><Later><DiaryShare /></Later></div>}
         {tab === 'extras' && <div data-diary-section="extras"><Later><DiaryExtras /></Later></div>}
         {/* The journal stays mounted while another section is open, so a half-written entry is never torn down. */}
         <div data-diary-section="journal" hidden={tab !== 'journal'} className="flex flex-col gap-6">

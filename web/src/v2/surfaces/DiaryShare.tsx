@@ -32,21 +32,22 @@ export function DiaryShare() {
 }
 
 /**
- * Settings > Devices, only while the Diary's own Sharing entry is hidden (data/diary-sharing.ts): the connectors, which work wherever the Diary is kept, and
+ * Settings > Devices, unless the Diary is on this server for sure and has its own Sharing entry (data/diary-sharing.ts): the connectors, which work wherever the Diary is kept, and
  * file sharing if it is still switched on from before. What has access is always in view and can be taken away.
  */
 export function DiaryAccess() {
   const t = useT();
   const hidden = useSharingHidden();
+  const here = hidden === true || hidden === null;
   const [on, setOn] = useState(false);
   useEffect(() => {
-    if (!hidden) return;
+    if (!here) return;
     let live = true;
     // A failed read shows the section, which says so itself, rather than nothing.
     fetchSharing().then((s) => { if (live) setOn(s.scope !== 'off'); }).catch(() => { if (live) setOn(true); });
     return () => { live = false; };
-  }, [hidden]);
-  if (!hidden) return null;
+  }, [here]);
+  if (!here) return null;
   return <div data-diary-access="" className="flex flex-col gap-8">{on && <SharingSection />}<ConnectorsSection title={t('diary.sh.connAria')} /></div>;
 }
 

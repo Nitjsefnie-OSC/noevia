@@ -1098,7 +1098,8 @@ function AgentsList({ surface, collapsed, agentNav, nav, onNavigate, sheet, plac
 function DiaryList({ collapsed, nav }: { collapsed: boolean; nav: Nav }) {
   const t = useT();
   const sub = useSubroute();
-  const sharing = useSharingHidden() === false;
+  const hidden = useSharingHidden();
+  const sharing = hidden === false || hidden === null;
   const sections: { id: string; icon: LucideIcon; label: string }[] = [
     { id: 'files', icon: FileText, label: t('diary.tab.files') },
     ...(sharing ? [{ id: 'sharing', icon: Share2, label: t('diary.tab.sharing') }] : []),
