@@ -7,17 +7,18 @@ import '../i18n/common';
 import '../i18n/settings';
 import { useT, type V2Key } from '../i18n';
 import { formatCount, formatFixed, formatList } from '../i18n/format';
+import { APPEARANCE_GROUPS, type AppearanceGroup } from '../lib/settings-search';
 import { useColorSource } from './color-source';
-import type { useMods } from './mods';
+import type { ThemeModTokens, useMods } from './mods';
 import { ThemePicker } from './ThemePicker';
 import {
-  contrastIssues, CUSTOM_KEYS, FONT_SETS, parseHex, RADII, readPresetColors, TRANSPARENCIES,
+  contrastIssues, CUSTOM_KEYS, DEFAULT_APPEARANCE, FONT_SETS, parseHex, RADII, readPresetColors, TRANSPARENCIES,
   type Appearance, type CustomColors, type FontSet, type ThemeChoice, type Transparency, type useTheme,
 } from './theme';
 import './appearance.css';
 
-const GROUPS = ['themes', 'colors', 'fonts', 'shape', 'transparency'] as const;
-type Group = (typeof GROUPS)[number];
+const GROUPS = APPEARANCE_GROUPS;
+type Group = AppearanceGroup;
 /** From this width the open group stands beside the list (appearance.css has the same number), so there is always one open. */
 const BESIDE_PX = 560;
 
@@ -69,15 +70,28 @@ function ColorLine({ label, value, onChange }: { label: string; value: string; o
   );
 }
 
+/** The way back to what somebody had put together by hand, after a set was picked over it. */
+function UndoLine({ name, onUndo }: { name: string; onUndo: () => void }) {
+  const t = useT();
+  return <div><button type="button" data-ap-undo={name} className="ap-text" onClick={onUndo}><RotateCcw className="size-3.5" strokeWidth={1.75} aria-hidden /> {t('settings.mods.undo')}</button></div>;
+}
+
 /** Settings > Appearance: five quiet rows, what is chosen now on the right, one open at a time. `restore` is "Restore defaults", which asks first. */
-export function AppearancePage({ themeState, modsState, restore }: { themeState: ReturnType<typeof useTheme>; modsState: ReturnType<typeof useMods>; restore: ReactNode }) {
+export function AppearancePage({ themeState, modsState, restore, asked = null }: {
+  themeState: ReturnType<typeof useTheme>; modsState: ReturnType<typeof useMods>; restore: ReactNode;
+  /** The group a search in Settings was after; `n` counts, so that asking twice opens it twice. */
+  asked?: { group: AppearanceGroup; n: number } | null;
+}) {
   const t = useT();
   const session = useSession();
   const id = useId();
   const root = useRef<HTMLDivElement>(null);
-  const [open, setOpen] = useState<Group | null>('themes');
+  const [open, setOpen] = useState<Group | null>(asked?.group ?? 'themes');
+  useEffect(() => { if (asked) setOpen(asked.group); }, [asked]);
+  // What was there before a set was picked, when it is not a set itself: one tap would be the end of it otherwise.
+  const [before, setBefore] = useState<{ font?: Pick<Appearance, 'font'>; glass?: Pick<Appearance, 'glass' | 'ambient'> }>({});
   const [syncFailed, setSyncFailed] = useState(false);
-  const { theme, setTheme, appearance, setAppearance, mode } = themeState;
+  const { theme, setTheme, appearance, setAppearance, mode, ownGlass } = themeState;
   const colors = useColorSource(themeState, modsState);
   const lessGlass = useMedia('(prefers-reduced-transparency: reduce)');
   const set = (part: Partial<Appearance>) => setAppearance({ ...appearance, ...part });
@@ -86,6 +100,10 @@ export function AppearancePage({ themeState, modsState, restore }: { themeState:
   const issues = custom ? contrastIssues(custom) : [];
   const glass = (Object.keys(TRANSPARENCIES) as Transparency[]).find((k) => TRANSPARENCIES[k].glass === appearance.glass && TRANSPARENCIES[k].ambient === appearance.ambient) ?? null;
   const tooSlow = appearance.glass !== 'off' && document.documentElement.dataset.glass === 'solid';
+  const ownSolid = appearance.glass !== 'off' && ownGlass === 'solid';
+  const ownMix = (['fontUi', 'fontDisplay', 'fontMono'] as const).some((k) => appearance[k] !== DEFAULT_APPEARANCE[k]);
+  // A change of one's own can set fonts and corners as well: then the row names it, as Colors does.
+  const setBy = (keys: readonly (keyof ThemeModTokens)[]) => { const m = modsState.mods.filter((x) => x.enabled && keys.some((k) => x.theme[k] !== undefined)); return m.length ? formatList(m.map((x) => `“${x.name}”`), t.locale) : null; };
 
   const editColor = (key: keyof CustomColors, hex: string) => {
     const base = custom ?? current;
@@ -109,9 +127,9 @@ export function AppearancePage({ themeState, modsState, restore }: { themeState:
   const VALUE: Record<Group, string> = {
     themes: t(`settings.preset.short.${appearance.preset}` as V2Key),
     colors: names ?? t(custom ? 'settings.ap.ownColors' : 'settings.ap.fromTheme'),
-    fonts: t(FONT_NAMES[appearance.font]),
-    shape: t(`settings.radius.${appearance.radius}` as V2Key),
-    transparency: lessGlass ? t('settings.glass.device') : tooSlow ? t('settings.glass.slow') : glassNow,
+    fonts: setBy(['fontUi', 'fontDisplay', 'fontMono']) ?? t(FONT_NAMES[appearance.font]),
+    shape: setBy(['radius']) ?? t(`settings.radius.${appearance.radius}` as V2Key),
+    transparency: lessGlass ? t('settings.glass.device') : tooSlow ? t('settings.glass.slow') : ownSolid ? t('settings.glass.own') : glassNow,
   };
 
   const PANEL: Record<Group, ReactNode> = {
@@ -152,11 +170,12 @@ export function AppearancePage({ themeState, modsState, restore }: { themeState:
       </>
     ),
     fonts: (
+      <>
       <div role="radiogroup" aria-label={TITLE.fonts} className="ap-fonts">
-        {[...FONT_ORDER, ...(appearance.font === 'mix' ? ['mix' as const] : [])].map((f) => {
+        {[...FONT_ORDER, ...(ownMix || appearance.font === 'mix' ? ['mix' as const] : [])].map((f) => {
           const s = FONT_SETS[f] ?? { ui: appearance.fontUi, display: appearance.fontDisplay, mono: appearance.fontMono };
           return (
-            <button key={f} type="button" role="radio" aria-checked={appearance.font === f} aria-label={t(FONT_NAMES[f])} data-font-set={f} onClick={() => set({ font: f })}>
+            <button key={f} type="button" role="radio" aria-checked={appearance.font === f} aria-label={t(FONT_NAMES[f])} data-font-set={f} onClick={() => { if (appearance.font === 'mix' && f !== 'mix') setBefore((b) => ({ ...b, font: { font: 'mix' } })); set({ font: f }); }}>
               <span className="ap-font" data-font-ui={s.ui} data-font-display={s.display} data-font-mono={s.mono} aria-hidden>
                 <small>{t(FONT_NAMES[f])}</small>
                 <b>{t('settings.type.sampleTitle', { name: session.user.displayName || session.user.username })}</b>
@@ -167,6 +186,8 @@ export function AppearancePage({ themeState, modsState, restore }: { themeState:
           );
         })}
       </div>
+      {before.font && appearance.font !== 'mix' && <UndoLine name="fonts" onUndo={() => { set(before.font!); setBefore((b) => ({ ...b, font: undefined })); }} />}
+      </>
     ),
     shape: (
       <div role="radiogroup" aria-label={TITLE.shape} className="ap-three">
@@ -180,15 +201,16 @@ export function AppearancePage({ themeState, modsState, restore }: { themeState:
     ),
     transparency: (
       <>
-        {(lessGlass || tooSlow) && <p role="status" data-glass-note="" className="text-sm text-fg-muted">{t(lessGlass ? 'settings.glass.deviceNote' : 'settings.glass.slowNote')}</p>}
+        {(lessGlass || tooSlow || ownSolid) && <p role="status" data-glass-note="" className="text-sm text-fg-muted">{t(lessGlass ? 'settings.glass.deviceNote' : tooSlow ? 'settings.glass.slowNote' : 'settings.glass.ownNote')}</p>}
         <div role="radiogroup" aria-label={TITLE.transparency} className="ap-three">
           {(Object.keys(TRANSPARENCIES) as Transparency[]).map((k) => (
-            <button key={k} type="button" role="radio" aria-checked={glass === k} data-transparency-choice={k} onClick={() => set(TRANSPARENCIES[k])}>
-              <i className="glass-mini" data-t={k} aria-hidden><b /><u /><u /><u /><em /></i>
+            <button key={k} type="button" role="radio" aria-checked={glass === k} data-transparency-choice={k} onClick={() => { if (glass === null) setBefore((b) => ({ ...b, glass: { glass: appearance.glass, ambient: appearance.ambient } })); set(TRANSPARENCIES[k]); }}>
+              <i className="glass-mini" data-t={lessGlass || tooSlow || ownSolid ? 'off' : k} aria-hidden><b /><u /><u /><u /><em /></i>
               <span>{k === 'off' ? t('common.off') : t(`settings.glass.${k}`)}</span>
             </button>
           ))}
         </div>
+        {before.glass && glass !== null && <UndoLine name="transparency" onUndo={() => { set(before.glass!); setBefore((b) => ({ ...b, glass: undefined })); }} />}
       </>
     ),
   };

@@ -17,8 +17,30 @@ export const SETTINGS_GROUPS: readonly { id: SettingsGroupId; pages: readonly (t
 export const PERSONAL_GROUPS: readonly SettingsGroupId[] = ['accounts-ai', 'chat-assistant', 'appearance'];
 export const SETTINGS_ADMIN_ONLY = ['Members', 'Service tokens', 'Backups', 'Web address', 'Agent'] as const;
 
+/** The five groups of Appearance and the words each is looked for by, so a search opens the right one. */
+export const APPEARANCE_GROUPS = ['themes', 'colors', 'fonts', 'shape', 'transparency'] as const;
+export type AppearanceGroup = (typeof APPEARANCE_GROUPS)[number];
+export const APPEARANCE_WORDS: Record<AppearanceGroup, string> = {
+  themes: 'themes dark light mode system look burgundy cobalt terracotta pine slate violet espresso rose graphite matcha',
+  colors: 'colours colors palette accent background surface true black oled',
+  fonts: 'fonts typeface typography text serif sans classic inter fraunces jetbrains onest suse kodchasan',
+  shape: 'shape corners corner radius rounded round sharp soft',
+  transparency: 'transparency transparent glass frosted blur opacity glow ambient light',
+};
+/** Which group the typed text is about, in English or in the words of the interface language; null when it is about the page as a whole. */
+export function appearanceGroupFor(query: string, local: Partial<Record<AppearanceGroup, string>> = {}): AppearanceGroup | null {
+  const q = query.trim().toLowerCase();
+  if (!q) return null;
+  const words = (g: AppearanceGroup) => `${APPEARANCE_WORDS[g]} ${local[g] ?? ''}`.toLowerCase().split(/\s+/).filter(Boolean);
+  return APPEARANCE_GROUPS.find((g) => words(g).includes(q)) ?? APPEARANCE_GROUPS.find((g) => words(g).some((w) => w.startsWith(q))) ?? APPEARANCE_GROUPS.find((g) => words(g).some((w) => w.includes(q))) ?? null;
+}
+/** `keywords` with the task words of the interface language added to some pages. */
+export function withLocalWords(keywords: Record<string, string>, local: Partial<Record<string, string>>): Record<string, string> {
+  return { ...keywords, ...Object.fromEntries(Object.entries(local).map(([page, words]) => [page, `${keywords[page] ?? ''} ${words ?? ''}`])) };
+}
+
 export const SETTINGS_KEYWORDS: Record<string, string> = {
-  Appearance: 'themes dark light mode colours colors palette accent true black oled fonts text shape corners radius transparency glass glow',
+  Appearance: Object.values(APPEARANCE_WORDS).join(' '),
   Layout: 'sidebar rail order sections hide show density compact inspector home suggestions workspace screen phone desktop tablet',
   Mods: 'mods mod theme tokens json import custom colour color radius font override',
   Account: 'account profile name display password passkey fingerprint sign out sessions login security devices notifications enter send key diary',
@@ -30,7 +52,7 @@ export const SETTINGS_KEYWORDS: Record<string, string> = {
   Privacy: 'cloud local routing sensitive tags organising organizing mirror diary thinking reasoning',
   Constitution: 'constitution core rules principles governance policy tier hash sha256 rollback version history readonly read-only additive instructions',
   'Your data': 'export import download retention delete archived chats conversations history keep',
-  General: 'chat send enter key newline shift accessibility screen reader motion reduce language locale region notifications notify alerts sound time format date',
+  General: 'chat send enter key newline shift accessibility screen reader motion reduce animation animations movement language locale region notifications notify alerts sound time format date',
   Keybindings: 'keyboard shortcuts keys hotkeys bindings enter escape slash search',
   About: 'version build licence license licenses open source notices credits mit third party attribution',
   Agent: 'agent always online mind loop status wake tick queue memory memories tools methods actions recent hermes autonomous background',
