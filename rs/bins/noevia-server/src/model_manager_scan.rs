@@ -291,9 +291,13 @@ impl Loader {
                 .filter(|v| !v.is_empty())
                 .map(|v| v.trim_end_matches('/').to_owned()),
             token: get("MODEL_LOADER_TOKEN").filter(|v| !v.is_empty()),
+            // A connection per request, as the model-manager proxy does: one kept open across a
+            // stall of either host is dead without either side being told, and the next read would
+            // wait out its whole limit on it and answer 502 (sbstndalton/noevia#2828).
             client: crate::egress::Client::builder()
                 .no_redirects()
                 .no_proxy()
+                .pool_max_idle_per_host(0)
                 .build()
                 .map_err(|_| "model scan client unavailable".to_owned())?,
         })

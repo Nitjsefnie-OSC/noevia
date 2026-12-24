@@ -111,6 +111,27 @@ test('Auto chosen on the chat is true Auto in a project with a manual model', as
   assert.equal(unset.model, 'synthetic-loaded');
 });
 
+test('#4501: a project switched to Auto never answers with the model it had before', async (t) => {
+  const leftover = { id: 'fixture-project', routing: 'auto', model: 'synthetic-project-model' };
+  for (const req of [relayed(), relayed({ choiceHeader: false })]) {
+    const unset = await send(t, { project: leftover, roles: null, req, body: {} });
+    assert.equal(unset.refusal, undefined, JSON.stringify(unset.refusal));
+    assert.equal(unset.model, 'synthetic-loaded', 'Auto not set up: the loaded model, not the leftover');
+    assert.ok(!unset.sentModels.includes('synthetic-project-model'), unset.sentModels.join());
+  }
+  // A leftover that is no chat model is not read either: no 409 about a model nobody chose.
+  const vectors = await send(t, { project: { ...leftover, model: 'synthetic-vectors' }, roles: null, body: {} });
+  assert.equal(vectors.refusal, undefined, JSON.stringify(vectors.refusal));
+  assert.equal(vectors.model, 'synthetic-loaded');
+  // With Auto set up the router picks, as before; back on manual the same model answers again.
+  assert.equal((await send(t, { project: leftover, roles: ROLES, body: {} })).model, 'synthetic-fast');
+  assert.equal((await send(t, { project: { ...leftover, routing: 'manual' }, roles: null, body: {} })).model, 'synthetic-project-model');
+  // Auto exists only on this box: a project on another provider keeps the model it names there.
+  const cloud = await send(t, { project: { ...leftover, provider: 'cloud-a', model: 'cloud-only-model' }, roles: null, body: {} });
+  assert.equal(cloud.refusal, undefined, JSON.stringify(cloud.refusal));
+  assert.equal(cloud.model, 'cloud-only-model');
+});
+
 test('the provider-deferred turn: a chat choice runs on this box even when the project names a cloud provider', async (t) => {
   const cloud = { id: 'fixture-project', routing: 'manual', model: 'cloud-only-model', provider: 'cloud-a' };
   const r = await send(t, { project: cloud, body: { routing: 'manual', model: 'synthetic-chat-model' } });
