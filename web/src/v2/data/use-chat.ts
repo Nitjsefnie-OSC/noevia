@@ -141,6 +141,7 @@ export function useChat(chatId: string, chat: ChatRow | null, existing: boolean,
   const streamLive = streamSnap ? streamSnap.streaming : false;
   const streaming = streamLive || keptPending;
   const saveError = streamSnap ? streamSnap.saveError : saveErrorState;
+  const saving = streamSnap?.saving ?? false;
   const loading = streamSnap ? false : loadingState;
   const historyFailed = streamSnap ? false : historyFailedState;
 
@@ -494,5 +495,5 @@ export function useChat(chatId: string, chat: ChatRow | null, existing: boolean,
     }, [chatId, setMessages]),
   });
 
-  return { chatId, messages, loading, streaming, saveError, historyFailed, tooLong, archived, approvalsElsewhere, genUi, send, sendTask, rerunTask, stop, stopForSteer, retry, continueReply, regenerate, editAndRerun, chooseAnswer, chooseVersion, decideTool, decideRouting, answerUi };
+  return { chatId, messages, loading, streaming, saveError, saving, historyFailed, tooLong, archived, approvalsElsewhere, genUi, send, sendTask, rerunTask, stop, stopForSteer, retry, continueReply, regenerate, editAndRerun, chooseAnswer, chooseVersion, decideTool, decideRouting, answerUi };
 }

@@ -38,6 +38,14 @@ export const MONO_FONTS = [
   { id: 'jetbrains', label: 'JetBrains Mono' },
   { id: 'system', label: 'System Mono' },
 ] as const;
+/** One choice for all three roles. "classic" is the app as it was: the three choices above, each on its own. */
+export const FONT_SETS = {
+  soft: { ui: 'onest', display: 'kodchasan', mono: 'suse' },
+  onest: { ui: 'onest', display: 'plain', mono: 'suse' },
+  suse: { ui: 'suse', display: 'plain', mono: 'suse' },
+  classic: null,
+} as const;
+export type FontSet = keyof typeof FONT_SETS;
 export const AMBIENTS = [
   { id: 'off', label: 'Off' },
   { id: 'subtle', label: 'Subtle' },
@@ -55,6 +63,8 @@ export const CUSTOM_KEYS = ['bg', 'surface', 'text', 'accent'] as const;
 export type Appearance = {
   preset: PresetId;
   custom: CustomColors | null; // non-null = Theme Studio colours are active
+  /** Soft unless somebody chose fonts of their own before there were sets (public/v2-boot.js has the same rule). */
+  font: FontSet;
   fontUi: (typeof UI_FONTS)[number]['id'];
   fontDisplay: (typeof DISPLAY_FONTS)[number]['id'];
   fontMono: (typeof MONO_FONTS)[number]['id'];
@@ -72,7 +82,7 @@ export type Appearance = {
 export const DEFAULT_THEME: ThemeChoice = 'dark';
 
 export const DEFAULT_APPEARANCE: Appearance = {
-  preset: 'burgundy', custom: null, fontUi: 'inter', fontDisplay: 'fraunces', fontMono: 'jetbrains', ambient: 'subtle', radius: 'default', reduceMotion: false, trueBlack: true, rich: false,
+  preset: 'burgundy', custom: null, font: 'soft', fontUi: 'inter', fontDisplay: 'fraunces', fontMono: 'jetbrains', ambient: 'subtle', radius: 'default', reduceMotion: false, trueBlack: true, rich: false,
 };
 
 // ---- colour maths (WCAG 2.x), for the contrast badge and the custom light/dark decision ----
@@ -382,6 +392,9 @@ export function resolveAppearance(stored: Partial<Appearance> | null | undefined
   const saved: Partial<Appearance> = stored && typeof stored === 'object' ? stored : {};
   const merged = { ...DEFAULT_APPEARANCE, ...saved };
   if (typeof saved.trueBlack !== 'boolean') merged.trueBlack = !saved.custom;
+  if (typeof saved.font !== 'string' || !Object.hasOwn(FONT_SETS, saved.font)) {
+    merged.font = (['fontUi', 'fontDisplay', 'fontMono'] as const).every((k) => merged[k] === DEFAULT_APPEARANCE[k]) ? 'soft' : 'classic';
+  }
   return merged;
 }
 
@@ -444,9 +457,10 @@ export function useTheme(modOverrides: ThemeModTokens | null = null): {
         for (const k of SEG_KEYS) root.style.removeProperty(k);
       }
       if (!state && appearance.rich && RICH_PRESETS.includes(appearance.preset)) ds.rich = appearance.preset; else delete ds.rich;
-      ds.fontUi = appearance.fontUi;
-      ds.fontDisplay = appearance.fontDisplay;
-      ds.fontMono = appearance.fontMono;
+      const set = FONT_SETS[appearance.font];
+      ds.fontUi = set?.ui ?? appearance.fontUi;
+      ds.fontDisplay = set?.display ?? appearance.fontDisplay;
+      ds.fontMono = set?.mono ?? appearance.fontMono;
       ds.ambient = appearance.ambient;
       ds.radius = appearance.radius;
       if (appearance.reduceMotion) ds.motion = 'reduce'; else delete ds.motion;
@@ -476,7 +490,7 @@ export function useTheme(modOverrides: ThemeModTokens | null = null): {
     apply();
     mql.addEventListener('change', apply);
     return () => mql.removeEventListener('change', apply);
-  }, [theme, custom, appearance.preset, appearance.fontUi, appearance.fontDisplay, appearance.fontMono, appearance.ambient, appearance.radius, appearance.reduceMotion, appearance.trueBlack, appearance.rich, modOverrides]);
+  }, [theme, custom, appearance.preset, appearance.font, appearance.fontUi, appearance.fontDisplay, appearance.fontMono, appearance.ambient, appearance.radius, appearance.reduceMotion, appearance.trueBlack, appearance.rich, modOverrides]);
 
   return { theme, setTheme, appearance: saved, setAppearance, mode, peek };
 }

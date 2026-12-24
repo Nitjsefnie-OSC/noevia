@@ -28,3 +28,60 @@
   font-display: swap;
   src: url('./fonts/source-serif-4-latin-opsz.woff2') format('woff2-variations');
 }
+/* The softer sets (Settings > Themes > Font), latin subsets, SIL Open Font License 1.1 (fonts/OFL-*.txt). A face is fetched only when the chosen set uses it.
+   Each has a stand-in with its measurements, cut from a font the device has, so lines do not move when the real one arrives. */
+@font-face {
+  font-family: 'Onest';
+  font-style: normal;
+  /* design-lint: allow font-weight — the variable font's axis range, not a used weight */
+  font-weight: 100 900;
+  font-display: swap;
+  src: url('./fonts/onest-latin-wght.woff2') format('woff2-variations');
+}
+@font-face {
+  font-family: 'Kodchasan';
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+  src: url('./fonts/kodchasan-latin-600.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'SUSE';
+  font-style: normal;
+  /* design-lint: allow font-weight — the variable font's axis range, not a used weight */
+  font-weight: 100 900;
+  font-display: swap;
+  src: url('./fonts/suse-latin-wght.woff2') format('woff2-variations');
+}
+@font-face {
+  font-family: 'SUSE Mono';
+  font-style: normal;
+  /* design-lint: allow font-weight — the variable font's axis range, not a used weight */
+  font-weight: 100 800;
+  font-display: swap;
+  src: url('./fonts/susemono-latin-wght.woff2') format('woff2-variations');
+}
+@font-face {
+  font-family: 'Onest Stand-in';
+  src: local('Arial'), local('ArialMT'), local('Roboto');
+  size-adjust: 106.0%;
+  ascent-override: 91.5%;
+  descent-override: 28.8%;
+  line-gap-override: 0%;
+}
+@font-face {
+  font-family: 'Kodchasan Stand-in';
+  src: local('Arial Bold'), local('Arial-BoldMT'), local('Roboto Bold');
+  size-adjust: 107.0%;
+  ascent-override: 95.7%;
+  descent-override: 25.8%;
+  line-gap-override: 0%;
+}
+@font-face {
+  font-family: 'SUSE Stand-in';
+  src: local('Arial'), local('ArialMT'), local('Roboto');
+  size-adjust: 100.0%;
+  ascent-override: 98.0%;
+  descent-override: 28.0%;
+  line-gap-override: 0%;
+}

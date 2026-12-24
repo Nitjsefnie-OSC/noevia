@@ -116,6 +116,8 @@ export interface ChatStreamSnapshot {
   messages: Message[];
   streaming: boolean;
   saveError: string | null;
+  /** The transcript is on its way to the server: nothing of it may be called safe yet. */
+  saving: boolean;
 }
 
 /** web#301: one chat turn as the server answered it. `kept` (the stream's 'detach' event) means the server runs the turn to
@@ -296,6 +298,7 @@ function emitEntry(entry: ChatStreamEntry): void {
     messages: entry.messages,
     streaming: entry.streaming,
     saveError: entry.saveError,
+    saving: entry.pendingSaves > 0,
   });
   notifyListeners(entry.chatId);
 }
@@ -426,6 +429,7 @@ export async function runTranscriptSave(opts: {
 function persistEntry(entry: ChatStreamEntry, msgs: Message[]): void {
   if (entries.get(entry.chatId) !== entry) return;
   entry.pendingSaves += 1;
+  if (entry.pendingSaves === 1) emitEntry(entry);
   entry.saveQueue = entry.saveQueue
     .then(() => {
       if (entries.get(entry.chatId) !== entry) return;
@@ -456,6 +460,7 @@ function persistEntry(entry: ChatStreamEntry, msgs: Message[]): void {
     })
     .finally(() => {
       entry.pendingSaves -= 1;
+      if (entry.pendingSaves === 0) emitEntry(entry);
       maybeDropEntry(entry.chatId, entry);
     });
 }
