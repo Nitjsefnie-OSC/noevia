@@ -804,14 +804,16 @@ export function AgentsSurface() {
           <Button variant="ghost" size="sm" className="self-start" onClick={() => go('agents')}>
             <ArrowLeft /> {novie ? t('rail.hers.talk') : t('agents.home.backHome')}
           </Button>
+          {novie && sub === 'tasks' ? <h1 className="sr-only">{t('rail.hers.earlier')}</h1> : (
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className={novie ? 'sr-only' : 'font-display text-xl'}>{sub === 'tasks' ? t(novie ? 'rail.hers.earlier' : 'agents.tab.tasks') : t('agents.access.page')}</h2>
-            {sub === 'tasks' && !novie && nativeWorkflows && flagsSettled && (
+            <h2 className="font-display text-xl">{sub === 'tasks' ? t('agents.tab.tasks') : t('agents.access.page')}</h2>
+            {sub === 'tasks' && nativeWorkflows && flagsSettled && (
               <Button variant="ghost" size="sm" data-tasks-open-workflows="" onClick={() => go('agents', 'workflows')}>
                 <Workflow className="size-4" aria-hidden /> {t('agents.workflows.title')}
               </Button>
             )}
           </div>
+          )}
           {backend.error && <p role="alert" className="text-sm text-danger">{backend.error}</p>}
           {sub === 'tasks' ? (
             <TasksTab

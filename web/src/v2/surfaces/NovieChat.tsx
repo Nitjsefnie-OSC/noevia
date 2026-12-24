@@ -24,7 +24,7 @@ const WHY = {
   touch_refused: 'novie.why.refused', challenge_over: 'novie.why.late', approval_over: 'novie.why.over', too_many: 'novie.why.tooMany', away: 'novie.why.away', lost: 'novie.why.lost',
   update: 'novie.why.update', cancelled: 'novie.why.cancelled', no_passkey: 'novie.why.noPasskey', not_now: 'novie.why.cancelled',
 } as const satisfies Record<Code, string>;
-const FAILED = { kept: 'novie.failed.kept', away: 'novie.failed.away', gone: 'novie.failed.gone', model: 'novie.failed.model', too_long: 'novie.failed.tooLong', door: 'novie.failed', failed: 'novie.failed' } as const satisfies Record<Failed, string>;
+const FAILED = { kept: 'novie.failed.kept', back: 'novie.failed.back', silent: 'novie.failed.silent', away: 'novie.failed.away', gone: 'novie.failed.gone', model: 'novie.failed.model', too_long: 'novie.failed.tooLong', door: 'novie.failed', failed: 'novie.failed' } as const satisfies Record<Failed, string>;
 const OUTCOME = { once: 'novie.over.once', deny: 'novie.over.deny', expired: 'novie.over.expired', stopped: 'novie.over.stopped' } as const;
 
 export function NovieChat({ tab: given }: { tab?: NovieTab }) {
@@ -107,14 +107,14 @@ function Talk({ state, tab, name }: { state: NovieState; tab: NovieTab; name: st
   const atEnd = useRef(true);
   const height = useRef<number | null>(null);
   const asked = useRef<string | null>(null);
-  const followed = useRef<string | null>(null);
+  const followed = useRef(state.sent);
   const top = useRef(0);
-  const { lines, live, card } = state;
+  const { lines, live, card, sent } = state;
   const days = useMemo(() => lines.map((_, i) => whenBefore(lines, i)), [lines]);
   const last = lines[lines.length - 1];
   const newest = last?.id;
-  /** Asleep before she has begun with it: it is kept for her. */
-  const asleep = live?.lost || live?.began ? null : live?.asleepUntil ?? null;
+  /** Asleep before she has begun with it: it is kept for her. (Found again, nobody knows whether she had: Doing says it.) */
+  const asleep = live && !live.lost && live.began === false ? live.asleepUntil : null;
   // Something new, or a question of hers, that is not in view: said so above the box, with a way there.
   const [below, setBelow] = useState<'question' | 'new' | null>(null);
   const fresh = useRef(false);
@@ -152,10 +152,10 @@ function Talk({ state, tab, name }: { state: NovieState; tab: NovieTab; name: st
       if (ask && atEnd.current) { el.scrollTop = Math.min(ask.offsetTop - 24, el.scrollHeight); atEnd.current = false; }
       return;
     }
-    const justSent = last?.kind === 'said' && last.who === 'him' && !!live && followed.current !== last.id;
-    followed.current = last?.id ?? null;
+    const justSent = followed.current !== sent;
+    followed.current = sent;
     if (atEnd.current || justSent) { el.scrollTop = el.scrollHeight; atEnd.current = true; }
-  }, [newest, last, live, card]);
+  }, [newest, last, live, card, sent]);
   useLayoutEffect(lookBelow, [lookBelow, newest, live, card]);
   const goBelow = () => {
     const el = scroll.current;
@@ -209,7 +209,7 @@ function Doing({ state }: { state: NovieState }) {
   const live = state.live!;
   const words = live.stopping ? t('novie.stopping')
     : live.lost ? t('novie.lostAnswer')
-    : live.asleepUntil ? t('novie.goesOnAt', { time: formatTime(new Date(live.asleepUntil)) })
+    : live.asleepUntil ? t(live.began ? 'novie.goesOnAt' : 'novie.foundAsleep', { time: formatTime(new Date(live.asleepUntil)) })
     : state.card ? t('novie.waitsForYou')
     : live.tool ? t('novie.uses', { name: live.tool.replaceAll('_', ' ') })
     : live.run && !live.attached ? t('novie.stillAnswering')

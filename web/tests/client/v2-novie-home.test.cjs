@@ -14,7 +14,7 @@ const SUMMARY = { needsYou: 0, unread: 0, running: 0, since: 1, away: { finished
 const refuse = (code, status) => new Response(JSON.stringify({ event: 'error', code, retry_after: null }), { status });
 
 /** The whole app. `flags`: the server's switches (a promise: it has not answered yet); `she`: what her door says. */
-async function app({ flags = { agents: true, novieTab: true }, phone = true, hash = '', store = {}, she = {}, sees }, fn) {
+async function app({ flags = { agents: true, novieTab: true }, phone = true, hash = '', store = {}, she = {}, sees, agentsSaid = false }, fn) {
   const status = { unlocked: true, until: soon(), novie: 'awake', wakes: null, runs: [], approval: null, ...she };
   const handler = (p) => {
     if (sees) { const own = sees(p); if (own !== undefined) return own; }
@@ -39,6 +39,8 @@ async function app({ flags = { agents: true, novieTab: true }, phone = true, has
     const load = async (file, name) => (await d.ssr(`/src/v2/${file}`))[name];
     const E = d.React.createElement;
     const around = [await load('lib/unfinished.tsx', 'UnfinishedProvider'), await load('data/workspace.tsx', 'WorkspaceProvider'), await load('data/active-tasks.tsx', 'ActiveTasksProvider'), await load('data/agents-availability.tsx', 'AgentsAvailabilityProvider')];
+    const { AgentsAvailabilityOverride: Said } = await d.ssr('/src/v2/data/agents-availability.tsx');
+    if (agentsSaid) around[3] = ({ children }) => E(Said, { value: { available: true, settled: true } }, children);
     await d.mount(around.reduceRight((child, P) => E(P, null, child), E(await load('shell/AppShell.tsx', 'AppShell'))));
     await d.settle(500);
     const user = Object.keys(d.w.localStorage).find((k) => k.startsWith('noevia.v2.startsWith.'));
@@ -103,8 +105,25 @@ test('until the server has answered nothing is hers and the old page is not draw
       assert.deepEqual(bar(d), ['diary', 'classic', 'agent', 'settings']);
     });
   }
+  // He goes somewhere while the server is asked: that is where he stays.
+  let say;
+  await app({ flags: new Promise((r) => { say = r; }), store: { [key]: 'novie' } }, async (d) => {
+    await d.act(async () => { d.w.location.hash = '#/diary'; });
+    await d.settle(100);
+    say({ agents: true, novieTab: true });
+    await d.waitFor(() => bar(d).includes('agent'), { what: 'her tab' });
+    await d.settle(200);
+    assert.equal(d.w.location.hash, '#/diary');
+  });
+  // The old page is known to be there before anybody has said whether it is hers now: it is not drawn meanwhile.
+  await app({ flags: new Promise((r) => { say = r; }), hash: '#/agents', agentsSaid: true }, async (d) => {
+    assert.equal(d.q('[data-everything-feed], [data-agent-home]'), null);
+    say({ agents: true });
+    await d.waitFor(() => d.q('[data-everything-feed]'), { what: 'the old page, once it is known to be the one' });
+  });
   // What the browser remembers is not an answer: the server says no.
   await app({ flags: { agents: true }, store: { [key]: 'novie' } }, async (d) => {
+    assert.equal(JSON.parse(d.w.localStorage.getItem(key)), 'agents', 'and it is remembered so from now on');
     assert.deepEqual(bar(d), ['agent', 'classic', 'diary', 'settings']);
     assert.equal(d.q('[data-novie-tab]'), null);
   });
@@ -226,14 +245,14 @@ const tick = async (n = 10) => { for (let i = 0; i < n; i += 1) await new Promis
 /** Her page's object, with an opening the test speaks for. */
 async function lockedTab(d, over = {}) {
   const { NovieTab, UNLOCK_ASKS } = await d.ssr('/src/v2/data/novie-tab.ts');
-  const w = { unlocked: false, approval: null, status: null, opening: true, still: true, now: 1_800_000_000_000, touches: 0, order: [], touch: async () => ({ id: 'k' }), ...over };
+  const w = { unlocked: false, approval: null, status: null, opening: true, still: true, now: 1_800_000_000_000, touches: 0, begins: 0, order: [], touch: async () => ({ id: 'k' }), ...over };
   const ok = (v) => new Response(JSON.stringify(v), { status: 200 });
   const deps = {
     fetch: async (url, init = {}) => {
       const p = url.replace('/api/novie-tab', '');
       if (p === '/status') return w.status ? w.status() : ok(w.unlocked ? { unlocked: true, novie: 'awake', wakes: null, runs: [], approval: null } : { unlocked: false, ...(w.approval ? { approval: w.approval } : {}) });
       if (p.startsWith('/history')) return w.history ? w.history() : ok({ messages: [], older: null });
-      if (p === '/unlock') { if (JSON.parse(init.body).step === 'begin') { w.begin?.(); return ok({ challenge_id: 'c', options: {} }); } if (w.answer) return w.answer(); w.unlocked = true; return ok({ until: soon() }); }
+      if (p === '/unlock') { if (JSON.parse(init.body).step === 'begin') { w.begins += 1; w.begin?.(); return ok({ challenge_id: 'c', options: {} }); } if (w.answer) return w.answer(); w.unlocked = true; return ok({ until: soon() }); }
       return refuse('not_found', 409);
     },
     touch: async () => { w.touches += 1; w.order.push(tab.snapshot().unlocking); return w.touch(); },
@@ -299,7 +318,7 @@ test('not out of view, not without the focus, also when he leaves between the qu
   await withDom(server, {}, async (d) => {
     const { tab, w } = await lockedTab(d, { still: false });
     await tab.open(); await tick();
-    assert.equal(w.touches, 0);
+    assert.deepEqual([w.touches, w.begins], [0, 0], 'her door is not even asked for a challenge');
   });
   await withDom(server, {}, async (d) => {
     const { tab, w } = await lockedTab(d, { begin() { this.still = false; } });

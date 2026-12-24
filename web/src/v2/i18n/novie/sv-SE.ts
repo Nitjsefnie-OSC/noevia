@@ -78,4 +78,7 @@ export const SV_SE_NOVIE: Record<NovieKey, string> = {
   "novie.failed.model": "Hennes modell gav upp innan hon hann bli klar. Du kan fråga henne igen.",
   "novie.failed.tooLong": "Det tog mer än tre timmar och stoppades därför. Du kan fråga henne igen, kanske i mindre delar.",
   "novie.goesOnAt": "Sover till {time}. Då fortsätter hon.",
+  "novie.failed.back": "Hon har ditt meddelande. Hennes svar visas här när hon kommer till det.",
+  "novie.failed.silent": "Hon har ditt meddelande, men inget svar har kommit på över en timme.",
+  "novie.foundAsleep": "Sover till {time}. Hon har ditt meddelande, och då går det vidare.",
 };
