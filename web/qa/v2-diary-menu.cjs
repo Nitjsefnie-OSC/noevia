@@ -83,6 +83,7 @@ async function phone(browser, base, colorScheme) {
   await p.locator('[data-diary-access]').scrollIntoViewIfNeeded();
   await shot(p, `${tag}-settings-access`);
   check(await p.getByRole('button', { name: 'Revoke Diary on my phone' }).count() === 1, `${tag}: the old Sharing address opens Devices, with the app that has access and Revoke`);
+  check(await p.locator('[data-diary-access] h2').innerText() === 'Diary connectors' && !(await sideways(p)), `${tag}: the list says that it is the Diary's`);
   await ctx.close();
 }
 

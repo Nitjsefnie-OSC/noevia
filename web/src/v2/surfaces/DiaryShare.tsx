@@ -36,6 +36,7 @@ export function DiaryShare() {
  * file sharing if it is still switched on from before. What has access is always in view and can be taken away.
  */
 export function DiaryAccess() {
+  const t = useT();
   const hidden = useSharingHidden();
   const [on, setOn] = useState(false);
   useEffect(() => {
@@ -46,7 +47,7 @@ export function DiaryAccess() {
     return () => { live = false; };
   }, [hidden]);
   if (!hidden) return null;
-  return <div data-diary-access="" className="flex flex-col gap-8">{on && <SharingSection />}<ConnectorsSection /></div>;
+  return <div data-diary-access="" className="flex flex-col gap-8">{on && <SharingSection />}<ConnectorsSection title={t('diary.sh.connAria')} /></div>;
 }
 
 function SharingSection() {
@@ -160,7 +161,8 @@ function SharingSection() {
   );
 }
 
-function ConnectorsSection() {
+/** `title` where the page around it is not the Diary's. */
+function ConnectorsSection({ title }: { title?: string }) {
   const t = useT();
   const [items, setItems] = useState<Connector[] | null>(null);
   const [loadError, setLoadError] = useState('');
@@ -203,7 +205,7 @@ function ConnectorsSection() {
 
   return (
     <section aria-label={t('diary.sh.connAria')} className="flex flex-col gap-3 border-t border-border pt-6">
-      <h2 className="text-sm font-medium text-fg">{t('diary.sh.connTitle')}</h2>
+      <h2 className="text-sm font-medium text-fg">{title ?? t('diary.sh.connTitle')}</h2>
       <p className="text-sm text-fg-muted">{t('diary.sh.connIntro')}</p>
       {loadError && (
         <div className="flex flex-wrap items-center gap-2">
