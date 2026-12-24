@@ -1,4 +1,20 @@
-# The Agents tab as a chat with Novie
+# The talk with Novie
+
+## Noevia opens on her
+
+`novieTab` in `GET /api/features` decides everything (`web/src/v2/shell/novie-home.ts`): with it, Noevia
+opens on `#/agents`, the phone's bar is Diary, Chat, Novie, Code, Settings, and her menu holds only what
+is hers plus one row for the old tasks. Without it nothing changes. What the browser remembers only keeps
+places free until the server has answered. A question that failed is no answer: nothing is
+remembered, and it is asked again.
+
+**Unlocking.** "Noevia asks for your finger or face once when you open it, to unlock Novie. If it asks any
+other time and you didn’t just press something, press Deny." The page asks by itself only right after it
+was loaded, in view and with the focus, when her door said "not unlocked" and no question of hers waits.
+After a No nothing asks by itself for an hour (a note in the browser). Otherwise there is the button.
+`UNLOCK_ASKS` in `web/src/v2/data/novie-tab.ts` turns it off (`press`). "Allow once" always needs a press.
+
+# The tab as a chat with her
 
 For one account, the Agents tab is a plain chat with Novie. Off by default. With the switch off the
 tab is the same as before, and for every other account the addresses below answer like ones that
@@ -73,8 +89,8 @@ them yet.
 
 Nothing of what is said: no database, chat list, title, search index, notification or export. Every
 answer is `no-store`. A log line is `[novie-tab]`, the kind of request, one word for how it went, and
-milliseconds. In the browser the chat lives in the page's memory; the one thing stored is that the
-note about the passkey was read. A sign-out, a session that is gone or another account in the browser
+milliseconds. In the browser the chat lives in the page's memory; what is stored is that the note about
+the passkey was read, and when unlocking last came to nothing. A sign-out, a session that is gone or another account in the browser
 empties it, and an answer that still runs is no longer read by that page.
 
 The text travels to the browser the same way as the rest of the app, so through your proxy or tunnel

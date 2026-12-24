@@ -2309,6 +2309,9 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
   color: var(--text);
 }
 :root[data-oled] .nv-approval { --surface: #211b12; }
+/* Novie's sun (components/NovieSign.tsx), the one colour that is hers. */
+:root { --novie-sun: #eba3ae }
+[data-theme="light"] { --novie-sun: #c2506a }
 /* The question in the place of the message box (components/Question.tsx, the only user): the one surface on its page. Like the approval above its colours are
    its own, solid, and no preset, look or mod reaches them: tests/client/v2-question.test.cjs measures them. */
 .nv-question {
