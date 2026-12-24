@@ -86,28 +86,42 @@ test('the drawing is the one for the size it is shown at', async () => {
   assert.doesNotMatch(read('src/v2/components/noevia-mark.css').split('.logo-choice')[0], /shadow|filter|glow/i, 'no light through the logo');
 });
 
-test('the ring is the accent, or the nearest tone that stands out 3:1', async () => {
-  const { ringTone } = await server.ssrLoadModule('/src/v2/lib/logo-style.ts');
-  const { contrast } = await server.ssrLoadModule('/src/v2/shell/theme.ts');
-  assert.equal(ringTone('#d97a8b', '#000000', '#f0efec'), '#d97a8b', 'strong enough: untouched');
-  for (const [accent, ground, ink] of [['#101040', '#000000', '#f0efec'], ['#f5e960', '#ffffff', '#1f1e1b'], ['#000000', '#000000', '#f0efec'], ['#777777', '#808080', '#000000']]) {
-    const tone = ringTone(accent, ground, ink);
-    assert.ok(contrast(tone, ground) >= 3, `${accent} on ${ground}: ${tone}`);
-    assert.ok(contrast(tone, ground) < 4.2 || tone === ink, `${accent} on ${ground}: ${tone} goes no further than it must`);
+test('a ring too weak on the page gets the nearest tone of the same colour, and one that is strong enough stays', async () => {
+  const { visibleTone } = await server.ssrLoadModule('/src/v2/lib/logo-style.ts');
+  const { contrast, parseHex, rgbToOklab } = await server.ssrLoadModule('/src/v2/shell/theme.ts');
+  const hue = (hex) => { const [, a, b] = rgbToOklab(parseHex(hex)); return Math.atan2(b, a); };
+  assert.equal(visibleTone('#d97a8b', ['#000000', '#1c1c1c']), '#d97a8b', 'untouched');
+  for (const [accent, ...grounds] of [['#3b3fa8', '#10141c', '#1a1f29'], ['#203040', '#101820', '#182430'], ['#ffe9a0', '#fffdf5', '#f4f0e4'], ['#707070', '#808080']]) {
+    const tone = visibleTone(accent, grounds);
+    const least = Math.min(...grounds.map((g) => contrast(tone, g)));
+    assert.ok(least >= 3 && least < 3.3, `${accent}: ${tone} is ${least.toFixed(2)}:1, no further than it must`);
+    if (accent !== '#707070') assert.ok(Math.abs(hue(tone) - hue(accent)) < 0.25, `${accent}: ${tone} is still the same colour`);
+  }
+});
+
+test('the ring in the ten themes: the accent, or a tone of its own, 3:1 on the page and well away from the body', async () => {
+  const { PRESETS, contrast } = await server.ssrLoadModule('/src/v2/shell/theme.ts');
+  const css = read('src/v2/tokens.css');
+  const tokens = (sel) => Object.assign({}, ...[...css.matchAll(/^([^\n{}]*)\{([^}]*)\}/gm)].filter((m) => m[1].split(',').some((x) => x.trim() === sel)).map((m) => Object.fromEntries([...m[2].matchAll(/(--[\w-]+):\s*(#\w{6})\s*;/g)].map((v) => [v[1], v[2]]))));
+  for (const { id } of PRESETS) for (const mode of ['dark', 'light']) {
+    const t = { ...tokens(`[data-theme="${mode}"]`), ...(id === 'burgundy' ? {} : tokens(`[data-theme="${mode}"][data-preset="${id}"]`)), ...tokens(`:root[data-theme="${mode}"][data-preset="${id}"]`) };
+    const ring = t['--logo-ring'] ?? t['--accent'];
+    assert.ok(contrast(ring, t['--bg']) >= 3, `${id} ${mode}: ring ${ring} on ${t['--bg']}`);
+    assert.notEqual(ring.toLowerCase(), t['--text'].toLowerCase(), `${id} ${mode}: ring and body differ`);
   }
 });
 
 test('the tab icon has the page\'s colours, readable on a dark and on a light tab', async () => {
   const { tabIcon } = await server.ssrLoadModule('/src/v2/lib/logo-style.ts');
   const { contrast } = await server.ssrLoadModule('/src/v2/shell/theme.ts');
-  for (const style of STYLES) for (const c of [{ bg: '#000000', text: '#f0efec', accent: '#5b8cff' }, { bg: '#faf9f5', text: '#1f1e1b', accent: '#ffe08a' }]) {
+  for (const style of STYLES) for (const c of [{ bg: '#000000', text: '#f0efec', ring: '#5b8cff' }, { bg: '#faf9f5', text: '#1f1e1b', ring: '#ffe08a' }]) {
     const text = tabIcon(style, c);
     svg(text, 'tab icon');
     const found = [...text.matchAll(/--logo-body:(#\w+);--logo-ring:(#\w+)/g)].map((m) => [m[1], m[2]]);
     assert.equal(found.length, 2);
     found.forEach(([body, ring], i) => { const tab = ['#ffffff', '#35363a'][i]; for (const colour of [body, ring]) assert.ok(contrast(colour, tab) >= 3, `${colour} on ${tab}`); });
   }
-  assert.match(tabIcon('planet', { bg: '#000000', text: '#f0efec', accent: '#5b8cff' }), /--logo-ring:#5b8cff/, 'the accent itself where it is strong enough');
+  assert.match(tabIcon('planet', { bg: '#000000', text: '#f0efec', ring: '#5b8cff' }), /--logo-ring:#5b8cff/, 'the accent itself where it is strong enough');
 });
 
 test('NoeviaMark is hidden from screen readers unless it has a name, and can show one certain style', async () => {

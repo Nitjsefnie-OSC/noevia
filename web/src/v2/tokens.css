@@ -2296,3 +2296,12 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
 :root[data-motion="reduce"] :is(.animate-pulse, .animate-spin, .animate-engine-flow, .nv-shimmer, .nv-shimmer-bar, .nv-mark-pulse) {
   animation: none !important;
 }
+
+/* The logo's colours: the body is the text's, the ring the accent's, or a tone of its own in the themes whose accent is too much like their text.
+   lib/logo-style.ts looks after an accent of the person's own. */
+:root { --logo-body: var(--text); --logo-ring: var(--accent); }
+:root[data-theme="dark"][data-preset="espresso"] { --logo-ring: #cda273; }
+:root[data-theme="light"][data-preset="espresso"] { --logo-ring: #8f6238; }
+:root[data-theme="dark"][data-preset="rose"] { --logo-ring: #f08dba; }
+:root[data-theme="dark"][data-preset="graphite"] { --logo-ring: #9a9a9a; }
+:root[data-theme="light"][data-preset="graphite"] { --logo-ring: #747474; }

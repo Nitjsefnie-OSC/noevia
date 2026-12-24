@@ -1,5 +1,4 @@
-/* The logo's colours: the body is the text's, the ring the accent's. lib/logo-style.ts sets another ring where the accent is too weak on the page. */
-:root { --logo-body: var(--text); --logo-ring: var(--accent) }
+/* The logo (components/NoeviaMark.tsx). Its two colours, --logo-body and --logo-ring, are in tokens.css. */
 .nv-logo { display: block }
 .nv-logo > svg { display: block; width: 100%; height: 100% }
 

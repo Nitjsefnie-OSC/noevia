@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react';
-import { contrast, luminance, mix, readScreenColors, toHex } from '../shell/theme';
+import { contrast, luminance, mix, normalizeColor, oklabToRgb, parseHex, readScreenColors, rgbToOklab, toHex } from '../shell/theme';
 import { readPref, writePref } from './persist';
 
 /** The logo's styles. Each is a folder of files (src/v2/assets/logo/README.md); public/v2-boot.js has the same list. */
@@ -20,35 +20,41 @@ export function logoDrawing(style: LogoStyle, width: number): string {
 const known = (value: unknown): LogoStyle => LOGO_STYLES.find((s) => s === value) ?? DEFAULT_LOGO;
 const listeners = new Set<() => void>();
 
-/** The accent, or the nearest tone on the way to `ink` that stands out from the ground at least 3:1. */
-export function ringTone(accent: string, ground: string, ink: string): string {
-  for (let share = 1; share > 0; share -= 0.05) {
-    const tone = share === 1 ? accent : mix(accent, ink, share);
-    if (contrast(tone, ground) >= 3) return tone;
+/** The colour, or the nearest tone of the same colour that stands out from every ground at least 3:1: only the lightness moves (OKLCH), step by step both ways. */
+export function visibleTone(colour: string, grounds: readonly string[]): string {
+  const stands = (tone: string) => grounds.every((ground) => contrast(tone, ground) >= 3);
+  const [lightness, a, b] = rgbToOklab(parseHex(colour) ?? [0, 0, 0]);
+  for (let step = 0; step < 250; step += 1) for (const way of [1, -1]) {
+    const tone = step === 0 ? colour : toHex(oklabToRgb([lightness + way * step * 0.004, a, b]));
+    if (tone && stands(tone)) return tone;
   }
-  return ink;
+  return colour;
 }
 
 // About what a browser's own tab looks like, dark and light: the tab doesn't follow the page.
 const TABS = { dark: toHex([53, 54, 58])!, light: toHex([255, 255, 255])! };
 
-/** The tab icon: the smallest drawing in the page's colours, each made to stand out on a dark and on a light tab. */
-export function tabIcon(style: LogoStyle, c: { bg: string; text: string; accent: string }): string {
-  const [dim, bright] = [c.bg, c.text].sort((a, b) => luminance(a) - luminance(b));
-  const colours = (ink: string, tab: string) => `svg{--logo-body:${ink};--logo-ring:${ringTone(c.accent, tab, ink)}}`;
+/** The tab icon: the smallest drawing with the page's colours written into it, each made to stand out on a dark and on a light tab. */
+export function tabIcon(style: LogoStyle, c: { bg: string; text: string; ring: string }): string {
+  const [dim, bright] = [c.bg, c.text].sort((x, y) => luminance(x) - luminance(y));
+  const colours = (body: string, tab: string) => `svg{--logo-body:${body};--logo-ring:${visibleTone(c.ring, [tab])}}`;
   return logoDrawing(style, 16).replace('>', `><style>${colours(dim, TABS.light)}@media (prefers-color-scheme:dark){${colours(bright, TABS.dark)}}</style>`);
 }
 
-/** Puts the page's colours into the logo: a ring too weak on this page gets the nearest tone that isn't, and the tab icon follows. */
+/** Puts the page's colours into the logo. A theme's ring is in tokens.css. An accent of the person's own or a mod's (set on the page itself) may be too weak
+ *  on the page, a card or a raised card: the ring then gets the nearest tone that isn't. The tab icon follows. */
 function paintLogo(doc: Document): void {
   const colours = readScreenColors();
   if (!colours) return;
-  const root = doc.documentElement;
-  const ring = ringTone(colours.accent, colours.bg, colours.text);
-  if (ring === colours.accent) root.style.removeProperty('--logo-ring');
-  else if (root.style.getPropertyValue('--logo-ring') !== ring) root.style.setProperty('--logo-ring', ring);
+  const { style, dataset } = doc.documentElement;
+  if (style.getPropertyValue('--accent')) {
+    const ring = visibleTone(colours.accent, [colours.bg, colours.surface, mix(colours.surface, colours.text, 0.9)]);
+    if (style.getPropertyValue('--logo-ring') !== ring) style.setProperty('--logo-ring', ring);
+  } else if (style.getPropertyValue('--logo-ring')) style.removeProperty('--logo-ring');
+  const page = getComputedStyle(doc.documentElement);
+  const ring = normalizeColor(page.getPropertyValue('--logo-ring').trim(), (name) => page.getPropertyValue(name)) ?? colours.accent;
   const tab = doc.querySelector<HTMLLinkElement>('link[rel="icon"][type="image/svg+xml"]');
-  const href = `data:image/svg+xml,${encodeURIComponent(tabIcon(known(root.dataset.logo), colours))}`;
+  const href = `data:image/svg+xml,${encodeURIComponent(tabIcon(known(dataset.logo), { ...colours, ring }))}`;
   if (tab && tab.getAttribute('href') !== href) tab.setAttribute('href', href);
 }
 
