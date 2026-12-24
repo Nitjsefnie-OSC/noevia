@@ -1623,6 +1623,12 @@ impl<H: Host> Turn<'_, H> {
                 s.last = current;
                 break;
             }
+            if !gate.withdrawn.is_empty() && !self.skills.is_revoked() {
+                s.paused = true;
+                self.not_approved("withdrawn", &gate.withdrawn, s.applied.len());
+                s.last = current;
+                break;
+            }
             // #779 F2 (#844): a held tool result never goes on to the cloud model: no further round, no final pass.
             if gate.held().is_some() {
                 s.last = current;
@@ -1764,7 +1770,7 @@ impl<H: Host> Turn<'_, H> {
     }
 
     /// #666: the person declined a write (`reason` "declined"), or left and nobody answered its card in time
-    /// ("unanswered", #2968); the reply ends with a fixed note (the client words it). `declined` names the writes either way.
+    /// ("unanswered", #2968), or left where the card could not stay open ("withdrawn"); the reply ends with a fixed note (the client words it). `declined` names the writes either way.
     fn not_approved(&self, reason: &str, names: &[String], applied: usize) {
         let mut unique: Vec<String> = Vec::new();
         for n in names {
@@ -1781,11 +1787,15 @@ impl<H: Host> Turn<'_, H> {
             };
             if reason == "declined" {
                 format!("{saved} saved. You declined {names}, so nothing else was changed.")
+            } else if reason == "withdrawn" {
+                format!("{saved} saved. The page was closed or reloaded before an answer about {names}, so nothing else was changed.")
             } else {
                 format!("{saved} saved. Nobody answered in time about {names}, so nothing else was changed.")
             }
         } else if reason == "declined" {
             format!("No change was made: you declined {names}.")
+        } else if reason == "withdrawn" {
+            format!("No change was made: the page was closed or reloaded before an answer. Not run: {names}.")
         } else {
             format!("No change was made: nobody answered in time about {names}.")
         };
