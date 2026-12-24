@@ -1215,6 +1215,114 @@ async fn what_he_writes_while_she_answers_waits_for_its_turn() {
     assert_eq!(door.test(json!({"test": "state"}))["left"], json!(0));
 }
 
+/// A hint in the middle of an answer: read after the step she is at, sent on as the next message when it came too late, and
+/// never gone without a word.
+#[tokio::test]
+async fn a_hint_is_read_goes_on_as_the_next_message_or_comes_back() {
+    let (_data, door, him) = tab().await;
+    let hint = |run: &Value, text: &str| json!({"message_id": uuid(), "text": text, "while": "steer", "run": run});
+    let all = |said: Said| events(&said.text);
+    // She works through steps.
+    let (first, mut answer) = him.say_until("#steps", "step").await;
+    assert_eq!(first["event"], "step");
+    let runs = him.get("/status").await.json();
+    assert_eq!(runs["steer"], true);
+    let run = runs["runs"][0].clone();
+    let body = hint(&run, "left folder");
+    let told = all(him.post("/send", body.clone()).await);
+    assert_eq!(names(&told), ["added", "read", "end"]);
+    assert_eq!((&told[0]["run"], &told[0]["at"]), (&run, &json!("step")));
+    let again = all(him.post("/send", body).await);
+    assert_eq!(
+        (&again[0]["code"], &again[0]["run"]),
+        (&json!("already_sent"), &run)
+    );
+    let reply = until(&mut answer, "reply").await;
+    assert_eq!(reply["text"], "Thanks, that helped: left folder");
+
+    // One long thought, and a page that is opened now is told what she has and hasn't read.
+    let (_, mut slow) = him.say_until("#slow", "text").await;
+    let run = him.get("/status").await.json()["runs"][0].clone();
+    let mut waits = start_hint(&him, &hint(&run, "right folder")).await;
+    assert_eq!(until(&mut waits, "added").await["at"], "thought");
+    let added = him.get("/status").await.json()["added"].clone();
+    assert_eq!(
+        (&added[0]["text"], &added[0]["run"], &added[0]["at"]),
+        (&json!("right folder"), &run, &json!("thought"))
+    );
+    him.post("/stop", json!({"run": run})).await;
+    assert_eq!(until(&mut waits, "error").await["code"], "not_read");
+    until(&mut slow, "end").await;
+
+    // Too late: her next message, once, and its answer comes on the same line.
+    let late = all(him
+        .post("/send", hint(&run, "What about the lemon tree?"))
+        .await);
+    assert_eq!(names(&late), ["queued", "text", "reply", "end"]);
+    assert_ne!(late[0]["run"], run);
+    let said = him.get("/history").await.json();
+    let count = |text: &str| {
+        said["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|m| m["text"] == text)
+            .count()
+    };
+    assert_eq!(
+        (
+            count("left folder"),
+            count("right folder"),
+            count("What about the lemon tree?")
+        ),
+        (1, 0, 1)
+    );
+
+    let heard = door.heard().len();
+    for bad in [
+        json!({"message_id": uuid(), "text": "x", "while": "steer"}),
+        json!({"message_id": uuid(), "text": "x", "run": run}),
+        json!({"message_id": uuid(), "text": "x", "while": "redirect", "run": run}),
+        json!({"message_id": uuid(), "text": "x", "while": "steer", "run": "../x"}),
+    ] {
+        assert_eq!(
+            code(&him.post("/send", bad.clone()).await),
+            (400, "bad_request".into()),
+            "{bad}"
+        );
+    }
+    assert_eq!(door.heard().len(), heard, "none of it reached the door");
+    // Doors without it: nothing is offered, and a hint all the same is refused, not swallowed.
+    for older in [json!("waiting"), json!("days"), json!(true)] {
+        door.set(json!({"older": older}));
+        let status = him.get("/status").await.json();
+        assert_eq!(
+            (&status["steer"], &status["added"]),
+            (&json!(false), &json!([]))
+        );
+        assert_eq!(
+            all(him.post("/send", hint(&run, "x")).await)[0]["code"],
+            "bad_request"
+        );
+        assert_eq!(names(&him.say("hi").await).last(), Some(&"end"));
+    }
+}
+
+async fn start_hint(him: &Him, body: &Value) -> Incoming {
+    let mut headers = him.headers();
+    headers.push(("content-type", "application/json"));
+    let res = start(
+        him.at,
+        "POST",
+        "/api/novie-tab/send",
+        &headers,
+        &body.to_string(),
+    )
+    .await;
+    assert_eq!(res.status().as_u16(), 200);
+    res.into_body()
+}
+
 #[tokio::test]
 async fn she_goes_on_when_the_phone_is_gone() {
     let (_data, door, him) = tab().await;
@@ -1320,7 +1428,7 @@ async fn an_older_door_and_a_newer_one_both_work() {
     // What she does is only in the answer itself.
     let status = him.get("/status").await.json();
     let keys: Vec<&String> = status.as_object().unwrap().keys().collect();
-    assert_eq!(keys.len(), 7, "{keys:?}");
+    assert_eq!(keys.len(), 9, "{keys:?}");
 
     door.set(json!({"older": true}));
     let older = him.say("#tool What's my lemon tree called?").await;

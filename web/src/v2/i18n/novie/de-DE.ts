@@ -97,4 +97,10 @@ export const DE_DE_NOVIE: Record<NovieKey, string> = {
   "novie.waits.changeThis": "Ändern: {text}",
   "novie.waits.taken": "Zurückgenommen. Sie liest es nicht.",
   "novie.waits.toBox": "Ins Feld legen",
+  "novie.send.now": "Novie jetzt sagen",
+  "novie.told.step": "Novie liest das beim nächsten Schritt.",
+  "novie.told.thought": "Novie ist mitten in einem langen Gedanken. Das wartet bis zum nächsten Schritt oder bis zum Ende.",
+  "novie.told.read": "Novie hat das gelesen.",
+  "novie.told.asking": "Die Verbindung ist abgebrochen. Es wird geprüft, ob Novie das hat.",
+  "novie.why.notRead": "Novie wurde gestoppt, bevor sie das gelesen hat.",
 };

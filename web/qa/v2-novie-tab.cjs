@@ -254,6 +254,23 @@ async function walk(browser, size, scheme) {
     await answered(14);
     check(await page.locator('[data-novie-failed]').count() === 0 && /I was about to say/.test(await page.locator('[data-novie-said="completed"]').last().innerText()), `${at}: her step limit: what she says about it is an answer`);
 
+    // Told in the middle of an answer: beside the button that waits, and she reads it after the step she is at.
+    await say('#steps please');
+    await page.locator('[data-novie-stop]:not([disabled])').waitFor({ timeout: 8000 });
+    await box.fill('Look in the left folder');
+    await page.locator('[data-novie-tell]').waitFor({ timeout: 8000 });
+    await fits('two buttons');
+    await shot('24-two-buttons');
+    if (size.phone || size.touch) await page.locator('[data-novie-tell]').tap(); else await page.locator('[data-novie-tell]').click();
+    await page.locator('[data-novie-told="step"], [data-novie-told="read"]').waitFor({ timeout: 8000 });
+    await shot('25-told');
+    await answered(15);
+    const talk = await page.locator('[data-novie-him], [data-novie-said]').allInnerTexts();
+    check(/that helped: Look in the left folder/.test(talk.at(-1)) && /Look in the left folder/.test(talk.at(-2)) && /#steps/.test(talk.at(-3)), `${at}: his hint stands before the answer it went into`, talk.slice(-3));
+    await door(base, { older: 'waiting' });
+    await page.reload();
+    await answered(15);
+
     // He writes while she answers: it waits in its order, and one that waits can be taken back.
     await say('#slow once more');
     await page.waitForFunction(() => /word3/.test(document.querySelector('[data-novie-live]')?.textContent || ''), null, { timeout: 8000 });
@@ -268,6 +285,7 @@ async function walk(browser, size, scheme) {
     await shot('19-waiting');
     await box.fill('');
     // The door of today has no list of what waits: after a reload the page says how many, and the talk goes on.
+    check(await page.locator('[data-novie-tell]').count() === 0, `${at}: a door that can't be told anything has no button for it`);
     await door(base, { older: 'days' });
     await page.reload();
     await page.locator('[data-novie-more-wait]').waitFor({ timeout: 15000 });
@@ -282,7 +300,7 @@ async function walk(browser, size, scheme) {
     check(await box.inputValue() === 'this one not', `${at}: taken back, his words are in the box`);
     await box.fill('');
     await page.locator('[data-novie-stop]').click();
-    await answered(16);
+    await answered(17);
     const all = (await door(base)).history.map((h) => h.text);
     check(/Bertha, of course\./.test(await page.locator('[data-novie-said]').last().innerText()) && !all.includes('this one not'), `${at}: the next one has its answer, and she never read the one taken back`);
 
@@ -300,7 +318,7 @@ async function walk(browser, size, scheme) {
     await pill.waitFor({ state: 'detached', timeout: 5000 });
     check(await ask.evaluate((c) => { const r = c.getBoundingClientRect(), v = document.querySelector('.nt-scroll').getBoundingClientRect(); return r.top < v.bottom - 40 && r.bottom > v.top + 40; }), `${at}: one press and it is there`);
     await page.locator('[data-novie-deny]').click();
-    await answered(17);
+    await answered(18);
 
     await door(base, { gone: true });
     await page.reload();
@@ -310,7 +328,7 @@ async function walk(browser, size, scheme) {
     await shot('11-unreachable');
     await door(base, { gone: false });
     await page.locator('[data-novie-retry]').click();
-    await answered(17);
+    await answered(18);
     await door(base, { approvalMs: 2500 });
     await say('#command and I do nothing');
     await page.getByText('The 5 minutes are over. Nothing ran.').waitFor({ timeout: 9000 });
@@ -331,6 +349,42 @@ async function walk(browser, size, scheme) {
     }
     check(wrong.length === 0, `${at}: no error, no request elsewhere, no word in the console`, wrong.slice(0, 4));
   } catch (e) { check(false, `${at}: ${String(e).split('\n')[0]}`); await ctx.pages()[0]?.screenshot({ path: path.join(OUT, `${size.name}-${scheme}-broken.png`) }).catch(() => {}); } finally { await ctx.close(); child.kill(); }
+}
+
+/** The buttons of the box in the longest words, on narrow phones: a second line is fine, a cut word is not. */
+async function narrow(browser) {
+  for (const locale of ['en-GB', 'de-DE']) {
+    const { child, base } = await stub(true);
+    const ctx = await browser.newContext({ viewport: { width: 393, height: 852 }, colorScheme: 'dark', isMobile: true, hasTouch: true, reducedMotion: 'reduce', locale: 'en-GB' });
+    try {
+      await ctx.addInitScript(() => { try { localStorage.setItem('noevia.v2.theme', JSON.stringify('dark')); } catch { /* none */ } });
+      const page = await ctx.newPage();
+      await page.goto(`${base}/#/agents`);
+      await signIn(page);
+      await page.goto(`${base}/#/agents`);
+      await page.locator('[data-novie-unlock]').waitFor({ timeout: 20000 });
+      await passkey(ctx, page, base);
+      if (locale !== 'en-GB') { await ctx.addInitScript((l) => { Object.defineProperty(navigator, 'languages', { value: [l] }); Object.defineProperty(navigator, 'language', { value: l }); }, locale); await page.reload(); }
+      await page.locator('[data-novie-unlock]').click();
+      const box = page.locator('[data-novie-box]');
+      await box.waitFor({ timeout: 15000 });
+      await box.fill('#slow'); await page.locator('[data-novie-send]').tap();
+      await page.locator('[data-novie-stop]:not([disabled])').waitFor({ timeout: 8000 });
+      await box.fill('Schau bitte auch im linken Ordner nach');
+      await page.locator('[data-novie-send="later"]').tap();
+      await page.locator('[data-novie-waits="there"]').waitFor({ timeout: 8000 });
+      await box.fill('Und dann noch das hier');
+      await page.locator('[data-novie-tell]').waitFor({ timeout: 8000 });
+      for (const width of [393, 320]) {
+        await page.setViewportSize({ width, height: 852 });
+        await page.waitForTimeout(200);
+        const seen = await page.evaluate(() => [...document.querySelectorAll('.nt-box .nt-acts button, .nt-queue button, .nt-queue p')].map((b) => { const r = b.getBoundingClientRect(); return { what: b.textContent.trim() || b.getAttribute('aria-label'), cut: b.scrollWidth > b.clientWidth + 1 || b.scrollHeight > b.clientHeight + 1, out: r.left < 0 || r.right > innerWidth + 0.5, h: Math.round(r.height), button: b.tagName === 'BUTTON' }; }));
+        check(seen.length >= 6 && seen.every((x) => !x.cut && !x.out && (!x.button || x.h >= 44)), `${locale} at ${width}: every word of the buttons is there`, seen);
+        check(locale === 'en-GB' || seen.some((x) => x.what === 'Novie jetzt sagen'), `${locale} at ${width}: in his language`, seen.map((x) => x.what));
+        await page.screenshot({ path: path.join(OUT, `narrow-${width}-${locale}.png`) });
+      }
+    } catch (e) { check(false, `${locale}: ${String(e).split('\n')[0]}`); await ctx.pages()[0]?.screenshot({ path: path.join(OUT, `narrow-${locale}-broken.png`) }).catch(() => {}); } finally { await ctx.close(); child.kill(); }
+  }
 }
 
 async function off(browser) {
@@ -357,7 +411,7 @@ async function off(browser) {
   const browser = await chromium.launch({ executablePath: process.env.QA_CHROME_PATH || undefined });
   try {
     const wanted = SIZES.filter((s) => (process.env.QA_SIZE ? process.env.QA_SIZE.split(',').includes(s.name) : !s.asked));
-    await Promise.all([off(browser), ...wanted.map(async (size) => { for (const scheme of ['dark', 'light']) await walk(browser, size, scheme); })]);
+    await Promise.all([off(browser), narrow(browser), ...wanted.map(async (size) => { for (const scheme of ['dark', 'light']) await walk(browser, size, scheme); })]);
   } finally { await browser.close(); }
   console.log(`${passed} passed, ${failed} failed`);
   process.exit(failed ? 1 : 0);

@@ -96,5 +96,11 @@ export const EN_GB_NOVIE = {
   "novie.waits.changeThis": "Change: {text}",
   "novie.waits.taken": "Taken back. She won’t read it.",
   "novie.waits.toBox": "Put it in the box",
+  "novie.send.now": "Tell Novie now",
+  "novie.told.step": "Novie reads this at the next step.",
+  "novie.told.thought": "Novie is in the middle of one long thought. This waits until the next step or the end.",
+  "novie.told.read": "Novie has read this.",
+  "novie.told.asking": "The line broke. Finding out whether Novie has this.",
+  "novie.why.notRead": "Novie was stopped before she read this.",
 };
 export type NovieKey = keyof typeof EN_GB_NOVIE;

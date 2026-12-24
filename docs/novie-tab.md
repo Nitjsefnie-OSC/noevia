@@ -84,6 +84,22 @@ other and never two together. Her door takes five at once: the one she is at and
   very long message the door gives only the beginning; the page says so and doesn't offer to take it back. An older
   door has no such list; then the page says how many wait.
 
+## Telling her something in the middle of an answer
+
+`POST /send` with `"while":"steer"` and the `run` of the answer she is giving is a hint for that answer, not a message of
+its own. She reads it after the step she is at; nothing is broken off. Its line says what became of it:
+
+| Event | The page |
+|---|---|
+| `added`, `at` `step` or `thought` | It stands in the talk: she reads it at the next step, or she is in one long thought and it waits for the next step or the end |
+| `read` | She has read it. It stands before the answer it went into |
+| `queued` | That answer was over before she read it. Her door has sent it as the next message, once; the line goes on with its answer |
+| `error` `not_read` | She was stopped before she read it. The words are back in the box |
+
+Any other refusal puts the words back into the box too. When the line breaks, the page looks into `added`, `waiting` and the
+history; until then the words stay in sight. A hint can't be taken back by itself, because it belongs to her whole answer.
+`steer` in `status` says whether her door can do this. Without it there is no "Tell Novie now"; what he sends waits.
+
 ## When an answer fails, and what she is doing
 
 `reply` with `result` `failed` carries a `code`:
