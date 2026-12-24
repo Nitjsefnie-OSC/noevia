@@ -715,22 +715,27 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
         res
     };
     match target {
-        Target::List => match call(&paths, &user, Op::Status, None, RunnerRequest::default()).await
-        {
-            Ok(c) if c.answer.ok => {
-                let off = switches(app, &user);
-                let list: Vec<Value> = c
-                    .answer
-                    .providers
-                    .unwrap_or_default()
-                    .iter()
-                    .map(|f| account_row(app, &off, f))
-                    .collect();
-                ok_json(StatusCode::OK, json!({ "providers": list }))
+        Target::List => {
+            let (mine, installed) = tokio::join!(
+                call(&paths, &user, Op::Status, None, RunnerRequest::default()),
+                installed_facts(&paths, None),
+            );
+            match mine {
+                Ok(c) if c.answer.ok => {
+                    let off = switches(app, &user);
+                    let list: Vec<Value> = c
+                        .answer
+                        .providers
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|f| account_row(app, &off, &as_installed(f, &installed)))
+                        .collect();
+                    ok_json(StatusCode::OK, json!({ "providers": list }))
+                }
+                Ok(c) => refused(c.answer.refusal.unwrap_or(Refusal::Internal)),
+                Err(e) => call_failed(e),
             }
-            Ok(c) => refused(c.answer.refusal.unwrap_or(Refusal::Internal)),
-            Err(e) => call_failed(e),
-        },
+        }
         Target::Refresh(cli) | Target::Logout(cli) => {
             if let Err(res) = json_body(body).await {
                 return *res;
@@ -892,7 +897,7 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
                 let max_effort = crate::reasoning_settings_routes::read_member_max_effort(app);
                 cap_cli_effort(id.user.role, t.effort, &max_effort)
             };
-            let turn = TurnRequest {
+            let mut turn = TurnRequest {
                 prompt: t.prompt,
                 model: t.model,
                 effort: capped_effort,
@@ -903,6 +908,10 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
             if switches(app, &user).is_off(cli.as_str()) {
                 return switched_off();
             }
+            turn.model = match picked_model(app, &user, cli, turn.model.take()).await {
+                Ok(m) => m,
+                Err(res) => return *res,
+            };
             turn_stream(&paths, &user, cli, turn).await
         }
         // Answered above, before the runner is needed.
@@ -1363,6 +1372,53 @@ const BROWSER_TURN_PATH: &str = "/api/cli-providers/claude/turn";
 /// How long the provider listing waits for the runner's answer about Claude (a slow or down runner hides the row).
 const LISTING_TIMEOUT: Duration = Duration::from_secs(3);
 
+/// An account id nobody has (accounts are UUIDs).
+const NOBODY: &str = "noevia-installed-versions";
+
+/// What the runner says about the programs themselves: for an account it never saw it answers with the version it read
+/// when it started, and keeps nothing about it. For a real account a runner may answer with the version saved at that
+/// account's last status read, which can be older than the program that runs now. Empty when it does not answer.
+async fn installed_facts(paths: &RunnerPaths, cli: Option<Cli>) -> Vec<Facts> {
+    let asked = call_within(
+        LISTING_TIMEOUT,
+        paths,
+        NOBODY,
+        Op::Status,
+        cli,
+        RunnerRequest::default(),
+    )
+    .await;
+    match asked {
+        Ok(c) if c.answer.ok => c.answer.providers.unwrap_or_default(),
+        _ => Vec::new(),
+    }
+}
+
+/// `f` with the version installed now, where `installed` knows it.
+fn as_installed(mut f: Facts, installed: &[Facts]) -> Facts {
+    let now = installed.iter().find(|i| i.cli == f.cli);
+    if let Some(version) = now.and_then(|i| i.version.clone()) {
+        f.version = Some(version);
+    }
+    f
+}
+
+/// The 409 of a turn on a sign-in that has ended, in the words a chat on it already uses (core cli-turn-client.cjs
+/// `STOPPED.not_signed_in`).
+fn signed_out(cli: Cli) -> Response<Body> {
+    let name = match cli {
+        Cli::Claude => "Claude",
+        Cli::Codex => "ChatGPT",
+        Cli::Agy => "Gemini",
+        Cli::Freebuff => "Freebuff",
+    };
+    coded(
+        StatusCode::CONFLICT,
+        &format!("{name} is signed out. Sign in again in Settings \u{2192} Providers."),
+        "not_signed_in",
+    )
+}
+
 /// What the runner says about `user`'s sign-in to `cli`; `None` when it is down, slow or not set up.
 async fn facts_of(app: &App, user: &str, cli: Cli) -> Option<Facts> {
     let paths = app.config.cli_runner.as_ref()?;
@@ -1401,7 +1457,8 @@ pub(crate) async fn turns_signed_in(app: &App, user: &str, cli: Cli) -> bool {
 
 /// The model a chat's turn on `cli` runs with: none, or the row's own id (`claude-cli`), is the program's own default;
 /// anything else must be one of the account's models ([`models_of`]), or the turn is refused as any unknown model is
-/// (409 `chat_model_unavailable`), never run on another one.
+/// (409 `chat_model_unavailable`), never run on another one. An account whose sign-in has ended has no models, and is
+/// told that instead (409 `not_signed_in`). Every turn path asks here.
 async fn picked_model(
     app: &App,
     user: &str,
@@ -1414,9 +1471,22 @@ async fn picked_model(
     if crate::provider_routes::cli_row_id(cli) == Some(model.as_str()) {
         return Ok(None);
     }
-    let Some(facts) = facts_of(app, user, cli).await else {
+    let Some(paths) = app.config.cli_runner.as_ref() else {
         return Err(Box::new(unavailable()));
     };
+    let one = Some(cli);
+    let (facts, installed) = tokio::join!(facts_of(app, user, cli), installed_facts(paths, one));
+    let Some(facts) = facts.map(|f| as_installed(f, &installed)) else {
+        return Err(Box::new(unavailable()));
+    };
+    match facts.state.as_str() {
+        "signed_in" => {}
+        // `unknown`: agy, never signed in here.
+        "signed_out" | "needs_attention" | "unknown" => return Err(Box::new(signed_out(cli))),
+        "not_installed" => return Err(Box::new(refused(Refusal::NotInstalled))),
+        // Being read, or it could not be read: not known to have ended.
+        _ => return Err(Box::new(unavailable())),
+    }
     if models_of(app, &switches(app, user), &facts).is_some_and(|l| l.iter().any(|m| m.id == model))
     {
         Ok(Some(model))

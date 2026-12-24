@@ -1153,8 +1153,9 @@ async fn turns_need_their_own_flag_a_post_and_exactly_the_typed_prompt() {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_owner_started_turn_streams_only_the_glue_s_events_then_end() {
     let w = World::new();
-    let _runner = Shutdown(Some(w.runner_with(true).await));
-    let on = front_with(&w, true, true).await;
+    let _runner = Shutdown(Some(w.pinned_runner().await));
+    let on = front_picks(&w, true).await;
+    signed_in_to_claude(on).await;
     let (status, text) = turn_sse(
         on,
         MEMBER,
@@ -2471,11 +2472,28 @@ async fn a_picked_model_reaches_the_program_only_if_the_account_has_it() {
         assert_eq!(status, 409, "{body}");
         assert!(body.contains("chat_model_unavailable"), "{body}");
     };
-    // Signed out: no model is the account's.
-    refused(internal_turn(&router, Some(STORE_TOKEN), &ask("claude", "opus")).await);
+    // Signed out: said as such, whichever name was picked, in the words a chat already uses.
+    for (cli, model, name) in [
+        ("claude", "opus", "Claude"),
+        ("codex", "gpt-6-sol", "ChatGPT"),
+        ("agy", "fake-pro", "Gemini"),
+    ] {
+        let (status, body) = internal_turn(&router, Some(STORE_TOKEN), &ask(cli, model)).await;
+        assert_eq!(status, 409, "{cli}: {body}");
+        let body: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(body["code"], "not_signed_in", "{body}");
+        assert_eq!(
+            body["error"],
+            format!("{name} is signed out. Sign in again in Settings \u{2192} Providers.")
+        );
+    }
     signed_in_to_claude(on).await;
     for unknown in ["claude-opus-9", "Opus", "gpt-6-sol", "codex-cli", "default"] {
         refused(internal_turn(&router, Some(STORE_TOKEN), &ask("claude", unknown)).await);
+        // The browser's own turn path has the same rule.
+        let body = serde_json::json!({"prompt": "hi", "model": unknown}).to_string();
+        let r = call(on, "POST", TURN, MEMBER, &body).await;
+        refused((r.status, r.body));
     }
     assert!(!turns.exists(), "nothing reached a sidecar");
     for model in ["opus", "claude-cli"] {
@@ -2550,11 +2568,15 @@ async fn a_chat_with_a_model_the_subscription_lacks_is_refused_before_the_relay(
         ("NOEVIA_PROJECT_STORE_TOKEN", STORE_TOKEN.to_string()),
     ];
     let on = front_env(&w, true, true, &settings).await;
-    signed_in_to_claude(on).await;
     let chat = |source: &str, model: &str| {
         serde_json::json!({"message": "hi", "chatId": "synthetic-chat", "source": source, "model": model})
             .to_string()
     };
+    let body = chat("cli:claude-cli", "opus");
+    let r = call(on, "POST", "/api/chat", MEMBER, &body).await;
+    assert_eq!(r.status, 409, "signed out: {}", r.body);
+    assert_eq!(r.json()["code"], "not_signed_in", "{}", r.body);
+    signed_in_to_claude(on).await;
     let body = chat("cli:claude-cli", "gpt-6-sol");
     let r = call(on, "POST", "/api/chat", MEMBER, &body).await;
     assert_eq!(r.status, 409, "{}", r.body);
@@ -2598,4 +2620,78 @@ async fn gemini_s_models_are_known_after_its_first_turn() {
     assert_eq!(agy["models"][1]["name"], "Fake Pro");
     let (status, body) = internal_turn(&router, Some(STORE_TOKEN), &ask("fake-other")).await;
     assert_eq!(status, 409, "{body}");
+}
+
+/// After a new program version a runner may still answer with the version saved at the account's last status read. The
+/// list and a pick go by the installed one, which such a runner tells for an account it never saw.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_models_are_those_of_the_installed_version_not_of_the_saved_one() {
+    use base64::Engine as _;
+    use cli_runner_proto::models::CLAUDE_VERSION;
+    let w = World::new();
+    std::fs::create_dir_all(&w.run).unwrap();
+    std::fs::write(w.run.join("cap.key"), [7u8; 32]).unwrap();
+    let listener = tokio::net::UnixListener::bind(w.run.join("runner.sock")).unwrap();
+    // What the program is now, and what the member's last status read saved.
+    let versions = Arc::new(std::sync::Mutex::new((CLAUDE_VERSION, "0.0.1")));
+    let v2 = Arc::clone(&versions);
+    let runner = tokio::spawn(async move {
+        while let Ok((s, _)) = listener.accept().await {
+            let mut s = tokio::io::BufReader::new(s);
+            let mut line = String::new();
+            let _ = tokio::io::AsyncBufReadExt::read_line(&mut s, &mut line).await;
+            let req: Value = serde_json::from_str(&line).unwrap();
+            let cap = req["cap"].as_str().unwrap().split('.').next().unwrap();
+            let cap = base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .decode(cap)
+                .unwrap();
+            let cap: Value = serde_json::from_slice(&cap).unwrap();
+            let (now, saved) = *v2.lock().unwrap();
+            let (state, version) = if cap["userId"] == B {
+                ("signed_in", saved)
+            } else {
+                ("signed_out", now)
+            };
+            let answer = serde_json::json!({"ok": true, "providers": [{"cli": "claude", "installed": true,
+                "version": version, "state": state, "plan": null, "email": null, "checkedAt": 1,
+                "loginId": null, "turns": true}]});
+            let turn = "{\"ok\":true,\"turnId\":1}\n{\"t\":\"end\"}\n".to_owned();
+            let out = if req["op"] == "turn" {
+                turn
+            } else {
+                format!("{answer}\n")
+            };
+            let _ = s.write_all(out.as_bytes()).await;
+        }
+    });
+    let on = front_picks(&w, true).await;
+    let router = store_router(&w, true);
+    let ask = serde_json::json!({"userId": B, "prompt": "hi", "model": "opus"}).to_string();
+    let claude = entry(&cli_list(on, MEMBER).await, "claude");
+    assert_eq!(ids(&claude["models"]).len(), 4, "{claude}");
+    assert_eq!(claude["version"], CLAUDE_VERSION);
+    let (status, body) = internal_turn(&router, Some(STORE_TOKEN), &ask).await;
+    assert_eq!(status, 200, "{body}");
+    // The other way round: a saved version whose names we know says nothing about the program that runs.
+    *versions.lock().unwrap() = ("9.9.9", CLAUDE_VERSION);
+    let claude = entry(&cli_list(on, MEMBER).await, "claude");
+    assert_eq!(claude["models"], Value::Null, "{claude}");
+    let (status, body) = internal_turn(&router, Some(STORE_TOKEN), &ask).await;
+    assert_eq!(status, 409, "{body}");
+    assert!(body.contains("chat_model_unavailable"), "{body}");
+    runner.abort();
+}
+
+/// Asking for the installed version leaves nothing behind in the runner: no account, no home.
+#[tokio::test(flavor = "multi_thread")]
+async fn asking_for_the_installed_version_makes_no_account_in_the_runner() {
+    let w = World::new();
+    let _runner = Shutdown(Some(w.pinned_runner().await));
+    let on = front_picks(&w, true).await;
+    signed_in_to_claude(on).await;
+    let claude = entry(&cli_list(on, MEMBER).await, "claude");
+    assert_eq!(ids(&claude["models"]).len(), 4, "{claude}");
+    let state = std::fs::read_to_string(w.homes.join(".runner/state.json")).unwrap();
+    let state: Value = serde_json::from_str(&state).unwrap();
+    assert_eq!(state["users"].as_object().unwrap().len(), 1, "{state}");
 }

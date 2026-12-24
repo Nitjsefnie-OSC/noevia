@@ -922,7 +922,8 @@ impl Inner {
         match uid.and_then(|u| self.known(u, cli)) {
             Some(k) => {
                 f.state = k.state;
-                f.version = k.version.or(f.version);
+                // The program that runs now, not the one of the account's last status read.
+                f.version = f.version.or(k.version);
                 f.plan = k.plan;
                 f.email = k.email;
                 f.checked_at = k.checked_at;
@@ -2283,6 +2284,29 @@ mod tests {
             serde_json::to_string(&Refusal::Starting).unwrap(),
             "\"starting\""
         );
+        runner.shutdown();
+    }
+
+    /// After a new image the account's saved version is the old program's: the one read at start is reported.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn the_version_reported_is_the_installed_one() {
+        let t = tempfile::tempdir().unwrap();
+        let runner = start(test_config(t.path())).await.unwrap();
+        let inner = Arc::clone(&runner.inner);
+        assert!(inner.probed_within(Duration::from_secs(30)).await);
+        let uid = inner.uid_for("h").unwrap();
+        inner.set_known(
+            uid,
+            Cli::Claude,
+            Known {
+                state: "signed_in".into(),
+                version: Some("0.0.1".into()),
+                checked_at: Some(now_ms()),
+                ..Known::default()
+            },
+        );
+        let version = inner.facts("h", Cli::Claude).version;
+        assert_eq!(version.as_deref(), Some("9.9.9"));
         runner.shutdown();
     }
 
