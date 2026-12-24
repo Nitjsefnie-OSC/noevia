@@ -73,6 +73,7 @@ async function mock(p, { oldServer = false, paused = false } = {}) {
       await mock(p);
       const shot = async (name) => { if (!SHOTS) return; fs.mkdirSync(SHOTS, { recursive: true }); await p.screenshot({ path: path.join(SHOTS, `${at}-${name}.png`) }); };
       const go = async (hash, wait) => {
+        await p.goto('about:blank'); // a new address alone would keep the page
         await p.goto(`${BASE}/ui-v2.html${hash}`); await p.locator(wait).first().waitFor({ state: 'visible', timeout: 15000 });
         await p.evaluate((t) => { const d = document.documentElement.dataset; d.theme = t === 'light' ? 'light' : 'dark'; if (t === 'black') d.oled = 'on'; else delete d.oled; }, theme);
         await p.waitForTimeout(400);
@@ -96,7 +97,7 @@ async function mock(p, { oldServer = false, paused = false } = {}) {
       const surfaces = await p.evaluate(() => { const page = document.querySelector('[data-code-page]'); return [...page.querySelectorAll('*')].filter((e) => { const cs = getComputedStyle(e); const r = e.getBoundingClientRect(); return r.width > 60 && r.height > 30 && cs.backgroundColor !== 'rgba(0, 0, 0, 0)' && cs.backgroundColor !== getComputedStyle(document.body).backgroundColor && !e.closest('[data-question]'); }).map((e) => e.className || e.tagName); });
       check(surfaces.length === 1, `${at}: nothing but his message and the question is a surface (${surfaces.join(' | ')})`);
       check((await p.locator('.code-paper').count()) === (phone ? 0 : w >= 1280 ? 1 : 0), `${at}: the code stands ${phone ? 'under' : 'beside'} the talk`);
-      const tabs = await p.locator(phone ? '[data-phone-tabs] button' : '[data-slim-menu] a').evaluateAll((all) => all.map((b) => { const el = b.querySelector(':scope > span:not(.tab-lit-icon, .sr-only)'); return { name: el.textContent, whole: el.scrollWidth <= el.clientWidth + 1 && el.getBoundingClientRect().width <= b.getBoundingClientRect().width + 1 && el.getBoundingClientRect().height < 20 }; }));
+      const tabs = await p.locator(phone ? '[data-phone-tabs] button' : '[data-slim-menu] a').evaluateAll((all) => all.map((b) => { const el = b.querySelector(':scope > span:not(.tab-lit-icon, .sr-only)'); return { name: el.textContent, whole: el.scrollWidth <= el.clientWidth + 1 && el.getBoundingClientRect().width <= b.getBoundingClientRect().width + 1 && b.getBoundingClientRect().right <= window.innerWidth + 1 }; }));
       check(tabs.length === (phone ? 5 : 6) && tabs.every((x) => x.whole), `${at}: the names of the menu are whole (${tabs.map((x) => `${x.name}${x.whole ? '' : '!'}`).join(', ')})`);
       check((await p.locator('.tbadge, .slim-badge').count()) === 0, `${at}: no badge`);
       if (phone) {

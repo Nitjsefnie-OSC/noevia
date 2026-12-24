@@ -1102,7 +1102,7 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
 :root[data-layout="mobile"] .text-display { font-size: var(--fs-h1m); line-height: 1.15 }
 /* The phone's tab bar: flat on the page, no capsule, a short line above the tab you are in (approved drawing, 2026-12-21). --tabbar-h is the whole bar above the
    home indicator; the corner tray (bottom-tabbar) and the message box still clear it. */
-.tabbar { position: relative; display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: var(--sp-1); flex: none; height: calc(var(--tabbar-h) + env(safe-area-inset-bottom, 0px)); padding: 6px var(--sp-2) calc(6px + env(safe-area-inset-bottom, 0px)); background: var(--bg); box-sizing: border-box }
+.tabbar { position: relative; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(max-content, 1fr); gap: var(--sp-1); flex: none; height: calc(var(--tabbar-h) + env(safe-area-inset-bottom, 0px)); padding: 6px var(--sp-2) calc(6px + env(safe-area-inset-bottom, 0px)); background: var(--bg); box-sizing: border-box }
 .tabbar button { position: relative; display: grid; justify-items: center; align-content: center; gap: 2px; border-radius: var(--radius-lg); font-size: 12px; font-weight: 500; color: var(--text-subtle); -webkit-tap-highlight-color: transparent; user-select: none; -webkit-user-select: none; transition: transform var(--dur-fast) var(--ease-out), color var(--dur-fast) ease }
 .tabbar button:active { transform: scale(.95) }
 .tabbar button[aria-current="page"], .tabbar button.cur { color: var(--text) }

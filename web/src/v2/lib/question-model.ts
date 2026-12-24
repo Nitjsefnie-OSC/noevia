@@ -83,7 +83,7 @@ function titleOf(a: CodeApproval): string {
     case 'external_account': return t('projects.code.q.account');
     case 'review_change': return t('projects.code.q.accept');
     case 'approve_plan': return t('projects.code.q.plan');
-    default: return t('projects.code.q.other');
+    default: return t('projects.code.q.anything');
   }
 }
 

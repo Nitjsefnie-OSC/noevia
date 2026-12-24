@@ -9,7 +9,7 @@ import { goPath, useHashParts, type Surface } from './routes';
 import './code-list.css';
 
 const EARLIER = 30;
-const HEADING = { waiting: 'projects.code.status.waiting_approval', working: 'projects.code.working', earlier: 'projects.code.earlier' } as const satisfies Record<Need, string>;
+const HEADING = { waiting: 'projects.code.status.waiting_approval', working: 'projects.code.groupWorking', earlier: 'projects.code.earlier' } as const satisfies Record<Need, string>;
 
 /** Code's list, in its menu and as the phone's first page: the tasks of all projects by what they need from him, the project as quiet text at the end. */
 export function CodeList({ surface, onNavigate }: { surface: Surface | null; onNavigate?: () => void }) {

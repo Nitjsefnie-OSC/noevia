@@ -24,9 +24,9 @@ import '../i18n/common';
 import '../i18n/projects';
 import '../i18n/shell';
 import { useT } from '../i18n';
-import { ActionCode, ActionWords, ChangedCode, ChangesNote, hasActionCode, useChanges } from './CodeAction';
+import { ActionCode, ActionWords, AnswersMean, ChangedCode, ChangesNote, hasActionCode, useChanges } from './CodeAction';
 import { CodeBox, PausedNotice } from './CodeBox';
-import { CodeTalk } from './CodeTalk';
+import { CodeTalk, TaskDetails } from './CodeTalk';
 import './code.css';
 
 /** The Code tab: `#/code` is the list on a phone and a new task on a computer (whose list is the menu beside it), `#/code/new` a new task, `#/code/<project>` one in
@@ -150,8 +150,9 @@ function CodePage({ head, project, projects, code, canAct, taskId, found, task, 
             {found && !task && <p>{t('projects.code.unreadable')}</p>}
             {task && <CodeTalk task={task} />}
             {task && <ChangesNote read={read} again={again} />}
-            {approval && <ActionWords approval={approval} answers={canAct} />}
+            {approval && <ActionWords approval={approval} />}
             {!split && block}
+            {task && <div className="code-foot">{approval && canAct && <AnswersMean approval={approval} />}<TaskDetails task={task} /></div>}
             {state && !taskId && <NewTask project={project} state={state} canAct={canAct} />}
           </div>
         </div>

@@ -84,7 +84,7 @@ test('the question stands in the place of the box, is announced, and leaves the 
     await d.waitFor(() => d.question(), { what: 'the question' });
     assert.equal(box(d), null);
     assert.equal(d.w.document.activeElement, link);
-    assert.equal(d.q('.code-act [role="status"]').textContent, 'Needs your approval: Run this command? ');
+    assert.equal(d.q('.code-act [role="status"]').textContent, 'Approval needed: Run this command? ');
     assert.equal(d.q('[data-question]').getAttribute('role'), 'group');
     assert.equal(d.w.document.getElementById(d.q('[data-question]').getAttribute('aria-labelledby')).textContent, 'Run this command?');
   });

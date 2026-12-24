@@ -13,7 +13,7 @@ const shown = (text: string) => showDirectionControls(text).replace(/\r/g, '␍'
 export function CodeLines({ label, rows, plain = false }: { label: string; rows: readonly DiffRow[]; /** No comparison: every line in full strength. */ plain?: boolean }) {
   const t = useT();
   return (
-    <div role="group" aria-label={label} className="code-lines" data-plain={plain ? '' : undefined}>
+    <div role="group" aria-label={label} className="code-lines" data-plain={plain ? '' : undefined} data-single={plain && rows.length === 1 ? '' : undefined}>
       {rows.map((r, i) => (
         <div key={i} data-line={r.kind}>
           <span className="code-no" aria-hidden="true">{r.after ?? r.before ?? ''}</span>

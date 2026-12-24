@@ -15,13 +15,26 @@ import '../i18n/common';
 import '../i18n/projects';
 import { useT } from '../i18n';
 
-/** What the question below is about, in words: the reason, a plan, a reviewer's verdict, and what each answer does. */
-export function ActionWords({ approval, answers }: { approval: CodeApproval; /** This person may answer. */ answers: boolean }) {
+/** The server's title is the command, or a word before the path that the code and the question name anyway. */
+function saysNothingNew({ title, command, diff }: CodeApproval): boolean {
+  const said = title.trim();
+  return !said || said === command.trim() || (!!diff && said.split(' ').length === 2 && said.endsWith(` ${diff.path}`));
+}
+
+/** What each answer does, for whoever may answer. */
+export function AnswersMean({ approval }: { approval: CodeApproval }) {
+  const asks = approval.action !== 'review_change' && approval.action !== 'approve_plan' && questionWords(approval).whole;
+  return asks ? <AnswerScope standing={hasStandingAnswer(approval)} /> : null;
+}
+
+/** What the question below is about, in words: the reason, a plan, a reviewer's verdict. */
+export function ActionWords({ approval }: { approval: CodeApproval }) {
   const t = useT();
   const review = approval.action === 'review_change';
   const plan = approval.action === 'approve_plan';
   if (review && isNoChange(approval)) return <p>{t('projects.approval.noChange')}</p>;
-  const title = !review && !plan && approval.title && approval.title.trim() !== approval.command.trim() ? showDirectionControls(approval.title) : '';
+  const title = !review && !plan && !saysNothingNew(approval) ? showDirectionControls(approval.title) : '';
+  if (!title && !approval.reason && !review && !plan) return null;
   return (
     <div className="code-about">
       {title && <p dir="auto">{title}</p>}
@@ -31,7 +44,6 @@ export function ActionWords({ approval, answers }: { approval: CodeApproval; /**
       {review && <AcceptWhat approval={approval} />}
       {review && <AcceptSummary approval={approval} />}
       {plan && <PlanApproval approval={approval} />}
-      {answers && !review && !plan && questionWords(approval).whole && <AnswerScope standing={hasStandingAnswer(approval)} />}
     </div>
   );
 }

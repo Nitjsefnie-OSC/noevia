@@ -21,6 +21,7 @@ test('a change is removed and added lines among the unchanged ones, with the lin
   assert.deepEqual(rows.map((r) => [r.before, r.after]), [[1, 1], [2, null], [null, 2], [3, 3], [4, 4], [null, 5]]);
   assert.deepEqual(countRows(rows), { added: 2, removed: 1 });
   assert.deepEqual(lineDiff('', 'x').map(line), ['+x'], 'an empty file has no line to remove');
+  assert.deepEqual(lineDiff('a\nx\n', 'a\ny\n').map(line), [' a', '-x', '+y'], 'no empty line at the end');
   assert.deepEqual(lineDiff('x\n', 'x').map(line), [' x', '-'], 'a missing last line break is a change one can see');
 });
 
@@ -31,8 +32,9 @@ test('whatever the two texts are, both can be read back whole from the rows', as
     const make = () => Array.from({ length: 1 + rnd(14) }, () => 'abcd '[rnd(5)]).join('\n');
     const [a, b] = [make(), make()];
     const rows = lineDiff(a, b);
-    if (a !== '') assert.equal(before(rows), a, JSON.stringify([a, b]));
-    if (b !== '') assert.equal(after(rows), b, JSON.stringify([a, b]));
+    const whole = (t) => (a.endsWith('\n') && b.endsWith('\n') ? t.slice(0, -1) : t); // the shared last line break is no line of its own
+    if (a !== '') assert.equal(before(rows), whole(a), JSON.stringify([a, b]));
+    if (b !== '') assert.equal(after(rows), whole(b), JSON.stringify([a, b]));
   }
   const many = (p) => Array.from({ length: 1500 }, (_, i) => `${p}${i}`).join('\n');
   const rows = lineDiff(many('a'), many('b')); // too many to compare: all removed, then all added

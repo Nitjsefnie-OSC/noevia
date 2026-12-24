@@ -10,7 +10,9 @@ import { useT } from '../i18n';
 
 const STEPS = 6;
 
-/** A task as talk: his message, what the assistant said, what it did as quiet lines, how it stands. What is only looked up now and then is under Details. */
+const refusedSites = (task: CodeTask): string => (!isActiveCode(task) && task.result?.network ? networkLines(task.result.network)?.refused ?? '' : '');
+
+/** A task as talk: his message, what the assistant said, what it did as quiet lines, and what went wrong. */
 export function CodeTalk({ task }: { task: CodeTask }) {
   const t = useT();
   const [allSteps, setAllSteps] = useState(false);
@@ -18,7 +20,7 @@ export function CodeTalk({ task }: { task: CodeTask }) {
   const problem = taskProblem(task);
   const output = task.assistantOutput?.text?.trim();
   const steps = task.steps ?? [];
-  const net = !active && task.result?.network ? networkLines(task.result.network) : null;
+  const net = refusedSites(task);
   return (
     <>
       <div className="code-said"><div dir="auto">{taskTitle(task)}</div>{isMessageStart(task) && <p>{t('projects.code.messageStart')}</p>}</div>
@@ -36,29 +38,39 @@ export function CodeTalk({ task }: { task: CodeTask }) {
         </div>
       )}
       {problem && <p role="alert" className="code-problem">{problem}</p>}
-      {net && !net.none && net.refused && <p className="code-problem">{t('projects.code.netRefused', { hosts: net.refused })}</p>}
+      {net && <p className="code-problem">{t('projects.code.netRefused', { hosts: net })}</p>}
       {!active && task.review && <section aria-label={t('projects.pipe.reviewerFound')} className="code-about"><ReviewVerdict review={task.review} />{reviewDecision(task) && <p>{reviewDecision(task)}</p>}</section>}
-      <details className="code-fold" data-code-details="">
-        <summary>{taskOutcome(task)} · {elapsedText(task)}</summary>
-        <div>
-          <p>{t('projects.code.updated', { when: shortAge(task.updatedAt) })}</p>
-          <p>{capabilityLine(task)}</p>
-          {task.plan && task.plan.status !== 'skipped' && task.plan.subQuestions.length > 0 && (
-            <div><p>{t('projects.code.planReported')}</p>
-              <ul>{task.plan.subQuestions.map((p, i) => <li key={i}>{p}</li>)}</ul>
-              {task.plan.truncated && <p>{t('projects.code.planShortened')}</p>}</div>
-          )}
-          <PipelineDetails task={task} />
-          {!active && task.result && <p>{resultLine(task)}</p>}
-          {net && (net.none ? <p>{t('projects.code.netNone')}</p> : net.reached && <p>{t('projects.code.netReached', { hosts: net.reached })}</p>)}
-          {!active && task.meta && (
-            <>
-              {metaLine(task.meta) && <p>{metaLine(task.meta)}</p>}
-              {task.meta.limitations.length > 0 && <div><p>{t('projects.code.notReported', { count: task.meta.limitations.length })}</p><ul>{task.meta.limitations.map((l) => <li key={l}>{l}</li>)}</ul></div>}
-            </>
-          )}
-        </div>
-      </details>
     </>
+  );
+}
+
+/** How it stands, and behind that what is only looked up now and then. */
+export function TaskDetails({ task }: { task: CodeTask }) {
+  const t = useT();
+  const active = isActiveCode(task);
+  const net = !active && task.result?.network ? networkLines(task.result.network) : null;
+  return (
+    <details className="code-fold" data-code-details="">
+      <summary>{task.approval ? t('common.details') : `${taskOutcome(task)} · ${elapsedText(task)}`}</summary>
+      <div>
+        {task.approval && <p>{taskOutcome(task)} · {elapsedText(task)}</p>}
+        <p>{t('projects.code.updated', { when: shortAge(task.updatedAt) })}</p>
+        <p>{capabilityLine(task)}</p>
+        {task.plan && task.plan.status !== 'skipped' && task.plan.subQuestions.length > 0 && (
+          <div><p>{t('projects.code.planReported')}</p>
+            <ul>{task.plan.subQuestions.map((p, i) => <li key={i}>{p}</li>)}</ul>
+            {task.plan.truncated && <p>{t('projects.code.planShortened')}</p>}</div>
+        )}
+        <PipelineDetails task={task} />
+        {!active && task.result && <p>{resultLine(task)}</p>}
+        {net && (net.none ? <p>{t('projects.code.netNone')}</p> : net.reached && <p>{t('projects.code.netReached', { hosts: net.reached })}</p>)}
+        {!active && task.meta && (
+          <>
+            {metaLine(task.meta) && <p>{metaLine(task.meta)}</p>}
+            {task.meta.limitations.length > 0 && <div><p>{t('projects.code.notReported', { count: task.meta.limitations.length })}</p><ul>{task.meta.limitations.map((l) => <li key={l}>{l}</li>)}</ul></div>}
+          </>
+        )}
+      </div>
+    </details>
   );
 }

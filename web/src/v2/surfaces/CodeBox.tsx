@@ -46,7 +46,7 @@ export function CodeBox({ project, projects, state, form, busy, placeholder, not
           aria-label={t('projects.code.whatAria')} placeholder={placeholder} />
         <div className="comp-row">
           <span className="code-pick"><select value={project.id} disabled={!!busy} aria-label={t('projects.code.project')} onChange={(e) => onProject(e.target.value)}>{projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</select><ChevronDown aria-hidden /></span>
-          {!f.noHarnesses && <span className="code-pick"><select value={f.harness} disabled={f.held} aria-label={t('projects.code.assistant')} onChange={(e) => f.setHarness(e.target.value)}>{state.harnesses.map((h) => <option key={h.id} value={h.id}>{harnessLabel(h)}</option>)}</select><ChevronDown aria-hidden /></span>}
+          {state.harnesses.length > 1 && <span className="code-pick"><select value={f.harness} disabled={f.held} aria-label={t('projects.code.assistant')} onChange={(e) => f.setHarness(e.target.value)}>{state.harnesses.map((h) => <option key={h.id} value={h.id}>{harnessLabel(h)}</option>)}</select><ChevronDown aria-hidden /></span>}
           <button type="button" className="code-word" aria-expanded={options} aria-controls={options ? 'code-options' : undefined} onClick={() => setOptions(!options)}>{t('projects.code.options')}</button>
           <span className="sp" />
           <button type="submit" className="send" aria-label={busy === 'start' ? t('projects.code.starting') : t('projects.code.startTask')} title={t('projects.code.startTask')} aria-describedby={f.noHarnesses ? 'code-no-harness-note' : undefined} disabled={!f.ready}><ArrowUp className="i" aria-hidden /></button>
@@ -63,6 +63,11 @@ function Options({ state, form: f }: { state: CodeState; form: CodeForm }) {
       <label>{t('projects.code.repository')}
         <select value={f.repository} disabled={f.noRepositories || f.held} onChange={(e) => f.setRepository(e.target.value)} aria-label={t('projects.code.repository')}>{state.repositories.map((r) => <option key={r.id} value={r.id}>{r.id}</option>)}</select>
       </label>
+      {state.harnesses.length === 1 && (
+        <label>{t('projects.code.assistant')}
+          <select value={f.harness} disabled={f.held} onChange={(e) => f.setHarness(e.target.value)} aria-label={t('projects.code.assistant')}>{state.harnesses.map((h) => <option key={h.id} value={h.id}>{harnessLabel(h)}</option>)}</select>
+        </label>
+      )}
       {f.offered.length > 0 && (
         <div>
           <label>{t('projects.code.prepares')}
