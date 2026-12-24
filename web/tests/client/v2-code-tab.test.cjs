@@ -201,10 +201,13 @@ test('the server refuses with the Diary lock, a read, a start or an answer: that
     assert.match(d.q('[data-code-paused]').textContent, LOCKED);
     assert.doesNotMatch(d.text(), /isn't available|diary_tainted/);
   });
-  await shell({ hash: '#/code', tasks: locked, routes: (rel) => (/\/code\/active|projects\/p\d\/code/.test(rel) ? locked() : undefined) }, async (d) => {
-    assert.match(menu(d).textContent, LOCKED);
-    assert.equal(menu(d).querySelector('[role="alert"]'), null);
-  });
+  // The menu, on this server and on one without the full list.
+  for (const tasks of [locked, missing]) {
+    await shell({ hash: '#/code', tasks, routes: (rel) => (/\/code\/active|projects\/p\d\/code/.test(rel) ? locked() : undefined) }, async (d) => {
+      assert.match(menu(d).textContent, LOCKED);
+      assert.equal(menu(d).querySelector('[role="alert"]'), null);
+    });
+  }
   const c = codeServer({ fail: { start: { status: 403, error: 'diary_tainted_external_refused' } } });
   await openCode(server, { flags: { codeHarness: true }, routes: withSwitch(c.routes) }, async (d) => {
     assert.equal(d.q('[data-code-paused]'), null, 'nothing to say before');
