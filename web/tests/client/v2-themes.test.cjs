@@ -91,10 +91,10 @@ async function open(d, mods, appearance = {}, theme = 'dark') {
   const key = `noevia.v2.${MODS_STORAGE_KEY}`;
   d.w.localStorage.setItem(key, JSON.stringify(mods));
   const { SettingsPage } = await d.ssr('/src/v2/shell/SettingsPage.tsx'); const { useTheme } = await d.ssr('/src/v2/shell/theme.ts'); const { useLayout } = await d.ssr('/src/v2/shell/layout.ts'); const { useMods } = await d.ssr('/src/v2/shell/mods.ts');
-  const Host = () => { const modsState = useMods(); return d.React.createElement(SettingsPage, { themeState: useTheme(modsState.activeThemeOverrides), layoutState: useLayout(), modsState, onResetUi() {} }); };
+  let themeState; const Host = () => { const modsState = useMods(); themeState = useTheme(modsState.activeThemeOverrides); return d.React.createElement(SettingsPage, { themeState, layoutState: useLayout(), modsState, onResetUi() {} }); };
   await d.mount(d.React.createElement(Host)); await d.settle(80);
   const root = d.w.document.documentElement; const inline = (k) => root.style.getPropertyValue(`--${k}`);
-  return { root, inline, stored: () => JSON.parse(d.w.localStorage.getItem(key)), look: () => JSON.parse(d.w.localStorage.getItem('noevia.v2.appearance')), tile: (id) => d.q(`.swatch i[data-preset="${id}"]`).parentElement, line: () => d.q('[data-theme-mod]'), undo: () => d.q('[data-theme-mod-undo]') };
+  return { root, inline, set: (part) => themeState.setAppearance({ ...themeState.appearance, ...part }), stored: () => JSON.parse(d.w.localStorage.getItem(key)), look: () => JSON.parse(d.w.localStorage.getItem('noevia.v2.appearance')), tile: (id) => d.q(`.swatch i[data-preset="${id}"]`).parentElement, line: () => d.q('[data-theme-mod]'), undo: () => d.q('[data-theme-mod-undo]') };
 }
 const world = { role: 'admin', hash: '#/settings/appearance', handler: () => json({}, 404) };
 
@@ -137,6 +137,32 @@ test('a change that sets the page: a theme, Light and one\'s own colours each wi
     await d.setValue(hex[3], '#33aa55'); await d.settle(40);
     assert.equal(p.inline('accent'), '#33aa55', 'the colour just picked');
   });
+});
+
+test('Undo never throws away colours made after the pick: it only switches the change\'s colours on again', async () => {
+  await withDom(server, world, async (d) => {
+    const p = await open(d, [mod('Sea', { accent: '#00aaff' })], { preset: 'slate', trueBlack: false });
+    await d.click(p.tile('pine'));
+    const mine = { bg: '#202030', surface: '#2a2a3a', text: '#eeeeee', accent: '#aa3344' };
+    await d.act(async () => { p.set({ custom: mine }); });
+    assert.equal(p.inline('text'), '#eeeeee');
+    await d.click(p.undo());
+    assert.deepEqual(p.look().custom, mine, 'his colours are still there'); assert.equal(p.look().preset, 'pine');
+    assert.equal(p.stored()[0].colorsOff, undefined); assert.equal(p.inline('accent'), '#00aaff', 'and the change sets its own again');
+  });
+  await withDom(server, world, async (d) => { // colours he had before the pick come back
+    const had = { bg: '#101010', surface: '#1b1b1b', text: '#f0f0f0', accent: '#d97a8b' };
+    const p = await open(d, [mod('Sea', { accent: '#00aaff' })], { preset: 'slate', custom: had, trueBlack: false });
+    await d.click(p.tile('pine')); assert.equal(p.look().custom, null);
+    await d.click(p.undo()); assert.deepEqual(p.look().custom, had);
+  });
+});
+
+test('a theme\'s little picture has that theme\'s colours, Burgundy\'s too, whatever theme the page has', () => {
+  for (const mode of ['dark', 'light']) for (const preset of TEN) {
+    const re = new RegExp(`\\n[^{}]*\\[data-theme="${mode}"\\]\\[data-preset="${preset}"\\] \\{([^{}]*)\\}`); const m = css.match(re); assert.ok(m, `${mode} ${preset}: a block for any element with these two attributes`);
+    assert.equal(m[1].match(/--accent: (#\w+)/)[1], rootVars({ mode, preset })['--accent'], `${mode} ${preset}`);
+  }
 });
 
 test('holding a theme and Compare show what they say while a change sets the colours', async () => {

@@ -39,6 +39,11 @@
   const oled = trueBlack && theme === 'dark';
   if (oled) { root.dataset.oled = 'on'; root.style.removeProperty('--bg'); root.style.removeProperty('--surface'); }
   // The browser's own chrome (address bar, installed-app title bar) follows the chosen theme, not only the device's.
-  const chrome = oled ? '#000000' : bg ? custom.bg : theme === 'light' ? '#faf9f5' : '#151515';
+  // The page colour of each theme (tokens.css has them; the stylesheet may not be here yet, and tests/client/v2-front-door.test.cjs holds the two together).
+  const pages = {
+    light: { burgundy: '#fff8f9', cobalt: '#f8faff', terracotta: '#fff9f6', pine: '#f6fcf9', slate: '#f5fbfd', violet: '#faf9fe', espresso: '#fef9f4', rose: '#fef8fa', graphite: '#fafafa', matcha: '#f9fbf3' },
+    dark: { burgundy: '#180609', cobalt: '#060e1f', terracotta: '#200f09', pine: '#04110b', slate: '#101b1f', violet: '#10081d', espresso: '#100c06', rose: '#201318', graphite: '#191919', matcha: '#131708' },
+  };
+  const chrome = oled ? '#000000' : bg ? custom.bg : pages[theme][root.dataset.preset || 'burgundy'] || pages[theme].burgundy;
   for (const meta of document.querySelectorAll('meta[name="theme-color"]')) meta.setAttribute('content', chrome);
 })();

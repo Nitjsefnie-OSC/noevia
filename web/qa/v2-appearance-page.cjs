@@ -36,6 +36,7 @@ const shot = async (p, n) => { if (!SHOTS) return; fs.mkdirSync(SHOTS, { recursi
         check(m.side <= 0 && m.out === 0 && m.cut.length === 0 && (!phone || m.low.length === 0), `${at}, ${g}: fits, and big enough to tap (${JSON.stringify(m)})`);
       };
       check(JSON.stringify(await openNow()) === '["themes"]', `${at}: opens on Themes`);
+      { const own = await p.locator('.swatch i').evaluateAll((e) => e.map((x) => [x.dataset.preset, getComputedStyle(x).getPropertyValue('--accent').trim()])); const want = mode === 'dark' ? '#df7b90' : '#881f38'; check(own.length === 10 && new Set(own.map((x) => x[1])).size === 10 && own[0][1] === want, `${at}: ten little pictures, ten accents, Burgundy's its own (${own[0]})`); }
       for (const g of GROUPS) {
         if (g !== 'themes') await press(row(g)); await p.waitForTimeout(g === 'fonts' ? 700 : 260);
         check(JSON.stringify(await openNow()) === JSON.stringify([g]), `${at}: only ${g} is open`);
