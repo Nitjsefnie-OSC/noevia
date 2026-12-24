@@ -505,8 +505,12 @@ test('scrolled up: a line says that there is something new, and a question of he
     try {
       await scrollTo(2400);
       assert.equal(pill(), null, 'at the end there is nothing to say');
-      tab.type('Hello');
-      await d.act(async () => { void tab.send(); await tick(); m.say({ event: 'accepted', run: 'r_1' }); await tick(); });
+      await scrollTo(500);
+      await d.act(async () => { tab.type('Hello'); void tab.send(); await tick(); m.say({ event: 'accepted', run: 'r_1' }); await tick(); });
+      assert.equal(top, 2400, 'what he sends takes him to the end');
+      top = 100; // and he goes up again; the browser says so a moment later
+      await d.act(async () => { m.say({ event: 'tool', name: 'memory', state: 'started' }); await tick(); });
+      assert.equal(top, 100, 'nothing she does before her first word takes him back');
       await scrollTo(100);
       assert.equal(pill(), null, 'nothing new yet');
       await d.act(async () => { m.say({ event: 'text', add: 'One ' }); await tick(); });
