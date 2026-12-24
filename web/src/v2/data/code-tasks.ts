@@ -20,7 +20,7 @@ export interface CodeTasksState {
   unfinishedOnly: boolean;
   loaded: boolean;
   failed: boolean;
-  /** The Diary is locked for this account: the server then reads out no task at all. */
+  /** The account is locked after a Diary read: the server then reads out no task at all. */
   paused: boolean;
   /** The server let this account read at least one list. For a member that is the answer to "do I have Code". */
   readable: boolean;

@@ -475,7 +475,7 @@ export const EN_GB_PROJECTS = {
   "projects.code.changesGone": "The server no longer has the changes of this task.",
   "projects.code.changesAdmin": "What it changed can only be seen by an administrator.",
   "projects.code.changesFailed": "Could not load the changes.",
-  "projects.code.paused": "Coding tasks are paused while Novie can use your Diary, so nothing from it can leave through one.",
+  "projects.code.paused": "Code is locked after a Diary read. It works again once the lock is cleared in Settings, under App access keys.",
   "projects.code.pausedOpen": "Open Settings",
   "projects.code.boxWorks": "A task is working.",
   "projects.code.boxWaits": "A task waits for your answer.",
