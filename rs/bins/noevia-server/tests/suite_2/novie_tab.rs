@@ -1169,7 +1169,10 @@ async fn what_he_writes_while_she_answers_waits_for_its_turn() {
     let stop = him.post("/stop", json!({"run": three["run"]})).await;
     assert_eq!(stop.json(), json!({"stopping": true}));
     let reply = until(&mut line, "reply").await;
-    assert_eq!((&reply["result"], &reply["text"]), (&json!("stopped"), &json!("")));
+    assert_eq!(
+        (&reply["result"], &reply["text"]),
+        (&json!("stopped"), &json!(""))
+    );
 
     him.post("/approval", question(&card, "deny")).await;
     until(&mut first, "reply").await;
