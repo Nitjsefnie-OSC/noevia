@@ -37,5 +37,5 @@ test('the Settings page has a search field, and on a phone the list of pages is 
 
 test('searching settings jumps the content to the first match when the open page is filtered out', () => {
   assert.match(settings, /onChange=\{\(e\) => searchFor\(e\.target\.value\)\}/);
-  assert.match(settings, /if \(best && !found\.some\(\(m\) => m\.page === view\.page\)\) openPage\(best\);/);
+  assert.match(settings, /const here = found\.find\(\(m\) => m\.page === view\.page\);\s+if \(best && \(!here \|\| \(!here\.byName && found\.some\(\(m\) => m\.byName\)\)\)\) openPage\(best\);/);
 });
