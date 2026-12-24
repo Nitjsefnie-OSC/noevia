@@ -63,9 +63,9 @@ export function CodeSurface() {
 
   if (listOnly) {
     return (
-      <SurfaceLayout calm title={t('shell.nav.code')}>
-        <div className="code-home" data-code-page="list">
-          <CodeList surface="code" />
+      <SurfaceLayout bare calm title={t('shell.nav.code')}>
+        <div className="code-listing" data-code-page="list">
+          <div className="code-home"><CodeList surface="code" /></div>
           {canAct && <button type="button" data-code-new="" className="code-new" aria-label={t('projects.code.newTask')} onClick={() => goPath('code', 'new')}><SquarePen strokeWidth={1.75} aria-hidden /></button>}
         </div>
       </SurfaceLayout>

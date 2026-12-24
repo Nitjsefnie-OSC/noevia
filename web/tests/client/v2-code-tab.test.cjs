@@ -70,9 +70,9 @@ test('the menu lists the tasks of all projects by what they need, the newest fir
   await shell({ hash: '#/code' }, async (d) => {
     assert.deepEqual(listed(d), BY_NEED);
     const said = (id) => [...menu(d).querySelectorAll(`[data-task-id="${id}"] .code-row-words > span, [data-task-id="${id}"] .code-row-end`)].map((x) => x.textContent);
-    assert.deepEqual(said('b'), ['Task b', 'Garage', 'Waiting 5m']);
+    assert.deepEqual(said('b').map((x) => x.replace(/\s/g, ' ')), ['Task b', 'Garage', 'Waiting 5 min']);
     assert.deepEqual(said('c'), ['Task c', 'Kitchen', 'Working'], 'since when is not known, so it is not said');
-    assert.deepEqual(said('a'), ['Task a', 'Kitchen', '2h']);
+    assert.deepEqual(said('a').map((x) => x.replace(/\s/g, ' ')), ['Task a', 'Kitchen', '2 h']);
     assert.match(said('d')[2], /^failed · \S/);
     assert.equal(d.q('[data-rail-mode="code"] .side-top button').textContent, 'New task');
     await d.click(menu(d).querySelector('[data-task-id="b"]'));

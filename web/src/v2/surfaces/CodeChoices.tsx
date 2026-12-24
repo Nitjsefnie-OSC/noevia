@@ -13,8 +13,9 @@ import { useT } from '../i18n';
 
 const nameOf = (a: CodeAction): string => (KNOWN_ACTIONS.has(a) ? actionLabel(a) : actionName(a));
 
-function Group({ name, children }: { name: string; children: ReactNode }) {
-  return <div role="group" aria-label={name} className="choice-group"><p aria-hidden="true">{name}</p>{children}</div>;
+/** `titled`: the sheet itself has this name; on a phone it stands above it already. */
+function Group({ name, titled, children }: { name: string; titled?: boolean; children: ReactNode }) {
+  return <div role="group" aria-label={name} data-titled={titled ? '' : undefined} className="choice-group"><p aria-hidden="true">{name}</p>{children}</div>;
 }
 const Row = ({ name, on, held = false, onPick, ...rest }: { name: string; on: boolean; held?: boolean; onPick: () => void } & Record<`data-${string}`, string>) => (
   <button type="button" {...rest} aria-pressed={on} disabled={held} onClick={onPick}><span dir="auto">{name}</span>{on && <Check aria-hidden strokeWidth={1.75} />}</button>
@@ -65,7 +66,7 @@ export function MayChoice({ state, form: f }: { state: CodeState; form: CodeForm
   return (
     <ChoiceSheet title={t('projects.code.mayDo')} open={open} onOpen={setOpen}
       trigger={<button type="button" data-code-may="" data-out={out ? '' : undefined} className="code-word"><span>{t(reads ? 'projects.code.may.onlyReads' : 'projects.code.may.asksFirst')}{out && ` · ${out}`}</span><ChevronDown aria-hidden strokeWidth={1.75} /></button>}>
-      <Group name={t('projects.code.mayDo')}>
+      <Group titled name={t('projects.code.mayDo')}>
         {state.capabilities.map((a) => {
           const off = !f.online && needsNetwork(a);
           return <button key={a} type="button" role="switch" data-may={a} aria-checked={!off && f.capabilities.includes(a)} disabled={off || f.held} onClick={() => f.toggle(a)}><span>{nameOf(a)}</span><span>{allowed(a)}</span></button>;
@@ -91,7 +92,7 @@ export function AssistantChoice({ state, form: f }: { state: CodeState; form: Co
   return (
     <ChoiceSheet title={t('projects.code.assistant')} open={open} onOpen={setOpen}
       trigger={<button type="button" data-code-assistant="" className="code-word" aria-label={`${t('projects.code.assistant')}: ${harnessLabel(now)}`}><span>{harnessLabel(now)}</span><ChevronDown aria-hidden strokeWidth={1.75} /></button>}>
-      <Group name={t('projects.code.assistant')}>
+      <Group titled name={t('projects.code.assistant')}>
         {state.harnesses.map((h) => <Row key={h.id} data-assistant={h.id} name={harnessLabel(h)} on={h.id === f.harness} held={f.held} onPick={() => { f.choose({ harness: h.id }); setOpen(false); }} />)}
       </Group>
     </ChoiceSheet>

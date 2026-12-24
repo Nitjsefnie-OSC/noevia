@@ -15,6 +15,9 @@ import './code-list.css';
 const EARLIER = 30;
 const HEADING = { waiting: 'projects.code.status.waiting_approval', working: 'projects.code.groupWorking', earlier: 'projects.code.earlier' } as const satisfies Record<Need, string>;
 
+/** Since when, with nothing for this very minute: "Waiting now" would be odd. */
+const sinceWords = (at: number): string => (Date.now() - at < 60000 ? '' : shortAge(at));
+
 /** The project's mark: its first letters. */
 export const markOf = (name: string): string => { const w = name.trim().split(/\s+/).filter(Boolean); return ((w[0]?.[0] ?? '') + (w.length > 1 ? w[1][0] : w[0]?.[1] ?? '')).toLocaleUpperCase() || '·'; };
 
@@ -33,7 +36,7 @@ export function CodeList({ surface, onNavigate }: { surface: Surface | null; onN
   const find = words.trim().toLocaleLowerCase();
   const seen = tasks.filter((x) => (!chosen || x.projectId === chosen) && (!find || `${x.title} ${x.projectName}`.toLocaleLowerCase().includes(find)));
   const isOpen = (x: CodeTaskRow) => surface === 'code' && x.projectId === projectId && x.id === taskId;
-  const stands = (x: CodeTaskRow): string => (x.status === 'waiting_approval' ? `${t('projects.code.row.waiting')} ${shortAge(x.updatedAt)}` : isActiveCode(x) ? t('projects.code.working') : [rowEnd(x.status, ''), shortAge(x.updatedAt)].filter(Boolean).join(' · '));
+  const stands = (x: CodeTaskRow): string => (x.status === 'waiting_approval' ? [t('projects.code.row.waiting'), sinceWords(x.updatedAt)].filter(Boolean).join(' ') : isActiveCode(x) ? t('projects.code.working') : [rowEnd(x.status, ''), shortAge(x.updatedAt)].filter(Boolean).join(' · '));
   const pick = (id: string) => { setOnly(id); setPicking(false); };
   return (
     <>

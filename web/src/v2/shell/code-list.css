@@ -3,13 +3,19 @@
 .code-row[aria-current] { background: var(--selected) }
 .code-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px }
 @media (hover: hover) and (pointer: fine) { .code-row:hover { background: var(--hover) } }
-.code-mark-of { flex: none; display: grid; place-items: center; width: 22px; height: 22px; border-radius: 6px; background: var(--elevated); color: var(--text-muted); font-size: 11px; font-weight: 600 }
+.code-mark-of { flex: none; display: grid; place-items: center; width: 22px; height: 22px; border-radius: var(--radius-sm); background: var(--elevated); color: var(--text-muted); font-size: 11px; font-weight: 600 }
 .code-row-words { display: flex; flex: 1; flex-direction: column; min-width: 0; line-height: 20px }
 .code-row-words > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 .code-row-words > span + span, .code-row-end { color: var(--text-subtle); font-size: 13px }
 .code-row-end { flex: none; line-height: 20px }
 .code-row-end[data-stands="waiting"] { color: var(--warning); font-weight: 600 }
 .code-row-end[data-stands="working"] { color: var(--text); font-weight: 600 }
+/* The menu on a computer is narrow: the title has its line to itself, how it stands is at the right of the line under it. */
+[data-shell="desktop"] .code-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; column-gap: var(--sp-2); row-gap: 0 }
+[data-shell="desktop"] .code-row-words { display: contents }
+[data-shell="desktop"] .code-row-words > span:first-child { grid-column: 2 / -1; line-height: 20px }
+[data-shell="desktop"] .code-row-words > span + span { grid-column: 2; line-height: 20px }
+[data-shell="desktop"] .code-mark-of { grid-row: 1 / 3; align-self: start }
 .code-find { display: flex; flex-wrap: wrap; gap: var(--sp-2); padding: var(--sp-1) var(--sp-2) var(--sp-2) }
 .code-find > label { display: flex; flex: 1 1 140px; align-items: center; gap: var(--sp-2); min-width: 0; min-height: 36px; padding-inline: var(--sp-3); border-radius: var(--radius-lg); background: var(--elevated); color: var(--text-subtle) }
 .code-find > label:focus-within { outline: 2px solid var(--accent); outline-offset: -2px }
@@ -26,13 +32,14 @@
 /* The tab is black from edge to edge: its menu too. */
 .side[data-rail-mode="code"], .side[data-rail-mode="code"] .side-label { background: var(--bg) }
 
-.code-home { display: flex; flex-direction: column; padding: var(--sp-1) var(--sp-1) calc(56px + var(--sp-8)) }
+.code-listing { position: relative; display: flex; flex: 1; flex-direction: column; min-height: 0 }
+.code-home { display: flex; flex: 1; flex-direction: column; min-height: 0; overflow: hidden auto; overscroll-behavior: contain; padding: var(--sp-1) var(--sp-1) calc(56px + var(--sp-8)) }
 [data-shell="phone"] :is(.code-find > label, .code-only) { min-height: 44px }
 [data-shell="phone"] .code-find input { font-size: 16px }
 [data-shell="phone"] .code-row { gap: var(--sp-3); min-height: 60px; padding: var(--sp-3); font-size: 16px }
 [data-shell="phone"] .code-mark-of { width: 26px; height: 26px }
 .code-home :is(.recent) { min-height: 48px; padding-inline: var(--sp-3); font-size: 16px }
-.code-new { position: fixed; inset-inline-end: var(--sp-4); bottom: calc(var(--tabbar-h) + env(safe-area-inset-bottom, 0px) + var(--sp-4)); z-index: 5; display: grid; place-items: center; width: 56px; height: 56px; border-radius: 50%; background: var(--accent); color: var(--accent-fg) }
+.code-new { position: absolute; inset-inline-end: var(--sp-4); bottom: var(--sp-4); display: grid; place-items: center; width: 56px; height: 56px; border-radius: 50%; background: var(--accent); color: var(--accent-fg) }
 .code-new > svg { width: 24px; height: 24px }
 .code-new:active { filter: brightness(.92) }
 .code-new:focus-visible { outline: 2px solid var(--text); outline-offset: 2px }

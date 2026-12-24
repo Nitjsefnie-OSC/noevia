@@ -65,7 +65,10 @@
 .code-word:focus-visible, .code-where:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px }
 @media (hover: hover) and (pointer: fine) { :is(.code-word, .code-stop, .code-where):hover { color: var(--text) } }
 [data-shell="phone"] .code-word { min-height: var(--tap); font-size: 15px }
-[data-shell="phone"] .comp-row:has(> .code-word + .code-word) { flex-wrap: wrap }
+/* Send keeps its corner. A long folder name gives way first; what the task may do is always read whole. */
+.comp-row > .send { flex: none }
+.comp-row > [data-code-folder-choice] { flex-shrink: 20; min-width: 64px }
+.comp-row > [data-code-folder-choice] > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 
 /* The start: one question, the folder under it. */
 .code-start { display: flex; flex: 1; flex-direction: column; align-items: center; justify-content: center; gap: var(--sp-2); min-height: 180px; text-align: center }
