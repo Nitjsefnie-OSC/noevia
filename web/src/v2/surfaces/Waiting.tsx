@@ -6,6 +6,7 @@ import { actionName } from '../lib/code-tab-model';
 import { useVisibleInterval } from '../lib/poll';
 import type { WaitingItem } from '../lib/waiting-model';
 import { useModeIntent } from '../shell/mode-intent';
+import { useAgentLabel } from '../shell/ModeSwitch';
 import { parseHash } from '../shell/routes';
 import { SurfaceLayout } from '../shell/SurfaceLayout';
 import { useShell } from '../shell/shell-context';
@@ -31,6 +32,8 @@ export function WaitingSurface() {
   const mode = useModeIntent();
   const back = waitingFrom.get() || HOME[mode ?? 'classic'];
   const came = parseHash(back);
+  // Her tab carries her name; the tasks on this list are still the agents'.
+  const agentLabel = useAgentLabel();
   const places = [{ name: surfaceLabel(t, 'code'), read: code }, { name: surfaceLabel(t, 'agents'), read: agents }];
   const names = { code: places[0].name, agents: places[1].name };
   const items = [...code.items, ...agents.items];
@@ -45,7 +48,7 @@ export function WaitingSurface() {
   const about = (x: WaitingItem) => [names[x.place], showDirectionControls(x.where), x.action ? actionName(x.action) : ''].filter(Boolean).join(' · ');
   return (
     <SurfaceLayout calm title={t('shell.nav.waiting')}
-      back={isMobile ? { label: came.known ? surfaceLabel(t, came.surface) : t('common.back'), onClick: () => { window.location.hash = back; } } : undefined}>
+      back={isMobile ? { label: !came.known ? t('common.back') : came.surface === 'agents' ? t(agentLabel) : surfaceLabel(t, came.surface), onClick: () => { window.location.hash = back; } } : undefined}>
       <div className="waiting-page" data-waiting-page="">
         <h1 ref={heading} tabIndex={-1} className="sr-only">{t('shell.nav.waiting')}</h1>
         {!loaded && items.length === 0 && <p>{t('common.loading')}</p>}
