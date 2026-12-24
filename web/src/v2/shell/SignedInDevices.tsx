@@ -53,7 +53,7 @@ function DeviceRow({ session, isThis = false, onSignOut }: { session: SessionInf
         <span className="ml-auto flex shrink-0 items-center gap-1">
           {raw && (
             <Button size="sm" variant="ghost" className="text-fg-muted" aria-expanded={open} aria-controls={`${id}-raw`} aria-label={t('settings.devices.detailsNamed', { device: name })} aria-describedby={`${id}-seen`} onClick={() => setOpen((o) => !o)}>
-              <span className="phone:hidden">{t('settings.devices.details')}</span><ChevronDown aria-hidden className={cn('size-3.5 transition-transform duration-fast motion-reduce:transition-none', open && 'rotate-180')} />
+              <span className="max-md:hidden">{t('settings.devices.details')}</span><ChevronDown aria-hidden className={cn('size-3.5 transition-transform duration-fast motion-reduce:transition-none', open && 'rotate-180')} />
             </Button>
           )}
           <Button size="sm" variant="ghost" aria-label={t('settings.devices.signOutNamed', { device: isThis ? t('settings.devices.thisDevice') : name })} aria-describedby={`${id}-seen`} onClick={onSignOut}>{t('common.signOut')}</Button>
