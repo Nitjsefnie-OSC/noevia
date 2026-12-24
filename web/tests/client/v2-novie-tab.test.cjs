@@ -5,6 +5,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const { inspect } = require('node:util');
 const { startServer, withDom } = require('./v2-dom-harness.cjs');
 
 let server;
@@ -388,6 +389,12 @@ test('she keeps his message: it is never offered again, it stays on the page, an
     m.she.messages = [{ ...line('m_3', 'him', 'And?'), at: later(5) }, { ...line('m_4', 'novie', 'Yes.'), at: later(6) }];
     await m.next(30000);
     assert.deepEqual(texts(tab), ['him Hello', 'novie kept', 'him And?', 'novie Yes.']);
+    // Taken over into the history, and still not answered: the answer to the next message is not hers to this one.
+    const mine = { ...line('m_1', 'him', 'Hello'), at: later(1) };
+    m.she.messages = [mine, ...m.she.messages];
+    await m.next(30000);
+    assert.deepEqual([texts(tab), m.waiting()], [['him Hello', 'novie kept', 'him And?', 'novie Yes.'], [30000]]);
+    m.she.messages = m.she.messages.slice(1);
     m.she.messages.push({ ...line('m_5', 'him', 'Hello'), at: later(60) }, { ...line('m_6', 'novie', 'Hi.'), at: later(61) });
     await m.next(30000);
     assert.deepEqual([texts(tab), m.waiting()], [['him And?', 'novie Yes.', 'him Hello', 'novie Hi.'], []]);
@@ -500,6 +507,7 @@ test('nothing asks and nothing reads on after a sign-out, whatever the page was 
       await tick();
       const before = m.asked.length;
       assert.deepEqual(m.waiting(), [], `${what}: a wait goes on`);
+      assert.doesNotMatch(inspect(tab, { depth: 9 }), /Hello|Half/, `${what}: his words are still in memory`);
       m.she.down = false;
       for (const w of [...m.waits]) await w.fn(); // even one that could not be called off
       await tab.open(); tab.type('x'); await tab.send(); await tab.unlock(); await tab.stop(); await tab.loadOlder();
