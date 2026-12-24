@@ -163,5 +163,7 @@ jobs:
       if: success() || failure()
     - run: npm run lint:v2
       if: success() || failure()
+    - run: npm run lint:design
+      if: success() || failure()
     - run: npm run build
       if: success() || failure()
