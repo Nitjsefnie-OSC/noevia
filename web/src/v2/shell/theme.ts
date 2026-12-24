@@ -61,13 +61,15 @@ export type Appearance = {
   reduceMotion: boolean;
   /** Dark mode only: the page background is pure black (OLED) and surfaces step up from it (tokens.css `[data-oled]`). */
   trueBlack: boolean;
+  /** The dust behind the page moves; off, it is one still picture (dust/DustLayer.tsx). */
+  movingBackground: boolean;
 };
 
 /** A browser with no saved theme opens dark (owner decision 2026-12-12: dark default, true OLED black). A saved System or Light choice is kept. */
 export const DEFAULT_THEME: ThemeChoice = 'dark';
 
 export const DEFAULT_APPEARANCE: Appearance = {
-  preset: 'burgundy', custom: null, fontUi: 'inter', fontDisplay: 'fraunces', fontMono: 'jetbrains', ambient: 'subtle', radius: 'default', reduceMotion: false, trueBlack: true,
+  preset: 'burgundy', custom: null, fontUi: 'inter', fontDisplay: 'fraunces', fontMono: 'jetbrains', ambient: 'subtle', radius: 'default', reduceMotion: false, trueBlack: true, movingBackground: true,
 };
 
 // ---- colour maths (WCAG 2.x), for the contrast badge and the custom light/dark decision ----

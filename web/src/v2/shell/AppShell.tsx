@@ -31,6 +31,7 @@ import { importAccountAppearance } from '../lib/appearance-import';
 import { DEFAULT_LAYOUT, clearUiPrefs, useLayout } from './layout';
 import { useMods } from './mods';
 import { ChatSurface } from '../surfaces/Chat';
+const DustLayer = lazyNamed(() => import('../dust/DustLayer'), 'DustLayer');
 const EngineDrawer = lazyNamed(() => import('../surfaces/EngineDrawer'), 'EngineDrawer');
 import { MODE_LABEL, useStartMode } from './ModeSwitch';
 import { SECOND_MENU_ID, SlimMenu, type MenuEntry } from './SlimMenu';
@@ -433,7 +434,7 @@ export function AppShell() {
             </div>
           )}
           <PageLead.Provider value={isMobile && settingsIsPage && onSettingsList ? settingsLinks : null}>
-          <main ref={pageRef} onClick={onPageClick} inert={isMobile && phoneMenuOpen} className="flex min-h-0 min-w-0 flex-1 flex-col">
+          <main ref={pageRef} onClick={onPageClick} inert={isMobile && phoneMenuOpen} className="relative flex min-h-0 min-w-0 flex-1 flex-col">
             {notice && (
               <div role="status" className="nv-toast flex shrink-0 items-center gap-2 border-b border-border bg-surface px-4 py-2 text-sm text-fg-muted">
                 <span className="min-w-0 flex-1">{notice}</span>
@@ -460,6 +461,8 @@ export function AppShell() {
             {/* Last in the column: from md up the tray is docked under the page, which ends above it (ui/corner-panel.tsx). */}
             {/* One tray at a time: the Settings dialog has its own. */}
             {!settingsDialog && <Later fallback={null}><DownloadsTray /></Later>}
+            {/* Behind all of it. It stays while he goes from page to page, so the dust can go and come. */}
+            <Later fallback={null}><DustLayer here={!activeApp && !settingsIsPage && pageSurface === 'chat'} moving={themeState.appearance.movingBackground} /></Later>
             {layout.preset === 'pro' && (
               <div
                 role="status"

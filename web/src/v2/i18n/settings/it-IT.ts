@@ -97,6 +97,8 @@ export const IT_IT_SETTINGS: Record<SettingsKey, string> = {
   "settings.radius.soft": "Morbido",
   "settings.motion.title": "Riduci il movimento",
   "settings.motion.hint": "Segue l’impostazione del sistema finché non lo attivi",
+  "settings.dust.title": "Sfondo in movimento",
+  "settings.dust.hint": "Se è disattivato, resta fermo",
   "settings.oled.title": "Nero assoluto (OLED)",
   "settings.oled.hint": "Solo in modalità scura: uno sfondo nero puro che fa risparmiare batteria sugli schermi OLED",
   "settings.reset.button": "Ripristina l’interfaccia predefinita",

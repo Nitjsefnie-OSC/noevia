@@ -96,6 +96,8 @@ export const EN_GB_SETTINGS = {
   "settings.radius.soft": "Soft",
   "settings.motion.title": "Reduce motion",
   "settings.motion.hint": "Follows your system setting until you switch it on",
+  "settings.dust.title": "Moving background",
+  "settings.dust.hint": "Off, it stays still",
   "settings.oled.title": "True black (OLED)",
   "settings.oled.hint": "Dark mode only: a pure black background, which saves battery on OLED screens",
   "settings.reset.button": "Reset UI to default",

@@ -97,6 +97,8 @@ export const PT_BR_SETTINGS: Record<SettingsKey, string> = {
   "settings.radius.soft": "Suave",
   "settings.motion.title": "Reduzir movimento",
   "settings.motion.hint": "Segue a configuração do seu sistema até você ativar",
+  "settings.dust.title": "Fundo em movimento",
+  "settings.dust.hint": "Desativado, ele fica parado",
   "settings.oled.title": "Preto puro (OLED)",
   "settings.oled.hint": "Só no modo escuro: um fundo preto puro que economiza bateria em telas OLED",
   "settings.reset.button": "Restaurar a interface ao padrão",

@@ -97,6 +97,8 @@ export const NL_NL_SETTINGS: Record<SettingsKey, string> = {
   "settings.radius.soft": "Zacht",
   "settings.motion.title": "Beweging verminderen",
   "settings.motion.hint": "Volgt je systeeminstelling totdat je het aanzet",
+  "settings.dust.title": "Bewegende achtergrond",
+  "settings.dust.hint": "Uit: hij staat stil",
   "settings.oled.title": "Puur zwart (OLED)",
   "settings.oled.hint": "Alleen in donkere modus: een puur zwarte achtergrond die batterij bespaart op OLED-schermen",
   "settings.reset.button": "Interface terugzetten naar standaard",

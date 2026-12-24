@@ -97,6 +97,8 @@ export const DE_DE_SETTINGS: Record<SettingsKey, string> = {
   "settings.radius.soft": "Weich",
   "settings.motion.title": "Bewegung reduzieren",
   "settings.motion.hint": "Folgt deiner Systemeinstellung, bis du es einschaltest",
+  "settings.dust.title": "Bewegter Hintergrund",
+  "settings.dust.hint": "Aus: Er steht still",
   "settings.oled.title": "Echtes Schwarz (OLED)",
   "settings.oled.hint": "Nur im dunklen Modus: ein rein schwarzer Hintergrund, der auf OLED-Bildschirmen Akku spart",
   "settings.reset.button": "Oberfläche auf Standard zurücksetzen",

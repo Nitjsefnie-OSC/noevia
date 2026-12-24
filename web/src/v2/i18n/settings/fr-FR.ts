@@ -97,6 +97,8 @@ export const FR_FR_SETTINGS: Record<SettingsKey, string> = {
   "settings.radius.soft": "Doux",
   "settings.motion.title": "Réduire les animations",
   "settings.motion.hint": "Suit le réglage de votre système jusqu’à ce que vous l’activiez",
+  "settings.dust.title": "Fond animé",
+  "settings.dust.hint": "Désactivé, il reste immobile",
   "settings.oled.title": "Noir pur (OLED)",
   "settings.oled.hint": "Mode sombre uniquement : un fond noir pur qui économise la batterie sur les écrans OLED",
   "settings.reset.button": "Rétablir l’interface par défaut",

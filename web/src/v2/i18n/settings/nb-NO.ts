@@ -97,6 +97,8 @@ export const NB_NO_SETTINGS: Record<SettingsKey, string> = {
   "settings.radius.soft": "Myk",
   "settings.motion.title": "Reduser bevegelse",
   "settings.motion.hint": "Følger systeminnstillingen din til du slår det på",
+  "settings.dust.title": "Bevegelig bakgrunn",
+  "settings.dust.hint": "Av: den står stille",
   "settings.oled.title": "Helt svart (OLED)",
   "settings.oled.hint": "Bare i mørk modus: en helt svart bakgrunn som sparer batteri på OLED-skjermer",
   "settings.reset.button": "Tilbakestill grensesnittet til standard",

@@ -97,6 +97,8 @@ export const SV_SE_SETTINGS: Record<SettingsKey, string> = {
   "settings.radius.soft": "Mjuk",
   "settings.motion.title": "Minska rörelse",
   "settings.motion.hint": "Följer din systeminställning tills du slår på det",
+  "settings.dust.title": "Rörlig bakgrund",
+  "settings.dust.hint": "Av: den står still",
   "settings.oled.title": "Helsvart (OLED)",
   "settings.oled.hint": "Endast i mörkt läge: en helsvart bakgrund som sparar batteri på OLED-skärmar",
   "settings.reset.button": "Återställ gränssnittet till standard",

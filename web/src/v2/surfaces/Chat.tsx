@@ -1,4 +1,5 @@
 import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react';
+import { tellDust } from '../dust/dust-facts';
 import {
   ArrowDown, CalendarDays, Check, Cloud, ChevronLeft, ChevronRight, Copy, Info, Lightbulb, Pencil, PenLine, Play, RotateCcw, Square, TriangleAlert, Wrench, type LucideIcon,
 } from 'lucide-react';
@@ -570,6 +571,10 @@ function ChatScreen() {
   const attachments = useChatAttachments(chatId, attachProject, refresh);
   const drop = useFileDrop((files) => void attachments.addFiles(files.map((f) => { const n = pastedName(f); return n === f.name ? f : new File([f], n, { type: f.type }); })), chat.streaming || attachments.busy);
   const { messages } = chat;
+  // The background gets two numbers and never a word (dust/dust-facts.ts). While a chat is still being read they stay as they were.
+  const said = chat.archived + messages.length;
+  const waits = chat.approvalsElsewhere.waiting || messages.some(openApproval) ? 1 : 0;
+  useLayoutEffect(() => { if (!chat.loading) tellDust({ messages: said, waiting: waits }); }, [chat.loading, said, waits, chatId]);
   const empty = messages.length === 0 && !chat.loading && !chat.historyFailed;
   const composerTextareaRef = useRef<HTMLTextAreaElement>(null);
   const focusComposer = useCallback(() => { composerTextareaRef.current?.focus(); }, []);
