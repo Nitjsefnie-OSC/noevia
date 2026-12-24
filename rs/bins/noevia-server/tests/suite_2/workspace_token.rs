@@ -482,6 +482,49 @@ async fn a_key_with_the_diary_lock_never_reaches_hermes() {
     assert!(s.seen.lock().unwrap().is_empty(), "Hermes was never asked");
 }
 
+/// The owner may let jobs without a caller go on beside a lock. The locked key stays shut all the same, also beside the
+/// cookie of another account; and a free key works beside that cookie.
+#[tokio::test]
+async fn another_accounts_cookie_never_hides_whose_key_it_is() {
+    let s = stand_env(None, PER_KEY).await;
+    let (_, phone) = mint(s.front, "phone", &["workspace:hermes"]).await;
+    let (id, reader) = mint(s.front, "reader", &["workspace:hermes"]).await;
+    let sessions = "/app/hermes/api/sessions";
+    diary_lock(s.data.path(), &[&id], false);
+    let free = [
+        ("x-noevia-proxy-token", phone.as_str()),
+        ("cookie", MEMBER),
+    ];
+    let r = call(s.front, "GET", sessions, &free).await;
+    assert_eq!(r.0, 200, "{}", r.2);
+    s.seen.lock().unwrap().clear();
+
+    let file = s
+        .data
+        .path()
+        .join("users")
+        .join(A)
+        .join("hermes-diary-tainted.json");
+    let mut lock: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    lock["tokens"][&id]["jobsReleasedAtMs"] = noevia_server::identity::now_ms().into();
+    std::fs::write(&file, lock.to_string()).unwrap();
+    for cookie in [None, Some(ADMIN), Some(MEMBER)] {
+        let mut with = vec![("x-noevia-proxy-token", reader.as_str())];
+        with.extend(cookie.map(|c| ("cookie", c)));
+        let r = call(s.front, "GET", sessions, &with).await;
+        assert!(
+            r.0 == 403 && r.2.contains(LOCKED),
+            "{cookie:?}: {} {}",
+            r.0,
+            r.2
+        );
+        let r = ws_open(s.front, "/app/hermes/api/ws", &with).await;
+        assert_eq!(r.0, 403, "{cookie:?}");
+    }
+    assert!(s.seen.lock().unwrap().is_empty(), "Hermes was never asked");
+}
+
 /// A key that gets the lock while its chat is open loses the chat.
 #[tokio::test]
 async fn an_open_chat_closes_when_its_key_gets_the_diary_lock() {
