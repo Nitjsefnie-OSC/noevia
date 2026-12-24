@@ -217,8 +217,8 @@ test('Sign out all other devices asks first, says what it does and does not do, 
     await d.click(othersButton(d));
     await d.settle();
     const text = d.q('[role="alertdialog"]').textContent;
-    assert.match(text, /Everything else in this list has to sign in again\. This device stays signed in\./);
-    assert.match(text, /App access keys, app passwords and approved apps keep working\. Lost a device\? Remove its passkey and app access key too, under Accounts & AI\./);
+    assert.match(text, /They have to sign in again\. This device doesn’t\./);
+    assert.match(text, /App keys, app passwords and approved apps keep working\. Lost a device\? Remove its passkey and app key too, in Accounts & AI\./);
     assert.equal(s.asked(), 0, 'nothing happens before the confirmation');
     await d.click([...d.qa('[role="alertdialog"] button')].find((b) => b.textContent === 'Cancel'));
     await d.settle();
