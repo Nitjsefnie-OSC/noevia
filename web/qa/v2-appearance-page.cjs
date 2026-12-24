@@ -57,7 +57,14 @@ const shot = async (p, n) => { if (!SHOTS) return; fs.mkdirSync(SHOTS, { recursi
       }
       if (locale === 'en-US') {
         await p.locator('[data-ap="colors"] h3 button').evaluate((b) => { if (b.getAttribute('aria-expanded') !== 'true') b.click(); }); await p.locator('[data-ap="colors"] .ap-hex').nth(3).fill('#33aa55'); await p.waitForTimeout(250);
-        check((await p.locator('[data-ap-value="colors"]').textContent()) === 'Your own', `${at}: one's own colour is said`); await shot(p, `own-${at}`);
+        check((await p.locator('[data-ap-value="colors"]').textContent()) === 'Your own', `${at}: one's own colour is said`);
+        if (!phone) {
+          const g = await p.evaluate(() => { const c = getComputedStyle(document.querySelector('.nv-glass')); return { filter: c.backdropFilter, alpha: Number((/\/ ([\d.]+)\)$/.exec(c.backgroundColor) ?? [0, '1'])[1]) }; });
+          check(g.filter !== 'none' && g.alpha < 0.91, `${at}: and the glass works with it (${JSON.stringify(g)})`);
+          await p.locator('[data-settings-search]:visible').first().fill('corners'); await p.locator('[data-settings-page-btn="appearance"]').click(); await p.waitForTimeout(250);
+          check(JSON.stringify(await openNow()) === '["shape"]', `${at}: searching "corners" opens Shape`);
+          await p.locator('[data-settings-search]:visible').first().fill(''); await p.locator('[data-ap="colors"] h3 button').click(); await p.waitForTimeout(200);
+        } await shot(p, `own-${at}`);
         await press(p.locator('[data-colors-back]')); check((await p.locator('[data-ap-value="colors"]').textContent()) === 'From the theme', `${at}: and back`);
       }
       if (phone && locale === 'en-US') {

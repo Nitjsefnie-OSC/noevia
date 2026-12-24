@@ -10,7 +10,7 @@ const V2 = path.join(__dirname, '..', '..', 'src', 'v2');
 const css = fs.readFileSync(path.join(V2, 'tokens.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
 const decls = (body) => Object.fromEntries([...body.matchAll(/(--[\w-]+):\s*([^;]+);/g)].map((m) => [m[1], m[2].trim()]));
 const GLASS = decls(css.match(/\n\.nv-glass \{([^}]*)\}/)[1]);
-const MORE = decls(css.match(/:root\[data-transparency="more"\]\[data-own-glass\] \.nv-glass \{([^}]*)\}/)[1]);
+const MORE = decls(css.match(/:root\[data-transparency="more"\]\[data-own-glass\] \.nv-glass, [^{]*\{([^}]*)\}/)[1]);
 const hex = (c) => `#${c.rgb.map((v) => Math.round(v).toString(16).padStart(2, '0')).join('')}`;
 let server;
 test.before(async () => { server = await startServer(); });
@@ -47,7 +47,7 @@ test('the glass under one\'s own colours: every word 4.5:1 over the worst page t
 test('the stylesheet: glass with own colours only when it was worked out, and never where less transparency is asked for', () => {
   assert.match(css, /:root\[data-custom\]\[data-own-glass\]:not\(\[data-glass="solid"\]\) \.nv-glass \{\s*background: color-mix\(in oklab, var\(--glass-base\) var\(--glass-strength\), transparent\);/);
   assert.match(css, /@media \(prefers-reduced-transparency: reduce\) \{ :root:root\[data-custom\]\[data-own-glass\][^{]*\.nv-glass \{ background: var\(--glass-base\); -webkit-backdrop-filter: none; backdrop-filter: none; \}/);
-  assert.match(css, /:root:root:root\[data-custom\]\[data-transparency="off"\] \.nv-glass \{ background: var\(--glass-base\)/);
+  assert.match(css, /:root:root:root\[data-custom\]\[data-transparency="off"\] \.nv-glass, [^{]*\{ background: var\(--glass-base\)/);
 });
 
 const world = (hash = '#/settings/appearance') => ({ role: 'admin', hash, handler: () => json({}, 404) });
