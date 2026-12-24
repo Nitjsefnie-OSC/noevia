@@ -105,6 +105,23 @@ async fn run_as(
     script: Vec<Vec<Value>>,
     plant: impl Fn(&std::path::Path, &std::path::Path),
 ) -> Ran {
+    let request = TurnRequest {
+        prompt: "say hi".into(),
+        ..TurnRequest::default()
+    };
+    run_with(bin, script, plant, |work| {
+        codex_turn::Turn::new(request, work)
+    })
+    .await
+}
+
+/// The same process and home, with the conversation `talk` makes for its working directory.
+async fn run_with<C: codex_turn::Conversation>(
+    bin: &std::path::Path,
+    script: Vec<Vec<Value>>,
+    plant: impl Fn(&std::path::Path, &std::path::Path),
+    talk: impl FnOnce(&std::path::Path) -> C,
+) -> Ran {
     let t = tempfile::Builder::new()
         .prefix("codex-pinned")
         .tempdir_in(env!("CARGO_TARGET_TMPDIR"))
@@ -147,13 +164,7 @@ async fn run_as(
         .env("NO_PROXY", "127.0.0.1")
         .current_dir(&dirs.work)
         .process_group(0);
-    let turn = codex_turn::Turn::new(
-        TurnRequest {
-            prompt: "say hi".into(),
-            ..TurnRequest::default()
-        },
-        &dirs.work,
-    );
+    let turn = talk(&dirs.work);
     let mut out: Vec<u8> = Vec::new();
     codex_turn::run(&mut out, command, turn, &tokio::sync::Notify::new()).await;
     let events = String::from_utf8(out)
@@ -340,4 +351,53 @@ async fn an_installed_code_mode_host_is_never_started() {
         "{:?} {body}",
         r.events
     );
+}
+
+/// Asks the app-server for its models and nothing else.
+struct ListModels;
+
+impl codex_turn::Conversation for ListModels {
+    fn hello(&self) -> Value {
+        json!({"id": 1, "method": "initialize", "params": {"clientInfo": {"name": "noevia", "title": "noevia", "version": "1"}}})
+    }
+    fn on(&mut self, m: &Value) -> codex_turn::Step {
+        let mut step = codex_turn::Step::default();
+        if m["id"] == 1 {
+            step.send = vec![
+                json!({"method": "initialized"}),
+                json!({"id": 2, "method": "model/list", "params": {"limit": 100}}),
+            ];
+        } else if m["id"] == 2 {
+            step.events = vec![m.clone()];
+            step.done = true;
+        }
+        step
+    }
+    fn failed(&self) -> Value {
+        json!({"type": "error"})
+    }
+}
+
+/// The names a chat may pick for this codex (cli_runner_proto::models) are the ones the binary lists itself.
+#[tokio::test]
+#[ignore = "needs the pinned codex (NOEVIA_TEST_CODEX)"]
+async fn the_pinned_codex_lists_the_models_the_server_offers() {
+    let r = run_with(&pinned(), Vec::new(), |_, _| {}, |_| ListModels).await;
+    let said: Vec<(String, String)> = r.events[0]["result"]["data"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{:?}", r.events))
+        .iter()
+        .map(|m| {
+            let text = |k: &str| m[k].as_str().unwrap().to_owned();
+            (text("model"), text("displayName"))
+        })
+        .collect();
+    let version = Some(cli_runner_proto::models::CODEX_VERSION);
+    let ours: Vec<(String, String)> =
+        cli_runner_proto::models::documented(cli_runner_proto::Cli::Codex, version)
+            .unwrap()
+            .into_iter()
+            .map(|m| (m.id, m.name))
+            .collect();
+    assert_eq!(said, ours);
 }

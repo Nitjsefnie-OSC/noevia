@@ -11,6 +11,9 @@ export type CliName = (typeof CLI_NAMES)[number];
 export type CliState = 'checking' | 'not_installed' | 'signed_out' | 'signed_in' | 'needs_attention' | 'unavailable' | 'unknown';
 const CLI_STATES: readonly CliState[] = ['checking', 'not_installed', 'signed_out', 'signed_in', 'needs_attention', 'unavailable', 'unknown'];
 
+/** The server's own word on one place a sign-in could be used in. `reason` is a code, only when `ok` is false. */
+export interface CliUse { ok: boolean; reason: string | null }
+
 export interface CliProvider {
   cli: CliName;
   /** The server's English wording; the page words a row from its own catalogue by `cli` and uses this only for an unknown one. */
@@ -32,6 +35,10 @@ export interface CliProvider {
   revokeConfirmed?: boolean;
   /** #4110: structured reason when revokeConfirmed is false. Never carries raw CLI output or tokens. */
   revokeFailure?: 'failed' | 'timed_out' | 'unavailable';
+  /** Where the account can be used, by the server's answer. Left out by a server that does not say. */
+  uses?: { chat?: CliUse; code?: CliUse; novie?: CliUse };
+  /** The account's models: ids a chat may send. null or left out: the server does not know them, so no number is shown. */
+  models?: { id: string; name: string }[] | null;
 }
 
 export interface CliLogin {
@@ -68,12 +75,37 @@ export function signInHref(href: unknown): string | null {
 const isCli = (v: unknown): v is CliName => typeof v === 'string' && (CLI_NAMES as readonly string[]).includes(v);
 const str = (v: unknown): string | null => (typeof v === 'string' && v ? v : null);
 
+function parseUse(v: unknown): CliUse | undefined {
+  const o = v as { ok?: unknown; reason?: unknown } | null | undefined;
+  return typeof o?.ok === 'boolean' ? { ok: o.ok, reason: o.ok ? null : str(o.reason) } : undefined;
+}
+
+function parseUses(v: unknown): CliProvider['uses'] {
+  if (typeof v !== 'object' || v === null) return undefined;
+  const o = v as Record<string, unknown>;
+  const [chat, code, novie] = [parseUse(o.chat), parseUse(o.code), parseUse(o.novie)];
+  return chat || code || novie ? { ...(chat ? { chat } : {}), ...(code ? { code } : {}), ...(novie ? { novie } : {}) } : undefined;
+}
+
+function parseModels(v: unknown): { id: string; name: string }[] | undefined {
+  if (!Array.isArray(v)) return undefined;
+  const seen = new Set<string>();
+  return v.flatMap((m) => {
+    const id = str((m as { id?: unknown } | null)?.id);
+    if (!id || seen.has(id)) return [];
+    seen.add(id);
+    return [{ id, name: str((m as { name?: unknown }).name) ?? id }];
+  });
+}
+
 /** One provider object as the page uses it, or null for a shape it cannot read (an unknown `cli` is dropped). */
 export function parseCliProvider(v: unknown): CliProvider | null {
   if (typeof v !== 'object' || v === null) return null;
   const o = v as Record<string, unknown>;
   if (!isCli(o.cli)) return null;
   const state = CLI_STATES.includes(o.state as CliState) ? (o.state as CliState) : 'unavailable';
+  const uses = parseUses(o.uses);
+  const models = parseModels(o.models);
   return {
     cli: o.cli,
     title: str(o.title) ?? o.cli,
@@ -91,6 +123,8 @@ export function parseCliProvider(v: unknown): CliProvider | null {
     ...(o.revokeFailure === 'failed' || o.revokeFailure === 'timed_out' || o.revokeFailure === 'unavailable'
       ? { revokeFailure: o.revokeFailure }
       : {}),
+    ...(uses ? { uses } : {}),
+    ...(models ? { models } : {}),
   };
 }
 
