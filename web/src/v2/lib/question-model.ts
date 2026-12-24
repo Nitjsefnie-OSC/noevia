@@ -48,6 +48,8 @@ const textsOf = (v: unknown): string[] => (typeof v === 'string' ? [v] : v && ty
 /** Whether everything the answer would allow is on the screen; if not, there is no Allow. The server hands over the call itself (`arguments`) uncut, but it cuts the
  *  two texts of an edit without saying so, and of several changes it names only the first. The rule is Security's (review of #4606). */
 export function isWhole(a: CodeApproval): boolean {
+  // Without a name for what it does, or one of its own to answer, it is no question this page knows.
+  if (typeof a.action !== 'string' || !a.action || typeof a.id !== 'string' || !a.id) return false;
   if (a.action === 'review_change') return true; // the change is named by its commits, and shown beside it
   if (a.action === 'approve_plan') return isPlan(a.plan); // all of it is drawn (planParts); the call beside it names only a part
   const { diff } = a;

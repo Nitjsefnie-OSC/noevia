@@ -1,0 +1,87 @@
+#!/usr/bin/env node
+// The question of a code task on the Agents page, in a real browser over the stub server, with made-up tasks: dark and light, 320 and 393 px with touch, 1280 px, German too.
+// Checks: what is whole can be allowed once its end was in view, what is not can only be declined, a finished change is accepted in Code; nothing sticks out, 44 px for a finger.
+//   npm run build && QA_SHOTS=<dir> node qa/v2-agents-code-approval.cjs
+'use strict';
+const path = require('node:path');
+const fs = require('node:fs');
+const { spawn } = require('node:child_process');
+const ROOT = path.join(__dirname, '..');
+const DIST = path.resolve(process.env.QA_DIST || path.join(ROOT, 'dist'));
+const PORT = Number(process.env.QA_PORT || 31923);
+const BASE = `http://127.0.0.1:${PORT}`;
+const SHOTS = process.env.QA_SHOTS || '';
+const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
+let failed = 0;
+const check = (ok, m) => { if (!ok) failed++; console.log(`${ok ? 'PASS' : 'FAIL'}: ${m}`); };
+
+const base = { id: 'ap', kind: 'edit', command: '', paths: [], reason: '', arguments: null, diff: null };
+const CASES = {
+  edit: { ...base, action: 'edit_file', title: 'Edit src/units.ts', paths: ['src/units.ts'], reason: 'The short names are hard to read.', arguments: { replace_all: true }, diff: { path: 'src/units.ts', oldText: "export const G = 'g';\nexport const ML = 'ml';\n", newText: "export const G = 'gram';\nexport const ML = 'millilitre';\n" } },
+  long: { ...base, action: 'execute_command', title: 'Move the recipes', kind: 'execute', command: Array.from({ length: 160 }, (_, i) => `mv recipes/old-${i + 1}.md recipes/${['spring', 'summer', 'autumn', 'winter'][i % 4]}/`).join('\n') },
+  missing: { ...base, action: 'edit_file', title: 'Edit two files', paths: ['src/a.ts', 'src/b.ts'], diff: { path: 'src/a.ts', oldText: 'one\n', newText: 'two\n' } },
+  finished: { ...base, action: 'review_change', title: 'Accept', kind: 'review', arguments: { branch: 'task/translate', baseSha: 'a1', headSha: 'b2' } },
+  plan: { ...base, action: 'approve_plan', title: 'Approve the plan', kind: 'plan', arguments: { goal: 'x' }, plan: { goal: 'Find recipes by what is in the kitchen', context: ['Recipes are text files'], constraints: ['Keep the old search working'], investigation: ['How ingredients are written'], steps: [{ n: 1, do: 'Add a search by ingredient', done_when: 'Typing "leek" finds the soup' }], capabilities: ['read_repository', 'edit_file'], approval_boundaries: ['Installing a new library'], verification: ['The search tests pass'], completion: 'The search box finds recipes by ingredient', non_goals: ['Shopping lists'] } },
+};
+
+(async () => {
+  const server = spawn(process.execPath, [path.join(__dirname, 'v2-stub-server.cjs'), String(PORT)], { env: { ...process.env, QA_DIST: DIST, QA_CODE: '1', AGENTS_BACKEND: '1', QA_AGENT_STATES: '1' }, stdio: 'ignore' });
+  const browser = await chromium.launch(process.env.QA_CHROME_PATH ? { executablePath: process.env.QA_CHROME_PATH } : {});
+  try {
+    for (let i = 0; i < 100; i++) { try { if ((await fetch(`${BASE}/api/ready`)).status < 500) break; } catch { /* not yet */ } await new Promise((r) => setTimeout(r, 100)); }
+    const VIEWS = [[320, 640, true, 'dark', 'de-DE'], [320, 640, true, 'light', 'en-GB'], [393, 852, true, 'dark', 'en-GB'], [393, 852, true, 'light', 'de-DE'], [1280, 800, false, 'dark', 'en-GB'], [1280, 800, false, 'light', 'de-DE']];
+    await Promise.all(VIEWS.map(async ([w, h, phone, theme, lang]) => {
+      const at = `${w}-${theme}-${lang.slice(0, 2)}`;
+      const ctx = await browser.newContext({ viewport: { width: w, height: h }, locale: lang, colorScheme: theme, deviceScaleFactor: phone ? 2 : 1, reducedMotion: 'reduce', ...(phone ? { isMobile: true, hasTouch: true } : {}) });
+      await ctx.request.post(`${BASE}/api/auth/login/password`, { data: { username: 'qa-v2', password: 'qa-v2-password' } });
+      await ctx.addInitScript((t) => { try { localStorage.setItem('noevia.v2.theme', JSON.stringify(t)); } catch { /* about:blank */ } }, theme);
+      const p = await ctx.newPage();
+      p.on('pageerror', (e) => check(false, `${at}: page error ${e.message}`));
+      let now = 'edit'; const sent = [];
+      await p.route(/\/api\/code\/active$/, (route) => route.fulfill({ json: { total: 1, tasks: [{ id: 'qa-code', projectId: 'kitchen', projectName: 'Recipe box', title: 'Tidy the recipes', status: 'waiting_approval', stage: null, updatedAt: Date.now() - 120000, approvalAction: CASES[now].action }] } }));
+      await p.route(/\/api\/projects\/kitchen\/code\/qa-code$/, (route) => route.fulfill({ json: { id: 'qa-code', status: 'waiting_approval', approval: { ...CASES[now], id: `ap-${now}` } } }));
+      await p.route(/\/api\/projects\/kitchen\/code\/qa-code\/approve$/, (route) => { sent.push(route.request().postDataJSON()); return route.fulfill({ json: { ok: true } }); });
+      const card = p.locator('[data-approval="open"]').last();
+      const allows = card.locator('button').filter({ hasText: /^(Allow|Approve|Accept|Einmal|Für diese|Den Plan|Änderung annehmen)/ });
+      const shot = async (name) => { if (SHOTS) { fs.mkdirSync(SHOTS, { recursive: true }); await p.screenshot({ path: path.join(SHOTS, `${name}-${at}.png`) }); } };
+      const open = async (name) => {
+        now = name;
+        await p.goto('about:blank'); await p.goto(`${BASE}/ui-v2.html#/agents/tasks`);
+        await card.waitFor({ state: 'visible', timeout: 15000 }); await p.waitForTimeout(300);
+        const m = await card.evaluate((el, touch) => {
+          const box = el.getBoundingClientRect();
+          return { sideways: document.documentElement.scrollWidth - document.documentElement.clientWidth, out: [...el.querySelectorAll('*')].filter((x) => { const r = x.getBoundingClientRect(); return r.width > 0 && (r.left < box.left - 1 || r.right > box.right + 1); }).length,
+            small: touch ? [...el.querySelectorAll('button')].filter((b) => b.getBoundingClientRect().height < 43.5).map((b) => b.textContent) : [] };
+        }, phone);
+        check(m.sideways <= 0 && m.out === 0 && m.small.length === 0, `${at} ${name}: nothing sticks out, and a finger has room (${JSON.stringify(m)})`);
+      };
+      const end = async () => { await card.locator('[data-action-end]').evaluate((e) => e.scrollIntoView({ block: 'center' })); await p.waitForTimeout(250); };
+
+      await open('long');
+      check((await card.locator('[data-line]').count()) === 160, `${at} long: all 160 lines are there`);
+      await card.evaluate((e) => e.scrollIntoView({ block: 'start' })); await p.waitForTimeout(250); await shot('long');
+      check((await allows.count()) === 2 && await allows.first().isDisabled(), `${at} long: from its start it cannot be allowed`);
+      await end(); await shot('long-end');
+      check(await allows.first().isEnabled() && await allows.last().isEnabled(), `${at} long: after its end was in view it can`);
+
+      await open('edit'); await end(); await shot('edit');
+      check((await card.locator('[data-line="del"]').count()) === 2 && /replace_all/.test(await card.innerText()), `${at} edit: the removed lines and the rest of the call are there`);
+      await allows.first().click(); await p.waitForTimeout(200);
+      check(JSON.stringify(sent) === JSON.stringify([{ decision: 'approve', approvalId: 'ap-edit' }]), `${at} edit: the answer names the question on screen (${JSON.stringify(sent)})`);
+
+      await open('plan'); await end(); await shot('plan');
+      check((await card.locator('[data-plan-field]').count()) === 10 && (await allows.count()) === 1 && await allows.first().isEnabled(), `${at} plan: ten fields, and it can be approved`);
+
+      await open('missing'); await end(); await shot('missing');
+      check((await allows.count()) === 0 && (await card.locator('button').count()) === 2, `${at} missing: only Decline and the way to Code`);
+
+      await open('finished'); await end(); await shot('finished');
+      check((await allows.count()) === 0, `${at} finished: it is not accepted here`);
+      await card.locator('button').last().click(); await p.waitForTimeout(200);
+      check((await p.evaluate(() => location.hash)) === '#/code/kitchen/qa-code', `${at} finished: the way to Code`);
+      await ctx.close();
+    }));
+  } catch (e) { check(false, `stopped: ${e.message}`); } finally { await browser.close(); server.kill(); }
+  console.log(failed ? `RESULT: FAIL (${failed})` : 'RESULT: PASS');
+  process.exit(failed ? 1 : 0);
+})();

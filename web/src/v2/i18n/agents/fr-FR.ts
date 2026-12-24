@@ -43,8 +43,6 @@ export const FR_FR_AGENTS: Record<AgentsKey, string> = {
   "agents.code.sendFailed": "Impossible d’envoyer ta réponse.",
   "agents.code.loading": "Chargement de la demande…",
   "agents.code.notWaiting": "Cette tâche n’attend plus de demande.",
-  "agents.code.fileRemoved": "(fichier supprimé)",
-  "agents.code.allowTask": "Autoriser pour cette tâche",
   "agents.code.cancelFailed": "Impossible d’annuler la tâche.",
   "agents.code.title": "Tâches de code",
   "agents.code.running": "{running} en cours",
