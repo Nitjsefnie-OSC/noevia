@@ -1614,6 +1614,13 @@ pub async fn held_pick(app: &Arc<App>, user: &str, bytes: &[u8]) -> Option<HeldP
     picked_state(app, &model).await
 }
 
+/// The subscription row and model a relayed turn picks (`source` `cli:<row>`), read as core reads them.
+pub(crate) fn relayed_cli_pick(bytes: &[u8]) -> Option<(String, String)> {
+    let pick = relayed_pick(bytes)?;
+    let row = pick.source?.strip_prefix("cli:")?.to_owned();
+    Some((row, pick.model?))
+}
+
 /// What the guard reads from a relayed turn body.
 struct RelayedPick {
     /// The picked model; `None` when the body names one that cannot be held here.
@@ -1624,6 +1631,8 @@ struct RelayedPick {
     whole: bool,
     /// The body's `source` names something other than this box.
     sourced: bool,
+    /// `source`, decoded.
+    source: Option<String>,
 }
 
 /// The pick of a relayed body, read as core reads it (`JSON.parse` of the bytes decoded with
@@ -1644,8 +1653,14 @@ fn relayed_pick(bytes: &[u8]) -> Option<RelayedPick> {
     };
     // Anything written there but "local": the turn is not for a model of this box.
     // Read decoded, as core reads it: an escaped "local" is still this box.
-    let sourced = written("source")
-        .is_some_and(|v| !wtf16::parse(v).is_ok_and(|source| source.as_str() == Some("local")));
+    let source = written("source").map(|v| {
+        wtf16::parse(v)
+            .ok()
+            .and_then(|source| source.as_str().map(str::to_owned))
+    });
+    let sourced = source
+        .as_ref()
+        .is_some_and(|s| s.as_deref() != Some("local"));
     let model = wtf16::parse(written("model")?)
         .ok()
         .and_then(|v| v.as_str().map(str::to_owned));
@@ -1663,6 +1678,7 @@ fn relayed_pick(bytes: &[u8]) -> Option<RelayedPick> {
         turn: JValue::Obj(turn),
         whole,
         sourced,
+        source: source.flatten(),
     })
 }
 

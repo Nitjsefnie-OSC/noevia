@@ -593,6 +593,7 @@ mod tests {
             checked_at: None,
             login_id: None,
             turns: false,
+            models: None,
         }
     }
 

@@ -164,6 +164,17 @@ test('a plain chat on a stub subscription sends only the typed message to the in
   }
 });
 
+test('a model picked from a subscription goes to the internal turn path; its row id is the default and is not sent', async (t) => {
+  const seen = await fakeStore(t);
+  for (const [row, model, sent] of [['claude-cli', 'opus', { model: 'opus' }], ['codex-cli', 'gpt-6-sol', { cli: 'codex', model: 'gpt-6-sol' }], ['claude-cli', 'claude-cli', {}]]) {
+    seen.length = 0;
+    const r = await send(t, { source: `cli:${row}`, model, body: { effort: 'high' } });
+    assert.equal(r.refusal, undefined, JSON.stringify(r.refusal));
+    assert.equal(seen.length, 1);
+    assert.deepEqual(seen[0].body, { userId: 'alice', prompt: 'What I typed', ...sent }, `${row} ${model}`);
+  }
+});
+
 test('a signed-out account is refused: the runner for a subscription, the sign-in for ChatGPT', async (t) => {
   const seen = await fakeStore(t, { events: [{ type: 'error', kind: 'not_signed_in' }] });
   const claude = await send(t, { source: 'cli:claude-cli', model: 'claude-cli' });

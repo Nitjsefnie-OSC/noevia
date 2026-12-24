@@ -1287,7 +1287,7 @@ function createChatHandler({
       }
       // H2: only the text the person typed, bound here before anything is built (RAG, attached files, tool notes,
       // summaries): the wire chat.cjs sends to the shim is never the prompt.
-      providerFetch = cliTurn.fetchFor(ownerId, { providerId: cliTurn.cliTurnId(provider), prompt: message, cookie: typeof req?.headers?.cookie === 'string' ? req.headers.cookie : '' });
+      providerFetch = cliTurn.fetchFor(ownerId, { providerId: cliTurn.cliTurnId(provider), model: pick ? chatChoice.model : project?.model || null, prompt: message, cookie: typeof req?.headers?.cookie === 'string' ? req.headers.cookie : '' });
     }
 
     // #1816/#1840: whether a creative turn moves to the Creative role. On this machine: only when it costs no model swap.

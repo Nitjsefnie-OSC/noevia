@@ -262,3 +262,17 @@ test('each reserved id answers its own never-stored row; no other id is a subscr
     assert.equal(cliTurn.isCliTurnProvider({ id, kind: id }), false, id);
   }
 });
+
+test('the picked model is named in the turn, the row id is not, and one the account lacks says so', async () => {
+  let status = 200, answer = sse(TURN);
+  const store = await fakeStore((req, body, res) => { res.writeHead(status, { 'content-type': status === 200 ? 'text/event-stream' : 'application/json' }); res.end(answer); });
+  try {
+    const ask = (extra) => shim(store.env, extra)(`${cliTurn.BASE_URL}/chat/completions`, { method: 'POST', body: chatBody() });
+    for (const extra of [{ model: 'opus' }, { model: 'claude-cli' }, {}, { providerId: 'codex-cli', model: 'gpt-6-sol' }]) await (await ask(extra)).text();
+    assert.deepEqual(store.seen.map((r) => JSON.parse(r.body).model), ['opus', undefined, undefined, 'gpt-6-sol']);
+    status = 409; answer = JSON.stringify({ error: 'x', code: 'chat_model_unavailable' });
+    const r = await ask({ model: 'gone' });
+    assert.equal(r.status, 409);
+    assert.match((await r.json()).error.message, /does not offer the model picked/);
+  } finally { store.server.close(); }
+});
