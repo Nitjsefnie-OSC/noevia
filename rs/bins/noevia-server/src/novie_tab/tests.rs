@@ -514,16 +514,38 @@ async fn no_reason_and_no_number_costs_her_answer() {
 
 #[test]
 fn a_zone_is_a_name_and_a_day_is_a_day() {
-    for good in ["UTC", "America/New_York", "America/Argentina/Buenos_Aires", "Etc/GMT+5"] {
+    for good in [
+        "UTC",
+        "America/New_York",
+        "America/Argentina/Buenos_Aires",
+        "Etc/GMT+5",
+    ] {
         assert!(is_zone(good), "{good}");
     }
     let long = "A".repeat(65);
-    for bad in ["", "/etc/passwd", "../x", "America//X", "A/", "New York", "Ä", "a\0", long.as_str()] {
+    for bad in [
+        "",
+        "/etc/passwd",
+        "../x",
+        "America//X",
+        "A/",
+        "New York",
+        "Ä",
+        "a\0",
+        long.as_str(),
+    ] {
         assert!(!is_zone(bad), "{bad}");
     }
     let day = |v: &str| door::Date::try_from(v.to_owned()).is_ok();
     assert!(day("2026-12-24") && day("2028-02-29"));
-    for bad in ["2026-02-30", "2026-1-1", "24.12.2026", "2026-12-24T", "", "<b>2026-12"] {
+    for bad in [
+        "2026-02-30",
+        "2026-1-1",
+        "24.12.2026",
+        "2026-12-24T",
+        "",
+        "<b>2026-12",
+    ] {
         assert!(!day(bad), "{bad}");
     }
 }
