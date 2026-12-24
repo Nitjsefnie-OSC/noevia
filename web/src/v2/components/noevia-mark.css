@@ -23,8 +23,11 @@
 
 .nv-logo { display: block; container: nv-logo / size }
 .nv-logo::before { content: ""; display: block; width: 100%; height: 100%; background: var(--logo-small) center / contain no-repeat }
-@container nv-logo (min-width: 28px) { .nv-logo::before { background-image: var(--logo-middle) } }
+@container nv-logo (min-width: 24px) { .nv-logo::before { background-image: var(--logo-middle) } }
 @container nv-logo (min-width: 90px) { .nv-logo::before { background-image: var(--logo-full) } }
+
+/* In a header the sign is large enough for its grains; the bar's height comes from its buttons and stays. */
+.phone-menu-head a.icon-btn .nv-logo, .nt-head .nv-logo { width: 30px; height: 30px }
 
 /* The choice under Appearance: the signs side by side in one row. */
 .logo-choice { display: flex; gap: var(--sp-1) }

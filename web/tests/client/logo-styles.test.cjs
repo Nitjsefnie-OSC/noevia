@@ -66,7 +66,7 @@ test('the stylesheet has every style in light and dark and picks the drawing by 
   const css = read('src/v2/components/noevia-mark.css');
   for (const style of STYLES) for (const size of ['full', 'middle', 'small']) for (const mode of ['dark', 'light'])
     assert.ok(css.includes(`--logo-${size}: url("../assets/logo/${style}/${size}-${mode}.svg")`), `${style} ${size} ${mode}`);
-  assert.match(css, /@container nv-logo \(min-width: 28px\)[^\n]*--logo-middle/);
+  assert.match(css, /@container nv-logo \(min-width: 24px\)[^\n]*--logo-middle/);
   assert.match(css, /@container nv-logo \(min-width: 90px\)[^\n]*--logo-full/);
   assert.doesNotMatch(css.slice(0, css.indexOf('.logo-choice')), /shadow|filter|glow/i, 'no light through the logo');
 });
