@@ -120,10 +120,11 @@ impl Machines for Fake {
         self.senders.lock().unwrap().push(tx);
         let dropped = Arc::new(AtomicBool::new(false));
         self.dropped.lock().unwrap().push(Arc::clone(&dropped));
-        let busy = self
-            .busy
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
-            .is_ok();
+        let left = self.busy.load(Ordering::SeqCst);
+        let busy = left > 0;
+        if busy {
+            self.busy.store(left - 1, Ordering::SeqCst);
+        }
         Ok(Up {
             status: if busy { 409 } else { 200 },
             content_type: Some("text/event-stream".into()),
