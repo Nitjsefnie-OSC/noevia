@@ -197,7 +197,7 @@ test('what stops says exactly what it stops, and her sign forgets what is too ol
         await d.click(d.q('[data-agent-stop] button'));
         assert.match(d.w.document.body.textContent, body);
       };
-      const her = { at: 'open', mood: 'awake', working: false, running: false, asleepOver: false, stop: async () => { stopped += 1; return true; } }
+      const her = { at: 'open', mood: 'awake', working: false, running: false, asleepOver: false, stop: async () => { stopped += 1; return true; } };
       await says({ ...her, at: 'locked', mood: null }, 'Stop earlier tasks', /To stop Novie herself, unlock her first/);
       await d.click(d.byText('button', 'Cancel'));
       await says(her, 'Stop earlier tasks', /none starts until you resume them\. Code goes on\./);
