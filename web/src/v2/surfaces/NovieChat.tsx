@@ -7,7 +7,7 @@ import { Button } from '../components/ui/button';
 import { Textarea } from '../components/ui/textarea';
 import { SessionContext } from '../data/session';
 import { useIsMobile } from '../lib/use-mobile';
-import { useNovieTab, type Card, type Code, type Failed, type Line, type NovieState, type NovieTab, type Waiting } from '../data/novie-tab';
+import { tooLongForNow, useNovieTab, type Card, type Code, type Failed, type Line, type NovieState, type NovieTab, type Waiting } from '../data/novie-tab';
 import { AgentStopSection } from '../shell/Rail';
 import { SurfaceLayout } from '../shell/SurfaceLayout';
 import { MarkdownPreview } from '../../shared/markdown-preview';
@@ -186,7 +186,7 @@ function Talk({ state, tab, name }: { state: NovieState; tab: NovieTab; name: st
           {told.map((h) => (
             <Fragment key={h.id}>
               <div dir="auto" data-novie-told={h.how} className="msg-u forced-outline whitespace-pre-wrap break-words">{h.text}</div>
-              <p className="nt-under" role="status">{t(TOLD[h.how === 'read' && !h.used && live?.stopping ? 'next' : h.how])}</p>
+              <p className="nt-under" role="status">{t(TOLD[h.how === 'read' && !h.used && live?.stopping ? 'next' : h.how])} {h.cut && t('novie.cut')}</p>
             </Fragment>
           ))}
           {card && <Ask key={card.request} card={card} state={state} tab={tab} scroller={scroll} />}
@@ -364,10 +364,12 @@ function Box({ state, tab }: { state: NovieState; tab: NovieTab }) {
   const waits = !!live && !live.lost && !!draft.trim();
   // Or he tells her now, and she reads it after the step she is at. Only where her door can, and not while she sleeps.
   const now = waits && state.steers && !!live.run && !live.stopping && !live.asleepUntil;
+  const long = now && tooLongForNow(draft);
   const minutes = note?.retryAfter ? Math.max(1, Math.ceil(note.retryAfter / 60)) : 0;
   return (
     <div className="nt-box">
-      <p role="alert" className="nt-note" data-novie-note={note?.code}>{note && <>{t(WHY[note.code])} {minutes > 0 && note.code === 'too_many' && t.plural('novie.why.inMinutes', minutes)} {note.cameBack && t('novie.why.kept')}</>}</p>
+      <p role="alert" className="nt-note" data-novie-note={note?.code}>{note && <>{t(WHY[note.code])} {minutes > 0 && note.code === 'too_many' && t.plural('novie.why.inMinutes', minutes)} {note.cameBack && t('novie.why.kept')} {note.cut && t('novie.cut')}</>}</p>
+      {long && <p role="status" className="nt-note" data-novie-long="">{t('novie.send.long')}</p>}
       <form className="composer forced-outline" data-novie-composer={waits ? 'waits' : undefined} onSubmit={(e) => { e.preventDefault(); void tab.send(); }}>
         <Textarea
           ref={box}
@@ -384,7 +386,7 @@ function Box({ state, tab }: { state: NovieState; tab: NovieTab }) {
           {/* One group: what she may do and how long she thinks get their places before it (feat/novie-choices). */}
           <div className="nt-acts">
           {live && !live.lost && <button type="button" className="send stop" data-novie-stop="" aria-label={t(live.stopping ? 'novie.stopping' : 'novie.stop')} disabled={!live.run || live.stopping} onClick={() => void tab.stop()}><Square className="i s fill-current" strokeWidth={2} /></button>}
-          {now && <button type="button" className="nt-send-now" data-novie-tell="" onClick={() => void tab.tellNow()}>{t('novie.send.now')}</button>}
+          {now && !long && <button type="button" className="nt-send-now" data-novie-tell="" onClick={() => void tab.tellNow()}>{t('novie.send.now')}</button>}
           {waits ? <button type="submit" className="nt-send-later" data-novie-send="later">{t('novie.send.later')}</button>
             : (!live || live.lost) && <button type="submit" className="send" data-novie-send="" aria-label={t('common.send')} disabled={!draft.trim()}><ArrowUp className="i s" /></button>}
           </div>

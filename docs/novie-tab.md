@@ -98,6 +98,8 @@ its own. She reads it after the step she is at; nothing is broken off. Its line 
 
 Any other refusal puts the words back into the box too. When the line breaks, the page looks into `added`, `waiting` and the
 history; until then the words stay in sight. A hint can't be taken back by itself, because it belongs to her whole answer.
+A hint has at most 4 KB, because `added` tells other devices no more than that: over it there is no "Tell Novie now", the page
+says so while he writes, and it can wait as a message. One that something else has sent and that is known only in part says so.
 `steer` in `status` says whether her door can do this. Without it there is no "Tell Novie now"; what he sends waits.
 
 ## When an answer fails, and what she is doing

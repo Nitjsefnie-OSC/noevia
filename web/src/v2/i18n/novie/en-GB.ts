@@ -97,6 +97,7 @@ export const EN_GB_NOVIE = {
   "novie.waits.taken": "Taken back. She won’t read it.",
   "novie.waits.toBox": "Put it in the box",
   "novie.send.now": "Tell Novie now",
+  "novie.send.long": "This is too long to tell Novie now. She can read it when she is done.",
   "novie.told.step": "Novie reads this at the next step.",
   "novie.told.thought": "Novie is in the middle of one long thought. This waits until the next step or the end.",
   "novie.told.read": "Novie has read this.",

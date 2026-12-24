@@ -766,6 +766,67 @@ test('told, then a reload, a lock, or two presses: nothing is lost and nothing g
   });
 });
 
+test('a hint is never cut: over 4 KB it can only wait, he is told while he writes, and one that is known only in part says so', async () => {
+  await withDom(server, {}, async (d) => {
+    const m = madeUp();
+    Object.assign(m.she, { steer: true, added: [], waiting: [] });
+    const { tab } = await page(d, m);
+    const write = (text) => d.setValue(d.q('[data-novie-box]'), text);
+    await write('One'); await d.click(d.q('[data-novie-send]'));
+    await d.act(async () => { m.say({ event: 'accepted', run: 'r_1' }); await tick(); });
+    const seen = () => [!!d.q('[data-novie-tell]'), d.q('[data-novie-long]')?.textContent ?? null, !!d.q('[data-novie-send="later"]')];
+    const LONG = 'This is too long to tell Novie now. She can read it when she is done.';
+    // What counts is the size it has on the way, not the number of letters.
+    for (const [text, long] of [['a'.repeat(4096), false], ['a'.repeat(4097), true], ['\u00e4'.repeat(2048), false], ['\u00e4'.repeat(2049), true], [`${'\ud83c\udf4b'.repeat(1024)}  `, false], ['\ud83c\udf4b'.repeat(1025), true]]) {
+      await write(text);
+      assert.deepEqual(seen(), [!long, long ? LONG : null, true], `${text.slice(0, 2)} ${text.length}`);
+    }
+    await d.act(async () => { await tab.tellNow(); });
+    assert.deepEqual([sent(m).length, tab.snapshot().draft.length], [1, 2050], 'nothing leaves, and it stays in the box');
+    await d.click(d.q('[data-novie-send="later"]'));
+    assert.deepEqual([sent(m)[1].text.length, 'while' in sent(m)[1]], [2050, false], 'whole, as a message that waits');
+    // Back after a reload, whole: 4 KB of it and not a letter less.
+    await d.act(async () => { m.say({ event: 'accepted', run: 'r_2' }); await tick(); });
+    const most = `${'b'.repeat(4095)}c`;
+    await write(most); await d.click(d.q('[data-novie-tell]'));
+    await d.act(async () => { m.on(3).say({ event: 'added', run: 'r_1', at: 'thought' }); await tick(); m.on(3).say({ event: 'error', code: 'not_read', retry_after: null }); await tick(20); });
+    assert.equal(tab.snapshot().draft, most);
+    await d.act(async () => { tab.close(); });
+  });
+  await withDom(server, {}, async (d) => {
+    // Sent by something that knows no such limit: the page has only the beginning, and says it, there and back in the box.
+    const m = madeUp();
+    Object.assign(m.she, { steer: true, waiting: [], runs: ['r_1'], novie: 'answering', messages: [line('m_1', 'him', 'One')], added: [{ run: 'r_1', message_id: 'id-9', since: Date.now() - 5000, at: 'step', text: 'Look left', cut: true }] });
+    const { tab } = await page(d, m);
+    assert.match(d.q('[data-novie-told]').nextElementSibling.textContent, /longer than shown here/);
+    m.she.added = [];
+    for (let i = 0; i < 3 && tab.snapshot().told.length; i += 1) await d.act(async () => { await tab.open(); await tick(10); });
+    assert.equal(tab.snapshot().draft, 'Look left');
+    assert.match(d.q('[data-novie-note]').textContent, /in the box.*longer than shown here/i);
+    await d.act(async () => { tab.close(); });
+  });
+});
+
+test('Stop from the menus: a hint that comes back stands in its place among what waited', async () => {
+  await withDom(server, {}, async (d) => {
+    const { useHer } = await d.ssr('/src/v2/data/novie-mood.ts');
+    let her;
+    function Menu() { her = useHer(); return null; }
+    await d.mount(d.React.createElement(Menu));
+    const NovieTab = await load(d);
+    let m, tab;
+    await d.act(async () => { ({ m, tab } = await busy(NovieTab)); });
+    m.she.messages = [line('m_1', 'him', 'One')];
+    tab.type('Two'); void tab.send(); await tick(); m.on(2).say({ event: 'accepted', run: 'r_2' }); await tick();
+    tab.type('Look left'); void tab.tellNow(); await tick(); m.on(3).say({ event: 'added', run: 'r_1', at: 'thought' }); await tick();
+    tab.type('Three'); void tab.send(); await tick(); m.on(4).say({ event: 'accepted', run: 'r_3' }); await tick();
+    const stopped = (n, run) => { m.on(n).say({ event: 'reply', run, result: 'stopped', code: null, text: '', cut: false, pictures: 0 }, { event: 'end' }); m.on(n).cut(); };
+    await d.act(async () => { void her.stop(); await tick(); stopped(4, 'r_3'); await tick(20); m.on(3).say({ event: 'error', code: 'not_read', retry_after: null }); await tick(20); stopped(2, 'r_2'); await tick(20); });
+    assert.equal(tab.snapshot().draft, 'Two\n\nLook left\n\nThree');
+    await d.act(async () => { tab.close(); });
+  });
+});
+
 test('two buttons with words while she works, Stop beside them; no "Tell Novie now" where her door can\u2019t or while she sleeps', async () => {
   await withDom(server, {}, async (d) => {
     const m = madeUp();
@@ -796,6 +857,62 @@ test('two buttons with words while she works, Stop beside them; no "Tell Novie n
     await d.setValue(d.q('[data-novie-box]'), 'Look left');
     assert.deepEqual([d.q('[data-novie-tell]'), d.q('[data-novie-send="later"]').textContent], [null, 'Send when Novie is done']);
     await d.act(async () => { tab.close(); });
+  });
+});
+
+test('Stop from the menus: his words are in the box as he wrote them, whichever comes back first', async () => {
+  await withDom(server, {}, async (d) => {
+    const { useHer } = await d.ssr('/src/v2/data/novie-mood.ts');
+    let her;
+    function Menu() { her = useHer(); return null; }
+    await d.mount(d.React.createElement(Menu));
+    const NovieTab = await load(d);
+    const stopped = (m, n) => { m.on(n).say({ event: 'reply', run: `r_${n}`, result: 'stopped', code: null, text: '', cut: false, pictures: 0 }, { event: 'end' }); m.on(n).cut(); };
+    for (const order of [[2, 3], [3, 2]]) {
+      let m, tab;
+      await d.act(async () => { ({ m, tab } = await three(NovieTab)); });
+      m.she.messages = [line('m_1', 'him', 'One')];
+      tab.type('and this');
+      await d.act(async () => { void her.stop(); await tick(); for (const n of order) { stopped(m, n); await tick(20); } });
+      assert.equal(tab.snapshot().draft, 'Two\n\nThree\n\nand this', String(order));
+      // Sent, and nothing of it comes back with the next one.
+      await d.act(async () => { void tab.send(); await tick(); m.on(4).say({ event: 'accepted', run: 'r_4' }); await tick(); void tab.takeBack(tab.snapshot().waiting[0].id); await tick(); stopped(m, 4); await tick(20); });
+      assert.equal(tab.snapshot().draft, 'Two\n\nThree\n\nand this', String(order));
+      await d.act(async () => { tab.close(); });
+    }
+    // After a reload there is no line of theirs; the answers come in any order.
+    const wait = (n, text) => ({ run: `r_${n}`, message_id: `id-w${n}`, since: Date.now() - 60000 + n, why: 'behind', text, cut: false });
+    for (const slow of [2, 3]) {
+      const m = madeUp(), tab = new NovieTab('u1', m.deps), late = held(() => new Response('{"stopping":true}', { status: 200 }));
+      Object.assign(m.she, { novie: 'answering', runs: ['r_1', 'r_2', 'r_3'], messages: [line('m_1', 'him', 'One')], waiting: [wait(2, 'Two'), wait(3, 'Three')] });
+      await d.act(async () => { await tab.open(); await tick(); });
+      m.she.answer['/stop'] = () => (m.asked.at(-1).body.run === `r_${slow}` ? late.answer() : new Response('{"stopping":true}', { status: 200 }));
+      await d.act(async () => { void her.stop(); await tick(20); late.go(); await tick(30); });
+      assert.equal(tab.snapshot().draft, 'Two\n\nThree', `r_${slow} is slow`);
+      await d.act(async () => { tab.close(); });
+    }
+  });
+});
+
+test('found again after a reload: the next message is refused, and her answer, her question and what Stop reaches stay', async () => {
+  await withDom(server, {}, async (d) => {
+    const NovieTab = await load(d);
+    for (const code of ['too_large', 'too_many', 'away', 'door_failed']) for (const waiting of [true, false]) {
+      const m = madeUp(), tab = new NovieTab('u1', m.deps), what = `${code}, ${waiting ? 'one waits' : 'alone'}`;
+      Object.assign(m.she, { novie: 'answering', runs: ['r_1'], waiting: [], messages: [line('m_1', 'him', 'One')], approval: card() });
+      await tab.open(); await tick();
+      if (waiting) {
+        tab.type('Two'); void tab.send(); await tick(); m.say({ event: 'accepted', run: 'r_2' }); await tick();
+        m.she.runs = ['r_1', 'r_2'];
+      }
+      m.she.send = () => refuse(code, 503);
+      tab.type('Long'); await tab.send(); await tick(20);
+      const { live, draft, note } = tab.snapshot();
+      assert.deepEqual([live?.run, tab.snapshot().card?.request, waits(tab), draft, note.code, texts(tab)], ['r_1', 'a_1', waiting ? ['Two r_2'] : [], 'Long', code, ['him One']], what);
+      void tab.stop(); await tick();
+      assert.deepEqual(m.asked.filter((a) => a.p === '/stop').map((a) => a.body.run), ['r_1'], `${what}: Stop reaches the one he sees`);
+      tab.close();
+    }
   });
 });
 

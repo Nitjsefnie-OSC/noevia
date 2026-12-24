@@ -402,6 +402,12 @@ async function narrow(browser) {
         check(!near, `${locale} at ${width}: the buttons don't touch`);
         await page.screenshot({ path: path.join(OUT, `narrow-${width}-${locale}.png`) });
       }
+      // Too long for now: he is told while he writes, and it can still wait.
+      await box.fill('Wort '.repeat(1000));
+      await page.locator('[data-novie-long]').waitFor({ timeout: 5000 });
+      const row = await page.locator('[data-novie-long]').boundingBox();
+      check(await page.locator('[data-novie-tell]').count() === 0 && await page.locator('[data-novie-send="later"]').isVisible() && row.x >= 0 && row.x + row.width <= 320.5, `${locale} at 320: too long for now is said, and it can wait`);
+      await page.screenshot({ path: path.join(OUT, `narrow-320-${locale}-long.png`) });
     } catch (e) { check(false, `${locale}: ${String(e).split('\n')[0]}`); await ctx.pages()[0]?.screenshot({ path: path.join(OUT, `narrow-${locale}-broken.png`) }).catch(() => {}); } finally { await ctx.close(); child.kill(); }
   }
 }

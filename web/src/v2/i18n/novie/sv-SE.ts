@@ -98,6 +98,7 @@ export const SV_SE_NOVIE: Record<NovieKey, string> = {
   "novie.waits.taken": "Taget tillbaka. Hon läser det inte.",
   "novie.waits.toBox": "Lägg det i rutan",
   "novie.send.now": "Säg det till Novie nu",
+  "novie.send.long": "Det här är för långt för att säga till Novie nu. Hon kan läsa det när hon är klar.",
   "novie.told.step": "Novie läser det här vid nästa steg.",
   "novie.told.thought": "Novie är mitt i en lång tanke. Det här väntar till nästa steg eller slutet.",
   "novie.told.read": "Novie har läst det här.",
