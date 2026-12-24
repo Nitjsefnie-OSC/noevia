@@ -116,6 +116,8 @@ RUN mkdir -p tests/reference
 COPY core/tests ./tests
 # The client tests hold the settings pages against the server switch catalogue, read at its place in the repo (../../../rs from tests/client).
 COPY rs/contracts/features/catalog.json /rs/contracts/features/catalog.json
+# The projects test holds the length of the instructions box against the server's own limit (#4615).
+COPY rs/crates/server-projects/src/config.rs /rs/crates/server-projects/src/config.rs
 # The font licence test reads it from the root of the repo (#4633); a packed release keeps the root's own files under noevia/.
 COPY noevia/THIRD_PARTY_NOTICES.md /THIRD_PARTY_NOTICES.md
 COPY --from=dav-parse /out/dav-parse.wasm ./server/wasm/dav-parse.wasm
