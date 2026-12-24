@@ -393,4 +393,5 @@ test('nothing reads or writes a clipboard while watching, and the picture takes 
   const css = read('surfaces/novie-computer.css');
   assert.match(css, /\.her-screen-picture \{[^}]*pointer-events: none/);
   assert.match(css, /\[data-mine\] \.her-screen-picture \{ pointer-events: auto/);
+  for (const [rule] of css.matchAll(/^\.her-screen-(?:frame|scroll|picture)\b[^{]*\{[^}]*\}/gm)) assert.doesNotMatch(rule, /border-radius/, 'her picture has square corners: her panel and her clock sit in them');
 });

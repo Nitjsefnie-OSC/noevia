@@ -6,6 +6,7 @@
 // - "Take over": the frame, the buttons and the words; clicks, keys, a phone's keyboard and Paste arrive as messages on the other line, at the right place, also
 //   zoomed in and moved; the warning, giving back, and why she has it again. The passkey itself is not here (a real hand: bins/novie-hand)
 // - "Zoom in" can be scrolled; every reason for no picture has its words, and the page comes back by itself
+// - nothing of her picture is cut off: its corners on the glass, also beside a notch, a home bar and a phone's round corners (QA_ONLY=corners runs this alone)
 // - no console error, no request elsewhere
 'use strict';
 const fs = require('node:fs');
@@ -183,11 +184,63 @@ async function takeOver(page, ctx, on, size, at, shot) {
   await shot('diary');
 }
 
+/** Phones with a notch and a home bar, as [top, right, bottom, left], and how round their glass is. The browser itself has no notch, so it is told of one. */
+const PHONES = [
+  { name: 'browser-upright', width: 393, height: 660, edge: [0, 0, 34, 0], round: 0 }, // the browser's own bars lie over the phone's corners
+  { name: 'app-upright', width: 393, height: 852, edge: [59, 0, 34, 0], round: 55 },
+  { name: 'on-its-side', width: 852, height: 393, edge: [0, 59, 21, 59], round: 55 },
+  { name: 'small-on-its-side', width: 740, height: 360, edge: [0, 0, 24, 32], round: 40 },
+  { name: 'small-other-side', width: 740, height: 360, edge: [0, 32, 24, 0], round: 40 },
+];
+const CORNERS = [[240, 60, 60], [60, 200, 90], [70, 120, 250], [250, 190, 40]]; // as novie-screen-stub.cjs draws them
+
+async function corners(browser) {
+  await Promise.all(PHONES.map(async (phone) => { const on = await stub('live'); try {
+    for (const scheme of ['dark', 'light']) {
+      const ctx = await browser.newContext({ viewport: { width: phone.width, height: phone.height }, deviceScaleFactor: 3, colorScheme: scheme, isMobile: true, hasTouch: true, reducedMotion: 'reduce' });
+      await ctx.addInitScript((s) => { try { localStorage.setItem('noevia.v2.theme', JSON.stringify(s)); } catch { /* none */ } }, scheme);
+      const page = await ctx.newPage();
+      const [top, right, bottom, left] = phone.edge;
+      await (await ctx.newCDPSession(page)).send('Emulation.setSafeAreaInsetsOverride', { insets: { top, right, bottom, left } });
+      await page.goto(`${on.base}/`);
+      await signIn(page);
+      await page.goto(`${on.base}/${ADDRESS}`);
+      await live(page);
+      await page.waitForTimeout(400);
+      await hand(on.base, 'yours');
+      for (const state of ['watching', 'mine']) {
+        const at = `corners/${phone.name}/${scheme}/${state}`;
+        if (state === 'mine') { await page.locator('.her-screen-go').click(); await page.locator('[data-has-it="mine"]').waitFor(); await page.waitForTimeout(400); }
+        const p = await place(page);
+        const f = p.frame;
+        const png = await page.screenshot({ path: path.join(OUT, `corners-${phone.name}-${scheme}-${state}.png`) });
+        const glass = await ctx.newPage();
+        // One point in from each corner, on the glass itself.
+        const seen = await glass.evaluate(async ([b64, spots]) => { const img = new Image(); img.src = `data:image/png;base64,${b64}`; await img.decode(); const c = document.createElement('canvas'); c.width = img.width; c.height = img.height; const g = c.getContext('2d'); g.drawImage(img, 0, 0); return spots.map(([x, y]) => [...g.getImageData(Math.round(x * 3), Math.round(y * 3), 1, 1).data].slice(0, 3)); },
+          [png.toString('base64'), [[f.x + 1.5, f.y + 1.5], [f.right - 1.5, f.y + 1.5], [f.x + 1.5, f.bottom - 1.5], [f.right - 1.5, f.bottom - 1.5]]]);
+        await glass.close();
+        check(seen.every((c, i) => c.every((v, j) => Math.abs(v - CORNERS[i][j]) < 25)), `${at}: all four corners of her picture are there`, seen);
+        // How far a corner of the picture lies outside the round corner of the phone; 0 or less is on the glass.
+        const r = phone.round;
+        const cut = [[f.x, f.y], [f.right, f.y], [f.x, f.bottom], [f.right, f.bottom]].map(([x, y]) => { const dx = Math.max(r - x, x - (p.w - r), 0), dy = Math.max(r - y, y - (p.h - r), 0); return dx && dy ? Math.round(Math.hypot(dx, dy) - r) : 0; });
+        check(cut.every((c) => c <= 0), `${at}: the phone's round corners cut nothing off it`, { cut, f });
+        const things = await page.locator('.her-screen-frame, .her-screen-head button:visible, .her-screen-line, .her-screen-act button:visible, .her-screen-before:visible').evaluateAll((all) => all.map((e) => { const b = e.getBoundingClientRect(); return { what: e.className.toString().slice(0, 40), x: b.x, y: b.y, right: b.right, bottom: b.bottom }; }));
+        const hidden = things.filter((b) => b.y < top - 0.5 || b.x < left - 0.5 || b.right > p.w - right + 0.5 || b.bottom > p.h - bottom + 0.5);
+        check(things.length >= 4 && hidden.length === 0, `${at}: nothing under the notch or the home bar`, hidden);
+        check(p.over <= 1 && Math.abs(f.w / f.h - 1.6) < 0.03, `${at}: keeps its shape, nothing sideways`, p);
+      }
+      await ctx.close();
+    }
+  } finally { on.child.kill(); } }));
+}
+
 (async () => {
   fs.mkdirSync(OUT, { recursive: true });
   const browser = await chromium.launch({ executablePath: process.env.QA_CHROME_PATH || undefined });
   const off = await stub('');
   try {
+    await corners(browser);
+    if (process.env.QA_ONLY === 'corners') return;
     // Every size has its own server, so they can go side by side.
     await Promise.all(SIZES.map(async (size) => { const on = await stub('live'); try { for (const scheme of ['dark', 'light']) {
       const at = `${size.name}/${scheme}`;
@@ -327,6 +380,7 @@ async function takeOver(page, ctx, on, size, at, shot) {
     await browser.close();
     off.child.kill();
   }
+})().then(() => {
   console.log(`${passed} passed, ${failed} failed`);
   process.exit(failed ? 1 : 0);
-})().catch((e) => { console.error(e); process.exit(2); });
+}).catch((e) => { console.error(e); process.exit(2); });
