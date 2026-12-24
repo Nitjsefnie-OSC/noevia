@@ -794,8 +794,7 @@ fn saved(unchanged: bool, kept: Option<JValue>) -> Reply {
     if let Some(memories) = kept {
         body.push(("memories".to_string(), memories));
     }
-    wtf16::stringify(&JValue::Obj(body))
-        .map_or_else(Reply::internal, |text| Reply::json(200, text))
+    wtf16::stringify(&JValue::Obj(body)).map_or_else(Reply::internal, |text| Reply::json(200, text))
 }
 
 /// The index outbox's jobs for the sources that changed or left (best effort: the list is saved,
