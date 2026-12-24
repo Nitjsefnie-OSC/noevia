@@ -42,6 +42,7 @@ export function ApprovalCard({ as: Tag = 'div', title, open = true, children, ac
       </div>
       {children}
       {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
+      {open && folded > 0 && <p data-approval-folded="" className="text-xs text-fg-muted">{t('common.foldedFirst')}</p>}
       {note && <p className="text-xs text-fg-muted">{note}</p>}
     </Tag>
     </Folded.Provider></Folding.Provider>
