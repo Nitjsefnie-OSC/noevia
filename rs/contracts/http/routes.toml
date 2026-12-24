@@ -540,6 +540,13 @@ methods = ["GET"]
 path = "/api/code/active"
 owner = "rust"
 
+# The Code tab's list over all projects (task_routes.rs); the web client that calls it ships after it.
+[[route]]
+path = "/api/code/tasks"
+owner = "rust"
+methods = ["GET"]
+client = false
+
 [[route]]
 path = "/api/connectors"
 owner = "rust"
@@ -1101,6 +1108,13 @@ owner = "rust"
 # built that way; client = false only keeps its stale warning quiet (sbstndalton/noevia#2261).
 path = "/api/projects/{projectId}/code/{task}"
 owner = "rust"
+client = false
+
+# What a finished task changed (task_routes.rs), administrators only.
+[[route]]
+path = "/api/projects/{projectId}/code/{task}/changes"
+owner = "rust"
+methods = ["GET"]
 client = false
 
 [[route]]

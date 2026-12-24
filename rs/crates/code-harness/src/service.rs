@@ -47,6 +47,10 @@ pub const APPROVAL_TIMEOUT: Duration = Duration::from_millis(5 * 60 * 1000);
 const EXPIRED_MEMORY_MS: f64 = 60_000.0;
 const RETAIN_MS: f64 = 14.0 * 86_400_000.0;
 const MAX_JOBS: usize = 50;
+/// The most files one `changes` answer holds, the most of one file's patch, and the most in all.
+pub const CHANGES_FILES: usize = 200;
+pub const CHANGES_FILE_BYTES: usize = 128 * 1024;
+pub const CHANGES_BYTES: usize = 1024 * 1024;
 /// code-pipeline.cjs's failure for a run that could not start.
 const COULD_NOT_START: &str = "Code pipeline could not start.";
 
@@ -433,6 +437,49 @@ pub struct Service {
     worktree_helper: Option<Arc<dyn WorktreeHelper>>,
     registry: Arc<Registry>,
     stores: Mutex<HashMap<String, Arc<Tenant>>>,
+}
+
+/// The start of `patch` that fits in `max` bytes, in whole lines, and whether something was left out.
+fn cut_patch(patch: &str, max: usize) -> (&str, bool) {
+    if patch.len() <= max {
+        return (patch, false);
+    }
+    let mut end = max;
+    while !patch.is_char_boundary(end) {
+        end -= 1;
+    }
+    let head = patch.get(..end).unwrap_or("");
+    let whole = head.rfind('\n').and_then(|at| head.get(..at));
+    (whole.unwrap_or(""), true)
+}
+
+/// `Workspaces::change`'s answer within the limits. Every file stays named, also one whose patch no longer fits.
+fn bounded_change(change: &JValue) -> JValue {
+    let mut left = CHANGES_BYTES;
+    let files = match change.get("files") {
+        JValue::Arr(files) => files.as_slice(),
+        _ => &[],
+    };
+    let files = files
+        .iter()
+        .map(|f| {
+            let patch = f.get("patch").as_str().unwrap_or("");
+            let (shown, cut) = cut_patch(patch, CHANGES_FILE_BYTES.min(left));
+            left = left.saturating_sub(shown.len());
+            JValue::obj([
+                ("path", f.get("path").clone()),
+                ("patch", s(shown)),
+                ("truncated", JValue::Bool(cut)),
+            ])
+        })
+        .collect();
+    JValue::obj([
+        ("available", JValue::Bool(true)),
+        ("baseSha", change.get("baseSha").clone()),
+        ("headSha", change.get("headSha").clone()),
+        ("files", JValue::Arr(files)),
+        ("truncated", change.get("truncated").clone()),
+    ])
 }
 
 fn fail(status: u16, message: &str) -> Fail {
@@ -1134,6 +1181,25 @@ impl Service {
         Ok(JValue::obj([("ok", JValue::Bool(true))]))
     }
 
+    /// What a task of this tenant's project changed, for reading only: `git diff base..head` of the two
+    /// commits its own workspace record names, as the reviewer reads it, cut to [`CHANGES_FILES`],
+    /// [`CHANGES_FILE_BYTES`] and [`CHANGES_BYTES`] (a cut always says so). A task whose change cannot be
+    /// shown (still running, nothing changed, too large) is `{ available: false, code }`, not a failure.
+    pub fn changes(&self, dir: &str, project_id: &str, task_id: &str) -> Result<JValue, Fail> {
+        let tenant = self.tenant(dir)?;
+        self.owned(&tenant, project_id, task_id)?;
+        match tenant.workspaces.change(task_id, CHANGES_FILES) {
+            Ok(change) => Ok(bounded_change(&change)),
+            Err(e) => match e.code {
+                Some(code) => Ok(JValue::obj([
+                    ("available", JValue::Bool(false)),
+                    ("code", s(code)),
+                ])),
+                None => Err(Fail::new(None, e.message)),
+            },
+        }
+    }
+
     /// `cancel(workspace, project, taskId)`: every card still waiting is refused, the run is
     /// stopped (or an idle task recorded cancelled), and the task's view answers. A live run's view
     /// is the one before the cancel took effect, as Node's (whose effects all come later).
@@ -1198,7 +1264,10 @@ fn split_worktree_target<'a>(
     home_root: &str,
 ) -> std::io::Result<(&'a str, &'static str)> {
     let parent = target.parent().ok_or_else(|| {
-        std::io::Error::new(std::io::ErrorKind::InvalidInput, "worktree path has no parent")
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "worktree path has no parent",
+        )
     })?;
     let run_id = target
         .file_name()
@@ -1227,4 +1296,47 @@ fn is_canonical_uuid(id: &str) -> bool {
                 b.is_ascii_digit() || (b'a'..=b'f').contains(&b)
             }
         })
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod changes_tests {
+    use super::*;
+
+    #[test]
+    fn a_patch_is_cut_at_a_whole_line_and_never_inside_a_character() {
+        assert_eq!(cut_patch("a\nb", 3), ("a\nb", false));
+        assert_eq!(cut_patch("one\ntwo\nthree", 9), ("one\ntwo", true));
+        // `é` is two bytes: the limit falls inside it.
+        assert_eq!(cut_patch("one\nxé", 6), ("one", true));
+        assert_eq!(cut_patch("no line end here", 4), ("", true));
+        assert_eq!(cut_patch("x", 0), ("", true));
+    }
+
+    #[test]
+    fn a_change_stays_within_its_limits_and_every_cut_file_is_still_named() {
+        let big = "+line\n".repeat(CHANGES_FILE_BYTES);
+        let file = |n: usize| JValue::obj([("path", s(&format!("f{n}"))), ("patch", s(&big))]);
+        let change = JValue::obj([
+            ("baseSha", s("aaaaaaa")),
+            ("headSha", s("bbbbbbb")),
+            ("files", JValue::Arr((0..12).map(file).collect())),
+            ("truncated", JValue::Bool(false)),
+        ]);
+        let out = bounded_change(&change);
+        let JValue::Arr(files) = out.get("files") else {
+            unreachable!("no files");
+        };
+        assert_eq!(files.len(), 12);
+        let sizes: Vec<usize> = files
+            .iter()
+            .map(|f| f.get("patch").as_str().unwrap().len())
+            .collect();
+        assert!(sizes.iter().all(|n| *n <= CHANGES_FILE_BYTES), "{sizes:?}");
+        assert!(sizes.iter().sum::<usize>() <= CHANGES_BYTES, "{sizes:?}");
+        assert!(files
+            .iter()
+            .all(|f| *f.get("truncated") == JValue::Bool(true)));
+        assert_eq!(files[11].get("path").as_str(), Some("f11"));
+    }
 }
