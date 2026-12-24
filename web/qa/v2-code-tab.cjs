@@ -136,6 +136,7 @@ async function mock(p, { oldServer = false, paused = false } = {}) {
       check(there && await endAt(), `${at}: he is still at its end after the page has read again`);
       await go('#/code/recipes/r5', '[data-question]'); await shot('three-files'); await measure('three files');
       check((await p.locator('[data-action-change]').count()) === 3 && await p.locator('[data-answer="approve"]').count() === 1, `${at}: every file of the call stands above the question`);
+      check((await p.locator('[data-action-before]').count()) === 1 && (await p.locator('[data-action-change] .code-count').count()) === 2, `${at}: the text without an old one is not called new, and has no count`);
       await go('#/code/recipes/r6', '[data-question]'); await shot('missing'); await measure('parts missing');
       check((await p.locator('[data-action-cut]').count()) === 2 && await p.locator('[data-answer="approve"]').count() === 0, `${at}: what is missing is said twice, and there is no Allow`);
       const approve = p.locator('[data-answer="approve"]');

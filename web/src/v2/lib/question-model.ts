@@ -4,12 +4,12 @@ import type { CodeApproval } from '../../shared/code/api';
 import { showDirectionControls } from '../../shared/visible-controls';
 import { acceptLabel, isPipelineCard, isPlan } from './pipeline-model';
 import { hasStandingAnswer, isNoChange } from './task-model';
-import { SERVER_TEXT, approvalRows, countRows, plainRows, wholeRows, type DiffRow } from './code-diff';
+import { SERVER_TEXT, approvalRows, countRows, lineDiff, plainRows, type DiffRow } from './code-diff';
 import '../i18n/projects';
 import '../i18n/common';
 import { t, tPlural } from '../i18n';
 
-/** One change of the call. `known`: with removed and added lines; otherwise the new text as it came. `cut`: part of it is missing, and the page says so. */
+/** One change of the call. `known`: with removed and added lines; otherwise the new text as it came, and what was there before isn't known. `cut`: part of it is missing, and the page says so. */
 export interface ShownChange { path: string | null; rows: DiffRow[]; known: boolean; cut: boolean }
 
 /** The parts of the action itself, whole: what stands above the question. */
@@ -36,7 +36,8 @@ const maybeCut = (d: NonNullable<CodeApproval['diff']>): boolean => [d.oldText, 
 /** A server that lists every change and says what is cut (noevia#4626). One of its fields is enough to be judged by its rule. */
 const saysAll = (a: CodeApproval): boolean => a.changes !== undefined || a.changesTotal !== undefined;
 const listOf = (a: CodeApproval): unknown[] => (Array.isArray(a.changes) ? a.changes : []);
-/** All of one change is there: its file, its new text, and its old text or that there was none. */
+/** All that the agent gave of one change is there: its file, its new text, and its old text. `oldText` null says only that it gave none: a new file, or one that exists and
+ *  is written anew (Claude Code sends null for every Write). It is whole, and nobody may call the file new. */
 function wholeChange(v: unknown): { path: string; oldText: string | null; newText: string } | null {
   const c = record(v);
   return c && typeof c.path === 'string' && c.path !== '' && typeof c.newText === 'string' && (typeof c.oldText === 'string' || c.oldText === null) && c.oldCut === false && c.newCut === false
@@ -65,7 +66,7 @@ function compare(a: CodeApproval): ShownChange[] {
   }
   return listOf(a).map((v) => {
     const all = wholeChange(v);
-    if (all) return { path: all.path, rows: wholeRows(all.oldText, all.newText), known: true, cut: false };
+    if (all) return { path: all.path, rows: all.oldText === null ? plainRows(all.newText) : lineDiff(all.oldText, all.newText), known: all.oldText !== null, cut: false };
     const c = record(v);
     return { path: typeof c?.path === 'string' && c.path !== '' ? c.path : null, rows: typeof c?.newText === 'string' ? plainRows(c.newText) : [], known: false, cut: true };
   });

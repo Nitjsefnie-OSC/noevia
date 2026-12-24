@@ -50,9 +50,6 @@ export function approvalRows(diff: CodeApproval['diff']): DiffRow[] | null {
   return lineDiff(diff.oldText, diff.newText);
 }
 
-/** A change the server says is all there. No old text is a new file. */
-export const wholeRows = (oldText: string | null, newText: string): DiffRow[] => lineDiff(oldText ?? '', newText);
-
 /** A text with nothing to compare it with, line by line. */
 export const plainRows = (text: string): DiffRow[] => text.split('\n').map((line, i) => ({ kind: 'same', text: line, before: null, after: i + 1 }));
 

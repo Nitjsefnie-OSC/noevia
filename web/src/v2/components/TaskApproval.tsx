@@ -84,7 +84,7 @@ export function TaskApproval({ approval, busy, onDecide, onOpen }: { approval: C
       {review && <AcceptSummary approval={approval} />}
       {plan && <PlanApproval approval={approval} />}
       {approval.reason && !noChange && <p className="break-words text-fg-muted">{approval.reason}</p>}
-      {permission ? <ActionCode approval={approval} /> : <>
+      {permission ? <ActionCode approval={approval} explain /> : <>
         {approval.command && <WholeText label={t('projects.approval.command')} text={approval.command} />}
         {approval.diff && <WholeText label={t('projects.approval.changesTo', { path: approval.diff.path })} text={approval.diff.newText ?? ''} />}
         {hasDetails(approval.arguments) && !noChange && (pipeline || plan || Boolean(approval.command)

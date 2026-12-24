@@ -14,7 +14,7 @@ export function hasActionCode(a: CodeApproval): boolean {
 
 /** The action itself, whole: the command, every change, the files, and whatever else the call carries. Nothing here is ever cut or folded away; what the server cut is said
  *  where it is missing. */
-export function ActionCode({ approval }: { approval: CodeApproval }) {
+export function ActionCode({ approval, explain = false }: { approval: CodeApproval; /** Nothing beside it says that what was there before isn't known (the Code tab's question does, for one change). */ explain?: boolean }) {
   const t = useT();
   const { command, notes, changes, unlisted, paths, rest } = actionParts(approval);
   return (
@@ -31,6 +31,7 @@ export function ActionCode({ approval }: { approval: CodeApproval }) {
         <section key={`change ${i}`} data-action-change="">
           {c.path !== null && <CodeHead name={c.path}>{c.known && <LineCount rows={c.rows} />}</CodeHead>}
           {c.rows.length > 0 && <CodeLines plain={!c.known} label={t('projects.approval.changesTo', { path: c.path ?? '' })} rows={c.rows} />}
+          {!c.known && !c.cut && (explain || changes.length > 1) && <p data-action-before="">{t('projects.code.q.newText')}</p>}
           {c.cut && <p className="code-missing" data-action-cut="">{t(c.path === null ? 'projects.code.q.changeUnshown' : 'projects.code.q.changeCut')}</p>}
         </section>
       ))}

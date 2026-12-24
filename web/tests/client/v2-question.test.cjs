@@ -86,7 +86,7 @@ for (const [why, a] of Object.entries(CAN)) {
 // A server that lists every change of the call and says what is cut (noevia#4626). Nothing is guessed from a length, and `diff`, the first change with its texts cut at 4,000, is not read.
 const one = (path, oldText, newText, over = {}) => ({ path, oldText, newText, oldCut: false, newCut: false, ...over });
 const call = (changes, over = {}) => ask({ action: 'edit_file', title: 'Edit', command: '', arguments: null, paths: changes.map((c) => c.path).filter(Boolean), diff: null, changes, changesTotal: changes.length, ...over });
-const AB = [one('a.js', 'a\nsame\n', 'b\nsame\n'), one('b.js', null, 'new\nfile\n')];
+const AB = [one('a.js', 'a\nsame\n', 'b\nsame\n'), one('b.js', 'old\n', 'new\nfile\n')];
 const LONG = 'line\n'.repeat(1500);
 const LISTED_CANNOT = {
   'the new text of the second is cut': call([AB[0], one('b.js', null, 'new', { newCut: true })]),
@@ -96,6 +96,8 @@ const LISTED_CANNOT = {
   'a change without a path': call([AB[0], one(null, null, null, { oldCut: true, newCut: true })]),
   'a change without a path that is not marked': call([AB[0], one(null, 'a', 'b')]),
   'no new text, not marked': call([one('a.js', 'a', null)]),
+  'the second change to the same file is cut': call([one('a.js', 'a', 'b'), one('a.js', 'c', 'd', { newCut: true })]),
+  'the second change to the same file is not listed': call([one('a.js', 'a', 'b')], { changesTotal: 2 }),
   'the marks are missing': call([{ path: 'a.js', oldText: 'a', newText: 'b' }]),
   'only the total came': call([], { changes: undefined, changesTotal: 1 }),
   'only the list came': call(AB, { changesTotal: undefined }),
@@ -115,6 +117,7 @@ const LISTED_CAN = {
   'two files': call(AB),
   'two changes to one file': call([one('a.js', 'a', 'b'), one('a.js', 'c', 'd')]),
   'a long text, whole': call([one('a.js', LONG, `${LONG}end\n`)]),
+  'no old text: a new file, or one written over': call([one('a.js', null, 'new')]),
   'a file emptied': call([one('a.js', 'a\n', '')]),
   'no change described, the call holds it': call([], { paths: ['a.js'], arguments: { diff: '-a\n+b' } }),
   'a command': ask({ arguments: null, changes: [], changesTotal: 0 }),
@@ -127,10 +130,20 @@ for (const [why, a] of Object.entries(LISTED_CAN)) test(`every change listed, Al
 test('every change listed: the question names the files and counts the lines of them all', async () => {
   const { questionWords, actionParts, actionLines } = await model();
   const words = (a) => { const w = questionWords(a); return [w.title, w.detail]; };
-  assert.deepEqual(words(call(AB)), ['Change 2 files?', '3 lines added, 1 removed']);
+  assert.deepEqual(words(call(AB)), ['Change 2 files?', '3 lines added, 2 removed']);
   assert.deepEqual(words(call([one('a.js', 'a', 'b'), one('a.js', 'c', 'd')])), ['Change a.js?', '2 lines added, 2 removed']);
   assert.doesNotMatch(words(call(AB, { changesTotal: 5 }))[0], /2 files/, 'no number while more are missing');
-  assert.equal(actionLines(call(AB)), 5);
+  assert.equal(actionLines(call(AB)), 6);
+  // No old text: nobody knows what was there. No count, not called new, and still whole.
+  for (const a of [call([one('a.js', null, 'new\ntext')]), call([AB[0], one('b.js', null, 'new\ntext')])]) {
+    const w = questionWords(a);
+    assert.match(w.detail, /^This is the new text\. What was there before isn.t known/);
+    assert.doesNotMatch(`${w.title} ${w.detail}`, /added|new file/i);
+    assert.equal(w.approve, 'Allow once');
+    assert.deepEqual([actionParts(a).changes.at(-1).known, actionParts(a).changes.at(-1).rows.map((r) => r.kind)], [false, ['same', 'same']], 'its lines are not marked as added');
+  }
+  // What only the call says stays on the page beside the changes.
+  assert.deepEqual(actionParts(call([one('a.js', 'a', 'b')], { arguments: { old_string: 'a', new_string: 'b', replace_all: true } })).rest, [['replace_all', 'true']]);
   // The old field says less than the list: it is not shown, and a text shown whole is not repeated from the call.
   const parts = actionParts(call(AB, { diff: { path: 'a.js', oldText: 'OLD FIELD', newText: 'OLD FIELD' }, arguments: { content: 'new\nfile\n', mode: 'x' } }));
   assert.doesNotMatch(JSON.stringify(parts), /OLD FIELD/);
@@ -145,10 +158,15 @@ test('on the page: file by file, a line where something is missing, the note as 
   const parts = (d) => d.qa('[data-action-code] > *').map((x) => [x.querySelector('.code-head span')?.textContent ?? '', x.querySelectorAll('[data-line]').length, (x.matches('[data-action-cut]') ? x : x.querySelector('[data-action-cut]'))?.textContent ?? '']);
   const answers = (d) => d.question().answers;
   await open(call([...AB, one('a.js', 'x', PLANT)]), async (d) => {
-    assert.deepEqual(parts(d), [['a.js', 3, ''], ['b.js', 2, ''], ['a.js', 2, '']]);
+    assert.deepEqual(parts(d), [['a.js', 3, ''], ['b.js', 3, ''], ['a.js', 2, '']]);
     assert.equal(d.qa('[data-action-code] img, [data-action-code] strong').length, 0);
     assert.ok(answers(d).includes('Allow once'));
   });
+  await open(call([AB[0], one('b.js', null, 'new')]), async (d) => {
+    assert.deepEqual(d.qa('[data-action-change]').map((x) => [!!x.querySelector('.code-count'), x.querySelector('[data-action-before]')?.textContent ?? '']), [[true, ''], [false, 'This is the new text. What was there before isn’t known.']]);
+    assert.ok(answers(d).includes('Allow once'));
+  });
+  await open(call([one('b.js', null, 'new')]), async (d) => { assert.equal(d.qa('[data-action-before]').length, 0); assert.match(d.question().detail, /What was there before isn.t known/, 'said once, in the question'); });
   await open(call([AB[0], one('c.js', null, 'begins', { newCut: true }), one(null, null, null, { oldCut: true, newCut: true })], { changesTotal: 5 }), async (d) => {
     assert.deepEqual(parts(d), [['a.js', 3, ''], ['c.js', 1, 'Part of this change is missing here.'], ['', 0, 'One change can’t be shown.'], ['', 0, '2 more changes aren’t listed.']]);
     assert.deepEqual(answers(d), ['Decline']);
