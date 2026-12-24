@@ -377,7 +377,7 @@ export const NL_NL_CHAT: Record<ChatKey, string> = {
   "chat.genui.sendFailed": "Versturen mislukt. Probeer het opnieuw.",
   "chat.genui.answerInvalid": "De assistent kon dat antwoord niet aannemen. Controleer het en probeer het opnieuw.",
   "chat.genui.notAnswered": "Niet beantwoord",
-  "chat.genui.answerForm": "{label}: {value}",
+  "chat.genui.answerForm": "“{label}”: {value}",
   "chat.genui.answerFormEmpty": "Formulier zonder antwoorden verstuurd.",
   "chat.genui.announce.question": "De assistent heeft een vraag toegevoegd",
   "chat.genui.announce.chart": "De assistent heeft een grafiek toegevoegd",

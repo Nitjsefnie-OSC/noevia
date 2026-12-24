@@ -377,7 +377,7 @@ export const NB_NO_CHAT: Record<ChatKey, string> = {
   "chat.genui.sendFailed": "Kunne ikke sende. Prøv igjen.",
   "chat.genui.answerInvalid": "Assistenten kunne ikke ta imot det svaret. Sjekk det og prøv igjen.",
   "chat.genui.notAnswered": "Ikke besvart",
-  "chat.genui.answerForm": "{label}: {value}",
+  "chat.genui.answerForm": "«{label}»: {value}",
   "chat.genui.answerFormEmpty": "Sendte skjemaet uten svar.",
   "chat.genui.announce.question": "Assistenten la til et spørsmål",
   "chat.genui.announce.chart": "Assistenten la til et diagram",

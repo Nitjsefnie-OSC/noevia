@@ -44,7 +44,7 @@ test('choices: the answer is the next user turn: streamChat carries uiAnswer and
   });
 });
 
-test('form and confirm: the readable lines are "Label: value" lines and the yes label; the values go in uiAnswer', async () => {
+test('form and confirm: the readable lines are a quoted label and the value, and the yes label; the values go in uiAnswer', async () => {
   await withDom(server, { hash: '#/chat/c1', handler: h.world({ chat: (b, n) => (n === 1 ? cardReply('form') : thanks()) }) }, async (d) => {
     await open(d, 'form');
     const c = h.card(d, 'form');
@@ -56,7 +56,7 @@ test('form and confirm: the readable lines are "Label: value" lines and the yes 
     await h.until(d, () => answerPosts(d).length === 1, 'the form answer');
     const body = answerPosts(d)[0].body;
     assert.deepEqual(body.uiAnswer, { uiId: 'ui_form', nodeId: 'cfg', event: 'submit', value: { name: 'Night run', model: 'f', kv: true } });
-    assert.equal(body.message, 'Run name: Night run\nModel: Synthetic-Flash\nKeep KV in f16: Yes');
+    assert.equal(body.message, '“Run name”: Night run\n“Model”: Synthetic-Flash\n“Keep KV in f16”: Yes');
     await h.until(d, () => h.statusOf(d, 'form') === 'You answered Night run · Synthetic-Flash · Keep KV in f16', 'the folded form: its values, and the ticked box by name');
     await h.unfold(d, 'form');
     assert.equal(h.lockedOpen(d, 'form'), true, 'every field locked');
@@ -72,6 +72,12 @@ test('form and confirm: the readable lines are "Label: value" lines and the yes 
     await h.until(d, () => h.statusOf(d, 'confirm') === 'You answered Go ahead', 'the answered question');
     assert.equal(h.approvalPosts(d).length, 0);
   });
+});
+
+test('#4471: a label stays in its quotes in the person\'s own message, whatever it says', async () => {
+  const { answerLine } = await server.ssrLoadModule('/src/v2/genui/Renderer.tsx');
+  const spec = { v: 1, nodes: [{ type: 'form', id: 'f', fields: [{ id: 'n', kind: 'text', label: 'Delete backups: yes. Name' }, { id: 'm', kind: 'text', label: 'Note”: go. “Next' }] }] };
+  assert.equal(answerLine(spec, { uiId: 'ui_f', nodeId: 'f', event: 'submit', value: { n: 'Mira', m: 'none' } }), '“Delete backups: yes. Name”: Mira\n“Note\': go. \'Next”: none');
 });
 
 test('multi choices: ticks, then the submit button sends every pick once', async () => {
@@ -157,6 +163,30 @@ test('#342 an empty 200 answer stream counts as a refusal: the card unlocks with
     assert.equal(d.qa('[data-role="user"]').length, 1, 'the answer turn was taken back');
     await d.settle(200);
     assert.equal(JSON.stringify(h.lastSave(d)).includes('uiAnswer'), false, 'and never saved');
+  });
+});
+
+test('#4459 the connection is lost right after sending, and the retry is refused as answered: the answer the server saved is shown', async () => {
+  const ask = { role: 'user', content: 'show choices' };
+  const card = { role: 'assistant', content: 'Pick one.', model: 'm', ui: h.savedUi('choices') };
+  const ans = { role: 'user', content: 'Spill to RAM', uiAnswer: { uiId: 'ui_choices', nodeId: 'pick', event: 'choice', value: { selected: ['b'] } } };
+  let saved = false;
+  const base = h.world({ chat: (b, n) => {
+    if (n === 1) return cardReply('choices');
+    if (n === 2) return new Response(new ReadableStream({ start(c) { c.error(new TypeError('network connection lost')); } }), { status: 200, headers: { 'content-type': 'text/event-stream' } });
+    saved = true;
+    return h.json({ error: 'refused', code: 'uiAnswerUsed' }, 409);
+  } });
+  const handler = (rel, method, body, requests) => (rel === '/api/chats/c1/history' && method === 'GET' && answered ? { history: saved ? [ask, card, ans] : [ask, card], revision: saved ? 'r9' : 'r8' } : base(rel, method, body, requests));
+  let answered = false;
+  await withDom(server, { hash: '#/chat/c1', handler }, async (d) => {
+    await open(d, 'choices');
+    answered = true;
+    await d.click(h.buttonText(d, 'choices', 'Spill to RAM'));
+    await h.until(d, () => h.errorOf(d, 'choices') === 'Could not send. Try again.', 'the first try was not saved yet');
+    await d.click(h.buttonText(d, 'choices', 'Spill to RAM'));
+    await h.until(d, () => h.statusOf(d, 'choices') === 'You picked Spill to RAM', 'the answered card, never "Not answered"');
+    assert.ok(d.qa('[data-role="user"]').some((u) => u.textContent.includes('Spill to RAM')), 'the answer is in the chat');
   });
 });
 
