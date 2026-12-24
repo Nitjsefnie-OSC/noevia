@@ -46,6 +46,7 @@ async function passkey(ctx, page, base) {
 /** Counts the microphones this page has open. */
 const watchMicrophones = () => {
   window.__open = [];
+  if (!navigator.mediaDevices) return; // about:blank
   const ask = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
   navigator.mediaDevices.getUserMedia = async (c) => { const s = await ask(c); window.__open.push(...s.getTracks()); return s; };
   document.addEventListener('securitypolicyviolation', (e) => { (window.__blocked ??= []).push(e.violatedDirective); });
@@ -146,6 +147,7 @@ async function walk(browser, size, scheme) {
     await page.locator(speak).waitFor({ timeout: 15000 });
     await press(speak);
     await page.locator('[data-novie-hear-why="reload"]').waitFor();
+    await page.waitForTimeout(300); // the button is back from being pressed
     await fits('reload');
     await shot('6-reload');
     await door(base, { closed: false });

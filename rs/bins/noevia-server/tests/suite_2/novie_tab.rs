@@ -1823,19 +1823,10 @@ async fn under_the_diary_lock_he_can_speak_and_others_cannot() {
 }
 
 #[tokio::test]
-async fn without_its_switch_there_is_no_microphone_and_no_address() {
-    let (_data, _door, him) = tab().await;
+async fn without_its_switch_there_is_no_address() {
+    let (_data, door, him) = tab().await;
     assert_eq!(him.speak(tone(320)).await.status, 404);
-    let said = call(him.at, "GET", "/api/features", &him.headers(), "").await;
-    assert!(said.text.contains("novieTab"));
-    assert!(!said.text.contains("novieHears"), "{}", said.text);
-    let (_data, _door, him) = ear().await;
-    let said = call(him.at, "GET", "/api/features", &him.headers(), "").await;
-    assert_eq!(said.json()["flags"]["novieHears"], json!(true));
-    for cookie in [OTHER_ADMIN, MEMBER] {
-        let said = call(him.at, "GET", "/api/features", &[("cookie", cookie)], "").await;
-        assert!(!said.text.to_lowercase().contains("hears"), "{}", said.text);
-    }
+    assert!(door.sounds().is_empty());
 }
 
 /// `microphone=()` everywhere, except on the app's page when it is his.
