@@ -103,6 +103,17 @@ async function openPicker(d, { project = null, choice = null, onChoose = () => {
   await d.settle(200);
 }
 
+/** The thinking slider: where it stands, what may be chosen, and a choice with the keyboard. */
+const LEVELS = ['low', 'default', 'high'];
+const levelNow = (slider) => LEVELS[Number(slider.getAttribute('aria-valuenow'))];
+const mayPick = (slider, id) => slider.getAttribute('aria-disabled') === null && LEVELS.indexOf(id) <= Number(slider.getAttribute('aria-valuemax'));
+async function pickLevel(d, id) {
+  const press = (key) => d.act(async () => { d.q('[data-step-slider]').dispatchEvent(new d.w.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })); });
+  await press('Home');
+  for (let i = 0; i < LEVELS.indexOf(id); i += 1) await press('ArrowRight');
+  await d.settle(550);
+}
+
 test('pure helpers: favourites, rail entries, unavailable reasons, and modelSupportsEffort', async () => {
   const s = await server.ssrLoadModule('/src/v2/lib/model-picker-state.ts');
   assert.deepEqual(s.toggleFavoriteModel([], 'm1'), ['m1']);
@@ -236,9 +247,10 @@ test('contextual thinking-level column shows for reasoning models and hides for 
     await openPicker(d, { choice: { routing: 'manual', model: 'Synth-Think-35B' } });
     const col = d.q('[data-effort-column]');
     assert.ok(col, 'effort column shown for reasoning-capable local model');
-    assert.equal(col.querySelector('[data-effort-option="high"]').getAttribute('aria-pressed'), 'true');
-    assert.ok(col.querySelector('[data-effort-option="high"] svg'), 'current level carries check');
-    await d.click(col.querySelector('[data-effort-option="low"]'));
+    assert.equal(levelNow(col.querySelector('[data-step-slider]')), 'high');
+    assert.deepEqual([...col.querySelectorAll('[data-step]')].map((e) => e.dataset.step), LEVELS, 'a dot for each level, from little to much');
+    assert.match(col.querySelector('[data-effort-level]').textContent, /High/, 'the level in words beside the slider');
+    await pickLevel(d, 'low');
     await d.settle(150);
     assert.deepEqual(w1.puts, [{ default: 'low' }]);
   });
@@ -269,9 +281,8 @@ test('no helper prose and non-admin effort lock (#4093 parity)', async () => {
     // #4202: members get per-chat Thinking level in plain chat (capped by maxEffort, default high)
     assert.ok(pop.querySelector('[data-this-chat-effort-tag]'), 'member plain chat shows This chat effort tag');
     assert.doesNotMatch(pop.textContent, /Only an administrator can change the default effort\./);
-    const effortButtons = [...pop.querySelectorAll('[data-effort-option]')];
-    assert.equal(effortButtons.length, 3);
-    assert.ok(effortButtons.every((b) => !b.disabled), 'effort options enabled for member in plain chat when uncapped');
+    const slider = pop.querySelector('[data-step-slider]');
+    assert.ok(LEVELS.every((id) => mayPick(slider, id)), 'effort options enabled for member in plain chat when uncapped');
   });
 });
 
@@ -311,13 +322,13 @@ test('mobile bottom sheet uses vertical left icon rail, docked Options card, and
     assert.equal(opts.querySelector('[data-mobile-scope-trigger]'), null, 'project scope switch omitted outside project chats');
     const effTrigger = opts.querySelector('[data-mobile-effort-trigger]');
     assert.ok(effTrigger, 'Thinking level trigger renders inside Options card');
-    assert.equal(opts.querySelectorAll('[data-effort-option]').length, 3, '3 effort options are immediately visible on mobile open (<=2 taps from composer)');
+    assert.equal(opts.querySelectorAll('[data-step]').length, 3, '3 effort options are immediately visible on mobile open (<=2 taps from composer)');
     await d.click(effTrigger);
     await d.settle(50);
-    assert.equal(opts.querySelectorAll('[data-effort-option]').length, 0, 'tapping Thinking level collapses options');
+    assert.equal(opts.querySelectorAll('[data-step]').length, 0, 'tapping Thinking level collapses options');
     await d.click(effTrigger);
     await d.settle(50);
-    assert.equal(opts.querySelectorAll('[data-effort-option]').length, 3, 'tapping Thinking level again re-opens 3 effort options');
+    assert.equal(opts.querySelectorAll('[data-step]').length, 3, 'tapping Thinking level again re-opens 3 effort options');
     const items = [...sheet.querySelectorAll('[role="menuitemradio"]')];
     assert.ok(items.length >= 4 && items.every((r) => /min-h-11/.test(r.className)), '44px touch targets on mobile rows');
   });
@@ -579,8 +590,7 @@ test('project thinking level uses project.reasoningEffort ?? default instead of 
   const w = world({ project: projUnset, reasoning: { default: 'high', effort: 'high', mode: 'real', admin: true } });
   await withDom(server, { hash: '#/projects/p1', handler: w.handler }, async (d) => {
     await openPicker(d, { project: projUnset, onChoose: null });
-    assert.equal(d.q('[data-effort-option="default"]').getAttribute('aria-pressed'), 'true', 'unset project shows Auto even when global effort is high');
-    assert.equal(d.q('[data-effort-option="high"]').getAttribute('aria-pressed'), 'false', 'global high effort does not override unset project Auto');
+    assert.equal(levelNow(d.q('[data-step-slider]')), 'default', 'unset project shows Auto even when global effort is high');
   });
 });
 
@@ -688,7 +698,7 @@ test('LOW-1, LOW-2, LOW-3, LOW-4, LOW-5: override effort source/scope, noevia-en
     const effortCol = d.q('[data-effort-column]');
     assert.ok(effortCol, 'effort column shows when overriding a CLI project with a local reasoning model');
     assert.match(effortCol.textContent, /Synth-Think-35B/, 'effort header shows active model short name');
-    assert.equal(effortCol.querySelectorAll('[data-effort-option]:not([disabled])').length, 3, 'effort options active in project chat');
+    assert.ok(LEVELS.every((id) => mayPick(effortCol.querySelector('[data-step-slider]'), id)), 'effort options active in project chat');
     const useProj = d.q('[role="menuitem"]');
     assert.ok(useProj?.closest('[data-model-row-group]'), 'Use project button is wrapped in data-model-row-group');
   });
@@ -865,7 +875,7 @@ test('T2 MED-5 & LOW-11: This chat scope isolates effort & context from project 
     await d.click(d.q('[data-scope="project"]'));
     await d.settle(50);
     assert.ok(d.q('[data-effort-column]'), 'LOW-11: project scope shows effort for reasoning project model despite non-reasoning override');
-    assert.equal(d.q('[data-effort-option="low"]').getAttribute('aria-pressed'), 'true');
+    assert.equal(levelNow(d.q('[data-step-slider]')), 'low');
     assert.ok(d.q('[data-slot="popover-content"] [aria-label="How much it can remember"]'), 'ContextChoice visible in project scope');
   });
 
@@ -874,7 +884,7 @@ test('T2 MED-5 & LOW-11: This chat scope isolates effort & context from project 
   const picks2 = [];
   await withDom(server, { hash: '#/chat/pc1', handler: w2.handler }, async (d) => {
     await openPicker(d, { project: proj, choice: { routing: 'manual', model: 'Synth-Think-35B' }, onChoose: (c) => picks2.push(c), onClear: () => {} });
-    await d.click(d.q('[data-effort-option="high"]'));
+    await pickLevel(d, 'high');
     await d.settle(100);
     assert.equal(w2.puts.length, 0, 'MED-5: picking effort in This chat scope does not mutate project config');
     assert.deepEqual(picks2.at(-1), { routing: 'manual', model: 'Synth-Think-35B', effort: 'high' });
@@ -1321,18 +1331,18 @@ test('r2 HIGH #2 + LOW #12: pickEffort sends Content-Type, checks r.ok, sends nu
     };
     try {
       await openPicker(d, { choice: { routing: 'manual', model: 'Synth-Think-35B' } });
-      await d.click(d.q('[data-effort-option="high"]'));
+      await pickLevel(d, 'high');
       await d.settle(150);
       const hdr = seenHeaders.at(-1);
       const ct = hdr && (hdr['Content-Type'] || hdr['content-type'] || (typeof hdr.get === 'function' && hdr.get('content-type')));
       assert.equal(ct, 'application/json', 'PUT /api/reasoning-settings sends Content-Type: application/json');
-      assert.equal(d.q('[data-effort-option="high"]').getAttribute('aria-pressed'), 'true');
+      assert.equal(levelNow(d.q('[data-step-slider]')), 'high');
 
       // Now fail the PUT -> local state stays 'high' and alert displays
       failPut = true;
-      await d.click(d.q('[data-effort-option="low"]'));
+      await pickLevel(d, 'low');
       await d.settle(150);
-      assert.equal(d.q('[data-effort-option="high"]').getAttribute('aria-pressed'), 'true', 'failed PUT does not mutate local effort state');
+      assert.equal(levelNow(d.q('[data-step-slider]')), 'high', 'failed PUT does not mutate local effort state');
       assert.ok(d.q('[data-slot="popover-content"] [role="alert"]'), 'failed PUT displays inline error alert');
     } finally {
       globalThis.fetch = origFetch;
@@ -1344,7 +1354,7 @@ test('r2 HIGH #2 + LOW #12: pickEffort sends Content-Type, checks r.ok, sends nu
   const wProj = world({ project: proj });
   await withDom(server, { hash: '#/projects/p-eff', handler: wProj.handler }, async (d) => {
     await openPicker(d, { project: proj, onChoose: null });
-    await d.click(d.q('[data-effort-option="default"]'));
+    await pickLevel(d, 'default');
     await d.settle(150);
     assert.deepEqual(wProj.puts.at(-1), { reasoningEffort: null }, 'project scope sends null for default, not "default"');
   });
@@ -1356,9 +1366,8 @@ test('r2 HIGH #2 + LOW #12: pickEffort sends Content-Type, checks r.ok, sends nu
   const provsWithSource = PROVIDERS.map((p) => (p.id === 'prov-alpha' ? { ...p, chatSource: 'provider:prov-alpha' } : p));
   await withDom(server, { hash: '#/chat/pc-nl', handler: world({ project: nonLocalAutoProj, providers: provsWithSource, status: statusWithSource }).handler }, async (d) => {
     await openPicker(d, { project: nonLocalAutoProj, choice: null, onChoose: (c) => picks.push(c), onClear: () => {} });
-    const opt = d.q('[data-effort-option="high"]');
-    if (opt) {
-      await d.click(opt);
+    if (d.q('[data-step-slider]')) {
+      await pickLevel(d, 'high');
       await d.settle(100);
       assert.deepEqual(picks.at(-1), { routing: 'auto', effort: 'high' }, 'non-local auto project falls back to routing:auto without fabricating a model id');
     }
@@ -1563,11 +1572,15 @@ test('#4202: member plain-chat Thinking level is per-chat and capped by admin ma
     await openPicker(d, { choice: { routing: 'manual', model: 'Synth-Think-35B' }, onChoose: (c) => picks.push(c) });
     const col = d.q('[data-effort-column]');
     assert.ok(col.querySelector('[data-this-chat-effort-tag]'), 'This chat tag shown for member');
-    assert.equal(col.querySelector('[data-effort-option="low"]').disabled, false, 'Low allowed when maxEffort=default');
-    assert.equal(col.querySelector('[data-effort-option="default"]').disabled, false, 'Auto allowed when maxEffort=default');
-    assert.equal(col.querySelector('[data-effort-option="high"]').disabled, true, 'High disabled when maxEffort=default');
+    assert.equal(mayPick(col.querySelector('[data-step-slider]'), 'low'), true, 'Low allowed when maxEffort=default');
+    assert.equal(mayPick(col.querySelector('[data-step-slider]'), 'default'), true, 'Auto allowed when maxEffort=default');
+    assert.equal(mayPick(col.querySelector('[data-step-slider]'), 'high'), false, 'High disabled when maxEffort=default');
     assert.match(col.querySelector('[data-effort-cap-note]')?.textContent ?? '', /Up to Auto/);
-    await d.click(col.querySelector('[data-effort-option="low"]'));
+    await d.act(async () => { col.querySelector('[data-step-slider]').dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true })); });
+    await d.settle(550);
+    assert.equal(levelNow(col.querySelector('[data-step-slider]')), 'default', 'End stops at the maximum');
+    assert.equal(col.querySelector('[data-step="high"]').hasAttribute('data-barred'), true, 'the closed level stays in sight');
+    await pickLevel(d, 'low');
     await d.settle(80);
     assert.deepEqual(picks, [{ routing: 'manual', model: 'Synth-Think-35B', effort: 'low' }], 'member pick updates per-chat choice');
     assert.equal(wCapAuto.puts.length, 0, 'member pick never calls PUT /api/reasoning-settings');
@@ -1579,10 +1592,10 @@ test('#4202: member plain-chat Thinking level is per-chat and capped by admin ma
     await openPicker(d, { choice: { routing: 'manual', model: 'Synth-Think-35B' }, onChoose: (c) => mobilePicks.push(c), mobile: true });
     const col = d.q('[data-mobile-options] [data-effort-column]');
     assert.ok(col.querySelector('[data-this-chat-effort-tag]'), 'phone shows This chat tag for member');
-    assert.equal(col.querySelector('[data-effort-option="low"]').disabled, false, 'phone Low immediately enabled on open');
-    assert.equal(col.querySelector('[data-effort-option="default"]').disabled, false, 'phone Auto immediately enabled on open');
-    assert.equal(col.querySelector('[data-effort-option="high"]').disabled, true, 'phone High disabled when capped at Auto');
-    await d.click(col.querySelector('[data-effort-option="low"]'));
+    assert.equal(mayPick(col.querySelector('[data-step-slider]'), 'low'), true, 'phone Low immediately enabled on open');
+    assert.equal(mayPick(col.querySelector('[data-step-slider]'), 'default'), true, 'phone Auto immediately enabled on open');
+    assert.equal(mayPick(col.querySelector('[data-step-slider]'), 'high'), false, 'phone High disabled when capped at Auto');
+    await pickLevel(d, 'low');
     await d.settle(80);
     assert.deepEqual(mobilePicks, [{ routing: 'manual', model: 'Synth-Think-35B', effort: 'low' }], 'phone member sets per-chat effort in 2 taps');
     assert.equal(wCapAuto.puts.length, 0, 'phone member pick never calls PUT /api/reasoning-settings');
@@ -1597,17 +1610,17 @@ test('#4202: member plain-chat Thinking level is per-chat and capped by admin ma
     assert.equal(trig.disabled, true, 'phone disabled effort trigger is disabled');
     assert.equal(trig.getAttribute('aria-expanded'), 'false', 'phone disabled effort starts collapsed');
     assert.match(trig.textContent ?? '', /Auto/, 'phone collapsed disabled effort shows current value');
-    assert.equal(col.querySelectorAll('[data-effort-option]').length, 0, 'phone collapsed disabled effort hides option buttons');
+    assert.equal(col.querySelectorAll('[data-step]').length, 0, 'phone collapsed disabled effort hides option buttons');
   });
 
   const wCapLow = world({ reasoning: { default: 'high', maxEffort: 'low', effort: 'low', mode: 'real', admin: false } });
   await withDom(server, { role: 'member', hash: '#/chat', handler: wCapLow.handler }, async (d) => {
     await openPicker(d, { choice: { routing: 'manual', model: 'Synth-Think-35B' }, onChoose: (c) => picks.push(c) });
     const col = d.q('[data-effort-column]');
-    assert.equal(col.querySelector('[data-effort-option="low"]').disabled, false, 'Low allowed when maxEffort=low');
-    assert.equal(col.querySelector('[data-effort-option="default"]').disabled, true, 'Auto disabled when maxEffort=low');
-    assert.equal(col.querySelector('[data-effort-option="high"]').disabled, true, 'High disabled when maxEffort=low');
-    assert.equal(col.querySelector('[data-effort-option="low"]').getAttribute('aria-pressed'), 'true', 'displayed value clamped to Low');
+    assert.equal(mayPick(col.querySelector('[data-step-slider]'), 'low'), true, 'Low allowed when maxEffort=low');
+    assert.equal(mayPick(col.querySelector('[data-step-slider]'), 'default'), false, 'Auto disabled when maxEffort=low');
+    assert.equal(mayPick(col.querySelector('[data-step-slider]'), 'high'), false, 'High disabled when maxEffort=low');
+    assert.equal(levelNow(col.querySelector('[data-step-slider]')), 'low', 'displayed value clamped to Low');
     assert.match(col.querySelector('[data-effort-cap-note]')?.textContent ?? '', /Up to Low/);
   });
 
@@ -1621,5 +1634,19 @@ test('#4202: member plain-chat Thinking level is per-chat and capped by admin ma
     assert.equal(st.clampEffort('high', 'default'), 'default');
     assert.equal(st.clampEffort('high', 'low'), 'low');
     assert.equal(st.clampEffort('low', 'high'), 'low');
+  });
+});
+
+test('the thinking slider: a level chosen with the keys is not lost when the menu closes at once', async () => {
+  const w = world({ reasoning: { default: 'default', effort: 'default', mode: 'real', admin: true } });
+  await withDom(server, { hash: '#/chat', handler: w.handler }, async (d) => {
+    await openPicker(d, { choice: { routing: 'manual', model: 'Synth-Think-35B' } });
+    const press = (el, key) => d.act(async () => { el.dispatchEvent(new d.w.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })); });
+    await press(d.q('[data-step-slider]'), 'ArrowRight');
+    assert.deepEqual(w.puts, [], 'not before the short wait');
+    await press(d.q('[data-step-slider]'), 'Escape');
+    await d.waitFor(() => !d.q('[data-step-slider]'), { what: 'the menu closed' });
+    await d.settle(600);
+    assert.deepEqual(w.puts, [{ default: 'high' }], 'set, and only once');
   });
 });
