@@ -62,6 +62,9 @@ import {
   SETTINGS_GROUPS,
   adminKeywords,
   SETTINGS_KEYWORDS,
+  appearanceGroupFor,
+  withLocalWords,
+  type AppearanceGroup,
   resolveSettingsPage,
   resolveSettingsRoute,
   searchConsolidatedSettings,
@@ -398,6 +401,10 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
   // On a phone Layout and Mods have a row in the list and a page of their own; their address is `appearance#layout`, the one the old links lead to.
   const alone = isMobile && activeGroup === 'appearance' ? PHONE_PAGES.find((p) => settingsSlug(p) === resolved.sectionId) ?? null : null;
   const phonePage: SettingsPageName = alone ?? 'Appearance';
+  const [askedGroup, setAskedGroup] = useState<{ group: AppearanceGroup; n: number } | null>(null);
+  // Going to Appearance from a search opens the group the typed word is about.
+  const askGroup = () => { const g = appearanceGroupFor(queryNow.current.q, queryNow.current.words); if (g) setAskedGroup((a) => ({ group: g, n: (a?.n ?? 0) + 1 })); };
+  const queryNow = useRef<{ q: string; words: Partial<Record<AppearanceGroup, string>> }>({ q: '', words: {} });
   const viewKey: string = isMobile ? alone ?? activeGroup : view.page;
   const pageLabel = (p: SettingsPageName) => settingsPageLabel(t, p);
 
@@ -405,10 +412,12 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
   const openGroup = (id: SettingsGroupId, section: string | null = null) => {
     // A hit on one of the page's own switches counts as the page.
     const own = id === 'appearance' ? PHONE_PAGES.find((p) => settingsSlug(p) === section || (isFeaturePlace(p) && switchSection(p) === section)) : undefined;
+    if (id === 'appearance' && !own) askGroup();
     triggerSection(section);
     selectSettingsPage(own ?? id);
   };
   const openPage = (page: SettingsPageName, section: string | null = null) => {
+    if (page === 'Appearance') askGroup();
     triggerSection(section);
     selectSettingsPage(page);
   };
@@ -472,9 +481,12 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
   };
   const groupHit = (group: SettingsGroupId, section: string | null) =>
     hitSection(SETTINGS_CONSOLIDATED_GROUPS.find((g) => g.id === group)?.sections.find((s) => s.slug === section)?.page) ?? section;
-  const keywords = isAdmin
+  // The words of the interface language: "Animation", "Schrift", "Ecken" lead where "animation", "font" and "corners" do.
+  const localWords: Record<AppearanceGroup, string> = { themes: t('settings.words.themes'), colors: t('settings.words.colors'), fonts: t('settings.words.fonts'), shape: t('settings.words.shape'), transparency: t('settings.words.transparency') };
+  const keywords = withLocalWords(isAdmin
     ? adminKeywords((page) => [...switchWords(page), ...(page === 'Layout' && unfinishedOn ? [t('settings.unfinished.title'), t('settingsPage.advanced')] : [])])
-    : SETTINGS_KEYWORDS;
+    : SETTINGS_KEYWORDS, { Appearance: Object.values(localWords).join(' '), General: t('settings.words.motion') });
+  queryNow.current = { q: query, words: localWords };
   const matches = searchConsolidatedSettings(isAdmin, query, groupLabel, pageLabel, keywords);
   const sidebarPages = SETTINGS_GROUPS.flatMap((g) => g.pages).filter(canSeePage);
   const pageMatches = searchSettingsPages(sidebarPages, query, pageLabel, keywords);
@@ -488,10 +500,11 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
   const searchFor = (next: string) => {
     setQuery(next);
     if (isMobile || !next.trim()) return;
-    // The page on screen stays while it still matches; otherwise the best match opens.
+    // The page on screen stays while it still matches, unless it is only about the word and another page is called so ("back": Backups, not the background colour).
     const found = searchSettingsPages(sidebarPages, next, pageLabel, keywords);
     const best = bestPage(found, next);
-    if (best && !found.some((m) => m.page === view.page)) openPage(best);
+    const here = found.find((m) => m.page === view.page);
+    if (best && (!here || (!here.byName && found.some((m) => m.byName)))) openPage(best);
   };
 
   // "/" jumps to the search box (as long as the person is not already typing somewhere).
@@ -612,7 +625,7 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
 
   const renderSectionPane = (cat: string) => {
     if (!canSeePage(cat)) return null;
-    if (cat === 'Appearance') return <AppearancePage themeState={themeState} modsState={activeMods} restore={<ResetUiButton onReset={onResetUi} line />} />;
+    if (cat === 'Appearance') return <AppearancePage themeState={themeState} modsState={activeMods} restore={<ResetUiButton onReset={onResetUi} line />} asked={askedGroup} />;
     if (cat === 'Layout') return <><LayoutPane layoutState={layoutState} /><UnfinishedRow /></>;
     if (cat === 'Mods') return <ModsPane modsState={activeMods} />;
     return (

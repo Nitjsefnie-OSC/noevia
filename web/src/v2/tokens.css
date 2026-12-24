@@ -2165,7 +2165,16 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
   }
   @media (prefers-reduced-transparency: reduce) { :root:root:not([data-custom], [data-glass="solid"]) .nv-glass { background: var(--glass-base); -webkit-backdrop-filter: none; backdrop-filter: none; } }
 }
-@media (forced-colors: active) { :root:root:root .nv-glass { background: Canvas; border: 1px solid CanvasText; -webkit-backdrop-filter: none; backdrop-filter: none; } }
+/* Under a person's own colours the strength is worked out (lib/own-glass.ts) and set on the page; without data-own-glass it cannot be promised, and the glass is solid. */
+@supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
+  :root[data-custom][data-own-glass]:not([data-glass="solid"]) .nv-glass {
+    background: color-mix(in oklab, var(--glass-base) var(--glass-strength), transparent);
+    -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(2.6);
+    backdrop-filter: blur(var(--glass-blur)) saturate(2.6);
+  }
+  @media (prefers-reduced-transparency: reduce) { :root:root[data-custom][data-own-glass]:not([data-glass="solid"]) .nv-glass { background: var(--glass-base); -webkit-backdrop-filter: none; backdrop-filter: none; } }
+}
+@media (forced-colors: active) { :root:root:root:root:root .nv-glass { background: Canvas; border: 1px solid CanvasText; -webkit-backdrop-filter: none; backdrop-filter: none; } }
 /* The light at Send and at an approval goes with it. */
 @media (prefers-reduced-transparency: reduce) { :root:root:root .composer.composer.composer.composer.composer, :root:root .nv-approval.nv-approval { background-image: none; } }
 @media (forced-colors: active) { :root:root:root .composer.composer.composer.composer.composer, :root:root .nv-approval.nv-approval { background-image: none; } }
@@ -2174,10 +2183,10 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
 /* A bottom sheet has no bottom edge. */
 /* Settings > Transparency. Off: solid. More: lets more of the page through; the quiet greys and the signal words step up with it, so every word stays at AA over the worst
    page there can be (tests/client/v2-glass.test.cjs measures it on every theme). */
-:root:root[data-transparency="off"] .nv-glass { background: var(--glass-base); -webkit-backdrop-filter: none; backdrop-filter: none; }
+:root:root:root[data-custom][data-transparency="off"] .nv-glass, :root:root[data-transparency="off"] .nv-glass { background: var(--glass-base); -webkit-backdrop-filter: none; backdrop-filter: none; }
 :root[data-transparency="more"]:not([data-custom]) { --glass-strength: 48%; }
 :root[data-transparency="more"][data-theme="light"]:not([data-custom]) { --glass-strength: 62%; }
-:root[data-transparency="more"]:not([data-custom]) .nv-glass { --text-muted: var(--text); --text-subtle: var(--text); --danger: color-mix(in oklab, var(--danger-lift) 65%, var(--text)); --warning: color-mix(in oklab, var(--warning-lift) 48%, var(--text)); --success: color-mix(in oklab, var(--success-lift) 48%, var(--text)); }
+:root[data-transparency="more"][data-own-glass] .nv-glass, :root[data-transparency="more"]:not([data-custom]) .nv-glass { --text-muted: var(--text); --text-subtle: var(--text); --danger: color-mix(in oklab, var(--danger-lift) 65%, var(--text)); --warning: color-mix(in oklab, var(--warning-lift) 48%, var(--text)); --success: color-mix(in oklab, var(--success-lift) 48%, var(--text)); }
 /* The little pictures of it: a sheet over a page, with the strengths above. */
 .glass-mini em { position: absolute; inset: 44px 6px 6px; border-radius: 9px; border: 1px solid var(--glass-edge); background: color-mix(in oklab, var(--glass-base) var(--t), transparent); }
 .glass-mini { --t: 64%; }

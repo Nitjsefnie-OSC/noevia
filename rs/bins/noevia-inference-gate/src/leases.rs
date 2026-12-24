@@ -78,6 +78,19 @@ pub(crate) async fn gate_endpoint(gate: Arc<Gate>, request: Request) -> Response
         (Method::POST, crate::scheduled_wake::PATH) => {
             crate::scheduled_wake::serve(gate, request).await
         }
+        (Method::GET, crate::live::EVENTS_PATH) if gate.live.is_some() => {
+            let (parts, _) = request.into_parts();
+            match gate.live.clone() {
+                Some(live) => {
+                    crate::live::events(gate, live, parts.headers, parts.uri.query()).await
+                }
+                None => no_such_endpoint(),
+            }
+        }
+        (Method::GET, crate::live::STATE_PATH) if gate.live.is_some() => match &gate.live {
+            Some(live) => crate::live::state(&gate, live, request.headers()),
+            None => no_such_endpoint(),
+        },
         (Method::GET, "/gate/v1/metrics") => metrics(&gate),
         (Method::POST, "/gate/v1/leases") => acquire(gate, request).await,
         (Method::DELETE, p) if p.starts_with("/gate/v1/leases/") => {
@@ -95,11 +108,15 @@ pub(crate) async fn gate_endpoint(gate: Arc<Gate>, request: Request) -> Response
             let token = p.trim_start_matches("/gate/v1/maintenance/").to_owned();
             end_hold(&gate, request.headers(), &token)
         }
-        _ => respond::json(
-            404,
-            &serde_json::json!({ "error": { "code": "not_found", "message": "No such gate endpoint.", "type": "gate_error", "retryable": false } }),
-        ),
+        _ => no_such_endpoint(),
     }
+}
+
+fn no_such_endpoint() -> Response {
+    respond::json(
+        404,
+        &serde_json::json!({ "error": { "code": "not_found", "message": "No such gate endpoint.", "type": "gate_error", "retryable": false } }),
+    )
 }
 
 fn release(gate: &Arc<Gate>, token: &str) -> Response {
@@ -186,6 +203,10 @@ async fn acquire(gate: Arc<Gate>, request: Request) -> Response {
     let explicit_class = crate::queue::explicit_class_of(&headers);
     let meta = crate::queue::meta_of(&gate, &headers);
     let client = crate::client_label(&headers);
+    let mut turn = gate
+        .live
+        .as_ref()
+        .and_then(|live| live.turn(lane, &headers, None, true));
     if gate.cfg.policy.reserve_user_slot && gate.is_model_loaded(&model) {
         let _ = gate.ensure_runtime_props(&model).await;
     }
@@ -200,6 +221,7 @@ async fn acquire(gate: Arc<Gate>, request: Request) -> Response {
                 .sched
                 .arrive_lease_no_load(now, &model, by_hold, meta.clone())
         });
+        settle(&mut turn, &arrival);
         if let Arrival::Refused(refusal) = arrival {
             gate.emit_log(
                 "gate.automated_load_denied",
@@ -226,13 +248,23 @@ async fn acquire(gate: Arc<Gate>, request: Request) -> Response {
             gate, arrival, None, model, holder, meta.class, &client, None, max_wait,
         );
     }
-    let (arrival, rx, claimed_ticket) =
-        arrive_lease(&gate, &model, max_wait, by_hold, meta.clone(), &client);
+    let (arrival, rx, claimed_ticket) = arrive_lease(
+        &gate,
+        &model,
+        max_wait,
+        by_hold,
+        meta.clone(),
+        &client,
+        &mut turn,
+    );
     match arrival {
         // Another client holds the engine for maintenance: the stream reports the wait (as a
         // queue position of 1) until the hold ends, then asks again.
         Arrival::Refused(Refusal::MaintenanceHeld) => {
             let Some(waiting) = HoldWaiter::take(&gate, 0) else {
+                if let Some(turn) = turn.take() {
+                    turn.refused(Refusal::GateBusy);
+                }
                 gate.count_refusal(Refusal::GateBusy);
                 return respond::refusal(Refusal::GateBusy);
             };
@@ -249,7 +281,7 @@ async fn acquire(gate: Arc<Gate>, request: Request) -> Response {
             gate.emit_log("gate.queue", &fields);
             let (tx, events) = events_channel();
             tokio::spawn(lease_after_hold(
-                gate, tx, model, holder, max_wait, by_hold, meta, client, waiting,
+                gate, tx, model, holder, max_wait, by_hold, meta, client, waiting, turn,
             ));
             stream_response(events)
         }
@@ -267,7 +299,29 @@ async fn acquire(gate: Arc<Gate>, request: Request) -> Response {
     }
 }
 
-/// One lease arrival, with its waiter channel when it queues.
+/// Tells the live status of a lease request how its arrival ended, unless it still waits.
+fn settle(turn: &mut Option<crate::live::Turn>, arrival: &Arrival) {
+    match arrival {
+        Arrival::Admitted(Admission::Lease(lease)) => {
+            if let Some(turn) = turn.take() {
+                turn.leased(*lease);
+            }
+        }
+        Arrival::Refused(Refusal::MaintenanceHeld) => {
+            if let Some(turn) = turn {
+                turn.held();
+            }
+        }
+        Arrival::Refused(refusal) => {
+            if let Some(turn) = turn.take() {
+                turn.refused(*refusal);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// One lease arrival, with its waiter channel when it queues (its live status then waits with it).
 fn arrive_lease(
     gate: &Arc<Gate>,
     model: &str,
@@ -275,6 +329,7 @@ fn arrive_lease(
     by_hold: Option<HoldKey>,
     meta: ArrivalMeta,
     client: &str,
+    turn: &mut Option<crate::live::Turn>,
 ) -> (Arrival, Option<oneshot::Receiver<Outcome>>, Option<String>) {
     gate.with(|inner, now| {
         let claimed_ticket = meta
@@ -287,10 +342,14 @@ fn arrive_lease(
             inner
                 .sched
                 .arrive_meta(now, model, WaitKind::Lease, None, max_wait, by_hold, meta);
+        settle(turn, &arrival);
         let rx = match &arrival {
             Arrival::Queued { waiter, .. } => {
                 let (tx, rx) = oneshot::channel();
                 inner.waiters.insert(*waiter, tx);
+                if let Some(turn) = turn {
+                    turn.queued(*waiter);
+                }
                 inner.waiter_log.insert(
                     *waiter,
                     crate::WaiterLog {
@@ -299,6 +358,7 @@ fn arrive_lease(
                         by_hold: by_hold.is_some(),
                         owner_hold: by_hold.is_none()
                             && inner.sched.waits_for_owner_hold(now, *waiter),
+                        turn: turn.take(),
                     },
                 );
                 Some(rx)
@@ -350,7 +410,7 @@ fn answer_lease(
                 ("position", position.into()),
                 ("lease", true.into()),
             ];
-            if let Some(id) = ticket {
+            if let Some(id) = ticket.filter(|_| gate.logs_tickets()) {
                 fields.push(("ticket", id.into()));
             }
             gate.emit_log("gate.queue", &fields);
@@ -454,6 +514,7 @@ async fn lease_after_hold(
     meta: ArrivalMeta,
     client: String,
     waiting: HoldWaiter,
+    mut turn: Option<crate::live::Turn>,
 ) {
     // Counted as a waiter while it waits out the hold (dropped before it arrives again).
     let mut waiting = Some(waiting);
@@ -475,6 +536,9 @@ async fn lease_after_hold(
             ended = wait_for_hold_end(&gate, slice) => {
                 if !ended {
                     if started.elapsed() >= limit {
+                        if let Some(turn) = turn.take() {
+                            turn.refused(Refusal::MaintenanceHeld);
+                        }
                         gate.count_refusal(Refusal::MaintenanceHeld);
                         let _ = tx.send(error_event(Refusal::MaintenanceHeld)).await;
                         return;
@@ -494,13 +558,23 @@ async fn lease_after_hold(
         if gate.cfg.policy.reserve_user_slot && gate.is_model_loaded(&model) {
             let _ = gate.ensure_runtime_props(&model).await;
         }
-        let (arrival, rx, _claimed_ticket) =
-            arrive_lease(&gate, &model, left_ms, by_hold, meta.clone(), &client);
+        let (arrival, rx, _claimed_ticket) = arrive_lease(
+            &gate,
+            &model,
+            left_ms,
+            by_hold,
+            meta.clone(),
+            &client,
+            &mut turn,
+        );
         match arrival {
             // Taken again at once by another holder: keep waiting, counted again.
             Arrival::Refused(Refusal::MaintenanceHeld) => {
                 waiting = HoldWaiter::take(&gate, 0);
                 if waiting.is_none() {
+                    if let Some(turn) = turn.take() {
+                        turn.refused(Refusal::GateBusy);
+                    }
                     gate.count_refusal(Refusal::GateBusy);
                     let _ = tx.send(error_event(Refusal::GateBusy)).await;
                     return;
@@ -1029,6 +1103,7 @@ mod handoff_tests {
             None,
             ArrivalMeta::default(),
             "relay",
+            &mut None,
         );
         match arrival {
             Arrival::Admitted(Admission::Lease(lease)) => lease,
