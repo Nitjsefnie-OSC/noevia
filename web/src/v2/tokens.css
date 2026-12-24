@@ -823,6 +823,11 @@
 @utility max-h-overlay { max-height: calc(var(--visible-viewport-height, 100dvh) - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 1rem); @media (min-height: 40rem) { max-height: min(calc(var(--visible-viewport-height, 100dvh) * 0.85), calc(var(--visible-viewport-height, 100dvh) - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 1rem)); } }
 @utility w-overlay { width: calc(100% - 1rem - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px)); }
 @utility top-overlay { top: calc(var(--visible-viewport-top, 0px) + var(--visible-viewport-height, 100dvh) / 2 + (env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px)) / 2); }
+/* Novie's computer over the whole phone: a layer of the page itself, since an iPhone has no full screen for this. What lies under it can't be reached. */
+.her-screen[data-full] { position: fixed; z-index: var(--z-overlay); inset-inline: 0; top: var(--visible-viewport-top, 0px); height: var(--visible-viewport-height, 100dvh); background: var(--bg) }
+:root:has(.her-screen[data-full]) :is(.tabbar, .slim-menu, .second-menu) { visibility: hidden }
+/* noVNC sizes its canvas a moment after its box has changed; under two fingers that would tremble. */
+.her-screen[data-touch] .her-screen-picture canvas { width: 100% !important; height: 100% !important }
 @utility inset-y-visible { top: var(--visible-viewport-top, 0px); height: var(--visible-viewport-height, 100dvh); }
 @utility pl-safe { padding-left: env(safe-area-inset-left, 0px); }
 @utility pr-safe { padding-right: env(safe-area-inset-right, 0px); }
