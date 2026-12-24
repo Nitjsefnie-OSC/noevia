@@ -52,6 +52,8 @@
   --ambient-pct: 16%;
   --ambient: color-mix(in oklab, var(--accent) var(--ambient-pct), transparent);
   --accent-soft: color-mix(in oklab, var(--accent) 16%, transparent);
+  /* Where the newest words of a reply start (fresh ink): the accent, light enough to be read as text and not as an error. */
+  --ink-fresh: color-mix(in oklab, var(--accent) 50%, var(--text));
   --warn-soft: color-mix(in oklab, var(--warning) 11%, var(--surface));
   /* Shapes are told apart by TONE, never by an outline (2026-11-30, owner): --surface and --elevated are solid steps up from --bg,
      --field is a translucent wash (inputs, chips, tonal buttons) that lifts off whatever it sits on. Only floating layers get a shadow. */
@@ -157,6 +159,7 @@
   --warning: #8a5a00;
   --danger: #b3261e;
   --overlay: #0000004d;
+  --ink-fresh: color-mix(in oklab, var(--accent) 75%, var(--text));
   --ambient-pct: 9%;
   --ambient: color-mix(in oklab, var(--accent) var(--ambient-pct), transparent);
   --glass-base: var(--bg);
@@ -404,6 +407,14 @@
   --accent-fg: #ffffff;
 }
 
+/* The light behind Send, one colour per theme that has one (the default is Burgundy). A theme without a colour, and a person's own colours, have no light. */
+:root { --send-glow: color-mix(in oklab, var(--send-light, transparent) var(--send-glow-pct), transparent); --send-glow-pct: 26%; }
+:root[data-theme="light"] { --send-glow-pct: 17%; }
+:root:not([data-preset]):not([data-custom]) { --send-light: #d2304f; }
+:root[data-preset="cobalt"] { --send-light: #2f62ff; }
+:root[data-preset="pine"] { --send-light: #1f9e66; }
+:root[data-preset="terracotta"] { --send-light: #e0481a; }
+
 /* Tone ladder for every curated preset (and the default), derived from the preset's own canvas and text so each of the ten reads the
    same: a card is a clear but soft step above the page, a floating layer one step more. Theme Studio keeps its own picked surface. */
 [data-theme="dark"]:not([data-custom]) {
@@ -424,7 +435,7 @@
   --border: color-mix(in oklab, #000000 78%, var(--text));
 }
 
-/* Richer colors (Settings > Themes, off until switched on): Cobalt, Pine and Terracotta with a page, cards, rows and lines of their own tint, over the preset of the same
+/* Richer colors (Settings > Themes, off until switched on): Cobalt, Pine and Terracotta with a page, cards, rows and lines of their own tint (nothing else), over the preset of the same
    name, which stays as it was. data-rich carries the theme's name. True black keeps the page #000000. Approvals, warnings and Stop take nothing from here.
    Contrast on every surface and on the brightest point of the glow: tests/client/v2-theme-rich.test.cjs. */
 [data-theme="dark"][data-preset][data-rich="cobalt"] {
@@ -444,7 +455,6 @@
   --text-muted: #bdbdbd;
   --text-subtle: #a8a8a8;
   --glass-base: #111827;
-  --send-glow: color-mix(in oklab, #578aff 12%, transparent);
 }
 [data-theme="light"][data-preset][data-rich="cobalt"] {
   --field: color-mix(in oklab, #1b2c66 5.5%, transparent);
@@ -460,7 +470,6 @@
   --text: #222222;
   --text-muted: #555555;
   --text-subtle: #5c5c5c;
-  --send-glow: color-mix(in oklab, #578aff 12%, transparent);
 }
 [data-theme="dark"][data-preset][data-rich="pine"] {
   --glass-card: color-mix(in oklab, var(--glass-base) 88%, #b4e6cc);
@@ -479,7 +488,6 @@
   --text-muted: #bdbdbd;
   --text-subtle: #a8a8a8;
   --glass-base: #101914;
-  --send-glow: color-mix(in oklab, #54c794 8%, transparent);
 }
 [data-theme="light"][data-preset][data-rich="pine"] {
   --field: color-mix(in oklab, #12402a 5.5%, transparent);
@@ -496,7 +504,6 @@
   --text-muted: #555555;
   --text-subtle: #5c5c5c;
   --accent: #28704b;
-  --send-glow: color-mix(in oklab, #54c794 8%, transparent);
 }
 [data-theme="dark"][data-preset][data-rich="terracotta"] {
   --glass-card: color-mix(in oklab, var(--glass-base) 88%, #ffd0b8);
@@ -535,9 +542,10 @@
 /* An amber notice on a tinted card would lose contrast, so its ground is its own. */
 [data-theme="light"][data-rich] :is(.bg-warning\/10, .bg-warning\/15) { background-color: var(--warn-soft); }
 :root[data-rich] .composer .send.stop { background-color: color-mix(in oklab, var(--text) 11%, transparent); } /* the row tint is not for Stop */
-/* The glow behind Send: a small light at the button, inside the message box, still. It is there only when there is something to send, never behind Stop. */
-:root[data-rich]:not([data-ambient="off"]) .composer:has([data-control="send"]:enabled):not(:has(.stop)) {
-  background-image: radial-gradient(circle 112px at right 30px bottom 28px, var(--send-glow, transparent) 0%, color-mix(in oklab, var(--send-glow, transparent) 50%, transparent) 40%, color-mix(in oklab, var(--send-glow, transparent) 14%, transparent) 72%, transparent 100%);
+/* The glow behind Send: a small light at the button, inside the message box, still. One light at a time: an approval has it first (amber, at the shield), then what you
+   wrote, otherwise it is dark. Never behind Stop. The fade is the drawn one (reach 101px), measured from it. */
+:root:not([data-ambient="off"]):not(:has([data-approval="open"])) .composer:has([data-control="send"]:enabled):not(:has(.stop)) {
+  background-image: radial-gradient(circle 101px at right 30px bottom 28px, var(--send-glow) 0%, color-mix(in oklab, var(--send-glow) 100%, transparent) 20%, color-mix(in oklab, var(--send-glow) 74%, transparent) 30%, color-mix(in oklab, var(--send-glow) 50%, transparent) 40%, color-mix(in oklab, var(--send-glow) 22%, transparent) 55%, color-mix(in oklab, var(--send-glow) 7%, transparent) 70%, transparent 100%);
 }
 
 /* Theme Studio: four picked colours (inline on :root), everything else derived so text stays legible. */
@@ -2075,9 +2083,9 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
   @media (prefers-reduced-transparency: reduce) { :root:root:not([data-custom], [data-glass="solid"]) .nv-glass { background: var(--glass-base); -webkit-backdrop-filter: none; backdrop-filter: none; } }
 }
 @media (forced-colors: active) { :root:root:root .nv-glass { background: Canvas; border: 1px solid CanvasText; -webkit-backdrop-filter: none; backdrop-filter: none; } }
-/* The glow behind Send (richer colors, above) goes with it. */
-@media (prefers-reduced-transparency: reduce) { :root:root:root[data-rich] .composer.composer.composer.composer.composer { background-image: none; } }
-@media (forced-colors: active) { :root:root:root[data-rich] .composer.composer.composer.composer.composer { background-image: none; } }
+/* The light at Send and at an approval goes with it. */
+@media (prefers-reduced-transparency: reduce) { :root:root:root .composer.composer.composer.composer.composer, :root:root .nv-approval.nv-approval { background-image: none; } }
+@media (forced-colors: active) { :root:root:root .composer.composer.composer.composer.composer, :root:root .nv-approval.nv-approval { background-image: none; } }
 /* A bottom sheet has no bottom edge. */
 .nv-drawer.nv-glass { border-bottom: 0; }
 /* A tint carries text too (a notice, "Restore defaults"), so on the glass it sits on the solid card colour. A button keeps its own hover and phone look. */
@@ -2194,6 +2202,7 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
   --field-hover: #524427;
   --hover: #f5f0e714;
   --approval-edge: #e9b762;
+  --approval-light: #e0921e38;
   /* design-lint: allow side-tab — the approval edge in the owner's approved mockup; no other box may have one */
   border-left: 3px solid var(--approval-edge);
   border-radius: 0 var(--radius-md) var(--radius-md) 0;
@@ -2218,7 +2227,25 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
   --field-hover: #e6cf9f;
   --hover: #2a211312;
   --approval-edge: #a96c06;
+  --approval-light: #e0921e2e;
 }
+
+/* A small amber light at the shield, not at the button, so it does not push. The card under it stays solid. */
+:root:not([data-ambient="off"]) .nv-approval {
+  background-image: radial-gradient(circle 71px at left 24px top 26px, var(--approval-light) 0%, color-mix(in oklab, var(--approval-light) 90%, transparent) 20%, color-mix(in oklab, var(--approval-light) 68%, transparent) 28%, color-mix(in oklab, var(--approval-light) 38%, transparent) 42%, color-mix(in oklab, var(--approval-light) 7%, transparent) 63%, transparent 100%);
+}
+
+/* Fresh ink: the newest words of a reply cool from the theme's light tone to the text colour in 0.7s (lib/fresh-ink.ts). Paint only. */
+::highlight(nv-ink-0) { color: color-mix(in oklab, var(--ink-fresh) 100%, var(--text)); }
+::highlight(nv-ink-1) { color: color-mix(in oklab, var(--ink-fresh) 86%, var(--text)); }
+::highlight(nv-ink-2) { color: color-mix(in oklab, var(--ink-fresh) 73%, var(--text)); }
+::highlight(nv-ink-3) { color: color-mix(in oklab, var(--ink-fresh) 61%, var(--text)); }
+::highlight(nv-ink-4) { color: color-mix(in oklab, var(--ink-fresh) 49%, var(--text)); }
+::highlight(nv-ink-5) { color: color-mix(in oklab, var(--ink-fresh) 38%, var(--text)); }
+::highlight(nv-ink-6) { color: color-mix(in oklab, var(--ink-fresh) 28%, var(--text)); }
+::highlight(nv-ink-7) { color: color-mix(in oklab, var(--ink-fresh) 19%, var(--text)); }
+::highlight(nv-ink-8) { color: color-mix(in oklab, var(--ink-fresh) 11%, var(--text)); }
+::highlight(nv-ink-9) { color: color-mix(in oklab, var(--ink-fresh) 4%, var(--text)); }
 
 .nv-list-item {
   animation: nv-list-in var(--dur-sm) var(--ease-emphasized) backwards;
