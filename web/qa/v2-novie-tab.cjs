@@ -244,6 +244,10 @@ async function walk(browser, size, scheme) {
     await page.getByText('I had it after all.').waitFor({ timeout: 15000 });
     check(await page.locator('[data-novie-failed]').count() === 0, `${at}: the line to her broke, and the answer is found by itself`);
 
+    await say('#fail-limit and so on');
+    await answered(14);
+    check(await page.locator('[data-novie-failed]').count() === 0 && /I was about to say/.test(await page.locator('[data-novie-said="completed"]').last().innerText()), `${at}: her step limit: what she says about it is an answer`);
+
     // Her question while he reads further up.
     await say('#command while I read');
     await page.locator('.nt-scroll').evaluate((el) => { el.scrollTop = 0; });
@@ -256,7 +260,7 @@ async function walk(browser, size, scheme) {
     await pill.waitFor({ state: 'detached', timeout: 5000 });
     check(await ask.evaluate((c) => { const r = c.getBoundingClientRect(), v = document.querySelector('.nt-scroll').getBoundingClientRect(); return r.top < v.bottom - 40 && r.bottom > v.top + 40; }), `${at}: one press and it is there`);
     await page.locator('[data-novie-deny]').click();
-    await answered(14);
+    await answered(15);
 
     await door(base, { gone: true });
     await page.reload();
@@ -266,7 +270,7 @@ async function walk(browser, size, scheme) {
     await shot('11-unreachable');
     await door(base, { gone: false });
     await page.locator('[data-novie-retry]').click();
-    await answered(14);
+    await answered(15);
     await door(base, { approvalMs: 2500 });
     await say('#command and I do nothing');
     await page.getByText('The 5 minutes are over. Nothing ran.').waitFor({ timeout: 9000 });

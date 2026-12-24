@@ -236,7 +236,7 @@ async fn the_examples_of_the_format_are_understood() {
     }
     assert_eq!(
         reasons,
-        ["kept", "away", "model", "too_long", "door", "failed"]
+        ["kept", "away", "model", "limit", "too_long", "door", "failed"]
     );
     for (line, code) in file["from_an_older_door"]
         .as_array()

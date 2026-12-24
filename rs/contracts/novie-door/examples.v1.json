@@ -91,6 +91,7 @@
  {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":0,"event":"reply","run":"r_4Xk9pS6dYv1HaM8tGj5CzE","result":"failed","code":"kept","text":"","cut":false,"pictures":0,"steps":0,"seconds":3},
  {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":0,"event":"reply","run":"r_4Xk9pS6dYv1HaM8tGj5CzE","result":"failed","code":"away","text":"Half","cut":false,"pictures":0,"steps":0,"seconds":3},
  {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":0,"event":"reply","run":"r_4Xk9pS6dYv1HaM8tGj5CzE","result":"failed","code":"model","text":"","cut":false,"pictures":0,"steps":0,"seconds":9},
+ {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":0,"event":"reply","run":"r_4Xk9pS6dYv1HaM8tGj5CzE","result":"failed","code":"limit","text":"That was a lot of photos. I got to March and stopped there.","cut":false,"pictures":0,"steps":90,"seconds":1260},
  {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":0,"event":"reply","run":"r_4Xk9pS6dYv1HaM8tGj5CzE","result":"failed","code":"too_long","text":"Half","cut":false,"pictures":0,"steps":0,"seconds":10800},
  {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":0,"event":"reply","run":"r_4Xk9pS6dYv1HaM8tGj5CzE","result":"failed","code":"door","text":"","cut":false,"pictures":0,"steps":0,"seconds":1},
  {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":0,"event":"reply","run":"r_4Xk9pS6dYv1HaM8tGj5CzE","result":"failed","code":"failed","text":"Half","cut":false,"pictures":0,"steps":0,"seconds":2}

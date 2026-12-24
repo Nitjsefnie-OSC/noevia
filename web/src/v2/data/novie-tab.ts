@@ -449,8 +449,11 @@ export class NovieTab {
       case 'approval': this.show(e as unknown as Card); return;
       case 'approval_over': this.decided(String(e.request), e.result as Outcome); return;
       case 'reply': {
-        const why = e.result === 'failed' ? failedBy(e.code) : undefined;
-        const line: Said = { kind: 'said', id: `reply-${String(e.run)}`, who: 'novie', at: new Date(this.deps.now()).toISOString(), text: String(e.text), cut: e.cut === true, pictures: Number(e.pictures) || 0, result: e.result as 'completed', why };
+        // At her step limit she stopped by herself and summed up: that is her answer, not a fault.
+        const limit = e.result === 'failed' && e.code === 'limit';
+        const result = !limit ? e.result as 'completed' | 'stopped' | 'failed' : String(e.text).trim() ? 'completed' : 'stopped';
+        const why = result === 'failed' ? failedBy(e.code) : undefined;
+        const line: Said = { kind: 'said', id: `reply-${String(e.run)}`, who: 'novie', at: new Date(this.deps.now()).toISOString(), text: String(e.text), cut: e.cut === true, pictures: Number(e.pictures) || 0, result, why };
         const mine = [...this.state.lines].reverse().find((l): l is Said => l.kind === 'said' && l.who === 'him');
         if (why && mine) this.owed.push({ mine, line, since: Date.parse(mine.at) + this.skew, looks: why === 'kept' || why === 'away' ? LOOKS[why] : 0 });
         this.set({ mood: why === 'kept' || why === 'away' ? 'away' : 'awake', live: null, card: null, lines: [...this.state.lines, line] });

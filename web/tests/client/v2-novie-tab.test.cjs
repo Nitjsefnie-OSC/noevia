@@ -435,6 +435,23 @@ test('the line to her broke: the history is looked at first, and only when nothi
   });
 });
 
+test('her step limit: her summary is her answer, not a fault, and nothing offers to send again', async () => {
+  await withDom(server, {}, async (d) => {
+    const m = madeUp();
+    const { tab } = await page(d, m);
+    await d.act(async () => { await ends(m, tab, 'limit', 'I got to March and stopped there.'); });
+    assert.deepEqual(texts(tab), ['him Hello', 'novie I got to March and stopped there.']);
+    assert.equal(d.q('[data-novie-said]').dataset.novieSaid, 'completed');
+    assert.equal(d.q('[data-novie-failed], .nt-her [role="alert"]'), null);
+    assert.doesNotMatch(d.q('.nt').textContent, /again|wrong/i);
+    assert.deepEqual([tab.snapshot().draft, tab.snapshot().note, tab.snapshot().mood, m.waiting()], ['', null, 'awake', []]);
+    // Without a word of hers it is only where she stopped.
+    await d.act(async () => { await ends(m, tab, 'limit', ''); });
+    assert.deepEqual(d.qa('[data-novie-said]').at(-1).dataset.novieSaid, 'stopped');
+    assert.doesNotMatch(d.q('.nt').textContent, /again|wrong/i);
+  });
+});
+
 test('every reason has its words and they stay; no reason, a new one, and events this page does not know break nothing', async () => {
   await withDom(server, {}, async (d) => {
     const m = madeUp();

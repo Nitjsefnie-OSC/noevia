@@ -1212,6 +1212,7 @@ async fn an_older_door_and_a_newer_one_both_work() {
     for (word, code) in [
         ("#fail-kept", "kept"),
         ("#fail-away", "away"),
+        ("#fail-limit", "limit"),
         ("#fail-too_long", "too_long"),
         ("#fail-moonstruck", "failed"),
     ] {

@@ -157,6 +157,8 @@ pub enum Why {
     /// The line to her broke. She may have it and may still answer.
     Away,
     Model,
+    /// She stopped at her step limit, and `text` is her own summary: an answer, not a fault.
+    Limit,
     TooLong,
     Door,
     /// Also every reason this version does not know, and a door that gives none.
