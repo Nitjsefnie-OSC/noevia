@@ -8,8 +8,8 @@
   src: url('../fonts/kodchasan-600-latin.woff2') format('woff2');
 }
 .novie-sign + span { font-family: 'Kodchasan', var(--ui-font); font-size: 13px; font-weight: 600; line-height: 16px }
-.novie-sign:not([data-novie-sign="unknown"]) .novie-sun { stroke: var(--novie-sun) }
-.novie-sun-lit { fill: var(--novie-sun) }
+.novie-sign[data-novie-sign="asleep"] .novie-sun { stroke: var(--novie-sun) }
+.novie-sun-lit { fill: var(--novie-sun); stroke: var(--novie-sun) }
 .slim-item .novie-sign { width: 26px; height: 26px; margin-block: -2px }
 
 /* The phone's bar with her in the middle. The two places on each side share their room by the length of their names. */
@@ -27,4 +27,4 @@
   .tabbar-novie .novie-sign + span { font-size: 12px }
 }
 /* In forced colours a colour of its own may vanish. */
-@media (forced-colors: active) { .novie-sun-lit { fill: CanvasText } .novie-sign .novie-sun { stroke: CanvasText } }
+@media (forced-colors: active) { .novie-sun-lit { fill: CanvasText; stroke: CanvasText } .novie-sign[data-novie-sign] .novie-sun { stroke: CanvasText } }

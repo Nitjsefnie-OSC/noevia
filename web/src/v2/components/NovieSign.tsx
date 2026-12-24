@@ -7,9 +7,9 @@ import './novie-sign.css';
 export function NovieSign() {
   const mood = useHer().mood ?? 'unknown';
   return (
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.6} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" data-novie-sign={mood} className="novie-sign">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.75} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" data-novie-sign={mood} className="novie-sign">
       {mood === 'awake' && <path d="M3.9 15.1A5.9 5.9 0 1 1 15.3 13.9Q9.4 13.2 3.9 15.1Z" className="novie-sun-lit" />}
-      <path d="M3.9 15.1A5.9 5.9 0 1 1 15.3 13.9" className="novie-sun" />
+      {mood !== 'awake' && <path d="M3.9 15.1A5.9 5.9 0 1 1 15.3 13.9" className="novie-sun" />}
       <path d="M1.8 19.8A18 18 0 0 1 22.2 19.8" />
     </svg>
   );
