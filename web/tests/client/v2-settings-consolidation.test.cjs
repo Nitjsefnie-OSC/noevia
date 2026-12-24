@@ -293,7 +293,7 @@ test('#section deep links: parseHash, resolveSettingsRoute, accounts-ai#engine a
       assert.match(d.w.getComputedStyle(rec.jumps[0].el).overflowY, /auto|scroll/, 'and that box is a scrolling pane');
       assert.ok(rec.jumps[0].el.querySelector('[data-settings-section="layout"]'), 'which holds the section');
       assert.equal(rec.intoViewCalls(), 0, 'scrollIntoView is not used: it would move every box above the pane');
-      assert.equal(d.q('[data-settings-page] h1').textContent.trim(), 'Appearance');
+      assert.equal(d.q('[data-settings-page] h1').textContent.trim(), 'Layout', 'a page of its own on a phone too');
     } finally {
       rec.restore();
     }
