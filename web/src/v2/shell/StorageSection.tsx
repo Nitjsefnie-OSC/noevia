@@ -7,7 +7,7 @@ import { SessionContext } from '../data/session';
 import '../i18n/common';
 import '../i18n/account';
 import { t as tNow, useT } from '../i18n';
-import { storageKinds, canStartSignIn, keepsSavedSecret, leadsElsewhere, looksLikeNextcloud, nextcloudProblem, nextcloudSignInAddress, savedNote, storageKindName, storageMissing, storageProblem } from '../lib/connections-model';
+import { storageKinds, canStartSignIn, keepsSavedSecret, leadsElsewhere, losesDiaryFolder, looksLikeNextcloud, nextcloudProblem, nextcloudSignInAddress, savedNote, storageKindName, storageMissing, storageProblem } from '../lib/connections-model';
 import { Row, Section } from './settings-ui';
 import { StorageFolder } from './StorageFolder';
 import { DEFAULT_DIARY_FOLDER } from '../../shared/legacy-wire-names';
@@ -216,6 +216,7 @@ function StorageEditor({ onSaved, pollMs }: { onSaved: (c: StorageConnection) =>
       )}
       {/* The one place where a Diary could seem to vanish: said before saving, not after. */}
       {leadsElsewhere(value, loaded, server) && !waiting && <p data-storage-elsewhere="" className="text-xs text-warning">{t('account.storage.elsewhere')}{kind === 'local' && loaded?.secretConfigured ? ` ${t('account.storage.forgets')}` : ''}</p>}
+      {losesDiaryFolder(value, loaded) && <p data-storage-everywhere="" className="text-xs text-warning">{t('account.storage.everywhere')}</p>}
       {kind !== 'nextcloud' && (
         <div className="flex flex-wrap gap-2">
           <Button variant="brand" disabled={busy} onClick={() => void save()}>{busy ? t('account.devices.working') : t('common.save')}</Button>

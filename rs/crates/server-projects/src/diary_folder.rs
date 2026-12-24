@@ -96,7 +96,8 @@ fn from_diary(file: &JValue, root: &str) -> bool {
 fn own_upload(project: &JValue, path: &str, root: &str) -> bool {
     let own = project.get("projectFolder").as_str().unwrap_or("");
     let known = normalise(path).is_some_and(|p| !p.is_empty());
-    if own.is_empty()
+    // A project folder the storage rule refuses, or the top of the storage, is no folder of its own.
+    if normalise(own).is_none_or(|o| o.is_empty())
         || !known
         || !inside(own, root)
         || !inside(path, &normalise(own).unwrap_or_default())
@@ -470,6 +471,21 @@ mod tests {
             .collect();
         assert_eq!(kinds, ["index"]);
         assert!(extract_queue::pending(&dir, "p1", "Notes/Diary/a.md").is_some());
+    }
+
+    #[test]
+    fn a_project_folder_that_names_no_folder_holds_nothing() {
+        for own in ["", "/", "../x", "./p1"] {
+            let project = JValue::obj([("projectFolder", JValue::from(own))]);
+            for diary in [
+                Diary::of("webdav", "Notes/Diary"),
+                Diary::of("webdav", ""),
+                Diary::of("s3", ""),
+            ] {
+                assert!(diary.leaves_out(&project, "Notes/Diary/a.md"), "{own}");
+                assert!(diary.leaves_out(&project, "Notes/Diary/Text/a.md"), "{own}");
+            }
+        }
     }
 
     #[test]

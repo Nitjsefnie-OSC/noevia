@@ -773,6 +773,7 @@ export const IT_IT_ACCOUNT: Record<AccountKey, string> = {
   "account.storage.folderChange": "Cambia cartella",
   "account.storage.folderMoves": "Scegliere un’altra cartella non sposta nulla. Quello che c’è nella vecchia cartella resta lì e viene poi trattato come una cartella qualsiasi: le chat con un modello cloud e gli agenti possono leggerlo.",
   "account.storage.elsewhere": "Salvando non si sposta nulla. Il Diario e i file dei progetti restano dove sono ora, e da quel momento Noevia li cerca nel nuovo posto.",
+  "account.storage.everywhere": "Qui il Diario non ha una cartella propria, quindi Noevia non può distinguerlo dagli altri tuoi file. Salvando, tutte le copie provenienti da cartelle collegate vengono tolte dai tuoi progetti, e finché è così non ne vengono create altre. I file nel tuo archivio restano.",
   "account.storage.forgets": "Salvando viene dimenticato l’accesso all’archivio usato finora. Per tornarci dovrai scrivere di nuovo la password.",
   "account.conn.stDiaryLock": "Il blocco di lettura del Diario è attivo, quindi Noevia per ora non apre altri server. Riprovare non serve finché il blocco non viene tolto nelle Impostazioni, in «Chiavi per le app».",
   "account.storage.folderTop": "Tutte le cartelle",

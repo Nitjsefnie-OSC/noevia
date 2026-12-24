@@ -773,6 +773,7 @@ export const NB_NO_ACCOUNT: Record<AccountKey, string> = {
   "account.storage.folderChange": "Endre mappe",
   "account.storage.folderMoves": "Ingenting flyttes når du velger en annen mappe. Det som ligger i den gamle mappen, blir der og behandles da som en hvilken som helst mappe: chatter med en skymodell og agenter kan lese det.",
   "account.storage.elsewhere": "Ingenting flyttes når du lagrer. Dagboken og prosjektfilene blir der de er nå, og Noevia leter etter dem på det nye stedet fra da av.",
+  "account.storage.everywhere": "Her har ikke Dagboken en egen mappe, så Noevia kan ikke skille den fra de andre filene dine. Når du lagrer, fjernes alle kopier fra koblede mapper fra prosjektene dine, og det lages ingen nye så lenge det er slik. Filene i lagringen din blir værende.",
   "account.storage.forgets": "Når du lagrer, glemmes påloggingen til lagringen som er brukt til nå. For å gå tilbake må du skrive inn passordet på nytt.",
   "account.conn.stDiaryLock": "Dagbok-leselåsen er på, så Noevia åpner ingen andre servere akkurat nå. Det hjelper ikke å prøve igjen før låsen er fjernet i Innstillinger, under «Appnøkler».",
   "account.storage.folderTop": "Alle mapper",

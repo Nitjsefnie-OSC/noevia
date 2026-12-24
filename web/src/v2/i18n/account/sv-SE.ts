@@ -773,6 +773,7 @@ export const SV_SE_ACCOUNT: Record<AccountKey, string> = {
   "account.storage.folderChange": "Ändra mapp",
   "account.storage.folderMoves": "Inget flyttas när du väljer en annan mapp. Det som ligger i den gamla mappen blir kvar där och behandlas sedan som vilken mapp som helst: chattar med en molnmodell och agenter får läsa det.",
   "account.storage.elsewhere": "Inget flyttas när du sparar. Dagboken och projektfilerna ligger kvar där de är nu, och Noevia letar efter dem på den nya platsen från och med då.",
+  "account.storage.everywhere": "Här har Dagboken ingen egen mapp, så Noevia kan inte skilja den från dina andra filer. När du sparar tas alla kopior från länkade mappar bort ur dina projekt, och inga nya görs så länge det är så. Filerna i din lagring blir kvar.",
   "account.storage.forgets": "När du sparar glöms inloggningen till lagringen som använts hittills. För att gå tillbaka skriver du in lösenordet igen.",
   "account.conn.stDiaryLock": "Dagboks-läslåset är på, så Noevia öppnar ingen annan server just nu. Det hjälper inte att försöka igen förrän låset har tagits bort i Inställningar, under ”Appnycklar”.",
   "account.storage.folderTop": "Alla mappar",

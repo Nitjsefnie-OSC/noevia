@@ -773,6 +773,7 @@ export const NL_NL_ACCOUNT: Record<AccountKey, string> = {
   "account.storage.folderChange": "Map wijzigen",
   "account.storage.folderMoves": "Een andere map kiezen verplaatst niets. Wat in de oude map staat, blijft daar en geldt dan als een gewone map: chats met een cloudmodel en agents mogen het lezen.",
   "account.storage.elsewhere": "Opslaan verplaatst niets. Het Dagboek en de projectbestanden blijven waar ze nu zijn, en Noevia zoekt ze daarna op de nieuwe plek.",
+  "account.storage.everywhere": "Hier heeft het Dagboek geen eigen map, dus Noevia kan het niet van je andere bestanden onderscheiden. Bij het opslaan gaan alle kopieën uit gekoppelde mappen uit je projecten, en zolang dat zo is komen er geen nieuwe. De bestanden in je opslag blijven.",
   "account.storage.forgets": "Bij het opslaan wordt de aanmelding voor de opslag van tot nu toe vergeten. Om terug te gaan typ je het wachtwoord opnieuw.",
   "account.conn.stDiaryLock": "De Dagboek-leesvergrendeling staat aan, dus Noevia opent nu geen andere server. Opnieuw proberen helpt pas als de vergrendeling in Instellingen, onder ‘App-sleutels’, is opgeheven.",
   "account.storage.folderTop": "Alle mappen",

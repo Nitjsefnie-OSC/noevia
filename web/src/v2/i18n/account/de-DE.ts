@@ -773,6 +773,7 @@ export const DE_DE_ACCOUNT: Record<AccountKey, string> = {
   "account.storage.folderChange": "Ordner ändern",
   "account.storage.folderMoves": "Wenn du einen anderen Ordner wählst, wird nichts verschoben. Was im alten Ordner liegt, bleibt dort und gilt dann als gewöhnlicher Ordner: Chats mit einem Cloud-Modell und Agenten dürfen es lesen.",
   "account.storage.elsewhere": "Beim Speichern wird nichts verschoben. Das Tagebuch und die Projektdateien bleiben, wo sie jetzt sind, und Noevia sucht sie danach am neuen Ort.",
+  "account.storage.everywhere": "Hier hat das Tagebuch keinen eigenen Ordner, deshalb kann Noevia es nicht von deinen anderen Dateien unterscheiden. Beim Speichern werden alle Kopien aus verknüpften Ordnern aus deinen Projekten entfernt, und solange das so ist, entstehen keine neuen. Die Dateien in deinem Speicher bleiben.",
   "account.storage.forgets": "Beim Speichern wird die Anmeldung für den bisherigen Speicher vergessen. Um zurückzuwechseln, gibst du das Passwort neu ein.",
   "account.conn.stDiaryLock": "Die Tagebuch-Lesesperre ist aktiv, deshalb öffnet Noevia gerade keinen anderen Server. Ein neuer Versuch hilft erst, wenn die Sperre in den Einstellungen unter „App-Schlüssel“ aufgehoben ist.",
   "account.storage.folderTop": "Alle Ordner",

@@ -773,6 +773,7 @@ export const PT_BR_ACCOUNT: Record<AccountKey, string> = {
   "account.storage.folderChange": "Alterar pasta",
   "account.storage.folderMoves": "Escolher outra pasta não move nada. O que está na pasta antiga continua lá e passa a ser tratado como qualquer outra pasta: chats com um modelo na nuvem e agentes podem ler.",
   "account.storage.elsewhere": "Salvar não move nada. O Diário e os arquivos dos projetos ficam onde estão, e o Noevia passa a procurá-los no novo lugar.",
+  "account.storage.everywhere": "Aqui o Diário não tem uma pasta própria, então o Noevia não consegue distingui-lo dos seus outros arquivos. Ao salvar, todas as cópias vindas de pastas vinculadas saem dos seus projetos, e nenhuma é feita de novo enquanto for assim. Os arquivos no seu armazenamento ficam.",
   "account.storage.forgets": "Ao salvar, o acesso ao armazenamento usado até agora é esquecido. Para voltar a ele, você digita a senha de novo.",
   "account.conn.stDiaryLock": "O bloqueio de leitura do Diário está ativo, então o Noevia não abre nenhum outro servidor agora. Tentar de novo só adianta depois que o bloqueio for removido nas Configurações, em “Chaves para apps”.",
   "account.storage.folderTop": "Todas as pastas",
