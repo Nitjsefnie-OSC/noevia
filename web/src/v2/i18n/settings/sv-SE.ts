@@ -47,6 +47,7 @@ export const SV_SE_SETTINGS: Record<SettingsKey, string> = {
   "settings.theme.showingBefore": "Visar det föregående",
   "settings.theme.modSets": "Din ändring {name} bestämmer färgerna.",
   "settings.theme.modOff": "Färgerna från {name} är av.",
+  "settings.theme.ownOff": "Dina egna färger är av.",
   "settings.ap.themes": "Teman",
   "settings.ap.colors": "Färger",
   "settings.ap.fonts": "Typsnitt",

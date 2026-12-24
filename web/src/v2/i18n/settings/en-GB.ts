@@ -46,6 +46,7 @@ export const EN_GB_SETTINGS = {
   "settings.theme.showingBefore": "Showing the one before",
   "settings.theme.modSets": "Your change {name} sets the colours.",
   "settings.theme.modOff": "The colours of {name} are off.",
+  "settings.theme.ownOff": "Your own colours are off.",
   "settings.ap.themes": "Themes",
   "settings.ap.colors": "Colours",
   "settings.ap.fonts": "Fonts",

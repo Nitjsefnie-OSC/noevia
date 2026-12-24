@@ -41,8 +41,10 @@ export function ThemePicker({ themeState, colors }: { themeState: ReturnType<typ
     setBefore(colors.take());
     setAppearance({ ...appearance, preset, custom: null });
   };
-  const changed = before !== null && (before.preset !== appearance.preset || before.custom !== null || (!!before.modColors && !!colors.off)) && appearance.custom === null;
+  const changed = before !== null && (before.preset !== appearance.preset || before.custom !== null || (!!before.modColors && !!colors.off?.names.length)) && appearance.custom === null;
 
+  // Straight after a pick over own colours the Undo beside Compare gives them back; in every other case this line does.
+  const ownLine = !!colors.off?.own && !(changed && before?.custom);
   const quoted = (names: readonly string[]) => formatList(names.map((n) => `“${n}”`), t.locale);
   const nameOf = (preset: Appearance['preset']) => t(`settings.preset.${preset}` as V2Key);
   // The outline is on the theme you see, the check on the one that is saved.
@@ -54,9 +56,12 @@ export function ThemePicker({ themeState, colors }: { themeState: ReturnType<typ
     <div className="flex flex-col gap-3">
       {/* Both can be so at once: Light switches off the change that sets the page, and another one goes on setting the accent. The way back stays either way. */}
       {colors.setting.length > 0 && <p role="status" data-theme-mod="on" className="text-sm text-fg-muted wrap-anywhere">{t('settings.theme.modSets', { name: quoted(colors.setting) })}</p>}
-      {colors.off && (
+      {colors.off && (colors.off.names.length > 0 || ownLine) && (
         <div role="status" data-theme-mod="off" className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-sm text-fg-muted">
-          <span className="min-w-0 wrap-anywhere">{t('settings.theme.modOff', { name: quoted(colors.off.names) })}</span>
+          <span className="min-w-0 wrap-anywhere">
+            {colors.off.names.length > 0 && t('settings.theme.modOff', { name: quoted(colors.off.names) })}
+            {colors.off.own && <> <span data-own-off="">{t('settings.theme.ownOff')}</span></>}
+          </span>
           <Button type="button" size="sm" variant="ghost" className="pointer-coarse:min-h-touch" data-theme-mod-undo="" onClick={() => { peek(null); setComparing(false); setBefore(null); colors.undo(); }}>
             <RotateCcw aria-hidden strokeWidth={1.75} /> {t('settings.mods.undo')}
           </Button>
@@ -115,7 +120,7 @@ export function ThemePicker({ themeState, colors }: { themeState: ReturnType<typ
             onClick={() => { peek(comparing ? null : before); setComparing(!comparing); }}>
             <ArrowLeftRight aria-hidden strokeWidth={1.75} /> {comparing ? t('settings.theme.show', { name: nameOf(appearance.preset) }) : t('settings.theme.compare')}
           </Button>
-          {!colors.off && <Button type="button" size="sm" variant="ghost" className="pointer-coarse:min-h-touch" onClick={() => { peek(null); setComparing(false); setAppearance({ ...appearance, preset: before.preset, custom: before.custom }); setBefore(null); }}>
+          {!colors.off?.names.length && <Button type="button" size="sm" variant="ghost" className="pointer-coarse:min-h-touch" onClick={() => { peek(null); setComparing(false); setAppearance({ ...appearance, preset: before.preset, custom: before.custom }); setBefore(null); }}>
             <RotateCcw aria-hidden strokeWidth={1.75} /> {t('settings.mods.undo')}
           </Button>}
         </div>

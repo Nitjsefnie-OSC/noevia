@@ -107,10 +107,10 @@ export function AppearancePage({ themeState, modsState, restore, asked = null }:
 
   const editColor = (key: keyof CustomColors, hex: string) => {
     const base = custom ?? current;
-    if (base) { colors.take(); set({ custom: { ...base, [key]: hex } }); }
+    if (base) { colors.take('all', false); set({ custom: { ...base, [key]: hex } }); }
   };
   const pickMode = (choice: ThemeChoice) => {
-    colors.take(true); // a change that sets the page would keep it light or dark
+    colors.take('page'); // a change that sets the page would keep it light or dark
     if (custom) set({ custom: null });
     setTheme(choice);
     setSyncFailed(false);
@@ -163,9 +163,10 @@ export function AppearancePage({ themeState, modsState, restore, asked = null }:
                 <Check className="size-3.5" strokeWidth={2} aria-hidden /> {t('settings.contrast.ok')}
               </span>
             )}
-            <button type="button" data-colors-back="" className="ap-text" onClick={() => set({ custom: null })}><RotateCcw className="size-3.5" strokeWidth={1.75} aria-hidden /> {t('settings.ap.backToTheme')}</button>
+            <button type="button" data-colors-back="" className="ap-text" onClick={() => { colors.take('none'); set({ custom: null }); }}><RotateCcw className="size-3.5" strokeWidth={1.75} aria-hidden /> {t('settings.ap.backToTheme')}</button>
           </div>
-        ) : <p className="text-sm text-fg-muted">{t('settings.ap.colorsHint')}</p>}
+        ) : <p className="text-sm text-fg-muted">{t(colors.off?.own ? 'settings.theme.ownOff' : 'settings.ap.colorsHint')}</p>}
+        {colors.off?.own && <UndoLine name="colors" onUndo={colors.undo} />}
         {restore}
       </>
     ),

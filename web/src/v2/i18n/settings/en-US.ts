@@ -6,6 +6,7 @@ export const EN_US_SETTINGS: Partial<Record<SettingsKey, string>> = {
   "settings.words.colors": "own colors",
   "settings.glass.own": "Off with your own colors",
   "settings.glass.ownNote": "With these colors words on glass would be hard to read, so it is solid.",
+  "settings.theme.ownOff": "Your own colors are off.",
   "settings.ap.colors": "Colors",
   "settings.ap.colorsHint": "Change one and the colors are yours.",
   "settings.theme.modOff": "The colors of {name} are off.",

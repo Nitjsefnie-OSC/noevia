@@ -47,6 +47,7 @@ export const NL_NL_SETTINGS: Record<SettingsKey, string> = {
   "settings.theme.showingBefore": "Toont het vorige thema",
   "settings.theme.modSets": "Je wijziging {name} bepaalt de kleuren.",
   "settings.theme.modOff": "De kleuren van {name} staan uit.",
+  "settings.theme.ownOff": "Je eigen kleuren staan uit.",
   "settings.ap.themes": "Thema’s",
   "settings.ap.colors": "Kleuren",
   "settings.ap.fonts": "Lettertypen",

@@ -47,6 +47,7 @@ export const NB_NO_SETTINGS: Record<SettingsKey, string> = {
   "settings.theme.showingBefore": "Viser det forrige",
   "settings.theme.modSets": "Endringen din {name} bestemmer fargene.",
   "settings.theme.modOff": "Fargene til {name} er av.",
+  "settings.theme.ownOff": "Dine egne farger er av.",
   "settings.ap.themes": "Temaer",
   "settings.ap.colors": "Farger",
   "settings.ap.fonts": "Skrifter",

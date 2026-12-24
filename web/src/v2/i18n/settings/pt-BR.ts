@@ -47,6 +47,7 @@ export const PT_BR_SETTINGS: Record<SettingsKey, string> = {
   "settings.theme.showingBefore": "Mostrando o anterior",
   "settings.theme.modSets": "Sua mudança {name} define as cores.",
   "settings.theme.modOff": "As cores de {name} estão desativadas.",
+  "settings.theme.ownOff": "Suas próprias cores estão desativadas.",
   "settings.ap.themes": "Temas",
   "settings.ap.colors": "Cores",
   "settings.ap.fonts": "Fontes",
