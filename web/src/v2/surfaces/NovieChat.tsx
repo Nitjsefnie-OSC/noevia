@@ -1,21 +1,20 @@
-// The Agents tab as a plain chat with Novie (`#/agents` for the one account whose switch is on). Her answers go through the chat's own safe renderer; what
+// Noevia's start page where it is Novie's (`#/agents`): the talk with her, and nothing before it. Her answers go through the chat's own safe renderer; what
 // she asks to run is shown as plain text, by this app, from the real command.
 import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { ArrowDown, ArrowUp, KeyRound, Square } from 'lucide-react';
 import { ApprovalCard, ApproveButton, DenyButton } from '../components/ApprovalCard';
-import { NoeviaMark } from '../components/NoeviaMark';
-import { StatusDot } from '../components/StatusDot';
 import { Button } from '../components/ui/button';
 import { Textarea } from '../components/ui/textarea';
 import { SessionContext } from '../data/session';
 import { useIsMobile } from '../lib/use-mobile';
-import { useNovieTab, type Card, type Code, type Line, type NovieState, type NovieTab } from '../data/novie-tab';
+import { useNovieTab, type Card, type Code, type Failed, type Line, type NovieState, type NovieTab } from '../data/novie-tab';
+import { AgentStopSection } from '../shell/Rail';
 import { SurfaceLayout } from '../shell/SurfaceLayout';
 import { MarkdownPreview } from '../../shared/markdown-preview';
 import { composerKeyAction, useAccountPreferences } from '../../shared/user-preferences';
 import { showDirectionControls } from '../../shared/visible-controls';
-import { useT } from '../i18n';
-import { formatClock, formatDay, formatLongDay } from '../i18n/format';
+import { activeLocale, useT } from '../i18n';
+import { formatDay, formatLongDay, formatTime } from '../i18n/format';
 import '../i18n/common';
 import '../i18n/novie';
 import './novie-chat.css';
@@ -23,8 +22,9 @@ import './novie-chat.css';
 const WHY = {
   bad_request: 'novie.why.wrong', door_failed: 'novie.why.wrong', not_found: 'novie.why.wrong', already_sent: 'novie.why.wrong', too_large: 'novie.why.tooLarge', locked: 'novie.why.locked',
   touch_refused: 'novie.why.refused', challenge_over: 'novie.why.late', approval_over: 'novie.why.over', too_many: 'novie.why.tooMany', away: 'novie.why.away', lost: 'novie.why.lost',
-  update: 'novie.why.update', cancelled: 'novie.why.cancelled', no_passkey: 'novie.why.noPasskey',
+  update: 'novie.why.update', cancelled: 'novie.why.cancelled', no_passkey: 'novie.why.noPasskey', not_now: 'novie.why.cancelled',
 } as const satisfies Record<Code, string>;
+const FAILED = { kept: 'novie.failed.kept', back: 'novie.failed.back', silent: 'novie.failed.silent', away: 'novie.failed.away', gone: 'novie.failed.gone', model: 'novie.failed.model', too_long: 'novie.failed.tooLong', door: 'novie.failed', failed: 'novie.failed' } as const satisfies Record<Failed, string>;
 const OUTCOME = { once: 'novie.over.once', deny: 'novie.over.deny', expired: 'novie.over.expired', stopped: 'novie.over.stopped' } as const;
 
 export function NovieChat({ tab: given }: { tab?: NovieTab }) {
@@ -36,15 +36,18 @@ export function NovieChat({ tab: given }: { tab?: NovieTab }) {
   const line = at === 'locked' ? t('novie.locked') : at === 'checking' ? t('novie.checking')
     : at === 'unreachable' || state.mood === 'away' ? t('novie.away')
     : state.live?.lost ? t('novie.noLine') : state.card ? t('novie.waitsForYou')
+    : state.live && !state.live.run && !state.live.asleepUntil ? t('novie.sending')
     : state.live && !state.live.asleepUntil ? t('novie.answering')
-    : state.mood === 'asleep' && state.wakes ? t(isMobile ? 'novie.asleepShort' : 'novie.asleepUntil', { time: formatClock(new Date(state.wakes)) })
-    : t('novie.here');
-  const dot = at === 'open' && state.mood !== 'away' ? (state.mood === 'asleep' || state.live?.lost ? 'idle' : state.card ? 'waiting' : state.live ? 'running' : 'connected') : 'idle';
-  const how = <><span aria-hidden className="contents"><StatusDot state={dot} /></span>{line}</>;
+    : state.mood === 'asleep' && state.wakes ? t('novie.asleepShort', { time: formatTime(new Date(state.wakes)) })
+    : state.mood === 'asleep' ? t('novie.asleep') : t('novie.here');
+  // Locked, the page says it itself.
+  const how = at === 'locked' ? null : <small>{line}</small>;
   return (
-    <SurfaceLayout bare ownHeading title={isMobile ? <span className="nt-bar"><b>Novie</b><small>{how}</small></span> : 'Novie'}>
+    <SurfaceLayout bare ownHeading calm title={isMobile ? <span className="nt-bar"><b>Novie</b>{how}</span> : 'Novie'}>
       <section className="nt" data-novie-tab={at} data-asks={state.card ? '' : undefined} aria-label="Novie">
-        {isMobile ? <h1 className="sr-only">Novie</h1> : <header className="nt-head"><NoeviaMark className="size-5" /><h1>Novie</h1><p>{how}</p></header>}
+        {isMobile ? <h1 className="sr-only">Novie</h1> : <header className="nt-bar"><h1>Novie</h1>{how}</header>}
+        {/* The quiet place under her name. */}
+        <div className="nt-sky" aria-hidden />
         <p role="status" className="sr-only">{line}</p>
         {at === 'checking' ? null
           : at === 'locked' ? <Locked state={state} tab={tab} />
@@ -55,8 +58,8 @@ export function NovieChat({ tab: given }: { tab?: NovieTab }) {
   );
 }
 
-function Middle({ title, children }: { title: string; children: ReactNode }) {
-  return <div className="nt-middle"><NoeviaMark className="size-10" /><h2>{title}</h2>{children}</div>;
+function Middle({ title, children }: { title?: string; children: ReactNode }) {
+  return <div className="nt-middle">{title && <h2>{title}</h2>}{children}</div>;
 }
 
 /** One button. The sentence about a finger asked for out of nowhere is there until he has unlocked once. */
@@ -65,9 +68,9 @@ function Locked({ state, tab }: { state: NovieState; tab: NovieTab }) {
   const [first] = useState(() => !tab.heard());
   return (
     <div className="nt-scroll">
-      <Middle title={t('novie.lock.title')}>
-        <p>{t('novie.lock.body')}</p>
-        {first && <p className="nt-heard" data-novie-first="">{t('novie.lock.first')}</p>}
+      <Middle>
+        <p role="status" className="nt-one">{t(state.unlocking ? 'novie.lock.now' : 'novie.lock.body')}</p>
+        {first && <p className="nt-heard" data-novie-first="">{t(tab.asks === 'opening' ? 'novie.lock.firstOpening' : 'novie.lock.first')}</p>}
         <Button type="button" variant="brand" className="pointer-coarse:min-h-touch" data-novie-unlock="" disabled={state.unlocking} onClick={() => void tab.unlock()}>
           <KeyRound aria-hidden /> {t(state.unlocking ? 'novie.lock.waiting' : 'novie.lock.button')}
         </Button>
@@ -76,6 +79,8 @@ function Locked({ state, tab }: { state: NovieState; tab: NovieTab }) {
         {state.card && <Ask key={state.card.request} card={state.card} state={state} tab={tab} locked />}
         {state.live?.run && <Button type="button" variant="secondary" className="pointer-coarse:min-h-touch" disabled={state.live.stopping} onClick={() => void tab.stop()}><Square aria-hidden className="fill-current" /> {t(state.live.stopping ? 'novie.stopping' : 'novie.stop')}</Button>}
       </Middle>
+      {/* While she is locked there is no menu; what stops the old tasks needs no unlock. */}
+      <div className="nt-stop"><AgentStopSection collapsed={false} /></div>
     </div>
   );
 }
@@ -102,10 +107,14 @@ function Talk({ state, tab, name }: { state: NovieState; tab: NovieTab; name: st
   const atEnd = useRef(true);
   const height = useRef<number | null>(null);
   const asked = useRef<string | null>(null);
-  const { lines, live, card } = state;
-  const days = useMemo(() => lines.map((_, i) => dayBefore(lines, i)), [lines]);
+  const followed = useRef(state.sent);
+  const top = useRef(0);
+  const { lines, live, card, sent } = state;
+  const days = useMemo(() => lines.map((_, i) => whenBefore(lines, i)), [lines]);
   const last = lines[lines.length - 1];
   const newest = last?.id;
+  /** Asleep before she has begun with it: it is kept for her. (Found again, nobody knows whether she had: Doing says it.) */
+  const asleep = live && !live.lost && live.began === false ? live.asleepUntil : null;
   // Something new, or a question of hers, that is not in view: said so above the box, with a way there.
   const [below, setBelow] = useState<'question' | 'new' | null>(null);
   const fresh = useRef(false);
@@ -117,10 +126,16 @@ function Talk({ state, tab, name }: { state: NovieState; tab: NovieTab; name: st
     // Also without a scroll: an answered question goes and leaves the page shorter.
     if (stillBelow(el) < 48) atEnd.current = true;
     if (atEnd.current) fresh.current = false;
+    top.current = el.scrollTop;
     const ask = el.querySelector('[data-novie-ask]')?.getBoundingClientRect(), view = el.getBoundingClientRect();
     const hidden = !!ask && (ask.top > view.bottom - 48 || ask.bottom < view.top + 48);
     setBelow(hidden ? 'question' : fresh.current ? 'new' : null);
   }, []);
+  // He has moved up and the browser has not said so yet: her next word must not take him back.
+  useLayoutEffect(() => {
+    const el = scroll.current;
+    if (el && el.scrollTop < top.current - 1 && stillBelow(el) >= 48) atEnd.current = false;
+  });
   // Before the next one, which may move the page: what counts is where he was when it came.
   useLayoutEffect(() => {
     if (started.current && !atEnd.current) fresh.current = true;
@@ -132,14 +147,16 @@ function Talk({ state, tab, name }: { state: NovieState; tab: NovieTab; name: st
     if (!el) return;
     if (height.current !== null) { el.scrollTop += el.scrollHeight - height.current; height.current = null; return; }
     if (card) { // once for each question: he may be reading its end
-      const top = asked.current === card.request ? null : el.querySelector<HTMLElement>('[data-novie-ask]');
+      const ask = asked.current === card.request ? null : el.querySelector<HTMLElement>('[data-novie-ask]');
       asked.current = card.request;
-      if (top && atEnd.current) { el.scrollTop = Math.min(top.offsetTop - 24, el.scrollHeight); atEnd.current = false; }
+      if (ask && atEnd.current) { el.scrollTop = Math.min(ask.offsetTop - 24, el.scrollHeight); atEnd.current = false; }
       return;
     }
-    if (atEnd.current || (last?.kind === 'said' && last.who === 'him' && live && !live.text)) { el.scrollTop = el.scrollHeight; atEnd.current = true; }
-  }, [newest, last, live, card]);
-  useLayoutEffect(lookBelow, [lookBelow, newest, words, card]);
+    const justSent = followed.current !== sent;
+    followed.current = sent;
+    if (atEnd.current || justSent) { el.scrollTop = el.scrollHeight; atEnd.current = true; }
+  }, [newest, last, live, card, sent]);
+  useLayoutEffect(lookBelow, [lookBelow, newest, live, card]);
   const goBelow = () => {
     const el = scroll.current;
     if (!el) return;
@@ -154,10 +171,11 @@ function Talk({ state, tab, name }: { state: NovieState; tab: NovieTab; name: st
         <div className="nt-col">
           {state.older && <Button type="button" variant="ghost" size="sm" className="nt-older pointer-coarse:min-h-touch" disabled={state.loadingOlder} onClick={older}>{t('novie.older')}</Button>}
           {!lines.length && !live && <Hello name={name} />}
-          {lines.map((l, i) => <Said key={l.id} line={l} day={days[i] ?? null} />)}
-          {live && (
-            <article className="nt-her" data-novie-live="" aria-busy="true">
-              <Name />
+          {lines.map((l, i) => <Said key={l.id} line={l} when={days[i] ?? null} />)}
+          {asleep && last?.kind === 'said' && last.who === 'him' && <p className="nt-under" data-novie-kept="">{t('novie.keptUntil', { time: formatTime(new Date(asleep)) })}</p>}
+          {live?.began && last?.kind === 'said' && last.who === 'him' && <p className="nt-under" data-novie-seen="">{t('novie.seen')}</p>}
+          {live && !asleep && (
+            <article aria-label="Novie" className="nt-her" data-novie-live="" aria-busy="true">
               {live.aside && <p className="nt-aside">{live.aside}</p>}
               {live.text && <div dir="auto" className="break-words text-prose text-fg nv-streaming-prose"><MarkdownPreview text={live.text} autolink /></div>}
               <Doing state={state} />
@@ -174,14 +192,11 @@ function Talk({ state, tab, name }: { state: NovieState; tab: NovieTab; name: st
   );
 }
 
-const Name = ({ at }: { at?: string }) => <p className="nt-name"><NoeviaMark className="size-4" /><b>Novie</b>{at && <time dateTime={at}>{formatClock(new Date(at))}</time>}</p>;
-
-/** The first time, and whenever there is nothing here: her own hello. */
+/** Nothing has been said yet. The page says so itself: words that she didn't say are not put in her mouth. */
 function Hello({ name }: { name: string }) {
   const t = useT();
   return (
     <article className="nt-her" data-novie-hello="">
-      <Name />
       <h2 className="font-display font-display-greeting nt-hello">{name ? t('novie.hello.title', { name }) : t('novie.hello.titleNoName')}</h2>
       <p className="text-prose text-fg">{t('novie.hello.body')}</p>
     </article>
@@ -194,7 +209,7 @@ function Doing({ state }: { state: NovieState }) {
   const live = state.live!;
   const words = live.stopping ? t('novie.stopping')
     : live.lost ? t('novie.lostAnswer')
-    : live.asleepUntil ? t('novie.keptUntil', { time: formatClock(new Date(live.asleepUntil)) })
+    : live.asleepUntil ? t(live.began ? 'novie.goesOnAt' : 'novie.foundAsleep', { time: formatTime(new Date(live.asleepUntil)) })
     : state.card ? t('novie.waitsForYou')
     : live.tool ? t('novie.uses', { name: live.tool.replaceAll('_', ' ') })
     : live.run && !live.attached ? t('novie.stillAnswering')
@@ -202,30 +217,35 @@ function Doing({ state }: { state: NovieState }) {
   return words ? <p className="nt-doing">{!live.asleepUntil && !live.lost && !state.card && <i aria-hidden />}{words}</p> : null;
 }
 
-const dayBefore = (lines: Line[], i: number): string | null => {
+const PAUSE = 30 * 60_000;
+/** "Yesterday, 7:50 PM", where a new day or a longer pause begins. */
+function whenBefore(lines: Line[], i: number): string | null {
   const line = lines[i]!;
   if (line.kind !== 'said') return null;
-  const at = new Date(line.at), day = formatDay(at), words = formatLongDay(at, at.getFullYear() !== new Date().getFullYear());
-  for (let j = i - 1; j >= 0; j -= 1) { const l = lines[j]!; if (l.kind === 'said') return formatDay(new Date(l.at)) === day ? null : words; }
-  return words;
-};
+  const before = lines.slice(0, i).reverse().find((l) => l.kind === 'said');
+  const at = new Date(line.at);
+  if (before && formatDay(new Date(before.at)) === formatDay(at) && at.getTime() - Date.parse(before.at) < PAUSE) return null;
+  const midnight = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const ago = Math.round((midnight(new Date()) - midnight(at)) / 86_400_000);
+  const day = ago === 0 || ago === 1 ? new Intl.RelativeTimeFormat(activeLocale(), { numeric: 'auto' }).format(-ago, 'day') : formatLongDay(at, at.getFullYear() !== new Date().getFullYear());
+  return `${day[0]!.toLocaleUpperCase(activeLocale())}${day.slice(1)}, ${formatTime(at)}`;
+}
 
 /** Drawn once: a long talk is not drawn again for every letter he types or every piece of her answer. */
-const Said = memo(function Said({ line, day }: { line: Line; day: string | null }) {
+const Said = memo(function Said({ line, when }: { line: Line; when: string | null }) {
   const t = useT();
   if (line.kind === 'answered') return <p className="nt-over" data-novie-answered={line.outcome}>{t(OUTCOME[line.outcome])}</p>;
   const more = [line.cut && t('novie.cut'), line.pictures > 0 && t.plural('novie.pictures', line.pictures)].filter(Boolean).join(' ');
   return (
     <>
-      {day && <p className="nt-day">{day}</p>}
+      {when && <p className="nt-day"><time dateTime={line.at}>{when}</time></p>}
       {line.who === 'him'
         ? <div dir="auto" data-novie-him="" className="msg-u forced-outline whitespace-pre-wrap break-words">{line.text}</div>
         : (
-          <article className="nt-her" data-novie-said={line.result ?? 'completed'}>
-            <Name at={line.at} />
+          <article aria-label="Novie" className="nt-her" data-novie-said={line.result ?? 'completed'}>
             {line.text && <div dir="auto" className="break-words text-prose text-fg"><MarkdownPreview text={line.text} autolink /></div>}
             {line.result === 'stopped' && <p className="nt-over">{t('novie.stopped')}</p>}
-            {line.result === 'failed' && <p className="nt-over" role="alert">{t('novie.failed')}</p>}
+            {line.result === 'failed' && <p className="nt-over" role="alert" data-novie-failed={line.why}>{t(FAILED[line.why ?? 'failed'])}</p>}
           </article>
         )}
       {more && <p className="nt-over">{more}</p>}
@@ -290,12 +310,18 @@ function Box({ state, tab }: { state: NovieState; tab: NovieTab }) {
   const t = useT();
   const { sendKey } = useAccountPreferences();
   const { draft, live, note } = state;
+  // On a computer the box is ready to write in; on a phone that would push the keyboard into view.
+  const box = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => {
+    if (window.matchMedia?.('(hover: hover) and (pointer: fine)').matches && (!document.activeElement || document.activeElement === document.body)) box.current?.focus({ preventScroll: true });
+  }, []);
   const minutes = note?.retryAfter ? Math.max(1, Math.ceil(note.retryAfter / 60)) : 0;
   return (
     <div className="nt-box">
       <p role="alert" className="nt-note" data-novie-note={note?.code}>{note && <>{t(WHY[note.code])} {minutes > 0 && note.code === 'too_many' && t.plural('novie.why.inMinutes', minutes)} {note.cameBack && t('novie.why.kept')}</>}</p>
       <form className="composer forced-outline" onSubmit={(e) => { e.preventDefault(); void tab.send(); }}>
         <Textarea
+          ref={box}
           rows={1} autoComplete="off" value={draft} placeholder={t('novie.box.placeholder')} aria-label={t('novie.box.placeholder')} data-novie-box=""
           className="max-h-96 max-md:max-h-composer-mobile max-md:overflow-y-auto px-0.5"
           onChange={(e) => tab.type(e.target.value)}

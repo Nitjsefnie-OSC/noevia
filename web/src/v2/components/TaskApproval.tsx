@@ -1,3 +1,4 @@
+import { useRef } from 'react';
 import { Button } from './ui/button';
 import { AllowMoreButton, ApprovalCard, ApproveButton, DenyButton, WholeText } from './ApprovalCard';
 import { showDirectionControls } from '../../shared/visible-controls';
@@ -6,29 +7,18 @@ import { KNOWN_ACTIONS, actionLabel, hasStandingAnswer, isNoChange } from '../li
 import '../i18n/common';
 import '../i18n/projects';
 import { useT } from '../i18n';
-import { acceptLabel, isPipelineCard, planView } from '../lib/pipeline-model';
+import { isPipelineCard, planView } from '../lib/pipeline-model';
+import { actionLines, isWhole } from '../lib/question-model';
+import { ActionCode } from './ActionCode';
 import { AcceptSummary, AcceptWhat, ReviewVerdict } from './PipelineCards';
+import { useSeen } from './use-seen';
 
 const hasDetails = (a: unknown) => a !== null && a !== undefined && !(typeof a === 'object' && Object.keys(a as object).length === 0);
 export type Decide = (decision: 'approve' | 'approve_all' | 'deny', approvalId: string) => void;
-const SHOWN_PATHS = 5;
-
-/** The files the action would touch, as the server classified them (`paths`). Long lists show the first few and a count. */
-function TargetFiles({ paths }: { paths: string[] }) {
-  const t = useT();
-  return (
-    <div role="group" aria-label={t('projects.approval.files')} data-approval-files className="flex min-w-0 flex-col gap-1">
-      <p className="text-xs font-medium text-fg-muted">{t('projects.approval.files')}</p>
-      <ul className="flex min-w-0 flex-col gap-0.5">{paths.slice(0, SHOWN_PATHS).map((p, i) => <li key={`${i}:${p}`} className="break-all font-mono text-xs">{showDirectionControls(p)}</li>)}</ul>
-      {paths.length > SHOWN_PATHS && <p className="text-xs text-fg-muted">{t('projects.approval.morePaths', { n: paths.length - SHOWN_PATHS })}</p>}
-    </div>
-  );
-}
-
 /** What each answer does, in the code harness's own terms: Allow once runs this action; Allow for this task (not offered for a delete or a
  *  push) lets later actions of the same kind run until the task ends; Decline does not run it; no answer in time does not run it either.
  *  The request carries no expiry time, so none is shown. */
-function AnswerScope({ standing }: { standing: boolean }) {
+export function AnswerScope({ standing }: { standing: boolean }) {
   const t = useT();
   const row = (term: string, text: string) => (
     <div className="flex flex-col"><dt className="font-medium text-fg">{term}</dt><dd className="text-fg-muted">{text}</dd></div>
@@ -47,7 +37,7 @@ function AnswerScope({ standing }: { standing: boolean }) {
 }
 
 /** The plan a planner proposes, to read before anything runs. */
-function PlanApproval({ approval }: { approval: CodeApproval }) {
+export function PlanApproval({ approval }: { approval: CodeApproval }) {
   const t = useT();
   const plan = planView(approval.plan) ?? planView(approval.arguments);
   if (!plan) return null;
@@ -61,9 +51,11 @@ function PlanApproval({ approval }: { approval: CodeApproval }) {
 }
 
 /** What the task asks permission for, with the answers classic offers: Allow once, Decline and (where it applies) Allow for this task. A finished,
- *  reviewed change and a proposed plan have their own cards. The click answers the card that is on screen, by its id. */
-/** Without `onDecide` the card is read-only (a member reading their project's task): the same words and verdict, no answer buttons, no hint about answering. */
-export function TaskApproval({ approval, busy, onDecide }: { approval: CodeApproval; busy: boolean; onDecide?: Decide }) {
+ *  reviewed change and a proposed plan have their own cards. The click answers the card that is on screen, by its id.
+ *  The rule is the Code tab's, from the same function: an answer that allows is there only when the whole action is on the card, and works once its end was in view.
+ *  Otherwise it can be declined here, and `onOpen` leads to the task in Code.
+ *  Without `onDecide` the card is read-only (a member reading their project's task): the same words and verdict, no answer buttons, no hint about answering. */
+export function TaskApproval({ approval, busy, onDecide, onOpen }: { approval: CodeApproval; busy: boolean; onDecide?: Decide; onOpen?: () => void }) {
   const t = useT();
   const id = approval.id; // bound to the card on screen, so a click answers this card and no later one
   const label = KNOWN_ACTIONS.has(approval.action) ? actionLabel(approval.action) : t('projects.approval.permission');
@@ -72,19 +64,24 @@ export function TaskApproval({ approval, busy, onDecide }: { approval: CodeAppro
   const noChange = review && isNoChange(approval);
   const pipeline = review && isPipelineCard(approval);
   const permission = !review && !plan;
-  const paths = Array.isArray(approval.paths) ? approval.paths.filter((p) => typeof p === 'string' && p !== '') : [];
+  // A finished change is named here by its commits; its lines stand only in Code, so only there it is accepted (Security, #4628). A plan stands here whole.
+  const allow = isWhole(approval) && !review;
+  const end = useRef<HTMLSpanElement>(null);
+  const seen = useSeen(noChange ? '' : id, end);
+  const shut = busy || seen !== 'seen';
   const more = approval.title && approval.title !== label && (!approval.command || approval.title.trim() !== approval.command.trim()) && !review && !plan;
   const standing = hasStandingAnswer(approval);
-  const note = !onDecide || noChange ? null : review ? t('projects.approval.advice') : !plan && !standing ? t('projects.approval.everyTime') : null;
+  const note = !onDecide || noChange ? null : review ? t('projects.approval.acceptInCode') : !allow ? t('projects.code.q.notWhole') : !plan && !standing ? t('projects.approval.everyTime') : null;
   return (
     <ApprovalCard role="group" aria-label={review ? t('projects.action.review_change') : plan ? t('projects.action.approve_plan') : t('projects.approval.asking')}
       open={!noChange} title={<>{label}{more ? ` — ${showDirectionControls(approval.title)}` : ''}</>} note={note}
       actions={!onDecide ? null : noChange
         ? <Button size="sm" variant="brand" disabled={busy} onClick={() => onDecide('deny', id)}>{t('common.close')}</Button>
         : <>
-            <ApproveButton disabled={busy} onClick={() => onDecide('approve', id)}>{review ? acceptLabel(approval) : plan ? t('projects.action.approve_plan') : t('projects.approval.allowOnce')}</ApproveButton>
+            {allow && <ApproveButton disabled={shut} onClick={() => onDecide('approve', id)}>{plan ? t('projects.action.approve_plan') : t('projects.approval.allowOnce')}</ApproveButton>}
             <DenyButton disabled={busy} onClick={() => onDecide('deny', id)}>{t('projects.approval.decline')}</DenyButton>
-            {standing && <AllowMoreButton disabled={busy} onClick={() => onDecide('approve_all', id)}>{t('projects.approval.allowTask')}</AllowMoreButton>}
+            {allow && standing && <AllowMoreButton disabled={shut} onClick={() => onDecide('approve_all', id)}>{t('projects.approval.allowTask')}</AllowMoreButton>}
+            {onOpen && !allow && <Button type="button" size="sm" variant="ghost" className="pointer-coarse:min-h-touch" onClick={onOpen}>{t('projects.code.openInCode')}</Button>}
           </>}>
       {review && !noChange && approval.review && <ReviewVerdict review={approval.review} />}
       {review && !noChange && !approval.review && !pipeline && <p className="text-fg-muted">{t('projects.pipe.notReviewed')}</p>}
@@ -92,14 +89,17 @@ export function TaskApproval({ approval, busy, onDecide }: { approval: CodeAppro
       {review && <AcceptSummary approval={approval} />}
       {plan && <PlanApproval approval={approval} />}
       {approval.reason && !noChange && <p className="break-words text-fg-muted">{approval.reason}</p>}
-      {approval.command && <WholeText label={t('projects.approval.command')} text={approval.command} />}
-      {permission && paths.length > 0 && <TargetFiles paths={paths} />}
-      {approval.diff && <WholeText label={t('projects.approval.changesTo', { path: approval.diff.path })} text={approval.diff.newText ?? ''} />}
-      {hasDetails(approval.arguments) && !noChange && (pipeline || plan || Boolean(approval.command)
-        ? <details className="text-xs"><summary className="cursor-pointer text-fg-muted">{t('projects.approval.details')}</summary><WholeText label={t('projects.approval.details')} text={JSON.stringify(approval.arguments, null, 2)} /></details>
-        : <WholeText label={t('projects.approval.details')} text={JSON.stringify(approval.arguments, null, 2)} />)}
+      {permission ? <ActionCode approval={approval} /> : <>
+        {approval.command && <WholeText label={t('projects.approval.command')} text={approval.command} />}
+        {approval.diff && <WholeText label={t('projects.approval.changesTo', { path: approval.diff.path })} text={approval.diff.newText ?? ''} />}
+        {hasDetails(approval.arguments) && !noChange && (pipeline || plan || Boolean(approval.command)
+          ? <details className="text-xs"><summary className="cursor-pointer text-fg-muted">{t('projects.approval.details')}</summary><WholeText label={t('projects.approval.details')} text={JSON.stringify(approval.arguments, null, 2)} /></details>
+          : <WholeText label={t('projects.approval.details')} text={JSON.stringify(approval.arguments, null, 2)} />)}
+      </>}
       {noChange && <p className="text-fg-muted">{t('projects.approval.noChange')}</p>}
-      {onDecide && permission && !noChange && <AnswerScope standing={standing} />}
+      {!noChange && <span ref={end} data-action-end="" aria-hidden="true" className="code-end-mark" />}
+      {onDecide && permission && allow && <AnswerScope standing={standing} />}
+      {onDecide && allow && seen === 'below' && <Button type="button" size="sm" variant="ghost" data-question-more="" className="self-start pointer-coarse:min-h-touch" onClick={() => end.current?.scrollIntoView({ block: 'center' })}>{t.plural('projects.code.q.goesOn', actionLines(approval))}</Button>}
     </ApprovalCard>
   );
 }

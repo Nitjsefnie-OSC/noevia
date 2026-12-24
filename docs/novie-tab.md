@@ -1,4 +1,20 @@
-# The Agents tab as a chat with Novie
+# The talk with Novie
+
+## Noevia opens on her
+
+`novieTab` in `GET /api/features` decides everything (`web/src/v2/shell/novie-home.ts`): with it, Noevia
+opens on `#/agents`, the phone's bar is Diary, Chat, Novie, Code, Settings, and her menu holds only what
+is hers plus one row for the old tasks. Without it nothing changes. What the browser remembers only keeps
+places free until the server has answered. A question that failed is no answer: nothing is
+remembered, and it is asked again.
+
+**Unlocking.** "Noevia asks for your finger or face once when you open it, to unlock Novie. If it asks any
+other time and you didn’t just press something, press Deny." The page asks by itself only right after it
+was loaded, in view and with the focus, when her door said "not unlocked" and no question of hers waits.
+After a No nothing asks by itself for an hour (a note in the browser). Otherwise there is the button.
+`UNLOCK_ASKS` in `web/src/v2/data/novie-tab.ts` turns it off (`press`). "Allow once" always needs a press.
+
+# The tab as a chat with her
 
 For one account, the Agents tab is a plain chat with Novie. Off by default. With the switch off the
 tab is the same as before, and for every other account the addresses below answer like ones that
@@ -49,12 +65,32 @@ door reads her answer to the end.
 A message whose fate is unknown goes back into the box under the same `message_id`, so sending it
 again can never say it twice.
 
+## When an answer fails, and what she is doing
+
+`reply` with `result` `failed` carries a `code`:
+
+| `code` | The page |
+|---|---|
+| `kept` | She has the message and answers later. The page never offers to send it again, keeps it in its place and looks every 30 seconds, for an hour, until her answer is in the history |
+| `away` | The line to her broke; she may have it. The page looks into the history first, then for about four minutes. Only after that it says that he can ask again |
+| `limit` | She stopped at her step limit and `text` is her own summary. Shown as her answer; no offer to send again |
+| `model`, `too_long`, `door`, `failed` | Says what happened, and that he can ask again |
+
+A code this version doesn't know, or none (an older door), counts as `failed`. `asleep` in the middle of an
+answer says that she goes on when she wakes.
+
+`step` events say what she is doing. The server passes on `step`, `kind`, `title`, `detail`, `since` and
+`state` and nothing else: `kind` from a closed list (an unknown one becomes `tool`), `title` and `detail` as
+one plain line of at most 40 and 60 characters without invisible signs. A step that can't be read is left out
+and the answer goes on. `status` and `history` have no steps, and the log has none. The page does not show
+them yet.
+
 ## What is kept
 
 Nothing of what is said: no database, chat list, title, search index, notification or export. Every
 answer is `no-store`. A log line is `[novie-tab]`, the kind of request, one word for how it went, and
-milliseconds. In the browser the chat lives in the page's memory; the one thing stored is that the
-note about the passkey was read. A sign-out, a session that is gone or another account in the browser
+milliseconds. In the browser the chat lives in the page's memory; what is stored is that the note about
+the passkey was read, and when unlocking last came to nothing. A sign-out, a session that is gone or another account in the browser
 empties it, and an answer that still runs is no longer read by that page.
 
 The text travels to the browser the same way as the rest of the app, so through your proxy or tunnel

@@ -68,16 +68,16 @@ test('a waiting turn says its place and wait, the place moves, a model switch is
     await send(d, 'hi');
     assert.equal(line(d), null, 'no queue words before the router says anything');
     await feed(d, s, { type: 'queue', state: 'queued', position: 2, etaS: 40 });
-    assert.equal(line(d).textContent, 'Waiting in line — #2, about 40 s');
+    assert.equal(line(d).textContent, 'One chat is in line before yours. About 40 s.');
     assert.equal(line(d).getAttribute('data-queue'), 'queued');
     await feed(d, s, { type: 'queue', state: 'queued', position: 1, etaS: 18 });
-    assert.equal(line(d).textContent, 'Waiting in line — #1, about 18 s');
+    assert.equal(line(d).textContent, 'You\'re next. About 18 s.');
     await feed(d, s, { type: 'queue', state: 'swapping', position: 1, etaS: 38 });
     assert.equal(line(d).textContent, 'Switching model, about 38 s — #1 in line');
     await feed(d, s, { type: 'queue', state: 'queued', position: 4 });
-    assert.equal(line(d).textContent, 'Waiting in line — #4', 'no wait given: no wait invented');
+    assert.equal(line(d).textContent, '3 chats are in line before yours.', 'no wait given: no wait invented');
     await feed(d, s, { type: 'queue', position: 0 });
-    assert.equal(line(d).textContent, 'Waiting in line — #4', 'an event with no place changes nothing');
+    assert.equal(line(d).textContent, '3 chats are in line before yours.', 'an event with no place changes nothing');
     await feed(d, s, { type: 'delta', text: 'Hello.' });
     assert.equal(line(d), null, 'the first token ends the waiting words');
     assert.match(d.text(), /Hello\./);
@@ -91,10 +91,10 @@ test('the older waitingForModel status is worded in the language with its place 
     await send(d, 'hi');
     await feed(d, s, { type: 'status', text: 'Waiting for another chat to finish with the local model…', id: 'waitingForModel', detail: { model: 'Some model', position: 2, waitedSeconds: 12 } });
     const p = d.q('[role="status"]:not([data-ai-busy])');
-    assert.match(d.text(), /Waiting in line — #2 Waited 12 s so far\./);
+    assert.match(d.text(), /One chat is in line before yours\. Waited 12 s so far\./);
     await feed(d, s, { type: 'status', text: 'Preparing the answer…', id: 'preparing' });
     assert.match(d.text(), /Preparing the answer…/, 'any other status keeps the server\'s own line');
-    assert.doesNotMatch(d.text(), /Waiting in line/);
+    assert.doesNotMatch(d.text(), /in line before yours/);
     s.end();
     void p;
   });
@@ -153,7 +153,7 @@ test('the line writes no model names, respects reduced motion, and the German wo
   const { translate, whenReady } = await server.ssrLoadModule('/src/v2/i18n/registry.ts');
   await whenReady('de-DE', 30000);
   const de = (key, params) => translate('de-DE', key, params);
-  assert.match(queueLine(de, { state: 'queued', position: 2, etaS: 40 }), /Warteschlange.*2.*40 s/);
+  assert.match(queueLine(de, { state: 'queued', position: 2, etaS: 40 }), /^Ein Chat ist noch vor deinem dran\. Etwa 40 s\.$/);
   assert.match(queueLine(de, { state: 'swapping', position: 1, etaS: null }), /Modell wird gewechselt/);
 });
 
@@ -168,9 +168,9 @@ test('a model that has to be loaded says so: the old place in line goes, then th
     assert.equal(line(d).textContent, 'Switching model, about 8 s — #1 in line');
     await feed(d, s, LOADING({ expectedSeconds: 38 }));
     assert.equal(line(d), null, 'the turn has left the line');
-    assert.equal(wait(d, 'loadingModel').textContent, 'Loading synth-chat-27B, usually about 38 s.');
+    assert.equal(wait(d, 'loadingModel').textContent, 'Just waking up. About 38 s, then I\'m all yours.');
     await feed(d, s, LOADING());
-    assert.equal(wait(d, 'loadingModel').textContent, 'Loading synth-chat-27B. The first reply takes a little longer.', 'no wait measured: none invented');
+    assert.equal(wait(d, 'loadingModel').textContent, 'Just waking up. The first answer takes a little longer.', 'no wait measured: none invented');
     await feed(d, s, { type: 'status', id: 'waitingEngine', text: 'Waiting for the engine…', detail: { model: 'synth-chat-27B-Q4_K_M' } });
     assert.equal(wait(d, 'waitingEngine').textContent, 'The engine is busy with another request. Yours goes through as soon as it is free.');
     await feed(d, s, { type: 'status', id: 'modelReady', text: 'The model is ready and is reading your message…' });
@@ -190,7 +190,7 @@ test('once the model has the message, the place in line is gone also without a l
     assert.ok(line(d));
     await feed(d, s, { type: 'queue', state: 'prefill', position: 0, etaS: null });
     assert.equal(line(d), null);
-    assert.match(d.text(), /Waiting for the model…/);
+    assert.match(d.text(), /One moment…/);
     s.end();
   });
 });
