@@ -304,8 +304,10 @@ gno() { gbc; check "$1" '[ $rc = 1 ] && grep -q "pre-run script must be" <<<"$ou
 conf "$HOMES" "$LIVE_INCL"; cset '.preRunScript = "'"$G/backup-guard.sh"'"'
 gset OPS_STATE=/x "OPS_NEXT_PRERUN=$ENTRY" OPS_NEXT_POSTRUN=/y; gbc
 check "the backup guard that calls the entry: ok" '[ $rc = 0 ] && grep -qx "cli-homes: backup_check=ok" <<<"$out"'
-bc CLI_HOMES_ROOT_UID="$(id -u)"
-check "another script in its place is refused, whatever its settings say" '[ $rc = 1 ] && grep -q "pre-run script must be" <<<"$out"'
+cp -p "$G/backup-guard.sh" "$G/other.sh"; cset '.preRunScript = "'"$G/other.sh"'"'; gbc
+check "another script next to it is refused, whatever the settings there say" '[ $rc = 1 ] && grep -q "pre-run script must be" <<<"$out"'
+cset '.preRunScript = "'"$G/backup-guard.sh"'"'; bc CLI_HOMES_ROOT_UID="$(id -u)"
+check "a guard at another path than the known one is refused" '[ $rc = 1 ] && grep -q "pre-run script must be" <<<"$out"'
 if [ "$(id -u)" != 4242 ]; then gbc CLI_HOMES_ROOT_UID=4242; check "a guard that is not root's is refused" '[ $rc = 1 ] && grep -q "pre-run script must be" <<<"$out"'; fi
 gset OPS_STATE=/x; gno "a guard that calls nothing is refused"
 gset "#OPS_NEXT_PRERUN=$ENTRY"; gno "a commented-out setting does not count"
