@@ -3,6 +3,7 @@ import { Check, ChevronDown, Search } from 'lucide-react';
 import type { CodeTaskRow } from '../../shared/code/api';
 import { needGroups, refreshCodeTasks, useCodeTasks, type Need } from '../data/code-tasks';
 import { ChoiceSheet } from '../components/ChoiceSheet';
+import { folderOf, foldersHere } from '../data/code-folder';
 import { shortAge } from '../data/workspace';
 import { codePaused, isActiveCode, rowEnd } from '../lib/code-tab-model';
 import { usePref } from '../lib/persist';
@@ -33,8 +34,11 @@ export function CodeList({ surface, onNavigate }: { surface: Surface | null; onN
   const [picking, setPicking] = useState(false);
   const names = useMemo(() => [...new Map(tasks.map((x) => [x.projectId, x.projectName])).entries()].sort((a, b) => a[1].localeCompare(b[1])), [tasks]);
   const chosen = names.some(([id]) => id === only) ? only : '';
+  const here = useMemo(foldersHere, [tasks]); // eslint-disable-line react-hooks/exhaustive-deps -- read again with every new list
+  /** Where the work is, then what it is listed under. Without a known folder only the project. */
+  const place = (x: CodeTaskRow): string => [folderOf(x, here), x.projectName].filter(Boolean).join(' · ');
   const find = words.trim().toLocaleLowerCase();
-  const seen = tasks.filter((x) => (!chosen || x.projectId === chosen) && (!find || `${x.title} ${x.projectName}`.toLocaleLowerCase().includes(find)));
+  const seen = tasks.filter((x) => (!chosen || x.projectId === chosen) && (!find || `${x.title} ${place(x)}`.toLocaleLowerCase().includes(find)));
   const isOpen = (x: CodeTaskRow) => surface === 'code' && x.projectId === projectId && x.id === taskId;
   const stands = (x: CodeTaskRow): string => (x.status === 'waiting_approval' ? [t('projects.code.row.waiting'), sinceWords(x.updatedAt)].filter(Boolean).join(' ') : isActiveCode(x) ? t('projects.code.working') : [rowEnd(x.status, ''), shortAge(x.updatedAt)].filter(Boolean).join(' · '));
   const pick = (id: string) => { setOnly(id); setPicking(false); };
@@ -66,7 +70,7 @@ export function CodeList({ surface, onNavigate }: { surface: Surface | null; onN
             {rows.filter((x, i) => !cut || i < EARLIER || isOpen(x)).map((x) => (
               <button key={x.id} type="button" className="code-row" data-task-id={x.id} aria-current={isOpen(x) ? 'page' : undefined} onClick={() => { goPath('code', x.projectId, x.id); onNavigate?.(); }}>
                 <span className="code-mark-of" aria-hidden="true">{markOf(x.projectName)}</span>
-                <span className="code-row-words"><span dir="auto">{x.title || t('projects.active.codeTask')}</span><span dir="auto">{x.projectName}</span></span>
+                <span className="code-row-words"><span dir="auto">{x.title || t('projects.active.codeTask')}</span><span dir="auto">{place(x)}</span></span>
                 <span className="code-row-end" data-stands={need}>{stands(x)}</span>
               </button>
             ))}

@@ -21,27 +21,33 @@ const Row = ({ name, on, held = false, onPick, ...rest }: { name: string; on: bo
   <button type="button" {...rest} aria-pressed={on} disabled={held} onClick={onPick}><span dir="auto">{name}</span>{on && <Check aria-hidden strokeWidth={1.75} />}</button>
 );
 
-/** What the task works in: a folder registered on this server, under its real name. Chat projects come here once the server can bring one in; until then a project only
- *  says where the task is listed, and is named as that. */
+/** What the task works in: a folder registered on this server, under its real name. Chat projects come here once the server can bring one in, above the folders. Under which
+ *  project the task is listed is not where it works: one quiet line at the end, with a choice of its own. */
 export function FolderChoice({ state, form: f, project, projects, onProject, open, onOpen, big = false }: {
   state: CodeState; form: CodeForm; project: Project; projects: Project[]; onProject: (id: string) => void; open: boolean; onOpen: (open: boolean) => void;
   /** Under the question in the middle of the page, not in the box. */
   big?: boolean;
 }) {
   const t = useT();
+  const [under, setUnder] = useState(false);
+  const show = (o: boolean) => { if (!o) setUnder(false); onOpen(o); };
   if (state.repositories.length === 0) return null;
   const now = f.repository || t('projects.code.start.choose');
   return (
-    <ChoiceSheet title={t('projects.code.start.where')} open={open} onOpen={onOpen} align={big ? 'center' : 'start'}
+    <ChoiceSheet title={t(under ? 'projects.code.start.whichProject' : 'projects.code.start.where')} open={open} onOpen={show} align={big ? 'center' : 'start'}
       trigger={<button type="button" data-code-folder-choice="" data-empty={f.repository ? undefined : ''} className={big ? 'code-where' : 'code-word'} aria-label={`${t('projects.code.start.where')}: ${now}`}>
         <Folder aria-hidden strokeWidth={1.6} /><span dir="auto">{now}</span>{big ? <ChevronRight aria-hidden strokeWidth={1.75} /> : <ChevronDown aria-hidden strokeWidth={1.75} />}</button>}>
-      <Group name={t('projects.code.start.folders')}>
-        {state.repositories.map((r) => <Row key={r.id} data-folder={r.id} name={r.id} on={r.id === f.repository} held={f.held} onPick={() => { f.choose({ repository: r.id }); onOpen(false); }} />)}
-      </Group>
-      {projects.length > 1 && (
-        <Group name={t('projects.code.start.under')}>
-          {projects.map((p) => <Row key={p.id} data-listed-under={p.id} name={p.name} on={p.id === project.id} held={f.held} onPick={() => { onOpen(false); if (p.id !== project.id) onProject(p.id); }} />)}
+      {under ? (
+        <Group titled name={t('projects.code.start.whichProject')}>
+          {projects.map((p) => <Row key={p.id} data-listed-under={p.id} name={p.name} on={p.id === project.id} held={f.held} onPick={() => { if (p.id === project.id) { setUnder(false); return; } show(false); f.takeTo(p.id); onProject(p.id); }} />)}
         </Group>
+      ) : (
+        <>
+          <Group name={t('projects.code.start.folders')}>
+            {state.repositories.map((r) => <Row key={r.id} data-folder={r.id} name={r.id} on={r.id === f.repository} held={f.held} onPick={() => { f.chooseFolder(r.id); show(false); }} />)}
+          </Group>
+          {projects.length > 1 && <button type="button" data-under="" className="choice-more" disabled={f.held} onClick={() => setUnder(true)}><span dir="auto">{t('projects.code.start.under', { project: project.name })}</span><ChevronRight aria-hidden strokeWidth={1.75} /></button>}
+        </>
       )}
     </ChoiceSheet>
   );

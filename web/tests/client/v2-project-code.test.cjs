@@ -81,7 +81,7 @@ test('of several folders none is taken for him: it says so, Send asks for one an
     await d.setValue(d.q(WHAT), 'Do it');
     await d.click(d.button('Start task')); await d.settle(60);
     assert.deepEqual(c.starts, []);
-    assert.deepEqual(d.lines('[data-folder]'), [['api'], ['web']], 'under their real names');
+    assert.deepEqual(d.lines(), [['api'], ['web']], 'the folders under their real names, and nothing else');
     await d.press('web');
     assert.match(d.q('[data-code-folder-choice]').textContent, /web/);
     await d.click(d.button('Start task')); await d.settle(100);
@@ -96,6 +96,19 @@ test('of several folders none is taken for him: it says so, Send asks for one an
   });
 });
 
+test('the folder used last is there for the next task, so it is only write and Send; one the server no longer has is not taken', async () => {
+  const c = codeServer();
+  await openCode(server, { flags: FLAGS, routes: c.routes, folder: '' }, async (d) => {
+    await d.open('folder'); await d.press('web');
+    await d.setValue(d.q(WHAT), 'One'); await d.click(d.button('Start task')); await d.settle(100);
+    c.tasks = [{ ...c.tasks[0], status: 'completed' }]; await d.goTo('#/code/new');
+    assert.match(d.q('[data-code-folder-choice]').textContent, /web/);
+    await d.setValue(d.q(WHAT), 'Two'); await d.click(d.button('Start task')); await d.settle(100);
+    assert.deepEqual(c.starts.map((s) => [s.prompt, s.repository]), [['One', 'web'], ['Two', 'web']]);
+  });
+  await openCode(server, { flags: FLAGS, routes: codeServer().routes, folder: 'gone' }, async (d) => assert.match(d.q('[data-code-folder-choice]').textContent, /Choose a folder/));
+});
+
 test('a task whose folder nobody told this device says nothing of it; a server that says it is believed', async () => {
   await openCode(server, { flags: FLAGS, task: 'q1', routes: codeServer({ tasks: [task({ id: 'q1' })] }).routes }, async (d) => assert.ok(!d.q('[data-code-folder]')));
   await openCode(server, { flags: FLAGS, task: 'q2', routes: codeServer({ tasks: [task({ id: 'q2', folder: { id: 'f1', name: 'Garden plan' } })] }).routes }, async (d) => assert.equal(d.q('[data-code-folder]').textContent, 'Works in Garden plan'));
@@ -104,7 +117,7 @@ test('a task whose folder nobody told this device says nothing of it; a server t
 test('what it may do: one line each with how it is now, the server\'s defaults and nothing more; its button says it in a few words', async () => {
   await openCode(server, { flags: FLAGS, routes: codeServer().routes }, async (d) => {
     await d.open('may');
-    assert.deepEqual(d.lines('[data-may]'), [['Read the repository', 'yes'], ['Edit files', 'asks you first'], ['Run commands', 'never'], ['Reach the network', 'never'], ['Install dependencies', 'never'], ['Delete files', 'never'], ['Push to git', 'never']]);
+    assert.deepEqual(d.lines('[data-may]'), [['Read the files', 'yes'], ['Edit files', 'asks you first'], ['Run commands', 'never'], ['Reach the network', 'never'], ['Install dependencies', 'never'], ['Delete files', 'never'], ['Send changes to git', 'never']]);
     await d.press('Run commands');
     assert.equal(d.q('[data-may="execute_command"]').getAttribute('aria-checked'), 'true');
     assert.equal(may(d), 'Asks before changes');
@@ -189,7 +202,7 @@ test('the last choices are remembered on this device, per project and account; w
   await at({ seed }, async (d) => {
     assert.match(d.q('[data-code-folder-choice]').textContent, /web/);
     await d.open('may');
-    assert.deepEqual(d.lines('[data-may][aria-checked="true"]').map(([n]) => n), ['Read the repository', 'Delete files']);
+    assert.deepEqual(d.lines('[data-may][aria-checked="true"]').map(([n]) => n), ['Read the files', 'Delete files']);
   });
   c.capabilities = ['read_repository', 'edit_file']; c.repositories = [{ id: 'api' }];
   await at({ seed }, async (d) => {

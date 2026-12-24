@@ -41,7 +41,7 @@ function standInView(d, inView = true) {
   const reveal = () => d.act(async () => { for (const o of [...watching]) if (o.el.hasAttribute('data-action-end')) o.cb([{ isIntersecting: true, target: o.el }]); });
   return { reveal, restore: () => { globalThis.IntersectionObserver = before; } };
 }
-/** The Code tab (`#/code/p1[/task]`) for `role`, over the same kind of in-memory server. `folder` is the one chosen before (of the fixture's two; empty: none yet).
+/** The Code tab (`#/code/p1[/task]`) for `role`, over the same kind of in-memory server. `folder` is the one used last (of the fixture's two; empty: none yet).
  *  `button` finds a button by its words or by its name: the box's Start and Stop are pictures. */
 async function openCode(server, { role = 'admin', flags = {}, task = '', routes = () => undefined, folder = 'api', inView = true, seed = () => undefined, hash, projects = [PROJECT] } = {}, fn) {
   const world = { flags };
@@ -54,8 +54,8 @@ async function openCode(server, { role = 'admin', flags = {}, task = '', routes 
     return undefined;
   };
   return withDom(server, { role, hash: hash ?? `#/code/p1${task ? `/${task}` : ''}`, handler }, async (d) => {
-    for (const k of Object.keys({ ...d.w.localStorage })) if (k.includes('codeChoices')) d.w.localStorage.removeItem(k);
-    if (folder) { const { writePref } = await d.ssr('/src/v2/lib/persist.ts'); for (const p of projects) writePref(`codeChoices.u1.${p.id}`, { repository: folder }); }
+    for (const k of Object.keys({ ...d.w.localStorage })) if (/codeChoices|codeFolder|code-new/.test(k)) d.w.localStorage.removeItem(k);
+    if (folder) { const { writePref } = await d.ssr('/src/v2/lib/persist.ts'); writePref('codeFolder.u1', folder); }
     seed(d);
     (await d.ssr('/src/shared/request-cache.ts')).invalidateCached('noevia:features');
     const { POLL } = await d.ssr('/src/v2/lib/poll.ts'); Object.assign(POLL, { baseMs: 25, fastMs: 20, maxMs: 60 });

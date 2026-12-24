@@ -105,8 +105,8 @@ async function mock(p, { oldServer = false, paused = false } = {}) {
       /** What stands behind a word: inside the screen, a finger's height on a phone, no name cut off sideways. */
       const sheet = async (name) => {
         await p.locator('[data-choice-sheet]').waitFor(); await p.waitForTimeout(400); if (name) await shot(name);
-        const m = await p.evaluate(() => { const e = document.querySelector('[data-choice-sheet]'); const r = e.getBoundingClientRect(); return { left: Math.round(r.left), right: Math.round(window.innerWidth - r.right), bottom: Math.round(window.innerHeight - r.bottom), wide: e.scrollWidth - e.clientWidth, low: [...e.querySelectorAll('button, input')].filter((b) => b.getBoundingClientRect().height < 43.5).length }; });
-        check(m.left >= 0 && m.right >= 0 && m.bottom >= 0 && m.wide <= 0 && (!phone || m.low === 0), `${at} ${name || 'sheet'}: whole and big enough (${JSON.stringify(m)})`);
+        const m = await p.evaluate(() => { const e = document.querySelector('[data-choice-sheet]'); const r = e.getBoundingClientRect(); return { left: Math.round(r.left), right: Math.round(window.innerWidth - r.right), bottom: Math.round(window.innerHeight - r.bottom), wide: e.scrollWidth - e.clientWidth, solid: !e.closest('.nv-drawer') || (!/rgba|\/ 0?\./.test(getComputedStyle(e.closest('.nv-drawer')).backgroundColor) && Math.round(e.closest('.nv-drawer').getBoundingClientRect().bottom) >= window.innerHeight && !!document.elementFromPoint(window.innerWidth / 2, window.innerHeight - 6)?.closest('.nv-drawer')), low: [...e.querySelectorAll('button, input')].filter((b) => b.getBoundingClientRect().height < 43.5).length }; });
+        check(m.left >= 0 && m.right >= 0 && m.bottom >= 0 && m.wide <= 0 && m.solid && (!phone || m.low === 0), `${at} ${name || 'sheet'}: whole and big enough (${JSON.stringify(m)})`);
       };
 
       await go('#/code/garden/g1', '[data-question]'); await shot('waits'); await measure('a question');
@@ -149,7 +149,9 @@ async function mock(p, { oldServer = false, paused = false } = {}) {
       const start = await p.evaluate(() => { const r = (q) => document.querySelector(q).getBoundingClientRect(); const [col, h1, where] = [r('.code-scroll'), r('.code-start h1'), r('.code-where')]; return { under: where.top >= h1.bottom - 1 && where.top - h1.bottom < 40, off: Math.round((h1.top + where.bottom) / 2 - (col.top + col.bottom) / 2), side: Math.round((h1.left + h1.right) / 2 - (col.left + col.right) / 2) }; });
       check(start.under && Math.abs(start.off) < h / 8 && Math.abs(start.side) < 12, `${at}: they stand in the middle (${JSON.stringify(start)})`);
       await p.locator('.code-where').click(); await sheet('folder');
-      check((await p.locator('[data-folder]').allInnerTexts()).join() .includes('-app') && (await p.locator('[data-listed-under]').count()) === 3, `${at}: the folders under their real names, and the projects`);
+      check((await p.locator('[data-folder]').allInnerTexts()).join() .includes('-app') && (await p.locator('[data-choice-sheet] button').count()) === 3 && (await p.locator('[data-listed-under]').count()) === 0, `${at}: the folders under their real names, and one quiet line`);
+      await p.locator('[data-under]').click(); await sheet('listed-under'); check((await p.locator('[data-listed-under]').count()) === 3, `${at}: the projects are a choice of their own`);
+      await p.locator('[data-listed-under][aria-pressed="true"]').click(); await p.locator('[data-folder]').first().waitFor();
       await p.locator('[data-folder]').first().click(); await p.locator('[data-choice-sheet]').waitFor({ state: 'hidden' }); await p.waitForTimeout(200);
       check(/-app$/.test((await p.locator('.code-where').innerText()).trim()), `${at}: one press chooses it`); await shot('new-chosen');
       await p.locator('[data-code-may]').click(); await sheet('may');

@@ -137,7 +137,7 @@ export const fetchCode = (projectId: string) => apiFetch(base(projectId)).then(r
  *  answer every call, not a briefly-stale one. */
 export const fetchCodeAccess = (projectId: string) => cached(`noevia:code-access:${projectId}`, () => fetchCode(projectId));
 /** One row of the Code list: a row of `/api/code/active`, of a finished task too. */
-export type CodeTaskRow = Omit<ActiveTask, 'status'> & { status: CodeTask['status'] };
+export type CodeTaskRow = Omit<ActiveTask, 'status'> & { status: CodeTask['status'] } & Pick<CodeTask, 'folder'>;
 export interface CodeTaskList { tasks: CodeTaskRow[]; total: number }
 /** Every own project's code tasks, finished ones too. A server from before this route answers 404. */
 export const fetchCodeTasks = async (): Promise<CodeTaskList> => {

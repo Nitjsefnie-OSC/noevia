@@ -93,14 +93,14 @@ export function CodeSurface() {
   if (!taskId && canAct && code.state) {
     return (
       <SurfaceLayout bare calm ownHeading title={home}>
-        <StartPage key={project.id} project={project} projects={open} code={code} state={code.state} wide={wide} onProject={(id) => { setLast(id); goPath('code', 'new'); }} />
+        <StartPage key={project.id} project={project} projects={open} code={code} state={code.state} wide={wide} onProject={(id) => { setLast(id); goPath('code', 'new'); }} onStarted={(id) => { setLast(project.id); goPath('code', project.id, id); }} />
       </SurfaceLayout>
     );
   }
   return (
     <SurfaceLayout bare calm ownHeading title={title} actions={stop}>
       <CodePage key={`${project.id}/${taskId}`} head={wide ? <header className="code-title"><h1 dir="auto">{title}</h1>{stop}</header> : null}
-        project={project} projects={open} code={code} canAct={canAct} taskId={taskId} found={found} task={task} onProject={(id) => { setLast(id); goPath('code', 'new'); }} />
+        project={project} projects={open} code={code} canAct={canAct} taskId={taskId} found={found} task={task} onProject={(id) => { setLast(id); goPath('code', 'new'); }} onStarted={(id) => { setLast(project.id); goPath('code', project.id, id); }} />
       <AlertDialog open={!!stopping} onOpenChange={(o) => { if (!o) setStopping(null); }}>
         <AlertDialogContent>
           <AlertDialogHeader>
@@ -133,8 +133,8 @@ function useBeside(): [React.RefObject<HTMLDivElement | null>, boolean] {
   return [ref, room && !isMobile];
 }
 
-function CodePage({ head, project, projects, code, canAct, taskId, found, task, onProject }: {
-  head: React.ReactNode; project: Project; projects: Project[]; code: CodeProject; canAct: boolean; taskId: string; found?: CodeTask | UnreadableTask; task?: CodeTask; onProject: (id: string) => void;
+function CodePage({ head, project, projects, code, canAct, taskId, found, task, onProject, onStarted }: {
+  head: React.ReactNode; project: Project; projects: Project[]; code: CodeProject; canAct: boolean; taskId: string; found?: CodeTask | UnreadableTask; task?: CodeTask; onProject: (id: string) => void; onStarted: (taskId: string) => void;
 }) {
   const t = useT();
   const { state, missing, error } = code;
@@ -194,7 +194,7 @@ function CodePage({ head, project, projects, code, canAct, taskId, found, task, 
         </div>
         <div className="code-bottom">
           {error && <p role="alert" className="code-problem">{error}</p>}
-          {state && canAct && (!taskId || found) && <Bottom project={project} projects={projects} code={code} state={state} task={task} scroller={scroller} seen={seen} length={length} lines={approval?.action === 'review_change' ? linesHere(read) : 'all'} onReadLines={again} onRead={() => end.current?.scrollIntoView({ block: 'center' })} onProject={onProject} />}
+          {state && canAct && (!taskId || found) && <Bottom project={project} projects={projects} code={code} state={state} task={task} scroller={scroller} seen={seen} length={length} lines={approval?.action === 'review_change' ? linesHere(read) : 'all'} onReadLines={again} onRead={() => end.current?.scrollIntoView({ block: 'center' })} onProject={onProject} onStarted={onStarted} />}
           {state && !canAct && <p className="code-quiet">{t('projects.code.onlyAdminActs')}</p>}
         </div>
       </div>
@@ -205,17 +205,17 @@ function CodePage({ head, project, projects, code, canAct, taskId, found, task, 
 
 /** The one place he acts in: the message box, or the question that waits, in its place. The question never takes the focus. While he is in the middle of writing it
  *  only says that it is there, and comes when he stops; what he wrote is kept and is back after his answer. */
-function Bottom({ project, projects, code, state, task, scroller, seen, length, lines, onReadLines, onRead, onProject }: {
+function Bottom({ project, projects, code, state, task, scroller, seen, length, lines, onReadLines, onRead, onProject, onStarted }: {
   project: Project; projects: Project[]; code: CodeProject; state: CodeState; task?: CodeTask; scroller: React.RefObject<HTMLDivElement | null>;
   /** Whether the end of the action has been in view. */
   seen: 'unknown' | 'below' | 'seen';
   /** How many lines he is asked about. */
   length: number;
   /** For a finished change: whether its lines are on the page. Without them there is no Accept (Security, #4628). */
-  lines: LinesHere; onReadLines: () => void; onRead: () => void; onProject: (id: string) => void;
+  lines: LinesHere; onReadLines: () => void; onRead: () => void; onProject: (id: string) => void; onStarted: (taskId: string) => void;
 }) {
   const t = useT();
-  const form = useCodeForm(project.id, state, code, (id) => goPath('code', project.id, id));
+  const form = useCodeForm(project.id, state, code, onStarted);
   const [writing, setWriting] = useState(false);
   const [choosing, setChoosing] = useState(false);
   const approval = task?.status === 'waiting_approval' ? task.approval : null;
@@ -261,9 +261,9 @@ function AtWork({ live, projectId, here }: { live: CodeTask; projectId: string; 
 
 /** A new task: one question, under it the folder, the box at the bottom, and nothing else. What the list cannot hold is said over the box: a record nobody can read, and on a
  *  server without the full list this project's finished tasks. */
-function StartPage({ project, projects, code, state, wide, onProject }: { project: Project; projects: Project[]; code: CodeProject; state: CodeState; wide: boolean; onProject: (id: string) => void }) {
+function StartPage({ project, projects, code, state, wide, onProject, onStarted }: { project: Project; projects: Project[]; code: CodeProject; state: CodeState; wide: boolean; onProject: (id: string) => void; onStarted: (taskId: string) => void }) {
   const t = useT();
-  const form = useCodeForm(project.id, state, code, (id) => goPath('code', project.id, id));
+  const form = useCodeForm(project.id, state, code, onStarted);
   const [choosing, setChoosing] = useState(false);
   const { unfinishedOnly } = useCodeTasks();
   const live = state.tasks.find((x): x is CodeTask => !isUnreadableTask(x) && isActiveCode(x));
