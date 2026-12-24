@@ -87,7 +87,7 @@ const endGap = async (p) => {
     const last = all.reduce((x, e) => (e.getBoundingClientRect().bottom > x.getBoundingClientRect().bottom ? e : x));
     return { gap: Math.round(floor - last.getBoundingClientRect().bottom), asked, at: view.scrollTop, height: view.scrollHeight, room: view.clientHeight, floor, last: `${last.tagName} ${last.textContent.slice(0, 40)}`, views: views.map((v) => `${v.querySelector('[data-column]') ? 'column ' : ''}${v.scrollHeight}/${v.clientHeight}`) };
   });
-  if (r.gap < 16 || r.at < r.asked) console.log(`page end: ${JSON.stringify(r)}`);
+  console.log(`page end: ${JSON.stringify(r)}`);
   return r.at < r.asked ? -1 : r.gap;
 };
 
