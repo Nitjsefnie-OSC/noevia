@@ -299,4 +299,6 @@ export const PT_BR_SHELL: Record<ShellKey, string> = {
   "rail.hers.stopAll": "Parar tudo",
   "rail.hers.stopAllTitle": "Parar tudo?",
   "rail.hers.stopAllBody": "A Novie para o que está fazendo. Todas as tarefas em andamento também terminam, e nenhuma começa até você retomá-las.",
+  "rail.hers.awake": "acordada",
+  "rail.hers.asleep": "dormindo",
 };

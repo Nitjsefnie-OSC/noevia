@@ -298,5 +298,7 @@ export const EN_GB_SHELL = {
   "rail.hers.stopAll": "Stop everything",
   "rail.hers.stopAllTitle": "Stop everything?",
   "rail.hers.stopAllBody": "Novie stops what she is doing. Every running task ends too, and none starts until you resume them.",
+  "rail.hers.awake": "awake",
+  "rail.hers.asleep": "asleep",
 };
 export type ShellKey = keyof typeof EN_GB_SHELL;

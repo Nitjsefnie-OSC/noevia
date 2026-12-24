@@ -299,4 +299,6 @@ export const DE_DE_SHELL: Record<ShellKey, string> = {
   "rail.hers.stopAll": "Alles stoppen",
   "rail.hers.stopAllTitle": "Alles stoppen?",
   "rail.hers.stopAllBody": "Novie hört mit dem auf, was sie gerade tut. Auch jede laufende Aufgabe endet, und keine startet, bis du sie fortsetzt.",
+  "rail.hers.awake": "wach",
+  "rail.hers.asleep": "schläft",
 };

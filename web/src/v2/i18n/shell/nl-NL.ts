@@ -299,4 +299,6 @@ export const NL_NL_SHELL: Record<ShellKey, string> = {
   "rail.hers.stopAll": "Alles stoppen",
   "rail.hers.stopAllTitle": "Alles stoppen?",
   "rail.hers.stopAllBody": "Novie stopt met wat ze doet. Ook elke lopende taak stopt, en er start er geen tot je ze hervat.",
+  "rail.hers.awake": "wakker",
+  "rail.hers.asleep": "slaapt",
 };

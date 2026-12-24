@@ -299,4 +299,6 @@ export const NB_NO_SHELL: Record<ShellKey, string> = {
   "rail.hers.stopAll": "Stopp alt",
   "rail.hers.stopAllTitle": "Stoppe alt?",
   "rail.hers.stopAllBody": "Novie stopper det hun holder på med. Alle oppgaver som kjører, avsluttes også, og ingen starter før du gjenopptar dem.",
+  "rail.hers.awake": "våken",
+  "rail.hers.asleep": "sover",
 };

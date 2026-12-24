@@ -43,7 +43,7 @@ import { useFeature } from '../data/features';
 import { NovieHomeContext, TAB_ORDER, keepHome, lastHome, useNovieHome, type Home } from './novie-home';
 import { watchOpening } from './novie-opening';
 import { useHer } from '../data/novie-mood';
-import { NovieSign } from '../components/NovieSign';
+import { NovieSays, NovieSign } from '../components/NovieSign';
 import { WORKSPACES, offeredWorkspaces, visibleWorkspaces, workspaceForKey, workspaceHash, type WorkspaceId } from '../data/workspaces';
 
 // Everything but Chat (the page people land on) is fetched the first time it is opened, so the first paint carries the shell and the chat only.
@@ -445,6 +445,29 @@ function Shell() {
     phoneMenu: phoneMenuOn ? { open: phoneMenuOpen, show: () => showPhoneMenu(true) } : undefined,
   }), [isMobile, isTablet, small, smallInspector, inspectorOpen, setInspectorOpen, layout, layoutState.setLayout, engineDrawerOpen, setEngineDrawerOpen, toggleEngineDrawer, phoneMenuOn, phoneMenuOpen, showPhoneMenu]);
 
+  const phoneTabs = TAB_ORDER[order].map((mode) => PHONE_TABS.find((m) => m.mode === mode)!).filter((m) => surfaceVisible(m.surface, facts) || (keepsPlace && m.mode === AGENT_MODE)).map((m) => {
+    if (keepsPlace && m.mode === AGENT_MODE) return <span key={m.mode} data-tab-kept="" aria-hidden="true" />;
+    const Icon = SURFACE_META[m.surface].icon;
+    const lit = !onSettings && phoneRail === m.rail;
+    return (
+      <button key={m.mode} type="button" data-phone-tab={m.mode} onClick={() => { if (lit && routedMode === m.mode && !activeApp) phoneMenu.show(true); else startMode.choose(m.mode); }} aria-current={lit ? 'page' : undefined} className={cn('tab', lit && 'cur')}>
+        {novie.on && m.mode === AGENT_MODE ? <NovieSign /> : <Icon className="i" strokeWidth={1.6} />}
+        <span>{m.mode === AGENT_MODE ? t(agentLabel) : m.label ? t(m.label) : surfaceLabel(t, m.surface)}</span>
+        {novie.on && m.mode === AGENT_MODE && <NovieSays />}
+        {m.mode === CODE_MODE && activeTasks.needsYou > 0 && <span className="sr-only">{t('rail.waiting', { count: activeTasks.needsYou })}</span>}
+      </button>
+    );
+  });
+  const hers = phoneTabs.findIndex((x) => x.key === AGENT_MODE);
+  const settingsTabButton = (
+    <button type="button" data-phone-tab="settings" onClick={() => openSettingsPage()} aria-current={onSettings ? 'page' : undefined} className={cn('tab', onSettings && 'cur')}>
+      {/* The engine's light, as on the computer's Settings entry. */}
+      <span className="tab-lit-icon"><Settings className="i" strokeWidth={1.6} /><span className="tab-light" data-state={engineState} data-engine-light="" aria-hidden="true" /></span>
+      <span>{t('common.settings')}</span>
+      {engineState !== 'unknown' && <span className="sr-only">{t(engineState === 'down' ? 'rail.engineDown' : 'rail.engineIdle')}</span>}
+    </button>
+  );
+
   return (
     <TooltipProvider delayDuration={300} disableHoverableContent>
       <ShellContext.Provider value={shell}>
@@ -553,25 +576,15 @@ function Shell() {
           {isMobile && !keyboardOpen && (
             // The same bar in every mode and every preset: Diary, Chat, Novie, Code (without her Agents, Chat, Code, Diary), then Settings, under the names of the computer's slim menu. The tab you are on opens
             // its menu. Engine, or an app opened from Settings, belongs to no tab and keeps the one you came from lit (L38 PR 4).
-            <nav data-phone-tabs="" aria-label={t('shell.nav.main')} className="tabbar h-tabbar" inert={phoneMenu.open}>
-              {TAB_ORDER[order].map((mode) => PHONE_TABS.find((m) => m.mode === mode)!).filter((m) => surfaceVisible(m.surface, facts) || (keepsPlace && m.mode === AGENT_MODE)).map((m) => {
-                if (keepsPlace && m.mode === AGENT_MODE) return <span key={m.mode} data-waiting="" aria-hidden="true" />;
-                const Icon = SURFACE_META[m.surface].icon;
-                const lit = !onSettings && phoneRail === m.rail;
-                return (
-                  <button key={m.mode} type="button" data-phone-tab={m.mode} onClick={() => { if (lit && routedMode === m.mode && !activeApp) phoneMenu.show(true); else startMode.choose(m.mode); }} aria-current={lit ? 'page' : undefined} className={cn('tab', lit && 'cur')}>
-                    {novie.on && m.mode === AGENT_MODE ? <NovieSign /> : <Icon className="i" strokeWidth={1.6} />}
-                    <span>{m.mode === AGENT_MODE ? t(agentLabel) : m.label ? t(m.label) : surfaceLabel(t, m.surface)}</span>
-                    {m.mode === CODE_MODE && activeTasks.needsYou > 0 && <span className="sr-only">{t('rail.waiting', { count: activeTasks.needsYou })}</span>}
-                  </button>
-                );
-              })}
-              <button type="button" data-phone-tab="settings" onClick={() => openSettingsPage()} aria-current={onSettings ? 'page' : undefined} className={cn('tab', onSettings && 'cur')}>
-                {/* The engine's light, as on the computer's Settings entry. */}
-                <span className="tab-lit-icon"><Settings className="i" strokeWidth={1.6} /><span className="tab-light" data-state={engineState} data-engine-light="" aria-hidden="true" /></span>
-                <span>{t('common.settings')}</span>
-                {engineState !== 'unknown' && <span className="sr-only">{t(engineState === 'down' ? 'rail.engineDown' : 'rail.engineIdle')}</span>}
-              </button>
+            <nav data-phone-tabs="" aria-label={t('shell.nav.main')} className={cn('tabbar h-tabbar', order === 'novie' && 'tabbar-novie')} inert={phoneMenu.open}>
+              {order === 'novie'
+                ? <>
+                  {/* Her place is the middle one, however long the names beside it are. */}
+                  <div className="tab-side">{phoneTabs.slice(0, hers)}</div>
+                  {phoneTabs[hers]}
+                  <div className="tab-side">{phoneTabs.slice(hers + 1)}{settingsTabButton}</div>
+                </>
+                : <>{phoneTabs}{settingsTabButton}</>}
             </nav>
           )}
           {/* A finger on the page beside the open menu puts it away; nothing under it is pressed. A keyboard and a screen reader use Close in the menu. */}

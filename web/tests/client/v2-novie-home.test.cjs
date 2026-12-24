@@ -45,8 +45,8 @@ async function app({ flags = { agents: true, novieTab: true }, phone = true, has
     await fn(d, { user });
   });
 }
-const bar = (d) => d.qa('[data-phone-tabs] > *').map((b) => b.dataset.phoneTab ?? 'kept');
-const names = (d) => d.qa('[data-phone-tabs] button').map((b) => b.textContent.trim());
+const bar = (d) => d.qa('[data-phone-tabs] :is([data-phone-tab], [data-tab-kept])').map((b) => b.dataset.phoneTab ?? 'kept');
+const names = (d) => d.qa('[data-phone-tabs] button').map((b) => b.querySelector('svg ~ span, .tab-lit-icon ~ span').textContent);
 const slim = (d) => d.qa('[data-slim-menu] > a').map((b) => b.dataset.mode);
 
 test('with her: opens on the talk, and the bar is Diary, Chat, Novie, Settings', async () => {
@@ -135,16 +135,19 @@ test('locked: no menu and no state, an empty sun, and what stops the old tasks i
       assert.equal(d.q('.second-menu'), null);
       assert.equal(d.q('main [data-menu-button]'), null);
       assert.equal(d.q('[data-novie-sign]').dataset.novieSign, 'unknown');
+      assert.equal(d.q('[data-novie-sign] .novie-sun-lit'), null);
+      assert.equal(d.q('[data-novie-sign]').parentElement.textContent, 'Novie', 'nothing is said that nobody knows');
       assert.equal(d.q('.nt-bar small'), null);
       const stop = d.q('.nt-stop [data-agent-stop] button');
       assert.match(stop.textContent, /Stop all tasks/);
       await d.click(stop);
       assert.match(d.w.document.body.textContent, /To stop Novie herself, unlock her first/);
     });
-    await app({ phone }, async (d) => { await d.waitFor(() => d.q('[data-novie-sign="awake"]'), { what: 'a filled sun' }); });
+    await app({ phone }, async (d) => { await d.waitFor(() => d.q('[data-novie-sign="awake"]'), { what: 'a filled sun' }); assert.ok(d.q('[data-novie-sign] .novie-sun-lit')); assert.match(d.q('[data-novie-sign]').parentElement.textContent, /^Novie, awake$/); });
     await app({ phone, she: { novie: 'asleep', wakes: soon() } }, async (d) => {
       await d.waitFor(() => /Asleep until/.test(d.text()), { what: 'her state' });
-      assert.equal(d.q('[data-novie-sign]').dataset.novieSign, 'unknown');
+      assert.equal(d.q('[data-novie-sign]').dataset.novieSign, 'asleep');
+      assert.equal(d.q('[data-novie-sign] .novie-sun-lit'), null, 'empty, in her colour');
     });
   }
 });

@@ -1,14 +1,23 @@
 import { useHer } from '../data/novie-mood';
+import { useT } from '../i18n';
+import '../i18n/shell';
 import './novie-sign.css';
 
-/** Her sign in the menus: a sun over an edge, filled while she is known to be awake, else an outline. The one place that decides how her entry stands out. */
-export function NovieSign({ className }: { className?: string }) {
-  const awake = useHer().mood === 'awake';
+/** Her sign in the menus: a sun over an edge. Awake it is filled, asleep empty in her colour, and without colour while the app doesn't know. */
+export function NovieSign() {
+  const mood = useHer().mood ?? 'unknown';
   return (
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.6} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" data-novie-sign={awake ? 'awake' : 'unknown'} className={`novie-sign ${className ?? ''}`}>
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.6} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" data-novie-sign={mood} className="novie-sign">
+      {mood === 'awake' && <path d="M3.9 15.1A5.9 5.9 0 1 1 15.3 13.9Q9.4 13.2 3.9 15.1Z" className="novie-sun-lit" />}
       <path d="M3.9 15.1A5.9 5.9 0 1 1 15.3 13.9" className="novie-sun" />
-      {awake && <path d="M3.9 15.1A5.9 5.9 0 1 1 15.3 13.9Q9.4 13.2 3.9 15.1Z" className="novie-sun-lit" />}
       <path d="M1.8 19.8A18 18 0 0 1 22.2 19.8" />
     </svg>
   );
+}
+
+/** The same for a screen reader, after her name. */
+export function NovieSays() {
+  const t = useT();
+  const { mood } = useHer();
+  return mood && <span className="sr-only">, {t(mood === 'awake' ? 'rail.hers.awake' : 'rail.hers.asleep')}</span>;
 }

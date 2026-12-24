@@ -299,4 +299,6 @@ export const SV_SE_SHELL: Record<ShellKey, string> = {
   "rail.hers.stopAll": "Stoppa allt",
   "rail.hers.stopAllTitle": "Stoppa allt?",
   "rail.hers.stopAllBody": "Novie slutar med det hon gör. Alla pågående uppgifter avslutas också, och ingen startar förrän du återupptar dem.",
+  "rail.hers.awake": "vaken",
+  "rail.hers.asleep": "sover",
 };

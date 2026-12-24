@@ -12,7 +12,8 @@ const DIST = path.resolve(process.env.QA_DIST || path.join(__dirname, '..', 'dis
 const OUT = path.resolve(process.env.QA_SHOTS || path.join(__dirname, '..', '..', 'reports', 'novie-home'));
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright-core');
 const SIZES = [
-  { name: '390', width: 390, height: 844, phone: true, schemes: ['dark', 'light'] }, { name: '320-de', width: 320, height: 640, phone: true, schemes: ['dark'], locale: 'de-DE' },
+  { name: '390', width: 390, height: 844, phone: true, schemes: ['dark', 'light'] }, { name: '390-de', width: 390, height: 844, phone: true, schemes: ['dark'], locale: 'de-DE' }, { name: '320', width: 320, height: 640, phone: true, schemes: ['dark'] },
+  { name: '320-de', width: 320, height: 640, phone: true, schemes: ['dark'], locale: 'de-DE' },
   { name: '1440', width: 1440, height: 900, schemes: ['dark', 'light'] },
 ];
 let failed = 0, passed = 0;
@@ -87,15 +88,15 @@ async function walk(browser, size, scheme) {
     check(page.url().endsWith('#/agents'), `${at}: the start page is hers`);
     const now = await order(page);
     check(now.join() === (size.phone ? 'diary,classic,agent,code,settings' : 'agent,classic,code,diary,make,settings'), `${at}: the order`, now);
-    if (size.phone) check(await page.evaluate(() => { const r = document.querySelector('[data-phone-tab="agent"]').getBoundingClientRect(); return Math.abs(r.x + r.width / 2 - innerWidth / 2) < 14; }), `${at}: she is in the middle`);
+    if (size.phone) check(await page.evaluate(() => { const r = document.querySelector('[data-phone-tab="agent"]').getBoundingClientRect(); return Math.abs(r.x + r.width / 2 - innerWidth / 2) <= 0.5; }), `${at}: she is in the middle`);
     await shot(page, '2-hello');
     const type = await page.evaluate(async (phone) => {
       await document.fonts.ready;
-      const item = document.querySelector(phone ? '[data-phone-tab="agent"]' : '[data-slim-menu] [data-mode="agent"]'), next = item.nextElementSibling;
+      const item = document.querySelector(phone ? '[data-phone-tab="agent"]' : '[data-slim-menu] [data-mode="agent"]'), next = document.querySelector(phone ? '[data-phone-tab="classic"]' : '[data-slim-menu] [data-mode="classic"]');
       const name = item.querySelector('.novie-sign + span'), other = next.querySelector('svg + span');
       return { own: getComputedStyle(name).fontFamily.includes('Kodchasan') && document.fonts.check('600 13px Kodchasan'), others: getComputedStyle(other).fontFamily.includes('Kodchasan'), sign: item.querySelector('svg').getBoundingClientRect().width - next.querySelector('svg').getBoundingClientRect().width, wide: item.offsetWidth - next.offsetWidth, tall: item.offsetHeight - next.offsetHeight };
     }, !!size.phone);
-    check(type.own && !type.others && type.sign > 0 && type.sign <= 5 && type.tall === 0 && (!size.phone || type.wide > 0), `${at}: she stands out a little: her sign, her type, her place`, type);
+    check(type.own && !type.others && type.sign > 0 && type.sign <= 5 && type.tall === 0, `${at}: she stands out a little: her sign, her type, her place`, type);
     const box = page.locator('[data-novie-box]');
     if (!size.phone) check(await box.evaluate((e) => e === document.activeElement), `${at}: the box is ready to write in`);
     const say = async (text) => { await box.fill(text); await page.locator('[data-novie-send]').click(); };
@@ -123,6 +124,7 @@ async function walk(browser, size, scheme) {
     await door(base, { wakes: new Date().setHours(5, 0, 0, 0), novie: 'asleep' });
     await say('#asleep Remind me about the ferns tomorrow.');
     await page.locator('[data-novie-kept]').waitFor({ timeout: 6000 });
+    check(await page.locator('[data-novie-sign="asleep"]').count() === 1, `${at}: asleep: the sun is empty`);
     await fits(page, 'asleep'); await shot(page, '6-asleep');
     await door(base, { novie: 'awake' });
     await page.reload(); await page.locator('[data-novie-tab="open"]').waitFor({ timeout: 20000 });

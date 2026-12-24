@@ -1,6 +1,6 @@
 import type { MouseEvent, ReactNode } from 'react';
 import { BookOpen, Bot, Code2, Hourglass, LayoutGrid, MessageCircle, Settings, type LucideIcon } from 'lucide-react';
-import { NovieSign } from '../components/NovieSign';
+import { NovieSays, NovieSign } from '../components/NovieSign';
 import { useEngineStats } from '../data/engine-status';
 import { useQueueSize } from '../data/inference-queue';
 import { useT } from '../i18n';
@@ -45,6 +45,7 @@ function Item({ entry, label, current, onPage, menuOpen, onPick, children }: {
     >
       {hers ? <NovieSign /> : <Icon className="i" strokeWidth={1.6} aria-hidden />}
       <span>{label}</span>
+      {hers && <NovieSays />}
       {children}
     </a>
   );
