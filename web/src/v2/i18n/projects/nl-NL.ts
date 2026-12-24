@@ -476,7 +476,7 @@ export const NL_NL_PROJECTS: Record<ProjectsKey, string> = {
   "projects.code.changesGone": "De server heeft de wijzigingen van deze taak niet meer.",
   "projects.code.changesAdmin": "Alleen een beheerder kan zien wat er is gewijzigd.",
   "projects.code.changesFailed": "De wijzigingen konden niet worden geladen.",
-  "projects.code.paused": "Codeertaken zijn gepauzeerd zolang Novie je dagboek mag gebruiken, zodat er niets uit naar buiten kan via een taak.",
+  "projects.code.paused": "Code is vergrendeld na het lezen van je dagboek. Het werkt weer zodra de vergrendeling in Instellingen, onder ‘App-sleutels’, is opgeheven.",
   "projects.code.pausedOpen": "Instellingen openen",
   "projects.code.boxWorks": "Er loopt een taak.",
   "projects.code.boxWaits": "Een taak wacht op je antwoord.",
