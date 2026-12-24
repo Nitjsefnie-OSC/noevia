@@ -415,7 +415,7 @@ test('an answer that runs is no longer read once he is signed out, however that 
       assert.equal(stopped, true, `${how}: it is still being read`);
       assert.ok(!JSON.stringify(tab.snapshot()).includes(WORD), `${how}: her words are still in memory`);
       assert.notEqual(novieTabOf('u1'), tab, `${how}: the old chat comes back`);
-      novieTabOf('u1').close();
+      (await d.ssr('/src/v2/data/streaming-state.ts')).clearChatStreams(); // the next way starts afresh
     });
   }
 });
