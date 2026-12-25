@@ -54,10 +54,10 @@ const METER = { historyCount: 2, model: 'Synth', limit: 32768, limitSource: 'x',
       }
       const chatId = await p.evaluate(async () => { const w = await (await fetch('/api/workspace')).json(); return (w.freeChats[0] ?? w.projects.flatMap((x) => x.chats)[0]).id; });
       await p.goto(`${base}/#/chat/${chatId}`);
-      await p.locator('[data-account-reply]').nth(1).waitFor({ timeout: 15000 });
+      await p.locator('[data-account-reply]').nth(1).waitFor({ timeout: 8000 }).catch(() => undefined);
       await p.waitForTimeout(500);
       const names = await p.locator('[data-account-reply]').allInnerTexts();
-      check(/ChatGPT · GPT-6\.3-Astra/.test(names[0]) && /Claude Opus 5\.5/.test(names[1]), `${label}: each reply says who wrote it (${names.map((n) => n.replace(/\s+/g, ' ')).join(' | ')})`);
+      check(names.length === 2 && /ChatGPT · GPT-6\.3-Astra/.test(names[0]) && /Claude Opus 5\.5/.test(names[1]), `${label}: each reply says who wrote it (${names.map((n) => n.replace(/\s+/g, ' ')).join(' | ')})`);
       check(await p.locator('[data-account-fresh]').count() === 1, `${label}: one line, at the newest reply`);
       check(await p.locator('[data-context-meter]').count() === 0, `${label}: no memory gauge`);
       check(!/32,768/.test(await p.locator('body').innerText()), `${label}: no figure of the home model`);
