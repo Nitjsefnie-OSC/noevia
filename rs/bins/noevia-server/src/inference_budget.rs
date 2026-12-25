@@ -24,6 +24,7 @@
 //!   it; the memory is left as it was.
 //! - A database the read-only store refuses to open (missing, not yet migrated, a newer schema) counts as
 //!   a read that threw: the last known figure, else the deployment's, as core does for a failing read.
+//!   With Auto on, a known Auto figure goes before both, unless the last known one is an administrator's.
 //! - Core reads its row once at its start (`savedGib(' at startup')`); here the first read happens when the
 //!   switch first asks for a figure.
 
