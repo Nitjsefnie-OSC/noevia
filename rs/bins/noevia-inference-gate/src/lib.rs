@@ -472,9 +472,10 @@ pub(crate) struct Gate {
     pub(crate) hold_ended: Notify,
     /// Signals whether at least one `Priority::User` waiter is currently queued/blocked.
     user_waiting_tx: tokio::sync::watch::Sender<bool>,
-    /// One listing read at a time for names the last listing does not know.
-    unknown_read: tokio::sync::Mutex<()>,
-    /// How many such reads have started.
+    /// One listing read at a time for names the last listing does not know; holds the number of
+    /// the last such read that ended.
+    unknown_read: tokio::sync::Mutex<u64>,
+    /// How many such reads have started, also those whose caller left before they ended.
     unknown_reads: AtomicU64,
     /// Cached per-model `reasoning_effort` template capabilities (10 min TTL; cleared on unload/reload).
     pub(crate) effort_caps: chat_template_caps::reasoning_effort::EffortCapsCache,
@@ -538,7 +539,7 @@ impl Gate {
             kick: Notify::new(),
             hold_ended: Notify::new(),
             user_waiting_tx: tokio::sync::watch::channel(false).0,
-            unknown_read: tokio::sync::Mutex::new(()),
+            unknown_read: tokio::sync::Mutex::new(0),
             unknown_reads: AtomicU64::new(0),
             effort_caps: chat_template_caps::reasoning_effort::EffortCapsCache::new(),
         })
@@ -1368,17 +1369,20 @@ impl Gate {
     /// `model` names a model or alias the router lists; reads the listing again once when the
     /// last one does not know it (a model added since). Such reads are shared
     /// (sbstndalton/noevia#2133): a request that arrives while one runs uses the next read that
-    /// starts after it arrived, so a burst of unknown names is at most two router probes.
+    /// starts after it arrived, so a burst of unknown names is at most two router probes, and one
+    /// more for each caller that leaves during its read.
     pub(crate) async fn known(self: &Arc<Self>, model: &str) -> bool {
         if self.lock().sched.knows(model) {
             return true;
         }
         let arrived = self.unknown_reads.load(Ordering::Acquire);
-        let _turn = self.unknown_read.lock().await;
-        // A read started after this request arrived has ended (its turn is over): use it.
-        if self.unknown_reads.load(Ordering::Acquire) == arrived {
-            self.unknown_reads.fetch_add(1, Ordering::AcqRel);
+        let mut ended = self.unknown_read.lock().await;
+        // A read started after this request arrived has ended: use it. One whose caller left never
+        // gets to store its number.
+        if *ended <= arrived {
+            let number = self.unknown_reads.fetch_add(1, Ordering::AcqRel) + 1;
             self.refresh_listing().await;
+            *ended = number;
         }
         self.lock().sched.knows(model)
     }
