@@ -245,6 +245,7 @@ export const EN_GB_CHAT = {
   "chat.model.effort.highHint": "Thinks longer",
   "chat.model.effortAdminOnly": "Only an administrator can change the default effort.",
   "chat.model.effortCapped": "Up to {max} (set by administrator)",
+  "chat.model.effortKept": "This model has no thinking levels of its own. Yours stays: {level}.",
   "chat.model.effortFailed": "Could not change the effort.",
   "chat.model.moreInEngine": "More models in Models…",
   "chat.model.thisServer": "This server",

@@ -246,6 +246,7 @@ export const IT_IT_CHAT: Record<ChatKey, string> = {
   "chat.model.effort.highHint": "Ragiona più a lungo",
   "chat.model.effortAdminOnly": "Solo un amministratore può cambiare lo sforzo predefinito.",
   "chat.model.effortCapped": "Fino a {max} (impostato da un amministratore)",
+  "chat.model.effortKept": "Questo modello non ha livelli di ragionamento propri. Il tuo resta: {level}.",
   "chat.model.effortFailed": "Non è stato possibile cambiare lo sforzo.",
   "chat.model.moreInEngine": "Altri modelli…",
   "chat.model.thisServer": "Questo server",
