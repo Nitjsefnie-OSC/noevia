@@ -1688,6 +1688,103 @@ test('back in the app: earlier messages he has loaded are still there, and what 
   });
 });
 
+/** Her door with marks that die with it: `restart` forgets them. The history is a list the test can add to. */
+function forgetful(m, all) {
+  const marks = new Map(), her = { all, asked: [], hold: null };
+  const answer = (limit, before) => {
+    her.asked.push(before ?? 'newest');
+    if (before && !marks.has(before)) return refuse('not_found');
+    const end = before ? marks.get(before) : her.all.length, start = Math.max(0, end - limit);
+    let older = null;
+    if (start > 0) { older = `mark_${marks.size}_${start}_${her.asked.length}`; marks.set(older, start); }
+    return new Response(JSON.stringify({ messages: her.all.slice(start, end), older }), { status: 200 });
+  };
+  const fetch = m.deps.fetch;
+  m.deps.fetch = async (url, init) => {
+    const [path, query] = url.split('?');
+    if (!path.endsWith('/history')) return fetch(url, init);
+    const q = new URLSearchParams(query), said = answer(Number(q.get('limit')), q.get('before'));
+    return her.hold && q.get('before') ? her.hold(said) : said;
+  };
+  her.restart = () => marks.clear();
+  return her;
+}
+
+test('her door starts again: "Show earlier messages" stays and works, whatever he has loaded before', async () => {
+  await withDom(server, {}, async (d) => {
+    const NovieTab = await load(d), row = (from, to) => Array.from({ length: to - from }, (_, i) => from + i);
+    for (const loaded of [0, 1, 3]) for (const renamed of [false, true]) {
+      const m = madeUp(), her = forgetful(m, many(0, 400)), tab = new NovieTab('u1', m.deps), what = `${loaded} loaded before${renamed ? ', other ids' : ''}`;
+      const numbers = () => tab.snapshot().lines.map((l) => Number(l.text.slice(5)));
+      await tab.open();
+      for (let i = 0; i < loaded; i += 1) await tab.loadOlder();
+      const from = 350 - loaded * 50;
+      her.restart();
+      her.all = [...her.all, ...many(400, 401)].map((x) => (renamed ? { ...x, message: `new_${x.message}` } : x));
+      await tab.open();
+      assert.deepEqual([numbers(), !!tab.snapshot().older], [row(from, 401), true], `${what}: back in the app`);
+      await tab.loadOlder();
+      const now = numbers();
+      assert.ok(now[0] < from, `${what}: it loads`);
+      assert.deepEqual([now, !!tab.snapshot().older, tab.snapshot().note], [row(now[0], 401), now[0] > 0, null], `${what}: without a hole`);
+      for (let i = 0; i < 9 && tab.snapshot().older; i += 1) await tab.loadOlder();
+      assert.deepEqual([numbers(), tab.snapshot().older], [row(0, 401), null], `${what}: down to the first one`);
+      tab.close();
+    }
+    // The earliest one on the page is not in the history any more: the newest, with a way that works.
+    const m = madeUp(), her = forgetful(m, many(0, 200)), tab = new NovieTab('u1', m.deps);
+    await tab.open(); await tab.loadOlder();
+    her.restart(); her.all = many(500, 700);
+    await tab.loadOlder(); await tick();
+    assert.deepEqual([tab.snapshot().lines.map((l) => Number(l.text.slice(5))), !!tab.snapshot().older], [row(650, 700), true]);
+    await tab.loadOlder();
+    assert.equal(tab.snapshot().lines.length, 100);
+    tab.close();
+  });
+});
+
+test('a fetch that is overtaken changes nothing: never a hole between what he has loaded and what is new', async () => {
+  await withDom(server, {}, async (d) => {
+    const NovieTab = await load(d);
+    for (const how of ['it fails', 'it comes late', 'it fails, and nothing overtakes it']) {
+      const m = madeUp(), her = forgetful(m, many(0, 200)), tab = new NovieTab('u1', m.deps);
+      const numbers = () => tab.snapshot().lines.filter((l) => /^Line/.test(l.text)).map((l) => Number(l.text.slice(5)));
+      const whole = (list) => list.every((n, i) => !i || n === list[i - 1] + 1);
+      await tab.open(); await tab.loadOlder();
+      assert.deepEqual([numbers()[0], numbers().length], [100, 100]);
+      // Much has been said meanwhile. The page between is on its way when he sends something.
+      her.all = many(0, 330);
+      let let_go;
+      her.hold = (said) => new Promise((good, bad) => { let_go = () => (/fails/.test(how) ? bad(new TypeError('Failed to fetch')) : good(said)); });
+      const back = tab.open(); await tick();
+      if (!/nothing overtakes/.test(how)) { tab.type('Hello'); void tab.send(); await tick(); }
+      her.hold = null;
+      let_go(); await back; await tick();
+      assert.ok(whole(numbers()), how);
+      assert.equal(numbers()[0], 100, `${how}: what he has loaded is there`);
+      if (!/nothing overtakes/.test(how)) { m.say({ event: 'accepted', run: 'r_1' }, { event: 'reply', run: 'r_1', result: 'completed', code: null, text: 'Hi.', cut: false, pictures: 0 }, { event: 'end' }); m.cut(); await tick(20); }
+      // One more comes, and he returns.
+      her.all = many(0, 331);
+      await tab.open(); await tick();
+      assert.deepEqual([numbers()[0], numbers().at(-1), whole(numbers())], [100, 330, true], how);
+      await tab.loadOlder();
+      assert.deepEqual([numbers()[0], whole(numbers())], [50, true], `${how}: and the earlier ones belong there`);
+      tab.close();
+    }
+    // He presses for earlier ones, and before they come the page has started again at the newest: they are not put in front of those.
+    const m = madeUp(), her = forgetful(m, many(0, 200)), tab = new NovieTab('u1', m.deps);
+    await tab.open();
+    let come;
+    her.hold = (said) => new Promise((good) => { come = () => good(said); });
+    const older = tab.loadOlder(); await tick();
+    her.hold = null; her.all = many(0, 900);
+    await tab.open(); await tick();
+    come(); await older;
+    assert.deepEqual([tab.snapshot().lines.length, tab.snapshot().lines[0].text, !!tab.snapshot().older], [50, 'Line 850', true]);
+    tab.close();
+  });
+});
+
 test('scrolled up when the line breaks: found again, his message has another number, and he stays where he is', async () => {
   for (const words of [true, false]) await withDom(server, {}, async (d) => {
     const m = madeUp();

@@ -63,6 +63,8 @@ export const EN_GB_PROJECTS = {
   "projects.cards.saveInstr": "Save instructions",
   "projects.cards.memSaveFailed": "Could not save the memory. Your text is still here, so try again.",
   "projects.cards.memChanged": "This memory was changed somewhere else since you started, so nothing was saved yet.",
+  "projects.cards.memTooMany": "The memory holds {max} lines at most. These are {count}.",
+  "projects.cards.memTooLong": "A line holds {max} characters at most. This one is longer: “{line}”",
   "projects.cards.forgetFailed": "Could not forget that. Try again.",
   "projects.cards.onlyYou": "Only you",
   "projects.cards.editMemory": "Edit memory",

@@ -20,6 +20,7 @@ import { useEffect, useMemo, useSyncExternalStore } from 'react';
 import { apiFetch } from '../../shared/api';
 import { dropHint, keepHint, keptHints } from '../../shared/novie-hints';
 import { safeLocal } from '../../shared/safe-storage';
+import type { Heard, HearWhy } from './hearing';
 import { registerNovieClearer } from './streaming-state';
 import { tellHer } from './novie-mood';
 import { stillOpening, takeOpening } from '../shell/novie-opening';
@@ -52,9 +53,14 @@ const LOOK_MS = 120_000;
 /** How often the page looks for an answer that she keeps (an hour), or may still give (about four minutes). */
 const LOOKS = { kept: 120, away: 12 } as const;
 const HEARD = 'noevia.v2.novieTab.heard.';
+/** Two minutes of sound are 4 MB, and a phone on the road is slow. The server itself waits 20 seconds at most for the words. */
+const HEAR_MS = 120_000;
+const HEAR_WHY: Record<string, HearWhy> = { too_long: 'too_long', bad_request: 'broken', busy: 'busy', no_room: 'no_room', broken: 'broken' };
 const PAGE = 50;
 /** How many pages are fetched to join new messages to the ones he has loaded. */
 const BETWEEN = 4;
+/** How far back the way to earlier messages is looked for after a restart of her door, in pages of 100. */
+const AGAIN = 20;
 
 /** Why something did not work: the server's codes, `lost` for a line that broke or never came up, `cancelled` for a passkey window that was closed, `not_now` for one that was not opened. */
 export type Code = 'bad_request' | 'too_large' | 'locked' | 'touch_refused' | 'challenge_over' | 'not_found' | 'approval_over' | 'already_sent' | 'too_many'
@@ -338,15 +344,18 @@ export class NovieTab {
       const followed = !!live && !run;
       const page = whole || this.gap || this.unknown || this.owed.some((o) => o.looks) || this.told.some((h) => !h.stream) || this.state.at !== 'open' || !run !== !live || (run && run !== live?.run) ? await this.ask<HistoryPage>('GET', `/history?limit=${PAGE}`) : null;
       if (late()) return;
-      const history = page && await this.joinedOn(page);
+      // A question of hers doesn't wait for more pages.
+      if (page && status.approval && this.state.at === 'open') this.show(status.approval);
+      const fresh = page && await this.backTo(page);
       if (late()) return;
       this.asking = false;
       this.fails = 0;
       const mood = status.novie ?? 'awake', wakes = status.wakes ?? null;
       const before = this.state.lines;
       this.sort(runs);
-      this.set({ at: 'open', why: null, mood, wakes, steers: status.steer === true, ...(this.state.note?.cameBack ? {} : { note: null }), ...(history ? { lines: this.marked(this.withMine(this.withOwed(this.known, !!history.older, mood !== 'away'))), older: history.older } : {}) });
-      if (history) { this.gap = false; this.settle(before, !!run); this.sortHints(status, this.known); }
+      const older = fresh ? this.join(fresh) : null;
+      this.set({ at: 'open', why: null, mood, wakes, steers: status.steer === true, ...(this.state.note?.cameBack ? {} : { note: null }), ...(fresh ? { lines: this.marked(this.withMine(this.withOwed(this.known, !!older, mood !== 'away'))), older } : {}) });
+      if (fresh) { this.gap = false; this.settle(before, !!run); this.sortHints(status, this.known); }
       this.show(status.approval ?? null);
       const now = this.now as Talk | null; // `sort` may have found it
       // Whether she had started before she fell asleep: her door lists what she hasn't read. An older one doesn't, and then only a page knows that was there.
@@ -375,23 +384,39 @@ export class NovieTab {
     }
   }
 
-  /** The newest page of the history, joined to what is on this page already: what he has loaded stays, and what is new comes after it. */
-  private async joinedOn(page: HistoryPage): Promise<{ older: string | null }> {
-    let { older } = page;
-    let news = page.messages.map(said);
-    for (let more = 0; ; more += 1) {
-      const [first] = news, at = first ? this.known.findIndex((l) => l.id === first.id || (l.at === first.at && l.who === first.who && l.text === first.text)) : -1;
-      if (at > 0) { this.known = [...this.known.slice(0, at), ...news]; return { older: this.state.older }; }
-      // More has been said since than one page holds: the pages between are fetched, a few at most. Too much, and he starts at the end again.
-      if (at === 0 || !older || !this.deep || !this.known.length || more === BETWEEN) break;
-      const between = await this.ask<HistoryPage>('GET', `/history?limit=${PAGE}&before=${encodeURIComponent(older)}`).catch((e) => { if (codeOf(e).code === 'locked') throw e; return null; });
-      if (!between) break;
+  /** The newest page of the history and, if it doesn't reach what he has loaded, the ones before it. More has been said than a few pages hold: then only the
+   *  newest, and he starts there again. A page that doesn't come is a line that broke: nothing changes, and it is tried again. */
+  private async backTo(page: HistoryPage): Promise<{ news: Said[]; older: string | null }> {
+    let { older } = page, news = page.messages.map(said);
+    for (let more = 0; more < BETWEEN && older && this.deep && news[0] && indexOf(this.known, news[0]) === -1; more += 1) {
+      const between = await this.ask<HistoryPage>('GET', `/history?limit=${PAGE}&before=${encodeURIComponent(older)}`).catch((e) => { throw codeOf(e).code === 'not_found' ? new Refused('lost') : e; });
       news = [...between.messages.map(said), ...news];
       ({ older } = between);
     }
+    return { news, older };
+  }
+  /** Joined to what is on this page already: what he has loaded stays, and what is new comes after it. Where the two don't meet for certain only the new is left, so there is
+   *  never a hole that looks like none. All of it changes in one moment, and gives the way to earlier ones that belongs to it. */
+  private join({ news, older }: { news: Said[]; older: string | null }): string | null {
+    const at = news[0] ? indexOf(this.known, news[0]) : -1;
+    if (at > 0) { this.known = [...this.known.slice(0, at), ...news]; return this.state.older; }
     this.known = news;
     this.deep = false;
-    return { older };
+    return older;
+  }
+  /** Her door forgets its marks when it starts again, and he is still unlocked. The way back to the earliest message on this page is looked for from the newest one. */
+  private async before(first: Said): Promise<{ more: Said[]; older: string | null } | null> {
+    let mark = '';
+    for (let n = 0; n < AGAIN; n += 1) {
+      const { messages, older } = await this.ask<HistoryPage>('GET', `/history?limit=100${mark && `&before=${encodeURIComponent(mark)}`}`);
+      const rows = messages.map(said), at = indexOf(rows, first);
+      if (at > 0 || (at === 0 && !older)) return { more: rows.slice(0, at), older };
+      if (!older) return null;
+      // The earliest one stands first on this page: what he wants begins right before it.
+      if (at === 0) { const next = await this.ask<HistoryPage>('GET', `/history?limit=${PAGE}&before=${encodeURIComponent(older)}`); return { more: next.messages.map(said), older: next.older }; }
+      mark = older;
+    }
+    return null;
   }
 
   /** What her door says of his messages that she hasn't read: after a reload, or on another device, the page has their words from there. */
@@ -509,18 +534,23 @@ export class NovieTab {
     const { older, loadingOlder } = this.state;
     if (!older || loadingOlder) return;
     this.set({ loadingOlder: true });
+    const [first] = this.known;
+    // Only in front of the very message it was asked for: meanwhile the page can have started again at the newest ones.
+    const put = (more: Said[], next: string | null) => {
+      if (this.known[0] !== first) return;
+      this.known = [...more, ...this.known];
+      this.deep = true;
+      this.set({ lines: [...more, ...this.state.lines], older: next });
+    };
     try {
-      const page = await this.ask<HistoryPage>('GET', `/history?limit=${PAGE}&before=${encodeURIComponent(older)}`);
-      if (this.state.older === older) {
-        const more = page.messages.map(said);
-        this.known = [...more, ...this.known];
-        this.deep = true;
-        this.set({ lines: [...more, ...this.state.lines], older: page.older });
-      }
+      const page = await this.ask<HistoryPage>('GET', `/history?limit=${PAGE}&before=${encodeURIComponent(older)}`).catch((e) => { if (codeOf(e).code === 'not_found') return null; throw e; });
+      const found = page ? { more: page.messages.map(said), older: page.older } : first ? await this.before(first) : null;
+      if (found) put(found.more, found.older);
+      // It isn't in the history any more, or too far back: the newest ones, with a way that works. While an answer is being read, that is after it.
+      else if (this.known[0] === first) { this.known = []; this.deep = false; this.gap = true; await this.refresh(true); }
     } catch (e) {
       const { code, retryAfter } = codeOf(e);
       if (code === 'locked') this.lock();
-      else if (code === 'not_found') this.set({ older: null }); // her door was restarted and no longer knows the page; a reload starts afresh
       else this.set({ note: { code, cameBack: false, retryAfter } });
     } finally { this.set({ loadingOlder: false }); }
   }
@@ -1011,6 +1041,24 @@ export class NovieTab {
     }
   }
 
+  // ── Speaking ──────────────────────────────────────────────────────────────────────────────
+
+  /** His voice to the listening service on his own machine, and the words back. Null when nobody is here any more to read them. */
+  async writeDown(sound: Uint8Array<ArrayBuffer>, signal: AbortSignal): Promise<Heard> {
+    if (this.closed) return null;
+    const stop = new AbortController();
+    const quiet = this.deps.later(() => stop.abort(), HEAR_MS);
+    signal.addEventListener('abort', () => stop.abort());
+    try {
+      const res = await this.deps.fetch(`${BASE}/hear`, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: sound, signal: stop.signal });
+      const answer = await res.json().catch(() => null) as { text?: unknown; code?: unknown } | null;
+      if (this.closed || signal.aborted) return null;
+      if (res.ok && typeof answer?.text === 'string') return { text: answer.text };
+      if (answer?.code === 'locked') { this.lock(); return null; }
+      return { why: HEAR_WHY[String(answer?.code)] ?? 'away' };
+    } catch { return this.closed || signal.aborted ? null : { why: 'away' }; } finally { quiet(); }
+  }
+
   // ── Her question ──────────────────────────────────────────────────────────────────────────
 
   private show(card: Card | null): void {
@@ -1082,6 +1130,8 @@ function replyOf(e: Record<string, unknown>, now: number): Said {
 /** Whether a line is this message of his. The history has its own id for it, and its clock is another one, so a minute is allowed for. */
 const isIt = (l: Line, mine: { id: string; text: string; since: number }): boolean =>
   l.id === mine.id || (l.kind === 'said' && l.who === 'him' && l.text.trim() === mine.text.trim() && Date.parse(l.at) > mine.since - 60_000);
+/** Where this message stands in the history. After a restart of her door it can have another id. */
+const indexOf = (history: Said[], one: Said): number => history.findIndex((l) => l.id === one.id || (l.at === one.at && l.who === one.who && l.text === one.text));
 const joined = (words: string[]): string => words.filter((w) => w.trim()).join('\n\n');
 const said = (m: HistoryPage['messages'][number]): Said => ({ kind: 'said', id: m.message, who: m.who, at: m.at, text: m.text, cut: m.cut, pictures: m.pictures });
 

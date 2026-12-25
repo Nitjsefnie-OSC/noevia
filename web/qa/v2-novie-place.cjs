@@ -111,8 +111,14 @@ async function walk(browser, size) {
     check(there.length === 0, `${at}: back in the app: what he has loaded is there, and what is new too, without a hole`, there);
     await page.screenshot({ path: path.join(OUT, `place-${at}-2-back.png`) });
 
+    // Her door starts again and forgets the way to earlier messages; he is still unlocked. One more is said, and he comes back.
+    await door(base, { forgetPages: true, history: talk(164) });
+    await page.evaluate(() => window.dispatchEvent(new Event('online')));
+    await page.waitForFunction(() => !!window.qa.find('Message 163.'), null, { timeout: 8000 }).catch(() => {});
     await page.evaluate(() => window.qa.to(60));
-    await stays('earlier messages, a little further down', () => older('Message 10.'));
+    await stays('earlier messages, a little further down, after a restart of her door', () => older('Message 10.'));
+    const all = await page.evaluate(() => Array.from({ length: 164 }, (_, i) => i).filter((n) => !window.qa.find(`Message ${n}.`)));
+    check(all.every((n, i) => n === i), `${at}: after a restart of her door the earlier ones are there, without a hole`, all.slice(-5));
 
     await page.evaluate(() => window.qa.toEnd()); await quiet();
     await page.evaluate(() => { window.qa.find('Message 161.').style.paddingBottom = '300px'; }); await quiet();
