@@ -676,7 +676,10 @@ mod tests {
             assert_eq!(s.events, vec![failed_event()]);
         }
         // Nothing said and nothing counted is no answer either; a limit is still told as one.
-        assert_eq!(turn(None, None).on(&end(Value::Null)).events[0]["kind"], "failed");
+        assert_eq!(
+            turn(None, None).on(&end(Value::Null)).events[0]["kind"],
+            "failed"
+        );
         let mut t = turn(None, None);
         t.on(&chunk("step-1", "\u{26a0} stopped: Error 429"));
         assert_eq!(t.on(&end(Value::Null)).events[0]["kind"], "usage_limit");
@@ -686,7 +689,10 @@ mod tests {
         };
         let mut t = turn(None, None);
         assert!(t.on(&chunk("step-1", "\n")).events.is_empty());
-        assert!(t.on(&chunk("step-1", "\u{26a0} Mind the")).events.is_empty());
+        assert!(t
+            .on(&chunk("step-1", "\u{26a0} Mind the"))
+            .events
+            .is_empty());
         assert!(t.on(&chunk("step-1", " gap")).events.is_empty());
         let s = t.on(&end(counted.clone()));
         assert_eq!(text(&s.events), "\n\u{26a0} Mind the gap");
