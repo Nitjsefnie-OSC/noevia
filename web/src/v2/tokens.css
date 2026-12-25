@@ -1354,7 +1354,7 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
   [data-under-keyboard="say"] > div:first-child { display: none }
 }
 
-/* A small phone with its keyboard open (useLittleRoom): the talk comes first. The line about code tasks and the small buttons under a message are there again when it closes. */
+/* A small phone with its keyboard open (useLittleRoom): the talk comes first. The line that something waits (components/WaitingLine.tsx) and the small buttons under a message are there again when it closes. */
 [data-little-room] :is([data-active-tasks], [data-reply-actions]) { display: none }
 
 /* A phone held sideways is about 320px tall (L47): the bottom bar slims down, the tab labels sit beside their icons, the greeting takes one line, and a

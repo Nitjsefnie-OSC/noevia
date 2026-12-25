@@ -15,7 +15,7 @@ test('a page is called by its name and Noevia, and nothing is called a preview',
   await withDom(server, {}, async (d) => {
     const { pageTitle } = await d.ssr('/src/v2/lib/page-title.ts');
     assert.equal(pageTitle('Code'), 'Code · Noevia');
-    for (const none of [undefined, '', '  ', d.React.createElement('b')]) assert.equal(pageTitle(none), 'Noevia');
+    for (const none of [undefined, '', '  ', 'Noevia', d.React.createElement('b')]) assert.equal(pageTitle(none), 'Noevia');
     const { SurfaceLayout } = await d.ssr('/src/v2/shell/SurfaceLayout.tsx');
     await d.mount(d.React.createElement(SurfaceLayout, { title: 'Make' }, 'x'));
     assert.equal(d.w.document.title, 'Make · Noevia');
@@ -47,7 +47,7 @@ test('little room: a small phone while its keyboard is open, not a larger one, a
   const css = read('src/v2/tokens.css');
   assert.match(css, /\[data-little-room\] :is\(\[data-active-tasks\], \[data-reply-actions\]\) \{ display: none \}/);
   assert.match(read('src/v2/shell/AppShell.tsx'), /data-little-room=\{isMobile && littleRoom \? '' : undefined\}/);
-  assert.match(read('src/v2/components/ActiveTasksBanner.tsx'), /<aside [^>]*data-active-tasks=""/); assert.match(read('src/v2/surfaces/Chat.tsx'), /data-reply-actions=""/);
+  assert.match(read('src/v2/components/WaitingLine.tsx'), /<div role="status" data-active-tasks=""/); assert.match(read('src/v2/surfaces/Chat.tsx'), /data-reply-actions=""/);
 });
 
 test('the home indicator\'s room is left out where the keyboard lies over it', () => {

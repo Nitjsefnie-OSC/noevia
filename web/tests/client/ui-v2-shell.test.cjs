@@ -93,7 +93,7 @@ test('the classic client is gone: no classic entry, config or page is left, and 
 
 test('the five core surfaces, the server-gated ones (Spaces, Assistants, AI), and the mobile tab bar are fixed', () => {
   const routes = fs.readFileSync(path.join(V2, 'shell', 'routes.ts'), 'utf8');
-  assert.match(routes, /\['chat', 'agents', 'projects', 'diary', 'engine', 'spaces', 'assistants', 'ai', 'make', 'settings', 'code', 'workflows'\]/);
+  assert.match(routes, /\['chat', 'agents', 'projects', 'diary', 'engine', 'spaces', 'assistants', 'ai', 'make', 'settings', 'code', 'workflows', 'waiting'\]/);
   const shell = fs.readFileSync(path.join(V2, 'shell', 'AppShell.tsx'), 'utf8');
   // Mobile bottom bar: Agents, Chat, Diary and Settings, the same in every mode; every other page is in a tab's menu or in Settings.
   assert.match(shell, /const PHONE_TABS = \[/);
@@ -326,7 +326,7 @@ test('QA batch: replies render Markdown, the Thinking panel folds, sample-data p
   for (const f of ['Engine.tsx', 'EngineGet.tsx', 'AiModels.tsx']) assert.doesNotMatch(read('surfaces', f), /PreviewNote|data\/mock/, `${f} shows no sample data`);
   const rail = read('shell', 'Rail.tsx');
   assert.doesNotMatch(rail, /NEEDS_YOU_COUNT/);
-  assert.match(rail, /useActiveTasks\(\)/);
+  assert.match(rail, /useWaiting\(\)/);
   assert.match(read('data', 'active-tasks.tsx'), /\/api\/code\/active/);
   // Engine and Projects read the server, and Projects creates and deletes for real.
   assert.match(read('surfaces', 'Engine.tsx'), /fetchInstalledModels/);
