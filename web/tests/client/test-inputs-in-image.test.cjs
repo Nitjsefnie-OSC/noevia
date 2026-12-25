@@ -1,14 +1,16 @@
 'use strict';
 // The release image runs these client tests with only web/ and core/ laid out under /app. A test that reads another part of the repo passes here and
 // fails there, half an hour into a release build (#4546). So: every path in tests/client that climbs out of web/ needs a COPY of exactly that file, or of
-// a folder above it, to the same place in the test stage of build/web.Dockerfile. Skipped inside the image and CI's copy of it, which hold no repo;
-// CI runs it in the checkout (job "changes"). In a checkout a moved Dockerfile fails here instead of switching the check off.
+// a folder above it, to the same place in the test stage of build/web.Dockerfile. CI's test shards run the same files in that layout too and get such a
+// file only by a mount, so each of those copies needs one there, at the same place. Skipped inside the image and CI's copy of it, which hold no repo; CI
+// runs it in the checkout (job "changes"). In a checkout a moved Dockerfile or shard step fails here instead of switching the check off.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 
 const DOCKERFILE = path.join(__dirname, '../../../build/web.Dockerfile');
+const WORKFLOW = path.join(__dirname, '../../../.github/workflows/ci.yml');
 const ASSEMBLER = path.join(__dirname, '../../../deploy/tools/assemble-release.sh');
 const CHECKOUT = fs.existsSync(path.join(__dirname, '../../../release/versions.lock'));
 /** Read only if it is there, so the image does not need it: file name, path, why. */
@@ -35,6 +37,13 @@ function copied(dockerfile) {
 }
 const missing = (paths, copies) => paths.filter((p) => !copies.some((c) => p === c || p.startsWith(`${c}/`)));
 
+/** What CI's test shards get at the same place as in the repo: `-v "$PWD/x:/x:ro"` in the step that asks web-qualification.sh for its shard. */
+function mounted(workflow) {
+  const step = workflow.replace(/^\s*#.*$/gm, '').split(/^ {6}- /m).find((s) => /\bweb-qualification\.sh shard /.test(s));
+  assert.ok(step, 'no step in ci.yml calls "web-qualification.sh shard"');
+  return [...step.matchAll(/ -v "\$PWD\/([^":]+):\/([^":]+)(?::ro)?"/g)].filter(([, from, to]) => from === to).map(([, from]) => from);
+}
+
 /** The root's own files the recipe copies (`COPY noevia/x …`, any stage) that the packed release's .dockerignore still shuts out: it ignores noevia/ but for `!noevia/x`. */
 const shutOut = (dockerfile, assembler) => [...dockerfile.matchAll(/^COPY (noevia\/\S+) /gm)].map(([, from]) => from).filter((from) => !assembler.includes(`\\n!${from}\\n`));
 
@@ -59,6 +68,11 @@ test('every file the client tests read outside web/ and core/ is in the image to
     for (const p of missing(paths, copies)) bad.push(`${file} reads ${p || 'the whole repo'}`);
   }
   assert.deepEqual(bad, [], 'add "COPY <path> /<path>" to the test stage of build/web.Dockerfile, or keep the test inside web/ and core/');
+});
+
+test("every file the image's test stage copies from outside web/ and core/ is in CI's test shards too", { skip: !CHECKOUT && 'inside the image' }, () => {
+  const lacking = missing(copied(fs.readFileSync(DOCKERFILE, 'utf8')), mounted(fs.readFileSync(WORKFLOW, 'utf8')));
+  assert.deepEqual(lacking, [], 'add -v "$PWD/<path>:/<path>:ro" to the docker run of the step in .github/workflows/ci.yml that calls "web-qualification.sh shard"');
 });
 
 test("the root's own files the recipe copies get past the release's .dockerignore", { skip: !CHECKOUT && 'inside the image' }, () => {
