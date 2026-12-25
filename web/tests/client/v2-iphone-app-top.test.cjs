@@ -8,10 +8,11 @@ const path = require('node:path');
 const read = (p) => fs.readFileSync(path.join(__dirname, '../../src/v2', p), 'utf8');
 
 test('the phone\'s shell is fixed in the app on the home screen, and only there', () => {
-  const css = read('shell/phone-menu.css');
-  assert.match(css, /@media screen and \(display-mode: standalone\) \{ \.phone-shell \{ position: fixed; top: 0; inset-inline: 0 \} \}/);
+  const css = read('tokens.css'); const menu = read('shell/phone-menu.css');
+  assert.match(css, /@media screen and \(display-mode: standalone\) \{ \.phone-shell\.phone-shell \{ position: fixed; top: 0; inset-inline: 0 \} \}/);
   assert.equal(css.match(/\.phone-shell[^{}]*\{[^{}]*position: fixed/g).length, 1);
-  assert.ok(css.indexOf('.phone-shell { position: relative') < css.indexOf('.phone-shell { position: fixed'), 'after the rule it changes, or it would do nothing');
+  // The other rule about its place has the class once, so the one above wins wherever the two files stand.
+  assert.match(menu, /^\.phone-shell \{ position: relative; overflow: clip \}$/m);
 });
 
 test('the shell has a colour of its own, which the clock gets, and the height of what is visible', () => {

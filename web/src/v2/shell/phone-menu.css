@@ -1,9 +1,6 @@
 /* The phone's menu (owner, 22 Dec 2026): it lies under the page, and the page slides aside to show it. use-phone-menu.ts writes transform and opacity to the three
    parts for as long as they move; everything here is where they rest. */
 .phone-shell { position: relative; overflow: clip }
-/* The app on an iPhone's home screen. iOS 27 lays a soft blur over the top of a page there, for text that scrolls under the clock: the name of the page and its menu button were
-   smeared. It leaves that out where something fixed with a colour of its own stands at the top, and gives the clock that colour. Nothing moves: the shell is as high as before. */
-@media screen and (display-mode: standalone) { .phone-shell { position: fixed; top: 0; inset-inline: 0 } }
 .phone-page { position: relative; background: var(--bg) }
 .phone-menu { position: absolute; inset-block: 0; inset-inline-start: 0; display: flex; flex-direction: column; width: min(18rem, 100% - 4.5rem); padding: env(safe-area-inset-top, 0px) 0 env(safe-area-inset-bottom, 0px); outline: none; background: var(--surface); visibility: hidden }
 .phone-shell[data-menu-out] { background: var(--surface) }
