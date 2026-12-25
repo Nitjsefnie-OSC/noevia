@@ -398,7 +398,8 @@ export class NovieTab {
   /** Joined to what is on this page already: what he has loaded stays, and what is new comes after it. Where the two don't meet for certain only the new is left, so there is
    *  never a hole that looks like none. All of it changes in one moment, and gives the way to earlier ones that belongs to it. */
   private join({ news, older }: { news: Said[]; older: string | null }): string | null {
-    const at = news[0] ? indexOf(this.known, news[0]) : -1;
+    // With nothing before it, it is the whole history: what isn't in it has moved or gone.
+    const at = news[0] && older ? indexOf(this.known, news[0]) : -1;
     if (at > 0) { this.known = [...this.known.slice(0, at), ...news]; return this.state.older; }
     this.known = news;
     this.deep = false;

@@ -1638,10 +1638,16 @@ test('at the end he stays at the end when something is ready late, and what he o
       await box.scrollTo(99999);
       grown.add('Line 148'); await late();
       assert.equal(box.el.scrollTop, box.el.scrollHeight - 600);
-      const at = box.el.scrollTop;
-      box.el.dispatchEvent(new d.w.Event('pointerdown', { bubbles: true }));
+      let at = box.el.scrollTop;
+      box.el.dispatchEvent(new d.w.Event('pointerdown', { bubbles: true })); // only scrolling
+      grown.add('Line 147'); await late();
+      assert.equal(box.el.scrollTop, box.el.scrollHeight - 600);
+      box.el.append(d.w.document.createElement('button'));
+      box.el.lastElementChild.dispatchEvent(new d.w.Event('pointerdown', { bubbles: true }));
+      at = box.el.scrollTop;
       grown.add('Line 149'); await late();
       assert.equal(box.el.scrollTop, at, 'opened by him');
+      box.el.lastElementChild.remove();
       await d.act(async () => { tab.close(); });
     } finally { box.undo(); global.ResizeObserver = kept; }
   });

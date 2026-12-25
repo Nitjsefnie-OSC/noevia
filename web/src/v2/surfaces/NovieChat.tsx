@@ -170,6 +170,7 @@ function Talk({ state, tab, name }: { state: NovieState; tab: NovieTab; name: st
   const asks = useRef(false);
   asks.current = !!card;
   const touched = useRef(-Infinity);
+  const touch = (e: { target: EventTarget }) => { if (e.target instanceof Element && e.target.closest('button, summary')) touched.current = performance.now(); };
   const loads = useRef(false);
   const room = useRef(0);
   const stay = useCallback(() => {
@@ -212,7 +213,7 @@ function Talk({ state, tab, name }: { state: NovieState; tab: NovieTab; name: st
 
   return (
     <>
-      <div ref={scroll} className="nt-scroll" tabIndex={-1} onPointerDownCapture={() => { touched.current = performance.now(); }} onKeyDownCapture={() => { touched.current = performance.now(); }} onScroll={(e) => { const el = e.currentTarget; atEnd.current = stillBelow(el) < 48; lookBelow(); remember(); }}>
+      <div ref={scroll} className="nt-scroll" tabIndex={-1} onPointerDownCapture={touch} onKeyDownCapture={touch} onScroll={(e) => { const el = e.currentTarget; atEnd.current = stillBelow(el) < 48; lookBelow(); remember(); }}>
         <div className="nt-col">
           {state.older && <Button type="button" variant="ghost" size="sm" className="nt-older pointer-coarse:min-h-touch" disabled={state.loadingOlder} onClick={() => void older()}>{t('novie.older')}</Button>}
           {!lines.length && !live && <Hello name={name} />}

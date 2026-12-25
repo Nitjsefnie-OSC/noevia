@@ -91,7 +91,7 @@ async function walk(browser, size) {
       const now = await top(text);
       check(was !== null && now !== null && Math.abs(now - was) <= 1, `${at}: ${what}: what he reads stays where it is`, { text, was, now });
     };
-    const older = async (oldest) => { const b = page.locator('.nt-older'); if (size.phone) await b.tap(); else await b.click(); await page.waitForFunction((x) => !!window.qa.find(x), oldest, { timeout: 8000 }).catch(() => {}); };
+    const older = async (oldest, far) => { const b = page.locator('.nt-older'); if (far) await b.evaluate((x) => x.click()); /* a press by the script would first scroll to it */ else if (size.phone) await b.tap(); else await b.click(); await page.waitForFunction((x) => !!window.qa.find(x), oldest, { timeout: 8000 }).catch(() => {}); };
 
     await page.evaluate(() => window.qa.to(0));
     await stays('earlier messages, from the very top', () => older('Message 60.'));
@@ -116,11 +116,12 @@ async function walk(browser, size) {
     await page.evaluate(() => window.dispatchEvent(new Event('online')));
     await page.waitForFunction(() => !!window.qa.find('Message 163.'), null, { timeout: 8000 }).catch(() => {});
     await page.evaluate(() => window.qa.to(60));
-    await stays('earlier messages, a little further down, after a restart of her door', () => older('Message 10.'));
+    await stays('earlier messages, a little further down, after a restart of her door', () => older('Message 10.', true));
     const all = await page.evaluate(() => Array.from({ length: 164 }, (_, i) => i).filter((n) => !window.qa.find(`Message ${n}.`)));
     check(all.every((n, i) => n === i), `${at}: after a restart of her door the earlier ones are there, without a hole`, all.slice(-5));
 
     await page.evaluate(() => window.qa.toEnd()); await quiet();
+    await page.waitForTimeout(1100); // longer ago than a press that opens something
     await page.evaluate(() => { window.qa.find('Message 161.').style.paddingBottom = '300px'; }); await quiet();
     check(await page.evaluate(() => window.qa.below()) <= 1, `${at}: at the end he stays at the end`, await page.evaluate(() => window.qa.below()));
     const room = async (height) => { await page.setViewportSize({ width: size.width, height }); await quiet(); };
