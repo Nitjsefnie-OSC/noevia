@@ -1446,7 +1446,8 @@ impl Inner {
             let mut k = self.known(l.uid, l.cli).unwrap_or_default();
             k.state = "signed_in".into();
             k.checked_at = Some(now_ms());
-            // Another Google account may be offered others.
+            // It may be another Google account, with other models: agy does not say which one signed in. Not known until
+            // the next turn, and the server lets a pick through meanwhile (#4686).
             k.models = None;
             self.set_known(l.uid, l.cli, k);
         } else if matches!(l.cli, Cli::Claude | Cli::Codex) {

@@ -401,3 +401,114 @@ async fn the_pinned_codex_lists_the_models_the_server_offers() {
             .collect();
     assert_eq!(said, ours);
 }
+
+/// The features a turn leaves on, as recorded for 0.180.0 (codex-rs/features/src/lib.rs at the tag). One that is not here
+/// is new since then: read what it does, then add it here or to the switches a turn turns off (codex_turn.rs).
+const LEFT_ON: [&str; 66] = [
+    "analytics_plan_history",
+    "api_key_cyber_access_programs",
+    "api_key_model_discovery",
+    "auth_elicitation",
+    "bedrock_setup_wizard",
+    "browser_annotation_api",
+    "cli_daybreak",
+    "code_mode_host_output_truncation",
+    "code_mode_interrupt",
+    "collaboration_modes",
+    "command_sessions_world_state",
+    "compaction_image_budget",
+    "concurrent_reasoning_summaries",
+    "content_item_kinds",
+    "defer_async_user_messaging",
+    "defer_goal_tools",
+    "deferred_tool_world_state",
+    "enable_request_compression",
+    "fast_mode",
+    "gateway_setup_wizard",
+    "gcp_setup_wizard",
+    "guardian_approval",
+    "guardian_include_additional_context",
+    "guardian_reuse_parent_compaction",
+    "hide_model_catalog_in_context",
+    "in_app_chat",
+    "in_app_dictation",
+    "in_app_updates",
+    "in_app_voice",
+    "incremental_exec_tools",
+    "incremental_tools",
+    "incremental_tools_legacy",
+    "instant_interrupt",
+    "item_ids",
+    "mcp_connection_sharing",
+    "mcp_lazy_stdio_startup",
+    "mcp_oauth_refresh_coordination",
+    "mcp_shared_repl_cwd",
+    "mentions_v2",
+    "model_catalog_in_context",
+    "model_catalog_lookup",
+    "omit_skill_descriptions",
+    "pets",
+    "pets_creation",
+    "prediction_preserve_parent_tools",
+    "realtime_conversation",
+    "reasoning_effort_override",
+    "resize_all_images",
+    "retain_client_tool_outputs",
+    "sqlite",
+    "steer",
+    "system_proxy_fallback",
+    "terminal_resize_reflow",
+    "tool_call_mcp_elicitation",
+    "tool_search_always_defer_mcp_tools",
+    "tui_app_server",
+    "tui_extensions_statusline",
+    "tui_multi_backend",
+    "tui_workspace",
+    "ultrafast_mode",
+    "unbounded_connection_retries",
+    "unified_exec_tty",
+    "unified_image_budget",
+    "untrusted_as_tool_output",
+    "worktrees",
+    "write_stdin_approval",
+];
+
+/// Also turned off by a turn, but codex heeds only a managed policy file for these two (0.180.0: `FeaturesToml::entries`,
+/// managed_features.rs). `unified_exec` is how the shell tool runs, and there is none without `shell_tool`
+/// (spec_plan.rs `add_shell_tools`); `daemon_updates` is about the background daemon, which a turn does not start.
+const POLICY_ONLY: [&str; 2] = ["daemon_updates", "unified_exec"];
+
+/// codex's own list of its features, with the switches of a turn: nothing is on that is not recorded.
+#[test]
+#[ignore = "needs the pinned codex (NOEVIA_TEST_CODEX)"]
+fn the_pinned_codex_has_nothing_new_switched_on() {
+    let t = tempfile::tempdir().unwrap();
+    let args = codex_turn::args(t.path());
+    let off: Vec<&String> = args
+        .windows(2)
+        .filter(|w| w[0] == "--disable")
+        .flatten()
+        .collect();
+    let out = std::process::Command::new(pinned())
+        .args(off)
+        .args(["features", "list"])
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("HOME", t.path())
+        .env("CODEX_HOME", t.path())
+        .output()
+        .unwrap();
+    let said = String::from_utf8(out.stdout).unwrap();
+    let on: Vec<&str> = said
+        .lines()
+        .filter(|l| l.trim_end().ends_with("true"))
+        .filter_map(|l| l.split_whitespace().next())
+        .collect();
+    assert!(on.contains(&"fast_mode"), "not the list: {said}");
+    assert!(!on.contains(&"shell_tool") && !on.contains(&"daemon_auto_start"));
+    let new: Vec<_> = on
+        .iter()
+        .filter(|f| !LEFT_ON.contains(f) && !POLICY_ONLY.contains(f))
+        .collect();
+    assert!(new.is_empty(), "on, and not recorded: {new:?}");
+}

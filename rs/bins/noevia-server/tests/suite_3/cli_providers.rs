@@ -102,11 +102,17 @@ impl World {
 
     /// The fake CLIs, saying they are the versions the model lists are for.
     async fn pinned_runner(&self) -> cli_runner::Handle {
-        use cli_runner_proto::models::{CLAUDE_VERSION, CODEX_VERSION};
+        self.runner_of(cli_runner_proto::models::CLAUDE_VERSION)
+            .await
+    }
+
+    /// The same with a claude of this version.
+    async fn runner_of(&self, claude: &str) -> cli_runner::Handle {
+        use cli_runner_proto::models::CODEX_VERSION;
         let bin = self.data.with_file_name("bin");
         std::fs::create_dir_all(&bin).unwrap();
         for (name, said, pin) in [
-            ("claude", "9.9.9", CLAUDE_VERSION),
+            ("claude", "9.9.9", claude),
             ("codex", "9.8.7", CODEX_VERSION),
             ("agy", "1.4.2", "1.5.31"),
         ] {
@@ -2291,8 +2297,8 @@ async fn the_list_says_what_a_sign_in_is_good_for_and_which_models_it_has() {
     assert_eq!(
         claude["models"],
         serde_json::json!([
-            {"id": "opus", "name": "Opus"}, {"id": "sonnet", "name": "Sonnet"},
-            {"id": "haiku", "name": "Haiku"}, {"id": "fable", "name": "Fable"}
+            {"id": "opus", "name": "Opus 5.6"}, {"id": "sonnet", "name": "Sonnet 5.6"},
+            {"id": "haiku", "name": "Haiku 5.5"}, {"id": "fable", "name": "Fable 5.2"}
         ])
     );
     for (field, is) in [
@@ -2368,6 +2374,30 @@ async fn a_program_of_another_version_has_no_model_list() {
     let claude = entry(&cli_list(on, MEMBER).await, "claude");
     assert_eq!(claude["uses"]["chat"]["ok"], true, "{claude}");
     assert_eq!(claude["models"], Value::Null, "{claude}");
+}
+
+/// The app and the runner are rolled at different times: while the runner still has the program before, the names are
+/// that program's, so a pick works before the roll and after it. A runner that is ahead of the app has no names.
+#[tokio::test(flavor = "multi_thread")]
+async fn before_and_after_a_roll_the_names_are_those_of_the_program_that_runs() {
+    for (version, opus) in [
+        ("2.1.345", Some("Opus 5.5")),
+        ("2.1.358", Some("Opus 5.6")),
+        ("2.1.359", None),
+    ] {
+        let w = World::new();
+        let _runner = Shutdown(Some(w.runner_of(version).await));
+        let on = front_picks(&w, true).await;
+        signed_in_to_claude(on).await;
+        let claude = entry(&cli_list(on, MEMBER).await, "claude");
+        assert_eq!(claude["version"], version, "{claude}");
+        assert_eq!(claude["uses"]["chat"]["ok"], true, "{claude}");
+        assert_eq!(claude["models"][0]["name"].as_str(), opus, "{claude}");
+        let router = store_router(&w, true);
+        let ask = serde_json::json!({"userId": B, "prompt": "hi", "model": "opus"}).to_string();
+        let (status, body) = internal_turn(&router, Some(STORE_TOKEN), &ask).await;
+        assert_eq!(status, if opus.is_some() { 200 } else { 409 }, "{body}");
+    }
 }
 
 /// Code runs the one harness its deployment names; a sign-in is good for it only where that harness signs in with it.
@@ -2594,9 +2624,11 @@ async fn a_chat_with_a_model_the_subscription_lacks_is_refused_before_the_relay(
     }
 }
 
-/// Gemini's models are the ones agy named in the account's last turn: not known before it, picked by name after it.
+/// Gemini's models are the ones agy named in the account's last turn. Until then they are not known, which is not "not
+/// in the list" (#4686): after a sign-in, and after signing in again, a pick goes to agy as it is, and agy takes it or
+/// refuses it before the message is sent. It never runs on another model.
 #[tokio::test(flavor = "multi_thread")]
-async fn gemini_s_models_are_known_after_its_first_turn() {
+async fn a_gemini_pick_works_after_signing_in_again() {
     let w = World::new();
     let _runner = Shutdown(Some(w.pinned_runner().await));
     let on = front_picks(&w, true).await;
@@ -2604,22 +2636,35 @@ async fn gemini_s_models_are_known_after_its_first_turn() {
     let ask = |model: &str| {
         serde_json::json!({"userId": B, "prompt": "hi", "cli": "agy", "model": model}).to_string()
     };
-    let (login, _) = sign_in(on, MEMBER, "agy", "good-code").await;
-    let path = events_path("agy", &login);
-    let (_, done) = sse(on, &path, MEMBER, "", "\"t\":\"status\"", 15).await;
-    assert!(done.contains("\"state\":\"signed_in\""), "{done}");
-    let agy = entry(&cli_list(on, MEMBER).await, "agy");
-    assert_eq!(agy["uses"]["chat"]["ok"], true, "{agy}");
-    assert_eq!(agy["models"], Value::Null, "{agy}");
-    let (status, body) = internal_turn(&router, Some(STORE_TOKEN), &ask("fake-pro")).await;
-    assert_eq!(status, 409, "{body}");
-    let (status, body) = internal_turn(&router, Some(STORE_TOKEN), &ask("gemini-cli")).await;
-    assert_eq!(status, 200, "the default still answers: {body}");
-    let agy = entry(&cli_list(on, MEMBER).await, "agy");
-    assert_eq!(ids(&agy["models"]), ["fake-model", "fake-pro"], "{agy}");
-    assert_eq!(agy["models"][1]["name"], "Fake Pro");
-    let (status, body) = internal_turn(&router, Some(STORE_TOKEN), &ask("fake-other")).await;
-    assert_eq!(status, 409, "{body}");
+    let account = w.homes.join(FIRST_UID.to_string());
+    for model in ["fake-pro", "fake-other"] {
+        let (login, _) = sign_in(on, MEMBER, "agy", "good-code").await;
+        let path = events_path("agy", &login);
+        let (_, done) = sse(on, &path, MEMBER, "", "\"t\":\"status\"", 15).await;
+        assert!(done.contains("\"state\":\"signed_in\""), "{done}");
+        let agy = entry(&cli_list(on, MEMBER).await, "agy");
+        assert_eq!(agy["uses"]["chat"]["ok"], true, "{agy}");
+        assert_eq!(agy["models"], Value::Null, "{agy}");
+
+        let _ = std::fs::remove_file(account.join("agy.prompt"));
+        let (status, body) = internal_turn(&router, Some(STORE_TOKEN), &ask(model)).await;
+        assert_eq!(status, 200, "{model}: {body}");
+        let set = std::fs::read_to_string(account.join("agy.set")).unwrap();
+        assert!(set.contains(&format!("\"{model}\"")), "{set}");
+        let has = model == "fake-pro";
+        assert_eq!(body.contains("from agy"), has, "{model}: {body}");
+        assert_eq!(body.contains("does not offer that model"), !has, "{body}");
+        assert_eq!(account.join("agy.prompt").exists(), has, "{model}");
+
+        // That turn named them, also when it refused the pick.
+        let agy = entry(&cli_list(on, MEMBER).await, "agy");
+        assert_eq!(ids(&agy["models"]), ["fake-model", "fake-pro"], "{agy}");
+        assert_eq!(agy["models"][1]["name"], "Fake Pro");
+        let (status, body) = internal_turn(&router, Some(STORE_TOKEN), &ask("fake-other")).await;
+        assert_eq!(status, 409, "{body}");
+        let (status, body) = internal_turn(&router, Some(STORE_TOKEN), &ask("gemini-cli")).await;
+        assert_eq!(status, 200, "{body}");
+    }
 }
 
 /// After a new program version a runner may still answer with the version saved at the account's last status read. The

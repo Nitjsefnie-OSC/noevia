@@ -47,6 +47,16 @@ bash deploy/cli-runner/release-hooks.sh stop    # stop cli-runner, then unmount 
 bash deploy/cli-runner/cli-homes.sh status
 ```
 
+### Rolling the runner
+
+1. Web first, at least as new as the runner (see "The runner's rights").
+2. The proxy beside it: `bash deploy/cli-runner/check-cli-egress.sh <the cli-egress image>` must say `ok`. The runner
+   writes exact-host rules (`=host`) into the grants; a proxy older than 15ca67ac does not read them, and every request of
+   all three programs is refused. If it refuses, roll `cli-egress` first. A roll script runs this check before it changes
+   anything and stops when it fails.
+3. The runner's image, then `release-hooks.sh stop` and `start`.
+4. Back to a runner that still writes plain hosts: the newer proxy reads those too, so it can stay.
+
 A web release (cutover, rollback) recreates `web` only. `cli-runner` and the homes are not touched, so nobody is
 signed out. Recreating `cli-runner` itself (a runner image bump) keeps every sign-in too: the homes and the runner's
 state live on the volume, not in the container. The release kit refuses any step that would delete, recreate, move or

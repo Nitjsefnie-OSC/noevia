@@ -20,6 +20,10 @@ use std::process::{Command, Stdio};
 
 pub const EXEC_ARG: &str = "__exec";
 
+/// The service agy asks for models and answers. Left to itself the pinned agy goes to `daily-cloudcode-pa.googleapis.com`,
+/// which its grant (egress.rs) does not name; then it has no model and every turn fails. This is agy's own setting for it.
+const AGY_SERVICE: &str = "https://cloudcode-pa.googleapis.com";
+
 /// The environment a CLI runs with: nothing inherited.
 pub fn child_env(cfg: &Config, cli: Cli, home: &Path, tty: bool) -> Vec<(String, String)> {
     let home_s = home.display().to_string();
@@ -69,6 +73,7 @@ pub fn child_env(cfg: &Config, cli: Cli, home: &Path, tty: bool) -> Vec<(String,
                 // agy keeps a separate sign-in per profile only when it believes it runs over SSH.
                 ("SSH_CONNECTION", "127.0.0.1 0 127.0.0.1 0"),
                 ("PYTHONUNBUFFERED", "1"),
+                ("CLOUD_CODE_URL", AGY_SERVICE),
             ] {
                 env.push((k.to_owned(), v.to_owned()));
             }
@@ -327,6 +332,16 @@ mod fd_tests {
 mod egress_env_tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn agy_is_sent_to_a_service_its_grant_allows() {
+        let [homes, run, bin] = ["/h", "/r", "/b"].map(PathBuf::from);
+        let cfg = Config::defaults(homes, run, bin);
+        let env = child_env(&cfg, Cli::Agy, Path::new("/h/20001/agy"), false);
+        let service = env.iter().find(|(k, _)| k == "CLOUD_CODE_URL").unwrap();
+        let host = service.1.strip_prefix("https://").unwrap();
+        assert!(crate::egress::hosts(Cli::Agy).contains(&format!("={host}").as_str()));
+    }
 
     fn proxy_of(env: &[(String, String)]) -> Option<String> {
         let v: Vec<&String> = env

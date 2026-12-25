@@ -31,7 +31,9 @@ pub const IDLE_MS: u64 = 10 * 365 * 24 * 60 * 60 * 1000;
 /// - claude: the API, the claude.ai sign-in pages and the token endpoints the official `claude auth login` uses.
 /// - agy: Google's sign-in and token endpoints and the Antigravity service hosts. Checked live in the release gate
 ///   (row R-AGY-HOSTS): the proxy logs every refused host, and a missing one is added here by a reviewed change.
-///   `www.googleapis.com` is left out: the live sign-in used `oauth2.googleapis.com` only.
+///   `www.googleapis.com` is left out: the live sign-in used `oauth2.googleapis.com` only, and a turn asks it just for
+///   the account's name and address (`/oauth2/v2/userinfo`) and answers without them. `daily-cloudcode-pa.googleapis.com`
+///   is left out too: agy is told to use `cloudcode-pa.googleapis.com` (spawn.rs, `AGY_SERVICE`).
 /// - codex: OpenAI's sign-in host (`login --device-auth`, `login status`, `logout`, token refresh) and, for turns,
 ///   `chatgpt.com`, the only host the pinned build dialled for a signed-in turn with analytics and metrics off. Never
 ///   `api.openai.com`, the API a signed-out codex would fall back to.

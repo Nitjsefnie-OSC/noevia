@@ -68,6 +68,19 @@ if [ "$turn" = 1 ]; then
   fi
   echo '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s1","configOptions":[{"id":"model","currentValue":"fake-model","options":[{"value":"fake-model","name":"Fake Model"},{"value":"fake-pro","name":"Fake Pro"}]}]}}'
   read -r line
+  # A setting: only the models it named are taken, as the real one does (tests/agy_pinned.rs).
+  rm -f "$out/agy.set"
+  while case "$line" in *set_config_option*) true ;; *) false ;; esac; do
+    printf '%s\n' "$line" >> "$out/agy.set"
+    case "$line" in
+      *'"fake-model"'*|*'"fake-pro"'*|*thought_level*) echo '{"jsonrpc":"2.0","id":5,"result":{}}' ;;
+      *)
+        echo '{"jsonrpc":"2.0","id":5,"error":{"code":-32602,"message":"no such value"}}'
+        exit 0
+        ;;
+    esac
+    read -r line || exit 0
+  done
   printf '%s' "$line" > "$out/agy.prompt"
   case "$line" in
     *wait-please*)
