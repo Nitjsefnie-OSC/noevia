@@ -12,7 +12,8 @@ header.nt-bar { flex: none; padding: var(--sp-4) var(--sp-5) 0 }
 .top[data-mobile]:has(.nt-bar) { border-bottom-color: transparent }
 .nt-sky { flex: none; height: 40px }
 .nt-scroll { mask-image: linear-gradient(to bottom, transparent, #000 var(--sp-5)) }
-.nt-scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; outline: none }
+/* The page holds his place by itself (lib/held-place.ts), in every browser: the browser's own way would do it twice. */
+.nt-scroll { flex: 1; min-height: 0; overflow-y: auto; overflow-anchor: none; overscroll-behavior: contain; outline: none }
 .nt-col { position: relative; display: flex; flex-direction: column; gap: var(--sp-6); width: 100%; max-width: var(--prose-max); min-height: 100%; margin-inline: auto; padding: var(--sp-4) var(--sp-5) var(--sp-6) }
 .nt-older { align-self: center }
 .nt-day { color: var(--text-subtle); font-size: 13px; text-align: center }

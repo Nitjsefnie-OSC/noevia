@@ -149,6 +149,8 @@ export interface ReplyVariant {
   /** The answer's note (see Message.warning). */
   warning?: string;
   senderLabel?: string;
+  /** The sign-in that wrote this answer (Message.answeredBy, kind 'account'). Untrusted: read back with parseAnsweredBy. */
+  answeredBy?: unknown;
   routingDecision?: RoutingDecision;
   routeFallbacks?: RouteFallback[];
   sources?: SourceRef[];

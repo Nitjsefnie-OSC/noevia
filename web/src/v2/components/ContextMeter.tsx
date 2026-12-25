@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Minimize2 } from 'lucide-react';
 import { cn } from '../lib/utils';
+import { useKeyboardOpen } from '../lib/use-keyboard-open';
 import { Button } from './ui/button';
 import { Popover, PopoverContent, PopoverTrigger } from './ui/popover';
 import {
@@ -20,12 +21,14 @@ export function ContextMeter({ state, disabled }: { state: ContextState; disable
   const t = useT();
   const [asking, setAsking] = useState(false);
   const { view, show, compactable, busy, status, failed } = state;
+  // A phone with its keyboard open has room for the talk or for this, not for both: tokens.css keeps one line of it, and only when the chat is full.
+  const keyboardOpen = useKeyboardOpen();
   if (!show) return null;
   const warn = view ? meterSentence(view.level, compactable) : '';
   const tone = view?.level === 'full' ? 'bg-danger' : view?.level === 'warn' ? 'bg-warning' : 'bg-brand';
   const canCompact = compactable && !busy && !disabled;
   return (
-    <section aria-label={t('chat.memory.title')} data-context-meter={view?.level ?? 'ok'} className="mb-2 flex flex-col gap-1.5 px-1 text-xs text-fg-muted max-md:mb-1 max-md:px-0">
+    <section aria-label={t('chat.memory.title')} data-context-meter={view?.level ?? 'ok'} data-under-keyboard={keyboardOpen ? (compactable ? 'compact' : 'say') : undefined} className="mb-2 flex flex-col gap-1.5 px-1 text-xs text-fg-muted max-md:mb-1 max-md:px-0">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
         <Popover>
           <PopoverTrigger asChild>
@@ -64,7 +67,7 @@ export function ContextMeter({ state, disabled }: { state: ContextState; disable
           </Button>
         )}
       </div>
-      {warn && <p role="status" className={cn(view?.level === 'full' ? 'text-danger' : 'text-warning')}>{warn}</p>}
+      {warn && <p role="status" data-memory-says="" className={cn(view?.level === 'full' ? 'text-danger' : 'text-warning')}>{warn}</p>}
       {status && <p role="status" className={cn(failed && 'text-danger')}>{status}</p>}
       <AlertDialog open={asking} onOpenChange={setAsking}>
         <AlertDialogContent>

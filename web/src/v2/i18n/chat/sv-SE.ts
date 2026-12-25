@@ -399,6 +399,7 @@ export const SV_SE_CHAT: Record<ChatKey, string> = {
   "chat.scope.available": "Tillgängliga verktyg: {tools}",
   "chat.answeredBy.cloud": "Besvarat av molnet",
   "chat.answeredBy.cloudTitle": "Det här svaret kom från {label}, en molntjänst.",
+  "chat.answeredBy.fresh": "{name} ser inte tidigare meddelanden. Varje meddelande börjar om.",
   "chat.overflow.busyUsing": "Upptagen, använder {label}",
   "chat.scope.skill": "Färdighet: {name}",
   "chat.scope.allTools": "alla verktyg",

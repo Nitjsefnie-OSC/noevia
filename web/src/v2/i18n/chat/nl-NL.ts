@@ -399,6 +399,7 @@ export const NL_NL_CHAT: Record<ChatKey, string> = {
   "chat.scope.available": "Beschikbare hulpmiddelen: {tools}",
   "chat.answeredBy.cloud": "Beantwoord door de cloud",
   "chat.answeredBy.cloudTitle": "Dit antwoord kwam van {label}, een clouddienst.",
+  "chat.answeredBy.fresh": "{name} ziet eerdere berichten niet. Elk bericht begint opnieuw.",
   "chat.overflow.busyUsing": "Bezet, gebruikt {label}",
   "chat.scope.skill": "Skill: {name}",
   "chat.scope.allTools": "alle tools",

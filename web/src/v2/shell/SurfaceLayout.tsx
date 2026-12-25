@@ -1,6 +1,7 @@
 import { AiBusyPill } from '../components/AiBusyPill';
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type UIEvent } from 'react';
 import { ChevronLeft, PanelRight, SquarePen } from 'lucide-react';
+import { pageTitle } from '../lib/page-title';
 import { cn } from '../lib/utils';
 import { ScrollArea } from '../components/ui/scroll-area';
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '../components/ui/resizable';
@@ -104,8 +105,7 @@ export function SurfaceLayout({ title, actions, center, inspectorTitle, inspecto
   // The tab and history entry name the page; a page whose title is not plain text falls back to the base title. A page kept under Settings waits until it is back.
   useEffect(() => {
     if (under) return;
-    const base = 'noevia · v2 preview';
-    document.title = typeof title === 'string' && title ? `${title} · ${base}` : base;
+    document.title = pageTitle(title);
   }, [title, under]);
 
   // Opening or closing the panel moves the page into another layout, which draws the head again: the button that was pressed keeps the focus.

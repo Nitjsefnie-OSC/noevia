@@ -399,6 +399,7 @@ export const NB_NO_CHAT: Record<ChatKey, string> = {
   "chat.scope.available": "Tilgjengelige verktøy: {tools}",
   "chat.answeredBy.cloud": "Besvart av skyen",
   "chat.answeredBy.cloudTitle": "Dette svaret kom fra {label}, en skytjeneste.",
+  "chat.answeredBy.fresh": "{name} ser ikke tidligere meldinger. Hver melding starter på nytt.",
   "chat.overflow.busyUsing": "Opptatt, bruker {label}",
   "chat.scope.skill": "Ferdighet: {name}",
   "chat.scope.allTools": "alle verktøy",

@@ -398,6 +398,7 @@ export const EN_GB_CHAT = {
   "chat.scope.available": "Tools available: {tools}",
   "chat.answeredBy.cloud": "Answered by cloud",
   "chat.answeredBy.cloudTitle": "This reply came from {label}, a cloud service.",
+  "chat.answeredBy.fresh": "{name} doesn’t see earlier messages. Every message starts fresh.",
   "chat.overflow.busyUsing": "Busy, using {label}",
   "chat.scope.skill": "Skill: {name}",
   "chat.scope.allTools": "all tools",
