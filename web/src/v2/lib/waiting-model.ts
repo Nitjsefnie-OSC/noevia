@@ -15,8 +15,13 @@ export interface WaitingItem {
   /** The address of the page with the original card. */
   hash: string;
 }
-/** What was read from one place. `failed`: the last try did not work, so what is here may be old. `locked`: the Diary read lock is on and the server says nothing. */
-export interface WaitingRead { items: WaitingItem[]; failed: boolean; locked: boolean; loaded: boolean }
+/** What was read from one place. `failed`: the last try did not work, so what is here may be old. `locked`: the Diary read lock is on and the server says nothing.
+ *  `cut`: the server's list ends before all of it, so one that waits may be missing. */
+export interface WaitingRead { items: WaitingItem[]; failed: boolean; locked: boolean; cut: boolean; loaded: boolean }
+/** Whether this place is known in full. Only then may anything be said of what is not there. */
+export const known = (r: WaitingRead): boolean => !r.failed && !r.locked && !r.cut;
+/** What may be counted: only what was read just now. */
+export const counted = (r: WaitingRead): WaitingItem[] => (r.failed || r.locked ? [] : r.items);
 
 const address = (...parts: string[]): string => `#/${parts.map(encodeURIComponent).join('/')}`;
 
@@ -33,9 +38,11 @@ export function agentWaits(runs: readonly { id: string; title: string; channel: 
     .map((x) => ({ key: `agents/${x.id}`, place: 'agents', title: x.title, where: OWN_CHANNELS.includes(x.channel) ? '' : `#${x.channel}`, action: null, hash: address('agents', 'tasks', x.id) }));
 }
 
-/** What the line says: a number, that it is not known, or nothing. Only what was read just now is counted. The page of the one thing that waits needs no line to it. */
-export function waitingLine(reads: readonly WaitingRead[], hash: string): number | 'unknown' | null {
-  const items = reads.flatMap((r) => (r.failed ? [] : r.items));
-  if (items.length === 1 && items[0].hash === hash) return null;
-  return items.length || (reads.some((r) => r.failed) ? 'unknown' : null);
+/** What the line says: how many (`atLeast` when a place is not known in full), that it is not known, or nothing, and that only when both are known. The page of the
+ *  one thing that waits needs no line to it. */
+export function waitingLine(reads: readonly WaitingRead[], hash: string): { n: number; atLeast: boolean } | 'unknown' | null {
+  const items = reads.flatMap(counted);
+  const sure = reads.every(known);
+  if (items.length === 0 || (items.length === 1 && items[0].hash === hash)) return sure ? null : 'unknown';
+  return { n: items.length, atLeast: !sure };
 }

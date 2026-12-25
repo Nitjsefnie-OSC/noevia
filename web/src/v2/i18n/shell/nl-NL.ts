@@ -296,6 +296,8 @@ export const NL_NL_SHELL: Record<ShellKey, string> = {
   "shell.waiting.line.other": "{count} dingen wachten op je",
   "shell.waiting.more.one": "Er wacht nog 1 ding op je",
   "shell.waiting.more.other": "Er wachten nog {count} dingen op je",
+  "shell.waiting.atLeast.one": "Minstens 1 ding wacht op je",
+  "shell.waiting.atLeast.other": "Minstens {count} dingen wachten op je",
   "shell.waiting.unknown": "Kon niet nagaan wat er op je wacht",
   "shell.waiting.none": "Er wacht niets op je uit {code} of {agents}.",
   "shell.waiting.only": "Tot nu toe staan alleen {code} en {agents} op deze lijst. Een vraag van elders blijft waar die gesteld is.",

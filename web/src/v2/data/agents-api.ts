@@ -119,6 +119,16 @@ export async function fetchAgentsRuns(params: { state?: string; archived?: '0' |
   return raw === null ? null : { runs: parseRuns(raw) };
 }
 
+/** The runs that wait for an answer, for a count that must be right: an answer without the list, or with a row nobody can read, is a failure and not "none". */
+export async function fetchWaitingRuns(limit: number): Promise<ApiAgentRun[] | null> {
+  const raw = await agentsFetch(`/api/agents/runs${buildQuery({ state: 'needs-input', archived: '0', limit })}`, { allow404: true });
+  if (raw === null) return null;
+  const runs = parseRuns(raw);
+  const list = (raw as { runs?: unknown }).runs;
+  if (!Array.isArray(list) || runs.length !== list.length) throw new AgentsApiError('No list', 502, 'bad_response');
+  return runs;
+}
+
 /** The person's own agent records, newest first (`before` = an entry id, for the next page; at most 100 a page). null = off or not allowed (404). */
 export async function fetchAgentsAudit(params: { before?: number; limit?: number } = {}): Promise<ParsedAuditEntry[] | null> {
   const raw = await agentsFetch(`/api/agents/audit${buildQuery({ before: params.before, limit: params.limit })}`, { allow404: true });

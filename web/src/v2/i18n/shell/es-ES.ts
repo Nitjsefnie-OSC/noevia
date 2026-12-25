@@ -296,6 +296,8 @@ export const ES_ES_SHELL: Record<ShellKey, string> = {
   "shell.waiting.line.other": "{count} cosas te esperan",
   "shell.waiting.more.one": "1 cosa más te espera",
   "shell.waiting.more.other": "{count} cosas más te esperan",
+  "shell.waiting.atLeast.one": "Al menos 1 cosa te espera",
+  "shell.waiting.atLeast.other": "Al menos {count} cosas te esperan",
   "shell.waiting.unknown": "No se pudo comprobar qué te espera",
   "shell.waiting.none": "Nada de {code} ni de {agents} te espera.",
   "shell.waiting.only": "Por ahora esta lista solo incluye {code} y {agents}. Una pregunta de otro lugar sigue donde se hizo.",

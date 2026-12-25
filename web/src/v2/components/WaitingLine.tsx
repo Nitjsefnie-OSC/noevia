@@ -14,12 +14,13 @@ export function WaitingLine({ codeListed = false }: { codeListed?: boolean }) {
   const { code, agents } = useWaiting();
   const says = waitingLine(codeListed ? [agents] : [code, agents], useHash());
   const more = codeListed && code.items.length > 0;
+  const words = says === null ? '' : says === 'unknown' ? t('shell.waiting.unknown') : t.plural(says.atLeast ? 'shell.waiting.atLeast' : more ? 'shell.waiting.more' : 'shell.waiting.line', says.n);
   return (
     <div role="status" data-active-tasks="" className="waiting-slot">
       {says !== null && (
-        <a href="#/waiting" className="waiting-line" data-waiting-line={says} onClick={waitingFrom.note}>
+        <a href="#/waiting" className="waiting-line" data-waiting-line={says === 'unknown' ? says : says.n} onClick={waitingFrom.note}>
           <ShieldAlert className="waiting-mark" strokeWidth={1.75} aria-hidden />
-          <span>{says === 'unknown' ? t('shell.waiting.unknown') : t.plural(more ? 'shell.waiting.more' : 'shell.waiting.line', says)}</span>
+          <span>{words}</span>
           <ChevronRight className="waiting-go" strokeWidth={1.75} aria-hidden />
         </a>
       )}

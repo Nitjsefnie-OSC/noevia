@@ -296,6 +296,8 @@ export const SV_SE_SHELL: Record<ShellKey, string> = {
   "shell.waiting.line.other": "{count} saker väntar på dig",
   "shell.waiting.more.one": "1 sak till väntar på dig",
   "shell.waiting.more.other": "{count} saker till väntar på dig",
+  "shell.waiting.atLeast.one": "Minst 1 sak väntar på dig",
+  "shell.waiting.atLeast.other": "Minst {count} saker väntar på dig",
   "shell.waiting.unknown": "Det gick inte att kolla vad som väntar på dig",
   "shell.waiting.none": "Inget från {code} eller {agents} väntar på dig.",
   "shell.waiting.only": "Än så länge finns bara {code} och {agents} på listan. En fråga från något annat ställe ligger kvar där den ställdes.",

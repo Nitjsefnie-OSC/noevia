@@ -23,7 +23,8 @@ async function shell(w, { role = 'admin', phone = false, hash = '#/chat' } = {},
   const c = codeServer({ tasks: [task({ id: 't1', status: 'waiting_approval', task: 'Task t1', approval: APPROVAL })] });
   const handler = (rel, method, body) => {
     if (rel === '/api/workspace') return { chats: [], freeChats: [], projects: [{ id: 'p1', name: 'Kitchen', goal: '', instructions: '', memories: [], files: [], chats: [], createdAt: 1, updatedAt: 1 }], folders: [] };
-    if (rel === '/api/features') return { flags: w.flags, features: [] };
+    if (rel === '/api/features') return w.switches ? w.switches() : { flags: w.flags, features: [] };
+    if (rel === '/api/novie-tab/status') return { unlocked: false };
     if (rel === '/api/code/active') return w.codeAnswer ? w.codeAnswer() : { tasks: w.code, total: w.total ?? w.code.length };
     if (rel === '/api/code/tasks') return { tasks: w.code, total: w.code.length };
     if (rel.startsWith('/api/agents/summary')) return w.summary ? w.summary() : { needsYou: 1, unread: 0, running: 0, since: NOW, away: { finished: 0, outputs: 0, needs: 0, lines: [] }, agent: { name: 'Noevia agent', status: 'idle', last: null } };
@@ -70,13 +71,17 @@ test('the rules: only what waits, the longest first; one run is one thing; a fai
   assert.equal(code[2].hash, '#/code/p%201/odd%2Fid');
   const agents = m.agentWaits([run('b', { createdAt: 2, channel: 'garden' }), run('a', { createdAt: 1 }), run('c', { state: 'running' }), run('d', { archived: true })]);
   assert.deepEqual(agents.map((x) => [x.key, x.where, x.hash]), [['agents/a', '', '#/agents/tasks/a'], ['agents/b', '#garden', '#/agents/tasks/b']]);
-  const read = (list, over = {}) => ({ items: list, failed: false, locked: false, loaded: true, ...over });
-  assert.equal(m.waitingLine([read(code), read(agents)], '#/chat'), 5);
+  const read = (list, over = {}) => ({ items: list, failed: false, locked: false, cut: false, loaded: true, ...over });
+  const n = (count, atLeast = false) => ({ n: count, atLeast });
+  assert.deepEqual(m.waitingLine([read(code), read(agents)], '#/chat'), n(5));
   assert.equal(m.waitingLine([read([]), read([])], '#/chat'), null);
-  assert.equal(m.waitingLine([read(code, { failed: true }), read(agents)], ''), 2, 'old rows are not counted');
+  assert.deepEqual(m.waitingLine([read(code, { failed: true }), read(agents)], ''), n(2, true), 'old rows are not counted, and there may be more');
+  assert.deepEqual(m.waitingLine([read(code, { cut: true }), read([])], ''), n(3, true));
+  for (const why of ['failed', 'locked', 'cut']) assert.equal(m.waitingLine([read([], { [why]: true }), read([])], ''), 'unknown', why);
+  assert.equal(m.waitingLine([read([code[0]]), read([], { failed: true })], code[0].hash), 'unknown', 'on its own page the other place is still not known');
   assert.equal(m.waitingLine([read(code, { failed: true }), read([])], ''), 'unknown');
   assert.equal(m.waitingLine([read([code[0]]), read([])], code[0].hash), null, 'he is looking at it');
-  assert.equal(m.waitingLine([read(code), read([])], code[0].hash), 3);
+  assert.deepEqual(m.waitingLine([read(code), read([])], code[0].hash), n(3));
 });
 
 test('the line stands above every page, with one number for both; the list itself has none; a tab says only its own', async () => {
@@ -181,7 +186,7 @@ test('a place that cannot be read is said, never "nothing"; its old rows stay bu
   });
   const other = world({ runsAnswer: () => json({ error: 'boom' }, 500) });
   await shell(other, {}, async (d) => {
-    assert.equal(line(d).textContent, '1 thing waits for you', "Code's is still counted");
+    assert.equal(line(d).textContent, 'At least 1 thing waits for you', "Code's is still counted, and there may be more");
     await d.follow(line(d));
     assert.match(page(d).querySelector('[role="alert"]').textContent, /^Agents: couldn't be read/);
     assert.doesNotMatch(page(d).textContent, /out of date/, 'nothing old is listed');
@@ -192,7 +197,7 @@ test('a place that cannot be read is said, never "nothing"; its old rows stay bu
 test('while the Diary read lock is on the page says that it shows nothing, not that nothing waits; when it comes off, both are asked again', async () => {
   const w = world({ codeAnswer: LOCKED, runsAnswer: LOCKED });
   await shell(w, {}, async (d) => {
-    assert.equal(line(d), null);
+    assert.equal(line(d).textContent, "Couldn't check what waits for you");
     await d.goTo('#/waiting');
     assert.match(page(d).textContent, /Code: not shown while the Diary read lock is on/);
     assert.match(page(d).textContent, /Agents: not shown while the Diary read lock is on/);
@@ -202,6 +207,100 @@ test('while the Diary read lock is on the page says that it shows nothing, not t
     assert.deepEqual(items(d), ['code/t1', 'agents/r1']);
     assert.doesNotMatch(page(d).textContent, /read lock/);
   });
+});
+
+const NOTHING = /Nothing from/;
+const UNKNOWN = "Couldn't check what waits for you";
+const down = () => json({ error: 'bad gateway' }, 502);
+test('the switches could not be read: neither place was asked, and that is said; Try again reads the switches too', async () => {
+  const w = world({ switches: down });
+  await shell(w, {}, async (d) => {
+    assert.equal(line(d).textContent, UNKNOWN);
+    assert.equal(d.requests.some((r) => /code\/active|agents\/runs/.test(r.url)), false, 'nothing was asked');
+    await d.follow(line(d));
+    assert.doesNotMatch(page(d).textContent, NOTHING);
+    assert.deepEqual(d.qa('[data-waiting-page] [role="alert"] p').map((x) => x.textContent), ["Code: couldn't be read just now.", "Agents: couldn't be read just now."]);
+    w.switches = null;
+    await d.click(page(d).querySelector('[role="alert"] button'));
+    await d.waitFor(() => items(d).length === 2, { what: 'both places', timeout: 2500 });
+    assert.equal(page(d).querySelector('[role="alert"]'), null);
+    // And in the middle of it: what was there stays, but is not counted.
+    w.switches = down;
+    await d.act(async () => { d.w.dispatchEvent(new d.w.Event('noevia:features-changed')); }); await d.settle(300);
+    assert.deepEqual(items(d), ['code/t1', 'agents/r1']);
+    assert.match(page(d).textContent, /Agents: couldn't be read just now\. What is listed from there may be out of date/);
+    await d.goTo('#/chat');
+    assert.equal(line(d).textContent, UNKNOWN);
+  });
+});
+
+test('an answer without the list is no empty list, and a refusal that is not the server\'s own is no refusal', async () => {
+  const html = () => new Response('<html>Sign in</html>', { status: 200, headers: { 'content-type': 'text/html' } });
+  for (const runsAnswer of [() => ({}), html, () => ({ runs: [{ title: 'no id' }] })]) {
+    await shell(world({ code: [], runsAnswer }), {}, async (d) => {
+      assert.equal(line(d)?.textContent, UNKNOWN);
+      await d.follow(line(d));
+      assert.doesNotMatch(page(d).textContent, NOTHING);
+    });
+  }
+  const w = world({ runs: [], codeAnswer: () => new Response('<html>Blocked</html>', { status: 403, headers: { 'content-type': 'text/html' } }) });
+  await shell(w, {}, async (d) => {
+    assert.equal(line(d)?.textContent, UNKNOWN);
+    w.codeAnswer = null;
+    await d.look();
+    assert.equal(line(d).textContent, '1 thing waits for you', 'it was asked again');
+  });
+  await shell(world({ runs: [], codeAnswer: () => json({ error: 'Administrator required' }, 403) }), {}, async (d) => assert.equal(line(d), null));
+});
+
+test('an answer in Code takes the task out at once, while the server still has it as waiting; it is looked at again soon, and a new question is shown', async () => {
+  const w = world({ runs: [] });
+  await shell(w, { hash: '#/code/p1/t1' }, async (d) => {
+    await d.waitFor(() => d.q('[data-question] [data-answer="deny"]'), { what: 'the question' });
+    await d.click(d.q('nav[data-rail-mode="code"] [aria-label="Collapse sidebar"]')); await d.settle(50);
+    const asked = () => d.requests.filter((r) => r.url === '/api/code/active').length;
+    const before = asked();
+    await d.click(d.q('[data-question] [data-answer="deny"]')); await d.settle(150);
+    await d.goTo('#/chat');
+    assert.equal(line(d), null, 'answered, though the list still has the old row');
+    assert.match(d.q('[data-slim-menu] [data-mode="code"]').textContent, /^Code$/);
+    await d.goTo('#/waiting');
+    assert.match(page(d).textContent, NOTHING);
+    await d.goTo('#/chat');
+    await d.waitFor(() => asked() >= before + 3, { what: 'the second look', timeout: 4000 });
+    w.code = [row('t1', { updatedAt: Date.now() })];
+    await d.look();
+    assert.equal(line(d).textContent, '1 thing waits for you', 'it asks something new');
+  });
+});
+
+test('"At least": the list of Code is cut, with one that waits and without', async () => {
+  await shell(world({ total: 140 }), {}, async (d) => {
+    assert.equal(line(d).textContent, 'At least 2 things wait for you');
+    await d.follow(line(d));
+    assert.equal(d.q('[data-waiting-cut]').textContent, 'At least 2 things wait for you. Showing 1 of 140 active tasks. Code has the full list.');
+  });
+  await shell(world({ runs: [], total: 140, code: [row('t1', { status: 'running' })] }), {}, async (d) => {
+    assert.equal(line(d).textContent, UNKNOWN);
+    await d.follow(line(d));
+    assert.doesNotMatch(page(d).textContent, NOTHING);
+    assert.match(d.q('[data-waiting-cut]').textContent, /^Couldn't check what waits for you\. Showing 1 of 140/);
+  });
+});
+
+test('with his setting, the tab as Novie: the line stands on her page and on Earlier tasks, on a phone and on a computer', async () => {
+  for (const phone of [true, false]) {
+    await shell(world({ flags: { codeHarness: true, agents: true, novieTab: true } }), { phone, hash: '#/agents' }, async (d) => {
+      await d.waitFor(() => d.q('main [data-novie-tab]'), { what: 'her page' });
+      assert.equal(line(d)?.textContent, '2 things wait for you', 'on her page');
+      assert.equal(d.qa('[data-waiting-line]').length, 1);
+      assert.ok(d.q('main').contains(line(d)) && (line(d).compareDocumentPosition(d.q('main [data-novie-tab]')) & 4), 'above it');
+      await d.goTo('#/agents/tasks');
+      assert.equal(line(d)?.textContent, '2 things wait for you', 'on Earlier tasks');
+      await d.follow(line(d));
+      assert.deepEqual(items(d), ['code/t1', 'agents/r1']);
+    });
+  }
 });
 
 test('each account is asked only for what it has: a member only for agents, and with both switched off nobody for anything', async () => {

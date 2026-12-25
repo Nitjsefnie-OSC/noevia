@@ -91,6 +91,27 @@ const RUNS = [run('w4', 'Collect the opening hours of the three nurseries nearby
       await ctx.close();
     }));
 
+    // The tab as Novie, which is how he has it: the line on her (locked) page and on Earlier tasks.
+    const hers = spawn(process.execPath, [path.join(__dirname, 'v2-stub-server.cjs'), String(PORT + 40)], { env: { ...process.env, QA_DIST: DIST, QA_CODE: '1', AGENTS_BACKEND: '1', QA_AGENT_STATES: '1', QA_NOVIE_TAB: '1' }, stdio: 'ignore' });
+    try {
+      const base = `http://127.0.0.1:${PORT + 40}`;
+      for (let i = 0; i < 100; i++) { try { if ((await fetch(`${base}/api/ready`)).status < 500) break; } catch { /* not yet */ } await new Promise((r) => setTimeout(r, 100)); }
+      for (const phone of [true, false]) {
+        const at = `Novie, ${phone ? 'phone' : 'computer'}`;
+        const ctx = await browser.newContext({ viewport: phone ? { width: 390, height: 844 } : { width: 1440, height: 900 }, locale: 'en-GB', colorScheme: 'dark', deviceScaleFactor: phone ? 2 : 1, reducedMotion: 'reduce', ...(phone ? { isMobile: true, hasTouch: true } : {}) });
+        await ctx.addInitScript(() => { Document.prototype.hasFocus = () => false; }); // without the focus she asks for nothing
+        await ctx.request.post(`${base}/api/auth/login/password`, { data: { username: 'qa-v2', password: 'qa-v2-password' } });
+        const p = await ctx.newPage(); p.on('pageerror', (e) => check(false, `${at}: page error ${e.message}`));
+        for (const [name, hash, wait] of [['novie', '#/agents', '[data-novie-tab]'], ['earlier', '#/agents/tasks', 'main [data-waiting-line]']]) {
+          await p.goto('about:blank'); await p.goto(`${base}/ui-v2.html${hash}`); await p.locator(wait).first().waitFor({ timeout: 20000 }); await p.locator('[data-waiting-line]').waitFor({ timeout: 8000 }); await p.waitForTimeout(500);
+          const m = await p.evaluate(() => { const l = document.querySelector('[data-waiting-line]').getBoundingClientRect(); const main = document.querySelector('main').getBoundingClientRect(); return { top: Math.round(l.top - main.top), h: Math.round(l.height), side: document.documentElement.scrollWidth - innerWidth }; });
+          check(m.top === 0 && m.h >= 44 && m.side <= 0, `${at}: the line is on top of ${name} (${JSON.stringify(m)})`);
+          if (SHOTS) await p.screenshot({ path: path.join(SHOTS, `${phone ? '390' : '1440'}-${name}.png`) });
+        }
+        await ctx.close();
+      }
+    } finally { hers.kill(); }
+
     // The stub's own lists, from the line to an answer on the original card.
     const { p, go, ctx } = await open({ w: 390, h: 844, phone: true, theme: 'black' });
     await go('#/chat', '[data-waiting-line]');

@@ -2,7 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { apiFetch } from '../../shared/api';
 import { useSession } from './session';
 import { useFeature } from './features';
-import { parseActiveTasks, type ActiveTask } from '../../shared/code/active-tasks';
+import { applyAnswered, CODE_TASK_ANSWERED, parseActiveTasks, type ActiveTask, type AnsweredMark, type CodeTaskAnswer } from '../../shared/code/active-tasks';
 import { latestRequestGate } from './latest-request';
 import { isPausedRefusal } from '../lib/code-tab-model';
 import '../i18n/shell';
@@ -15,7 +15,7 @@ import { t } from '../i18n';
 interface ActiveTasksState {
   tasks: ActiveTask[];
   total: number;
-  /** Tasks that are paused for the person's decision. */
+  /** Tasks that wait for the person's decision, as far as they were read just now. */
   needsYou: number;
   error: string | null;
   /** The server only shows code tasks to administrators (403): not an error, just nothing for this account. */
@@ -39,6 +39,10 @@ export function useOptionalActiveTasks(): ActiveTasksState | null {
 }
 
 const POLL_MS = 20_000;
+/** The run takes an answer a moment after the server has: it is looked at a second time then. */
+const SETTLE_MS = 2_000;
+/** The server's one way to say that the tasks are not for this account (task_routes.rs). Any other 403 says nothing about them. */
+const NOT_FOR_YOU = 'Administrator required';
 
 export function ActiveTasksProvider({ children }: { children: ReactNode }) {
   // The server shows code tasks to administrators only; asking as a member is a 403 on every page load.
@@ -52,12 +56,16 @@ export function ActiveTasksProvider({ children }: { children: ReactNode }) {
   const [loaded, setLoaded] = useState(false);
   const [restricted, setRestricted] = useState(false);
   const [paused, setPaused] = useState(false);
+  // What he has just answered is answered here at once, until the server's own row has moved (#2599).
+  const [answers, setAnswers] = useState<ReadonlyMap<string, AnsweredMark>>(() => new Map());
 
   // Overlapping refreshes (poll, visibility, answered event): only the newest request may write state.
   const [gate] = useState(() => latestRequestGate());
   const refresh = useCallback(async () => {
     const current = gate.begin();
     if (!isAdmin) { setRestricted(true); setLoaded(true); return; }
+    // No word about the switches is no word about the tasks: what was there stays, as something that could not be read.
+    if (harness.failed) { setError(t('shell.activeTaskStatusFailed')); setLoaded(true); return; }
     if (!asks) { setTasks([]); setTotal(0); setError(null); setPaused(false); setLoaded(harness.known); return; }
     try {
       const r = await apiFetch('/api/code/active');
@@ -67,6 +75,7 @@ export function ActiveTasksProvider({ children }: { children: ReactNode }) {
         if (!current()) return;
         // The lock comes off again, so the asking goes on. "Not an administrator" stays true.
         const locked = isPausedRefusal({ message: why?.error });
+        if (!locked && why?.error !== NOT_FOR_YOU) throw new Error('not ok');
         setPaused(locked); setRestricted(!locked); setTasks([]); setTotal(0); setError(null);
         return;
       }
@@ -84,27 +93,41 @@ export function ActiveTasksProvider({ children }: { children: ReactNode }) {
     } finally {
       if (current()) setLoaded(true);
     }
-  }, [isAdmin, asks, harness.known, gate]);
+  }, [isAdmin, asks, harness.known, harness.failed, gate]);
 
   const restrictedRef = useRef(false);
   restrictedRef.current = restricted;
+  const rows = useRef(tasks);
+  rows.current = tasks;
   useEffect(() => {
     void refresh();
     const tick = () => { if (document.visibilityState === 'visible' && !restrictedRef.current) void refresh(); };
     const timer = window.setInterval(tick, POLL_MS);
-    const answered = () => void refresh();
-    window.addEventListener('noevia:code-task-answered', answered);
+    let later = 0;
+    const answered = (e: Event) => {
+      const { taskId, answer } = (e as CustomEvent<CodeTaskAnswer>).detail ?? {};
+      if (taskId && answer) setAnswers((all) => new Map([...all].filter(([, m]) => Date.now() - m.at < 60_000)).set(taskId, { answer, at: Date.now(), updatedAt: rows.current.find((x) => x.id === taskId)?.updatedAt ?? null }));
+      void refresh();
+      window.clearTimeout(later);
+      later = window.setTimeout(() => void refresh(), SETTLE_MS);
+    };
+    window.addEventListener(CODE_TASK_ANSWERED, answered);
     document.addEventListener('visibilitychange', tick);
     return () => {
       window.clearInterval(timer);
-      window.removeEventListener('noevia:code-task-answered', answered);
+      window.clearTimeout(later);
+      window.removeEventListener(CODE_TASK_ANSWERED, answered);
       document.removeEventListener('visibilitychange', tick);
     };
   }, [refresh]);
 
   const value = useMemo<ActiveTasksState>(
-    () => ({ tasks, total, needsYou: tasks.filter((t) => t.status === 'waiting_approval').length, error, restricted, paused, loaded, refresh }),
-    [tasks, total, error, restricted, paused, loaded, refresh],
+    () => {
+      const shown = applyAnswered(tasks, answers, Date.now());
+      // One he has just stopped is gone from the number too, or the list would look cut.
+      return { tasks: shown, total: total - (tasks.length - shown.length), needsYou: error ? 0 : shown.filter((x) => x.status === 'waiting_approval').length, error, restricted, paused, loaded, refresh };
+    },
+    [tasks, answers, total, error, restricted, paused, loaded, refresh],
   );
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

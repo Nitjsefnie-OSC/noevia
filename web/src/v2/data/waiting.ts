@@ -4,15 +4,29 @@
 import { useContext, useEffect, useMemo, useSyncExternalStore } from 'react';
 import { SessionContext } from './session';
 import { useActiveTasks } from './active-tasks';
-import { AGENT_ANSWERED, AGENTS_CHANGED, fetchAgentsRuns, type AgentsApiError, type ApiAgentRun } from './agents-api';
+import { AGENT_ANSWERED, AGENTS_CHANGED, fetchWaitingRuns, type AgentsApiError, type ApiAgentRun } from './agents-api';
 import { useAgentsAvailable, useAgentsProbeError, useAgentsProbeSettled } from './agents-availability';
+import { useFeature } from './features';
 import { latestRequestGate } from './latest-request';
+import { FEATURES_CHANGED } from '../../shared/features/api';
 import { isPausedRefusal } from '../lib/code-tab-model';
 import { useVisibleInterval } from '../lib/poll';
 import { agentWaits, codeWaits, type WaitingPlace, type WaitingRead } from '../lib/waiting-model';
 
 /** How often it is asked: while the page is open, and otherwise. */
-export const WAITING_MS = { open: 4_000, closed: 20_000, settle: 2_000 };
+export const WAITING_MS = { open: 4_000, closed: 20_000, settle: 2_000, patience: 15_000 };
+const MOST = 100;
+
+/** For asking by the clock: not again while the last asking is still out, or a slow server would never be heard. */
+export function oneAtATime(ask: () => Promise<void>): () => Promise<void> {
+  let since = 0;
+  return async () => {
+    if (since && Date.now() - since < WAITING_MS.patience) return;
+    const mine = Date.now();
+    since = mine;
+    try { await ask(); } finally { if (since === mine) since = 0; }
+  };
+}
 
 interface Runs { runs: ApiAgentRun[]; failed: boolean; locked: boolean; loaded: boolean }
 const NONE: Runs = { runs: [], failed: false, locked: false, loaded: false };
@@ -29,7 +43,7 @@ async function load(): Promise<void> {
   const current = mine.begin();
   const still = () => mine === gate && current();
   try {
-    const got = await fetchAgentsRuns({ state: 'needs-input', archived: '0', limit: 100 });
+    const got = await fetchWaitingRuns(MOST);
     if (still()) set({ runs: got?.runs ?? [], failed: false, locked: false, loaded: true });
   } catch (e) {
     if (!still()) return;
@@ -38,11 +52,19 @@ async function load(): Promise<void> {
   }
 }
 
+const loadByClock = oneAtATime(load);
+
 /** Keeps the agents' part current; mounted once, by the shell. `open`: the page is on screen. */
 export function useWaitingFeed(open: boolean): void {
   const ready = useAgentsAvailable();
   const user = useContext(SessionContext)?.user.id;
-  useEffect(() => reset, [user, ready]);
+  const settled = useAgentsProbeSettled();
+  const { failed: noAnswer } = useAgentsProbeError();
+  const { failed: noSwitches } = useFeature('agents');
+  useEffect(() => reset, [user]);
+  // Off, or not for this account: said by the server. When it said nothing, what was there stays and counts as not read.
+  const off = settled && !ready && !noAnswer && !noSwitches;
+  useEffect(() => { if (off) reset(); }, [off]);
   useEffect(() => { if (ready) void load(); }, [ready, open, user]);
   useEffect(() => {
     if (!ready) return undefined;
@@ -53,11 +75,11 @@ export function useWaitingFeed(open: boolean): void {
     window.addEventListener(AGENTS_CHANGED, again);
     return () => { window.clearTimeout(later); window.removeEventListener(AGENT_ANSWERED, again); window.removeEventListener(AGENTS_CHANGED, again); };
   }, [ready]);
-  useVisibleInterval(ready, load, open ? WAITING_MS.open : WAITING_MS.closed);
+  useVisibleInterval(ready, loadByClock, open ? WAITING_MS.open : WAITING_MS.closed);
 }
 
 export interface Waiting extends Record<WaitingPlace, WaitingRead> {
-  /** More code tasks run than the server lists, so one that waits may be missing. */
+  /** The server lists only so many code tasks. */
   codeCut: { shown: number; total: number } | null;
   refresh: () => void;
 }
@@ -67,12 +89,18 @@ export function useWaiting(): Waiting {
   const available = useAgentsAvailable();
   const settled = useAgentsProbeSettled();
   const { failed: noAnswer, retry } = useAgentsProbeError();
+  // Without the switches nothing was asked at all, which looks like "off" and is not.
+  const { failed: noSwitches } = useFeature('agents');
   return useMemo(() => ({
-    code: { items: codeWaits(code.tasks), failed: code.error !== null, locked: code.paused, loaded: code.loaded },
-    agents: { items: agentWaits(agents.runs), failed: agents.failed || noAnswer, locked: agents.locked, loaded: available ? agents.loaded : settled },
+    code: { items: codeWaits(code.tasks), failed: code.error !== null, locked: code.paused, cut: code.total > code.tasks.length, loaded: code.loaded },
+    agents: { items: agentWaits(agents.runs), failed: agents.failed || noAnswer || noSwitches, locked: agents.locked, cut: agents.runs.length >= MOST, loaded: available ? agents.loaded : settled },
     codeCut: code.total > code.tasks.length ? { shown: code.tasks.length, total: code.total } : null,
-    refresh: () => { void code.refresh(); if (available) void load(); else if (noAnswer) retry(); },
-  }), [code, agents, available, settled, noAnswer, retry]);
+    refresh: () => {
+      if (noSwitches) { window.dispatchEvent(new Event(FEATURES_CHANGED)); return; }
+      void code.refresh();
+      if (available) void load(); else if (noAnswer) retry();
+    },
+  }), [code, agents, available, settled, noAnswer, noSwitches, retry]);
 }
 
 let from = '';

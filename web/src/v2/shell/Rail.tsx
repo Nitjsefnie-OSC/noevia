@@ -24,6 +24,7 @@ import {
 } from '../components/ui/alert-dialog';
 import { useSharingHidden } from '../data/diary-sharing';
 import { useWaiting } from '../data/waiting';
+import { counted } from '../lib/waiting-model';
 import { useSession } from '../data/session';
 import { shortAge, useWorkspace, type ChatRow } from '../data/workspace';
 import { searchChatText } from '../../shared/api';
@@ -1047,7 +1048,7 @@ function AgentsList({ surface, collapsed, agentNav, nav, onNavigate, sheet, plac
   const { on: nativeWorkflows } = useFeature('nativeWorkflows');
   const recent = useRecentRuns();
   // Code's own are said on Code: nothing is counted twice.
-  const needsYou = useWaiting().agents.items.length;
+  const needsYou = counted(useWaiting().agents).length;
   const [showAllSessions, setShowAllSessions] = useState(false);
 
   const visibleSessions = recent ? (showAllSessions ? recent : recent.slice(0, RECENT_RUNS)) : [];
@@ -1106,7 +1107,7 @@ function HerList({ surface, nav, place, computer, extra }: { surface: Surface | 
   const parts = useHashParts();
   const onHers = surface === 'agents';
   const old = useAgentsAvailable();
-  const waiting = useWaiting().agents.items.length;
+  const waiting = counted(useWaiting().agents).length;
   return (
     <>
       {computer && <RailRow icon={Monitor} label={computer.name} collapsed={false} active={computer.open} onClick={computer.go} />}

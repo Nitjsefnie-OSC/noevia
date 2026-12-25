@@ -295,6 +295,8 @@ export const EN_GB_SHELL = {
   "shell.waiting.line.other": "{count} things wait for you",
   "shell.waiting.more.one": "1 more thing waits for you",
   "shell.waiting.more.other": "{count} more things wait for you",
+  "shell.waiting.atLeast.one": "At least 1 thing waits for you",
+  "shell.waiting.atLeast.other": "At least {count} things wait for you",
   "shell.waiting.unknown": "Couldn't check what waits for you",
   "shell.waiting.none": "Nothing from {code} or {agents} waits for you.",
   "shell.waiting.only": "Only {code} and {agents} are on this list so far. A question anywhere else stays where it was asked.",

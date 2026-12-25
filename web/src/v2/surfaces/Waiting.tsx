@@ -1,10 +1,10 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import { ChevronRight, ShieldAlert } from 'lucide-react';
 import { useActiveTasks } from '../data/active-tasks';
-import { useWaiting, WAITING_MS, waitingFrom } from '../data/waiting';
+import { oneAtATime, useWaiting, WAITING_MS, waitingFrom } from '../data/waiting';
 import { actionName } from '../lib/code-tab-model';
 import { useVisibleInterval } from '../lib/poll';
-import type { WaitingItem } from '../lib/waiting-model';
+import { counted, known, type WaitingItem } from '../lib/waiting-model';
 import { AGENT_MODE, CLASSIC_MODE, CODE_MODE, DIARY_MODE, useModeIntent, type ModeIntent } from '../shell/mode-intent';
 import { useAgentLabel } from '../shell/ModeSwitch';
 import { useNovieHome } from '../shell/novie-home';
@@ -29,7 +29,7 @@ export function WaitingSurface() {
   // The agents' part is asked for by the shell (useWaitingFeed); the code tasks are asked for more often while this page is open.
   const { refresh: readCode } = useActiveTasks();
   useEffect(() => { void readCode(); }, [readCode]);
-  useVisibleInterval(true, readCode, WAITING_MS.open);
+  useVisibleInterval(true, useMemo(() => oneAtATime(readCode), [readCode]), WAITING_MS.open);
   const mode = useModeIntent();
   const back = waitingFrom.get() || HOME[mode ?? CLASSIC_MODE];
   const came = parseHash(back);
@@ -39,7 +39,8 @@ export function WaitingSurface() {
   const places = [{ name: surfaceLabel(t, 'code'), read: code }, { name: hers ? t('rail.hers.earlier') : surfaceLabel(t, 'agents'), read: agents }];
   const names = { code: places[0].name, agents: places[1].name };
   const items = [...code.items, ...agents.items];
-  const unsure = places.some(({ read }) => read.failed || read.locked);
+  const sure = known(code) && known(agents);
+  const now = counted(code).length + counted(agents).length;
   const loaded = code.loaded && agents.loaded;
 
   // The line he came by is gone, and so may be the row he was on: the focus goes to the page's name instead of nowhere.
@@ -76,8 +77,10 @@ export function WaitingSurface() {
             ))}
           </ul>
         )}
-        {loaded && !unsure && items.length === 0 && <p className="waiting-none">{t('shell.waiting.none', names)}</p>}
-        {codeCut && <p>{t('projects.active.showing', codeCut)}</p>}
+        {loaded && sure && items.length === 0 && <p className="waiting-none">{t('shell.waiting.none', names)}</p>}
+        {codeCut && !code.failed && !code.locked && (
+          <p data-waiting-cut="">{now === 0 ? t('shell.waiting.unknown') : t.plural('shell.waiting.atLeast', now)}. {t('projects.active.showing', codeCut)}</p>
+        )}
         {loaded && <p>{t('shell.waiting.only', names)}</p>}
       </div>
     </SurfaceLayout>
