@@ -1457,7 +1457,9 @@ pub(crate) async fn turns_signed_in(app: &App, user: &str, cli: Cli) -> bool {
 
 /// The model a chat's turn on `cli` runs with: none, or the row's own id (`claude-cli`), is the program's own default;
 /// anything else must be one of the account's models ([`models_of`]), or the turn is refused as any unknown model is
-/// (409 `chat_model_unavailable`), never run on another one. An account whose sign-in has ended has no models, and is
+/// (409 `chat_model_unavailable`), never run on another one. Not known is not "not in the list": agy names its models
+/// only in a turn's session, so between a sign-in and the next turn the pick goes on as it is, and agy itself takes it
+/// or ends the turn before the message is sent (agy_turn.rs, `SET_OPTION`; #4686). An account whose sign-in has ended has no models, and is
 /// told that instead (409 `not_signed_in`). Every turn path asks here.
 async fn picked_model(
     app: &App,
@@ -1487,8 +1489,12 @@ async fn picked_model(
         // Being read, or it could not be read: not known to have ended.
         _ => return Err(Box::new(unavailable())),
     }
-    if models_of(app, &switches(app, user), &facts).is_some_and(|l| l.iter().any(|m| m.id == model))
-    {
+    let off = switches(app, user);
+    let has = match models_of(app, &off, &facts) {
+        Some(list) => list.iter().any(|m| m.id == model),
+        None => cli == Cli::Agy && app.config.per_chat_model && no_chat(app, &off, &facts).is_ok(),
+    };
+    if has {
         Ok(Some(model))
     } else {
         Err(Box::new(crate::chat_model::held_response(
