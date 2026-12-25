@@ -64,6 +64,8 @@ export const PT_BR_PROJECTS: Record<ProjectsKey, string> = {
   "projects.cards.saveInstr": "Salvar instruções",
   "projects.cards.memSaveFailed": "Não foi possível salvar a memória. Seu texto continua aqui, então tente de novo.",
   "projects.cards.memChanged": "Esta memória foi alterada em outro lugar desde que você começou, então nada foi salvo ainda.",
+  "projects.cards.memTooMany": "A memória tem no máximo {max} linhas. Aqui há {count}.",
+  "projects.cards.memTooLong": "Uma linha tem no máximo {max} caracteres. Esta é mais longa: “{line}”",
   "projects.cards.forgetFailed": "Não foi possível esquecer isso. Tente de novo.",
   "projects.cards.onlyYou": "Só você",
   "projects.cards.editMemory": "Editar lembrança",
