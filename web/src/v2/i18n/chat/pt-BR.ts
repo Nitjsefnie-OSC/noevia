@@ -398,6 +398,7 @@ export const PT_BR_CHAT: Record<ChatKey, string> = {
   "chat.scope.available": "Ferramentas disponíveis: {tools}",
   "chat.answeredBy.cloud": "Respondido pela nuvem",
   "chat.answeredBy.cloudTitle": "Esta resposta veio de {label}, um serviço em nuvem.",
+  "chat.answeredBy.fresh": "{name} não vê as mensagens anteriores. Cada mensagem começa do zero.",
   "chat.overflow.busyUsing": "Ocupado, usando {label}",
   "chat.scope.skill": "Habilidade: {name}",
   "chat.scope.allTools": "todas as ferramentas",
