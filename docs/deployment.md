@@ -331,6 +331,8 @@ read-only that says `none` or `open`, a space and the time in Unix seconds, writ
 - Numbers and codes only: no text, no model names, nothing about whose the other work is. The admin token
   opens no feed. A wrong ticket, a wrong credential and a request that never came are all
   `404 no_such_ticket` after ten seconds (at once with `once=1`).
+- `wait.behind` is `null` (and `position` 0) while a request only arrives, and `null` in line when no other
+  chat, no background work, no load and no hold is the reason.
 - Limits: 32 feeds at once (`503 feeds_full`), 1024 tickets, one event a second unless the state changes.
 - A followed streamed request is sent to the engine with `return_progress`. The gate takes those events out
   of the answer again, unless the client asked for them itself. The engine gets no extra request.

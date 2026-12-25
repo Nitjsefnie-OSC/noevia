@@ -91,13 +91,10 @@ fn journal_file(dir: &std::path::Path) -> PathBuf {
     dir.join("jobs").join(format!("{TASK}.jsonl"))
 }
 
-/// One edit call with this `content`: the question as the person's card has it. It is the same one
-/// in the journal, the task still reads as waiting from that journal, and its view gives the card on
-/// whole.
-fn question(content: JValue) -> JValue {
-    let dir = tempfile::tempdir().unwrap();
+/// A session whose events go to a real journal in `dir`.
+fn session_in(dir: &std::path::Path) -> (Arc<JournalHost>, Session) {
     let host = Arc::new(JournalHost {
-        store: store_at(dir.path()),
+        store: store_at(dir),
         asked: Mutex::new(Vec::new()),
     });
     let session = Session::new(
@@ -112,6 +109,15 @@ fn question(content: JValue) -> JValue {
             guarded: false,
         },
     );
+    (host, session)
+}
+
+/// One edit call with this `content`: the question as the person's card has it. It is the same one
+/// in the journal, the task still reads as waiting from that journal, and its view gives the card on
+/// whole.
+fn question(content: JValue) -> JValue {
+    let dir = tempfile::tempdir().unwrap();
+    let (host, session) = session_in(dir.path());
     let option = |id: &str| JValue::obj([("optionId", s(id)), ("kind", s(id)), ("name", s("QA"))]);
     let answer = session
         .request_permission(&JValue::obj([
@@ -425,4 +431,69 @@ fn a_journal_without_the_fields_still_reads() {
     let view = journals::code_view(&job, &old);
     assert_eq!(view.get("status").as_str(), Some("waiting_approval"));
     assert_eq!(text(view.get("approval")), text(&old));
+}
+
+/// What a call changed goes into the journal in two numbers when it ends (noevia#4629), and the task's `work` reads them there. A call that failed, or sent no
+/// change, has neither.
+#[test]
+fn the_session_writes_files_and_lines_of_a_finished_call_into_the_journal() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_host, session) = session_in(dir.path());
+    let update = |id: &str, kind: &str, status: &str, content: JValue| {
+        session
+            .session_update(&JValue::obj([
+                ("sessionUpdate", s(kind)),
+                ("toolCallId", s(id)),
+                ("kind", s("edit")),
+                ("title", s("QA edit")),
+                ("status", s(status)),
+                ("content", content),
+            ]))
+            .unwrap();
+    };
+    let two = || {
+        JValue::Arr(vec![
+            diff("/ws/a.txt", s("one\ntwo\n"), "one\n2\n"),
+            diff("/ws/b.txt", JValue::Null, "new\nfile\n"),
+        ])
+    };
+    let none = || JValue::Arr(Vec::new());
+    // With the end; with the start only; failed; no change at all.
+    update("c1", "tool_call", "in_progress", none());
+    update("c1", "tool_call_update", "completed", two());
+    update("c2", "tool_call", "in_progress", two());
+    update("c2", "tool_call_update", "completed", none());
+    update("c3", "tool_call", "in_progress", two());
+    update("c3", "tool_call_update", "failed", none());
+    update("c4", "tool_call", "in_progress", none());
+    update("c4", "tool_call_update", "completed", none());
+    let raw = std::fs::read_to_string(journal_file(dir.path())).unwrap();
+    let numbers: Vec<(String, Option<f64>, Option<f64>)> = raw
+        .lines()
+        .map(|l| wtf16::parse(l).unwrap())
+        .filter(|r| r.get("type").as_str() == Some("tool.completed"))
+        .map(|r| {
+            let d = r.get("data");
+            (
+                d.get("id").as_str().unwrap().to_string(),
+                d.get("files").as_num(),
+                d.get("lines").as_num(),
+            )
+        })
+        .collect();
+    let row = |id: &str, files, lines| (id.to_string(), files, lines);
+    assert_eq!(
+        numbers,
+        [
+            row("c1", Some(2.0), Some(4.0)),
+            row("c2", Some(2.0), Some(4.0)),
+            row("c3", None, None),
+            row("c4", None, None),
+        ]
+    );
+    let Loaded::Job(job) = journals::load(&journal_file(dir.path()), TASK) else {
+        panic!("the journal does not read")
+    };
+    let work = text(&journals::work_view(&job));
+    assert_eq!(work.matches(r#""files":2,"lines":4"#).count(), 2, "{work}");
 }

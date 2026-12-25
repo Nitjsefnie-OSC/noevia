@@ -5,7 +5,7 @@
   "code-acp.cjs": "5521d82bca54984b40874865483447758cc7cb42ab5497ee3e42a592c874ffc2",
   "jobs.cjs": "3a04aea9e594428d62cb5dc7f29eb937d322c6b24d83c9b2d9b08211366e5457",
   "code-workspace.cjs": "6241fc912ab6ae35be20c2456d47aa48aa68930250163a61c0012e17706bf632",
-  "code-harness-config.cjs": "cef37d871ad30dffe9d6c6fb516f4e1088e969d127dee226db58be3c6627ddf3"
+  "code-harness-config.cjs": "4217b31214579b2c4993d866d901a60be52821da7bd4caafc24b9b24199b4e03"
  },
  "env": {
   "PATH": "/usr/local/bin:/usr/bin:/bin",

@@ -321,13 +321,13 @@ test('Check again reads the coding agents again too', async () => {
   });
 });
 
-test('Change account opens the sign-in sheet for that account, and the "used next" line goes while the account is off', async () => {
+test('Change account opens the sign-in sheet for that account, and the line about what it gives goes while the account is off', async () => {
   await withDom(server, { role: 'admin', hash: '#/settings/providers', handler: makeHandler([]) }, async (d) => {
     await mount(d);
     await d.waitFor(() => d.q('[data-pm-detail="cli:claude"] [data-cli-change]'), { what: 'Change account' });
-    assert.ok(d.q('[data-pm-detail="cli:claude"] [data-cli-use-next]'), 'the line is there while it is on');
+    assert.ok(d.q('[data-pm-detail="cli:claude"] [data-cli-gives]'), 'the line is there while it is on');
     await d.click(d.q('[data-pm-row="cli:claude"] [data-pm-switch]'));
-    await d.waitFor(() => !d.q('[data-pm-detail="cli:claude"] [data-cli-use-next]'), { what: 'the line gone while the account is off' });
+    await d.waitFor(() => !d.q('[data-pm-detail="cli:claude"] [data-cli-gives]'), { what: 'the line gone while the account is off' });
     await d.click(d.q('[data-pm-detail="cli:claude"] [data-cli-change]'));
     await d.waitFor(() => d.requests.some((r) => r.method === 'POST' && r.url === '/api/cli-providers/claude/login'), { what: 'the sign-in starting' });
   });

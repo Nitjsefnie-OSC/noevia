@@ -378,7 +378,8 @@ test('i18n: all 9 locales + en-US overrides present, translated, no retired path
     'chat.model.unavailableProvider',
     'chat.model.searchPlaceholder',
     'chat.model.projectChatsOnly',
-    'chat.model.cliNote',
+    'chat.model.freshShort',
+    'chat.model.freshNote',
     'chat.model.scopeAria',
     'chat.model.scopeProjectDefault',
     'chat.model.subscriptions',
@@ -399,7 +400,6 @@ test('i18n: all 9 locales + en-US overrides present, translated, no retired path
       const m = new RegExp(`"${k.replace(/\./g, '\\.')}":\\s*"([^"]+)"`).exec(src);
       assert.ok(m && m[1].trim(), `${loc}: missing ${k}`);
       assert.equal(RETIRED.test(m[1]), false, `${loc} ${k} must not name retired settings paths`);
-      if (k === 'chat.model.cliNote') assert.match(m[1], /\{account\}/, `${loc} chat.model.cliNote keeps {account} placeholder`);
       if (k === 'chat.model.signInRow') assert.match(m[1], /\{names\}/, `${loc} chat.model.signInRow keeps {names} placeholder`);
     }
   }
@@ -467,20 +467,20 @@ test('all provider kinds: API-key, custom-endpoint, signed-in subscriptions (Cla
     assert.ok(d.q('[data-model-cloud-row="provider:api-key-1/api-live"]'), 'ready API-key model is selectable');
     const customReadyRow = d.q('[data-model-cloud-row="provider:custom-ep-ready/ready-70b"]');
     assert.ok(customReadyRow, 'custom endpoint with plainChat:true is selectable with no UI change');
-    // Gated models & subscriptions without plainChat:true show disabled with "Coming to plain chats"
-    for (const uid of ['provider-plain-off:api-key-1/api-gated', 'provider-project-only:custom-ep-1', 'provider-project-only:chatgpt-acct', 'provider-project-only:claude-cli', 'provider-project-only:codex-cli', 'provider-project-only:gemini-cli']) {
+    // Gated models & subscriptions without plainChat:true show disabled with "Only as a project's own model"
+    for (const uid of ['provider-plain-off:api-key-1/api-gated', 'provider-project-only:custom-ep-1', 'provider-project-only:chatgpt-acct', 'signin-none:claude-cli', 'signin-none:codex-cli', 'signin-none:gemini-cli']) {
       const el = d.q(`[data-model-unavailable="${uid}"]`);
       assert.ok(el, `disabled row present for ${uid}`);
       assert.equal(el.getAttribute('role'), 'note');
       assert.equal(el.getAttribute('aria-disabled'), null, 'role=note must not carry aria-disabled');
-      assert.match(el.textContent, /Coming to plain chats/);
+      assert.match(el.textContent, uid.startsWith('signin-none') ? /no models in chats yet/ : /Only as a project's own model/);
     }
     await d.click(customReadyRow);
     assert.deepEqual(picks.at(-1), { routing: 'manual', model: 'provider:custom-ep-ready/ready-70b' });
   });
 });
 
-test('signed-in CLI subscriptions from /api/cli-providers appear in plain-chat rail with "Coming to plain chats"', async () => {
+test('signed-in CLI subscriptions from /api/cli-providers but not listed by the server say "no models in chats yet"', async () => {
   const cliProviders = [
     { cli: 'claude', title: 'Claude', via: 'cli', installed: true, version: '1.0', state: 'signed_in', plan: 'Max', email: null, checkedAt: 1, canSignIn: false, loginId: null },
     { cli: 'codex', title: 'ChatGPT', via: 'cli', installed: true, version: '1.0', state: 'signed_out', plan: null, email: null, checkedAt: 1, canSignIn: true, loginId: null },
@@ -491,9 +491,9 @@ test('signed-in CLI subscriptions from /api/cli-providers appear in plain-chat r
     assert.equal(d.q('[data-rail-item="codex-cli"]'), null, 'signed-out subscription is omitted from rail');
     await d.click(d.q('[data-rail-item="claude-cli"]'));
     await d.settle(50);
-    const row = d.q('[data-model-unavailable="provider-project-only:claude-cli"]');
-    assert.ok(row, 'subscription without plainChat:true is shown disabled with reason');
-    assert.match(row.textContent, /Coming to plain chats/);
+    const row = d.q('[data-model-unavailable="signin-none:claude-cli"]');
+    assert.ok(row, 'an account the server does not list is shown disabled with what is known');
+    assert.match(row.textContent, /Signed in, no models in chats yet\./);
   });
 });
 
@@ -811,7 +811,7 @@ test('T2 HIGH-3: generic *-cli seam supports gemini-cli across rail, plain chat,
     const row = d.q('[data-subscription-row="gemini-cli"]');
     assert.ok(row, 'gemini-cli appears in subscription list');
     assert.match(row.textContent, /Gemini/);
-    assert.match(row.textContent, /Each message starts fresh/);
+    assert.match(row.textContent, /Starts fresh with every message/);
     await d.click(row);
     assert.deepEqual(picks.at(-1), { routing: 'manual', source: 'cli:gemini-cli', model: 'gemini-cli' });
   });
@@ -1205,7 +1205,7 @@ test('T3 picker: duplicate Gemini bug fixed (providers gemini-cli + cliProviders
     includeCloud: true,
     projectDefault: false,
     localLabel: 'Local',
-    labels: { failed: 'Failed', missing: 'Missing', notServable: 'Not servable', providerUnavailable: 'Unavailable', projectOnly: 'Coming to plain chats' },
+    labels: { failed: 'Failed', missing: 'Missing', notServable: 'Not servable', providerUnavailable: 'Unavailable', projectOnly: "Only as a project's own model" },
   });
   const geminiUnavail = unavail.filter((u) => /gemini|agy/i.test(`${u.id} ${u.name}`));
   assert.equal(geminiUnavail.length, 1, `expected exactly 1 Gemini unavailable row, got ${JSON.stringify(geminiUnavail)}`);
@@ -1397,7 +1397,7 @@ test('r2 HIGH #3: buildRailProviders and collectUnavailableModels dedup by id so
   assert.ok(!ids.includes('chatgpt-off'), 'disabled chatgpt-oauth row omitted');
   assert.ok(ids.includes('chatgpt-work'), 'first enabled chatgpt-oauth row not poisoned by disabled row');
   assert.ok(ids.includes('chatgpt-home'), 'second distinct chatgpt-oauth row appears in rail');
-  assert.ok(!ids.includes('codex-cli'), 'cli codex entry deduplicated against connected chatgpt-oauth');
+  assert.ok(ids.includes('codex-cli'), 'the new sign-in is never hidden by an old connection');
 
   const unavail = collectUnavailableModels({
     allInstalled: LOCAL_MODELS,
@@ -1407,7 +1407,7 @@ test('r2 HIGH #3: buildRailProviders and collectUnavailableModels dedup by id so
     includeCloud: true,
     projectDefault: false,
     localLabel: 'Local',
-    labels: { failed: 'Failed', missing: 'Missing', notServable: 'Not servable', providerUnavailable: 'Unavailable', projectOnly: 'Coming to plain chats' },
+    labels: { failed: 'Failed', missing: 'Missing', notServable: 'Not servable', providerUnavailable: 'Unavailable', projectOnly: "Only as a project's own model" },
   });
   const unavailIds = unavail.map((u) => u.providerId);
   assert.ok(unavailIds.includes('chatgpt-work') && unavailIds.includes('chatgpt-home'), 'both enabled chatgpt-oauth rows collected when not plain-chat enabled');
@@ -1432,7 +1432,9 @@ test('r2 MED #5-#10 + LOW #11-#12: disclosures, single Default badge on non-loca
     const cliNote = d.q('[data-cli-note="claude"]');
     assert.ok(cliNote, 'CLI subscription note renders');
     assert.ok(!cliNote.className.includes('sr-only'), 'CLI subscription note is visible (not sr-only)');
-    assert.match(cliNote.textContent, /Each message starts fresh/);
+    assert.equal(cliNote.textContent, 'Starts fresh with every message');
+    assert.match(d.q('[data-accounts-note]').textContent, /Earlier messages, files, project instructions and memories are not sent to them/);
+    assert.ok(!/truncate/.test(cliNote.className + d.q('[data-accounts-note]').className), 'said whole');
 
     // Every rail button has aria-label
     for (const btn of d.qa('[data-provider-rail] button')) {

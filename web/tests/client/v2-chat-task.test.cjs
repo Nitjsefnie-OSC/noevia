@@ -136,6 +136,24 @@ test('the card shows a whole action as Code does: removed lines too, every file,
   });
 });
 
+test('a server that lists every change: the card shows them all and allows them; what is cut, also in a note, can only be declined', async () => {
+  const one = (path, oldText, newText, over = {}) => ({ path, oldText, newText, oldCut: false, newCut: false, ...over });
+  const two = [one('a.js', 'a\n', 'b\n'), one('b.js', null, 'new\n')];
+  await asked({ ...EDIT, paths: ['a.js', 'b.js'], changes: two, changesTotal: 2 }, async (d, w, { card, answers }) => {
+    assert.deepEqual([...card.querySelectorAll('[data-action-change] .code-head > span:first-child')].map((x) => x.textContent), ['a.js', 'b.js']);
+    assert.deepEqual([...card.querySelectorAll('[data-action-before]')].map((x) => x.textContent), ['This is the new text. What was there before isn’t known.'], 'no old text for the second');
+    assert.deepEqual(answers(), ['Allow once', 'Decline', 'Allow for this task']);
+  });
+  // A second change to the same file, which the old field never showed.
+  const again = [one('a.js', 'a\n', 'b\n'), one('a.js', 'c\n', 'SECOND\n')];
+  await asked({ ...EDIT, changes: again, changesTotal: 2 }, async (d, w, { card, answers }) => { assert.match(card.textContent, /SECOND/); assert.ok(answers().includes('Allow once')); });
+  for (const [changes, says] of [[[again[0]], /1 more change isn.t listed/], [[again[0], { ...again[1], newCut: true }], /Part of this change is missing here/]]) {
+    await asked({ ...EDIT, changes, changesTotal: 2 }, async (d, w, { card, answers }) => { assert.match(card.textContent, says); assert.deepEqual(answers(), ['Decline']); });
+  }
+  await asked({ ...EDIT, changes: [two[0]], changesTotal: 2 }, async (d, w, { card, answers }) => { assert.match(card.textContent, /1 more change isn.t listed/); assert.deepEqual(answers(), ['Decline']); });
+  await asked({ arguments: null, changes: [], changesTotal: 0, notes: [{ text: 'It on', cut: true }] }, async (d, w, { card, answers }) => { assert.match(card.textContent, /The rest of this note is missing/); assert.deepEqual(answers(), ['Decline']); });
+});
+
 test('a finished change is not accepted in chat, reviewed or not: its lines are not on the card; a plan stands there whole and can be approved', async () => {
   const REVIEW = { action: 'review_change', title: 'Accept', kind: 'review', command: '', reason: '', arguments: { branch: 'task/x', baseSha: 'a1', headSha: 'b2' }, diff: null };
   for (const review of [undefined, { status: 'completed', reviewer: 'planner', verdict: 'approve', summary: 'Good', findings: [] }]) {

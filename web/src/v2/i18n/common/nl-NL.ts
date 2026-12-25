@@ -29,6 +29,7 @@ export const NL_NL_COMMON: Record<CommonKey, string> = {
   "common.preview": "Voorbeeldweergave.",
   "common.approvalNeeded": "Goedkeuring nodig",
   "common.restNotShown": "De rest wordt niet getoond.",
+  "common.foldedFirst": "Een deel van de tekst wordt nog niet getoond. Toon eerst alles.",
   "common.showAll": "Alles tonen",
   "common.details": "Details",
 };

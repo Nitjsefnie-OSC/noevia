@@ -8,7 +8,7 @@ import { AnswerScope, PlanApproval } from '../components/TaskApproval';
 import { patchRows } from '../lib/code-diff';
 import { changesMissing } from '../lib/code-tab-model';
 import { isPipelineCard } from '../lib/pipeline-model';
-import { questionWords } from '../lib/question-model';
+import { questionWords, isToolName } from '../lib/question-model';
 import { hasStandingAnswer, isNoChange } from '../lib/task-model';
 import { showDirectionControls } from '../../shared/visible-controls';
 import '../i18n/common';
@@ -16,7 +16,9 @@ import '../i18n/projects';
 import { useT } from '../i18n';
 
 /** The server's title is the command, or a word before the path that the code and the question name anyway. */
-function saysNothingNew({ title, command, diff }: CodeApproval): boolean {
+function saysNothingNew(approval: CodeApproval): boolean {
+  const { title, command, diff } = approval;
+  if (isToolName(approval)) return true;
   const said = title.trim();
   return !said || said === command.trim() || (!!diff && said.split(' ').length === 2 && said.endsWith(` ${diff.path}`));
 }

@@ -433,9 +433,6 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
                     .await
                 }
                 Ok(None) => {
-                    if let Some(turn) = turn.take() {
-                        turn.refused(Refusal::EngineUnavailable);
-                    }
                     // Fail closed: an automated request that reached Arrival::Pass (e.g. model
                     // unloaded mid-flight) must never forward to upstream.
                     if forced_no_autoload {
@@ -448,9 +445,15 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
                                 ("reason", "arrival_pass".into()),
                             ],
                         );
+                        if let Some(turn) = turn.take() {
+                            turn.refused(Refusal::AutomatedLoadDenied);
+                        }
                         return refuse(&gate, Refusal::AutomatedLoadDenied);
                     }
-                    send_model_request(
+                    if let Some(turn) = &turn {
+                        turn.sent();
+                    }
+                    let response = send_model_request(
                         &gate,
                         &parts,
                         &path,
@@ -462,12 +465,26 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
                         eof_guard.take(),
                         permit,
                     )
-                    .await
+                    .await;
+                    match turn.take() {
+                        Some(turn) => turn.answered(response),
+                        None => response,
+                    }
                 }
                 Err(refusal) => {
                     if let Some(turn) = turn.take() {
                         turn.refused(refusal);
                     }
+                    // Nothing else tells why a request never shows up in the log.
+                    gate.emit_log(
+                        "gate.refused",
+                        &[
+                            ("code", refusal.code().into()),
+                            ("lane", lane.label().into()),
+                            ("class", meta.class.as_str().into()),
+                            ("client", client.as_str().into()),
+                        ],
+                    );
                     if refusal == Refusal::AutomatedLoadDenied && following.is_some() {
                         no_chat_model(&gate, false)
                     } else {

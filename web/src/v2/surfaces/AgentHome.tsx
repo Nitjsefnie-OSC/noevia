@@ -21,6 +21,7 @@ import { useAgentStop } from '../shell/AgentStop';
 import { useIsMobile } from '../lib/use-mobile';
 import { cn } from '../lib/utils';
 import { plainError } from '../lib/errors';
+import { actionName } from '../lib/task-model';
 import { useActiveTasks } from '../data/active-tasks';
 import { shortAge } from '../data/workspace';
 import { cancelTask } from '../../shared/code/api';
@@ -77,7 +78,7 @@ export interface AgentHomeProps {
   summary: AgentsSummary | null;
   onTask: (id: string) => void;
   renderDiff: (diff: AgentHomeDiff) => ReactNode;
-  renderCodeApproval: (task: { id: string; projectId: string }, onDone: () => void) => ReactNode;
+  renderCodeApproval: (task: { id: string; projectId: string; updatedAt: number }, onDone: () => void) => ReactNode;
   /** Personas (the Assistants page) is offered to this account. */
   personasAvailable?: boolean;
   /** The n8n workspace is switched on for this account, so Workflows has something behind it. */
@@ -511,7 +512,7 @@ export function AgentHome({
                     <h3 data-agent-row-title="" className="t">{task.title || t('agents.code.untitled')}</h3>
                     <p data-agent-row-meta="" className="m">
                       {liveCodeStatus(task.status)}
-                      {task.approvalAction ? ` · ${task.approvalAction}` : ''}
+                      {task.approvalAction ? ` · ${actionName(task.approvalAction)}` : ''}
                       {` · ${task.projectName}`}
                       {task.stage ? ` · ${task.stage}` : ''}
                       {` · ${shortAge(task.updatedAt)}`}

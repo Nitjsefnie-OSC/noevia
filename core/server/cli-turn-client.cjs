@@ -120,8 +120,10 @@ function chunk(id, model, delta, finish, usage) {
  * history, attached files, tool notes, a summary request) is never read for the prompt. `cookie` is the browser's own
  * session cookie, which the front checks again (owner-started only, H1). One turn per chat request: a second call
  * (a retry, a tool round, a summary) is refused, so it can never start another turn.
+ * `model` is the model the chat picked; the row's own id, or none, is the program's own default and is not sent. The
+ * front refuses a model the account does not have (409 chat_model_unavailable).
  */
-function fetchFor(ownerId, { providerId = PROVIDER_ID, prompt, cookie = '', env = process.env, fetchImpl = fetch } = {}) {
+function fetchFor(ownerId, { providerId = PROVIDER_ID, model: picked = null, prompt, cookie = '', env = process.env, fetchImpl = fetch } = {}) {
   const row = rowFor(providerId);
   if (!row) throw new Error('not a subscription row');
   const REFUSALS = refusals(row);
@@ -146,18 +148,21 @@ function fetchFor(ownerId, { providerId = PROVIDER_ID, prompt, cookie = '', env 
         method: 'POST', redirect: 'error', signal: init.signal,
         headers: { 'content-type': 'application/json', 'x-noevia-store-token': token, ...(typeof cookie === 'string' && cookie ? { cookie } : {}) },
         // The front takes "claude" when no program is named, so only the others name one.
-        body: JSON.stringify({ userId: String(ownerId), prompt, ...(row.cli === 'claude' ? {} : { cli: row.cli }) }),
+        body: JSON.stringify({ userId: String(ownerId), prompt, ...(row.cli === 'claude' ? {} : { cli: row.cli }), ...(typeof picked === 'string' && picked && picked !== providerId ? { model: picked } : {}) }),
       });
     } catch (e) {
       if (init.signal?.aborted) throw e;
       return errorResponse(503, REFUSALS[503]);
     }
     if (!r.ok || !r.body) {
-      // A 409 is "not installed" unless the front says the account switched this sign-in off (Settings > Providers).
+      // A 409 is "not installed" unless the front says the account switched this sign-in off (Settings > Providers), or
+      // that it does not have the picked model or is signed out.
       if (r.status === 409) {
         let code = '';
         try { code = String((await readCappedJson(r, 16 * 1024))?.code || ''); } catch { /* an empty, oversized, or odd body is the old 409 */ }
         if (code === 'provider_disabled') return errorResponse(409, `${row.name} is turned off in Settings. Turn it on in Settings > Providers, or choose another provider in the model popup.`);
+        if (code === 'not_signed_in') return errorResponse(409, STOPPED.not_signed_in(row));
+        if (code === 'chat_model_unavailable') return errorResponse(409, `${row.name} does not offer the model picked for this chat. Nothing was sent. Pick another model.`);
       }
       return errorResponse(r.status >= 400 ? r.status : 502, REFUSALS[r.status] || `${row.name} did not answer.`);
     }
