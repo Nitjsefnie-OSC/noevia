@@ -1044,7 +1044,8 @@
 @utility pl-safe { padding-left: env(safe-area-inset-left, 0px); }
 @utility pr-safe { padding-right: env(safe-area-inset-right, 0px); }
 @utility rounded-inherit { border-radius: inherit; }
-@utility pb-safe { padding-bottom: env(safe-area-inset-bottom); }
+/* The home indicator's room, but none of it where the keyboard lies over it (what the page is high, less what of it is visible). */
+@utility pb-safe { padding-bottom: max(0px, calc(env(safe-area-inset-bottom, 0px) - (100dvh - var(--visible-viewport-top, 0px) - var(--visible-viewport-height, 100dvh)))); }
 @utility pt-safe { padding-top: env(safe-area-inset-top); }
 @utility font-diary { font-family: var(--diary-font); }
 /* design-lint: allow font-weight — spec C1: the display greeting is weight 300 at opsz 48 */
@@ -1356,6 +1357,9 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
   [data-under-keyboard="compact"] > div:first-child { flex-wrap: nowrap; justify-content: space-between }
   [data-under-keyboard="say"] > div:first-child { display: none }
 }
+
+/* A small phone with its keyboard open (useLittleRoom): the talk comes first. The line that something waits (components/WaitingLine.tsx) and the small buttons under a message are there again when it closes. */
+[data-little-room] :is([data-active-tasks], [data-reply-actions]) { display: none }
 
 /* A phone held sideways is about 320px tall (L47): the bottom bar slims down, the tab labels sit beside their icons, the greeting takes one line, and a
    bottom sheet may use the whole height. Without this the composer's buttons start below the bottom bar. Every target stays at least 44px. */

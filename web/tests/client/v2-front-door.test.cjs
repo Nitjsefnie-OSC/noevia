@@ -25,9 +25,9 @@ test('ui-v2.html is installable: manifest, apple-touch icon, icon, theme colours
   assert.match(html, /<link rel="icon" [^>]*\/logo\/planet\/tab\.svg/);
   assert.match(html, /<meta name="theme-color" content="#fff8f9" media="\(prefers-color-scheme: light\)"/);
   assert.match(html, /<meta name="theme-color" content="#000000" media="\(prefers-color-scheme: dark\)"/);
-  assert.match(html, /<meta name="application-name" content="noevia"/);
-  assert.match(html, /<meta name="apple-mobile-web-app-title" content="noevia"/);
-  assert.match(html, /<title>noevia<\/title>/, 'the page is no longer called a preview');
+  assert.match(html, /<meta name="application-name" content="Noevia"/);
+  assert.match(html, /<meta name="apple-mobile-web-app-title" content="Noevia"/);
+  assert.match(html, /<title>Noevia<\/title>/, 'the page is no longer called a preview');
   for (const f of ['v2-boot.js', 'layout-mode.js']) assert.ok(fs.existsSync(path.join(ROOT, 'public', f)), `public/${f}`);
 });
 
