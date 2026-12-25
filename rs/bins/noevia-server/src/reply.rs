@@ -6,6 +6,9 @@ use axum::http::{header, HeaderMap, HeaderValue, Response, StatusCode};
 
 pub const HSTS: &str = "max-age=15552000";
 pub const PERMISSIONS_POLICY: &str = "camera=(), microphone=(), geolocation=(), payment=(), usb=(), serial=(), hid=(), midi=(), magnetometer=(), gyroscope=(), accelerometer=()";
+/// The same, with the microphone for this app's own pages and nothing framed in them. Only on the page of the one account that may speak to Novie, and only
+/// while that is switched on (novie_tab::page_may_hear).
+pub const PERMISSIONS_POLICY_HEARS: &str = "camera=(), microphone=(self), geolocation=(), payment=(), usb=(), serial=(), hid=(), midi=(), magnetometer=(), gyroscope=(), accelerometer=()";
 pub const CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'";
 
 /// index.cjs handleRequestScoped / handleRequest: set before any route answers.
@@ -109,5 +112,14 @@ mod tests {
                 "bluetooth is not a recognized Permissions-Policy feature"
             );
         }
+    }
+
+    #[test]
+    fn the_page_that_may_hear_differs_in_the_microphone_only() {
+        assert_eq!(
+            PERMISSIONS_POLICY_HEARS.replace("microphone=(self)", "microphone=()"),
+            PERMISSIONS_POLICY
+        );
+        assert_eq!(PERMISSIONS_POLICY_HEARS.matches("(self)").count(), 1);
     }
 }
