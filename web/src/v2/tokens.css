@@ -1611,6 +1611,10 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
 }
 
 /* Mobile T3-faithful bottom sheet */
+/* A sheet stands on the bottom of what is really visible. An iPhone lays its keyboard over the page and leaves the page's height as it is, so a sheet at `bottom: 0` lay under
+   the keyboard, the field he typed in with it. Without a keyboard, and on Android, where the page itself gets shorter, this is 0. Important, because the sheet's own library
+   writes a `bottom` of its own into some of them, worked out from a height that Safari reports wrong while the keyboard opens. */
+[data-slot="drawer-content"] { bottom: max(0px, calc(100% - var(--visible-viewport-top, 0px) - var(--visible-viewport-height, 100%))) !important }
 [data-slot="drawer-content"].model-picker-sheet {
   height: min(82dvh, calc(var(--visible-viewport-height, 100dvh) * 0.85));
   max-height: calc(var(--visible-viewport-height, 100dvh) - env(safe-area-inset-top, 0px) - 0.5rem);
