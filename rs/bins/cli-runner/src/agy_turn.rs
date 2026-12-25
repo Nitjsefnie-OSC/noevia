@@ -113,8 +113,10 @@ pub fn not_signed_in() -> Value {
     )
 }
 
-/// How agy starts the text it puts in the answer when the model API failed. The turn then ends as if it had worked,
-/// and the text carries the server's own words.
+/// agy puts its errors in the answer, marked like this, and ends the turn as if it had worked. What tells them from an
+/// answer is the end: it counts no output when no model answered. So a message that starts with the mark waits for it.
+const MARK: char = '\u{26a0}';
+/// How agy starts the text when the model API failed, maybe after it had answered (and counted) before: known at once.
 const REPORTED_ERROR: &str = "\u{26a0} agent executor error";
 
 /// The fixed event for a failure described by `text` (agy's words, never passed on).
@@ -193,6 +195,10 @@ pub struct Turn {
     /// A call was refused since the last text: what follows starts a new paragraph.
     gap: bool,
     written: usize,
+    /// The answer's message the last text was of (agy's `messageId`).
+    message: Option<String>,
+    /// What was not relayed yet, from a message's start on, because it may still be an error ([`MARK`]).
+    held: Option<String>,
 }
 
 impl Turn {
@@ -208,6 +214,8 @@ impl Turn {
             refused: 0,
             gap: false,
             written: 0,
+            message: None,
+            held: Some(String::new()),
         }
     }
 
@@ -337,11 +345,22 @@ impl Turn {
                         .and_then(Value::as_u64)
                         .unwrap_or_default()
                 };
+                let output = n("outputTokens").saturating_add(n("thoughtTokens"));
+                let held = self.held.take().unwrap_or_default();
+                if output == 0 {
+                    // No model answered: what agy wrote, if anything, is its own error.
+                    Self::end(step, classify(&held));
+                    return;
+                }
+                self.text(&held, step);
+                if step.done {
+                    return;
+                }
                 Self::end(
                     step,
                     json!({"type": "result", "ok": true, "usage": {
                         "input": n("inputTokens"),
-                        "output": n("outputTokens").saturating_add(n("thoughtTokens")),
+                        "output": output,
                         "cacheRead": n("cachedReadTokens"),
                         "cacheCreate": n("cachedWriteTokens"),
                     }}),
@@ -371,6 +390,26 @@ impl Turn {
         }
     }
 
+    /// Text of the answer: relayed, or held back while it may be agy's error.
+    fn answered(&mut self, message: Option<&str>, delta: &str, step: &mut Step) {
+        if message.is_some() && message != self.message.as_deref() {
+            self.message = message.map(str::to_owned);
+            // Its start may be marked too. What is held already stays held, in order.
+            self.held.get_or_insert_default();
+        }
+        let Some(held) = &mut self.held else {
+            self.text(delta, step);
+            return;
+        };
+        held.push_str(delta);
+        let start = held.trim_start();
+        if held.len() <= MAX_ANSWER && (start.is_empty() || start.starts_with(MARK)) {
+            return;
+        }
+        let text = self.held.take().unwrap_or_default();
+        self.text(&text, step);
+    }
+
     fn update(&mut self, u: &Value, step: &mut Step) {
         match u.get("sessionUpdate").and_then(Value::as_str) {
             Some("agent_message_chunk") => {
@@ -380,7 +419,8 @@ impl Turn {
                     Self::end(step, classify(text));
                     return;
                 }
-                self.text(text, step);
+                let message = u.get("messageId").and_then(Value::as_str);
+                self.answered(message, text, step);
             }
             Some("tool_call" | "tool_call_update") => {
                 match u.get("status").and_then(Value::as_str) {
@@ -609,6 +649,58 @@ mod tests {
         );
         let s = t.on(&ok(PROMPT, json!({"stopReason": "refusal"})));
         assert_eq!(s.events[0]["kind"], "failed");
+    }
+
+    /// The very lines agy 1.5.31 and 1.6.4 wrote when their service was refused: an "answer" and a good end, without
+    /// counts. The same mark in a real answer stays an answer.
+    #[test]
+    fn an_error_agy_writes_as_the_answer_fails_the_turn_and_a_marked_answer_does_not() {
+        let said = "\n\u{26a0} failed to construct executor: plan model not specified; you must specify a valid model\n";
+        let chunk = |id: &str, text: &str| {
+            update(json!({"sessionUpdate": "agent_message_chunk",
+                "content": {"type": "text", "text": text}, "messageId": id}))
+        };
+        let end = |usage: Value| {
+            let mut result = json!({"stopReason": "end_turn"});
+            if !usage.is_null() {
+                result["usage"] = usage;
+            }
+            ok(PROMPT, result)
+        };
+        let counted = json!({"inputTokens": 5, "outputTokens": 2, "thoughtTokens": 0});
+        for usage in [Value::Null, json!({"inputTokens": 0, "outputTokens": 0})] {
+            let mut t = turn(None, None);
+            assert!(t.on(&chunk("step-1", said)).events.is_empty());
+            let s = t.on(&end(usage));
+            assert!(s.done);
+            assert_eq!(s.events, vec![failed_event()]);
+        }
+        // Nothing said and nothing counted is no answer either; a limit is still told as one.
+        assert_eq!(turn(None, None).on(&end(Value::Null)).events[0]["kind"], "failed");
+        let mut t = turn(None, None);
+        t.on(&chunk("step-1", "\u{26a0} stopped: Error 429"));
+        assert_eq!(t.on(&end(Value::Null)).events[0]["kind"], "usage_limit");
+
+        let text = |events: &[Value]| -> String {
+            events.iter().filter_map(|e| e["text"].as_str()).collect()
+        };
+        let mut t = turn(None, None);
+        assert!(t.on(&chunk("step-1", "\n")).events.is_empty());
+        assert!(t.on(&chunk("step-1", "\u{26a0} Mind the")).events.is_empty());
+        assert!(t.on(&chunk("step-1", " gap")).events.is_empty());
+        let s = t.on(&end(counted.clone()));
+        assert_eq!(text(&s.events), "\n\u{26a0} Mind the gap");
+        assert_eq!(s.events.last().unwrap()["ok"], true);
+        // Only the start of a message is looked at, of each one: the rest streams as it comes, and what waits keeps its order.
+        let mut t = turn(None, None);
+        assert_eq!(text(&t.on(&chunk("step-1", "one")).events), "one");
+        assert_eq!(text(&t.on(&chunk("step-1", "\u{26a0}")).events), "\u{26a0}");
+        for (id, part) in [("step-2", "\u{26a0} two"), ("step-3", " three")] {
+            assert!(t.on(&chunk(id, part)).events.is_empty());
+        }
+        let s = t.on(&end(counted));
+        assert_eq!(text(&s.events), "\u{26a0} two three");
+        assert_eq!(s.events.last().unwrap()["ok"], true);
     }
 
     #[test]

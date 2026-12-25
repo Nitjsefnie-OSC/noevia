@@ -195,13 +195,15 @@ test("with Noevia's own server only its tools are offered, and only a listed one
     });
   });
   const url = `http://127.0.0.1:${await listening(server)}/mcp`;
-  const w = await world([{ name: "mcp__noevia__write_page", input: {} }, { name: "mcp__noevia__search_pages", input: {} }]);
+  // Claude Code's own entry beside a server's tools; its description says that it is reserved and never to be called.
+  const placeholder = "DeferredToolPlaceholder";
+  const w = await world([{ name: placeholder, input: {} }, { name: "mcp__noevia__write_page", input: {} }, { name: "mcp__noevia__search_pages", input: {} }]);
   t.after(() => { w.end(); server.closeAllConnections(); server.close(); });
   const mcpConfigFile = join(w.tmp, "mcp.json");
   writeFileSync(mcpConfigFile, JSON.stringify({ mcpServers: { noevia: { type: "http", url } } }), { mode: 0o600 });
   const events = await turn(w, { mcpConfigFile, allowedTools: ["mcp__noevia__search_pages"], noProxy: "127.0.0.1" });
   assert.equal(last(events), "result", JSON.stringify(events));
-  assert.deepEqual(offered(w), ["mcp__noevia__search_pages", "mcp__noevia__write_page"]);
+  assert.deepEqual(offered(w), [placeholder, "mcp__noevia__search_pages", "mcp__noevia__write_page"]);
   assert.deepEqual(called, ["search_pages"]);
 });
 

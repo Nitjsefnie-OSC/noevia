@@ -42,7 +42,8 @@ test("a turn streams text, ends with counts, and the CLI sees a fixed environmen
   // environment: exactly the fixed list plus the account's own directories; nothing inherited, no key
   const allowed = new Set([...Object.keys(FIXED_ENV), "HOME", "CLAUDE_CONFIG_DIR", "TMPDIR", "PWD", "SHLVL", "_", "OLDPWD",
     // set by the SDK itself, not by us
-    "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_AGENT_SDK_VERSION", "CLAUDE_CODE_SDK_READS_SESSION_STATE"]);
+    "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_AGENT_SDK_VERSION", "CLAUDE_CODE_SDK_READS_SESSION_STATE", "BUN_ENABLE_CRASH_REPORTING"]);
+  assert.equal(r.env.BUN_ENABLE_CRASH_REPORTING, "0", "crash reports are off");
   const stray = Object.keys(r.env).filter((k) => !allowed.has(k));
   assert.deepEqual(stray, [], `unexpected environment variables reached the CLI: ${stray}`);
   assert.equal(r.env["HOME"], a["home"]);
