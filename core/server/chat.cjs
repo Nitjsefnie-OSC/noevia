@@ -1287,7 +1287,8 @@ function createChatHandler({
       }
       // H2: only the text the person typed, bound here before anything is built (RAG, attached files, tool notes,
       // summaries): the wire chat.cjs sends to the shim is never the prompt.
-      providerFetch = cliTurn.fetchFor(ownerId, { providerId: cliTurn.cliTurnId(provider), model: pick ? chatChoice.model : routeTarget?.row ? null : project?.model || null, prompt: message, cookie: typeof req?.headers?.cookie === 'string' ? req.headers.cookie : '' });
+      providerFetch = cliTurn.fetchFor(ownerId, { providerId: cliTurn.cliTurnId(provider), model: pick ? chatChoice.model : routeTarget?.row ? null : project?.model || null, prompt: message, cookie: typeof req?.headers?.cookie === 'string' ? req.headers.cookie : '',
+        onModel: (name) => send({ type: 'answered_by', answeredBy: cliTurn.answeredBy(provider, name) }) });
     }
 
     // #1816/#1840: whether a creative turn moves to the Creative role. On this machine: only when it costs no model swap.
@@ -1735,7 +1736,7 @@ function createChatHandler({
     // report, the turn answers as Manual and the engine's own load error shows (no 'was X, now X' note).
     const chatFallbacks = chatGone && model !== chatGone.was ? [modelChoice.goneNote(chatGone.was, model, chatGone.why)] : undefined;
     if (chatFallbacks && routingDecision) routingDecision = { ...routingDecision, fallbacks: chatFallbacks };
-    send({ type: 'meta', model, chatId: chatId || undefined, route: routedRole || undefined, fallbacks: chatFallbacks, sourcesNotReady: sourcesNotReady.length ? sourcesNotReady : undefined,
+    send({ type: 'meta', model, answeredBy: cliTurn.answeredBy(provider) || undefined, chatId: chatId || undefined, route: routedRole || undefined, fallbacks: chatFallbacks, sourcesNotReady: sourcesNotReady.length ? sourcesNotReady : undefined,
       routing: routeTarget ? { route: routeTarget.route, reason: routeTarget.reason, ...(routeTarget.detail ? { detail: routeTarget.detail } : {}) } : undefined,
       routingDecision: routingDecision || undefined, skill: pinnedSkill?.record, contextProfile: contextProfile || undefined,
       sampling: sampling.source === 'none' ? undefined : { preset: sampling.presetId || undefined, source: sampling.source, values: sampling.params } });
@@ -2388,7 +2389,8 @@ function createChatHandler({
       prepared=await context.prepare({dir:chatWorkspace.dir,id:contextId,messages:wire,tools:activeTools,limit,limitSource,model,force:body.compactOnly===true,
         onStatus:(text,id)=>send({type:'status',text,...(id?{id}:{})}),summarize:summarizeContext,assertActive:assertWorkspaceActive,
         unansweredNote:ABANDONED_TURN_NOTE});
-      send({type:'context',...prepared.meter});
+      // The figures are the home model's: they say nothing about an account's program.
+      if(!cliTurn.isCliTurnProvider(provider))send({type:'context',...prepared.meter});
     } catch(error) {
       // noevia#2115: a gate refusal (queue full or timed out, engine down) says whether trying again may help.
       const gate=error?.name==='GateError';

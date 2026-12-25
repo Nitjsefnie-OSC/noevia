@@ -84,8 +84,16 @@ async function* sseData(body) {
   }
 }
 
-/** The relayed turn as /chat/completions events: {content}, {finish, usage}, {error}. */
-async function* turnParts(body, row) {
+/** Who answers a turn on a subscription row, for the page: the account and, once its program has said so, the model it runs. */
+function answeredBy(provider, model = null) {
+  const id = cliTurnId(provider);
+  return id ? { kind: 'account', label: ROWS[id].name, provider: id, ...(model ? { model } : {}) } : null;
+}
+/** A model's name as the program gave it, when it is one a page can show; anything else is not known. */
+const reportedModel = (v) => (typeof v === 'string' && /^[A-Za-z0-9][\x20-\x7e]{0,79}$/.test(v.trim()) ? v.trim() : null);
+
+/** The relayed turn as /chat/completions events: {content}, {finish, usage}, {error}. The model the program says it runs goes to `onModel`. */
+async function* turnParts(body, row, onModel) {
   for await (const f of sseData(body)) {
     if (f.t === 'end') {
       if (f.error === 'too_long') yield { error: `${row.name} ran too long and was stopped.` };
@@ -94,7 +102,8 @@ async function* turnParts(body, row) {
     }
     if (f.t !== 'turn' || !f.ev || typeof f.ev !== 'object') continue;
     const ev = f.ev;
-    if (ev.type === 'text' && typeof ev.text === 'string') yield { content: ev.text };
+    if (ev.type === 'init') { const model = reportedModel(ev.model); if (model) onModel?.(model); }
+    else if (ev.type === 'text' && typeof ev.text === 'string') yield { content: ev.text };
     else if (ev.type === 'result') {
       const u = ev.usage && typeof ev.usage === 'object' ? ev.usage : {};
       // The runner reports {input, output} for both programs.
@@ -122,8 +131,9 @@ function chunk(id, model, delta, finish, usage) {
  * (a retry, a tool round, a summary) is refused, so it can never start another turn.
  * `model` is the model the chat picked; the row's own id, or none, is the program's own default and is not sent. The
  * front refuses a model the account does not have (409 chat_model_unavailable).
+ * `onModel` hears the model the program itself says it runs ("opus" may answer as claude-opus-5-5), before any text.
  */
-function fetchFor(ownerId, { providerId = PROVIDER_ID, model: picked = null, prompt, cookie = '', env = process.env, fetchImpl = fetch } = {}) {
+function fetchFor(ownerId, { providerId = PROVIDER_ID, model: picked = null, prompt, cookie = '', onModel = null, env = process.env, fetchImpl = fetch } = {}) {
   const row = rowFor(providerId);
   if (!row) throw new Error('not a subscription row');
   const REFUSALS = refusals(row);
@@ -168,7 +178,7 @@ function fetchFor(ownerId, { providerId = PROVIDER_ID, model: picked = null, pro
     }
     const model = typeof body.model === 'string' && body.model ? body.model.slice(0, 80) : providerId;
     const id = `chatcmpl-cli-${Date.now().toString(36)}`;
-    const parts = turnParts(r.body, row);
+    const parts = turnParts(r.body, row, onModel);
     if (body.stream === true) {
       const enc = new TextEncoder();
       const stream = new ReadableStream({
@@ -198,4 +208,4 @@ function fetchFor(ownerId, { providerId = PROVIDER_ID, model: picked = null, pro
   };
 }
 
-module.exports = { PROVIDER_ID, CODEX_PROVIDER_ID, GEMINI_PROVIDER_ID, BASE_URL, configure, cliTurnId, isCliTurnProvider, subscriptionName, providerRow, fetchFor };
+module.exports = { PROVIDER_ID, CODEX_PROVIDER_ID, GEMINI_PROVIDER_ID, BASE_URL, configure, cliTurnId, isCliTurnProvider, subscriptionName, answeredBy, providerRow, fetchFor };

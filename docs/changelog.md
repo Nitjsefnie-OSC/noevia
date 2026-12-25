@@ -8,7 +8,7 @@ prior to this cleanup can still contain the earlier text.
 
 ## Unreleased
 
-Which chat read the Diary (Hermes Diary bridge). A read under the “Novie can use the Diary” switch can name its chat in `X-Novie-Chat-Id`, signed by a new proof v2; the old proof works as before, and a number nobody signed is refused. The server keeps, per account, which chats have read, written before any text goes out, and counts every chat it cannot be sure of as one that has. Nothing is decided by this record yet. Details: [spec-hermes-diary-bridge.md](spec-hermes-diary-bridge.md), 8.3 and 8.4.
+On an iPhone the bottom bar goes while the keyboard is open, as it was meant to. Safari shrinks `innerHeight` together with the visible part while the keyboard opens and sends no second resize, so the page never knew about the keyboard: the bar stayed above it, and in Chat not one line of the talk was left in view. The page now goes by its own height; Android, where the page itself gets shorter, is recognised too. While a phone's keyboard is open the chat's memory line is gone as well, or is one line when the memory is full. A chat that stood at its end stays there when the keyboard opens.
 
 Speaking into Novie's box (off unless `NOEVIA_NOVIE_HEAR=1`): in her open chat a microphone stands in the empty box. What is said goes to a listening service on your own machine and comes back as text in the box, to read and send yourself. Two minutes at most; nothing of it is stored or logged. The microphone stays forbidden on every page but that one account's. Setup: [novie-tab.md](novie-tab.md).
 
@@ -28,11 +28,15 @@ The Diary folder is never copied into a project. A storage folder linked to a pr
 
 Novie's computer: **Take over** and **Give back** (off unless `NOEVIA_NOVIE_SCREEN_HAND_PORT` is set). The person who may watch can use her desktop by touch, mouse and keyboard. A small program on her computer (`rs/bins/novie-hand`) checks the passkey itself and takes it back after 5 minutes without a touch, when the connection breaks, or after an hour; the web server holds no password for it. Closed while the account's Diary lock is on. Nothing typed is stored or logged.
 
+On an iPhone a sheet from the bottom stands above the open keyboard. “Find a model” went under it, with the field he was typing in: Safari doesn't shorten the page for the keyboard, and the sheet stood on the page's bottom. All sheets stand on the bottom of what is visible now.
+
 Keys without an end date: a new app access key or Hermes phone app key never expires unless you choose a number of days, and an existing key has a “Never expires” switch in its row (`PATCH /api/admin/service-tokens/<id>`). The key, its name and its rights stay the same. A revoked or ended key cannot be switched back on, and each change is in the audit log. No database change.
 
 Novie's computer (off unless `NOEVIA_NOVIE_SCREEN=1`): one account, named in the settings, can watch the screen of the computer Novie works on, live, from the Agents menu or More on a phone. Watching only. The web server is the only viewer that computer sees and writes only its own fixed messages, over TLS to one pinned certificate; nothing a page sends is passed on. For every other account the address and the menu entry don't exist. Nothing of the picture is stored or logged. Setup: [novie-screen.md](novie-screen.md).
 
 Diary text stays out of notes, titles and other chats. A chat that ever used the Diary is no longer named after its reply: it takes its name from your own first message. Its title is left out of the project's notes page, the shared project context a Code task gets (title and last line), and the related-chat suggestions, and notes an older version wrote about it are not shown to a model. This also holds when the Diary call itself is no longer in the chat's history. A chat in no list any more is not shown from the notes either.
+
+Which chat read the Diary (Hermes Diary bridge). A read under the “Novie can use the Diary” switch can name its chat in `X-Novie-Chat-Id`, signed by a new proof v2; the old proof works as before, and a number nobody signed is refused. The server keeps, per account, which chats have read, written before any text goes out, and counts every chat it cannot be sure of as one that has. Nothing is decided by this record yet. Details: [spec-hermes-diary-bridge.md](spec-hermes-diary-bridge.md), 8.3 and 8.4.
 
 Engine card: for each slot of a loaded model, how much context is in use and how many of the drafted tokens the engine kept over its last 20 replies (administrators; Engine page and engine panel). The figures come from the engine's own log, which the model manager reads (`GET /api/v1/engine-slots`, numbers only); the engine is asked nothing, so a sleeping model stays asleep. It needs the new model manager; with an older one the slots are left out. While a reply is being written its own length is not counted yet.
 
