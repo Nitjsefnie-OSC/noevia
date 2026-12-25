@@ -1027,7 +1027,7 @@ test('files card: Add files sends each file, shows progress and the saved state,
     await settle(80);
     assert.deepEqual(sent.map((b) => b.name), ['menu.md', 'plan.txt']);
     assert.equal(Buffer.from(sent[0].dataBase64, 'base64').toString(), 'hello', 'the file body is sent as base64');
-    assert.deepEqual(qa('[aria-label="Project files"] li').map((li) => li.querySelector('.truncate').textContent), ['menu.md', 'plan.txt']);
+    assert.deepEqual(qa('[aria-label="Project files"] li').map((li) => li.querySelector('[data-file-name]').textContent), ['menu.md', 'plan.txt']);
     assert.match(q('[aria-label="Adding files"]').textContent, /Saved/);
     assert.match(q('[data-slot=card]').textContent, /Dismiss/);
   });

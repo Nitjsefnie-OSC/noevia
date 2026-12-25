@@ -318,7 +318,7 @@ function Memory({ project }: { project: Project }) {
               </span>
             </div>
           )}
-          <p role="status" data-memory-unsaved="" className={cn('text-xs text-fg-subtle', !(dirty && !now) && 'sr-only')}>{dirty && !now ? t('projects.cards.unsaved') : ''}</p>
+          <p role="status" data-memory-unsaved="" className={cn('text-xs text-fg-subtle', (now || !dirty) && 'sr-only')}>{dirty && !now ? t('projects.cards.unsaved') : ''}</p>
           <div className="flex flex-wrap justify-end gap-2">
             <Button size="sm" variant="ghost" disabled={busy} onClick={() => { setEditing(false); setNow(null); clearError(); }}>{t('common.cancel')}</Button>
             {!now && <Button size="sm" variant="brand" disabled={busy || !!over || !dirty} onClick={() => void save()}>{busy ? t('common.saving') : t('projects.cards.saveMemory')}</Button>}
