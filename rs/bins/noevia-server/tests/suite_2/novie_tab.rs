@@ -67,9 +67,14 @@ impl Door {
         let bin = dir.path().join("bin");
         std::fs::create_dir(&bin).unwrap();
         let (socket, args) = (dir.path().join("s"), dir.path().join("args"));
+        let ear = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../contracts/novie-hear/made-up-ear.cjs");
         let ssh = format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> {}\nexec {} {} --ask {}\n",
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> {}\ncase \"$*\" in *HostKeyAlias=novie-hear*) exec {} {} {};; esac\nexec {} {} --ask {}\n",
             args.display(),
+            node.display(),
+            ear.display(),
+            dir.path().display(),
             node.display(),
             program.display(),
             socket.display()
@@ -83,6 +88,16 @@ impl Door {
         write(
             &dir.path().join("host"),
             &format!("novie-door ssh-ed25519 {}\n", "MadeUp".repeat(11)),
+            0o444,
+        );
+        write(
+            &dir.path().join("ear-key"),
+            "-----BEGIN OPENSSH PRIVATE KEY-----\nmade up too\n",
+            0o400,
+        );
+        write(
+            &dir.path().join("ear-host"),
+            &format!("novie-hear ssh-ed25519 {}\n", "MadeUp".repeat(11)),
             0o444,
         );
         let mut process = Command::new(&node)
@@ -140,6 +155,39 @@ impl Door {
             ("NOEVIA_NOVIE_TAB_SILENCE_MS", "1500".into()),
             ("PATH", at("bin")),
         ])
+    }
+}
+
+impl Door {
+    /// The same, and he may speak into the box.
+    fn hearing(&self) -> HashMap<&'static str, String> {
+        let at = |name: &str| self.dir.path().join(name).display().to_string();
+        let mut all = self.settings();
+        all.extend([
+            ("NOEVIA_NOVIE_HEAR", "1".into()),
+            ("NOEVIA_NOVIE_HEAR_AT", "novie-hear@127.0.0.1:2222".into()),
+            ("NOEVIA_NOVIE_HEAR_KEY_FILE", at("ear-key")),
+            ("NOEVIA_NOVIE_HEAR_HOST_KEY_FILE", at("ear-host")),
+            ("NOEVIA_NOVIE_HEAR_WAIT_MS", "4000".into()),
+            ("NOEVIA_NOVIE_HEAR_ARRIVES_MS", "3000".into()),
+        ]);
+        all
+    }
+    /// How the made-up listening service behaves from now on.
+    fn ear(&self, mode: &str) {
+        std::fs::write(self.dir.path().join("mode"), mode).unwrap();
+    }
+    /// How many bytes of sound came with each request it took.
+    fn sounds(&self) -> Vec<u64> {
+        std::fs::read_to_string(self.dir.path().join("heard"))
+            .unwrap_or_default()
+            .lines()
+            .map(|l| {
+                serde_json::from_str::<Value>(l).unwrap()["came"]
+                    .as_u64()
+                    .unwrap()
+            })
+            .collect()
     }
 }
 
@@ -1527,19 +1575,24 @@ async fn signing_out_locks_the_door_and_a_new_session_starts_locked() {
     panic!("the door was not told");
 }
 
-#[tokio::test]
-async fn the_diary_lock_does_not_close_his_chat_and_opens_nothing_for_others() {
-    let (data, _door, him) = tab().await;
+/// The Diary lock on his account and on the other administrator's.
+fn lock_the_diary(data: &Path) {
     let now = noevia_server::identity::now_ms();
     let lock = json!({"version": 3, "taint": {
         "tainted": true, "firstTaintedAtMs": now - 60_000, "lastReadAtMs": now - 60_000,
         "minClearAtMs": now + 86_400_000, "lastGrantId": "g", "lastTokenId": "t", "clearedAtMs": null
     }});
     for account in [A, C] {
-        let dir = data.path().join("users").join(account);
+        let dir = data.join("users").join(account);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("hermes-diary-tainted.json"), lock.to_string()).unwrap();
     }
+}
+
+#[tokio::test]
+async fn the_diary_lock_does_not_close_his_chat_and_opens_nothing_for_others() {
+    let (data, _door, him) = tab().await;
+    lock_the_diary(data.path());
     // The lock is really on: an address that may lead out is refused.
     let out = call(him.at, "GET", "/api/novie-tap/status", &him.headers(), "").await;
     assert_eq!(out.status, 403, "{}", out.text);
@@ -1726,5 +1779,340 @@ async fn nothing_he_or_she_says_is_left_in_the_app() {
         "stop not_found",
     ] {
         assert!(ours.iter().any(|l| l.contains(want)), "{want}: {ours:?}");
+    }
+}
+
+// ── Speaking into the box ────────────────────────────────────────────────────────────────────
+
+const LONGEST: usize = 3_840_000;
+
+/// Sound with something in it: `bytes` of a made-up tone.
+fn tone(bytes: usize) -> Vec<u8> {
+    (0..bytes).map(|i| (i % 251) as u8).collect()
+}
+
+async fn send_sound(at: SocketAddr, headers: &[(&str, &str)], kind: &str, sound: Vec<u8>) -> Said {
+    let stream = TcpStream::connect(at).await.unwrap();
+    let (mut send, conn) =
+        hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(stream))
+            .await
+            .unwrap();
+    tokio::spawn(conn);
+    let mut b = Request::builder()
+        .method("POST")
+        .uri("/api/novie-tab/hear")
+        .header("host", "front.test")
+        .header("content-type", kind);
+    for (k, v) in headers {
+        b = b.header(*k, *v);
+    }
+    let req = b.body(Full::new(Bytes::from(sound))).unwrap();
+    let all = async {
+        let res = send.send_request(req).await.unwrap();
+        let (status, headers) = (res.status().as_u16(), res.headers().clone());
+        let bytes = res.into_body().collect().await.unwrap().to_bytes();
+        Said {
+            status,
+            headers: headers
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_str().unwrap().to_owned()))
+                .collect(),
+            text: String::from_utf8_lossy(&bytes).into_owned(),
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(20), all)
+        .await
+        .expect("no answer to the sound")
+}
+
+const PLAIN: &str = "application/octet-stream";
+
+impl Him {
+    async fn speak(&self, sound: Vec<u8>) -> Said {
+        send_sound(self.at, &self.headers(), PLAIN, sound).await
+    }
+}
+
+async fn ear() -> (tempfile::TempDir, Door, Him) {
+    let data = tempfile::tempdir().unwrap();
+    accounts(data.path());
+    let door = Door::open();
+    let mut env = environment(data.path(), None);
+    env.extend(door.hearing());
+    let mut him = Him::new(front_of(env).await);
+    him.unlock(&door).await;
+    (data, door, him)
+}
+
+#[tokio::test]
+async fn what_he_says_comes_back_as_words_and_goes_nowhere_else() {
+    let (_data, door, him) = ear().await;
+    let before = door.heard().len();
+    let said = him.speak(tone(32_000)).await;
+    assert_eq!(said.status, 200, "{}", said.text);
+    assert_eq!(said.json(), json!({"text": "Novi, water the lemon tree."}));
+    assert!(said
+        .headers
+        .iter()
+        .any(|(k, v)| k == "cache-control" && v == "no-store"));
+    assert_eq!(door.sounds(), [32_000]);
+    // Her door was asked only whether the chat is open. Nothing was said to her.
+    let asked: Vec<Value> = door.heard().split_off(before);
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert_eq!(asked[0]["do"], "status");
+    // Silence has no words, and that is a good answer.
+    assert_eq!(him.speak(vec![0; 32_000]).await.json(), json!({"text": ""}));
+    // Two minutes are fine, one sample more is not, and neither is half a sample or nothing at all.
+    assert_eq!(him.speak(tone(LONGEST)).await.status, 200);
+    let heard = door.sounds().len();
+    for (sound, want) in [
+        (tone(LONGEST + 2), (413, "too_long")),
+        (tone(8 * 1024 * 1024 + 1), (413, "too_long")),
+        (tone(32_001), (400, "bad_request")),
+        (Vec::new(), (400, "bad_request")),
+    ] {
+        let said = him.speak(sound).await;
+        assert_eq!(code(&said), (want.0, want.1.into()));
+    }
+    for kind in [
+        "audio/webm",
+        "application/json",
+        "application/octet-stream; x",
+    ] {
+        let said = send_sound(him.at, &him.headers(), kind, tone(320)).await;
+        assert_eq!(code(&said), (400, "bad_request".into()), "{kind}");
+    }
+    assert_eq!(door.sounds().len(), heard, "none of it went on");
+}
+
+#[tokio::test]
+async fn a_listening_service_that_says_no_breaks_off_or_says_nothing() {
+    let (_data, door, him) = ear().await;
+    for (mode, want) in [
+        ("busy", (429, "busy")),
+        ("no_room", (503, "no_room")),
+        ("broken", (503, "broken")),
+        ("odd", (503, "lost")),
+        ("update", (503, "lost")),
+        ("new_code", (503, "lost")),
+        ("cut", (503, "lost")),
+        ("quiet", (503, "lost")),
+        // It says no before it has taken two minutes of sound.
+        ("early", (429, "busy")),
+    ] {
+        door.ear(mode);
+        let said = him.speak(tone(LONGEST)).await;
+        assert_eq!(code(&said), (want.0, want.1.into()), "{mode}");
+        assert_eq!(said.json().as_object().unwrap().len(), 2, "{}", said.text);
+    }
+    // And afterwards it listens again.
+    door.ear("ok");
+    assert_eq!(him.speak(tone(320)).await.status, 200);
+}
+
+#[tokio::test]
+async fn one_voice_at_a_time_and_a_page_that_goes_away_frees_the_place() {
+    let (_data, door, him) = ear().await;
+    door.ear("slow");
+    let (first, second) = tokio::join!(him.speak(tone(320)), async {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        him.speak(tone(320)).await
+    });
+    assert_eq!(first.status, 200, "{}", first.text);
+    assert_eq!(code(&second), (429, "busy".into()));
+    // Cancel: the page drops the request, and the next one need not wait for it.
+    door.ear("quiet");
+    let gone = tokio::time::timeout(Duration::from_millis(700), him.speak(tone(320))).await;
+    assert!(gone.is_err());
+    door.ear("ok");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(him.speak(tone(320)).await.status, 200);
+}
+
+#[tokio::test]
+async fn only_in_his_open_chat_and_nobody_gets_words_after_a_sign_out() {
+    let (data, door, him) = ear().await;
+    // Not unlocked in this browser; then an unlock her door has forgotten.
+    let locked = Him::new(him.at);
+    assert_eq!(code(&locked.speak(tone(320)).await), (423, "locked".into()));
+    let other = {
+        let mut other = Him::new(him.at);
+        other.unlock(&door).await;
+        other.post("/unlock", json!({"step": "lock"})).await;
+        other
+    };
+    assert_eq!(code(&other.speak(tone(320)).await), (423, "locked".into()));
+    assert!(door.sounds().is_empty(), "no sound went on");
+    // Everybody else finds nothing there, whatever they send along.
+    let nothing = |h: Vec<(&'static str, String)>| {
+        let at = him.at;
+        async move {
+            let h: Vec<(&str, &str)> = h.iter().map(|(k, v)| (*k, v.as_str())).collect();
+            send_sound(at, &h, PLAIN, tone(320)).await
+        }
+    };
+    let ours = |cookie: &str| {
+        vec![
+            ("cookie", cookie.to_owned()),
+            ("origin", OURS.to_owned()),
+            ("x-csrf-token", "csrf".to_owned()),
+        ]
+    };
+    for who in [
+        ours(OTHER_ADMIN),
+        ours(MEMBER),
+        vec![("authorization", SHARED.to_owned())],
+        vec![("authorization", "Bearer nva_qa-device".to_owned())],
+        // His cookie without the token, and from another site.
+        vec![("cookie", him.cookie.clone()), ("origin", OURS.to_owned())],
+        {
+            let mut h = ours(&him.cookie);
+            h.push(("sec-fetch-site", "cross-site".into()));
+            h
+        },
+    ] {
+        let said = nothing(who).await;
+        assert_ne!(said.status, 200, "{}", said.text);
+        assert!(!said.text.contains("lemon"), "{}", said.text);
+    }
+    assert!(door.sounds().is_empty(), "no sound went on");
+    // Signed out while it was being written down.
+    door.ear("slow");
+    let (said, ()) = tokio::join!(him.speak(tone(320)), async {
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        let db = Connection::open(data.path().join("cowork.db")).unwrap();
+        db.execute("DELETE FROM sessions WHERE user_id=?1", [A])
+            .unwrap();
+    });
+    assert_eq!(door.sounds().len(), 1);
+    assert_ne!(said.status, 200);
+    assert!(!said.text.contains("lemon"), "{}", said.text);
+}
+
+/// A phone that loses its network in the middle of its sound. The connection stays open, as it does then.
+#[tokio::test]
+async fn sound_that_stops_coming_does_not_keep_the_place() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let (_data, door, him) = ear().await;
+    let mut phone = TcpStream::connect(him.at).await.unwrap();
+    let mut head = format!(
+        "POST /api/novie-tab/hear HTTP/1.1\r\nhost: front.test\r\ncontent-type: {PLAIN}\r\ncontent-length: 32000\r\n"
+    );
+    for (k, v) in him.headers() {
+        head.push_str(&format!("{k}: {v}\r\n"));
+    }
+    head.push_str("\r\n");
+    phone.write_all(head.as_bytes()).await.unwrap();
+    phone.write_all(&tone(16_000)).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    assert_eq!(code(&him.speak(tone(320)).await), (429, "busy".into()));
+    let mut said = vec![0u8; 4096];
+    let n = tokio::time::timeout(Duration::from_secs(10), phone.read(&mut said))
+        .await
+        .expect("it still waits for the rest")
+        .unwrap();
+    let said = String::from_utf8_lossy(&said[..n]).into_owned();
+    assert!(said.starts_with("HTTP/1.1 400"), "{said}");
+    // The place is free with the old connection still open, and the half of a sentence went nowhere.
+    assert_eq!(him.speak(tone(320)).await.status, 200);
+    assert_eq!(door.sounds(), [320]);
+    drop(phone);
+}
+
+/// His voice goes to one private address of his own, so the lock leaves it open; for everybody else it stays shut.
+#[tokio::test]
+async fn under_the_diary_lock_he_can_speak_and_others_cannot() {
+    let (data, door, him) = ear().await;
+    lock_the_diary(data.path());
+    let out = call(him.at, "GET", "/api/novie-tap/status", &him.headers(), "").await;
+    assert_eq!(out.status, 403, "the lock is on: {}", out.text);
+    let said = him.speak(tone(320)).await;
+    assert_eq!(said.json(), json!({"text": "Novi, water the lemon tree."}));
+    assert_eq!(door.sounds(), [320]);
+    for cookie in [OTHER_ADMIN, MEMBER] {
+        let who = [
+            ("cookie", cookie),
+            ("origin", OURS),
+            ("x-csrf-token", "csrf"),
+        ];
+        let said = send_sound(him.at, &who, PLAIN, tone(320)).await;
+        assert_ne!(said.status, 200, "{cookie}: {}", said.text);
+        assert!(!said.text.contains("lemon"), "{}", said.text);
+    }
+    let said = send_sound(him.at, &[("cookie", OTHER_ADMIN)], PLAIN, tone(320)).await;
+    assert_eq!(said.status, 403, "{}", said.text);
+    assert_eq!(door.sounds(), [320], "no sound of theirs went on");
+}
+
+#[tokio::test]
+async fn without_its_switch_there_is_no_address() {
+    let (_data, door, him) = tab().await;
+    assert_eq!(him.speak(tone(320)).await.status, 404);
+    assert!(door.sounds().is_empty());
+}
+
+/// `microphone=()` everywhere, except on the app's page when it is his.
+#[tokio::test]
+async fn the_microphone_is_open_on_his_page_only() {
+    let policy = |said: &Said| {
+        said.headers
+            .iter()
+            .find(|(k, _)| k == "permissions-policy")
+            .map(|(_, v)| v.clone())
+            .unwrap_or_default()
+    };
+    for on in [true, false] {
+        let data = tempfile::tempdir().unwrap();
+        accounts(data.path());
+        let dist = data.path().join("dist");
+        std::fs::create_dir_all(&dist).unwrap();
+        std::fs::write(
+            dist.join("index.html"),
+            "<!doctype html><title>made up</title>",
+        )
+        .unwrap();
+        std::fs::write(dist.join("a.js"), "1").unwrap();
+        let door = Door::open();
+        let mut env = environment(data.path(), None);
+        env.extend(if on { door.hearing() } else { door.settings() });
+        let at = front_of(env).await;
+        // A typed address, a link from elsewhere: what counts is whose page it is.
+        for site in ["none", "same-origin", "cross-site"] {
+            let h = [("cookie", ADMIN), ("sec-fetch-site", site)];
+            for path in ["/", "/chat"] {
+                let said = call(at, "GET", path, &h, "").await;
+                assert_eq!(said.status, 200, "{path}");
+                let open = policy(&said).contains("microphone=(self)");
+                assert_eq!(open, on, "{path} {site}: {}", policy(&said));
+                assert!(policy(&said).contains("camera=()"));
+            }
+            for path in [
+                "/a.js",
+                "/api/features",
+                "/api/novie-tab/status",
+                "/nothing/here",
+            ] {
+                let said = call(at, "GET", path, &h, "").await;
+                assert!(policy(&said).contains("microphone=()"), "{path}");
+            }
+        }
+        for cookie in ["", MEMBER, OTHER_ADMIN] {
+            let said = call(at, "GET", "/", &[("cookie", cookie)], "").await;
+            assert!(policy(&said).contains("microphone=()"), "{cookie}");
+        }
+    }
+}
+
+/// The marker stands in the sound and in a word that is never one of the made-up service's: neither is anywhere in the app's files afterwards.
+#[tokio::test]
+async fn nothing_of_his_voice_is_left_in_the_app() {
+    let (data, _door, him) = ear().await;
+    let mut sound = MARKER.repeat(400).into_bytes();
+    sound.truncate(sound.len() / 2 * 2);
+    assert_eq!(him.speak(sound).await.status, 200);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    for word in [MARKER, "lemon tree"] {
+        let found = files_with(data.path().to_owned(), word);
+        assert!(found.is_empty(), "{word}: {found:?}");
     }
 }
