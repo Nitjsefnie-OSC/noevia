@@ -139,6 +139,7 @@ pub const TAINTED_LOCAL_ONLY_ALLOWLIST: &[(&str, &str)] = &[
     ("/assets/", "Static compiled classic JS/CSS/font assets from local dist/; zero outbound network I/O"),
     ("/favicon.ico", "Static favicon from local dist/; zero outbound network I/O"),
     ("/viewport.js", "Static viewport script from local dist/; zero outbound network I/O"),
+    ("/plain-sound-worklet.js", "Static audio script from local dist/ (speaking into Novie's box); zero outbound network I/O"),
     ("/icon.svg", "Static icon from local dist/; zero outbound network I/O"),
     ("/icon-192.png", "Static icon from local dist/; zero outbound network I/O"),
     ("/icon-512.png", "Static icon from local dist/; zero outbound network I/O"),
@@ -169,7 +170,7 @@ pub const TAINTED_CONDITIONAL_EGRESS_GATED_ROUTES: &[(&str, &str)] = &[
     ("/api/flows/hooks", "Rust flows_routes::hook: a workflow's own secret first; a whole-account lock of its owner refuses the call there, and while any account has a lock every outside call of the run is refused"),
     ("/app/novies-place", "Rust novies_place_routes::serve is strictly read-only local static HTML with zero egress, zero writes, and owner-session-only auth"),
     ("/api/novie-screen/live", "Rust novie_screen::serve, watch only: what goes to the other computer is screen-view's five constant messages, no byte of the browser's; the picture only comes in"),
-    ("/api/novie-tab", "Rust novie_tab::serve, the one account's chat with Novie: goes only to her door, at one configured private address with a pinned host key; her side's Diary guard checks every request where it leaves her machine"),
+    ("/api/novie-tab", "Rust novie_tab::serve, the one account's chat with Novie: goes only to her door, at one configured private address with a pinned host key; her side's Diary guard checks every request where it leaves her machine. /hear takes his voice the same way, to one configured private address of his own with a key and a pinned host key of its own, and brings back words for his message box only"),
 ];
 
 fn hex_nibble(b: u8) -> Option<u8> {
@@ -859,7 +860,7 @@ mod tests {
     }
 
     /// A locked token must never make the container look broken or strip the sign-in page: the address the health check
-    /// asks and every file at the top of the web app stay open.
+    /// asks and every file the web app is served with as it is (web/public) stay open.
     #[test]
     fn the_health_check_and_every_static_file_are_on_the_allowlist() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
@@ -873,11 +874,21 @@ mod tests {
             is_canonical_tainted_path_allowed(&format!("/{probe}"), false),
             "health check: /{probe}"
         );
-        let mut files = 0;
-        for entry in std::fs::read_dir(root.join("web/public")).unwrap() {
-            let entry = entry.unwrap();
-            if entry.file_type().unwrap().is_file() {
-                let path = format!("/{}", entry.file_name().to_str().unwrap());
+        // The folders too: the icons moved into one (#4634).
+        let public = root.join("web/public");
+        let (mut folders, mut files) = (vec![public.clone()], 0);
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(folder).unwrap() {
+                let entry = entry.unwrap();
+                if entry.file_type().unwrap().is_dir() {
+                    folders.push(entry.path());
+                    continue;
+                }
+                let inside = entry.path();
+                let path = format!(
+                    "/{}",
+                    inside.strip_prefix(&public).unwrap().to_str().unwrap()
+                );
                 assert!(is_canonical_tainted_path_allowed(&path, false), "{path}");
                 files += 1;
             }

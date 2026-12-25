@@ -46,7 +46,7 @@ test('a project on Claude: the chip reads Claude, the list says each message sta
     await open(d, project({ provider: 'claude-cli', routing: 'manual', model: 'claude-cli' }));
     assert.match(d.q('button[aria-label^="Model "]').textContent, /^Claude/);
     const list = d.q('[data-slot="popover-content"]');
-    assert.match(list.querySelector('[data-cli-note="claude"]').textContent, /Each message starts fresh/);
+    assert.match(list.querySelector('[data-cli-note="claude"]').textContent, /Starts fresh with every message/);
     assert.equal(list.querySelector('input[placeholder="gpt-5.4"]'), null, 'no model name box');
     assert.doesNotMatch(list.textContent, /Thinking level|Effort/);
   });
@@ -71,7 +71,7 @@ test('ChatGPT via Codex saves its own fixed model, and its chip, note and hidden
     await open(d, project({ provider: 'codex-cli', routing: 'manual', model: 'codex-cli' }));
     assert.match(d.q('button[aria-label^="Model "]').textContent, /^ChatGPT/);
     const list = d.q('[data-slot="popover-content"]');
-    assert.match(list.querySelector('[data-cli-note="codex"]').textContent, /ChatGPT sees only what you type now/);
+    assert.match(list.querySelector('[data-accounts-note]').textContent, /Your accounts see only the message you type now/);
     assert.equal(list.querySelector('input[placeholder="gpt-5.4"]'), null, 'no model name box');
     assert.doesNotMatch(list.textContent, /Effort/);
   });

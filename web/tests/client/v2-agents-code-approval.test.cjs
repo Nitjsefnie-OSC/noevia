@@ -17,7 +17,7 @@ const EDIT = { action: 'edit_file', title: 'Edit a.js', command: '', arguments: 
 
 /** The Tasks page with one waiting code task. `next` is what the task asks after an answer; `status` what the server says to an answer. */
 async function page(approval, fn, { inView = true, next = null, status = 200, read = 200 } = {}) {
-  const w = { approval, sent: [], reads: 0, status, read, next };
+  const w = { approval, sent: [], reads: 0, status, read, next, row: ROW };
   const handler = (rel, method, body) => {
     if (rel === '/api/features') return { flags: { agents: true, codeHarness: true }, features: [] };
     if (rel.startsWith('/api/agents/channels')) return { channels: [] };
@@ -25,7 +25,7 @@ async function page(approval, fn, { inView = true, next = null, status = 200, re
     if (rel.startsWith('/api/agents/runs')) return { runs: [] };
     if (rel === '/api/agents/settings') return { paused: false, fullAuto: false, dailyTokenCap: 1, usedToday: 0, runTokenCap: 1, maxRunSecs: 1 };
     if (rel === '/api/workspace') return { projects: [], freeChats: [] };
-    if (rel.startsWith('/api/code/active')) return { tasks: [ROW], total: 1 };
+    if (rel.startsWith('/api/code/active')) return { tasks: [w.row], total: 1 };
     if (rel === '/api/projects/p1/code/t1' && method === 'GET') { w.reads += 1; return w.read === 200 ? { id: 't1', status: w.approval ? 'waiting_approval' : 'running', approval: w.approval } : json({ error: 'x' }, w.read); }
     if (rel === '/api/projects/p1/code/t1/approve' && method === 'POST') { w.sent.push([body.decision, body.approvalId]); w.approval = w.next; return w.status === 200 ? { ok: true } : json({ error: 'That approval is not open.' }, w.status); }
     return undefined;
@@ -87,6 +87,74 @@ test('what is not whole on the card can only be declined, with the way to Code',
       assert.deepEqual(w.sent, [['deny', a.id]], why);
     });
   }
+});
+
+const one = (path, oldText, newText, over = {}) => ({ path, oldText, newText, oldCut: false, newCut: false, ...over });
+test('a second change to the same file stands on the card too, or nothing allows: not listed, or cut; no old text is never called a new file', async () => {
+  const [first, second] = [one('a.js', 'one\n', '1\n'), one('a.js', 'two\n', 'SECOND\n')];
+  const listed = (changes, changesTotal = 2) => ask({ ...EDIT, diff: { path: 'a.js', oldText: 'one\n', newText: '1\n' }, changes, changesTotal });
+  await page(listed([first, second]), async (d, w, { card, answers }) => {
+    assert.match(card().textContent, /SECOND/);
+    assert.deepEqual(answers(), ['Allow once', 'Decline', 'Allow for this task']);
+  });
+  for (const [changes, says] of [[[first], /1 more change isn.t listed/], [[first, { ...second, newCut: true }], /Part of this change is missing here/]]) {
+    await page(listed(changes), async (d, w, { card, answers }) => { assert.match(card().textContent, says); assert.deepEqual(answers(), ['Decline', 'Open in Code']); });
+  }
+  await page(listed([one('a.js', null, 'text\n')], 1), async (d, w, { card, answers }) => {
+    assert.match(card().querySelector('[data-action-before]').textContent, /What was there before isn.t known/);
+    assert.doesNotMatch(card().textContent, /new file/i);
+    assert.ok(answers().includes('Allow once'));
+  });
+});
+
+test('an edit as pi sends it, only in the call: both pieces stand on the card as lines; without its texts it can only be declined', async () => {
+  const pi = (args) => ask({ ...EDIT, title: 'edit', diff: null, changes: [], changesTotal: 0, arguments: { path: 'a.js', ...args } });
+  await page(pi({ edits: [{ oldText: 'one\n', newText: '1\n' }, { oldText: 'two\n', newText: 'SECOND\n' }] }), async (d, w, { card, answers }) => {
+    assert.deepEqual([...card().querySelectorAll('[data-action-change] [data-line]')].map((x) => [x.dataset.line, x.querySelector('.code-text').textContent]), [['del', 'one'], ['add', '1'], ['del', 'two'], ['add', 'SECOND']]);
+    assert.doesNotMatch(card().textContent, /oldText|\\n/);
+    assert.doesNotMatch(card().textContent, /— edit/, 'the name of its tool is no title');
+    assert.deepEqual(answers(), ['Allow once', 'Decline', 'Allow for this task']);
+  });
+  await page(pi({}), async (d, w, { answers }) => assert.deepEqual(answers(), ['Decline', 'Open in Code']));
+});
+
+test('the list says that the task has moved: it is read again, and the next question is there; a reading that fails takes away none that waits', async () => {
+  await page(null, async (d, w, { card }) => {
+    const moved = async (by) => { w.row = { ...ROW, updatedAt: ROW.updatedAt + by }; await d.act(async () => { d.w.document.dispatchEvent(new d.w.Event('visibilitychange')); }); await d.settle(80); };
+    assert.ok(!card(), 'read a moment before the next question came');
+    w.approval = ask({ id: 'a2', command: 'npm run next', arguments: null });
+    const reads = w.reads;
+    await moved(0);
+    assert.equal(w.reads, reads, 'nothing moved, nothing is read');
+    await moved(1);
+    assert.match(card().textContent, /npm run next/);
+    w.read = 502;
+    await moved(2);
+    assert.ok(w.reads > reads + 1);
+    assert.match(card().textContent, /npm run next/);
+    w.read = 200; w.approval = null;
+    await moved(3);
+    assert.ok(!card(), 'answered elsewhere');
+  });
+});
+
+test('the row says in words what the task asks, never "edit_file"', async () => {
+  await page(ask(), async (d) => {
+    assert.match(d.text(), /Edit files/);
+    assert.doesNotMatch(d.text(), /edit_file/);
+  });
+});
+
+test('a plan whose call is too long to be shown at once says why it cannot be approved, with the details open; shown whole, it can', async () => {
+  await page({ ...PLAN_CARD(), arguments: { goal: 'x', long: Array.from({ length: 100 }, (_, i) => `step ${i}`) } }, async (d, w, { card, answers }) => {
+    assert.deepEqual(answers(), ['Approve the plan (off)', 'Decline']);
+    assert.equal(card().querySelector('[data-approval-folded]').textContent, 'Part of the text is not shown yet. Show all of it first.');
+    assert.equal(card().querySelector('[data-approval-show-all]').closest('details').open, true);
+    await d.click(card().querySelector('[data-approval-show-all]'));
+    assert.deepEqual(answers(), ['Approve the plan', 'Decline']);
+    assert.ok(!card().querySelector('[data-approval-folded]'));
+  });
+  await page(PLAN_CARD(), async (d, w, { card }) => { assert.ok(!card().querySelector('[data-approval-folded]')); assert.equal(card().querySelector('details')?.open ?? false, false); });
 });
 
 test('a plan can be approved with all its fields on the card; a finished change is accepted in Code, not here', async () => {

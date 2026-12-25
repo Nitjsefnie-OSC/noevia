@@ -65,6 +65,43 @@ door reads her answer to the end.
 A message whose fate is unknown goes back into the box under the same `message_id`, so sending it
 again can never say it twice.
 
+## Writing while she answers
+
+He can go on writing; what he sends leaves at once. Her service takes the messages of this chat one after the
+other and never two together. Her door takes five at once: the one she is at and four that wait.
+
+- The messages leave the page one by one, each after the one before has arrived, so they can't change places.
+  When one is refused, its words and those that would have followed are back in the box.
+- While she is at something, the button says "Send when Novie is done". What waits stands above the box in its order,
+  with a line that says what Stop does: it ends only her answer, then she reads the next one. "Change" and "Take back"
+  both stop the run of a message that waits, so she never reads it. "Change" puts the words into the box; after
+  "Take back" one press still does. Sent again they are a new message, because the door remembers the number of the
+  old one. If she had begun on it in that very moment, the message stays.
+- A message that may not have arrived when the network went is sent once more under the same number. The door
+  says a number twice only as "already sent", with its run.
+- A page that is opened later, or on another device, gets what waits from `status`: `waiting` with the run, the
+  number, his own words and why (`behind`, `asleep`, `kept`). What she keeps over a restart can't be taken back. Of a
+  very long message the door gives only the beginning; the page says so and doesn't offer to take it back. An older
+  door has no such list; then the page says how many wait.
+
+## Telling her something in the middle of an answer
+
+`POST /send` with `"while":"steer"` and the `run` of the answer she is giving is a hint for that answer, not a message of
+its own. She reads it after the step she is at; nothing is broken off. Its line says what became of it:
+
+| Event | The page |
+|---|---|
+| `added`, `at` `step` or `thought` | It stands in the talk: she reads it at the next step, or she is in one long thought and it waits for the next step or the end |
+| `read` | She has read it. It stands before the answer it went into. Stopped in the middle of a step, she has it but hasn't gone on: it stands behind the stopped answer, and the page says that she has it for his next message |
+| `queued` | That answer was over before she read it. Her door has sent it as the next message, once; the line goes on with its answer |
+| `error` `not_read` | She was stopped before she read it. The words are back in the box |
+
+Any other refusal puts the words back into the box too. When the line breaks, the page looks into `added`, `waiting` and the
+history; until then the words stay in sight. A hint can't be taken back by itself, because it belongs to her whole answer.
+A hint has at most 4 KB, because `added` tells other devices no more than that: over it there is no "Tell Novie now", the page
+says so while he writes, and it can wait as a message. One that something else has sent and that is known only in part says so.
+`steer` in `status` says whether her door can do this. Without it there is no "Tell Novie now"; what he sends waits.
+
 ## When an answer fails, and what she is doing
 
 `reply` with `result` `failed` carries a `code`:
@@ -90,7 +127,9 @@ them yet.
 Nothing of what is said: no database, chat list, title, search index, notification or export. Every
 answer is `no-store`. A log line is `[novie-tab]`, the kind of request, one word for how it went, and
 milliseconds. In the browser the chat lives in the page's memory; what is stored is that the note about
-the passkey was read, and when unlocking last came to nothing. A sign-out, a session that is gone or another account in the browser
+the passkey was read, when unlocking last came to nothing, and one thing he says: a hint in the middle of an answer
+(`noevia.v2.novieTab.hints`), because her door holds that in its memory only. It is there for this account alone and goes
+as soon as she has read it, it has become a message of its own, or it is back in the box, and with a sign-out. A sign-out, a session that is gone or another account in the browser
 empties it, and an answer that still runs is no longer read by that page.
 
 The text travels to the browser the same way as the rest of the app, so through your proxy or tunnel
@@ -119,8 +158,40 @@ On her side the key's line in `authorized_keys` starts with `restrict,command="<
 start and names the setting. To turn it off, set `NOEVIA_NOVIE_TAB=0` and recreate `web`; removing the
 line in `authorized_keys` cuts it at once.
 
+## Speaking
+
+Off by default, and only for the same account in its open chat. A microphone stands in the box while the box is empty. One press listens, the next one stops; what
+was said comes back as text **in the box**, where it can be changed. Nothing is sent by itself.
+
+- **Sound.** The page makes plain samples itself (16 kHz, one channel, 16 bit, no header; `web/src/v2/lib/plain-sound.ts`), two minutes at most, so no program on
+  a server ever has to decode a sound format that came from a browser. The browser's own speech recognition is never used: it can send the sound to its maker.
+- **The way.** `POST /api/novie-tab/hear` with the samples as the body. The server asks her door whether the chat is still open, then starts one `ssh` with the same
+  fixed arguments as for her door, but with **a key, a user and a pinned host key of its own**: one JSON line, the sound, one JSON line back. The format is that of the
+  listening service (`integrations/dictation/README.md` in the novie repository).
+- **The microphone** opens with a press only. It is let go with the second press, after two minutes, when the page is hidden, with Cancel, at a lock, a sign-out, or
+  when the page is left. The last four throw away what was heard. All of them work from the first moment, also while the browser still asks or the sound file loads:
+  whatever is open by then is shut before the page says "off", and a "yes" that comes too late shuts it again at once. Words that come after a sign-out are dropped by the server and by the page.
+- **The header.** Every answer of the app carries `Permissions-Policy: microphone=()`. Only the app's own page, for that one account and with this switch on, gets
+  `microphone=(self)`. After signing in on a page that was loaded before, it takes one reload; the page says so.
+- **What is kept.** Nothing: no sound, no text, no length of a text, in no file, storage or log. A log line is `[novie-tab] hear`, one word for how it went, and
+  milliseconds.
+
+| Setting of `web` | Value |
+|---|---|
+| `NOEVIA_NOVIE_HEAR` | `1`. Unset, empty or `0` is off. Needs `NOEVIA_NOVIE_TAB=1` |
+| `NOEVIA_NOVIE_HEAR_AT` | `<user>@<private address>:<port>` of the listening service; not the user of her door |
+| `NOEVIA_NOVIE_HEAR_KEY_FILE` | Its private key, for example `/run/novie-hear/key`; not the key of her door |
+| `NOEVIA_NOVIE_HEAR_HOST_KEY_FILE` | A file with one line: `novie-hear ssh-ed25519 <host key>` |
+
+Codes when there is no text: `too_long`, `bad_request`, `busy`, `no_room`, `broken`, and `lost` when the service isn't there, breaks off, doesn't answer in time (20
+seconds after nine quiet minutes, otherwise 10) or says something this version doesn't know.
+
+His sound has 130 seconds to arrive. After that it is dropped, so a phone that lost its network doesn't keep the one place.
+
+Under the account's Diary lock he can still speak: like her door, the listening service is one private address with a pinned host key.
+
 ## Tests
 
 `rs/contracts/novie-door/made-up-door.cjs` is a made-up door with a made-up Novie behind it. The Rust
 tests (`tests/suite_2/novie_tab.rs`) find it in place of `ssh`, and the stub server uses it for the
-browser check (`web/qa/v2-novie-tab.cjs`). It connects to nothing.
+browser check (`web/qa/v2-novie-tab.cjs`). It connects to nothing. `rs/contracts/novie-hear/made-up-ear.cjs` is the same for the listening service.

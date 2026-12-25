@@ -999,6 +999,7 @@ async fn resolve(
     record: JValue,
     native: Arc<std::sync::atomic::AtomicBool>,
     named: Option<String>,
+    person: bool,
 ) -> Result<Resolved, Fail> {
     let down = || fail(503, UNAVAILABLE);
     // The whole native answer (registry, roles file, settings, core's tune state) has one deadline:
@@ -1098,6 +1099,7 @@ async fn resolve(
                 local_model,
                 engine.api_key.take(),
                 engine.context_tokens,
+                person,
             ));
         } else if engine
             .api_key
@@ -1169,8 +1171,16 @@ fn fail(status: u16, message: &str) -> Fail {
     }
 }
 
+/// Whether a person started the task: a signed-in browser session. Every start comes with a caller's identity
+/// (this route and Cowork's chat turn; no schedule, agent or flow of the front starts Code tasks), and a
+/// client's or a service's token is not a person's own word (noevia#4659).
+fn started_by_person(authn: &server_auth::Identity) -> bool {
+    matches!(authn.credential, server_auth::Credential::Session { .. })
+}
+
 /// code-service.cjs `start` for one project the caller owns: the service's answer, or `None` when
 /// the blocking task did not finish (a panic).
+#[allow(clippy::too_many_arguments)]
 async fn start(
     app: &Arc<App>,
     service: Arc<Service>,
@@ -1179,6 +1189,7 @@ async fn start(
     project_id: String,
     record: JValue,
     body: JValue,
+    person: bool,
 ) -> Option<(Result<JValue, Fail>, bool)> {
     // Admission: at most [`STARTS`] starts hold a blocking worker at once; one more is refused with
     // the "unavailable" 503 at once, never queued (each start's own waits have deadlines).
@@ -1214,6 +1225,7 @@ async fn start(
                 record.clone(),
                 Arc::clone(&flag),
                 named.clone(),
+                person,
             ))
             .map(|resolved| Resolved {
                 grants: grants.clone(),
@@ -1237,6 +1249,7 @@ pub async fn serve(
 ) -> Response<Body> {
     let admin = authn.user.role == server_auth::Role::Admin;
     let user = authn.user.id.as_str().to_owned();
+    let person = started_by_person(&authn);
     match task_routes::code_flag(app, &user, admin).await {
         None => return task_routes::unreachable(),
         Some(Facts::Off) => {
@@ -1264,6 +1277,9 @@ pub async fn serve(
     let Some(project_id) = server_projects::js::decode_uri_component(action.project()) else {
         return failed();
     };
+    if task_routes::no_code_for(&project_id) {
+        return reply::error(StatusCode::NOT_FOUND, "project not found", true);
+    }
     let record = {
         let (data_dir, user, id) = (data_dir.clone(), user.clone(), project_id.clone());
         let switch = app.config.rust_projects;
@@ -1296,7 +1312,7 @@ pub async fn serve(
                 Ok(b) => b,
                 Err(r) => return *r,
             };
-            match start(app, service, dir, user, project_id, record, body).await {
+            match start(app, service, dir, user, project_id, record, body, person).await {
                 Some((Ok(v), native)) => {
                     crate::code_facts::mark(answer(StatusCode::ACCEPTED, &v), native)
                 }
@@ -1421,6 +1437,7 @@ pub async fn cowork(
     let data_dir = app.config.data_dir.clone()?;
     let admin = authn.user.role == server_auth::Role::Admin;
     let user = authn.user.id.as_str().to_owned();
+    let person = started_by_person(authn);
     match cowork_gate(task_routes::code_flag(app, &user, admin).await.as_ref()) {
         CoworkGate::Front => {}
         CoworkGate::Unavailable => {
@@ -1433,6 +1450,12 @@ pub async fn cowork(
     }
     let body = wtf16::parse(&String::from_utf8_lossy(bytes)).ok()?;
     let project_id = body.get("projectId").as_str()?.to_string();
+    if task_routes::no_code_for(&project_id) {
+        return Some(cowork_answer(
+            StatusCode::NOT_FOUND,
+            JValue::obj([("error", JValue::Str("project not found".into()))]),
+        ));
+    }
     let failed = || {
         cowork_answer(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -1465,7 +1488,18 @@ pub async fn cowork(
     };
     let start_body = cowork_body(&body);
     Some(
-        match start(app, service(app), dir, user, project_id, record, start_body).await {
+        match start(
+            app,
+            service(app),
+            dir,
+            user,
+            project_id,
+            record,
+            start_body,
+            person,
+        )
+        .await
+        {
             Some((Ok(task), native)) => crate::code_facts::mark(
                 answer(
                     StatusCode::ACCEPTED,

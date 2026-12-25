@@ -102,6 +102,22 @@ impl Upstream for MachineAnswer {
             .and_then(|v| v.to_str().ok())
             .map(str::to_string)
     }
+    /// The inference gate's own refusals only (it marks each one), and of those the ones it says to try
+    /// again: `retry-after` is there exactly then. An engine's 503 is an answer like any other.
+    fn not_now(&self) -> Option<code_engine_relay::NotNow> {
+        if !matches!(self.status(), 409 | 429 | 503) {
+            return None;
+        }
+        let text = |name: &str| self.0.headers().get(name)?.to_str().ok();
+        let code = text("x-noevia-gate-refusal").filter(|c| {
+            (1..=64).contains(&c.len()) && c.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
+        })?;
+        let wait: u64 = text("retry-after")?.trim().parse().ok()?;
+        Some(code_engine_relay::NotNow {
+            code: code.to_string(),
+            wait: Duration::from_secs(wait.clamp(1, 60)),
+        })
+    }
     async fn next(&mut self) -> Option<Result<Vec<u8>, ()>> {
         match self.0.chunk().await {
             Ok(Some(b)) => Some(Ok(b.to_vec())),
@@ -127,6 +143,8 @@ pub struct FrontMachines {
     /// The front's machine service, used to count relayed Code requests as machine turns
     /// (noevia#3222, [`crate::machine_service::Service::begin_native_turn`]).
     service: Option<Arc<crate::machine_service::Service>>,
+    /// The front's inference gate: a person's task goes to it in the person's lane (noevia#4659).
+    gate: Option<Arc<crate::model_maint::gate::Gate>>,
 }
 
 impl FrontMachines {
@@ -151,7 +169,15 @@ impl FrontMachines {
             turns: MachineTurns::new(fetch),
             roles: Mutex::new(HashMap::new()),
             service: None,
+            gate: None,
         }
+    }
+
+    /// Attach the inference gate. Its user-lane headers go with the requests of a task a person started,
+    /// to the gate's own origin and nowhere else (noevia#4659).
+    pub fn with_gate(mut self, gate: Option<Arc<crate::model_maint::gate::Gate>>) -> Self {
+        self.gate = gate;
+        self
     }
 
     /// Attach the front's machine service so every relayed Code request is counted as a native
@@ -338,6 +364,16 @@ impl Machines for FrontMachines {
             let value = crate::bearer::bearer(key.expose()).ok_or(Unsent(ConnectWhy::Other))?;
             post = post.header(reqwest::header::AUTHORIZATION, value);
         }
+        if request.local.as_ref().is_some_and(|l| l.person) {
+            // Without them the gate takes the task for an unknown automatic caller, and those it never lets
+            // wait: 409 while anybody else is being answered. A new ticket each time, also on a second try.
+            let gate = self.gate.as_deref();
+            for (name, value) in
+                crate::chat_classify_native::local_gate_user_headers(gate, &request.url)
+            {
+                post = post.header(name, value);
+            }
+        }
         let sent = post.body(request.body).send().await.map_err(|e| {
             Unsent(if model_stream::net::refused_in_chain(&e) {
                 ConnectWhy::NotOnThisNetwork
@@ -487,7 +523,8 @@ impl State {
     }
 
     /// noevia#2122: open the relay for one start on this machine's engine, as the engine facts name
-    /// it (`engine`, `model`, `api_key`, `context_tokens`).
+    /// it (`engine`, `model`, `api_key`, `context_tokens`); `person`: a person started the task.
+    #[allow(clippy::too_many_arguments)]
     pub fn open_local(
         &self,
         owner: &str,
@@ -496,9 +533,10 @@ impl State {
         model: Option<&str>,
         api_key: Option<&str>,
         context_tokens: Option<f64>,
+        person: bool,
     ) -> Result<Opened, Refusal> {
         self.relay
-            .open_local(owner, label, engine, model, api_key, context_tokens)
+            .open_local(owner, label, engine, model, api_key, context_tokens, person)
     }
 }
 
@@ -579,12 +617,14 @@ pub async fn start(
     get: &(impl Fn(&str) -> Option<String> + Sync),
     interfaces: impl FnOnce() -> Vec<String>,
 ) -> Option<Arc<State>> {
-    start_with(None, target, get, interfaces, Arc::new(|e| log_relay(&e))).await
+    let log: code_engine_relay::LogFn = Arc::new(|e| log_relay(&e));
+    start_with(None, None, target, get, interfaces, log).await
 }
 
-/// [`start`] with an optional machine service for native turn accounting (noevia#3222) and a log
-/// sink.
+/// [`start`] with an optional machine service for native turn accounting (noevia#3222), the inference
+/// gate (noevia#4659) and a log sink.
 pub async fn start_with(
+    gate: Option<Arc<crate::model_maint::gate::Gate>>,
     service: Option<Arc<crate::machine_service::Service>>,
     target: TargetReader,
     get: &(impl Fn(&str) -> Option<String> + Sync),
@@ -592,10 +632,13 @@ pub async fn start_with(
     log: code_engine_relay::LogFn,
 ) -> Option<Arc<State>> {
     let machines = match FrontMachines::new() {
-        Ok(m) => Arc::new(match service {
-            Some(svc) => m.with_machines(svc),
-            None => m,
-        }),
+        Ok(m) => Arc::new(
+            match service {
+                Some(svc) => m.with_machines(svc),
+                None => m,
+            }
+            .with_gate(gate),
+        ),
         Err(e) => {
             log(failed(e));
             return None;
@@ -713,6 +756,7 @@ pub async fn boot_with_log(
     }
     let target = front_target(Arc::downgrade(app), tokio::runtime::Handle::current());
     match start_with(
+        app.config.maint.gate.clone(),
         Some(Arc::clone(&app.machines)),
         target,
         get,
@@ -904,7 +948,8 @@ pub fn turn_opener_for(
 /// (noevia#2122, noevia#3599 R1/R2): each executor turn mints a fresh local relay lease right
 /// before the sandbox agent starts (never in `resolve()`, never during admission queue wait, and
 /// never while a human decides on a Planner `approve_plan` or `review_change` card) and revokes it
-/// immediately on completion, error, cancel, deny, timeout, or panic.
+/// immediately on completion, error, cancel, deny, timeout, or panic. `person`: a person started the task,
+/// so its model requests wait in the person's lane of the inference gate (noevia#4659).
 #[allow(clippy::too_many_arguments)]
 pub fn local_turn_opener(
     relay: Arc<State>,
@@ -914,6 +959,7 @@ pub fn local_turn_opener(
     pinned_model: String,
     api_key: Option<String>,
     context_tokens: Option<f64>,
+    person: bool,
 ) -> code_harness::executor::TurnOpener {
     Arc::new(move |task_id, model, machine| {
         if machine.is_some_and(JValue::truthy) {
@@ -942,6 +988,7 @@ pub fn local_turn_opener(
                 Some(&pinned_model),
                 api_key.as_deref(),
                 context_tokens,
+                person,
             )
             .map_err(|r| refused(&r))?;
         let engine = code_harness::executor::Engine {
@@ -961,7 +1008,7 @@ pub fn local_turn_opener(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
     use super::*;
 
@@ -1444,6 +1491,7 @@ connection: close
                         Some("qa-model"),
                         Some("qa-key"),
                         None,
+                        false,
                     )
                 })
             },
@@ -1522,6 +1570,7 @@ connection: close
             "qa-model".into(),
             Some("qa-secret".into()),
             Some(8192.0),
+            false,
         );
         assert_eq!(state.relay.active(), 0);
 
@@ -1593,5 +1642,91 @@ connection: close
             code_engine_relay::Reply::Json { status: 401, .. }
         ));
         drop(t2);
+    }
+
+    /// An engine that answers each request with `answer` and keeps its head.
+    async fn engine(answer: &'static str) -> (String, Arc<Mutex<Vec<String>>>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
+        let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+        let heads = Arc::clone(&seen);
+        tokio::spawn(async move {
+            while let Ok((mut c, _)) = l.accept().await {
+                let mut buf = vec![0u8; 8192];
+                let n = c.read(&mut buf).await.unwrap_or(0);
+                heads
+                    .lock()
+                    .unwrap()
+                    .push(String::from_utf8_lossy(&buf[..n]).to_lowercase());
+                let _ = c.write_all(answer.as_bytes()).await;
+            }
+        });
+        (base, seen)
+    }
+
+    fn forward(base: &str, person: bool) -> Forward {
+        Forward {
+            url: format!("{base}/v1/chat/completions"),
+            accept: "text/event-stream".into(),
+            body: "{}".into(),
+            local: Some(code_engine_relay::LocalEngine { key: None, person }),
+        }
+    }
+
+    const DONE: &str = "HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}";
+
+    /// noevia#4659: the user lane goes with a person's task to the gate's own origin, each time with a new
+    /// ticket, and with nothing else.
+    #[tokio::test]
+    async fn the_person_s_lane_goes_only_with_a_person_s_task_and_only_to_the_gate() {
+        let (base, seen) = engine(DONE).await;
+        let (elsewhere, other) = engine(DONE).await;
+        let gate = crate::model_maint::gate::Gate::new(&base, None)
+            .unwrap()
+            .with_lane_tokens(Some("qa-user-lane"), Some("qa-agent-lane"));
+        let machines = FrontMachines::with(crate::egress::Client::new(), NetFetch::new().unwrap())
+            .with_gate(Some(Arc::new(gate)));
+        for f in [
+            forward(&base, true),
+            forward(&base, true),
+            forward(&base, false),
+            forward(&elsewhere, true),
+        ] {
+            assert_eq!(machines.fetch(f).await.unwrap().status(), 200);
+        }
+        let got = seen.lock().unwrap().clone();
+        let ticket = |h: &str| {
+            h.lines()
+                .find_map(|l| l.strip_prefix("x-noevia-ticket: ").map(str::to_owned))
+        };
+        for head in &got[..2] {
+            assert!(head.contains("x-noevia-class: user\r\n"), "{head}");
+            assert!(head.contains("x-noevia-class-token: qa-user-lane\r\n"));
+        }
+        assert!(ticket(&got[0]).is_some() && ticket(&got[0]) != ticket(&got[1]));
+        assert!(!got[2].contains("x-noevia-"), "{}", got[2]);
+        let away = other.lock().unwrap()[0].clone();
+        assert!(!away.contains("x-noevia-"), "{away}");
+    }
+
+    /// Only the gate's own "try again" is waited for: its mark and `retry-after`, both.
+    #[tokio::test]
+    async fn not_now_is_the_gate_s_own_retryable_refusal_and_nothing_else() {
+        for (answer, want) in [
+            ("HTTP/1.1 409 X\r\nx-noevia-gate-refusal: engine_busy\r\nretry-after: 2\r\ncontent-length: 0\r\nconnection: close\r\n\r\n", Some(("engine_busy", 2))),
+            ("HTTP/1.1 503 X\r\nx-noevia-gate-refusal: queue_timeout\r\nretry-after: 9999\r\ncontent-length: 0\r\nconnection: close\r\n\r\n", Some(("queue_timeout", 60))),
+            ("HTTP/1.1 409 X\r\nx-noevia-gate-refusal: lease_unknown\r\ncontent-length: 0\r\nconnection: close\r\n\r\n", None),
+            ("HTTP/1.1 503 X\r\nretry-after: 2\r\ncontent-length: 0\r\nconnection: close\r\n\r\n", None),
+            ("HTTP/1.1 500 X\r\nx-noevia-gate-refusal: engine_busy\r\nretry-after: 2\r\ncontent-length: 0\r\nconnection: close\r\n\r\n", None),
+            (DONE, None),
+        ] {
+            let (base, _) = engine(answer).await;
+            let machines =
+                FrontMachines::with(crate::egress::Client::new(), NetFetch::new().unwrap());
+            let up = machines.fetch(forward(&base, true)).await.unwrap();
+            let got = up.not_now().map(|n| (n.code, n.wait.as_secs()));
+            assert_eq!(got, want.map(|(c, w)| (c.to_string(), w)), "{answer}");
+        }
     }
 }

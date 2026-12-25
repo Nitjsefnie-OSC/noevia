@@ -1059,7 +1059,7 @@ fn workspace_allowlist() -> BTreeMap<&'static str, (&'static [&'static str], &'s
             "bins/noevia-server/src/novie_tab/door.rs",
             (
                 &["Command::new"][..],
-                "The one account's chat with Novie: `ssh` with fixed arguments to one configured private address (no name, no DNS), a pinned host key, no command, no forwarding (novie_tab/tests.rs); her side's Diary guard checks every request where it leaves her machine",
+                "The one account's chat with Novie: `ssh` with fixed arguments to one configured private address (no name, no DNS), a pinned host key, no command, no forwarding (novie_tab/tests.rs); her side's Diary guard checks every request where it leaves her machine. The same `ssh` with a key, a user and a pinned host key of its own takes his voice to the listening service on his own machine (novie_tab/hear.rs): one private address, no name, no redirect, plain samples in and words for his box back",
             ),
         ),
         (

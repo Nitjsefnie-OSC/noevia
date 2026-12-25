@@ -1,6 +1,6 @@
 import { useRef } from 'react';
 import { Button } from './ui/button';
-import { AllowMoreButton, ApprovalCard, ApproveButton, DenyButton, WholeText } from './ApprovalCard';
+import { AllowMoreButton, ApprovalCard, ApproveButton, DenyButton, WholeText, firstPart } from './ApprovalCard';
 import { showDirectionControls } from '../../shared/visible-controls';
 import type { CodeApproval } from '../../shared/code/api';
 import { KNOWN_ACTIONS, actionLabel, hasStandingAnswer, isNoChange } from '../lib/task-model';
@@ -8,7 +8,7 @@ import '../i18n/common';
 import '../i18n/projects';
 import { useT } from '../i18n';
 import { isPipelineCard, isPlan, planParts } from '../lib/pipeline-model';
-import { actionLines, isWhole } from '../lib/question-model';
+import { actionLines, isToolName, isWhole } from '../lib/question-model';
 import { ActionCode } from './ActionCode';
 import { AcceptSummary, AcceptWhat, PlanBody, ReviewVerdict } from './PipelineCards';
 import { useSeen } from './use-seen';
@@ -50,7 +50,7 @@ export function PlanApproval({ approval }: { approval: CodeApproval }) {
  *  The rule is the Code tab's, from the same function: an answer that allows is there only when the whole action is on the card, and works once its end was in view.
  *  Otherwise it can be declined here, and `onOpen` leads to the task in Code.
  *  Without `onDecide` the card is read-only (a member reading their project's task): the same words and verdict, no answer buttons, no hint about answering. */
-export function TaskApproval({ approval, busy, onDecide, onOpen }: { approval: CodeApproval; busy: boolean; onDecide?: Decide; onOpen?: () => void }) {
+export function TaskApproval({ approval, empty = false, busy, onDecide, onOpen }: { approval: CodeApproval; /** The task that asks did nothing at all (`neverBegan`). */ empty?: boolean; busy: boolean; onDecide?: Decide; onOpen?: () => void }) {
   const t = useT();
   const id = approval.id; // bound to the card on screen, so a click answers this card and no later one
   const label = KNOWN_ACTIONS.has(approval.action) ? actionLabel(approval.action) : t('projects.approval.permission');
@@ -64,7 +64,7 @@ export function TaskApproval({ approval, busy, onDecide, onOpen }: { approval: C
   const end = useRef<HTMLSpanElement>(null);
   const seen = useSeen(noChange ? '' : id, end);
   const shut = busy || seen !== 'seen';
-  const more = approval.title && approval.title !== label && (!approval.command || approval.title.trim() !== approval.command.trim()) && !review && !plan;
+  const more = approval.title && !isToolName(approval) && approval.title !== label && (!approval.command || approval.title.trim() !== approval.command.trim()) && !review && !plan;
   const standing = hasStandingAnswer(approval);
   const note = !onDecide || noChange ? null : review ? t('projects.approval.acceptInCode') : !allow ? t('projects.code.q.notWhole') : !plan && !standing ? t('projects.approval.everyTime') : null;
   return (
@@ -84,14 +84,15 @@ export function TaskApproval({ approval, busy, onDecide, onOpen }: { approval: C
       {review && <AcceptSummary approval={approval} />}
       {plan && <PlanApproval approval={approval} />}
       {approval.reason && !noChange && <p className="break-words text-fg-muted">{approval.reason}</p>}
-      {permission ? <ActionCode approval={approval} /> : <>
+      {/* Text too long to be shown at once keeps the answer off: then the details are open, so the way to the rest can be seen. */}
+      {permission ? <ActionCode approval={approval} explain /> : <>
         {approval.command && <WholeText label={t('projects.approval.command')} text={approval.command} />}
         {approval.diff && <WholeText label={t('projects.approval.changesTo', { path: approval.diff.path })} text={approval.diff.newText ?? ''} />}
         {hasDetails(approval.arguments) && !noChange && (pipeline || plan || Boolean(approval.command)
-          ? <details className="text-xs"><summary className="cursor-pointer text-fg-muted">{t('projects.approval.details')}</summary><WholeText label={t('projects.approval.details')} text={JSON.stringify(approval.arguments, null, 2)} /></details>
+          ? <details className="text-xs" open={firstPart(JSON.stringify(approval.arguments, null, 2)) !== null || undefined}><summary className="cursor-pointer text-fg-muted">{t('projects.approval.details')}</summary><WholeText label={t('projects.approval.details')} text={JSON.stringify(approval.arguments, null, 2)} /></details>
           : <WholeText label={t('projects.approval.details')} text={JSON.stringify(approval.arguments, null, 2)} />)}
       </>}
-      {noChange && <p className="text-fg-muted">{t('projects.approval.noChange')}</p>}
+      {noChange && <p className="text-fg-muted">{t(empty ? 'projects.code.neverBegan' : 'projects.approval.noChange')}</p>}
       {!noChange && <span ref={end} data-action-end="" aria-hidden="true" className="code-end-mark" />}
       {onDecide && permission && allow && <AnswerScope standing={standing} />}
       {onDecide && allow && seen === 'below' && <Button type="button" size="sm" variant="ghost" data-question-more="" className="h-auto min-h-8 phone:min-h-touch max-w-full shrink self-start whitespace-normal py-1.5 text-start pointer-coarse:min-h-touch" onClick={() => end.current?.scrollIntoView({ block: 'center' })}>{t.plural('projects.code.q.goesOn', actionLines(approval))}</Button>}

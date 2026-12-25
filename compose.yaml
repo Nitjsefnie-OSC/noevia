@@ -301,6 +301,11 @@ services:
       # NOEVIA_NOVIE_TAB_DOOR: "<user>@<private address>:<port>"
       # NOEVIA_NOVIE_TAB_KEY_FILE: /run/novie-door/key
       # NOEVIA_NOVIE_TAB_HOST_KEY_FILE: /run/novie-door/host
+      # Speaking into her box, too (needs a listening service on your own machine; without this, no microphone anywhere):
+      # NOEVIA_NOVIE_HEAR: "1"
+      # NOEVIA_NOVIE_HEAR_AT: "<another user>@<private address>:<port>"
+      # NOEVIA_NOVIE_HEAR_KEY_FILE: /run/novie-hear/key
+      # NOEVIA_NOVIE_HEAR_HOST_KEY_FILE: /run/novie-hear/host
       PROJECT_SOURCE_LIMIT: ${PROJECT_SOURCE_LIMIT:-}
       PROJECT_DOCUMENT_LIMIT: ${PROJECT_DOCUMENT_LIMIT:-}
       PROJECT_IMAGE_LIMIT: ${PROJECT_IMAGE_LIMIT:-}

@@ -1023,6 +1023,8 @@ the project route's administrator check), through a session or a device token. `
 - `available` / `reason`: the harness this deployment runs (`CODE_HARNESS_NAME`, default `opencode`) is available and carries
   `CODE_HARNESS_VERSION`; a pinnable harness it does not run is `not_installed` (no version); a harness whose permissions cannot be
   pinned (codex) is `cannot_pin` even when configured.
+  claude-code: not before the server sends `notes` with a question (follow-up of #4626). It puts a sentence beside each
+  command, today that counts as a cut change, and the person is offered only Decline.
 - `signedIn` is the account's own login to the harness's CLI (`claude-code` is `claude`, `codex` is `codex`), taken only from the
   CLI runner's status for that CLI, which is the CLI's own status command run in the account's private home and relayed over the
   runner's socket. No file is read, statted or looked at; no token, email, plan or path is in the answer. A harness that signs in

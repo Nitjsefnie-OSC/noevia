@@ -94,14 +94,17 @@ test('a deep link is held in view while the page fills in, until the person scro
   });
 });
 
-test('with both ChatGPT sign-ins on, the two carry different titles', async () => {
+test('one way per provider: the old server sign-in for ChatGPT is offered only where accounts have no sign-in of their own', async () => {
   await withDom(server, { role: 'admin', hash: '#/engine', handler: handler({ flags: { chatgptOAuth: true }, cli: [{ cli: 'codex', state: 'signed_out', runner: 'ready' }] }) }, async (d) => {
     await open(d);
     const row = await d.waitFor(() => d.q('[data-subscription="codex"]'), { what: 'the plan row' });
-    const card = await d.waitFor(() => d.q('[data-account="chatgpt"] h3'), { what: 'the server sign-in' });
-    assert.equal(card.textContent, 'ChatGPT for this server');
     assert.match(row.textContent, /ChatGPT \(your subscription\)/);
-    assert.ok(!row.textContent.includes(card.textContent));
+    await d.settle(200);
+    assert.equal(d.q('[data-account="chatgpt"]'), null, 'no second ChatGPT beside it');
+  });
+  await withDom(server, { role: 'admin', hash: '#/engine', handler: handler({ flags: { chatgptOAuth: true, cliSignIn: false } }) }, async (d) => {
+    await open(d);
+    await d.waitFor(() => d.q('[data-account="chatgpt"] h3'), { what: 'the server sign-in, the only way there' });
   });
 });
 

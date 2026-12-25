@@ -256,6 +256,7 @@ function SignInsSection({ checkedAt, onRecheck }: { checkedAt: number; onRecheck
       {settled && cli.visible && (!cli.error || cli.providers.length > 0) ? (
         <CliProviderCards
           providers={cli.providers}
+          gives={cli.gives}
           onProvider={cli.update}
           reload={cli.reload}
           onGone={() => cli.hide()}

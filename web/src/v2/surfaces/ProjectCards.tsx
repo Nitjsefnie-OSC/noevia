@@ -13,8 +13,7 @@ import { cn } from '../lib/utils';
 import { useIsMobile } from '../lib/use-mobile';
 import { SessionContext } from '../data/session';
 import { useWorkspace } from '../data/workspace';
-import { WORKSPACE_KEY, fetchWorkspace, saveProjectConfig } from '../../shared/api';
-import { invalidateCached } from '../../shared/request-cache';
+import { saveInstructions, saveMemories, saveProjectConfig } from '../../shared/api';
 import type { Project } from '../../shared/types';
 import '../i18n/common';
 import '../i18n/projects';
@@ -28,12 +27,13 @@ export function useProjectSave(firstError: string | null = null) {
   const { refresh } = useWorkspace();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(firstError);
-  /** `ahead` is asked right before the save and can call it off (the workspace is then only read again); `failed` hears of a failure even when the card is gone. */
-  const run = async (projectId: string, patch: Parameters<typeof saveProjectConfig>[1], fallback: string, { ahead, failed }: { ahead?: () => Promise<boolean>; failed?: (message: string) => void } = {}): Promise<boolean> => {
+  /** `write` takes the place of the plain save and says whether it saved; `failed` hears of a failure even when the card is gone. */
+  const run = async (projectId: string, patch: Parameters<typeof saveProjectConfig>[1], fallback: string, { write, failed }: { write?: () => Promise<boolean>; failed?: (message: string) => void } = {}): Promise<boolean> => {
     setBusy(true); setError(null);
     try {
-      if (ahead && !(await ahead())) { await refresh(); return false; }
-      await saveProjectConfig(projectId, patch); await refresh(); return true;
+      let saved = true;
+      if (write) saved = await write(); else await saveProjectConfig(projectId, patch);
+      await refresh(); return saved;
     } catch (e) { const message = plainError(e, fallback); setError(message); failed?.(message); return false; }
     finally { setBusy(false); }
   };
@@ -48,13 +48,8 @@ const unsaved = new Map<string, Unsaved>();
 const onFailed = new Set<(key: string, message: string) => void>();
 /** What the server keeps of instructions, counted as it counts (UTF-16 units). More could be typed but not saved, so the box ends here. */
 const INSTRUCTIONS_MAX = 8000;
-
-/** What the server holds for a project right now, not what this page last read. */
-async function instructionsNow(projectId: string): Promise<string | null> {
-  invalidateCached(WORKSPACE_KEY);
-  const found = (await fetchWorkspace()).projects?.find((p) => p.id === projectId);
-  return found ? found.instructions || '' : null;
-}
+/** The most lines of a project's memory, and the most characters of one, counted the same way. The server cuts the rest, so it is said before. */
+const MEMORY_LINES = 50, MEMORY_LINE = 500;
 
 /**
  * A text box for a value saved on the project. Follows the saved value until the person starts typing. When the saved value then changes elsewhere (another
@@ -122,15 +117,19 @@ function Instructions({ project }: { project: Project }) {
     clearError();
     const text = draft.replace(/\s+$/, '');
     const done = await run(project.id, { instructions: text }, t('projects.cards.instrSaveFailed'), {
-      // This page may have read the project a while ago: newer instructions are never written over without asking.
-      ahead: async () => {
-        const now = await instructionsNow(project.id);
-        if (now !== null && isDirty(base, now) && isDirty(text, now)) { setLearnt(now); return false; }
+      // This page may have read the project a while ago, and another device can save in this very moment: the server compares.
+      write: async () => {
+        const before = sent.current;
         sending(text);
         // Kept with the words: a card that takes this one's place must know that the text is his own.
         const mine = unsaved.get(key);
         if (mine) unsaved.set(key, { ...mine, sent: text });
-        return true;
+        let answer = await saveInstructions(project.id, text, base);
+        // No change from elsewhere: his own last save, whose answer never came, or a difference nobody can see (spaces at the end, line endings). The server
+        // compares every letter, this card does not, so without a second try Save would do nothing and say nothing.
+        if (!answer.saved && (answer.now === before || !isDirty(base, answer.now))) answer = await saveInstructions(project.id, text, answer.now);
+        if (!answer.saved) setLearnt(answer.now);
+        return answer.saved;
       },
       failed: (message) => {
         const mine = unsaved.get(key);
@@ -209,21 +208,52 @@ function Instructions({ project }: { project: Project }) {
 }
 
 export function MemoryCard({ project }: { project: Project }) {
+  return <Memory key={project.id} project={project} />;
+}
+
+function Memory({ project }: { project: Project }) {
   const t = useT();
-  const memories = project.memories || [];
+  // What a save has just said is there. It counts until the page has read the project again.
+  const read = memoryText(project.memories);
+  const [learnt, setLearnt] = useState<string[] | null>(null);
+  useLayoutEffect(() => setLearnt(null), [read]);
+  const memories = learnt ?? project.memories ?? [];
   const { busy, error, run, clearError } = useProjectSave();
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState('');
-  const [forget, setForget] = useState<{ index: number; text: string } | 'all' | null>(null);
-  const start = () => { setDraft(memoryText(memories)); clearError(); setEditing(true); };
+  // The list the change is made to: what he had before him, whatever comes in meanwhile.
+  const [base, setBase] = useState<string[]>([]);
+  // A line he changed or forgot was changed or forgotten somewhere else, too: this is there now, and nothing was saved.
+  const [now, setNow] = useState<string[] | null>(null);
+  const [forget, setForget] = useState<{ from: string[]; index: number | 'all' } | null>(null);
+  const text = forget && forget.index !== 'all' ? forget.from[forget.index] ?? '' : '';
+  const start = () => { setBase(memories); setDraft(memoryText(memories)); setNow(null); clearError(); setEditing(true); };
+  const write = (next: string[], was: string[], fallback: string) => {
+    setNow(null);
+    return run(project.id, {}, fallback, { write: async () => {
+      const answer = await saveMemories(project.id, next, was);
+      setLearnt(answer.saved ? answer.kept : answer.now);
+      if (!answer.saved) setNow(answer.now);
+      return answer.saved;
+    } });
+  };
+  const typed = useRef(draft);
+  typed.current = draft;
+  const lines = parseMemory(draft);
+  const long = lines.find((line) => line.length > MEMORY_LINE);
+  const over = lines.length > MEMORY_LINES ? t('projects.cards.memTooMany', { count: lines.length, max: MEMORY_LINES })
+    : long ? t('projects.cards.memTooLong', { max: MEMORY_LINE, line: `${long.slice(0, 40).trimEnd()}…` }) : '';
   const save = async () => {
-    if (await run(project.id, { memories: parseMemory(draft) }, t('projects.cards.memSaveFailed'))) setEditing(false);
+    if (!await write(lines, base, t('projects.cards.memSaveFailed'))) return;
+    if (typed.current === draft) { setEditing(false); return; }
+    // He typed on while it was saved: the box stays, and the next save starts from what this one sent, so that lines from elsewhere aren't taken for ones he forgot.
+    setBase(lines);
   };
   const confirmForget = async () => {
     const target = forget;
     setForget(null);
     if (!target) return;
-    await run(project.id, { memories: target === 'all' ? [] : memoryWithout(memories, target.index) }, t('projects.cards.forgetFailed'));
+    await write(target.index === 'all' ? [] : memoryWithout(target.from, target.index), target.from, t('projects.cards.forgetFailed'));
   };
   return (
     <Card>
@@ -238,36 +268,48 @@ export function MemoryCard({ project }: { project: Project }) {
       {editing ? (
         <>
           <Textarea value={draft} onChange={(e) => setDraft(e.target.value)} rows={5} aria-label={t('projects.cards.memAria')} placeholder={t('projects.cards.memPlaceholder')} className={BOX} />
+          {over && <p role="alert" data-memory-over="" className="text-sm text-danger">{over}</p>}
           {error && <p role="alert" className="text-sm text-danger">{error}</p>}
+          {now && (
+            <div role="group" aria-label={t('projects.cards.instrChangedShort')} data-memory-changed="" className="flex flex-col gap-2">
+              <p role="alert" className="text-sm text-fg">{t('projects.cards.memChanged')}</p>
+              {now.length > 0 && <p tabIndex={0} role="region" aria-label={t('projects.cards.instrNewText')} className="max-h-40 overflow-y-auto whitespace-pre-wrap break-words rounded-md bg-bg px-3 py-2 text-sm text-fg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">{memoryText(now)}</p>}
+              <span className="flex flex-wrap justify-end gap-2">
+                <Button size="sm" variant="secondary" onClick={() => { setDraft(memoryText(now)); setBase(now); setNow(null); }}>{t('projects.cards.instrUseNew')}</Button>
+                <Button size="sm" variant="secondary" onClick={() => { setBase(now); setNow(null); }}>{t('projects.cards.instrKeepMine')}</Button>
+              </span>
+            </div>
+          )}
           <div className="flex justify-end gap-2">
-            <Button size="sm" variant="ghost" disabled={busy} onClick={() => { setEditing(false); clearError(); }}>{t('common.cancel')}</Button>
-            <Button size="sm" variant="brand" disabled={busy || !isDirty(memoryText(memories), draft)} onClick={() => void save()}>{busy ? t('common.saving') : t('projects.cards.saveMemory')}</Button>
+            <Button size="sm" variant="ghost" disabled={busy} onClick={() => { setEditing(false); setNow(null); clearError(); }}>{t('common.cancel')}</Button>
+            {!now && <Button size="sm" variant="brand" disabled={busy || !!over || !isDirty(memoryText(base), draft)} onClick={() => void save()}>{busy ? t('common.saving') : t('projects.cards.saveMemory')}</Button>}
           </div>
         </>
       ) : (
         <CardContent>
+          {now && <p role="alert" data-memory-changed="" className="text-sm text-fg">{t('projects.cards.memChanged')}</p>}
           {memories.length === 0 && <span className="text-sm text-fg-subtle">{t('projects.cards.memEmpty')}</span>}
           {memories.map((m, i) => (
             <span key={`${i}-${m}`} className="flex items-start gap-2 text-sm text-fg-muted">
               <span className="min-w-0 flex-1 break-words">{m}</span>
-              <Button variant="ghost" size="icon-sm" aria-label={t('projects.cards.forgetLine', { line: m })} disabled={busy} onClick={() => setForget({ index: i, text: m })}><Trash2 /></Button>
+              <Button variant="ghost" size="icon-sm" aria-label={t('projects.cards.forgetLine', { line: m })} disabled={busy} onClick={() => setForget({ from: memories, index: i })}><Trash2 /></Button>
             </span>
           ))}
-          {memories.length > 1 && <Button size="sm" variant="ghost" className="self-start" disabled={busy} onClick={() => setForget('all')}>{t('projects.cards.forgetAll')}</Button>}
+          {memories.length > 1 && <Button size="sm" variant="ghost" className="self-start" disabled={busy} onClick={() => setForget({ from: memories, index: 'all' })}>{t('projects.cards.forgetAll')}</Button>}
           {error && <p role="alert" className="text-sm text-danger">{error}</p>}
         </CardContent>
       )}
       <AlertDialog open={!!forget} onOpenChange={(o) => { if (!o) setForget(null); }}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>{forget === 'all' ? t('projects.cards.forgetAllTitle') : t('projects.cards.forgetThis')}</AlertDialogTitle>
+            <AlertDialogTitle>{forget?.index === 'all' ? t('projects.cards.forgetAllTitle') : t('projects.cards.forgetThis')}</AlertDialogTitle>
             <AlertDialogDescription>
-              {forget === 'all' ? t.plural('projects.cards.forgetAllBody', memories.length) : forget ? t('projects.cards.forgetOneBody', { text: forget.text }) : ''}
+              {forget?.index === 'all' ? t.plural('projects.cards.forgetAllBody', forget.from.length) : forget ? t('projects.cards.forgetOneBody', { text }) : ''}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>{t('projects.cards.keepIt')}</AlertDialogCancel>
-            <AlertDialogAction onClick={() => void confirmForget()}>{forget === 'all' ? t('projects.cards.forgetAll') : t('projects.cards.forget')}</AlertDialogAction>
+            <AlertDialogAction onClick={() => void confirmForget()}>{forget?.index === 'all' ? t('projects.cards.forgetAll') : t('projects.cards.forget')}</AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>

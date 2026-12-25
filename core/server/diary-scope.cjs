@@ -93,13 +93,15 @@ function diaryMarked(dir, chatKey) {
  *  executor's own `chatKey`). A turn with neither shares one mark with every other such turn. */
 const markKey = ({ chatId, spaceId } = {}) => chatId || spaceId || '-';
 
-/** Whether this chat has used the Diary: the request's history, the chat's mark, or its stored transcript. The
+/** Whether this chat has used the Diary: the request's history, the chat's mark, or its stored transcript with its archive. The
  *  web client replays a Diary reply as plain assistant text, so the history alone does not show it. A mark or
  *  transcript that cannot be read counts as yes. */
 async function diaryTouched({ workspace, chatId, spaceId, history }) {
   if (diaryToolIn(history)) return true;
   if (!workspace?.dir || diaryMarked(workspace.dir, markKey({ chatId, spaceId }))) return true;
   if (!chatId) return false;
+  // What was moved out of a long chat's transcript counts too: a Diary call from before there were marks may stand only there.
+  if (require('./chat-lists.cjs').safeChatId(chatId) && everUsedDiary(workspace.dir, chatId)) return true;
   if (typeof workspace?.transcripts?.read !== 'function') return false;
   try { return diaryToolIn((await workspace.transcripts.read(String(chatId))).history); } catch { return true; }
 }

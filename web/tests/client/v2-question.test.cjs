@@ -83,6 +83,167 @@ for (const [why, a] of Object.entries(CAN)) {
   test(`Allow once, for: ${why}`, async () => { const w = (await model()).questionWords(a); assert.deepEqual([w.approve, w.whole], ['Allow once', true]); });
 }
 
+// A server that lists every change of the call and says what is cut (noevia#4626). Nothing is guessed from a length, and `diff`, the first change with its texts cut at 4,000, is not read.
+const one = (path, oldText, newText, over = {}) => ({ path, oldText, newText, oldCut: false, newCut: false, ...over });
+const call = (changes, over = {}) => ask({ action: 'edit_file', title: 'Edit', command: '', arguments: null, paths: changes.map((c) => c.path).filter(Boolean), diff: null, changes, changesTotal: changes.length, ...over });
+const AB = [one('a.js', 'a\nsame\n', 'b\nsame\n'), one('b.js', 'old\n', 'new\nfile\n')];
+const LONG = 'line\n'.repeat(1500);
+const LISTED_CANNOT = {
+  'the new text of the second is cut': call([AB[0], one('b.js', null, 'new', { newCut: true })]),
+  'an old text is cut': call([one('a.js', 'a', 'b', { oldCut: true })]),
+  'the call holds more than are listed': call(AB, { changesTotal: 3 }),
+  'fewer than are listed': call(AB, { changesTotal: 1 }),
+  'a change without a path': call([AB[0], one(null, null, null, { oldCut: true, newCut: true })]),
+  'a change without a path that is not marked': call([AB[0], one(null, 'a', 'b')]),
+  'no new text, not marked': call([one('a.js', 'a', null)]),
+  'the second change to the same file is cut': call([one('a.js', 'a', 'b'), one('a.js', 'c', 'd', { newCut: true })]),
+  'the second change to the same file is not listed': call([one('a.js', 'a', 'b')], { changesTotal: 2 }),
+  'the marks are missing': call([{ path: 'a.js', oldText: 'a', newText: 'b' }]),
+  'only the total came': call([], { changes: undefined, changesTotal: 1 }),
+  'only the list came': call(AB, { changesTotal: undefined }),
+  'the list is no list': call([], { changes: 'a.js', changesTotal: 0 }),
+  'cut, and the call holds the text: the server\'s word counts': call([one('a.js', 'a', L, { newCut: true })], { arguments: { content: `${L}end` } }),
+  'the first change came whole in the old field, the list says cut': call([one('a.js', 'a', 'b', { newCut: true })], { diff: { path: 'a.js', oldText: 'a', newText: 'b' } }),
+  'a file no change names and nothing says of': call(AB, { paths: ['a.js', 'b.js', 'c.js'] }),
+  'no change described, and the call says only the path': call([], { paths: ['a.js'], arguments: { path: 'a.js' } }),
+  'no change described, no call': call([]),
+  'a command with a text the server could only count': ask({ arguments: null, changes: [one(null, null, null, { oldCut: true, newCut: true })], changesTotal: 1 }),
+  'a command whose note is cut': ask({ arguments: null, changes: [], changesTotal: 0, notes: [{ text: 'It is saf', cut: true }] }),
+  'a note that is no note': ask({ arguments: null, changes: [], changesTotal: 0, notes: ['hello'] }),
+  'a note without its mark': ask({ arguments: null, changes: [], changesTotal: 0, notes: [{ text: 'hello' }] }),
+  'no command, only a note about one': ask({ command: '', arguments: null, changes: [], changesTotal: 0, notes: [{ text: 'npm test', cut: false }] }),
+};
+const LISTED_CAN = {
+  'two files': call(AB),
+  'two changes to one file': call([one('a.js', 'a', 'b'), one('a.js', 'c', 'd')]),
+  'a long text, whole': call([one('a.js', LONG, `${LONG}end\n`)]),
+  'no old text: a new file, or one written over': call([one('a.js', null, 'new')]),
+  'a file emptied': call([one('a.js', 'a\n', '')]),
+  'no change described, the call holds it': call([], { paths: ['a.js'], arguments: { diff: '-a\n+b' } }),
+  'a command': ask({ arguments: null, changes: [], changesTotal: 0 }),
+  'a command with a note': ask({ arguments: null, changes: [], changesTotal: 0, notes: [{ text: 'To check it.', cut: false }] }),
+  'a delete with its file': ask({ action: 'delete', command: '', arguments: null, paths: ['a.js'], changes: [], changesTotal: 0 }),
+};
+for (const [why, a] of Object.entries(LISTED_CANNOT)) test(`every change listed, no Allow: ${why}`, async () => { const w = (await model()).questionWords(a); assert.deepEqual([w.approve, w.standing, w.whole], [null, null, false]); });
+for (const [why, a] of Object.entries(LISTED_CAN)) test(`every change listed, Allow once: ${why}`, async () => { const w = (await model()).questionWords(a); assert.deepEqual([w.approve, w.whole], ['Allow once', true]); });
+
+test('every change listed: the question names the files and counts the lines of them all', async () => {
+  const { questionWords, actionParts, actionLines } = await model();
+  const words = (a) => { const w = questionWords(a); return [w.title, w.detail]; };
+  assert.deepEqual(words(call(AB)), ['Change 2 files?', '3 lines added, 2 removed']);
+  assert.deepEqual(words(call([one('a.js', 'a', 'b'), one('a.js', 'c', 'd')])), ['Change a.js?', '2 lines added, 2 removed']);
+  assert.doesNotMatch(words(call(AB, { changesTotal: 5 }))[0], /2 files/, 'no number while more are missing');
+  assert.equal(actionLines(call(AB)), 6);
+  // No old text: nobody knows what was there. No count, not called new, and still whole.
+  for (const a of [call([one('a.js', null, 'new\ntext')]), call([AB[0], one('b.js', null, 'new\ntext')])]) {
+    const w = questionWords(a);
+    assert.match(w.detail, /^This is the new text\. What was there before isn.t known/);
+    assert.doesNotMatch(`${w.title} ${w.detail}`, /added|new file/i);
+    assert.equal(w.approve, 'Allow once');
+    assert.deepEqual([actionParts(a).changes.at(-1).known, actionParts(a).changes.at(-1).rows.map((r) => r.kind)], [false, ['same', 'same']], 'its lines are not marked as added');
+  }
+  // What only the call says stays on the page beside the changes.
+  assert.deepEqual(actionParts(call([one('a.js', 'a', 'b')], { arguments: { old_string: 'a', new_string: 'b', replace_all: true } })).rest, [['replace_all', 'true']]);
+  // The old field says less than the list: it is not shown, and a text shown whole is not repeated from the call.
+  const parts = actionParts(call(AB, { diff: { path: 'a.js', oldText: 'OLD FIELD', newText: 'OLD FIELD' }, arguments: { content: 'new\nfile\n', mode: 'x' } }));
+  assert.doesNotMatch(JSON.stringify(parts), /OLD FIELD/);
+  assert.deepEqual([parts.paths, parts.rest], [[], [['mode', 'x']]]);
+  const cut = actionParts(call([one('a.js', 'a', 'part', { newCut: true })], { arguments: { content: 'part' } }));
+  assert.deepEqual(cut.rest, [['content', 'part']], 'a cut text never counts as shown');
+});
+
+// What pi 0.87.0 really sends, through core/code-sandbox/pi-acp-bridge.cjs and code-harness: no change is described, everything stands in the call.
+const piCall = (toolName, input) => ({ toolCallId: 'c1', title: toolName === 'bash' ? input.command : toolName, kind: toolName === 'bash' ? 'execute' : 'edit', rawInput: input, ...(input.path ? { locations: [{ path: input.path }] } : {}) });
+const fromPi = (toolName, input) => {
+  const c = piCall(toolName, input);
+  return ask({ action: toolName === 'bash' ? 'execute_command' : 'edit_file', title: c.title, kind: c.kind, command: toolName === 'bash' ? input.command : '', paths: (c.locations ?? []).map((l) => l.path), arguments: c.rawInput, diff: null, changes: [], changesTotal: 0 });
+};
+const TWO = { path: 'src/units.ts', edits: [{ oldText: "const G = 'g';\n", newText: "const G = 'gram';\n" }, { oldText: 'last\n', newText: 'last\nSECOND\n' }] };
+
+test('pi: a command keeps Allow; an edit is read from the call, every piece with its old and new lines, never as raw JSON and never as no change', async () => {
+  const { questionWords, actionParts, actionLines } = await model();
+  const words = (a) => { const w = questionWords(a); return [w.title, w.detail, w.approve, w.whole]; };
+  assert.deepEqual(words(fromPi('bash', { command: 'npm test' })), ['Run this command?', '', 'Allow once', true]);
+  const edit = fromPi('edit', TWO);
+  assert.deepEqual(words(edit), ['Change src/units.ts?', '2 lines added, 1 removed', 'Allow once', true]);
+  const parts = actionParts(edit);
+  assert.deepEqual(parts.changes.map((c) => [c.path, c.known, c.rows.map((r) => [r.kind, r.text, r.before, r.after])]), [
+    ['src/units.ts', true, [['del', "const G = 'g';", null, null], ['add', "const G = 'gram';", null, null]]],
+    ['src/units.ts', true, [['same', 'last', null, null], ['add', 'SECOND', null, null]]],
+  ]);
+  assert.deepEqual([parts.paths, parts.rest, actionLines(edit)], [[], [], 4], 'nothing twice');
+  // The whole file, written: the new text, not called new, no count.
+  const write = fromPi('write', { path: 'a.md', content: 'one\ntwo' });
+  assert.deepEqual([questionWords(write).title, questionWords(write).approve, actionParts(write).changes[0].rows.length, actionParts(write).rest], ['Change a.md?', 'Allow once', 2, []]);
+  assert.match(questionWords(write).detail, /^This is the new text\. What was there before isn.t known/);
+  // An older server without the two fields: the same page.
+  const { changes: _c, changesTotal: _n, ...old } = edit;
+  assert.deepEqual(words(old), words(edit));
+  // Whatever else the call says stays beside it.
+  assert.deepEqual(actionParts(fromPi('edit', { ...TWO, mode: 'x' })).rest, [['mode', 'x']]);
+});
+
+// The release image holds no core/ beside web/: compared where the whole repo is.
+const BRIDGE = require('node:path').join(__dirname, '..', '..', '..', 'core', 'code-sandbox', 'pi-acp-bridge.cjs');
+test('pi: the shapes above are the ones its bridge sends', { skip: !require('node:fs').existsSync(BRIDGE) && 'no core/ beside web/' }, () => {
+  const { toolCallFor } = require(BRIDGE);
+  for (const [toolName, input] of [['bash', { command: 'npm test' }], ['edit', TWO], ['write', { path: 'a.md', content: 'one' }], ['edit', {}]]) assert.deepEqual(toolCallFor({ toolName, toolCallId: 'c1', input }), piCall(toolName, input));
+});
+
+test('pi: an edit without its texts, all or one, has no Allow; what it did send is on the page', async () => {
+  const { questionWords, actionParts } = await model();
+  for (const input of [{ path: 'a.js' }, { path: 'a.js', edits: [] }, { path: 'a.js', edits: [{ oldText: 'a' }] }, { path: 'a.js', edits: [TWO.edits[0], { newText: 'b' }] }, { path: 'a.js', edits: [TWO.edits[0], null] }, { path: 'a.js', content: '' }]) {
+    const w = questionWords(fromPi('edit', input));
+    assert.deepEqual([w.approve, w.standing, w.whole], [null, null, false], JSON.stringify(input));
+    assert.doesNotMatch(w.detail, /0 lines/);
+  }
+  // A piece with more in it than the two texts is shown as it came, whole.
+  const odd = fromPi('edit', { path: 'a.js', edits: [{ oldText: 'a', newText: 'b', all: true }] });
+  assert.deepEqual(actionParts(odd).changes, []);
+  assert.match(JSON.stringify(actionParts(odd).rest), /all/);
+  assert.equal(questionWords(odd).approve, 'Allow once');
+});
+
+test('how far a plan goes on is counted by its own lines, not by the call beside it', async () => {
+  const { actionLines } = await model();
+  const plan = { goal: 'One\ntwo', steps: [{ n: 1, do: 'a', done_when: 'b' }, { n: 2, do: 'c' }], non_goals: ['d'] };
+  assert.equal(actionLines(ask({ action: 'approve_plan', command: '', arguments: { goal: 'x' }, plan })), 2 + 1 + 3 + 1 + 1);
+  assert.ok(actionLines(ask({ action: 'approve_plan', command: '', plan: { ...plan, steps: Array.from({ length: 50 }, (_, i) => ({ n: i, do: 'a', done_when: 'b' })) } })) > 100);
+});
+
+test('on the page: file by file, a line where something is missing, the note as words beside the command, all plain text', async () => {
+  const PLANT = '<img src=x onerror=alert(1)> **bold**';
+  const open = (approval, fn) => openCode(server, { flags: FLAGS, task: 't1', routes: codeServer({ tasks: [task({ status: 'waiting_approval', approval })] }).routes }, fn);
+  const parts = (d) => d.qa('[data-action-code] > *').map((x) => [x.querySelector('.code-head span')?.textContent ?? '', x.querySelectorAll('[data-line]').length, (x.matches('[data-action-cut]') ? x : x.querySelector('[data-action-cut]'))?.textContent ?? '']);
+  const answers = (d) => d.question().answers;
+  await open(call([...AB, one('a.js', 'x', PLANT)]), async (d) => {
+    assert.deepEqual(parts(d), [['a.js', 3, ''], ['b.js', 3, ''], ['a.js', 2, '']]);
+    assert.equal(d.qa('[data-action-code] img, [data-action-code] strong').length, 0);
+    assert.ok(answers(d).includes('Allow once'));
+  });
+  await open(call([AB[0], one('b.js', null, 'new')]), async (d) => {
+    assert.deepEqual(d.qa('[data-action-change]').map((x) => [!!x.querySelector('.code-count'), x.querySelector('[data-action-before]')?.textContent ?? '']), [[true, ''], [false, 'This is the new text. What was there before isn’t known.']]);
+    assert.ok(answers(d).includes('Allow once'));
+  });
+  await open(call([one('b.js', null, 'new')]), async (d) => { assert.equal(d.qa('[data-action-before]').length, 0); assert.match(d.question().detail, /What was there before isn.t known/, 'said once, in the question'); });
+  await open(call([AB[0], one('c.js', null, 'begins', { newCut: true }), one(null, null, null, { oldCut: true, newCut: true })], { changesTotal: 5 }), async (d) => {
+    assert.deepEqual(parts(d), [['a.js', 3, ''], ['c.js', 1, 'Part of this change is missing here.'], ['', 0, 'One change can’t be shown.'], ['', 0, '2 more changes aren’t listed.']]);
+    assert.deepEqual(answers(d), ['Decline']);
+  });
+  await open(ask({ command: 'npm test', arguments: null, changes: [], changesTotal: 0, notes: [{ text: `It only reads.\n${PLANT}`, cut: false }] }), async (d) => {
+    const note = d.q('[data-action-note]');
+    assert.equal(note.querySelector('p').textContent, `It only reads.\n${PLANT}`);
+    assert.equal(d.q('[role="group"][aria-label="Command"]').textContent.includes('It only reads'), false, 'not part of the command');
+    assert.equal(d.qa('[data-action-note] img, [data-action-note] strong').length, 0);
+    assert.ok(note.compareDocumentPosition(d.q('[data-action-end]')) & 4, 'the end that must be in view comes after it');
+    assert.ok(answers(d).includes('Allow once'));
+  });
+  await open(ask({ command: 'npm test', arguments: null, changes: [], changesTotal: 0, notes: [{ text: 'It on', cut: true }] }), async (d) => {
+    assert.equal(d.q('[data-action-note] [data-action-cut]').textContent, 'The rest of this note is missing.');
+    assert.deepEqual(answers(d), ['Decline']);
+  });
+});
+
 test('until the end of a long command was in view only Decline works; a line says how far it goes on and leads there', async () => {
   const command = Array.from({ length: 161 }, (_, i) => `echo ${i}`).join('\n');
   const c = codeServer({ tasks: [task({ status: 'waiting_approval', approval: ask({ command, arguments: null }) })] });
@@ -174,7 +335,7 @@ test('"Allow for this task" only where today\'s card offers it', async () => {
 
 test('the question stands in the place of the box, is announced, and leaves the focus where it is', async () => {
   const c = codeServer({ tasks: [task()] });
-  await openCode(server, { flags: FLAGS, task: 't1', routes: c.routes, options: false }, async (d) => {
+  await openCode(server, { flags: FLAGS, task: 't1', routes: c.routes }, async (d) => {
     assert.ok(box(d) && !d.question());
     const link = d.button('Stop this task…'); link.focus();
     c.tasks = [waiting];
@@ -189,7 +350,7 @@ test('the question stands in the place of the box, is announced, and leaves the 
 
 test('in the middle of writing it only says that it is there; it comes when he stops, and his words are back after the answer', async () => {
   const c = codeServer({ tasks: [task()] });
-  await openCode(server, { flags: FLAGS, task: 't1', routes: c.routes, options: false }, async (d) => {
+  await openCode(server, { flags: FLAGS, task: 't1', routes: c.routes }, async (d) => {
     await d.act(async () => { box(d).focus(); });
     await d.setValue(box(d), 'and then the footer');
     c.tasks = [waiting];

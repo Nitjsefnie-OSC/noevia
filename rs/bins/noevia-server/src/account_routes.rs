@@ -349,6 +349,15 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
                 r,
             );
             let r = crate::chat_model::with_flag_named(
+                viewer_talks_to_novie
+                    && (app.config.novie_tab.as_ref())
+                        .is_some_and(crate::novie_tab::Settings::hears),
+                &request.method,
+                &request.path,
+                crate::novie_tab::hear::FLAG,
+                r,
+            );
+            let r = crate::chat_model::with_flag_named(
                 viewer_may_watch_novie
                     && (app.config.novie_screen.as_ref())
                         .is_some_and(crate::novie_screen::Settings::has_hand),
