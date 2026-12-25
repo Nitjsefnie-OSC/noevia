@@ -1396,6 +1396,12 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
   border: 1px solid var(--border);
   transform-origin: var(--radix-popover-content-transform-origin, bottom right);
 }
+/* This menu lies over the chat's text, and a list that fades in lets that text through: it is solid from its first frame and only grows. */
+[data-slot="popover-content"].model-picker-pop[data-state="open"] { animation-name: nv-picker-in; }
+@keyframes nv-picker-in {
+  from { transform: scale(0.98); }
+  to { transform: scale(1); }
+}
 [data-theme="dark"] [data-slot="popover-content"].model-picker-pop {
   background: color-mix(in oklab, var(--bg) 90%, var(--elevated));
 }

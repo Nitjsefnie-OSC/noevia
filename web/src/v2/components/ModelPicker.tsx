@@ -619,7 +619,8 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
     ]);
     return `${signInTitle} ${t('chat.model.signInAction')} ${extra.join(' ')}`.toLowerCase();
   }, [unsignedIds, signInTitle, t]);
-  const showSignInRow = unsignedIds.length > 0
+  // While the accounts could not be read, nobody knows who is signed in: only "Try again" is offered.
+  const showSignInRow = unsignedIds.length > 0 && accounts !== 'failed'
     && (railFilter === 'all' || (!!q && railFilter !== 'favorites'))
     && (!q || signInHaystack.includes(q));
 
