@@ -32,7 +32,7 @@ impl Model {
 
 /// The pinned versions (`deploy/cli-runner/pins.env`).
 pub const CLAUDE_VERSION: &str = "2.1.358";
-pub const CODEX_VERSION: &str = "0.177.4";
+pub const CODEX_VERSION: &str = "0.180.0";
 
 /// The names of one version of a program: `(id, name)`, in its order.
 type Names = &'static [(&'static str, &'static str)];
@@ -65,25 +65,24 @@ const CLAUDE: &[(&str, Names)] = &[
     ),
 ];
 
-/// The catalogue built into this codex (github.com/openai/codex, tag rust-v0.177.4,
+/// The catalogue built into codex (github.com/openai/codex, tags rust-v0.180.0 and rust-v0.177.4, the same in both:
 /// `codex-rs/models-manager/models.json`): the entries it lists (`"visibility": "list"`), in its order.
-const CODEX: &[(&str, Names)] = &[(
-    CODEX_VERSION,
-    &[
-        ("gpt-6.3-astra", "GPT-6.3-Astra"),
-        ("gpt-6.2-sol", "GPT-6.2-Sol"),
-        ("gpt-6.2-astra", "GPT-6.2-Astra"),
-        ("gpt-6.1-terra", "GPT-6.1 Terra"),
-        ("gpt-6.1-sol", "GPT-6.1-Sol"),
-        ("gpt-6-astra", "GPT-6-Astra"),
-        ("gpt-6-sol", "GPT-6-Sol"),
-        ("gpt-6-luna", "GPT-6-Luna"),
-        ("gpt-5.6-sol", "GPT-5.6-Sol"),
-        ("gpt-5.6-terra", "GPT-5.6-Terra"),
-        ("gpt-5.6-luna", "GPT-5.6-Luna"),
-        ("gpt-5.5", "GPT-5.5"),
-    ],
-)];
+const CODEX_NAMES: Names = &[
+    ("gpt-6.3-astra", "GPT-6.3-Astra"),
+    ("gpt-6.2-sol", "GPT-6.2-Sol"),
+    ("gpt-6.2-astra", "GPT-6.2-Astra"),
+    ("gpt-6.1-terra", "GPT-6.1 Terra"),
+    ("gpt-6.1-sol", "GPT-6.1-Sol"),
+    ("gpt-6-astra", "GPT-6-Astra"),
+    ("gpt-6-sol", "GPT-6-Sol"),
+    ("gpt-6-luna", "GPT-6-Luna"),
+    ("gpt-5.6-sol", "GPT-5.6-Sol"),
+    ("gpt-5.6-terra", "GPT-5.6-Terra"),
+    ("gpt-5.6-luna", "GPT-5.6-Luna"),
+    ("gpt-5.5", "GPT-5.5"),
+];
+/// The version before the pinned one stays, as for [`CLAUDE`].
+const CODEX: &[(&str, Names)] = &[(CODEX_VERSION, CODEX_NAMES), ("0.177.4", CODEX_NAMES)];
 
 /// The models exactly this version of `cli` takes by name. `None`: not known for it. (agy names its models only in
 /// a session's own answer.)
