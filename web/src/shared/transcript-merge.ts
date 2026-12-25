@@ -76,6 +76,26 @@ function settledHere(e: HistoryEntry): boolean {
   return !(e.paused?.reason === 'stopped' && !e.content.trim());
 }
 
+/** The same message, as far as it says when it was sent (`at`, #3867): two user messages with different times are two. */
+export const sameSent = (a: Pick<HistoryEntry, 'role' | 'content' | 'at'>, b: Pick<HistoryEntry, 'role' | 'content' | 'at'>): boolean =>
+  a.role === b.role && a.content === b.content && (a.role !== 'user' || !a.at || !b.at || a.at === b.at);
+
+/** #4581: `ours` from the entry at which `theirs`, a server copy whose oldest entries were archived, begins. Messages can
+ *  repeat ("ok", "Done."), so the place is the one where the two copies stay equal for longest, the earliest on a tie.
+ *  `ours` itself when that is its first entry, or when the server's first entry is not in it.
+ *  To be merged only for a chat known to have an archive: messages without a time are told apart by text alone, and a turn
+ *  edited on another device to a text that ours holds later then looks the same as a cut. */
+export function fromServerStart(theirs: HistoryEntry[], ours: HistoryEntry[]): HistoryEntry[] {
+  let start = 0;
+  let longest = 0;
+  for (let k = 0; k + longest < ours.length; k++) {
+    let run = 0;
+    while (run < theirs.length && k + run < ours.length && sameSent(theirs[run], ours[k + run])) run++;
+    if (run > longest) { longest = run; start = k; }
+  }
+  return start > 0 ? ours.slice(start) : ours;
+}
+
 /** Merge the server's copy of a transcript with ours after a concurrent save. The shared start is
  *  kept once; if one copy extends the other it wins; otherwise the other device's later turns come
  *  first, then ours, so no user turn either device wrote is lost.
