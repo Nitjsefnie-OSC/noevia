@@ -64,6 +64,17 @@ test('Android: the page itself gets shorter; without a text field in focus that 
   });
 });
 
+test('turned on its side: the visible part is told first, the page\'s new height after it, with the window\'s own resize', async () => {
+  await withDom(server, {}, async (d) => {
+    const p = phone(d); const said = await probe(d);
+    p.vv.height = 340; await p.say('resize');
+    assert.equal(said(), 'open', 'for that moment it looks like a keyboard');
+    Object.assign(p.now, { page: 340, inner: 340, width: 844 });
+    await d.act(async () => { d.w.dispatchEvent(new d.w.Event('resize')); }); await d.settle(60);
+    assert.equal(said(), 'closed', 'and the bar is there');
+  });
+});
+
 test('zoomed in with two fingers: only what covers the page counts', async () => {
   await withDom(server, {}, async (d) => {
     const p = phone(d); const said = await probe(d);

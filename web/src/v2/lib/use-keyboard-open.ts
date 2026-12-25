@@ -38,11 +38,14 @@ export function useKeyboardOpen(): boolean {
     vv.addEventListener('resize', soon);
     // After the resize an iPhone moves the page back under the visible part, and says only that.
     vv.addEventListener('scroll', soon);
+    // The phone was turned: the visible part may be told before the page has its new height.
+    window.addEventListener('resize', soon);
     document.addEventListener('focusin', soon);
     document.addEventListener('focusout', soon);
     return () => {
       cancelAnimationFrame(frame);
       vv.removeEventListener('resize', soon); vv.removeEventListener('scroll', soon);
+      window.removeEventListener('resize', soon);
       document.removeEventListener('focusin', soon); document.removeEventListener('focusout', soon);
     };
   }, []);
