@@ -44,7 +44,7 @@ async function load(): Promise<void> {
   const still = () => mine === gate && current();
   try {
     const got = await fetchWaitingRuns(MOST);
-    if (still()) set({ runs: got?.runs ?? [], failed: false, locked: false, loaded: true });
+    if (still()) set({ runs: got ?? [], failed: false, locked: false, loaded: true });
   } catch (e) {
     if (!still()) return;
     if (isPausedRefusal({ message: (e as AgentsApiError).code })) set({ runs: [], failed: false, locked: true, loaded: true });
