@@ -2,7 +2,7 @@
 // The rules are TaskApproval.tsx's: the same three answers, the same server checks; "Allow for this task" only where that card offers it.
 import type { CodeApproval } from '../../shared/code/api';
 import { showDirectionControls } from '../../shared/visible-controls';
-import { acceptLabel, isPipelineCard, isPlan, planParts } from './pipeline-model';
+import { acceptLabel, isPlan, planParts } from './pipeline-model';
 import { hasStandingAnswer, isNoChange } from './task-model';
 import { SERVER_TEXT, approvalRows, countRows, lineDiff, plainRows, type DiffRow } from './code-diff';
 import '../i18n/projects';
@@ -214,19 +214,20 @@ function titleOf(a: CodeApproval): string {
   }
 }
 
-export function questionWords(a: CodeApproval): QuestionWords {
+/** `empty`: the task that asks did nothing at all, so it is not said to have made no change. */
+export function questionWords(a: CodeApproval, empty = false): QuestionWords {
   const review = a.action === 'review_change';
   const plan = a.action === 'approve_plan';
-  if (review && isNoChange(a)) return { title: t('projects.code.noChange'), detail: '', approve: null, decline: t('common.close'), standing: null, whole: true };
+  if (review && isNoChange(a)) return { title: t(empty ? 'projects.code.neverBegan' : 'projects.code.noChange'), detail: '', approve: null, decline: t('common.close'), standing: null, whole: true };
   const whole = isWhole(a);
   const { changes } = actionParts(a);
   const standing = !review && !plan && hasStandingAnswer(a);
   const lines = changes.length > 0 && changes.every((c) => c.known) ? countRows(changes.flatMap((c) => c.rows)) : null;
-  const detail = !whole ? t('projects.code.q.notWhole') : review ? t('projects.approval.advice')
+  const detail = !whole ? t('projects.code.q.notWhole') : review ? t(a.merge ? 'projects.approval.advice' : 'projects.code.q.noted')
     : [lines ? tPlural('projects.code.lineCount', lines.added, { removed: lines.removed }) : changes.length > 0 ? t('projects.code.q.newText') : '', !plan && !standing ? t('projects.approval.everyTime') : ''].filter(Boolean).join(' · ');
   return {
     title: titleOf(a), detail, whole, decline: t('projects.approval.decline'),
-    approve: !whole ? null : review ? (isPipelineCard(a) ? acceptLabel(a) : t('projects.code.q.acceptDo')) : plan ? t('projects.action.approve_plan') : t('projects.approval.allowOnce'),
+    approve: !whole ? null : review ? acceptLabel(a) : plan ? t('projects.action.approve_plan') : t('projects.approval.allowOnce'),
     standing: whole && standing ? t('projects.approval.allowTask') : null,
   };
 }

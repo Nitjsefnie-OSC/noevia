@@ -19,10 +19,13 @@
 //        `codeRoleEndpoint`: the provider as this process reaches it, not CODE_ENGINE_URL), whose key is also the
 //        leak guard's `engineKey`; `jsonSchema` is the provider's `capabilities.jsonSchemaParam`. `null` on a machine.
 //        An external provider's key never leaves this process: `apiKey` is null when `external` is true.
-//     -> 404 when the project is not that user's.
+//     -> 404 when the project is not that user's, or one the app keeps for itself or that names the Diary: Code knows
+//        none of those, and nothing about them is read (task_routes.rs `no_code_for`).
 //
 // Reached only by the front's own loopback calls (trusted-front.cjs); anything else gets the 404 of an unknown path.
 const { trustedFront } = require('./trusted-front.cjs');
+const { internalProject } = require('./diary-extras.cjs');
+const { isDiarySpace } = require('./diary-scope.cjs');
 
 const PATH = '/internal/code/engine';
 const REFUSED = 'Code tasks run in the native executor on this server.';
@@ -56,6 +59,7 @@ function createCodeEngineBridge({ secret, json, readJson, asUser, getProject, en
     try { body = await readJson(req); } catch { json(res, 400, { error: 'invalid JSON' }); return true; }
     const { user, projectId } = body || {};
     if (typeof user !== 'string' || !user || typeof projectId !== 'string' || !projectId) { json(res, 400, { error: 'A user and a project are required.' }); return true; }
+    if (internalProject({ id: projectId }) || isDiarySpace(projectId)) { json(res, 404, { error: 'project not found' }); return true; }
     try {
       const answer = await asUser(user, async () => {
         const project = getProject(projectId);

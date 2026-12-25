@@ -1,9 +1,13 @@
-import { useState } from 'react';
+import { useContext, useState } from 'react';
+import { Folder } from 'lucide-react';
 import type { CodeTask } from '../../shared/code/api';
 import { MarkdownPreview } from '../../shared/markdown-preview';
 import { PipelineDetails, PipelineStrip, ReviewVerdict } from '../components/PipelineCards';
+import { folderOf, foldersHere } from '../data/code-folder';
+import { SessionContext } from '../data/session';
 import { shortAge } from '../data/workspace';
 import { capabilityLine, elapsedText, isActiveCode, isMessageStart, metaLine, networkLines, resultLine, reviewDecision, taskOutcome, taskProblem, taskTitle } from '../lib/code-tab-model';
+import { waitsForEngine } from '../lib/task-model';
 import '../i18n/common';
 import '../i18n/projects';
 import { useT } from '../i18n';
@@ -13,7 +17,7 @@ const STEPS = 6;
 const refusedSites = (task: CodeTask): string => (!isActiveCode(task) && task.result?.network ? networkLines(task.result.network)?.refused ?? '' : '');
 
 /** A task as talk: his message, what the assistant said, what it did as quiet lines, and what went wrong. */
-export function CodeTalk({ task }: { task: CodeTask }) {
+export function CodeTalk({ task, empty }: { task: CodeTask; /** It did nothing at all. */ empty: boolean }) {
   const t = useT();
   const [allSteps, setAllSteps] = useState(false);
   const active = isActiveCode(task);
@@ -21,8 +25,11 @@ export function CodeTalk({ task }: { task: CodeTask }) {
   const output = task.assistantOutput?.text?.trim();
   const steps = task.steps ?? [];
   const net = refusedSites(task);
+  const user = useContext(SessionContext)?.user.id ?? '';
+  const folder = folderOf(task, foldersHere(user));
   return (
     <>
+      {folder && <p data-code-folder="" className="code-quiet code-in"><Folder aria-hidden strokeWidth={1.6} /><span dir="auto">{t('projects.code.worksIn', { folder })}</span></p>}
       <div className="code-said"><div dir="auto">{taskTitle(task)}</div>{isMessageStart(task) && <p>{t('projects.code.messageStart')}</p>}</div>
       <PipelineStrip task={task} />
       {output && (
@@ -37,9 +44,11 @@ export function CodeTalk({ task }: { task: CodeTask }) {
           {steps.length > 0 && <ol aria-label={t(active ? 'projects.task.latestSteps' : 'projects.code.steps')}>{(allSteps ? steps : steps.slice(-STEPS)).map((s) => <li key={s.id} data-status={s.status}>{s.title}{s.status === 'failed' ? ` · ${t('projects.code.rowFailed')}` : ''}</li>)}</ol>}
         </div>
       )}
+      {waitsForEngine(task) && <p role="status" data-waits-engine="">{t(empty ? 'projects.code.engine.starts' : 'projects.code.engine.goesOn')}</p>}
       {problem && <p role="alert" className="code-problem">{problem}</p>}
       {net && <p className="code-problem">{t('projects.code.netRefused', { hosts: net })}</p>}
-      {!active && task.review && <section aria-label={t('projects.pipe.reviewerFound')} className="code-about"><ReviewVerdict review={task.review} />{reviewDecision(task) && <p>{reviewDecision(task)}</p>}</section>}
+      {!active && !problem && empty && <p data-never-began="">{t('projects.code.neverBegan')}</p>}
+      {!active && task.review && !empty && <section aria-label={t('projects.pipe.reviewerFound')} className="code-about"><ReviewVerdict review={task.review} />{reviewDecision(task) && <p>{reviewDecision(task)}</p>}</section>}
     </>
   );
 }

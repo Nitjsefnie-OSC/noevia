@@ -66,6 +66,6 @@ test('#4040: direct #/code/<id> deep link refreshes workspace when project is mi
     await d.settle(350);
 
     assert.ok(workspaceCalls >= 2, `expected workspace refresh on missing deep-linked project (got ${workspaceCalls} calls)`);
-    assert.match(d.text(), /Fresh Synthetic Project/, 'deep-linked project opened after refresh');
+    assert.ok(d.q('[data-code-box]'), 'deep-linked project opened after refresh');
   });
 });

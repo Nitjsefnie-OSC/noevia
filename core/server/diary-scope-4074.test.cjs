@@ -64,6 +64,22 @@ test('the tool executor marks the chat before a Diary tool runs, and the mark ou
   assert.equal(scope.diaryMarked(dir, 'chat-3'), true, 'a namespaced Diary tool counts');
 });
 
+test('a Diary call that stands only in the archive of a long chat still counts, and marks the chat', async (t) => {
+  const dir = tmp(t);
+  const line = (o) => `${JSON.stringify(o)}\n`;
+  const call = { role: 'assistant', content: 'x', toolCalls: [{ name: 'diary_search', status: 'done' }] };
+  const read = async () => ({ history: [{ role: 'user', content: 'later' }] });
+  const touched = (chatId) => scope.diaryTouched({ workspace: { dir, transcripts: { read } }, chatId, history: [] });
+  fs.writeFileSync(path.join(dir, 'history-old.archive.jsonl'), line({ role: 'user', content: 'first' }) + line(call));
+  fs.writeFileSync(path.join(dir, 'history-plain.archive.jsonl'), line({ role: 'user', content: 'diary_search' }));
+  fs.writeFileSync(path.join(dir, 'history-broken.archive.jsonl'), '{"role":');
+  assert.equal(await touched('old'), true);
+  assert.equal(scope.diaryMarked(dir, 'old'), true, 'found once, it is marked for good');
+  assert.equal(await touched('plain'), false, 'the word alone is no call');
+  assert.equal(await touched('broken'), true, 'an archive that cannot be read counts as yes');
+  assert.equal(await touched('none'), false, 'no archive at all');
+});
+
 test('a Diary tool that cannot be marked is not run', async (t) => {
   const blocked = tmp(t);
   fs.writeFileSync(path.join(blocked, 'diary-touched'), 'not a directory');

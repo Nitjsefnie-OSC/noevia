@@ -6,8 +6,8 @@
 //   (who finishes what: the goal document).
 // A switch the server's own set-up fixes has no switch here: nobody can change it. The ones about privacy and sign-in are still said while they are on (`fixedFor`).
 
-export type FeaturePlace = 'Assistant' | 'Layout' | 'Engine' | 'Privacy' | 'Memory' | 'Providers' | 'Devices' | 'Agent' | 'Code' | 'Backups';
-const PLACES: readonly string[] = ['Assistant', 'Layout', 'Engine', 'Privacy', 'Memory', 'Providers', 'Devices', 'Agent', 'Code', 'Backups'] satisfies FeaturePlace[];
+export type FeaturePlace = 'Assistant' | 'Layout' | 'Engine' | 'Privacy' | 'Memory' | 'Providers' | 'Devices' | 'Agent' | 'Backups';
+const PLACES: readonly string[] = ['Assistant', 'Layout', 'Engine', 'Privacy', 'Memory', 'Providers', 'Devices', 'Agent', 'Backups'] satisfies FeaturePlace[];
 export const isFeaturePlace = (page: string): page is FeaturePlace => PLACES.includes(page);
 /** The part of a page that holds its switches, so a search can go right to it. */
 export const switchSection = (place: FeaturePlace) => `switches-${place.toLowerCase()}`;
@@ -35,13 +35,13 @@ export const FEATURE_HOMES: Readonly<Record<string, FeatureHome>> = {
   deepResearch: { place: 'Agent', ready: true },
   browserExecutor: { place: 'Agent', ready: false },
   offsiteBackup: { place: 'Backups', ready: true },
-  // Not on the Code page: that page is only there while this is on, so it could never be switched on again.
+  // Everything about coding tasks stands together in Settings: the Code page holds nothing that is for everyone on this server.
   codeHarness: { place: 'Agent', ready: true },
-  plannerReview: { place: 'Code', ready: false },
-  constrainedPlanDecoding: { place: 'Code', ready: false },
-  codePipeline: { place: 'Code', ready: false },
-  codeMerge: { place: 'Code', ready: false },
-  executorGuard: { place: 'Code', ready: false },
+  plannerReview: { place: 'Agent', ready: false },
+  constrainedPlanDecoding: { place: 'Agent', ready: false },
+  codePipeline: { place: 'Agent', ready: false },
+  codeMerge: { place: 'Agent', ready: false },
+  executorGuard: { place: 'Agent', ready: false },
 };
 
 /** A switch a newer server knows and this page does not: it is never lost, it goes to Models. */
