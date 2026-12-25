@@ -1344,6 +1344,15 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
 [data-slot="tabs-list"] { @variant narrow { display: flex; width: 100% } }
 @media (forced-colors: active) { :is([data-slot="tabs-list"], [data-flat-tabs]) > [role="tab"][aria-selected="true"]::after { forced-color-adjust: none; background: CanvasText } }
 
+/* The chat's memory while a phone's keyboard is open: gone, for the talk's sake. Only a full one keeps a line, because he has to do something about it before he can go on:
+   how full it is and Compact, or, with nothing to compact, the sentence that says to start a new chat (components/ContextMeter.tsx). */
+@media (max-width: 767px) {
+  [data-context-meter][data-under-keyboard]:not([data-context-meter="full"]) { display: none }
+  [data-under-keyboard="compact"] :is([role="meter"], [data-memory-says]) { display: none }
+  [data-under-keyboard="compact"] > div:first-child { flex-wrap: nowrap; justify-content: space-between }
+  [data-under-keyboard="say"] > div:first-child { display: none }
+}
+
 /* A phone held sideways is about 320px tall (L47): the bottom bar slims down, the tab labels sit beside their icons, the greeting takes one line, and a
    bottom sheet may use the whole height. Without this the composer's buttons start below the bottom bar. Every target stays at least 44px. */
 @media (max-width: 767px) and (max-height: 30rem) {
@@ -1608,6 +1617,10 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
 }
 
 /* Mobile T3-faithful bottom sheet */
+/* A sheet stands on the bottom of what is really visible. An iPhone lays its keyboard over the page and leaves the page's height as it is, so a sheet at `bottom: 0` lay under
+   the keyboard, the field he typed in with it. Without a keyboard, and on Android, where the page itself gets shorter, this is 0. Important, because the sheet's own library
+   writes a `bottom` of its own into some of them, worked out from a height that Safari reports wrong while the keyboard opens. */
+[data-slot="drawer-content"] { bottom: max(0px, calc(100% - var(--visible-viewport-top, 0px) - var(--visible-viewport-height, 100%))) !important }
 [data-slot="drawer-content"].model-picker-sheet {
   height: min(82dvh, calc(var(--visible-viewport-height, 100dvh) * 0.85));
   max-height: calc(var(--visible-viewport-height, 100dvh) - env(safe-area-inset-top, 0px) - 0.5rem);
