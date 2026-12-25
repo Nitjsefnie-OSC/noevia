@@ -491,7 +491,7 @@ test('Ai.tsx shows loading state, live sign-in status summary card, Freebuff-onl
     await d.mount(d.React.createElement(TooltipProvider, null, d.React.createElement(AiSurface)));
     await d.waitFor(() => d.q('[data-ai-accounts-summary]') && /Claude:/.test(d.q('[data-ai-accounts-summary]').textContent), { what: 'AI accounts summary' });
     const summary = d.q('[data-ai-accounts-summary]').textContent;
-    assert.match(summary, /Claude: Signed in · Max/);
+    assert.match(summary, /Claude: Signed in, no models in chats yet/);
     assert.match(summary, /Gemini: Not signed in/);
     assert.match(summary, /ChatGPT: Not signed in/);
     assert.equal(d.qa('[data-cli-row]').length, 0, 'no duplicate CLI sign-in rows on Ai.tsx');

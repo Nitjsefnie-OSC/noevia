@@ -11,8 +11,10 @@ import type { ProviderStatusEntry } from '../../shared/providers-api';
 import type { CliProvider } from '../../shared/cli-providers-api';
 import type { MachineModel } from '../../shared/api';
 import { isChatModelRow } from '../../shared/model-kind';
-import { isCloudModel, serverSupportsChatSource, type CloudGroup } from './cloud-models';
-import { CLAUDE_CLI, CODEX_CLI, SUBSCRIPTION_ROW_IDS, isCliProviderRow, isCliSource, type ModelSource } from './model-pick';
+import { cliProviderRowId, isCloudModel, serverSupportsChatSource, type CloudGroup } from './cloud-models';
+import { CODEX_CLI, SUBSCRIPTION_ROW_IDS, isCliProviderRow, isCliSource, type ModelSource } from './model-pick';
+
+export { cliProviderRowId };
 
 // Pure state helpers for the flat 3-column chat model picker: favourites storage,
 // provider rail entries, unavailable model reasons, and contextual thinking-level support.
@@ -49,14 +51,6 @@ export function isLocalProviderRow(p: Pick<Provider, 'isDefault' | 'managed' | '
 /** True when a provider row represents a signed-in subscription account. */
 export function isSubscriptionProviderRow(p: Pick<Provider, 'id' | 'kind' | 'chatSource'>): boolean {
   return isCliProviderRow(p) || p.kind === 'chatgpt-oauth';
-}
-
-/** Maps a CLI provider name to its canonical rail/provider id so providers + cli-providers deduplicate cleanly. */
-export function cliProviderRowId(cli: CliProvider['cli']): string {
-  if (cli === 'claude') return CLAUDE_CLI;
-  if (cli === 'codex') return CODEX_CLI;
-  if (cli === 'agy') return SUBSCRIPTION_ROW_IDS[2];
-  return `${cli}-cli`;
 }
 
 /** Returns the canonical subscription row ids that are not yet signed in (and not deliberately turned off in Settings). */
@@ -127,6 +121,8 @@ export function buildRailProviders(args: {
   includeHosted?: boolean;
   engineHost?: string | null;
   localLabel: string;
+  /** Names the old ChatGPT connection while the new one stands beside it. */
+  oldLabel?: (label: string) => string;
 }): RailProviderEntry[] {
   const out: RailProviderEntry[] = [];
   const seenIds = new Set<string>();
@@ -154,12 +150,10 @@ export function buildRailProviders(args: {
       if (isCliProviderRow(p)) {
         seenCliKinds.add(p.id);
         if (p.kind) seenCliKinds.add(p.kind);
-      } else if (p.kind === 'chatgpt-oauth' && p.connection === 'connected') {
-        seenCliKinds.add(CODEX_CLI);
       }
       out.push({
         id: p.id,
-        label: p.label,
+        label: p.kind === 'chatgpt-oauth' && args.oldLabel && args.providers.some((x) => x.id === CODEX_CLI && x.enabled !== false) ? args.oldLabel(p.label) : p.label,
         kind: isSub ? 'subscription' : 'cloud',
         icon: providerIconKey(p),
         accentColor: p.accentColor ?? null,
@@ -169,7 +163,7 @@ export function buildRailProviders(args: {
     }
 
     for (const cli of args.cliProviders ?? []) {
-      if (cli.cli === 'freebuff' || cli.state !== 'signed_in') continue;
+      if (cli.cli === 'freebuff' || cli.state !== 'signed_in' || cli.enabled === false) continue;
       const rowId = cliProviderRowId(cli.cli);
       if (seenIds.has(rowId) || seenCliKinds.has(rowId)) continue;
       seenCliKinds.add(rowId);
@@ -211,6 +205,7 @@ export function collectUnavailableModels(args: {
     notServable: string;
     providerUnavailable: string;
     projectOnly?: string;
+    signInNone?: (cli: CliProvider) => string;
   };
 }): UnavailableModelItem[] {
   const out: UnavailableModelItem[] = [];
@@ -257,8 +252,6 @@ export function collectUnavailableModels(args: {
         if (isCliProviderRow(p)) {
           seenCliKinds.add(p.id);
           if (p.kind) seenCliKinds.add(p.kind);
-        } else if (p.kind === 'chatgpt-oauth' && p.connection === 'connected') {
-          seenCliKinds.add(CODEX_CLI);
         }
         const canPlainSub = !!chatSource || (!hasChatSourceApi && p.plainChat === true);
         if (!args.projectDefault && !canPlainSub && args.labels.projectOnly) {
@@ -325,21 +318,20 @@ export function collectUnavailableModels(args: {
       }
     }
 
-    if (!args.projectDefault) {
-      for (const cli of args.cliProviders ?? []) {
-        if (cli.cli === 'freebuff' || cli.state !== 'signed_in') continue;
-        const rowId = cliProviderRowId(cli.cli);
-        if (seenIds.has(rowId) || seenCliKinds.has(rowId) || !args.labels.projectOnly) continue;
-        seenCliKinds.add(rowId);
-        out.push({
-          id: `provider-project-only:${rowId}`,
-          name: cli.title,
-          providerId: rowId,
-          providerLabel: cli.title,
-          icon: subscriptionIconKey(rowId),
-          reason: args.labels.projectOnly,
-        });
-      }
+    // Signed in, but the server lists no row for it: said as it is, in every scope, with the server's reason when it gave one.
+    for (const cli of args.cliProviders ?? []) {
+      if (cli.cli === 'freebuff' || cli.state !== 'signed_in' || cli.enabled === false) continue;
+      const rowId = cliProviderRowId(cli.cli);
+      if (seenIds.has(rowId) || seenCliKinds.has(rowId) || !args.labels.signInNone) continue;
+      seenCliKinds.add(rowId);
+      out.push({
+        id: `signin-none:${rowId}`,
+        name: cli.title,
+        providerId: rowId,
+        providerLabel: cli.title,
+        icon: subscriptionIconKey(rowId),
+        reason: args.labels.signInNone(cli),
+      });
     }
   }
 

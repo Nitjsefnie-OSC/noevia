@@ -15,6 +15,7 @@
 //! Nothing agy says on stderr is read, and its error text is never passed on (fixed sentences).
 
 use crate::codex_turn::{pieces, Conversation, Step, MAX_ANSWER};
+use cli_runner_proto::models::Model;
 use cli_runner_proto::TurnRequest;
 use serde_json::{json, Value};
 use std::ffi::OsString;
@@ -153,6 +154,29 @@ fn request(id: u64, method: &str, params: Value) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params})
 }
 
+/// The most models kept from a session's answer.
+const MAX_MODELS: usize = 50;
+
+/// The models in the session's `model` option, in agy's order: `options` is a list of `{value, name}`, or of groups
+/// that each hold one. `None` when it names none (or nothing that can be asked for by name).
+fn offered(option: &Value) -> Option<Vec<Model>> {
+    let list = |v: &Value| v.get("options").and_then(Value::as_array).cloned();
+    let mut models: Vec<Model> = Vec::new();
+    for entry in list(option)? {
+        for o in list(&entry).unwrap_or_else(|| vec![entry]) {
+            let text = |name: &str| o.get(name).and_then(Value::as_str).map(str::to_owned);
+            let Some(id) = text("value") else { continue };
+            let name = text("name").unwrap_or_else(|| id.clone());
+            let model = Model { id, name };
+            if model.is_valid() && !models.iter().any(|m| m.id == model.id) {
+                models.push(model);
+            }
+        }
+    }
+    models.truncate(MAX_MODELS);
+    (!models.is_empty()).then_some(models)
+}
+
 /// The state of one turn's conversation with agy. No process or socket here.
 pub struct Turn {
     request: TurnRequest,
@@ -161,6 +185,8 @@ pub struct Turn {
     /// Between sending `authenticate` and its answer.
     signing_in: bool,
     model: Value,
+    /// What the session offers ([`offered`]).
+    models: Option<Vec<Model>>,
     /// Settings still to apply to the session before the prompt, last first.
     to_set: Vec<(&'static str, String)>,
     refused: u32,
@@ -177,11 +203,17 @@ impl Turn {
             session: String::new(),
             signing_in: false,
             model: Value::Null,
+            models: None,
             to_set: Vec::new(),
             refused: 0,
             gap: false,
             written: 0,
         }
+    }
+
+    /// The models agy offered the account in this turn's session; `None` when it did not say.
+    pub fn take_models(&mut self) -> Option<Vec<Model>> {
+        self.models.take()
     }
 
     fn end(step: &mut Step, event: Value) {
@@ -239,13 +271,15 @@ impl Turn {
             Self::end(step, failed_event());
             return;
         }
-        self.model = result
+        let option = result
             .get("configOptions")
             .and_then(Value::as_array)
-            .and_then(|o| o.iter().find(|o| o.get("id") == Some(&json!("model"))))
+            .and_then(|o| o.iter().find(|o| o.get("id") == Some(&json!("model"))));
+        self.model = option
             .and_then(|o| o.get("currentValue"))
             .cloned()
             .unwrap_or_default();
+        self.models = option.and_then(offered);
         // Popped from the end: the model first, as it decides which levels there are.
         if let Some(effort) = &self.request.effort {
             self.to_set
@@ -496,6 +530,37 @@ mod tests {
         let mut t = turn(Some("nope"), None);
         let s = t.on(&json!({"id": SET_OPTION, "error": {"code": -32602}}));
         assert!(s.done && s.send.is_empty());
+    }
+
+    #[test]
+    fn the_session_s_own_models_are_kept_in_its_order() {
+        let names = |options: Value| {
+            let mut t = turn(None, None);
+            t.on(&ok(
+                NEW_SESSION,
+                json!({"sessionId": "s1", "configOptions": [
+                    {"id": "thought_level", "options": [{"value": "low", "name": "Low"}]},
+                    {"id": "model", "currentValue": "m0", "options": options}]}),
+            ));
+            t.take_models()
+                .map(|l| l.into_iter().map(|m| (m.id, m.name)).collect::<Vec<_>>())
+        };
+        let pair = |id: &str, name: &str| (id.to_owned(), name.to_owned());
+        let flat = json!([{"value": "m1", "name": "Model 1"}, {"value": "m0"}]);
+        let both = Some(vec![pair("m1", "Model 1"), pair("m0", "m0")]);
+        assert_eq!(names(flat.clone()), both);
+        // Grouped, as the protocol also allows; a repeated or unusable name is left out.
+        let grouped = json!([{"group": "a", "name": "A", "options": flat},
+            {"group": "b", "name": "B", "options": [{"value": "m1", "name": "again"}, {"value": "-x", "name": "X"}, {"name": "none"}]}]);
+        assert_eq!(names(grouped), both);
+        for none in [
+            json!([]),
+            json!(null),
+            json!("m1"),
+            json!([{"value": "a b"}]),
+        ] {
+            assert_eq!(names(none.clone()), None, "{none}");
+        }
     }
 
     #[test]

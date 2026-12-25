@@ -501,6 +501,24 @@ pub(crate) fn is_cli_row_id(id: &str) -> bool {
     id == CLAUDE_CLI || id == CODEX_CLI || id == GEMINI_CLI
 }
 
+/// The id of `cli`'s subscription row (`None`: it has none, as it runs no turns).
+pub(crate) fn cli_row_id(cli: cli_runner_proto::Cli) -> Option<&'static str> {
+    use cli_runner_proto::Cli;
+    match cli {
+        Cli::Claude => Some(CLAUDE_CLI),
+        Cli::Codex => Some(CODEX_CLI),
+        Cli::Agy => Some(GEMINI_CLI),
+        Cli::Freebuff => None,
+    }
+}
+
+/// The CLI whose subscription row `id` is.
+pub(crate) fn cli_of_row(id: &str) -> Option<cli_runner_proto::Cli> {
+    cli_runner_proto::Cli::ALL
+        .into_iter()
+        .find(|cli| cli_row_id(*cli) == Some(id))
+}
+
 /// Whether a stored row claims to be a CLI subscription row (by id or kind). Such a row is dropped from every view
 /// (listing, slots, `/v1`): the real ones are never on disk, so a stored one is only ever hand-made.
 pub(crate) fn is_cli_row(raw: &JValue) -> bool {
