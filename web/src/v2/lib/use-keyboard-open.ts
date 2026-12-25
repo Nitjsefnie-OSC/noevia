@@ -24,15 +24,26 @@ export function keyboardIsOpen(): boolean {
   return seen < clientHeight * ENOUGH || (seen < tallest.height * ENOUGH && writes(document.activeElement));
 }
 
-export function useKeyboardOpen(): boolean {
-  const [open, setOpen] = useState(keyboardIsOpen);
+/** A small phone with its keyboard open: less than this is left for the page's bar, the talk and the box (287 on an iPhone SE, 369 on an iPhone 17e). */
+const LITTLE = 320;
+function littleRoom(): boolean {
+  const vv = window.visualViewport;
+  return !!vv && vv.height * (vv.scale || 1) < LITTLE && keyboardIsOpen();
+}
+
+export const useKeyboardOpen = (): boolean => useSeen(keyboardIsOpen);
+export const useLittleRoom = (): boolean => useSeen(littleRoom);
+
+/** `is` asked again whenever the visible part of the page may have changed. It is one of the two above, the same for as long as a component lives. */
+function useSeen(is: () => boolean): boolean {
+  const [open, setOpen] = useState(is);
   useEffect(() => {
     const vv = window.visualViewport;
     if (!vv) return;
     let frame = 0;
     // In the frame in which public/viewport.js gives the page its new height, and drawn with it: a bar that goes one frame earlier makes the page taller for that moment,
     // and a talk that stands at its end is moved by it.
-    const look = () => { frame = 0; const now = keyboardIsOpen(); flushSync(() => setOpen(now)); };
+    const look = () => { frame = 0; const now = is(); flushSync(() => setOpen(now)); };
     const soon = () => { if (!frame) frame = requestAnimationFrame(look); };
     soon();
     vv.addEventListener('resize', soon);
@@ -48,6 +59,6 @@ export function useKeyboardOpen(): boolean {
       window.removeEventListener('resize', soon);
       document.removeEventListener('focusin', soon); document.removeEventListener('focusout', soon);
     };
-  }, []);
+  }, [is]);
   return open;
 }

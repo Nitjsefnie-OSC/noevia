@@ -84,6 +84,14 @@ other and never two together. Her door takes five at once: the one she is at and
   very long message the door gives only the beginning; the page says so and doesn't offer to take it back. An older
   door has no such list; then the page says how many wait.
 
+## Earlier messages, and his place
+
+"Show earlier messages" puts them above; what he reads stays exactly where it is, also when a picture or a long text above it
+is ready late (`lib/held-place.ts`, the same in every browser). Coming back to the app joins the newest page of the history to
+what is there: what he has loaded stays. If more has been said than one page holds, up to four pages between are fetched; if
+that doesn't reach, only the newest messages are shown, with the way to earlier ones, never a hole that looks like none. Her door forgets the way to
+earlier messages when it starts again; the page then looks for it from the newest one, and the button stays.
+
 ## Telling her something in the middle of an answer
 
 `POST /send` with `"while":"steer"` and the `run` of the answer she is giving is a hint for that answer, not a message of

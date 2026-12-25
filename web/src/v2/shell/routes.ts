@@ -6,7 +6,7 @@ import { cameFromApp } from './came-from-app';
 
 // Five fixed surfaces (NEON plan §2). Hash routing keeps the Phase 1 shell independent of the
 // legacy client router and of the server's SPA fallback.
-export const SURFACES = ['chat', 'agents', 'projects', 'diary', 'engine', 'spaces', 'assistants', 'ai', 'make', 'settings', 'code', 'workflows'] as const;
+export const SURFACES = ['chat', 'agents', 'projects', 'diary', 'engine', 'spaces', 'assistants', 'ai', 'make', 'settings', 'code', 'workflows', 'waiting'] as const;
 export type Surface = (typeof SURFACES)[number];
 
 /** Optional in-page section fragment after a second `#` (`#/settings/accounts-ai#engine` → `engine`). */
@@ -59,6 +59,11 @@ function useHashValue<T>(read: (hash: string) => T, server: T): T {
 
 export function useSurface(): Surface {
   return useHashValue((h) => parseHash(h).surface, 'chat' as Surface);
+}
+
+/** The address as it stands. */
+export function useHash(): string {
+  return useHashValue((h) => h, '');
 }
 
 const outsideSettings = (hash: string): boolean => parseHash(hash).surface !== 'settings' && !isWorkspaceHash(hash);

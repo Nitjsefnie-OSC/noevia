@@ -279,3 +279,24 @@ test('the picked model is named in the turn, the row id is not, and one the acco
     assert.equal((await out.json()).error.message, 'Claude is signed out. Sign in again in Settings → Providers.');
   } finally { store.server.close(); }
 });
+
+test('the model the program says it runs is handed on once, before any text; an unshowable one is not', async () => {
+  for (const [model, want] of [['claude-opus-5-5', ['claude-opus-5-5']], ['', []], [7, []], ['x\u0000y', []], ['m'.repeat(81), []]]) {
+    const store = await fakeStore((req, body, res) => {
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.end(sse([{ t: 'turn', ev: { type: 'init', model } }, ...TURN.slice(1)]));
+    });
+    try {
+      const heard = [];
+      const r = await shim(store.env, { onModel: (m) => heard.push(m) })(`${cliTurn.BASE_URL}/chat/completions`, { method: 'POST', body: chatBody() });
+      assert.match(await r.text(), /Hello /);
+      assert.deepEqual(heard, want, JSON.stringify(model));
+    } finally { store.server.close(); }
+  }
+});
+
+test('who answers: the account by name, its model only when known, nobody for another provider', () => {
+  assert.deepEqual(cliTurn.answeredBy(cliTurn.providerRow('codex-cli')), { kind: 'account', label: 'ChatGPT', provider: 'codex-cli' });
+  assert.deepEqual(cliTurn.answeredBy(cliTurn.providerRow('claude-cli'), 'claude-opus-5-5'), { kind: 'account', label: 'Claude', provider: 'claude-cli', model: 'claude-opus-5-5' });
+  assert.equal(cliTurn.answeredBy({ id: 'default' }), null);
+});
