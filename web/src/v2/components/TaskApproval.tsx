@@ -50,7 +50,7 @@ export function PlanApproval({ approval }: { approval: CodeApproval }) {
  *  The rule is the Code tab's, from the same function: an answer that allows is there only when the whole action is on the card, and works once its end was in view.
  *  Otherwise it can be declined here, and `onOpen` leads to the task in Code.
  *  Without `onDecide` the card is read-only (a member reading their project's task): the same words and verdict, no answer buttons, no hint about answering. */
-export function TaskApproval({ approval, busy, onDecide, onOpen }: { approval: CodeApproval; busy: boolean; onDecide?: Decide; onOpen?: () => void }) {
+export function TaskApproval({ approval, empty = false, busy, onDecide, onOpen }: { approval: CodeApproval; /** The task that asks did nothing at all (`neverBegan`). */ empty?: boolean; busy: boolean; onDecide?: Decide; onOpen?: () => void }) {
   const t = useT();
   const id = approval.id; // bound to the card on screen, so a click answers this card and no later one
   const label = KNOWN_ACTIONS.has(approval.action) ? actionLabel(approval.action) : t('projects.approval.permission');
@@ -92,7 +92,7 @@ export function TaskApproval({ approval, busy, onDecide, onOpen }: { approval: C
           ? <details className="text-xs" open={firstPart(JSON.stringify(approval.arguments, null, 2)) !== null || undefined}><summary className="cursor-pointer text-fg-muted">{t('projects.approval.details')}</summary><WholeText label={t('projects.approval.details')} text={JSON.stringify(approval.arguments, null, 2)} /></details>
           : <WholeText label={t('projects.approval.details')} text={JSON.stringify(approval.arguments, null, 2)} />)}
       </>}
-      {noChange && <p className="text-fg-muted">{t('projects.approval.noChange')}</p>}
+      {noChange && <p className="text-fg-muted">{t(empty ? 'projects.code.neverBegan' : 'projects.approval.noChange')}</p>}
       {!noChange && <span ref={end} data-action-end="" aria-hidden="true" className="code-end-mark" />}
       {onDecide && permission && allow && <AnswerScope standing={standing} />}
       {onDecide && allow && seen === 'below' && <Button type="button" size="sm" variant="ghost" data-question-more="" className="h-auto min-h-8 phone:min-h-touch max-w-full shrink self-start whitespace-normal py-1.5 text-start pointer-coarse:min-h-touch" onClick={() => end.current?.scrollIntoView({ block: 'center' })}>{t.plural('projects.code.q.goesOn', actionLines(approval))}</Button>}

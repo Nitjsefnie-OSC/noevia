@@ -234,7 +234,7 @@ export function QueueStrip({
             {items.map((item, idx) => {
               const isEditing = editingId === item.id;
               const n = idx + 1;
-              const promoteLabel = streaming ? t('chat.queue.steerNow', { n }) : t('chat.queue.sendNow', { n });
+              const promoteLabel = t('chat.queue.sendNow', { n });
               return (
                 <li
                   key={item.id}
@@ -325,6 +325,7 @@ export function QueueStrip({
                           variant="ghost"
                           size="icon-sm"
                           aria-label={promoteLabel}
+                          title={streaming ? t('chat.steer.hintPlain') : undefined}
                           disabled={busy}
                           onClick={() => void handlePromote(idx, item.id)}
                         >

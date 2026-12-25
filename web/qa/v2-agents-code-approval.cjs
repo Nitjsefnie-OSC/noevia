@@ -45,7 +45,7 @@ const CASES = {
       await p.route(/\/api\/projects\/kitchen\/code\/qa-code$/, (route) => route.fulfill({ json: { id: 'qa-code', status: 'waiting_approval', approval: { ...CASES[now], id: `ap-${now}` } } }));
       await p.route(/\/api\/projects\/kitchen\/code\/qa-code\/approve$/, (route) => { sent.push(route.request().postDataJSON()); return route.fulfill({ json: { ok: true } }); });
       const card = p.locator('[data-approval="open"]').last();
-      const allows = card.locator('button').filter({ hasText: /^(Allow|Approve|Accept|Einmal|Für diese|Den Plan|Änderung annehmen)/ });
+      const allows = card.locator('button').filter({ hasText: /^(Allow|Approve|Accept|Einmal|Für diese|Den Plan|Änderung annehmen|It’s all right|Ist in Ordnung)/ });
       const shot = async (name) => { if (SHOTS) { fs.mkdirSync(SHOTS, { recursive: true }); await p.screenshot({ path: path.join(SHOTS, `${name}-${at}.png`) }); } };
       const open = async (name) => {
         now = name;

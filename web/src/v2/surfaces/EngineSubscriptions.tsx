@@ -7,6 +7,7 @@ import { useT } from '../i18n';
 import '../i18n/common';
 import '../i18n/engine';
 import { CLI_TITLE_KEY, canStartSignIn, cliStatusLine } from '../lib/cli-provider-status';
+import { givesLine } from '../lib/sign-in-gives';
 import { openSettingsPage } from '../shell/settings-nav';
 import { useCliProviders } from './CliProviders';
 
@@ -33,14 +34,15 @@ export function Subscriptions({ extra }: { extra?: ReactNode }) {
         <ul className="divide-y divide-border rounded-lg bg-field">
           {rows.map((p) => {
             const line = cliStatusLine(p);
+            const given = cli.gives.of(p);
             const name = t(CLI_TITLE_KEY[p.cli]);
             const signIn = canStartSignIn(p);
             return (
               <li key={p.cli} data-subscription={p.cli} data-state={p.state} className="flex min-w-0 items-center gap-3 px-3 py-2">
-                <StatusDot state={p.state === 'signed_in' ? 'connected' : p.state === 'needs_attention' ? 'waiting' : 'disconnected'} />
+                <StatusDot state={given?.verdict === 'gives' ? 'connected' : given?.verdict === 'none' || p.state === 'needs_attention' ? 'waiting' : 'disconnected'} />
                 <span className="flex min-w-0 flex-1 flex-col">
                   <span className="text-sm font-medium text-fg">{name}</span>
-                  <span className="text-xs text-fg-subtle">{t(line.key, line.params)}</span>
+                  <span className="text-xs text-fg-subtle">{given ? givesLine(t, given) : p.enabled ? t(line.key, line.params) : t('common.off')}</span>
                 </span>
                 <Button size="sm" variant={signIn ? 'secondary' : 'ghost'} className="shrink-0 phone:min-h-touch" data-subscription-open="" aria-label={t(signIn ? 'ai.cli.signInNamed' : 'engine.subs.manageName', { provider: name })} onClick={() => openSettingsPage('accounts-ai')}>
                   {signIn ? t('ai.cli.signIn') : t('engine.subs.manage')}

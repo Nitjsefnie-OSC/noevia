@@ -59,16 +59,6 @@ const PLACES = { assistant: 'Assistant', layout: 'Layout', engine: 'Engine', pri
           check(m.wide <= 0 && m.page <= 0 && m.low === 0, `${at}: ${place} fits, rows at least 44 high (${JSON.stringify(m)})`);
           await shot(slug);
         }
-        await go('#/projects');
-        const project = await p.evaluate(async () => { const w = await (await fetch('/api/workspace')).json(); return (w.projects.find((x) => x.name === 'QA HomeLab') || w.projects[0]).id; });
-        await go(`#/projects/${project}/code`);
-        await p.locator('.code-word').click(); await p.locator('#code-choices').waitFor(); await p.waitForTimeout(400);
-        if (await p.locator('[data-choice="server"]').count()) { await p.locator('[data-choice="server"]').click(); await p.waitForTimeout(200); }
-        const code = p.locator('[data-feature-rows="Code"]');
-        const inCode = await code.locator('[data-feature-switch]').evaluateAll((all) => all.map((b) => b.getAttribute('data-feature-switch')));
-        check((inCode.length > 0) === (state === 'on'), `${at}: a project's Code page shows its switches only while they are on (${inCode.length})`);
-        if (inCode.length) { await reveal(code); await shot('code'); }
-        seen.push(...inCode);
         check(new Set(seen).size === seen.length, `${at}: no switch is there twice`);
         if (state === 'on') check(seen.length === require('../../rs/contracts/features/catalog.json').features.length, `${at}: every switch of the server is somewhere (${seen.length})`);
         check(puts.length === 0, `${at}: looking around saves nothing`);
