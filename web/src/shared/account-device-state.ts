@@ -1,5 +1,5 @@
 // What this browser keeps per account in localStorage that another account must never see
-// (#791): unsent chat drafts (chat-drafts.ts) and the place to reopen on load (last-view.ts),
+// (#791): unsent chat drafts (chat-drafts.ts), a project's unsaved words (project-drafts.ts) and the place to reopen on load (last-view.ts),
 // which names the previous account's chat, and the cached account preferences (#905:
 // user-preferences.ts), which are the account's language, Enter behaviour and notification choices. Appearance and the other `noevia:` preferences are
 // per device on purpose and are not touched here.
@@ -10,6 +10,8 @@ import { clearLastPlace, guardLastPlaceWrites, readLastPlace } from './last-view
 import { claimPreferences, clearPreferences } from './user-preferences';
 import { clearAllPageDrafts, guardPageDraftWrites } from './page-drafts';
 import { claimNovieHints, clearNovieHints, guardNovieHintWrites } from './novie-hints';
+import { claimProjectDrafts, clearProjectDrafts, guardProjectDraftWrites } from './project-drafts';
+export { dropProjectDrafts } from './project-drafts';
 import { claimFavoriteModels, clearFavoriteModels, guardFavoriteWrites } from './favorite-models';
 
 // #1643: a tab whose account another tab replaced must not write that account's drafts or place
@@ -19,6 +21,7 @@ guardLastPlaceWrites(accountChangedElsewhere);
 guardPageDraftWrites(accountChangedElsewhere);
 guardFavoriteWrites(accountChangedElsewhere);
 guardNovieHintWrites(accountChangedElsewhere);
+guardProjectDraftWrites(accountChangedElsewhere);
 
 // The v2 Diary keeps unsent text per account in this tab's sessionStorage (v2/lib/diary-model.ts draftKey, diary-files-model.ts fileDraftKey).
 const V2_DIARY_DRAFT_PREFIXES = ['noevia.v2.diary.draft:', 'noevia.v2.diary.filedraft:'];
@@ -59,6 +62,7 @@ export function claimDeviceState(userId: string): void {
   claimPreferences(userId);
   claimQueuedMessages(userId);
   claimNovieHints(userId);
+  claimProjectDrafts(userId);
 }
 
 /** Sign-out: nothing typed or opened by this account stays behind on the device. */
@@ -71,6 +75,7 @@ export function clearDeviceState(): void {
   clearPreferences();
   clearFavoriteModels();
   clearNovieHints();
+  clearProjectDrafts();
   safeLocal.remove(CARD_TICKS_KEY);
   safeLocal.remove(CARD_TICKS_OWNER_KEY);
 }

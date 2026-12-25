@@ -37,6 +37,7 @@ async function withDom(fn, { projects = [project()], onRequest } = {}) {
   Object.assign(global, { window: w, document: w.document, localStorage: w.localStorage, Headers: w.Headers, ResizeObserver: class { observe() {} unobserve() {} disconnect() {} }, IS_REACT_ACT_ENVIRONMENT: true, getComputedStyle: w.getComputedStyle.bind(w), requestAnimationFrame: (f) => setTimeout(f, 0), cancelAnimationFrame: clearTimeout });
   for (const k of domNames) Object.defineProperty(global, k, { value: w[k], configurable: true, writable: true });
   const world = { projects: projects.map((p) => ({ ...p })), requests: [], failNext: new Set() };
+  (await ssr('/src/shared/project-drafts.ts')).forgetPageDrafts();
   global.fetch = async (input, init = {}) => {
     const u = String(input);
     const method = (init.method || 'GET').toUpperCase();
@@ -692,6 +693,213 @@ test('memory: a line corrected elsewhere is not forgotten unseen; the card says 
 });
 
 // ── 3. Archive and restore ───────────────────────────────────────────────────────────────────
+
+// ── Unsaved words outlive the card, the page and a reload ─────────────────────────────────────
+
+const DRAFTS = 'noevia:project-drafts';
+/** Both cards as one account sees them; `leave` is another page, `reload` a new page on the same device. */
+const boxes = async (d, { user = 'u1', id = 'p1' } = {}) => {
+  const { InstructionsCard, MemoryCard } = await d.load('/src/v2/surfaces/ProjectCards.tsx');
+  const { SessionContext } = await d.load('/src/v2/data/session.tsx');
+  const h = d.React.createElement, drafts = await d.load('/src/shared/project-drafts.ts');
+  const b = {
+    show: async () => { await d.mount(h(SessionContext.Provider, { value: { user: { id: user } } }, h(d.live(InstructionsCard, id)), h(d.live(MemoryCard, id)))); await d.settle(); },
+    leave: async () => { await d.mount(h('p', null, 'another page')); await d.settle(); },
+    reload: async () => { await b.leave(); drafts.forgetPageDrafts(); await b.show(); },
+    elsewhere: async (memories) => { d.world.projects[0].memories = memories; d.w.dispatchEvent(new d.w.Event('noevia:workspace-changed')); await d.settle(); },
+    pencil: () => d.click(d.q('button[aria-label="Edit memory"]')),
+    memory: () => d.q('textarea[aria-label="Project memory"]') ?? d.qa('textarea')[1],
+    text: () => b.memory()?.value ?? null,
+    instructions: () => d.qa('textarea')[0],
+    says: () => d.q('[data-memory-unsaved]')?.textContent ?? '',
+    device: () => JSON.parse(d.w.localStorage.getItem(DRAFTS)),
+    write: async (text) => { await b.pencil(); await d.setValue(b.memory(), text); },
+  };
+  await b.show();
+  return b;
+};
+const START = { projects: [project({ instructions: 'Old text', memories: ['One', 'Two'] })] };
+const NOT_SAVED = 'You have changes that are not saved yet.';
+
+test('memory: words he leaves unsaved are there when he comes back, open, and it says that they are not saved', async () => {
+  await withDom(async (d) => {
+    const b = await boxes(d);
+    await b.write('One\nTwo\nHalf a line');
+    assert.equal(b.says(), NOT_SAVED);
+    await b.leave();
+    await b.show();
+    assert.deepEqual([b.text(), b.says()], ['One\nTwo\nHalf a line', NOT_SAVED]);
+    assert.equal(configs(d.world).length, 0, 'nothing was saved on its own');
+    await d.click(d.byText('button', 'Save memory'));
+    await d.settle();
+    assert.deepEqual(d.world.projects[0].memories, ['One', 'Two', 'Half a line']);
+    await b.leave();
+    await b.show();
+    assert.equal(b.text(), null, 'saved: the box stays closed');
+    await b.write('Thrown away');
+    await d.click(d.byText('button', 'Cancel'));
+    await b.leave();
+    await b.show();
+    await b.pencil();
+    assert.equal(b.text(), 'One\nTwo\nHalf a line', 'taken back: it does not return');
+  }, START);
+});
+
+test('memory: another device changed it while his words lay there: other lines are put together, the same line asks', async () => {
+  for (const way of ['leave', 'reload']) {
+    await withDom(async (d) => {
+      const b = await boxes(d);
+      const back = async (memories) => { if (way === 'leave') await b.leave(); await b.elsewhere(memories); if (way === 'leave') await b.show(); else await b.reload(); };
+      await b.write('One\nTwo\nMine');
+      await back(['One', 'Two', 'Theirs']);
+      assert.equal(b.text(), 'One\nTwo\nMine', way);
+      await d.click(d.byText('button', 'Save memory'));
+      await d.settle();
+      assert.deepEqual(configs(d.world).at(-1).body.was, { memories: ['One', 'Two'] }, `${way}: what his words started from`);
+      assert.deepEqual(d.world.projects[0].memories, ['One', 'Two', 'Mine', 'Theirs'], `${way}: nobody's line is lost`);
+      await b.write('One\nTwo, mine\nMine\nTheirs');
+      await back(['One', 'Two, theirs', 'Mine', 'Theirs']);
+      await d.click(d.byText('button', 'Save memory'));
+      await d.settle();
+      assert.equal(!!asks(d.q), true, `${way}: asked`);
+      assert.deepEqual(d.world.projects[0].memories, ['One', 'Two, theirs', 'Mine', 'Theirs'], `${way}: and nothing written over`);
+      assert.equal(b.text(), 'One\nTwo, mine\nMine\nTheirs', way);
+    }, START);
+  }
+});
+
+test('memory: a save that goes through after he left closes the box, also for a card he has come back to; words typed meanwhile stay', async () => {
+  for (const back of ['before', 'after']) for (const more of [false, true]) {
+    const save = held(), how = `${back}, ${more}`;
+    await withDom(async (d) => {
+      const b = await boxes(d);
+      await b.write('One\nTwo\nThree');
+      await d.click(d.byText('button', 'Save memory'));
+      await d.settle();
+      if (more) await d.setValue(b.memory(), 'One\nTwo\nThree\nFour');
+      await b.leave();
+      if (back === 'before') await b.show();
+      d.world.projects[0].memories = ['One', 'Two', 'Three'];
+      save.answer(json({ ok: true, memories: ['One', 'Two', 'Three'] }));
+      await d.settle();
+      if (back === 'after') await b.show();
+      assert.equal(b.text(), more ? 'One\nTwo\nThree\nFour' : null, how);
+      assert.deepEqual(b.device(), more ? { user: 'u1', projects: { p1: { at: b.device().projects.p1.at, memory: { draft: 'One\nTwo\nThree\nFour', base: ['One', 'Two', 'Three'] } } } } : null, how);
+    }, { ...START, onRequest: save.onRequest });
+  }
+});
+
+test('memory: a save that fails after he left is said when he comes back, and his words are there', async () => {
+  for (const back of ['before', 'after']) {
+    const save = held();
+    await withDom(async (d) => {
+      const b = await boxes(d);
+      await b.write('One\nTwo\nThree');
+      await d.click(d.byText('button', 'Save memory'));
+      await d.settle();
+      await b.leave();
+      if (back === 'before') await b.show();
+      save.answer(json({ error: 'HTTP 500 /api/x' }, 500));
+      await d.settle();
+      if (back === 'after') await b.show();
+      assert.equal(b.text(), 'One\nTwo\nThree', back);
+      assert.equal(d.qa('[role=alert]').some((e) => /Could not save the memory/.test(e.textContent)), true, back);
+    }, { ...START, onRequest: save.onRequest });
+  }
+});
+
+test('a reload keeps the words of both boxes; on the device stand his words, the text they started from, and nothing else', async () => {
+  await withDom(async (d) => {
+    const b = await boxes(d);
+    await d.setValue(b.instructions(), 'New text');
+    await b.write('One\nTwo\nThree');
+    const kept = b.device();
+    assert.deepEqual(kept, { user: 'u1', projects: { p1: { at: kept.projects.p1.at, instructions: { draft: 'New text', base: 'Old text', sent: null }, memory: { draft: 'One\nTwo\nThree', base: ['One', 'Two'] } } } });
+    d.world.projects[0].instructions = 'From elsewhere';
+    d.w.dispatchEvent(new d.w.Event('noevia:workspace-changed'));
+    await b.reload();
+    assert.deepEqual([b.instructions().value, b.text(), b.says()], ['New text', 'One\nTwo\nThree', NOT_SAVED]);
+    assert.match(choice(d.q)?.textContent ?? '', /changed somewhere else.*From elsewhere/);
+    await d.click(d.byText('button', 'Keep mine'));
+    await d.click(d.byText('button', 'Save instructions'));
+    await d.settle();
+    assert.equal(b.device().projects.p1.instructions, undefined, 'saved: gone from the device');
+    await d.click(d.byText('button', 'Cancel'));
+    assert.equal(b.device(), null, 'taken back: gone, too');
+  }, START);
+});
+
+test('unsaved words leave the device at a sign-out, when somebody else signs in, and with the project; nobody else sees them', async () => {
+  await withDom(async (d) => {
+    const state = await d.load('/src/shared/account-device-state.ts'), api = await d.load('/src/shared/api.ts');
+    const ends = {
+      'a sign-out': () => state.clearDeviceState(),
+      'somebody else': () => state.claimDeviceState('u2'),
+      'the project deleted': () => api.deleteProject('p1'),
+    };
+    for (const [how, end] of Object.entries(ends)) {
+      state.claimDeviceState('u1');
+      const b = await boxes(d);
+      await d.setValue(b.instructions(), 'Private');
+      await b.write('Private, too');
+      await b.leave();
+      const other = await boxes(d, { user: 'u2' });
+      assert.deepEqual([other.instructions().value, other.text()], ['Old text', null], `${how}: another account in between`);
+      await other.leave();
+      assert.equal(b.device().user, 'u1', `${how}: control: still there`);
+      await end();
+      assert.equal(b.device(), null, how);
+      await b.show();
+      assert.deepEqual([b.instructions().value, b.text()], ['Old text', null], `${how}: nor in the page`);
+      await b.leave();
+    }
+    state.clearDeviceState();
+  }, { ...START, onRequest: (u, method) => (method === 'DELETE' ? json({ ok: true }) : undefined) });
+});
+
+test('a project that has to do with the Diary keeps its unsaved words in the page and nothing on the device', async () => {
+  for (const [over, id] of [[{ sourceFolders: ['Notes', 'Diary/Trips'] }, 'p1'], [{ projectFolder: '/diary' }, 'p1'], [{ id: 'cowork-diary-extras' }, 'cowork-diary-extras']]) {
+    await withDom(async (d) => {
+      const b = await boxes(d, { id });
+      await d.setValue(b.instructions(), 'Private');
+      await b.write('Private, too');
+      await b.leave();
+      await b.show();
+      assert.deepEqual([b.instructions().value, b.text()], ['Private', 'Private, too'], id);
+      assert.equal(JSON.stringify({ ...d.w.localStorage }).includes('Private'), false, JSON.stringify(over));
+      assert.equal(b.device(), null);
+      await b.reload();
+      assert.deepEqual([b.instructions().value, b.text()], ['Old text', null], id);
+    }, { projects: [project({ instructions: 'Old text', memories: ['One'], ...over })] });
+  }
+  const { ofTheDiary } = await ssr('/src/shared/project-drafts.ts');
+  assert.equal(ofTheDiary({ id: 'p1', sourceFolders: ['Notes/Diary of a cook'], projectFolder: 'Work' }), false);
+});
+
+test('unsaved words: two tabs do not take each other’s away, a replaced tab writes nothing, and what no box can save is not cut', async () => {
+  await withDom(async (d) => {
+    const m = await d.load('/src/shared/project-drafts.ts');
+    const memory = (draft) => ({ draft, base: [], error: 'why' });
+    const stored = () => JSON.parse(d.w.localStorage.getItem(DRAFTS))?.projects.p1?.memory?.draft;
+    m.keepDraft('u1', 'p1', 'memory', memory('this tab'), false);
+    const other = JSON.parse(d.w.localStorage.getItem(DRAFTS));
+    other.projects.p1.memory.draft = 'the other tab';
+    d.w.localStorage.setItem(DRAFTS, JSON.stringify(other));
+    m.dropDraft('u1', 'p1', 'memory');
+    assert.equal(stored(), 'the other tab');
+    m.keepDraft('u1', 'p1', 'memory', memory('x'.repeat(40_001)), false);
+    assert.equal(stored(), undefined);
+    assert.equal(m.unsavedDraft('u1', 'p1', 'memory').draft.length, 40_001);
+    m.guardProjectDraftWrites(() => true);
+    m.keepDraft('u1', 'p1', 'memory', memory('not mine to write'), false);
+    assert.equal(stored(), undefined);
+    m.guardProjectDraftWrites((await d.load('/src/shared/account-session.ts')).accountChangedElsewhere);
+    d.w.localStorage.setItem(DRAFTS, '{"user":"u1","projects":{"p1":{"at":1,"memory":{"draft":1}},"p2":7}}');
+    m.forgetPageDrafts();
+    assert.equal(m.unsavedDraft('u1', 'p1', 'memory'), undefined, 'something broken is nothing');
+    m.clearProjectDrafts();
+  });
+});
 
 test('library lists: pinned first then newest, search matches name and description, archived kept apart', async () => {
   const { splitProjects, archivePatch } = await model();

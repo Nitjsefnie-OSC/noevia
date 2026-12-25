@@ -36,7 +36,7 @@ function fresh() {
   const lastView = load('last-view.ts', {});
   const pageDrafts = load('page-drafts.ts', {});
   const favoriteModels = load('favorite-models.ts', {});
-  const device = load('account-device-state.ts', { './account-session': session(), './chat-drafts': drafts, './last-view': lastView, './user-preferences': preferences(), './page-drafts': pageDrafts, './favorite-models': favoriteModels, './novie-hints': load('novie-hints.ts', {}) });
+  const device = load('account-device-state.ts', { './account-session': session(), './chat-drafts': drafts, './last-view': lastView, './user-preferences': preferences(), './page-drafts': pageDrafts, './favorite-models': favoriteModels, './novie-hints': load('novie-hints.ts', {}), './project-drafts': load('project-drafts.ts', {}) });
   return { drafts, lastView, device, pageDrafts, storage: global.localStorage };
 }
 const place = (user, chatId = 'chat-of-a') => ({ user, view: { kind: 'chat', chatId, projectId: null }, settings: null });
@@ -106,7 +106,7 @@ test('drafts saved before owners were recorded are kept only for the account the
 test('storage being unavailable never throws out of sign-in or sign-out', () => {
   global.localStorage = { getItem: () => { throw Error('blocked'); }, setItem: () => { throw Error('blocked'); }, removeItem: () => { throw Error('blocked'); } };
   const drafts = load('chat-drafts.ts', {}), lastView = load('last-view.ts', {});
-  const device = load('account-device-state.ts', { './account-session': session(), './chat-drafts': drafts, './last-view': lastView, './user-preferences': preferences(), './page-drafts': load('page-drafts.ts', {}), './favorite-models': load('favorite-models.ts', {}), './novie-hints': load('novie-hints.ts', {}) });
+  const device = load('account-device-state.ts', { './account-session': session(), './chat-drafts': drafts, './last-view': lastView, './user-preferences': preferences(), './page-drafts': load('page-drafts.ts', {}), './favorite-models': load('favorite-models.ts', {}), './novie-hints': load('novie-hints.ts', {}), './project-drafts': load('project-drafts.ts', {}) });
   assert.doesNotThrow(() => device.claimDeviceState('user-a'));
   assert.doesNotThrow(() => device.clearDeviceState());
 });

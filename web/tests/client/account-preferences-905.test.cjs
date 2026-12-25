@@ -37,6 +37,7 @@ function fresh({ storage = fakeLocalStorage(), apiFetch = async () => { throw Er
     './page-drafts': { clearAllPageDrafts() {}, guardPageDraftWrites() {} },
     './favorite-models': { claimFavoriteModels() {}, clearFavoriteModels() {}, guardFavoriteWrites() {} },
     './novie-hints': { claimNovieHints() {}, clearNovieHints() {}, guardNovieHintWrites() {} },
+    './project-drafts': { claimProjectDrafts() {}, clearProjectDrafts() {}, guardProjectDraftWrites() {} },
     './user-preferences': prefs,
   });
   return { prefs, device, storage, events };
