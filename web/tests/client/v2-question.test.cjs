@@ -335,7 +335,7 @@ test('"Allow for this task" only where today\'s card offers it', async () => {
 
 test('the question stands in the place of the box, is announced, and leaves the focus where it is', async () => {
   const c = codeServer({ tasks: [task()] });
-  await openCode(server, { flags: FLAGS, task: 't1', routes: c.routes, options: false }, async (d) => {
+  await openCode(server, { flags: FLAGS, task: 't1', routes: c.routes }, async (d) => {
     assert.ok(box(d) && !d.question());
     const link = d.button('Stop this task…'); link.focus();
     c.tasks = [waiting];
@@ -350,7 +350,7 @@ test('the question stands in the place of the box, is announced, and leaves the 
 
 test('in the middle of writing it only says that it is there; it comes when he stops, and his words are back after the answer', async () => {
   const c = codeServer({ tasks: [task()] });
-  await openCode(server, { flags: FLAGS, task: 't1', routes: c.routes, options: false }, async (d) => {
+  await openCode(server, { flags: FLAGS, task: 't1', routes: c.routes }, async (d) => {
     await d.act(async () => { box(d).focus(); });
     await d.setValue(box(d), 'and then the footer');
     c.tasks = [waiting];

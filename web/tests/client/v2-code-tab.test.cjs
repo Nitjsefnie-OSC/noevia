@@ -66,17 +66,140 @@ test('Code sits between Chat and Diary, on both screens; without the server\'s s
 });
 
 const BY_NEED = [['Waiting for you', 'b'], ['Working', 'c'], ['Earlier', 'ad']];
-test('the menu lists the tasks of all projects by what they need, the newest first; the end of a row is its project, or how it ended', async () => {
+test('the menu lists the tasks of all projects by what they need, the newest first; a row says which project it is listed under, how it stands and since when', async () => {
   await shell({ hash: '#/code' }, async (d) => {
     assert.deepEqual(listed(d), BY_NEED);
-    const end = (id) => menu(d).querySelector(`[data-task-id="${id}"] .end`).textContent;
-    assert.deepEqual(['b', 'c', 'a', 'd'].map(end), ['Garage', 'Kitchen', 'Kitchen', 'failed']);
+    const said = (id) => [...menu(d).querySelectorAll(`[data-task-id="${id}"] .code-row-words > span, [data-task-id="${id}"] .code-row-end`)].map((x) => x.textContent);
+    assert.deepEqual(said('b').map((x) => x.replace(/\s/g, ' ')), ['Task b', 'Garage', 'Waiting 5 min']);
+    assert.deepEqual(said('c'), ['Task c', 'Kitchen', 'Working'], 'since when is not known, so it is not said');
+    assert.deepEqual(said('a').map((x) => x.replace(/\s/g, ' ')), ['Task a', 'Kitchen', '2 h']);
+    assert.match(said('d')[2], /^failed · \S/);
     assert.equal(d.q('[data-rail-mode="code"] .side-top button').textContent, 'New task');
     await d.click(menu(d).querySelector('[data-task-id="b"]'));
     assert.equal(d.w.location.hash, '#/code/p2/b');
     await d.settle(100);
     assert.equal(menu(d).querySelector('[data-task-id="b"]').getAttribute('aria-current'), 'page');
   });
+});
+
+test('a row names the folder where it is known, from the server or from this device, before the project; the search finds it', async () => {
+  const { rememberFolder } = await server.ssrLoadModule('/src/v2/data/code-folder.ts');
+  await shell({ hash: '#/chat', tasks: [{ ...ROWS[0], folder: { id: 'f1', name: 'soup-app' } }, ROWS[2], ROWS[3]] }, async (d) => {
+    rememberFolder('u1', 'c', 'garden-app');
+    await d.goTo('#/code');
+    const under = (id) => menu(d).querySelector(`[data-task-id="${id}"] .code-row-words > span + span`).textContent;
+    assert.deepEqual(['a', 'c', 'd'].map(under), ['soup-app · Kitchen', 'garden-app · Kitchen', 'Garage']);
+    await d.setValue(menu(d).querySelector('input[type="search"]'), 'garden');
+    assert.deepEqual(listed(d), [['Working', 'c']]);
+  });
+});
+
+test('which folder a task works in is kept for the account that started it: another one on this browser sees none of it, and a list without an account goes', async () => {
+  const { rememberFolder } = await server.ssrLoadModule('/src/v2/data/code-folder.ts');
+  await shell({ hash: '#/chat', tasks: [ROWS[0], ROWS[2]] }, async (d) => {
+    const LOOSE = 'noevia.v2.codeTaskFolders';
+    d.w.localStorage.setItem(LOOSE, JSON.stringify([['a', 'nobodys']]));
+    rememberFolder('someone-else', 'c', 'their-folder');
+    await d.goTo('#/code');
+    const under = (id) => menu(d).querySelector(`[data-task-id="${id}"] .code-row-words > span + span`).textContent;
+    assert.deepEqual(['a', 'c'].map(under), ['Kitchen', 'Kitchen']);
+    assert.doesNotMatch(d.text(), /nobodys|their-folder/);
+    assert.equal(d.w.localStorage.getItem(LOOSE), null, 'dropped');
+    assert.match(d.w.localStorage.getItem(`${LOOSE}.someone-else`), /their-folder/, 'the other account keeps its own');
+    await d.goTo('#/code/p1/c');
+    assert.ok(!d.q('[data-code-folder]'), 'nor on the task itself');
+  });
+});
+
+test('a task in the engine\'s queue says so, in the list and on its page, without amber and not under "Waiting for you"; Stop works; no stage, or one nobody knows, is Working and never printed', async () => {
+  for (const [stage, says] of [['waiting_engine', 'Waiting for the engine'], [null, 'Working'], ['frobnicating', 'Working']]) {
+    const nothing = { steps: [], assistantOutput: null };
+    const c = codeServer({ tasks: [task({ id: 'c', stage, ...nothing })] });
+    await shell({ hash: '#/code/p1/c', tasks: [{ ...ROWS[2], stage }], active: [{ ...ROWS[2], stage }], routes: (rel, m, b) => (rel.startsWith('/api/projects/p1/code') ? c.routes(rel, m, b) : undefined) }, async (d) => {
+      assert.deepEqual(listed(d), [['Working', 'c']], `${stage}: not among those that wait for him`);
+      const end = menu(d).querySelector('[data-task-id="c"] .code-row-end');
+      assert.deepEqual([end.textContent, end.dataset.stands], [says, 'working']);
+      const queued = stage === 'waiting_engine';
+      assert.equal(d.q('main [data-waits-engine]')?.textContent ?? '', queued ? 'This starts as soon as the engine is free.' : '');
+      assert.match(d.q('.code-box-busy').textContent, queued ? /^A task is waiting for the engine\./ : /^A task is working\./);
+      assert.doesNotMatch(d.text(), /waiting_engine|frobnicating|Novie or a chat/);
+      assert.doesNotMatch(d.text(), /ended before it began/, 'it has not ended');
+      await d.click(d.q('main button[aria-label="Stop this task…"]') ?? d.qa('main button').find((b) => b.textContent === 'Stop'));
+      await d.click(d.qa('[role="alertdialog"] button').find((b) => b.textContent === 'Stop task')); await d.settle(100);
+      assert.equal(c.cancels, 1, 'Stop works');
+    });
+  }
+  // It had begun and waits again; and the line in the header.
+  const { activeRow } = await server.ssrLoadModule('/src/v2/lib/code-tab-model.ts');
+  assert.deepEqual(['waiting_engine', null, 'frobnicating'].map((stage) => activeRow({ ...ROWS[2], stage })), ['Waiting for the engine', 'Running', 'Running']);
+  assert.match(activeRow({ ...ROWS[1], stage: 'waiting_engine' }), /Edit files/, 'a question that waits is a question');
+  await openCode(server, { flags: { codeHarness: true }, task: 't1', routes: codeServer({ tasks: [task({ stage: 'waiting_engine' })] }).routes }, async (d) => assert.equal(d.q('[data-waits-engine]').textContent, 'This goes on as soon as the engine is free.'));
+});
+
+test('from a project\'s page, or with the list narrowed to it, the next task is listed under that project, not the one used last; the start page names it', async () => {
+  const WHAT = 'textarea[aria-label="What the task should do"]';
+  const done = [ROWS[0], ROWS[3]];
+  for (const phone of [false, true]) for (const from of ['its page', 'the list']) {
+    const c = codeServer({ tasks: [task({ id: 'a', status: 'completed' })], repositories: [{ id: 'api' }] });
+    await shell({ phone, hash: '#/chat', active: [], tasks: done, routes: (rel, m, b) => (/projects\/p[12]\/code$/.test(rel) ? c.routes('/api/projects/p1/code', m, b) : undefined) }, async (d) => {
+      const at = `${from}, phone ${phone}`;
+      const { writePref } = await d.ssr('/src/v2/lib/persist.ts');
+      writePref('codeOnly', ''); writePref('codeProject', 'p2');
+      if (from === 'its page') { await d.goTo('#/projects/p1'); await d.click(await d.waitFor(() => d.q('[data-project-code]'), { what: 'the line' })); await d.settle(300); }
+      else {
+        await d.goTo(phone ? '#/code' : '#/code/new');
+        if (!phone) assert.equal(d.q('[data-start-under]').textContent, 'Listed under: Garage', 'the one used last');
+        await d.click(d.q('[data-code-only]')); await d.click(await d.waitFor(() => d.q('[data-only="p1"]'), { what: 'the projects' })); await d.settle(150);
+      }
+      if (phone) { await d.click(d.q('[data-code-new]')); await d.settle(300); }
+      assert.equal((await d.waitFor(() => d.q('[data-start-under]'), { what: `the project on the page (${at})` })).textContent, 'Listed under: Kitchen', at);
+      await d.setValue(d.q(WHAT), 'For Kitchen'); await d.click(d.q('main button[aria-label="Start task"]')); await d.settle(300);
+      assert.deepEqual(d.requests.filter((r) => r.method === 'POST' && /\/code$/.test(r.url)).map((r) => r.url), ['/api/projects/p1/code'], at);
+      writePref('codeOnly', ''); writePref('codeProject', '');
+    });
+  }
+});
+
+test('narrowed to one project, the list still says that a task waits in another, and leads there', async () => {
+  await shell({ hash: '#/code' }, async (d) => {
+    await d.click(menu(d).querySelector('[data-code-only]')); await d.click(await d.waitFor(() => d.q('[data-only="p1"]'), { what: 'the projects' })); await d.settle(60);
+    const note = menu(d).querySelector('[data-waits-elsewhere]');
+    assert.match(note.textContent, /^1 task waits for you in another project\./);
+    await d.click(note.querySelector('button')); await d.settle(60);
+    assert.deepEqual(listed(d), BY_NEED);
+    assert.ok(!menu(d).querySelector('[data-waits-elsewhere]'));
+    const { writePref } = await d.ssr('/src/v2/lib/persist.ts'); writePref('codeOnly', ''); writePref('codeProject', '');
+  });
+});
+
+test('search looks through titles and projects; All projects narrows to one, on this device; nothing found says so', async () => {
+  await shell({ hash: '#/code' }, async (d) => {
+    const find = menu(d).querySelector('input[type="search"]');
+    await d.setValue(find, 'garage');
+    assert.deepEqual(listed(d), [['Waiting for you', 'b'], ['Earlier', 'd']]);
+    await d.setValue(find, 'TASK C');
+    assert.deepEqual(listed(d), [['Working', 'c']]);
+    await d.setValue(find, 'nothing like it');
+    assert.deepEqual(listed(d), []);
+    assert.match(menu(d).textContent, /No task matches\./);
+    await d.setValue(find, '');
+    const chip = () => menu(d).querySelector('[data-code-only]');
+    assert.equal(chip().textContent, 'All projects');
+    await d.click(chip());
+    await d.waitFor(() => d.q('[data-only="p2"]'), { what: 'the projects' });
+    assert.deepEqual(d.qa('[data-only]').map((b) => b.textContent), ['All projects', 'Garage', 'Kitchen']);
+    await d.click(d.q('[data-only="p2"]')); await d.settle(60);
+    assert.equal(chip().textContent, 'Garage');
+    assert.deepEqual(listed(d), [['Waiting for you', 'b'], ['Earlier', 'd']]);
+    const { writePref } = await d.ssr('/src/v2/lib/persist.ts');
+    const { readPref } = await d.ssr('/src/v2/lib/persist.ts');
+    assert.equal(readPref('codeProject', ''), 'p2', 'New follows it');
+    writePref('codeOnly', 'gone'); await d.goTo('#/chat'); await d.goTo('#/code');
+    assert.deepEqual(listed(d), BY_NEED, 'a project without tasks hides nothing');
+    writePref('codeOnly', ''); writePref('codeProject', '');
+  });
+  await shell({ hash: '#/code', tasks: [ROWS[0]] }, async (d) => assert.ok(!menu(d).querySelector('[data-code-only]'), 'one project is no choice'));
+  await shell({ hash: '#/code', tasks: [], active: [] }, async (d) => assert.ok(!menu(d).querySelector('input[type="search"]'), 'nothing to search'));
 });
 
 test('many earlier tasks: thirty, and the rest on request; the open one is always there', async () => {
@@ -94,7 +217,7 @@ test('on a phone Code opens on the list; New task and a task are pages, whose me
   await shell({ phone: true, hash: '#/code' }, async (d) => {
     const page = d.q('main [data-code-page="list"]');
     assert.deepEqual(rowsIn(page), BY_NEED);
-    await d.click(d.byText('button', 'New task'));
+    await d.click(d.q('main button[aria-label="New task"]'));
     await d.settle(200);
     assert.equal(d.w.location.hash, '#/code/new');
     assert.ok(d.q('main [data-code-box]'));
@@ -148,7 +271,7 @@ test('a member has Code once the server lets them read a list, new server or old
     assert.equal(count(d.requests, /\/api\/code\/active/), 0);
     await d.goTo('#/code');
     assert.deepEqual(listed(d), [['Earlier', 'a']]);
-    assert.equal(d.byText('button', 'New task'), undefined, 'only an administrator starts one');
+    assert.ok(!d.byText('button', 'New task') && !d.q('[data-code-new]'), 'only an administrator starts one');
   });
   const old = { role: 'member', tasks: missing };
   await shell({ ...old, routes: (rel, m, b) => (rel === '/api/projects/p1/code' ? mine.routes(rel, m, b) : rel === '/api/projects/p2/code' ? missing() : undefined) }, async (d) => {
@@ -183,7 +306,8 @@ test('the old address of a project\'s code opens the same project here', async (
     assert.equal(d.w.location.hash, '#/code/p2');
     await d.goTo('#/projects/p1/code');
     assert.equal(d.w.location.hash, '#/code/p1');
-    assert.equal(d.q('select[aria-label="Project"]').value, 'p1');
+    await d.click(d.q('[data-code-folder-choice]'));
+    await d.waitFor(() => d.q('[data-under]')?.textContent === 'Listed under: Kitchen', { what: 'the project it is listed under' });
   });
   const { renamedHash } = await server.ssrLoadModule('/src/v2/lib/entry-routes.ts');
   assert.equal(renamedHash('#/projects/p1'), null);
@@ -300,16 +424,29 @@ test('a member whose first read got no answer is told so, is asked for again, an
   }
 });
 
-test('the project is chosen in the box and kept for the next task; from a finished task the box starts a new one in the same project', async () => {
+test('the project a task is listed under is chosen with the folder and kept for the next task; from a finished task the box starts a new one in the same project', async () => {
   const c = codeServer({ tasks: [task({ status: 'completed', result: { tools: 1 } })] });
   const routes = (rel, m, b) => c.routes(rel.replace('/projects/p2/', '/projects/p1/'), m, b);
   await openCode(server, { flags: { codeHarness: true }, projects: [project('p1', 'Kitchen'), project('p2', 'Garage')], task: 't1', routes }, async (d) => {
     const box = d.q('textarea[aria-label="What the task should do"]');
-    assert.equal(box.placeholder, 'Describe a new task in Kitchen');
-    const pick = d.q('select[aria-label="Project"]');
-    await d.act(async () => { Object.getOwnPropertyDescriptor(d.w.HTMLSelectElement.prototype, 'value').set.call(pick, 'p2'); pick.dispatchEvent(new d.w.Event('change', { bubbles: true })); });
-    await d.settle(100);
+    assert.equal(box.placeholder, 'Describe a new task in api');
+    await d.setValue(box, 'Do it');
+    await d.open('may'); await d.press('Run commands'); await d.shut('may');
+    await d.open('folder');
+    assert.deepEqual(d.lines(), [['api'], ['web'], ['Listed under: Kitchen']], 'where it works; where it is listed is one line at the end');
+    await d.press('Listed under: Kitchen');
+    assert.deepEqual(d.lines(), [['Kitchen'], ['Garage']]);
+    await d.press('Garage'); await d.settle(100);
     assert.equal(d.w.location.hash, '#/code/new', 'only the box, in the other project');
-    assert.equal(d.q('select[aria-label="Project"]').value, 'p2');
+    assert.equal(d.q('textarea[aria-label="What the task should do"]').value, 'Do it', 'his words go along');
+    assert.match(d.q('[data-code-folder-choice]').textContent, /api/, 'and the folder');
+    await d.open('may');
+    assert.equal(d.q('[data-may="execute_command"]').getAttribute('aria-checked'), 'true', 'and what it may do');
+    await d.shut('may');
+    await d.open('folder');
+    assert.equal(d.q('[data-under]').textContent, 'Listed under: Garage');
+    await d.shut('folder');
+    await d.click(d.button('Start task')); await d.settle(100);
+    assert.equal(count(d.requests, /\/projects\/p2\/code$/, 'POST'), 1);
   });
 });
