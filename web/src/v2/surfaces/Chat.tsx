@@ -693,6 +693,9 @@ function ChatScreen() {
     const el = viewport.current;
     if (!el) return;
     const previousTop = lastTop.current;
+    // The event of our own jump to the end comes a frame later. Has the page become shorter by then (the memory line above the box comes late when a chat opens), the end is
+    // elsewhere, but he hasn't moved: the page still stands where pin() put it. So it goes on to the end.
+    if (stick.current && !away.current && el.scrollTop === previousTop) pin();
     lastTop.current = el.scrollTop;
     const out = reconcileScroll(away.current, previousTop, el);
     away.current = out.away;
