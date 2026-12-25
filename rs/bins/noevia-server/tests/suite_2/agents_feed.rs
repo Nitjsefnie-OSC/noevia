@@ -1823,6 +1823,42 @@ async fn http_pending_approval_rejects_other_user_replay_and_post_cancel() {
     let aid1 = wait_open_approval(addr, &run1).await;
     assert!(!aid1.is_empty(), "timed out waiting for open approval card for run 1");
 
+    // The app's "Waiting for you" reads this list: the one run that needs an answer, only for its
+    // owner, and without a word of the card.
+    let waiting = |jar: &'static str| async move {
+        let (s, v) = call(
+            addr,
+            "GET",
+            "/api/agents/runs?state=needs-input&archived=0&limit=100",
+            jar,
+            "",
+        )
+        .await;
+        assert_eq!(s, 200, "{v}");
+        v["runs"].as_array().unwrap().clone()
+    };
+    let mut open = Vec::new();
+    for _ in 0..100 {
+        open = waiting(COOKIE_A).await;
+        if !open.is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    assert_eq!(open.len(), 1, "{open:?}");
+    assert_eq!(open[0]["id"], json!(run1));
+    assert_eq!(open[0]["state"], "needs-input");
+    for field in ["title", "channel", "createdAt", "archived"] {
+        assert!(!open[0][field].is_null(), "{field}: {open:?}");
+    }
+    for field in ["approval", "action", "detail", "arguments", "body"] {
+        assert!(open[0].get(field).is_none(), "{field}: {open:?}");
+    }
+    assert!(
+        waiting(COOKIE_B).await.is_empty(),
+        "another account's question must not be listed"
+    );
+
     // 1. Another allowed user (QA_B) gets 404 and cannot resolve QA_A's pending approval.
     let (s, _) = call(
         addr,
@@ -1856,6 +1892,15 @@ async fn http_pending_approval_rejects_other_user_replay_and_post_cancel() {
     )
     .await;
     assert_eq!(s, 404, "replay of decided approval must return 404");
+    let mut left = waiting(COOKIE_A).await;
+    for _ in 0..100 {
+        if left.is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        left = waiting(COOKIE_A).await;
+    }
+    assert!(left.is_empty(), "answered, but still listed: {left:?}");
 
     // Wait for run 1 to complete so QA_A can start run 2.
     let mut run1_done = false;
