@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from 'react';
+import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react';
 import './step-slider.css';
 
 // How much a model thinks, as one slider: a dot for each level there really is (owner, Dec 24, 2026: "it only replaces the thinking slider, not the whole
@@ -10,10 +10,10 @@ export interface Step { id: string; name: string }
 const KNOB = 48, APART = 54;
 
 /** One wide pill with a dot for each step. The knob follows the finger and rests on a step; nothing is chosen before it is let go. */
-export function StepSlider({ title, steps, now, apart = false, closed = [], busy: held = false, disabled = false, describedBy, onStep, onOver }: {
+export function StepSlider({ title, steps, now, apart: sign, closed = [], busy: held = false, disabled = false, describedBy, onStep, onOver }: {
   title: string; steps: readonly Step[]; now: string;
-  /** The first step is no amount ("Auto": the model does what it does by itself). It gets a round place of its own, and the track begins after it. */
-  apart?: boolean;
+  /** The first step is no amount ("Auto": the model does what it does by itself). It gets a round place of its own with this sign in it, and the track begins after it. */
+  apart?: ReactNode;
   /** Steps that may not be chosen. They stay in sight, and the knob doesn't go there. */
   closed?: readonly string[];
   busy?: boolean; disabled?: boolean; describedBy?: string;
@@ -22,7 +22,7 @@ export function StepSlider({ title, steps, now, apart = false, closed = [], busy
   /** The step under the finger. */
   onOver?: (id: string | null) => void;
 }) {
-  const last = steps.length - 1;
+  const last = steps.length - 1, apart = !!sign;
   const open = steps.flatMap((s, i) => (closed.includes(s.id) ? [] : [i]));
   const least = open[0] ?? 0, most = open.at(-1) ?? 0;
   const at = Math.max(0, steps.findIndex((s) => s.id === now));
@@ -80,8 +80,9 @@ export function StepSlider({ title, steps, now, apart = false, closed = [], busy
     >
       {apart && <span aria-hidden data-on={shown === 0 ? '' : undefined} className="step-apart" />}
       <span aria-hidden className="step-track"><span className="step-fill" /></span>
-      {steps.map((s, i) => <span key={s.id} aria-hidden data-step={s.id} data-barred={open.includes(i) ? undefined : ''} data-under={!alone(i) && !alone(shown) && i <= shown ? '' : undefined} className="step-dot" style={{ '--base': alone(i) ? '0px' : undefined, '--at': part(i) } as CSSProperties} />)}
+      {steps.map((s, i) => alone(i) ? null : <span key={s.id} aria-hidden data-step={s.id} data-barred={open.includes(i) ? undefined : ''} data-under={!alone(shown) && i <= shown ? '' : undefined} className="step-dot" style={{ '--at': part(i) } as CSSProperties} />)}
       <span aria-hidden className="step-knob" />
+      {apart && <span aria-hidden data-step={steps[0]!.id} data-barred={open.includes(0) ? undefined : ''} data-on={shown === 0 ? '' : undefined} className="step-sign">{sign}</span>}
     </div>
   );
 }

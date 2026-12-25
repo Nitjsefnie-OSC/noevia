@@ -566,7 +566,7 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
   const effortSlider = (noteId: string) => (
     <StepSlider
       title={t('chat.model.thinkingLevel')} steps={EFFORTS.map((e) => ({ id: e.id, name: t(e.label) }))} now={displayedEffortValue}
-      apart closed={effort && !effort.admin ? EFFORTS.filter((e) => !effortAllowed(e.id, memberMaxEffort)).map((e) => e.id) : undefined} disabled={!canEffort} describedBy={showCapNote ? noteId : undefined}
+      apart={<Sparkles strokeWidth={1.75} />} closed={effort && !effort.admin ? EFFORTS.filter((e) => !effortAllowed(e.id, memberMaxEffort)).map((e) => e.id) : undefined} disabled={!canEffort} describedBy={showCapNote ? noteId : undefined}
       onStep={(id) => pickEffort(id as Effort)} onOver={(id) => setEffortOver(id as Effort | null)}
     />
   );

@@ -248,8 +248,9 @@ test('contextual thinking-level column shows for reasoning models and hides for 
     const col = d.q('[data-effort-column]');
     assert.ok(col, 'effort column shown for reasoning-capable local model');
     assert.equal(levelNow(col.querySelector('[data-step-slider]')), 'high');
-    assert.deepEqual([...col.querySelectorAll('[data-step]')].map((e) => e.dataset.step), LEVELS, 'a dot for each level, Auto first');
+    assert.deepEqual([...col.querySelectorAll('[data-step]')].map((e) => e.dataset.step).sort(), [...LEVELS].sort(), 'a dot for each level, Auto first');
     assert.ok(col.querySelector('.step-apart'), 'and apart: it is no amount between Low and High');
+    assert.ok(col.querySelector('[data-step="default"] svg') && !col.querySelector('[data-step="low"] svg'), 'with the sign of the Auto row, the others are dots');
     assert.match(col.querySelector('[data-effort-level]').textContent, /High/, 'the level in words beside the slider');
     await pickLevel(d, 'low');
     await d.settle(150);
