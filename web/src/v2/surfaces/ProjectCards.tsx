@@ -258,6 +258,7 @@ function Memory({ project }: { project: Project }) {
       return answer.saved;
     } });
   };
+  const unsavedText = dirty && !now ? t('projects.cards.unsaved') : '';
   const typed = useRef(draft);
   typed.current = draft;
   const lines = parseMemory(draft);
@@ -318,7 +319,7 @@ function Memory({ project }: { project: Project }) {
               </span>
             </div>
           )}
-          <p role="status" data-memory-unsaved="" className={cn('text-xs text-fg-subtle', (now || !dirty) && 'sr-only')}>{dirty && !now ? t('projects.cards.unsaved') : ''}</p>
+          <p role="status" data-memory-unsaved="" className={unsavedText ? 'text-xs text-fg-subtle' : 'sr-only'}>{unsavedText}</p>
           <div className="flex flex-wrap justify-end gap-2">
             <Button size="sm" variant="ghost" disabled={busy} onClick={() => { setEditing(false); setNow(null); clearError(); }}>{t('common.cancel')}</Button>
             {!now && <Button size="sm" variant="brand" disabled={busy || !!over || !dirty} onClick={() => void save()}>{busy ? t('common.saving') : t('projects.cards.saveMemory')}</Button>}

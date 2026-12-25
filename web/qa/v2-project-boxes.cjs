@@ -58,7 +58,8 @@ async function sizes(browser, { name, locale = 'en-GB', ...opts }) {
     await memory.fill('One\nTwo\nThree');
     const facts = () => p.evaluate(() => [document.querySelector('[data-project-instructions] [role="status"]'), document.querySelector('[data-memory-unsaved]')].map((e) => {
       const card = e.closest('[data-slot="card"]').getBoundingClientRect(), r = document.createRange(); r.selectNodeContents(e);
-      const out = [...e.closest('[data-slot="card"]').querySelectorAll('button')].filter((x) => x.getClientRects().length && x.getBoundingClientRect().right > card.right - 8).length;
+      // On a phone the row that folds the card is as wide as the card itself; every other button keeps its distance.
+      const out = [...e.closest('[data-slot="card"]').querySelectorAll('button')].filter((x) => x.getClientRects().length && x.getBoundingClientRect().right > card.right + (x.hasAttribute('aria-expanded') ? 1 : -8)).length;
       return { text: e.textContent, share: Math.round((100 * e.getBoundingClientRect().width) / card.width), lines: Math.round(r.getBoundingClientRect().height / parseFloat(getComputedStyle(e).lineHeight)), out };
     }));
     const said = await facts();
