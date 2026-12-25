@@ -460,8 +460,8 @@ export function AssistantMessage({ m, prev, last, arrive, chat, project, resetMo
                 {/* One line, cut where the column ends; pressing it shows all of it. */}
                 <Popover>
                   <PopoverTrigger asChild>
-                    <button type="button" data-reply-line title={fullInfo} className="ml-1 flex min-h-8 min-w-0 items-center rounded-md px-1 text-left text-xs text-fg-subtle outline-none hover:text-fg-muted focus-visible:ring-2 focus-visible:ring-ring max-md:hidden">
-                      <span data-testid="turn-engine-metrics" className="min-w-0 truncate">{fullInfo}</span>
+                    <button type="button" data-reply-line title={fullInfo} className="ml-1 flex min-h-8 phone:min-h-touch min-w-0 items-center rounded-md px-1 text-left text-xs text-fg-subtle outline-none hover:text-fg-muted focus-visible:ring-2 focus-visible:ring-ring max-md:hidden">
+                      <span data-testid="turn-engine-metrics" className="min-w-0 truncate max-md:hidden">{fullInfo}</span>
                     </button>
                   </PopoverTrigger>
                   <PopoverContent align="start" className="w-auto max-w-md px-3 py-2 text-xs text-fg-muted">{fullInfo}</PopoverContent>
