@@ -473,6 +473,11 @@ const LEFT_ON: [&str; 66] = [
     "write_stdin_approval",
 ];
 
+/// Also turned off by a turn, but codex heeds only a managed policy file for these two (0.180.0: `FeaturesToml::entries`,
+/// managed_features.rs). `unified_exec` is how the shell tool runs, and there is none without `shell_tool`
+/// (spec_plan.rs `add_shell_tools`); `daemon_updates` is about the background daemon, which a turn does not start.
+const POLICY_ONLY: [&str; 2] = ["daemon_updates", "unified_exec"];
+
 /// codex's own list of its features, with the switches of a turn: nothing is on that is not recorded.
 #[test]
 #[ignore = "needs the pinned codex (NOEVIA_TEST_CODEX)"]
@@ -500,6 +505,10 @@ fn the_pinned_codex_has_nothing_new_switched_on() {
         .filter_map(|l| l.split_whitespace().next())
         .collect();
     assert!(on.contains(&"fast_mode"), "not the list: {said}");
-    let new: Vec<_> = on.iter().filter(|f| !LEFT_ON.contains(f)).collect();
+    assert!(!on.contains(&"shell_tool") && !on.contains(&"daemon_auto_start"));
+    let new: Vec<_> = on
+        .iter()
+        .filter(|f| !LEFT_ON.contains(f) && !POLICY_ONLY.contains(f))
+        .collect();
     assert!(new.is_empty(), "on, and not recorded: {new:?}");
 }
