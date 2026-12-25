@@ -182,6 +182,7 @@ fn a_row_the_port_cannot_hold_gives_no_figure_and_keeps_the_memory() {
     }
     let mut memory = Memory {
         last_known: Some(24.0),
+        last_known_auto: true,
         unreadable_logged: true,
     };
     let row = Stored::Text(br#"{"budgetGib":1e999}"#.to_vec());
@@ -191,6 +192,7 @@ fn a_row_the_port_cannot_hold_gives_no_figure_and_keeps_the_memory() {
         memory,
         Memory {
             last_known: Some(24.0),
+            last_known_auto: true,
             unreadable_logged: true
         }
     );

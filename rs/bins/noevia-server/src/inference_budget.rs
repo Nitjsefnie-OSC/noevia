@@ -531,21 +531,26 @@ impl Reader {
         self
     }
 
-    /// The row's figure, whether the row says Automatic, and its text (what a rewrite is conditional on).
-    fn saved(&self, when: &str) -> Option<(Option<f64>, bool, Option<String>)> {
+    /// The saved figure and whether it is an Automatic row's (both of the last readable row when this
+    /// one cannot be read), then what a rewrite is conditional on: whether the row read now says
+    /// Automatic, and its text.
+    fn saved(&self, when: &str) -> Option<(Option<f64>, bool, bool, Option<String>)> {
         let stored = self.rows.read();
         let row_auto = budget_auto::stored_is_auto(&stored);
         let text = match &stored {
             Stored::Text(bytes) => String::from_utf8(bytes.clone()).ok(),
             _ => None,
         };
-        let saved = self.memory.lock().ok()?.saved_gib(&stored, when);
+        let (saved, saved_auto) = {
+            let mut memory = self.memory.lock().ok()?;
+            (memory.saved_gib(&stored, when), memory.last_known_auto)
+        };
         match saved {
             Saved::Figure(figure, line) => {
                 if let Some(line) = line {
                     (self.log)(&line);
                 }
-                Some((figure, row_auto, text))
+                Some((figure, saved_auto, row_auto, text))
             }
             Saved::Unsupported => None,
         }
@@ -581,7 +586,7 @@ impl Reader {
         // `range()` first, then `savedGib()`, as core's `get()`.
         let text = std::fs::read(&self.meminfo).map(|b| String::from_utf8_lossy(&b).into_owned());
         let r = budget::range(budget::host_ram_gib(text.as_deref().map_err(|_| ())));
-        let (saved, row_auto, row_text) = self.saved("")?;
+        let (saved, saved_auto, row_auto, row_text) = self.saved("")?;
         if self.auto_switch == Switch::Off {
             return Some((budget::figure(saved, self.default_gib, r), None));
         }
@@ -589,7 +594,7 @@ impl Reader {
         let choice = budget_auto::choose(
             self.auto_switch,
             saved,
-            row_auto,
+            saved_auto,
             auto.as_ref(),
             self.default_gib,
         );
@@ -1092,7 +1097,15 @@ mod tests {
     );
 
     fn auto_reader(switch: Switch, row: Stored, answers: Vec<Option<EngineHost>>) -> AutoRig {
-        let (r, logs, dir) = reader(vec![row], None, HOST_64);
+        auto_reader_of(switch, vec![row], answers)
+    }
+
+    fn auto_reader_of(
+        switch: Switch,
+        rows: Vec<Stored>,
+        answers: Vec<Option<EngineHost>>,
+    ) -> AutoRig {
+        let (r, logs, dir) = reader(rows, None, HOST_64);
         let (host, asked) = fake(answers);
         (
             Arc::new(r.with_auto(switch, 8.0, Some(host))),
@@ -1735,6 +1748,139 @@ mod tests {
             seen.lock().unwrap().as_slice(),
             [(auto_row.to_owned(), 69.8)]
         );
+    }
+
+    // ── A row that cannot be read keeps the kind of the last one that could ───────────────────
+
+    const AUTOMATIC_60: &str = r#"{"mode":"auto","budgetGib":60}"#;
+    const ADMIN_24: &str = r#"{"budgetGib":24}"#;
+
+    /// `budgetGib`, `mode` and `source` of an answer.
+    type Answer = (Option<f64>, Option<String>, Option<String>);
+
+    fn answer(gib: f64, mode: &str, source: &str) -> Answer {
+        (Some(gib), Some(mode.to_owned()), Some(source.to_owned()))
+    }
+
+    /// The answer to the read of the last of `rows`, each row before it read once (the first `get`
+    /// reads two: the start-up's and its own).
+    fn answer_after(switch: Switch, rows: Vec<Stored>, host: Option<EngineHost>) -> Answer {
+        let gets = rows.len() - 1;
+        let (r, _a, _l, _d) = auto_reader_of(switch, rows, vec![host]);
+        for _ in 1..gets {
+            futures_block(r.get_json_async());
+        }
+        let json = futures_block(r.get_json_async()).unwrap();
+        let word = |key: &str| json.get(key).as_str().map(str::to_owned);
+        (num(&json, "budgetGib"), word("mode"), word("source"))
+    }
+
+    /// [`answer_after`] `rows` and then a read that fails, and `rows` and then text that is not JSON.
+    fn answers_when_unreadable(
+        switch: Switch,
+        rows: &[Stored],
+        host: Option<EngineHost>,
+    ) -> [Answer; 2] {
+        [Stored::Failed, text("not json")].map(|unreadable| {
+            let mut rows = rows.to_vec();
+            rows.push(unreadable);
+            answer_after(switch, rows, host.clone())
+        })
+    }
+
+    #[test]
+    fn an_automatic_row_that_cannot_be_read_stays_automatic() {
+        let auto = || answer(69.8, "auto", "deployment");
+        for (rows, what) in [
+            (
+                vec![text(AUTOMATIC_60), text(AUTOMATIC_60)],
+                "after a good answer",
+            ),
+            (vec![text(AUTOMATIC_60)], "after the start-up read only"),
+            (
+                vec![text(ADMIN_24), text(AUTOMATIC_60)],
+                "after an administrator's number was handed back",
+            ),
+            (
+                // A row the port cannot hold leaves the memory as it was, the kind included.
+                vec![text(AUTOMATIC_60), text(r#"{"budgetGib":1e999}"#)],
+                "after a row the port cannot hold",
+            ),
+        ] {
+            assert_eq!(
+                answers_when_unreadable(Switch::On, &rows, Some(modelhost())),
+                [auto(), auto()],
+                "{what}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_unreadable_automatic_row_without_auto_gives_its_last_number_as_automatic() {
+        let kept = || answer(60.0, "auto", "deployment");
+        assert_eq!(
+            answers_when_unreadable(Switch::On, &[text(AUTOMATIC_60)], None),
+            [kept(), kept()]
+        );
+    }
+
+    #[test]
+    fn an_administrators_row_that_cannot_be_read_keeps_the_administrators_number() {
+        let admin = || answer(24.0, "admin", "admin");
+        for rows in [
+            vec![text(ADMIN_24), text(ADMIN_24)],
+            vec![text(AUTOMATIC_60), text(ADMIN_24)],
+        ] {
+            assert_eq!(
+                answers_when_unreadable(Switch::On, &rows, Some(modelhost())),
+                [admin(), admin()],
+                "{rows:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_removed_automatic_row_leaves_nothing_behind_for_a_failed_read() {
+        let rows = [text(AUTOMATIC_60), Stored::Missing];
+        let auto = || answer(69.8, "auto", "deployment");
+        assert_eq!(
+            answers_when_unreadable(Switch::On, &rows, Some(modelhost())),
+            [auto(), auto()]
+        );
+        let deployment = || answer(16.0, "deployment", "deployment");
+        assert_eq!(
+            answers_when_unreadable(Switch::On, &rows, None),
+            [deployment(), deployment()]
+        );
+    }
+
+    #[test]
+    fn off_and_shadow_read_an_unreadable_automatic_row_as_its_number() {
+        let rows = [text(AUTOMATIC_60)];
+        let off = || -> Answer { (Some(60.0), None, Some("admin".to_owned())) };
+        assert_eq!(
+            answers_when_unreadable(Switch::Off, &rows, Some(modelhost())),
+            [off(), off()]
+        );
+        let shadow = || answer(60.0, "admin", "admin");
+        assert_eq!(
+            answers_when_unreadable(Switch::Shadow, &rows, Some(modelhost())),
+            [shadow(), shadow()]
+        );
+    }
+
+    #[test]
+    fn a_row_that_cannot_be_read_is_never_rewritten() {
+        // Auto is 69.8, a full step from the remembered 60: a rewrite would be due if the row read
+        // now were Automatic, but what it holds is unknown.
+        for unreadable in [Stored::Failed, text("not json")] {
+            let rows = vec![text(AUTOMATIC_60), unreadable.clone()];
+            let (r, _a, _l, _d) = auto_reader_of(Switch::On, rows, vec![Some(modelhost())]);
+            let (sink, seen) = recording_sink(true);
+            r.set_row_sink(sink);
+            futures_block(r.budget_gib());
+            assert!(seen.lock().unwrap().is_empty(), "{unreadable:?}");
+        }
     }
 
     /// Runs one future to its end on a throwaway runtime.
