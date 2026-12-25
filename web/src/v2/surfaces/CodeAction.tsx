@@ -30,11 +30,11 @@ export function AnswersMean({ approval }: { approval: CodeApproval }) {
 }
 
 /** What the question below is about, in words: the reason, a plan, a reviewer's verdict. */
-export function ActionWords({ approval }: { approval: CodeApproval }) {
+export function ActionWords({ approval, empty = false }: { approval: CodeApproval; /** The task did nothing at all. */ empty?: boolean }) {
   const t = useT();
   const review = approval.action === 'review_change';
   const plan = approval.action === 'approve_plan';
-  if (review && isNoChange(approval)) return <p>{t('projects.approval.noChange')}</p>;
+  if (review && isNoChange(approval)) return empty ? null : <p>{t('projects.approval.noChange')}</p>;
   const title = !review && !plan && !saysNothingNew(approval) ? showDirectionControls(approval.title) : '';
   if (!title && !approval.reason && !review && !plan) return null;
   return (

@@ -294,6 +294,8 @@ export const NB_NO_SHELL: Record<ShellKey, string> = {
   "shell.nav.waiting": "Venter på deg",
   "shell.waiting.line.one": "1 ting venter på deg",
   "shell.waiting.line.other": "{count} ting venter på deg",
+  "shell.waiting.more.one": "1 ting til venter på deg",
+  "shell.waiting.more.other": "{count} ting til venter på deg",
   "shell.waiting.unknown": "Kunne ikke sjekke hva som venter på deg",
   "shell.waiting.none": "Ingenting fra {code} eller {agents} venter på deg.",
   "shell.waiting.only": "Foreløpig er bare {code} og {agents} på denne listen. Et spørsmål fra et annet sted blir der det ble stilt.",

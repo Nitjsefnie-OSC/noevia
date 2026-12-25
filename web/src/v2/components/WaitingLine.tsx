@@ -6,17 +6,19 @@ import '../i18n/shell';
 import { useT } from '../i18n';
 import './waiting.css';
 
-/** The line above every page while something waits for his answer. It only opens the list; nothing is asked or answered here, and nothing of a question is told. */
-export function WaitingLine() {
+/** The line above every page while something waits for his answer. It only opens the list; nothing is asked or answered here, and nothing of a question is told.
+ *  `codeListed`: Code's own list is on this screen and shows its tasks under "Waiting for you", other projects' in a line of their own. Then this line speaks only of the rest. */
+export function WaitingLine({ codeListed = false }: { codeListed?: boolean }) {
   const t = useT();
   const { code, agents } = useWaiting();
-  const says = waitingLine([code, agents], useHash());
+  const says = waitingLine(codeListed ? [agents] : [code, agents], useHash());
+  const more = codeListed && code.items.length > 0;
   return (
     <div role="status" className="waiting-slot">
       {says !== null && (
         <a href="#/waiting" className="waiting-line" data-waiting-line={says} onClick={waitingFrom.note}>
           <ShieldAlert className="waiting-mark" strokeWidth={1.75} aria-hidden />
-          <span>{says === 'unknown' ? t('shell.waiting.unknown') : t.plural('shell.waiting.line', says)}</span>
+          <span>{says === 'unknown' ? t('shell.waiting.unknown') : t.plural(more ? 'shell.waiting.more' : 'shell.waiting.line', says)}</span>
           <ChevronRight className="waiting-go" strokeWidth={1.75} aria-hidden />
         </a>
       )}

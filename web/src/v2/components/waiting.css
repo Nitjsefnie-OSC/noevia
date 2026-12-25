@@ -4,8 +4,6 @@
 [data-shell="phone"] .waiting-line { min-height: calc(44px + env(safe-area-inset-top, 0px)); padding-top: env(safe-area-inset-top, 0px) }
 /* The line has already kept clear of the camera, so the bar under it needs not. */
 [data-shell="phone"] main:has(.waiting-line) .top[data-mobile] { height: var(--topbar-h); padding-top: 0 }
-/* Code's choices open upwards and fill the page: with the line above they get that much less. */
-main:has(.waiting-line) .code-bottom .code-choices { max-height: max(148px, calc(100dvh - 374px)) }
 .waiting-line > span { min-width: 0 }
 .waiting-mark { flex: none; width: 18px; height: 18px; color: var(--warning) }
 .waiting-go { flex: none; width: 16px; height: 16px; margin-inline-start: auto; color: var(--text-subtle) }

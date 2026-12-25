@@ -51,6 +51,7 @@ const RUNS = [run('w4', 'Collect the opening hours of the three nurseries nearby
       p.on('pageerror', (e) => check(false, `${at}: page error ${e.message}`));
       let lists = { code: CODE, runs: RUNS, status: 200 };
       await p.route(/\/api\/code\/active$/, (r) => r.fulfill(lists.status === 200 ? { json: { tasks: lists.code, total: lists.code.length } } : { status: lists.status, json: { error: 'x' } }));
+      await p.route(/\/api\/code\/tasks$/, (r) => r.fulfill({ json: { tasks: lists.code, total: lists.code.length } }));
       await p.route(/\/api\/agents\/runs\?.*state=needs-input/, (r) => r.fulfill({ json: { runs: lists.runs } }));
       const shot = async (name) => { if (!SHOTS) return; fs.mkdirSync(SHOTS, { recursive: true }); await p.screenshot({ path: path.join(SHOTS, `${at}-${name}.png`) }); };
       const measure = async (what) => {
@@ -78,6 +79,10 @@ const RUNS = [run('w4', 'Collect the opening hours of the three nurseries nearby
       check((await p.locator('[data-waiting-page] button').count()) === 0, `${at}: no answer in the list`);
       check((await p.evaluate(() => document.activeElement?.tagName)) === 'H1', `${at}: the focus is on the page's name`);
       if (phone) { await p.locator('.back-btn').click(); await p.waitForTimeout(200); check((await p.evaluate(() => location.hash)) === '#/agents/tasks', `${at}: Back goes where he was`); }
+      // Code's own list says what waits in Code; the line above it only the rest.
+      await go('#/code', '[data-need="waiting"] [data-task-id]'); await shot('code'); await measure('Code');
+      const list = await p.evaluate(() => ({ rows: document.querySelectorAll('[data-need="waiting"] [data-task-id]').length, seen: !document.querySelector('[data-need="waiting"]').closest('[inert]'), line: document.querySelector('[data-waiting-line]')?.dataset.waitingLine }));
+      check(list.rows === 2 && list.line === (list.seen ? '1' : '3'), `${at}: nothing is said twice in Code (${JSON.stringify(list)})`);
       lists = { code: [CODE[2]], runs: [], status: 200 };
       await go('#/waiting', '.waiting-none'); await shot('none'); await measure('nothing waits');
       await go('#/chat', '.composer'); check((await p.locator('[data-waiting-line]').count()) === 0, `${at}: nothing waits, no line`);

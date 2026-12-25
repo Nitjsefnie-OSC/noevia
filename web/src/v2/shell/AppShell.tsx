@@ -533,7 +533,7 @@ function Shell() {
               </div>
             )}
             {/* Above every page but the list itself. */}
-            {navSurface !== 'waiting' && <Later fallback={null}><WaitingLine /></Later>}
+            {navSurface !== 'waiting' && <Later fallback={null}><WaitingLine codeListed={navSurface === 'code' && (isMobile ? pageSub === '' : menuOpen)} /></Later>}
             {/* A hidden surface's deep link waits for the Agents probe instead of flashing Chat with that link's sub-route. */}
             {activeApp === 'novie-computer'
               ? (healthSettled && health[activeApp] ? <Later><NovieComputer /></Later> : null)

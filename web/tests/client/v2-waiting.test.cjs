@@ -80,7 +80,7 @@ test('the rules: only what waits, the longest first; one run is one thing; a fai
 
 test('the line stands above every page, with one number for both; the list itself has none; a tab says only its own', async () => {
   await shell(world(), {}, async (d) => {
-    for (const hash of ['#/chat', '#/projects', '#/code', '#/agents', '#/diary', '#/make']) {
+    for (const hash of ['#/chat', '#/projects', '#/agents', '#/diary', '#/make']) {
       await d.goTo(hash);
       assert.equal(line(d)?.textContent, '2 things wait for you', hash);
     }
@@ -92,6 +92,22 @@ test('the line stands above every page, with one number for both; the list itsel
     assert.equal(line(d), null);
     assert.deepEqual(items(d), ['code/t1', 'agents/r1']);
     assert.match(d.w.document.title, /^Waiting for you · /);
+  });
+});
+
+test("where Code's own list is on screen the line leaves its tasks to the list; where the list is away it counts them", async () => {
+  await shell(world(), { hash: '#/code' }, async (d) => {
+    assert.match(d.q('[data-rail-list="code"]').textContent, /Waiting for you.*Task t1/);
+    assert.equal(line(d).textContent, '1 more thing waits for you');
+    await d.click(d.q('nav[data-rail-mode="code"] [aria-label="Collapse sidebar"]')); await d.settle(100);
+    assert.equal(line(d).textContent, '2 things wait for you', 'the list is put away');
+  });
+  await shell(world({ runs: [] }), { hash: '#/code' }, async (d) => { assert.equal(line(d), null, 'the list says it all'); });
+  await shell(world({ code: [] }), { hash: '#/code' }, async (d) => { assert.equal(line(d).textContent, '1 thing waits for you', 'not one more: Code has none'); });
+  await shell(world(), { phone: true, hash: '#/code' }, async (d) => {
+    assert.equal(line(d).textContent, '1 more thing waits for you');
+    await d.goTo('#/code/new');
+    assert.equal(line(d).textContent, '2 things wait for you');
   });
 });
 
