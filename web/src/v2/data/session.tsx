@@ -13,6 +13,7 @@ import { StartupMark } from '../shell/StartupMark';
 import { signInWithPasskey } from './passkeys';
 import { setCodeActor } from '../../shared/code/api';
 import { clearChatStreams, signedInAs } from './streaming-state';
+import { forgetUnsaved } from './unsaved-boxes';
 import { readSetupState } from './setup-api';
 import { modeForUser, type WizardMode } from '../lib/setup-core';
 
@@ -266,9 +267,9 @@ export function SessionGate({ signIn, guided, children }: { signIn: (props: Sign
 }
 
 /** Tells the Code request helpers whether this account may start or answer tasks (they refuse to send those for anyone else),
- *  and clears any background chat streams when the signed-in account tree unmounts or switches users. */
+ *  and clears any background chat streams and unsaved words of the project boxes when the signed-in account tree unmounts or switches users. */
 function CodeActor({ admin, userId }: { admin: boolean; userId: string }) {
   useEffect(() => { setCodeActor(admin); return () => setCodeActor(false); }, [admin]);
-  useEffect(() => { signedInAs(userId); return () => clearChatStreams('unmounted'); }, [userId]);
+  useEffect(() => { signedInAs(userId); return () => { clearChatStreams('unmounted'); forgetUnsaved(); }; }, [userId]);
   return null;
 }

@@ -435,9 +435,9 @@ export function ProjectsSurface() {
   }
 
   const title = (
-    <span className="flex items-center gap-1">
-      <Button variant="ghost" size="icon-sm" aria-label={t('projects.home.all')} onClick={() => go('projects')}><ArrowLeft /></Button>
-      {project.name}
+    <span className="flex min-w-0 items-center gap-1">
+      <Button variant="ghost" size="icon-sm" className="shrink-0" aria-label={t('projects.home.all')} onClick={() => go('projects')}><ArrowLeft /></Button>
+      <span className="min-w-0 truncate" title={project.name} data-project-title="">{project.name}</span>
     </span>
   );
 

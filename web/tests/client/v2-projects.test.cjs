@@ -37,6 +37,7 @@ async function withDom(fn, { projects = [project()], onRequest } = {}) {
   Object.assign(global, { window: w, document: w.document, localStorage: w.localStorage, Headers: w.Headers, ResizeObserver: class { observe() {} unobserve() {} disconnect() {} }, IS_REACT_ACT_ENVIRONMENT: true, getComputedStyle: w.getComputedStyle.bind(w), requestAnimationFrame: (f) => setTimeout(f, 0), cancelAnimationFrame: clearTimeout });
   for (const k of domNames) Object.defineProperty(global, k, { value: w[k], configurable: true, writable: true });
   const world = { projects: projects.map((p) => ({ ...p })), requests: [], failNext: new Set() };
+  (await ssr('/src/v2/data/unsaved-boxes.ts')).forgetUnsaved();
   global.fetch = async (input, init = {}) => {
     const u = String(input);
     const method = (init.method || 'GET').toUpperCase();
@@ -693,6 +694,165 @@ test('memory: a line corrected elsewhere is not forgotten unseen; the card says 
 
 // ── 3. Archive and restore ───────────────────────────────────────────────────────────────────
 
+// ── Unsaved words outlive the card, and only there ────────────────────────────────────────────
+
+/** Both cards as one account sees them; `leave` is another page. */
+const boxes = async (d, { user = 'u1', id = 'p1' } = {}) => {
+  const { InstructionsCard, MemoryCard } = await d.load('/src/v2/surfaces/ProjectCards.tsx');
+  const { SessionContext } = await d.load('/src/v2/data/session.tsx');
+  const h = d.React.createElement, kept = await d.load('/src/v2/data/unsaved-boxes.ts');
+  const b = {
+    show: async () => { await d.mount(h(SessionContext.Provider, { value: { user: { id: user } } }, h(d.live(InstructionsCard, id)), h(d.live(MemoryCard, id)))); await d.settle(); },
+    leave: async () => { await d.mount(h('p', null, 'another page')); await d.settle(); },
+    elsewhere: async (memories) => { d.world.projects[0].memories = memories; d.w.dispatchEvent(new d.w.Event('noevia:workspace-changed')); await d.settle(); },
+    pencil: () => d.click(d.q('button[aria-label="Edit memory"]')),
+    memory: () => d.q('textarea[aria-label="Project memory"]') ?? d.qa('textarea')[1],
+    text: () => b.memory()?.value ?? null,
+    instructions: () => d.qa('textarea')[0],
+    says: () => d.q('[data-memory-unsaved]')?.textContent ?? '',
+    kept: (box) => kept.unsavedDraft(user, id, box),
+    /** Whether the browser is told to ask before the page goes. */
+    asks: () => { const e = new d.w.Event('beforeunload', { cancelable: true }); d.w.dispatchEvent(e); return e.defaultPrevented; },
+    write: async (text) => { await b.pencil(); await d.setValue(b.memory(), text); },
+  };
+  await b.show();
+  return b;
+};
+const START = { projects: [project({ instructions: 'Old text', memories: ['One', 'Two'] })] };
+const NOT_SAVED = 'You have changes that are not saved yet.';
+
+test('memory: words he leaves unsaved are there when he comes back, open, and it says that they are not saved', async () => {
+  await withDom(async (d) => {
+    const b = await boxes(d);
+    await b.write('One\nTwo\nHalf a line');
+    assert.equal(b.says(), NOT_SAVED);
+    await b.leave();
+    await b.show();
+    assert.deepEqual([b.text(), b.says()], ['One\nTwo\nHalf a line', NOT_SAVED]);
+    assert.equal(configs(d.world).length, 0, 'nothing was saved on its own');
+    await d.click(d.byText('button', 'Save memory'));
+    await d.settle();
+    assert.deepEqual(d.world.projects[0].memories, ['One', 'Two', 'Half a line']);
+    await b.leave();
+    await b.show();
+    assert.equal(b.text(), null, 'saved: the box stays closed');
+    await b.write('Thrown away');
+    await d.click(d.byText('button', 'Cancel'));
+    await b.leave();
+    await b.show();
+    await b.pencil();
+    assert.equal(b.text(), 'One\nTwo\nHalf a line', 'taken back: it does not return');
+  }, START);
+});
+
+test('memory: another device changed it while his words lay there: other lines are put together, the same line asks', async () => {
+  for (const way of ['while he is away', 'under his eyes']) {
+    await withDom(async (d) => {
+      const b = await boxes(d);
+      const back = async (memories) => { if (way === 'while he is away') await b.leave(); await b.elsewhere(memories); await b.show(); };
+      await b.write('One\nTwo\nMine');
+      await back(['One', 'Two', 'Theirs']);
+      assert.equal(b.text(), 'One\nTwo\nMine', way);
+      await d.click(d.byText('button', 'Save memory'));
+      await d.settle();
+      assert.deepEqual(configs(d.world).at(-1).body.was, { memories: ['One', 'Two'] }, `${way}: what his words started from`);
+      assert.deepEqual(d.world.projects[0].memories, ['One', 'Two', 'Mine', 'Theirs'], `${way}: nobody's line is lost`);
+      await b.write('One\nTwo, mine\nMine\nTheirs');
+      await back(['One', 'Two, theirs', 'Mine', 'Theirs']);
+      await d.click(d.byText('button', 'Save memory'));
+      await d.settle();
+      assert.equal(!!asks(d.q), true, `${way}: asked`);
+      assert.deepEqual(d.world.projects[0].memories, ['One', 'Two, theirs', 'Mine', 'Theirs'], `${way}: and nothing written over`);
+      assert.equal(b.text(), 'One\nTwo, mine\nMine\nTheirs', way);
+    }, START);
+  }
+});
+
+test('memory: a save that goes through after he left closes the box, also for a card he has come back to; words typed meanwhile stay', async () => {
+  for (const back of ['before', 'after']) for (const more of [false, true]) {
+    const save = held(), how = `${back}, ${more}`;
+    await withDom(async (d) => {
+      const b = await boxes(d);
+      await b.write('One\nTwo\nThree');
+      await d.click(d.byText('button', 'Save memory'));
+      await d.settle();
+      if (more) await d.setValue(b.memory(), 'One\nTwo\nThree\nFour');
+      await b.leave();
+      if (back === 'before') await b.show();
+      d.world.projects[0].memories = ['One', 'Two', 'Three'];
+      save.answer(json({ ok: true, memories: ['One', 'Two', 'Three'] }));
+      await d.settle();
+      if (back === 'after') await b.show();
+      assert.equal(b.text(), more ? 'One\nTwo\nThree\nFour' : null, how);
+      assert.deepEqual(b.kept('memory'), more ? { draft: 'One\nTwo\nThree\nFour', base: ['One', 'Two', 'Three'], error: null } : undefined, how);
+    }, { ...START, onRequest: save.onRequest });
+  }
+});
+
+test('memory: a save that fails after he left is said when he comes back, and his words are there', async () => {
+  for (const back of ['before', 'after']) {
+    const save = held();
+    await withDom(async (d) => {
+      const b = await boxes(d);
+      await b.write('One\nTwo\nThree');
+      await d.click(d.byText('button', 'Save memory'));
+      await d.settle();
+      await b.leave();
+      if (back === 'before') await b.show();
+      save.answer(json({ error: 'HTTP 500 /api/x' }, 500));
+      await d.settle();
+      if (back === 'after') await b.show();
+      assert.equal(b.text(), 'One\nTwo\nThree', back);
+      assert.equal(d.qa('[role=alert]').some((e) => /Could not save the memory/.test(e.textContent)), true, back);
+    }, { ...START, onRequest: save.onRequest });
+  }
+});
+
+test('instructions: saved after he left, they are no longer kept as unsaved, whatever another device does next', async () => {
+  const save = held();
+  await withDom(async (d) => {
+    const b = await boxes(d);
+    await d.setValue(b.instructions(), 'Mine');
+    await d.click(d.byText('button', 'Save instructions'));
+    await d.settle();
+    await b.leave();
+    d.world.projects[0].instructions = 'Mine';
+    save.answer(json({ ok: true }));
+    await d.settle();
+    assert.equal(b.kept('instructions'), undefined);
+    assert.equal(b.asks(), false);
+    d.world.projects[0].instructions = 'From elsewhere';
+    d.w.dispatchEvent(new d.w.Event('noevia:workspace-changed'));
+    await d.settle();
+    await b.show();
+    assert.deepEqual([b.instructions().value, !!choice(d.q)], ['From elsewhere', false]);
+  }, { ...START, onRequest: save.onRequest });
+});
+
+test('unsaved words are in the page only: nothing on the device, the browser asks before a reload while there are some, and nobody else sees them', async () => {
+  await withDom(async (d) => {
+    const b = await boxes(d);
+    assert.equal(b.asks(), false);
+    await d.setValue(b.instructions(), 'Private');
+    assert.equal(b.asks(), true);
+    await d.click(d.byText('button', 'Discard'));
+    assert.equal(b.asks(), false, 'taken back');
+    await b.write('Private, too');
+    await b.leave();
+    assert.equal(b.asks(), true, 'also from another page of Noevia');
+    const everything = JSON.stringify([{ ...d.w.localStorage }, { ...d.w.sessionStorage }]);
+    assert.equal(/Private|One/.test(everything), false, everything);
+    const other = await boxes(d, { user: 'u2' });
+    assert.deepEqual([other.instructions().value, other.text()], ['Old text', null], 'another account');
+    await b.leave();
+    await b.show();
+    assert.equal(b.text(), 'Private, too', 'control: still his');
+    await d.click(d.byText('button', 'Save memory'));
+    await d.settle();
+    assert.equal(b.asks(), false, 'saved');
+  }, START);
+});
+
 test('library lists: pinned first then newest, search matches name and description, archived kept apart', async () => {
   const { splitProjects, archivePatch } = await model();
   const list = [
@@ -867,7 +1027,7 @@ test('files card: Add files sends each file, shows progress and the saved state,
     await settle(80);
     assert.deepEqual(sent.map((b) => b.name), ['menu.md', 'plan.txt']);
     assert.equal(Buffer.from(sent[0].dataBase64, 'base64').toString(), 'hello', 'the file body is sent as base64');
-    assert.deepEqual(qa('[aria-label="Project files"] li').map((li) => li.querySelector('.truncate').textContent), ['menu.md', 'plan.txt']);
+    assert.deepEqual(qa('[aria-label="Project files"] li').map((li) => li.querySelector('[data-file-name]').textContent), ['menu.md', 'plan.txt']);
     assert.match(q('[aria-label="Adding files"]').textContent, /Saved/);
     assert.match(q('[data-slot=card]').textContent, /Dismiss/);
   });

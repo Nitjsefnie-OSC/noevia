@@ -12,6 +12,7 @@ import {
 import { cn } from '../lib/utils';
 import { useIsMobile } from '../lib/use-mobile';
 import { SessionContext } from '../data/session';
+import { dropDraft, keepDraft, unsavedDraft, type InstructionsDraft } from '../data/unsaved-boxes';
 import { useWorkspace } from '../data/workspace';
 import { saveInstructions, saveMemories, saveProjectConfig } from '../../shared/api';
 import type { Project } from '../../shared/types';
@@ -40,12 +41,21 @@ export function useProjectSave(firstError: string | null = null) {
   return { busy, error, run, clearError: () => setError(null) };
 }
 
-/** Typing that is not saved yet, by person and project, for as long as the page is open: opening another tab or chat takes the card down, not the words. `base` is the
- *  saved text the typing started from, `sent` the text a save of this page sent off last, `error` why the last try to save failed. */
-interface Unsaved { draft: string; base: string; sent: string | null; error: string | null }
-const unsaved = new Map<string, Unsaved>();
+// Typing that is not saved yet outlives its card: data/unsaved-boxes.ts.
 /** A save can fail after its card is gone and another one stands in its place: every card of that person and project hears of it. */
 const onFailed = new Set<(key: string, message: string) => void>();
+/** The same for a memory that was saved: `sent` is the text of the box that went off, `lines` what the server was given. */
+const onMemorySaved = new Set<(key: string, sent: string, lines: string[]) => void>();
+/** Why a save failed that another card of this box had sent off. */
+function useLateError(key: string): [string | null, (message: string | null) => void] {
+  const [late, setLate] = useState<string | null>(null);
+  useEffect(() => {
+    const hear = (which: string, message: string) => { if (which === key) setLate(message); };
+    onFailed.add(hear);
+    return () => { onFailed.delete(hear); };
+  }, [key]);
+  return [late, setLate];
+}
 /** What the server keeps of instructions, counted as it counts (UTF-16 units). More could be typed but not saved, so the box ends here. */
 const INSTRUCTIONS_MAX = 8000;
 /** The most lines of a project's memory, and the most characters of one, counted the same way. The server cuts the rest, so it is said before. */
@@ -56,7 +66,7 @@ const MEMORY_LINES = 50, MEMORY_LINE = 500;
  * device), `changed` says so until the person has chosen: `keepMine`, or taking the new text with setDraft. `sending` names a text this card is about to save,
  * so that its own save is not taken for somebody else's change.
  */
-function useDraft(saved: string, kept: Unsaved | undefined) {
+function useDraft(saved: string, kept: InstructionsDraft | undefined) {
   const [draft, setDraft] = useState(kept?.draft ?? saved);
   const [base, setBase] = useState(kept?.base ?? saved);
   const sent = useRef<string | null>(kept?.sent ?? null);
@@ -92,18 +102,15 @@ function Instructions({ project }: { project: Project }) {
   useLayoutEffect(() => setLearnt(null), [read]);
   const saved = learnt ?? read;
   const key = `${userId}/${project.id}`;
-  const [kept] = useState(() => unsaved.get(key));
+  const [kept] = useState(() => unsavedDraft(userId, project.id, 'instructions'));
   const { draft, setDraft, base, dirty, changed, keepMine, sent, sending } = useDraft(saved, kept);
   const { busy, error: ownError, run, clearError: clearOwnError } = useProjectSave(kept?.error);
-  const [lateError, setLateError] = useState<string | null>(null);
-  useEffect(() => {
-    const hear = (which: string, message: string) => { if (which === key) setLateError(message); };
-    onFailed.add(hear);
-    return () => { onFailed.delete(hear); };
-  }, [key]);
+  const [lateError, setLateError] = useLateError(key);
   const error = ownError ?? lateError;
   const clearError = () => { clearOwnError(); setLateError(null); };
-  useEffect(() => { if (dirty) unsaved.set(key, { draft, base, sent: sent.current, error }); else unsaved.delete(key); }, [key, dirty, draft, base, error]);
+  useEffect(() => {
+    if (dirty) keepDraft(userId, project.id, 'instructions', { draft, base, sent: sent.current, error }); else dropDraft(userId, project.id, 'instructions');
+  }, [userId, project.id, dirty, draft, base, error]);
   const [justSaved, setJustSaved] = useState(false);
   const [open, setOpen] = useState(dirty);
   const bodyId = useId();
@@ -122,8 +129,8 @@ function Instructions({ project }: { project: Project }) {
         const before = sent.current;
         sending(text);
         // Kept with the words: a card that takes this one's place must know that the text is his own.
-        const mine = unsaved.get(key);
-        if (mine) unsaved.set(key, { ...mine, sent: text });
+        const mine = unsavedDraft(userId, project.id, 'instructions');
+        if (mine) keepDraft(userId, project.id, 'instructions', { ...mine, sent: text });
         let answer = await saveInstructions(project.id, text, base);
         // No change from elsewhere: his own last save, whose answer never came, or a difference nobody can see (spaces at the end, line endings). The server
         // compares every letter, this card does not, so without a second try Save would do nothing and say nothing.
@@ -132,12 +139,14 @@ function Instructions({ project }: { project: Project }) {
         return answer.saved;
       },
       failed: (message) => {
-        const mine = unsaved.get(key);
-        if (mine) unsaved.set(key, { ...mine, error: message });
+        const mine = unsavedDraft(userId, project.id, 'instructions');
+        if (mine) keepDraft(userId, project.id, 'instructions', { ...mine, error: message });
         for (const hear of onFailed) hear(key, message);
       },
     });
     if (done) {
+      // He may have gone to another page before the answer: then no card is left to see that his words are saved.
+      if (unsavedDraft(userId, project.id, 'instructions')?.draft === draft) dropDraft(userId, project.id, 'instructions');
       // Not read again after the save: this card knows what is there now.
       if (readNow.current === read) setLearnt(text);
       setJustSaved(true); leaveActions();
@@ -192,10 +201,11 @@ function Instructions({ project }: { project: Project }) {
               </span>
             </div>
           )}
-          <div ref={changed ? undefined : actions} className={cn('flex items-center justify-between gap-2', phone && 'scroll-mb-4 flex-wrap', (phone || changed) && status === '' && 'sr-only')}>
-            <span role="status" className={cn('text-xs text-fg-subtle', phone && 'w-full')}>{status}</span>
+          <div ref={changed ? undefined : actions} className={cn('flex flex-wrap items-center justify-between gap-2', phone && 'scroll-mb-4', (phone || changed) && status === '' && 'sr-only')}>
+            {/* A line of its own: beside two buttons there is room for one word. */}
+            <span role="status" className={cn('text-xs text-fg-subtle', (phone || status !== '') && 'w-full')}>{status}</span>
             {!changed && (!phone || dirty) && (
-              <span className={cn('flex gap-2', phone && 'w-full flex-wrap justify-end')}>
+              <span className={cn('ml-auto flex flex-wrap justify-end gap-2', phone && 'w-full')}>
                 {dirty && <Button size="sm" variant="ghost" disabled={busy} onClick={() => { setDraft(saved); clearError(); leaveActions(); }}>{t('projects.cards.discard')}</Button>}
                 <Button size="sm" variant="brand" disabled={!dirty || busy} onClick={() => void save()}>{busy ? t('common.saving') : t('projects.cards.saveInstr')}</Button>
               </span>
@@ -218,36 +228,65 @@ function Memory({ project }: { project: Project }) {
   const [learnt, setLearnt] = useState<string[] | null>(null);
   useLayoutEffect(() => setLearnt(null), [read]);
   const memories = learnt ?? project.memories ?? [];
-  const { busy, error, run, clearError } = useProjectSave();
-  const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState('');
+  const userId = useContext(SessionContext)?.user.id ?? '';
+  const key = `${userId}/${project.id}/memory`;
+  // Words he left here unsaved open the box again. Unless they are there by now: then a save went through after he had gone.
+  const [kept] = useState(() => { const left = unsavedDraft(userId, project.id, 'memory'); return left && isDirty(read, left.draft) ? left : undefined; });
+  const { busy, error: ownError, run, clearError: clearOwnError } = useProjectSave(kept?.error);
+  const [lateError, setLateError] = useLateError(key);
+  const error = ownError ?? lateError;
+  const clearError = () => { clearOwnError(); setLateError(null); };
+  const [editing, setEditing] = useState(!!kept);
+  const [draft, setDraft] = useState(kept?.draft ?? '');
   // The list the change is made to: what he had before him, whatever comes in meanwhile.
-  const [base, setBase] = useState<string[]>([]);
+  const [base, setBase] = useState<string[]>(kept?.base ?? []);
+  const dirty = editing && isDirty(memoryText(base), draft);
+  useEffect(() => {
+    if (dirty) keepDraft(userId, project.id, 'memory', { draft, base, error }); else dropDraft(userId, project.id, 'memory');
+  }, [userId, project.id, dirty, draft, base, error]);
   // A line he changed or forgot was changed or forgotten somewhere else, too: this is there now, and nothing was saved.
   const [now, setNow] = useState<string[] | null>(null);
   const [forget, setForget] = useState<{ from: string[]; index: number | 'all' } | null>(null);
   const text = forget && forget.index !== 'all' ? forget.from[forget.index] ?? '' : '';
   const start = () => { setBase(memories); setDraft(memoryText(memories)); setNow(null); clearError(); setEditing(true); };
-  const write = (next: string[], was: string[], fallback: string) => {
-    setNow(null);
-    return run(project.id, {}, fallback, { write: async () => {
+  const write = (next: string[], was: string[], fallback: string, failed?: (message: string) => void) => {
+    setNow(null); clearError();
+    return run(project.id, {}, fallback, { failed, write: async () => {
       const answer = await saveMemories(project.id, next, was);
       setLearnt(answer.saved ? answer.kept : answer.now);
       if (!answer.saved) setNow(answer.now);
       return answer.saved;
     } });
   };
+  const unsavedText = dirty && !now ? t('projects.cards.unsaved') : '';
   const typed = useRef(draft);
   typed.current = draft;
   const lines = parseMemory(draft);
   const long = lines.find((line) => line.length > MEMORY_LINE);
   const over = lines.length > MEMORY_LINES ? t('projects.cards.memTooMany', { count: lines.length, max: MEMORY_LINES })
     : long ? t('projects.cards.memTooLong', { max: MEMORY_LINE, line: `${long.slice(0, 40).trimEnd()}…` }) : '';
+  useEffect(() => {
+    const hear = (which: string, sent: string, saved: string[]) => {
+      if (which !== key) return;
+      // He typed on while it was saved: the box stays, and the next save starts from what this one sent, so that lines from elsewhere aren't taken for ones he forgot.
+      if (typed.current === sent) setEditing(false); else setBase(saved);
+    };
+    onMemorySaved.add(hear);
+    return () => { onMemorySaved.delete(hear); };
+  }, [key]);
   const save = async () => {
-    if (!await write(lines, base, t('projects.cards.memSaveFailed'))) return;
-    if (typed.current === draft) { setEditing(false); return; }
-    // He typed on while it was saved: the box stays, and the next save starts from what this one sent, so that lines from elsewhere aren't taken for ones he forgot.
-    setBase(lines);
+    const left = () => unsavedDraft(userId, project.id, 'memory');
+    const saved = await write(lines, base, t('projects.cards.memSaveFailed'), (message) => {
+      const mine = left();
+      if (mine) keepDraft(userId, project.id, 'memory', { ...mine, error: message });
+      for (const hear of onFailed) hear(key, message);
+    });
+    if (!saved) return;
+    // He may have gone to another page meanwhile, or come back to a new card.
+    const mine = left();
+    if (mine?.draft === draft) dropDraft(userId, project.id, 'memory');
+    else if (mine) keepDraft(userId, project.id, 'memory', { ...mine, base: lines });
+    for (const hear of onMemorySaved) hear(key, draft, lines);
   };
   const confirmForget = async () => {
     const target = forget;
@@ -280,9 +319,10 @@ function Memory({ project }: { project: Project }) {
               </span>
             </div>
           )}
-          <div className="flex justify-end gap-2">
+          <p role="status" data-memory-unsaved="" className={unsavedText ? 'text-xs text-fg-subtle' : 'sr-only'}>{unsavedText}</p>
+          <div className="flex flex-wrap justify-end gap-2">
             <Button size="sm" variant="ghost" disabled={busy} onClick={() => { setEditing(false); setNow(null); clearError(); }}>{t('common.cancel')}</Button>
-            {!now && <Button size="sm" variant="brand" disabled={busy || !!over || !isDirty(memoryText(base), draft)} onClick={() => void save()}>{busy ? t('common.saving') : t('projects.cards.saveMemory')}</Button>}
+            {!now && <Button size="sm" variant="brand" disabled={busy || !!over || !dirty} onClick={() => void save()}>{busy ? t('common.saving') : t('projects.cards.saveMemory')}</Button>}
           </div>
         </>
       ) : (

@@ -33,7 +33,8 @@ function FileLine({ row, onAsk, onView, busy, skill }: { row: FileRow; onAsk: (r
   const words = (prefix?: string) => (
     <>
       {prefix && <span className="sr-only">{prefix} </span>}
-      <span className="truncate" title={row.name}>{row.name}</span>
+      {/* Whole, over more lines if need be: two files can differ in the last letters only ("notes (2).txt"). */}
+      <span className="wrap-anywhere" title={row.name} data-file-name="">{row.name}</span>
       <span className="truncate text-xs text-fg-subtle">{skill && !row.unreadable ? t('projects.files.skillFile') : row.status}</span>
     </>
   );
