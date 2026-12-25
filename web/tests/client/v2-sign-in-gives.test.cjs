@@ -28,6 +28,7 @@ function world(st) {
     if (p === '/api/providers') return st.fail ? json({ error: 'boom' }, 500) : { providers: st.rows ?? LISTED };
     if (p === '/api/providers/status') return { providers: [{ id: 'prov-old', status: 'ready', checkedAt: 1, models: [], chatSource: 'provider:prov-old' }] };
     if (p === '/api/providers/drivers') return { drivers: [] };
+    if (p === '/api/cli-providers' && st.failAccounts) return json({ error: 'boom' }, 502);
     if (p === '/api/cli-providers') return { providers: st.accounts ?? [account('claude'), account('agy'), account('codex')] };
     if (p === '/api/code/harnesses') return { harnesses: st.harnesses ?? [] };
     if (p === '/api/routing-mode' && method === 'PUT') {
@@ -179,12 +180,25 @@ test('a failed request is a failed request, with Try again, on the card and in t
     await picker(d, { chatModel: { choice: { routing: 'manual', source: 'cli:claude-cli', model: 'claude-cli' }, onChoose() {} } });
     assert.ok(d.q('[data-accounts-failed]'));
     assert.equal(d.q('[data-model-gone]'), null, 'a failed list does not say a model is gone');
-    assert.equal(d.q('[data-subscription-signin]'), null, 'nor that the person should sign in');
     assert.equal(d.q('[data-model-unavailable^="signin-none"]'), null, 'nor that an account gives none');
     st.fail = false;
     await d.click(d.q('[data-accounts-failed] button'));
     await d.waitFor(() => d.q('[data-subscription-row="claude-cli"]'), { what: 'the models after Try again' });
     assert.equal(d.q('[data-accounts-failed]'), null);
+  });
+});
+
+test('while nothing about the accounts could be read, the picker does not ask to sign in; once it could, it does for the one that is not', async () => {
+  const st = { fail: true, failAccounts: true, rows: [HOME, row('claude-cli'), row('codex-cli')], accounts: [account('claude'), account('codex'), account('agy', { state: 'signed_out' })] };
+  await withDom(server, { hash: '#/chat', handler: world(st) }, async (d) => {
+    await picker(d, { chatModel: { choice: null, onChoose() {} } });
+    assert.ok(d.q('[data-accounts-failed]'));
+    assert.equal(d.q('[data-subscription-signin]'), null, 'nobody knows who is signed in');
+    st.fail = st.failAccounts = false;
+    await d.click(d.q('[data-accounts-failed] button'));
+    await d.waitFor(() => d.q('[data-subscription-signin]'), { what: 'the row for Gemini' });
+    assert.match(d.q('[data-subscription-signin]').textContent, /Gemini/);
+    assert.doesNotMatch(d.q('[data-subscription-signin]').textContent, /Claude|ChatGPT/);
   });
 });
 
