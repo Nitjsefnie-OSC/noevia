@@ -2,15 +2,16 @@
 // alias is, what the model is offered, what happens when it calls tools anyway, what the program reads, starts, leaves
 // and which hosts it asks for. No real request and no sign-in: the token is made up, and the proxy it gets answers
 // for api.anthropic.com itself and refuses every other host.
-// Needs the binary, so it is skipped without it: deploy/cli-runner/check-claude-turns-pin.sh downloads, checks and runs it.
-import test, { before, after } from "node:test";
+// Needs the binary, so it is skipped without it: deploy/cli-runner/check-claude-turns-pin.sh downloads, checks and runs it
+// in a container without a network, as nobody. Outside such a cage the tests refuse to start the program.
+import test from "node:test";
 import assert from "node:assert/strict";
 import { createServer as http } from "node:http";
 import { createServer as https } from "node:https";
 import { connect } from "node:net";
 import { execFile, execFileSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { networkInterfaces, tmpdir } from "node:os";
 import { basename, dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { runTurn, turnEnv } from "../src/turn-claude.mjs";
@@ -24,14 +25,17 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const list = (dir) => { try { return readdirSync(dir); } catch { return []; } };
 const listening = (server) => new Promise((r) => server.listen(0, "127.0.0.1", () => r(server.address().port)));
 
-let certs;
-before(() => {
-  if (skip) return;
-  certs = mkdtempSync(join(tmpdir(), "claude-turn-cert-"));
-  execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", `/CN=${API}`, "-addext", `subjectAltName=DNS:${API}`,
-    "-keyout", join(certs, "key.pem"), "-out", join(certs, "cert.pem")], { stdio: "ignore" });
-});
-after(() => { if (certs) rmSync(certs, { recursive: true, force: true }); });
+/** The certificate the stand-in answers with (key.pem, cert.pem), made by the script: the cage has no openssl. */
+const certs = process.env.NOEVIA_TEST_CERTS;
+// Before any test, so that nothing can start the program loose.
+if (claude) {
+  const status = readFileSync("/proc/self/status", "utf8");
+  assert.deepEqual(Object.keys(networkInterfaces()).filter((n) => n !== "lo"), [], "not caged: there is a network");
+  assert.match(status, /^NoNewPrivs:\s+1$/m, "not caged: new privileges are possible");
+  assert.match(status, /^CapEff:\s+0+$/m, "not caged: it has capabilities");
+  assert.notEqual(process.getuid(), 0, "not caged: it is root");
+  assert.throws(() => writeFileSync("/caged", ""), { code: "EROFS" }, "not caged: the system can be written");
+}
 
 /** The proxy and the API behind it. `calls`: tool calls the model makes, one per request, before it answers in text.
  * `failing`: `[status, headers, error type]` to answer with instead. */
@@ -106,7 +110,7 @@ function shown(version) {
 }
 
 test("each alias is the model the app names it after", opts, async (t) => {
-  const version = execFileSync(claude, ["--version"], { encoding: "utf8", env: { PATH: "/usr/bin:/bin", HOME: certs, DISABLE_AUTOUPDATER: "1" } }).split(" ")[0];
+  const version = execFileSync(claude, ["--version"], { encoding: "utf8", env: { PATH: "/usr/bin:/bin", HOME: tmpdir(), DISABLE_AUTOUPDATER: "1" } }).split(" ")[0];
   const names = shown(version);
   assert.equal(names.length, 4);
   await Promise.all(names.map(async ([alias, name]) => {
