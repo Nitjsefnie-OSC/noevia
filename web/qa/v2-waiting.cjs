@@ -80,7 +80,7 @@ const RUNS = [run('w4', 'Collect the opening hours of the three nurseries nearby
       check((await p.evaluate(() => document.activeElement?.tagName)) === 'H1', `${at}: the focus is on the page's name`);
       if (phone) { await p.locator('.back-btn').click(); await p.waitForTimeout(200); check((await p.evaluate(() => location.hash)) === '#/agents/tasks', `${at}: Back goes where he was`); }
       // Code's own list says what waits in Code; the line above it only the rest.
-      await go('#/code', '[data-need="waiting"] [data-task-id]'); await shot('code'); await measure('Code');
+      await go('#/code', 'main'); await p.locator('[data-need="waiting"] [data-task-id]').first().waitFor({ state: 'attached', timeout: 10000 }); await p.waitForTimeout(300); await shot('code'); await measure('Code');
       const list = await p.evaluate(() => ({ rows: document.querySelectorAll('[data-need="waiting"] [data-task-id]').length, seen: !document.querySelector('[data-need="waiting"]').closest('[inert]'), line: document.querySelector('[data-waiting-line]')?.dataset.waitingLine }));
       check(list.rows === 2 && list.line === (list.seen ? '1' : '3'), `${at}: nothing is said twice in Code (${JSON.stringify(list)})`);
       lists = { code: [CODE[2]], runs: [], status: 200 };

@@ -138,7 +138,7 @@ test('a row opens the original card with its whole text; answered there, the lin
     assert.equal(d.w.location.hash, '#/code/p1/t1');
     await d.waitFor(() => d.q('[data-question]'), { what: "Code's own question" });
     assert.match(d.q('[data-code-page="task"]').textContent, /npm test/);
-    assert.equal(line(d).textContent, '2 things wait for you');
+    assert.equal(line(d).textContent, '1 more thing waits for you', "Code's list is beside it");
 
     await d.goTo('#/agents/tasks/r1');
     const card = await d.waitFor(() => d.q('[data-run-approval-card]'), { what: "the run's own card" });
