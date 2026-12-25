@@ -5,8 +5,9 @@
 # Provenance step; job-level concurrency is dropped):
 #   - web-qualification
 #   - web-static [WARNING: source workflow does not run on pull_request/push (on: workflow_dispatch)]
+#   - image-inputs [WARNING: source workflow does not run on pull_request/push (on: workflow_dispatch)]
+# Ungated (not emitted; needs edges dropped, needs.<job>.outputs.* in if: read as 'true'): changes
 # DELIBERATELY EXCLUDED (loud):
-#   - changes: not in the keep list
 #   - deploy-tests: not in the keep list
 #   - assembled-release: not in the keep list
 #   - core-server-tests: not in the keep list
@@ -129,7 +130,13 @@ jobs:
         if [ "${{ matrix.shard }}" = 1 ]; then
           run="$run && node --test --test-concurrency=1 tests/server/code-actions-performance.qualification.cjs"
         fi
-        docker run --rm -e DAV_PARSE_WASM_REQUIRED=1 -v "$RUNNER_TEMP/app:/app" -v "$PWD/rs/contracts/features/catalog.json:/rs/contracts/features/catalog.json:ro" -w /app "$NODE_IMAGE" sh -c "$run" 2>&1 | tee "$RUNNER_TEMP/shard.log"
+        # The files from outside web/ and core/ are the ones the Dockerfile's test stage copies, at the same places.
+        docker run --rm -e DAV_PARSE_WASM_REQUIRED=1 -v "$RUNNER_TEMP/app:/app" \
+          -v "$PWD/rs/contracts/features/catalog.json:/rs/contracts/features/catalog.json:ro" \
+          -v "$PWD/rs/contracts/project-memory/together.v1.json:/rs/contracts/project-memory/together.v1.json:ro" \
+          -v "$PWD/rs/crates/server-projects/src/config.rs:/rs/crates/server-projects/src/config.rs:ro" \
+          -v "$PWD/THIRD_PARTY_NOTICES.md:/THIRD_PARTY_NOTICES.md:ro" \
+          -w /app "$NODE_IMAGE" sh -c "$run" 2>&1 | tee "$RUNNER_TEMP/shard.log"
         test "${PIPESTATUS[0]}" = 0
         grep -E '^# (tests|pass|fail|skipped|cancelled)' "$RUNNER_TEMP/shard.log"
   web-static:
@@ -167,3 +174,31 @@ jobs:
       if: success() || failure()
     - run: npm run build
       if: success() || failure()
+  image-inputs:
+    name: Client tests read only what the web image holds
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      with:
+        ref: ${{ inputs.target_ref }}
+        persist-credentials: false
+    - name: Provenance
+      shell: bash
+      run: |
+        set -euo pipefail
+        echo "tested_target_ref=${{ inputs.target_ref }}"
+        checked_out_sha="$(git rev-parse HEAD)"
+        if [[ ! "$checked_out_sha" =~ ^[0-9a-f]{40}$ ]]; then
+          echo "::error::git rev-parse HEAD did not produce a 40-character commit SHA: $checked_out_sha"
+          exit 1
+        fi
+        printf 'checked-out SHA: %s\n' "$checked_out_sha"
+    - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+      with:
+        node-version: 22
+    - name: Client tests read only what the web image holds
+      run: |
+        node --test --test-reporter=tap web/tests/client/test-inputs-in-image.test.cjs | tee "$RUNNER_TEMP/inputs.tap"
+        for n in '# fail 0' '# skipped 0'; do
+          grep -qx "$n" "$RUNNER_TEMP/inputs.tap" || { echo "::error::a client test reads a file the web image lacks, the test shards lack a file the image has, or the check skipped itself (wanted '$n')"; exit 1; }
+        done
