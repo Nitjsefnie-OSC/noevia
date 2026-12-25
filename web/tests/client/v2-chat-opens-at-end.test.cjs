@@ -82,3 +82,11 @@ test('a page of the same height that stands elsewhere: that was him', async () =
     assert.equal(p.at.top, 82281);
   });
 });
+
+test('the same height, and he stands 40 px further up, still near the end: that was him too, he stays there', async () => {
+  await withDom(server, { role: 'member', hash: '#/chat/c1', handler }, async (d) => {
+    const p = await open(d); await p.grew(); await p.scrolled();
+    p.at.top = 82441; await p.scrolled();
+    assert.equal(p.at.top, 82441);
+  });
+});
