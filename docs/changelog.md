@@ -8,7 +8,9 @@ prior to this cleanup can still contain the earlier text.
 
 ## Unreleased
 
-What is typed into a project's instructions or memory and not saved yet stays: the memory box opens again with the words after a visit to another page, and both boxes after a reload. Until they are saved, taken back or the project is deleted, they are kept on this device for this account, never for a project that uses the Diary's folder; a sign-out takes them away. "You have changes that are not saved yet." has a line of its own, a long project name ends with "…", and a file's name is shown whole.
+What is typed into a project's memory and not saved yet is no longer lost on a visit to another page: the box opens again with the words, as the instructions' box did already. They are kept in the open page only, not on the device, so the browser asks before a reload where it can. "You have changes that are not saved yet." has a line of its own, a long project name ends with "…", and a file's name is shown whole.
+
+On an iPhone the bottom bar goes while the keyboard is open, as it was meant to. Safari shrinks `innerHeight` together with the visible part while the keyboard opens and sends no second resize, so the page never knew about the keyboard: the bar stayed above it, and in Chat not one line of the talk was left in view. The page now goes by its own height; Android, where the page itself gets shorter, is recognised too. While a phone's keyboard is open the chat's memory line is gone as well, or is one line when the memory is full. A chat that stood at its end stays there when the keyboard opens.
 
 Speaking into Novie's box (off unless `NOEVIA_NOVIE_HEAR=1`): in her open chat a microphone stands in the empty box. What is said goes to a listening service on your own machine and comes back as text in the box, to read and send yourself. Two minutes at most; nothing of it is stored or logged. The microphone stays forbidden on every page but that one account's. Setup: [novie-tab.md](novie-tab.md).
 
@@ -27,6 +29,8 @@ A reply keeps its note (such as “Thinking reached its budget, …”) and the 
 The Diary folder is never copied into a project. A storage folder linked to a project can be, or hold, the folder the Diary lives in; a refresh now leaves that folder out and says so, so its text no longer reaches the project's chats. Copies made earlier go when the server starts, and when another Diary folder is chosen, with their stored text and index entries. The files in the storage stay as they are. Where the Diary has no folder of its own (S3, or a Diary at the top of the storage), linked folders are not copied into projects at all, and the refresh says how to change that. Settings says so before such a storage is saved.
 
 Novie's computer: **Take over** and **Give back** (off unless `NOEVIA_NOVIE_SCREEN_HAND_PORT` is set). The person who may watch can use her desktop by touch, mouse and keyboard. A small program on her computer (`rs/bins/novie-hand`) checks the passkey itself and takes it back after 5 minutes without a touch, when the connection breaks, or after an hour; the web server holds no password for it. Closed while the account's Diary lock is on. Nothing typed is stored or logged.
+
+On an iPhone a sheet from the bottom stands above the open keyboard. “Find a model” went under it, with the field he was typing in: Safari doesn't shorten the page for the keyboard, and the sheet stood on the page's bottom. All sheets stand on the bottom of what is visible now.
 
 Keys without an end date: a new app access key or Hermes phone app key never expires unless you choose a number of days, and an existing key has a “Never expires” switch in its row (`PATCH /api/admin/service-tokens/<id>`). The key, its name and its rights stay the same. A revoked or ended key cannot be switched back on, and each change is in the audit log. No database change.
 

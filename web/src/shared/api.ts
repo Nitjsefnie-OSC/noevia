@@ -24,7 +24,7 @@ import type {
 import type { PublicKeyCredentialCreationOptionsJSON, PublicKeyCredentialRequestOptionsJSON } from '@simplewebauthn/browser';
 import { cached, invalidateCached, clearRequestCache } from './request-cache';
 import { AUTO_ROLES_KEY, INSTALLED_MODELS_KEY, MODEL_READ_TTL_MS, REASONING_KEY_PREFIX, REASONING_TTL_MS, invalidateModelReads, invalidateReasoningSettings, isModelWritePath, isReasoningWritePath } from './model-reads';
-import { clearDeviceState, dropProjectDrafts } from './account-device-state';
+import { clearDeviceState } from './account-device-state';
 import { accountBlockReason, accountChangedElsewhere } from './account-session';
 import { t } from './i18n';
 import { rememberSystemModels } from './model-system';
@@ -508,7 +508,7 @@ export function createProject(body: {
 export function deleteProject(projectId: string): Promise<{ ok: true }> {
   return apiFetch(`/api/projects/${encodeURIComponent(projectId)}`, { method: 'DELETE' })
     .then((r) => settleWrite(r, `delete failed: ${r.status}`))
-    .then(() => { dropProjectDrafts(projectId); return { ok: true } as const; });
+    .then(() => ({ ok: true } as const));
 }
 
 export function saveProjectConfig(

@@ -12,9 +12,9 @@ import {
 import { cn } from '../lib/utils';
 import { useIsMobile } from '../lib/use-mobile';
 import { SessionContext } from '../data/session';
+import { dropDraft, keepDraft, unsavedDraft, type InstructionsDraft } from '../data/unsaved-boxes';
 import { useWorkspace } from '../data/workspace';
 import { saveInstructions, saveMemories, saveProjectConfig } from '../../shared/api';
-import { dropDraft, keepDraft, ofTheDiary, unsavedDraft, type InstructionsDraft } from '../../shared/project-drafts';
 import type { Project } from '../../shared/types';
 import '../i18n/common';
 import '../i18n/projects';
@@ -41,7 +41,7 @@ export function useProjectSave(firstError: string | null = null) {
   return { busy, error, run, clearError: () => setError(null) };
 }
 
-// Typing that is not saved yet outlives its card, and a reload: shared/project-drafts.ts.
+// Typing that is not saved yet outlives its card: data/unsaved-boxes.ts.
 /** A save can fail after its card is gone and another one stands in its place: every card of that person and project hears of it. */
 const onFailed = new Set<(key: string, message: string) => void>();
 /** The same for a memory that was saved: `sent` is the text of the box that went off, `lines` what the server was given. */
@@ -103,15 +103,14 @@ function Instructions({ project }: { project: Project }) {
   const saved = learnt ?? read;
   const key = `${userId}/${project.id}`;
   const [kept] = useState(() => unsavedDraft(userId, project.id, 'instructions'));
-  const diary = ofTheDiary(project);
   const { draft, setDraft, base, dirty, changed, keepMine, sent, sending } = useDraft(saved, kept);
   const { busy, error: ownError, run, clearError: clearOwnError } = useProjectSave(kept?.error);
   const [lateError, setLateError] = useLateError(key);
   const error = ownError ?? lateError;
   const clearError = () => { clearOwnError(); setLateError(null); };
   useEffect(() => {
-    if (dirty) keepDraft(userId, project.id, 'instructions', { draft, base, sent: sent.current, error }, diary); else dropDraft(userId, project.id, 'instructions');
-  }, [userId, project.id, diary, dirty, draft, base, error]);
+    if (dirty) keepDraft(userId, project.id, 'instructions', { draft, base, sent: sent.current, error }); else dropDraft(userId, project.id, 'instructions');
+  }, [userId, project.id, dirty, draft, base, error]);
   const [justSaved, setJustSaved] = useState(false);
   const [open, setOpen] = useState(dirty);
   const bodyId = useId();
@@ -131,7 +130,7 @@ function Instructions({ project }: { project: Project }) {
         sending(text);
         // Kept with the words: a card that takes this one's place must know that the text is his own.
         const mine = unsavedDraft(userId, project.id, 'instructions');
-        if (mine) keepDraft(userId, project.id, 'instructions', { ...mine, sent: text }, diary);
+        if (mine) keepDraft(userId, project.id, 'instructions', { ...mine, sent: text });
         let answer = await saveInstructions(project.id, text, base);
         // No change from elsewhere: his own last save, whose answer never came, or a difference nobody can see (spaces at the end, line endings). The server
         // compares every letter, this card does not, so without a second try Save would do nothing and say nothing.
@@ -141,11 +140,13 @@ function Instructions({ project }: { project: Project }) {
       },
       failed: (message) => {
         const mine = unsavedDraft(userId, project.id, 'instructions');
-        if (mine) keepDraft(userId, project.id, 'instructions', { ...mine, error: message }, diary);
+        if (mine) keepDraft(userId, project.id, 'instructions', { ...mine, error: message });
         for (const hear of onFailed) hear(key, message);
       },
     });
     if (done) {
+      // He may have gone to another page before the answer: then no card is left to see that his words are saved.
+      if (unsavedDraft(userId, project.id, 'instructions')?.draft === draft) dropDraft(userId, project.id, 'instructions');
       // Not read again after the save: this card knows what is there now.
       if (readNow.current === read) setLearnt(text);
       setJustSaved(true); leaveActions();
@@ -229,7 +230,6 @@ function Memory({ project }: { project: Project }) {
   const memories = learnt ?? project.memories ?? [];
   const userId = useContext(SessionContext)?.user.id ?? '';
   const key = `${userId}/${project.id}/memory`;
-  const diary = ofTheDiary(project);
   // Words he left here unsaved open the box again. Unless they are there by now: then a save went through after he had gone.
   const [kept] = useState(() => { const left = unsavedDraft(userId, project.id, 'memory'); return left && isDirty(read, left.draft) ? left : undefined; });
   const { busy, error: ownError, run, clearError: clearOwnError } = useProjectSave(kept?.error);
@@ -242,8 +242,8 @@ function Memory({ project }: { project: Project }) {
   const [base, setBase] = useState<string[]>(kept?.base ?? []);
   const dirty = editing && isDirty(memoryText(base), draft);
   useEffect(() => {
-    if (dirty) keepDraft(userId, project.id, 'memory', { draft, base, error }, diary); else dropDraft(userId, project.id, 'memory');
-  }, [userId, project.id, diary, dirty, draft, base, error]);
+    if (dirty) keepDraft(userId, project.id, 'memory', { draft, base, error }); else dropDraft(userId, project.id, 'memory');
+  }, [userId, project.id, dirty, draft, base, error]);
   // A line he changed or forgot was changed or forgotten somewhere else, too: this is there now, and nothing was saved.
   const [now, setNow] = useState<string[] | null>(null);
   const [forget, setForget] = useState<{ from: string[]; index: number | 'all' } | null>(null);
@@ -277,14 +277,14 @@ function Memory({ project }: { project: Project }) {
     const left = () => unsavedDraft(userId, project.id, 'memory');
     const saved = await write(lines, base, t('projects.cards.memSaveFailed'), (message) => {
       const mine = left();
-      if (mine) keepDraft(userId, project.id, 'memory', { ...mine, error: message }, diary);
+      if (mine) keepDraft(userId, project.id, 'memory', { ...mine, error: message });
       for (const hear of onFailed) hear(key, message);
     });
     if (!saved) return;
     // He may have gone to another page meanwhile, or come back to a new card.
     const mine = left();
     if (mine?.draft === draft) dropDraft(userId, project.id, 'memory');
-    else if (mine) keepDraft(userId, project.id, 'memory', { ...mine, base: lines }, diary);
+    else if (mine) keepDraft(userId, project.id, 'memory', { ...mine, base: lines });
     for (const hear of onMemorySaved) hear(key, draft, lines);
   };
   const confirmForget = async () => {

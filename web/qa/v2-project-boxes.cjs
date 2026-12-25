@@ -3,7 +3,7 @@
 //   - "not saved yet" has a line of its own on a computer, in two languages, and no button leaves the card;
 //   - a very long project name ends with "…" in the bar;
 //   - two files whose names differ in the last letters only can be told apart;
-//   - unsaved words of both boxes are there after a reload.
+//   - unsaved words of both boxes are there after another page; the browser asks before a reload, and only while there are some.
 //   npm run build && QA_SHOTS=<dir> node qa/v2-project-boxes.cjs
 'use strict';
 const path = require('node:path');
@@ -29,7 +29,8 @@ async function sizes(browser, { name, locale = 'en-GB', ...opts }) {
     const p = await ctx.newPage();
     const shot = async (what) => { if (SHOTS) { fs.mkdirSync(SHOTS, { recursive: true }); await p.screenshot({ path: path.join(SHOTS, `${name}-${what}.png`) }); } };
     p.on('pageerror', (e) => check(false, `${name}: page error ${e.message}`));
-    p.on('dialog', (d) => { check(false, `${name}: a browser question`); void d.accept(); });
+    const asked = [];
+    p.on('dialog', (d) => { asked.push(d.type()); void d.accept(); });
     const box = p.locator('[data-project-instructions] textarea');
     const ready = async () => { await p.locator('[data-project-instructions]').waitFor({ timeout: 15000 }); await p.waitForTimeout(600); };
     await p.goto(`${BASE}/ui-v2.html#/projects/proj-qa1`);
@@ -65,12 +66,21 @@ async function sizes(browser, { name, locale = 'en-GB', ...opts }) {
     await p.locator('[data-project-instructions]').scrollIntoViewIfNeeded();
     await shot('unsaved');
 
-    await p.reload();
+    await p.evaluate(() => { location.hash = '#/projects'; });
+    await p.locator('[data-project-card]').first().waitFor();
+    await p.evaluate(() => { location.hash = '#/projects/proj-qa1'; });
     await ready();
-    check(await box.inputValue() === 'New words' && await memory.inputValue() === 'One\nTwo\nThree', `${name}: after a reload both boxes have his words`);
+    check(await box.inputValue() === 'New words' && await memory.inputValue() === 'One\nTwo\nThree', `${name}: after another page both boxes have his words`);
     check((await facts()).every((s) => s.text), `${name}: and say that they are not saved`);
     await memory.scrollIntoViewIfNeeded();
-    await shot('after-reload');
+    await shot('back');
+    check(await p.evaluate(() => !/New words|Three/.test(JSON.stringify([{ ...localStorage }, { ...sessionStorage }]))), `${name}: nothing of it is on the device`);
+    await p.reload();
+    await ready();
+    check(asked.join() === 'beforeunload', `${name}: the browser asks before a reload`, asked);
+    await p.reload();
+    await ready();
+    check(asked.length === 1, `${name}: and doesn't when there is nothing to lose`, asked);
     check(await p.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1), `${name}: nothing sideways`);
   } catch (e) { check(false, `${name}: ${String(e.message).split('\n')[0]}`); } finally { await ctx.close(); }
 }

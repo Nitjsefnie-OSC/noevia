@@ -17,7 +17,7 @@ let bundle;
 async function mount(t, { logout }) {
   bundle ??= build({
     stdin: {
-      contents: `import {act} from 'react'; import {createRoot} from 'react-dom/client'; import {SessionGate, useSession} from './src/v2/data/session';
+      contents: `import {act} from 'react'; import {createRoot} from 'react-dom/client'; import {SessionGate, useSession} from './src/v2/data/session'; export {keepDraft, unsavedDraft} from './src/v2/data/unsaved-boxes';
         const root=createRoot(document.getElementById('root'));
         let props=null, session=null;
         function Probe(){ session=useSession(); return <div id="app">app</div>; }
@@ -51,7 +51,7 @@ async function mount(t, { logout }) {
   };
   w.eval(code);
   t.after(async () => { await w.SignOutFixture.close(); w.close(); });
-  return { w, logouts, render: w.SignOutFixture.render, signOut: w.SignOutFixture.signOut };
+  return { w, logouts, boxes: w.SignOutFixture, render: w.SignOutFixture.render, signOut: w.SignOutFixture.signOut };
 }
 
 const appShown = (w) => w.document.getElementById('app') !== null;
@@ -81,4 +81,14 @@ test('a successful logout signs out without an error', async (t) => {
   await fx.render();
   assert.equal(await fx.signOut(), null);
   assert.equal(appShown(fx.w), false, 'the app stayed on screen after a successful sign-out');
+});
+
+test('unsaved words of a project’s boxes stay when a logout fails, and go with the sign-out', async (t) => {
+  const fx = await mount(t, { logout: [{ status: 503, body: { error: 'Try again.' } }] });
+  await fx.render();
+  fx.boxes.keepDraft(A.id, 'p1', 'memory', { draft: 'Private', base: [], error: null });
+  assert.ok(await fx.signOut(), 'the first logout should fail');
+  assert.equal(fx.boxes.unsavedDraft(A.id, 'p1', 'memory')?.draft, 'Private');
+  assert.equal(await fx.signOut(), null);
+  assert.equal(fx.boxes.unsavedDraft(A.id, 'p1', 'memory'), undefined);
 });
