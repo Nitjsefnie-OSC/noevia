@@ -36,8 +36,8 @@ export function useHeldPlace(scroll: RefObject<HTMLElement | null>): HeldPlace {
     const view = el.getBoundingClientRect().top, lines = [...el.querySelectorAll(`[${LINE}]`)], first = firstInView(lines, view);
     const found: Mark[] = lines.slice(first, first + FEW).map((node) => ({ node, id: node.getAttribute(LINE), text: node.textContent ?? '', at: placeIn(el, node) }));
     // A long answer can grow in its middle, above what he reads of it: then its paragraph counts, not its beginning.
-    let node = lines[first];
-    for (let inner = node; inner; inner = [...inner.children].find((c) => BLOCKS.has(c.tagName) && c.getBoundingClientRect().height > 0 && c.getBoundingClientRect().bottom > view)) node = inner;
+    let node: Element | undefined = lines[first];
+    for (let inner: Element | undefined = node; inner; inner = [...inner.children].find((c) => BLOCKS.has(c.tagName) && c.getBoundingClientRect().height > 0 && c.getBoundingClientRect().bottom > view)) node = inner;
     if (node && node !== lines[first]) found.unshift({ node, id: null, text: '', at: placeIn(el, node) });
     // A last hold, when all of it is drawn anew: the line before.
     if (first > 0 && first < lines.length) found.push({ node: lines[first - 1]!, id: null, text: '', at: placeIn(el, lines[first - 1]!) });
