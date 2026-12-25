@@ -92,7 +92,7 @@ export function useWaiting(): Waiting {
   // Without the switches nothing was asked at all, which looks like "off" and is not.
   const { failed: noSwitches } = useFeature('agents');
   return useMemo(() => ({
-    code: { items: codeWaits(code.tasks), failed: code.error !== null, locked: code.paused, cut: code.total > code.tasks.length, loaded: code.loaded },
+    code: { items: codeWaits(code.waits), failed: code.error !== null, locked: code.paused, cut: code.total > code.tasks.length, loaded: code.loaded },
     agents: { items: agentWaits(agents.runs), failed: agents.failed || noAnswer || noSwitches, locked: agents.locked, cut: agents.runs.length >= MOST, loaded: available ? agents.loaded : settled },
     codeCut: code.total > code.tasks.length ? { shown: code.tasks.length, total: code.total } : null,
     refresh: () => {

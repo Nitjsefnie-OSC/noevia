@@ -226,6 +226,7 @@ test('the switches could not be read: neither place was asked, and that is said;
     assert.equal(page(d).querySelector('[role="alert"]'), null);
     // And in the middle of it: what was there stays, but is not counted.
     w.switches = down;
+    (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache();
     await d.act(async () => { d.w.dispatchEvent(new d.w.Event('noevia:features-changed')); }); await d.settle(300);
     assert.deepEqual(items(d), ['code/t1', 'agents/r1']);
     assert.match(page(d).textContent, /Agents: couldn't be read just now\. What is listed from there may be out of date/);
@@ -316,7 +317,7 @@ test('each account is asked only for what it has: a member only for agents, and 
 });
 
 test('where the tab is Novie the list uses the name of her menu, never hers, and the menu shows the same number', async () => {
-  await shell(world({ flags: { codeHarness: true, agents: true, novieTab: true } }), { hash: '#/agents' }, async (d) => {
+  await shell(world({ flags: { codeHarness: true, agents: true, novieTab: true } }), { hash: '#/agents/tasks' }, async (d) => {
     const earlier = await d.waitFor(() => d.byText('nav[data-rail-mode="agents"] button', 'Earlier tasks'), { what: 'the row' });
     assert.equal(earlier.querySelector('.badge').textContent, '1');
     await d.goTo('#/waiting');

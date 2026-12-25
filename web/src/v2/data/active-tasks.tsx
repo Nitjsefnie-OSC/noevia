@@ -13,7 +13,10 @@ import { t } from '../i18n';
 // the server has an agent runner, scheduler and briefing service.
 
 interface ActiveTasksState {
+  /** As the server has them. A page with a task's own card shows these: the card itself knows what became of its question. */
   tasks: ActiveTask[];
+  /** Those that wait for him, without the ones he has just answered: for the line, the list and the counts. */
+  waits: ActiveTask[];
   total: number;
   /** Tasks that wait for the person's decision, as far as they were read just now. */
   needsYou: number;
@@ -123,9 +126,8 @@ export function ActiveTasksProvider({ children }: { children: ReactNode }) {
 
   const value = useMemo<ActiveTasksState>(
     () => {
-      const shown = applyAnswered(tasks, answers, Date.now());
-      // One he has just stopped is gone from the number too, or the list would look cut.
-      return { tasks: shown, total: total - (tasks.length - shown.length), needsYou: error ? 0 : shown.filter((x) => x.status === 'waiting_approval').length, error, restricted, paused, loaded, refresh };
+      const waits = applyAnswered(tasks, answers, Date.now()).filter((x) => x.status === 'waiting_approval');
+      return { tasks, total, waits, needsYou: error ? 0 : waits.length, error, restricted, paused, loaded, refresh };
     },
     [tasks, answers, total, error, restricted, paused, loaded, refresh],
   );
