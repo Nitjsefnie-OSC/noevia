@@ -74,9 +74,13 @@ pub const BIND_ENV: &str = "NOEVIA_HERMES_DIARY_BIND";
 /// Explicit operator opt-in (`^1$` only) to allow loopback/Docker-bridge CIDRs or loopback bind.
 pub const ALLOW_LOOPBACK_ENV: &str = "NOEVIA_HERMES_DIARY_ALLOW_LOOPBACK";
 
+mod chat_record;
+pub(crate) use chat_record::start_records;
+pub use chat_record::{chats_never_read_diary, MAX_RECORDED_CHATS};
 mod novie_switch;
 pub use novie_switch::{
-    pickup_message, proof_message, CALLER_HEADER, PROOF_HEADER, PROOF_WINDOW_MS, SWITCH_SESSION_ID,
+    pickup_message, proof_message, proof_message_v2, CALLER_HEADER, CHAT_ID_HEADER, PROOF_HEADER,
+    PROOF_WINDOW_MS, SWITCH_SESSION_ID,
 };
 
 pub const OWNER_PREFIX: &str = "/api/diary/hermes-bridge";
@@ -1281,6 +1285,15 @@ impl LoadedTaintStore {
         }
     }
 
+    /// The last Diary read this file knows of, cleared entries included; 0 if none.
+    fn last_read_at_ms(&self) -> i64 {
+        let tokens = self.tokens.values().map(|t| t.last_read_at_ms);
+        let lineages = self.session_lineages.values().map(|l| l.last_read_at_ms);
+        tokens
+            .chain(lineages)
+            .fold(self.account_taint.last_read_at_ms, i64::max)
+    }
+
     fn has_any_active_taint(&self) -> bool {
         self.account_taint.tainted
             || self.tokens.values().any(|t| t.tainted)
@@ -1518,6 +1531,9 @@ pub struct AuditEntry {
     /// Optional active taint scope mode (`"account"` or `"token"`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub taint_scope_mode: Option<String>,
+    /// On a Diary read: whether it came with a signed chat number. Never the number.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_number_came: Option<bool>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -2296,6 +2312,7 @@ pub fn record_refusal_audit(
             lineage_hash_prefix,
             caller: None,
             taint_scope_mode: Some(mode.as_str().to_owned()),
+            chat_number_came: None,
         },
     );
 }
@@ -2358,6 +2375,7 @@ fn record_audit(app: &App, mut entry: AuditEntry) {
         entry.lineage_hash_prefix = None;
         entry.taint_scope_mode = None;
         entry.caller = None;
+        entry.chat_number_came = None;
     }
     let user_id = entry.user_id.clone();
     let source_ip = entry.source_ip.clone();
@@ -3281,6 +3299,8 @@ fn load_persisted_taint_store(
 /// - In `Token` mode: always writes v4 atomically (one-way migration), keyed by 32-hex `token_id`
 ///   plus additive SHA-256 `sessionLineages`, failing closed (`507 taint_store_full`) if full.
 ///
+/// The record of chats that read ([`chat_record`]) is written after it, under the same lock.
+///
 /// Never overwrites a corrupt taint file (`500 taint_store_corrupt`), and records nothing for a grant
 /// that ended while its read was running: that read returns nothing, and its lock would pause the
 /// owner's jobs again after they turned the switch off.
@@ -3288,11 +3308,16 @@ async fn record_tenant_taint(
     app: &Arc<App>,
     payload: &GrantPayload,
     token_hash: [u8; 32],
-    data_dir: PathBuf,
     token_id: String,
     label_snapshot: String,
+    chat_id: Option<String>,
     now_ms: i64,
 ) -> Result<(), (StatusCode, &'static str)> {
+    let data_dir = app
+        .config
+        .data_dir
+        .clone()
+        .ok_or((StatusCode::SERVICE_UNAVAILABLE, "diary_unavailable"))?;
     let (app_io, payload) = (Arc::clone(app), payload.clone());
     let (user_id, grant_id, hermes_session_id) = (
         payload.uid.clone(),
@@ -3302,7 +3327,7 @@ async fn record_tenant_taint(
     let state = Arc::clone(&app.hermes_diary_bridge);
     let mode = state.scope_mode();
     let min_wait_ms = state.min_clear_wait_ms();
-    let res: Result<Option<AuditEntry>, (StatusCode, &'static str)> =
+    let res: Result<(Option<AuditEntry>, bool), (StatusCode, &'static str)> =
         tokio::task::spawn_blocking(move || {
             if !is_safe_ascii_id(&user_id) || !is_safe_ascii_id(&token_id) {
                 return Err((StatusCode::BAD_REQUEST, "invalid_credential"));
@@ -3332,6 +3357,7 @@ async fn record_tenant_taint(
                     .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "state_unavailable"))?;
                 guard.tainted_stores.get(&user_id).cloned()
             };
+            let read_before_ms = existing_disk.as_ref().map_or(0, |s| s.last_read_at_ms());
             let mut store = existing_disk
                 .or(existing_ram)
                 .unwrap_or_else(LoadedTaintStore::empty);
@@ -3446,6 +3472,16 @@ async fn record_tenant_taint(
             write_taint_file(&data_dir, &user_id, mode, &bytes)
                 .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "taint_persist_failed"))?;
 
+            let chat_recorded = chat_record::record_read(
+                &data_dir,
+                &user_id,
+                mode,
+                chat_id.as_deref(),
+                read_before_ms,
+                store.last_read_at_ms(),
+            )
+            .is_ok();
+
             // 3. Commit to RAM only after durable disk write succeeded.
             let mut guard = state
                 .inner
@@ -3475,8 +3511,9 @@ async fn record_tenant_taint(
                 lineage_hash_prefix: lineage_hash.map(|h| h.chars().take(12).collect()),
                 caller: None,
                 taint_scope_mode: Some(mode.as_str().to_owned()),
+                chat_number_came: None,
             });
-            Ok(migration_audit)
+            Ok((migration_audit, chat_recorded))
         })
         .await
         .unwrap_or(Err((
@@ -3484,11 +3521,15 @@ async fn record_tenant_taint(
             "taint_persist_failed",
         )));
     match res {
-        Ok(migration_audit) => {
+        Ok((migration_audit, chat_recorded)) => {
             if let Some(entry) = migration_audit {
                 record_audit(app, entry);
             }
-            Ok(())
+            if chat_recorded {
+                Ok(())
+            } else {
+                Err((StatusCode::INTERNAL_SERVER_ERROR, "chat_record_failed"))
+            }
         }
         Err(e) => Err(e),
     }
@@ -3971,6 +4012,7 @@ async fn owner_unlock(
                 lineage_hash_prefix: None,
                 caller: None,
                 taint_scope_mode: Some(scope_mode.as_str().to_owned()),
+                chat_number_came: None,
             },
         );
     }
@@ -4002,6 +4044,7 @@ async fn owner_unlock(
             lineage_hash_prefix: Some(hash_session_lineage(sid).chars().take(12).collect()),
             caller: None,
             taint_scope_mode: Some(scope_mode.as_str().to_owned()),
+            chat_number_came: None,
         },
     );
 
@@ -4159,6 +4202,7 @@ async fn owner_revoke(
                 lineage_hash_prefix: Some(hash_session_lineage(sid).chars().take(12).collect()),
                 caller: None,
                 taint_scope_mode: None,
+                chat_number_came: None,
             },
         );
     }
@@ -4470,6 +4514,7 @@ async fn owner_clear_taint(
                 lineage_hash_prefix: None,
                 caller: None,
                 taint_scope_mode: Some(mode.as_str().to_owned()),
+                chat_number_came: None,
             },
         );
         return no_store_json(
@@ -4721,6 +4766,7 @@ async fn owner_clear_taint(
                     lineage_hash_prefix: None,
                     caller: None,
                     taint_scope_mode: Some(mode.as_str().to_owned()),
+                    chat_number_came: None,
                 },
             );
             no_store_json(
@@ -4756,6 +4802,7 @@ async fn owner_clear_taint(
                     lineage_hash_prefix: None,
                     caller: None,
                     taint_scope_mode: Some(mode.as_str().to_owned()),
+                    chat_number_came: None,
                 },
             );
             if let Some(min_clear_at_ms) = floor_opt {
@@ -4986,6 +5033,7 @@ async fn owner_decide_fact(
             lineage_hash_prefix: None,
             caller: None,
             taint_scope_mode: None,
+            chat_number_came: None,
         },
     );
 
@@ -5353,6 +5401,7 @@ async fn serve_internal(
                     lineage_hash_prefix: None,
                     caller: caller.clone(),
                     taint_scope_mode: None,
+                    chat_number_came: None,
                 },
             );
         }
@@ -5568,6 +5617,7 @@ async fn serve_internal(
     // FIRST — BEFORE session_mismatch / lease checks so revoked grants are immediately refused (F3).
     let token_hash = sha256_bytes(token.as_bytes());
     let is_quota_op = !matches!(op, Op::SessionPolicy);
+    let mut chat_id: Option<String> = None;
     let persistent_grant = if payload.persistent() {
         let refuse = |reason: &'static str| {
             deny(
@@ -5597,10 +5647,11 @@ async fn serve_internal(
                         Ok(b) => b,
                         Err(r) => return *r,
                     };
-                    if let Err(reason) =
-                        novie_switch::check_proof(app, &grant, &parts, &bytes, token, now_ms)
-                    {
-                        return novie_switch::with_server_time(refuse(reason));
+                    match novie_switch::check_proof(app, &grant, &parts, &bytes, token, now_ms) {
+                        Ok(signed) => chat_id = signed,
+                        Err(reason) => {
+                            return novie_switch::with_server_time(refuse(reason));
+                        }
                     }
                     body = Body::from(bytes);
                 }
@@ -6026,6 +6077,7 @@ async fn serve_internal(
                     lineage_hash_prefix: None,
                     caller: caller.clone(),
                     taint_scope_mode: None,
+                    chat_number_came: None,
                 },
             );
             return no_store_json(
@@ -6097,9 +6149,9 @@ async fn serve_internal(
                 app,
                 &payload,
                 token_hash,
-                data_dir.clone(),
                 svc_info.token_id.clone(),
                 svc_info.name.clone(),
+                chat_id.clone(),
                 now_ms,
             )
             .await
@@ -6141,6 +6193,7 @@ async fn serve_internal(
                     taint_scope_mode: Some(
                         app.hermes_diary_bridge.scope_mode().as_str().to_owned(),
                     ),
+                    chat_number_came: Some(chat_id.is_some()),
                 },
             );
             return no_store_json(
@@ -6251,6 +6304,7 @@ async fn serve_internal(
                     lineage_hash_prefix: None,
                     caller: caller.clone(),
                     taint_scope_mode: None,
+                    chat_number_came: None,
                 },
             );
             return no_store_json(
@@ -6693,9 +6747,9 @@ async fn serve_internal(
         app,
         &payload,
         token_hash,
-        data_dir,
         svc_info.token_id.clone(),
         svc_info.name,
+        chat_id.clone(),
         now_ms,
     )
     .await
@@ -6734,6 +6788,7 @@ async fn serve_internal(
             lineage_hash_prefix: Some(read_lineage_prefix),
             caller: caller.clone(),
             taint_scope_mode: Some(app.hermes_diary_bridge.scope_mode().as_str().to_owned()),
+            chat_number_came: Some(chat_id.is_some()),
         },
     );
 
