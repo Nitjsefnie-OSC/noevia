@@ -1,6 +1,6 @@
 {
-  "name": "noevia",
-  "short_name": "noevia",
+  "name": "Noevia",
+  "short_name": "Noevia",
   "description": "A self-hosted workspace for project-aware chat and a durable diary.",
   "start_url": "/",
   "display": "standalone",

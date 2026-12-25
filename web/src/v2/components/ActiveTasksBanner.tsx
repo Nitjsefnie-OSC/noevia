@@ -24,7 +24,7 @@ export function ActiveTasksBanner() {
   if (!summary) return null;
   const hot = error === null && tasks.some((task) => task.status === 'waiting_approval');
   return (
-    <aside aria-label={t('projects.active.label')} className="shrink-0 border-b border-border bg-surface text-sm">
+    <aside aria-label={t('projects.active.label')} data-active-tasks="" className="shrink-0 border-b border-border bg-surface text-sm">
       <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className="flex w-full min-w-0 items-center gap-2 px-4 py-2 text-left hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
         <Code2 className={cn('size-4 shrink-0', hot ? 'text-warning' : 'text-fg-subtle')} strokeWidth={1.75} aria-hidden />
         <span className="min-w-0 flex-1 truncate">{summary}</span>

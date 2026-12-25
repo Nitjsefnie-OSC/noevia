@@ -6,7 +6,7 @@ import { ListChecks, Settings } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { Button } from '../components/ui/button';
 import { useIsMobile, useIsTablet } from '../lib/use-mobile';
-import { useKeyboardOpen } from '../lib/use-keyboard-open';
+import { useKeyboardOpen, useLittleRoom } from '../lib/use-keyboard-open';
 import { usePref } from '../lib/persist';
 import { TooltipProvider } from '../components/ui/tooltip';
 import { ToastViewport } from '../components/ui/toast';
@@ -249,6 +249,7 @@ function Shell() {
   const herClosed = novie.on && !activeApp && pageSurface === 'agents' && !(overlaid ? parseHash(beneath).rest[0] : pageSub) && herAt !== 'open' && herAt !== 'unreachable';
   const notice = useSyncExternalStore(subscribeEntryNotice, entryNotice, () => '');
   const keyboardOpen = useKeyboardOpen();
+  const littleRoom = useLittleRoom();
   const modsState = useMods();
   const themeState = useTheme(modsState.activeThemeOverrides);
   // B4: the account's saved light / dark / system choice from classic carries over once, on the first v2 load for this account.
@@ -487,7 +488,7 @@ function Shell() {
     <TooltipProvider delayDuration={300} disableHoverableContent>
       <ShellContext.Provider value={shell}>
         {/* The shell is a column on a phone, including a computer showing the phone layout (A5), whatever the window width says. */}
-        <div ref={phoneMenu.shell} data-shell={isMobile ? 'phone' : 'desktop'} className={cn('flex h-dvh-shell w-full flex-col bg-bg text-fg', isMobile && 'phone-shell')}>
+        <div ref={phoneMenu.shell} data-shell={isMobile ? 'phone' : 'desktop'} data-little-room={isMobile && littleRoom ? '' : undefined} className={cn('flex h-dvh-shell w-full flex-col bg-bg text-fg', isMobile && 'phone-shell')}>
           {phoneMenuOn && (
             <PhoneMenu
               panel={phoneMenu.panel}
