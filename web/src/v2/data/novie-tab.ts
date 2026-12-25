@@ -537,8 +537,9 @@ export class NovieTab {
     this.set({ loadingOlder: true });
     const [first] = this.known;
     // Only in front of the very message it was asked for: meanwhile the page can have started again at the newest ones.
+    const same = () => (first && this.known[0] ? indexOf([this.known[0]], first) === 0 : first === this.known[0]);
     const put = (more: Said[], next: string | null) => {
-      if (this.known[0] !== first) return;
+      if (!same()) return;
       this.known = [...more, ...this.known];
       this.deep = true;
       this.set({ lines: [...more, ...this.state.lines], older: next });
@@ -548,7 +549,7 @@ export class NovieTab {
       const found = page ? { more: page.messages.map(said), older: page.older } : first ? await this.before(first) : null;
       if (found) put(found.more, found.older);
       // It isn't in the history any more, or too far back: the newest ones, with a way that works. While an answer is being read, that is after it.
-      else if (this.known[0] === first) { this.known = []; this.deep = false; this.gap = true; await this.refresh(true); }
+      else if (same()) { this.known = []; this.deep = false; this.gap = true; await this.refresh(true); }
     } catch (e) {
       const { code, retryAfter } = codeOf(e);
       if (code === 'locked') this.lock();

@@ -1787,6 +1787,13 @@ test('a fetch that is overtaken changes nothing: never a hole between what he ha
     await tab.open(); await tick();
     come(); await older;
     assert.deepEqual([tab.snapshot().lines.length, tab.snapshot().lines[0].text, !!tab.snapshot().older], [50, 'Line 850', true]);
+    // He comes back meanwhile, and nothing new was said: then his press still counts.
+    her.hold = (said) => new Promise((good) => { come = () => good(said); });
+    const again = tab.loadOlder(); await tick();
+    her.hold = null;
+    await tab.open(); await tick();
+    come(); await again;
+    assert.deepEqual([tab.snapshot().lines.length, tab.snapshot().lines[0].text], [100, 'Line 800']);
     tab.close();
   });
 });
