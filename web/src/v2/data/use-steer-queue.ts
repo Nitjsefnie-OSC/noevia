@@ -423,7 +423,7 @@ export function useSteerQueue({
           drainedForTurnKey: null,
           armedForDrain: true,
           error: null,
-          status: t(wasStreaming ? 'chat.steer.steeredStatus' : 'chat.steer.startedStatus'),
+          status: t(wasStreaming ? 'chat.steer.stoppedStatus' : 'chat.steer.startedStatus'),
         }));
         return true;
       } catch {
@@ -562,7 +562,7 @@ export function useSteerQueue({
             drainedForTurnKey: null,
             armedForDrain: true,
             error: null,
-            status: t(wasStreaming ? 'chat.steer.steeredStatus' : 'chat.steer.startedStatus'),
+            status: t(wasStreaming ? 'chat.steer.stoppedStatus' : 'chat.steer.startedStatus'),
           };
         });
         return true;

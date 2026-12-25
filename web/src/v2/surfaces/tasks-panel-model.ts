@@ -1,7 +1,7 @@
 // Pure grouping, status-ring classification and filtering for the collapsible right Tasks panel.
 // No DOM or i18n imports so unit tests can load it directly.
 import type { ActiveTask } from '../../shared/code/active-tasks';
-import { actionName } from '../lib/task-model';
+import { actionName, engineWords, waitsForEngine } from '../lib/task-model';
 import type { AgentTask, TaskState } from '../data/agents-types';
 import type { AgentHomeFeedItem } from './AgentHome';
 
@@ -236,8 +236,8 @@ export function buildTasksPanelGroups(
   for (const task of opts.codeTasks ?? []) {
     const waiting = task.status === 'waiting_approval';
     const detail = waiting
-      ? [task.approvalAction && actionName(task.approvalAction), task.stage].filter(Boolean).join(' · ')
-      : (task.stage ?? '');
+      ? (task.approvalAction ? actionName(task.approvalAction) : '')
+      : waitsForEngine(task) ? engineWords() : '';
     allImportant.push({
       id: `code-${task.id}`,
       runId: task.id,

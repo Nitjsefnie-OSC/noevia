@@ -20,6 +20,7 @@ import { useEffect, useMemo, useSyncExternalStore } from 'react';
 import { apiFetch } from '../../shared/api';
 import { dropHint, keepHint, keptHints } from '../../shared/novie-hints';
 import { safeLocal } from '../../shared/safe-storage';
+import type { Heard, HearWhy } from './hearing';
 import { registerNovieClearer } from './streaming-state';
 import { tellHer } from './novie-mood';
 import { stillOpening, takeOpening } from '../shell/novie-opening';
@@ -52,6 +53,9 @@ const LOOK_MS = 120_000;
 /** How often the page looks for an answer that she keeps (an hour), or may still give (about four minutes). */
 const LOOKS = { kept: 120, away: 12 } as const;
 const HEARD = 'noevia.v2.novieTab.heard.';
+/** Two minutes of sound are 4 MB, and a phone on the road is slow. The server itself waits 20 seconds at most for the words. */
+const HEAR_MS = 120_000;
+const HEAR_WHY: Record<string, HearWhy> = { too_long: 'too_long', bad_request: 'broken', busy: 'busy', no_room: 'no_room', broken: 'broken' };
 const PAGE = 50;
 
 /** Why something did not work: the server's codes, `lost` for a line that broke or never came up, `cancelled` for a passkey window that was closed, `not_now` for one that was not opened. */
@@ -976,6 +980,24 @@ export class NovieTab {
       this.set({ live: { ...this.state.live, stopping: false }, note: { code, cameBack: false, retryAfter } });
       return false;
     }
+  }
+
+  // ── Speaking ──────────────────────────────────────────────────────────────────────────────
+
+  /** His voice to the listening service on his own machine, and the words back. Null when nobody is here any more to read them. */
+  async writeDown(sound: Uint8Array<ArrayBuffer>, signal: AbortSignal): Promise<Heard> {
+    if (this.closed) return null;
+    const stop = new AbortController();
+    const quiet = this.deps.later(() => stop.abort(), HEAR_MS);
+    signal.addEventListener('abort', () => stop.abort());
+    try {
+      const res = await this.deps.fetch(`${BASE}/hear`, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: sound, signal: stop.signal });
+      const answer = await res.json().catch(() => null) as { text?: unknown; code?: unknown } | null;
+      if (this.closed || signal.aborted) return null;
+      if (res.ok && typeof answer?.text === 'string') return { text: answer.text };
+      if (answer?.code === 'locked') { this.lock(); return null; }
+      return { why: HEAR_WHY[String(answer?.code)] ?? 'away' };
+    } catch { return this.closed || signal.aborted ? null : { why: 'away' }; } finally { quiet(); }
   }
 
   // ── Her question ──────────────────────────────────────────────────────────────────────────

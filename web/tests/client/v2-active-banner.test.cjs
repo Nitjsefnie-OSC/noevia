@@ -52,7 +52,7 @@ test('an administrator is told how many tasks need an answer; opening the line l
     assert.equal(line.querySelector('ul'), null, 'closed by default: one line only');
     await d.click(line.querySelector('button'));
     assert.match(line.textContent, /Kitchen · Waiting for you: Edit files/);
-    assert.match(line.textContent, /Garage · test/);
+    assert.match(line.textContent, /Garage · Running/);
     assert.match(line.textContent, /Code task/, 'a task with no title still has a name');
     await d.click(d.q('button[aria-label="Open Kitchen, Code tab"]'));
     assert.equal(d.w.location.hash, '#/code/p1/a');

@@ -2,17 +2,29 @@
 // `/api/novie-tab/*` for the stub server: the same addresses, statuses and cookie as the front (rs/bins/noevia-server/src/novie_tab.rs), with the made-up door behind
 // it in place of `ssh`. The passkey is a real one of the browser: the script puts the door's made-up key into Chrome's virtual authenticator.
 const crypto = require('node:crypto');
+const fs = require('node:fs');
 const path = require('node:path');
 
 const PREFIX = '/api/novie-tab';
 const COOKIE = 'noevia_novie_pass';
 const STATUS = { bad_request: 400, too_large: 413, locked: 423, touch_refused: 403, challenge_over: 409, not_found: 409, approval_over: 409, already_sent: 409, too_many: 429 };
 
-module.exports = (on, port) => {
-  if (!on) return { flag: {}, serve: () => false };
+/** The front's own headers for its page, so that a check runs under the real rules; `open` as for the one account that may speak. */
+function pageHeaders(open) {
+  const reply = fs.readFileSync(path.join(__dirname, '..', '..', 'rs', 'bins', 'noevia-server', 'src', 'reply.rs'), 'utf8');
+  const text = (name) => new RegExp(`pub const ${name}: &str = "([^"]+)"`).exec(reply)[1];
+  return { 'content-security-policy': text('CSP'), 'permissions-policy': text(open ? 'PERMISSIONS_POLICY_HEARS' : 'PERMISSIONS_POLICY') };
+}
+
+// QA_NOVIE_HEAR=1: he may speak into the box, too. `hears` is that switch; POST /api/qa-novie-tab {"set":{"ear":"busy"}} makes the made-up listening service say
+// no (any of its codes, `lost`, or `ok` again), {"set":{"closed":true}} serves the next page without leave for the microphone.
+module.exports = (on, port, hears = false) => {
+  if (!on) return { flag: {}, serve: () => false, hear: () => false, page: () => ({}) };
   const { makeDoor, signed } = require(path.join(__dirname, '..', '..', 'rs', 'contracts', 'novie-door', 'made-up-door.cjs'));
   const door = makeDoor({ rpId: 'localhost', origins: [`http://localhost:${port}`] });
-  let gone = false;
+  const ears = require(path.join(__dirname, '..', '..', 'rs', 'contracts', 'novie-hear', 'made-up-ear.cjs'));
+  let gone = false, ear = 'ok', closed = false;
+  const sounds = [];
   /** The door's lines for one request, without what belongs to the line itself. */
   const ask = (fields, each, over) => {
     if (gone) { over('lost'); return; }
@@ -57,12 +69,34 @@ module.exports = (on, port) => {
   }
 
   return {
-    flag: { novieTab: true },
+    flag: { novieTab: true, ...(hears ? { novieHears: true } : {}) },
+    page: () => (hears ? pageHeaders(!closed) : {}),
+    /** Before the stub reads a body as text: this one is sound. */
+    hear(req, res, p) {
+      if (!hears || p !== `${PREFIX}/hear` || req.method !== 'POST') return false;
+      const pieces = [];
+      req.on('data', (d) => pieces.push(d));
+      req.on('end', async () => {
+        const sound = Buffer.concat(pieces);
+        const say = (status, body) => { res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' }); res.end(JSON.stringify(body)); };
+        const no = (code, status) => say(status, { event: 'error', code });
+        const pass = (/(?:^|;\s*)noevia_novie_pass=([^;]+)/.exec(req.headers.cookie || '') || [])[1];
+        const [state] = pass ? await all({ do: 'status', pass }) : [];
+        if (!state?.unlocked) { no('locked', 423); return; }
+        if (sound.length > ears.LONGEST) { no('too_long', 413); return; }
+        const view = new Int16Array(sound.buffer.slice(sound.byteOffset, sound.byteOffset + sound.length));
+        sounds.push({ bytes: sound.length, loudest: view.reduce((top, v) => Math.max(top, Math.abs(v)), 0), type: req.headers['content-type'] });
+        if (ear !== 'ok') { no(ear, ear === 'busy' ? 429 : 503); return; }
+        const said = ears.answer({ v: 1, id: 'qa', do: 'hear', bytes: sound.length }, sound);
+        setTimeout(() => { if (said.event === 'text') say(200, { text: said.text }); else no(said.code, 400); }, 700);
+      });
+      return true;
+    },
     serve(req, res, p, b) {
       if (p === '/api/qa-novie-tab') {
-        if (b.set) { door.set(b.set); if ('gone' in b.set) gone = b.set.gone; }
+        if (b.set) { door.set(b.set); if ('gone' in b.set) gone = b.set.gone; if ('ear' in b.set) ear = b.set.ear; if ('closed' in b.set) closed = b.set.closed; }
         res.writeHead(200, { 'content-type': 'application/json' });
-        res.end(JSON.stringify({ key: { id: door.key.id, privateKey: door.key.privateKey }, heard: door.heard.map((h) => ({ ...h, pass: h.pass ? 'yes' : undefined })), touches: door.touches, history: door.history }));
+        res.end(JSON.stringify({ sounds, key: { id: door.key.id, privateKey: door.key.privateKey }, heard: door.heard.map((h) => ({ ...h, pass: h.pass ? 'yes' : undefined })), touches: door.touches, history: door.history }));
         return true;
       }
       if (!p.startsWith(`${PREFIX}/`)) return false;
