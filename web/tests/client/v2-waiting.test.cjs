@@ -55,7 +55,8 @@ async function shell(w, { role = 'admin', phone = false, hash = '#/chat' } = {},
     const goTo = async (to) => { await d.act(async () => { d.w.location.hash = to; }); await d.settle(300); };
     /** He looks at the tab again: everything is asked at once. */
     const look = async () => { await d.act(async () => { d.w.document.dispatchEvent(new d.w.Event('visibilitychange')); }); await d.settle(250); };
-    return fn({ ...d, follow, goTo, look });
+    // Novie's page waits and asks by timers of its own: they must not keep the file open.
+    try { return await fn({ ...d, follow, goTo, look }); } finally { (await d.ssr('/src/v2/data/streaming-state.ts')).clearChatStreams(); }
   });
 }
 const line = (d) => d.q('[data-waiting-line]');
