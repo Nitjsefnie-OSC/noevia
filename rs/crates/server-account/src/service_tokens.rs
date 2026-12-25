@@ -545,6 +545,7 @@ mod tests {
             trust_proxy: true,
             native_client_auth_env: None,
             origin_from_settings: false,
+            old_cookie_names: true,
         }));
         let settings = Settings {
             public_origin: ORIGIN.into(),
@@ -593,6 +594,8 @@ mod tests {
                 csrf: Some("csrf".into()),
                 sec_fetch_site: Some("same-origin".into()),
                 authorization: None,
+                sec_fetch_mode: None,
+                sec_fetch_dest: None,
             },
             user_agent: "Synthetic".to_string(),
             client_ip: "127.0.0.1".to_string(),

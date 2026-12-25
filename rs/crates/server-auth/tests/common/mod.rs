@@ -97,6 +97,7 @@ pub fn config(scenario: &Value) -> AuthConfig {
         trust_proxy: true,
         native_client_auth_env: Some(scenario["nativeClientAuth"].as_bool().unwrap()),
         origin_from_settings: false,
+        old_cookie_names: true,
     }
 }
 
@@ -108,6 +109,8 @@ pub fn creds(input: &Value, method: &str) -> server_auth::Creds {
         origin: s("origin"),
         csrf: s("csrf"),
         sec_fetch_site: None,
+        sec_fetch_mode: None,
+        sec_fetch_dest: None,
         method: method.to_string(),
     }
 }

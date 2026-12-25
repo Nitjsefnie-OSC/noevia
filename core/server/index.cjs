@@ -1222,6 +1222,9 @@ function publicHeaders(res) {
   res.setHeader('Strict-Transport-Security', 'max-age=15552000');
   // #1480: the browser features this app never calls are switched off for every page and API reply.
   res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=(), usb=(), serial=(), bluetooth=(), hid=(), midi=(), magnetometer=(), gyroscope=(), accelerometer=()');
+  if (String(res.req?.url || '').startsWith('/api/')) {
+    res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+  }
 }
 
 const autoRolesWriteBridge = require('./rust-auto-roles-write.cjs').createBridge({
@@ -1400,6 +1403,7 @@ async function handleRequestScoped(req, res) {
   if (!url) return badRequestUrl(res);
   const p = url.pathname;
   publicHeaders(res);
+  if (p.startsWith('/api/')) res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
 
   try {
     // Sign-in and the account are the Rust front's (#1071): a request that reaches Node bypassed it.

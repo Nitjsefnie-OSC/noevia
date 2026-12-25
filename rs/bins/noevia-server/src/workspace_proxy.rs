@@ -340,6 +340,15 @@ pub fn workspace_cookies(raw: &str) -> Option<String> {
     workspace_cookies_for(raw, false)
 }
 
+/// True for any cookie belonging to the Noevia host itself (`cowork_*`, `__Host-noevia_*`,
+/// or `noevia_*`). These are stripped on the way into a workspace and refused in `Set-Cookie`.
+fn is_noevia_cookie_name(name: &str) -> bool {
+    let lower = name.trim().to_ascii_lowercase();
+    lower.starts_with("cowork_")
+        || lower.starts_with("__host-noevia_")
+        || lower.starts_with("noevia_")
+}
+
 /// Like [`workspace_cookies`], also stripping any client-supplied `n8n-auth` cookie when `strip_n8n_auth` is
 /// true (so a stale browser cookie cannot shadow the server-managed session or reach a workflow page).
 pub fn workspace_cookies_for(raw: &str, strip_n8n_auth: bool) -> Option<String> {
@@ -354,7 +363,7 @@ pub fn workspace_cookies_for(raw: &str, strip_n8n_auth: bool) -> Option<String> 
                 .trim()
                 .to_ascii_lowercase();
             !pair.is_empty()
-                && !name.starts_with("cowork_")
+                && !is_noevia_cookie_name(&name)
                 && !(strip_n8n_auth && name == N8N_AUTH_COOKIE)
         })
         .collect();
@@ -435,13 +444,13 @@ fn extract_n8n_auth_update(headers: &HeaderMap) -> Option<CookieUpdate> {
 }
 
 /// A workspace `Set-Cookie` pinned to its subpath, or `None` for a cookie that must not be set
-/// (a `cowork_*` name, or a malformed line).
+/// (any Noevia cookie name, or a malformed line).
 pub fn pin_set_cookie(line: &str, prefix: &str) -> Option<String> {
     let mut parts = line.split(';');
     let pair = parts.next()?.trim();
     let (name, _) = pair.split_once('=')?;
     let name = name.trim();
-    if name.is_empty() || name.to_ascii_lowercase().starts_with("cowork_") {
+    if name.is_empty() || is_noevia_cookie_name(name) {
         return None;
     }
     let mut out = vec![pair.to_string()];
@@ -2279,12 +2288,21 @@ mod tests {
 
     #[test]
     fn a_noevia_cookie_never_reaches_the_workspace() {
+        // All four session/CSRF names in lower, upper, and mixed case, plus several cookies in one header.
+        let header = "keep1=v1; cowork_session=s1; __Host-noevia_session=s2; COWORK_SESSION=s3; \
+__HOST-NOEVIA_SESSION=s4; cowork_csrf=c1; __Host-noevia_csrf=c2; CoWoRk_CsRf=c3; \
+__host-noevia_csrf=c4; noevia_novie_pass=p; n8n-auth=a; n8n-browserId=b";
         assert_eq!(
-            workspace_cookies("cowork_session=s; n8n-auth=a; COWORK_csrf=c; n8n-browserId=b")
-                .as_deref(),
-            Some("n8n-auth=a; n8n-browserId=b")
+            workspace_cookies(header).as_deref(),
+            Some("keep1=v1; n8n-auth=a; n8n-browserId=b")
         );
-        assert_eq!(workspace_cookies("cowork_session=s; cowork_csrf=c"), None);
+        assert_eq!(
+            workspace_cookies(
+                "cowork_session=s; cowork_csrf=c; __Host-noevia_session=ns; __Host-noevia_csrf=nc; \
+COWORK_SESSION=S; COWORK_CSRF=C; __HOST-NOEVIA_SESSION=NS; __HOST-NOEVIA_CSRF=NC"
+            ),
+            None
+        );
         assert_eq!(workspace_cookies(""), None);
     }
 
@@ -2300,9 +2318,25 @@ mod tests {
         assert!(c.contains("Path=/app/n8n/"));
         assert!(c.contains("HttpOnly") && c.contains("SameSite=Strict") && c.contains("Secure"));
         assert!(!c.contains("Domain") && !c.contains("Path=/;") && !c.contains("Lax"));
-        assert!(pin_set_cookie("cowork_session=x; Path=/", "/app/n8n").is_none());
-        assert!(pin_set_cookie("Cowork_CSRF=x", "/app/n8n").is_none());
-        assert!(pin_set_cookie("garbage", "/app/n8n").is_none());
+        for forbidden in [
+            "cowork_session=x; Path=/",
+            "COWORK_SESSION=x; Path=/",
+            "cowork_csrf=x; Path=/",
+            "Cowork_CSRF=x",
+            "__Host-noevia_session=x; Path=/; Secure",
+            "__HOST-NOEVIA_SESSION=x; Path=/; Secure",
+            "__host-noevia_session=x; Path=/; Secure",
+            "__Host-noevia_csrf=x; Path=/; Secure",
+            "__HOST-NOEVIA_CSRF=x; Path=/; Secure",
+            "__host-noevia_csrf=x; Path=/; Secure",
+            "noevia_novie_pass=x; Path=/",
+            "garbage",
+        ] {
+            assert!(
+                pin_set_cookie(forbidden, "/app/n8n").is_none(),
+                "must refuse Set-Cookie: {forbidden}"
+            );
+        }
     }
 
     #[test]

@@ -76,8 +76,9 @@ impl Authenticator {
                 }
                 return device_upkeep(tx, bearer, now_ms, false);
             }
-            let Some(raw) = creds.cookie("cowork_session").filter(|v| !v.is_empty()) else {
-                return Ok((Upkept::Nothing, None));
+            let raw = match creds.session_cookie(self.config().old_cookie_names) {
+                request::AuthCookie::Value { value, .. } if !value.is_empty() => value,
+                _ => return Ok((Upkept::Nothing, None)),
             };
             let id_hash = js::digest(&raw);
             let row = r.row(
@@ -221,6 +222,7 @@ mod tests {
             trust_proxy: true,
             native_client_auth_env: Some(native),
             origin_from_settings: false,
+            old_cookie_names: true,
         });
         (dir, node, writer, auth)
     }

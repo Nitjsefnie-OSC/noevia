@@ -49,6 +49,7 @@ fn world() -> World {
         trust_proxy: true,
         native_client_auth_env: Some(false),
         origin_from_settings: true,
+            old_cookie_names: true,
     }));
     let settings = Settings {
         public_origin: ORIGIN.into(),
@@ -103,6 +104,8 @@ fn call(
             csrf: b.csrf.clone(),
             sec_fetch_site: None,
             method: method.into(),
+            sec_fetch_mode: None,
+            sec_fetch_dest: None,
         },
         user_agent: "synthetic-test".into(),
         content_type: "application/json".into(),

@@ -209,7 +209,7 @@ pub fn issue_session(
     let secure = base.starts_with("https://");
     Ok(Issued {
         csrf: csrf.clone(),
-        cookies: util::session_cookies(&raw, &csrf, secure),
+        cookies: util::session_cookies(&raw, &csrf, secure, acct.auth.config().old_cookie_names),
     })
 }
 

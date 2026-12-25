@@ -115,7 +115,10 @@ function bearerToken(req) {
 function hasSessionCookie(req) {
   return String(req.headers?.cookie || '').split(';').some((part) => {
     const name = part.split('=')[0].trim();
-    return name === 'cowork_session' || name === 'cowork_csrf';
+    return name === '__Host-noevia_session'
+      || name === '__Host-noevia_csrf'
+      || name === 'cowork_session'
+      || name === 'cowork_csrf';
   });
 }
 

@@ -1,5 +1,9 @@
 //! The environment the Node gate reads, with core index.cjs's names and coercions.
 
+/// Operator switch disabling legacy `cowork_*` cookie names (default on; `0` disables reading and
+/// setting old names and clears them).
+pub const OLD_COOKIE_NAMES_ENV: &str = "NOEVIA_OLD_COOKIE_NAMES";
+
 /// What core index.cjs passes to createAuth/createRequestAuth, read the same way.
 #[derive(Clone, PartialEq, Eq)]
 pub struct AuthConfig {
@@ -21,6 +25,8 @@ pub struct AuthConfig {
     /// from [`AuthConfig::from_lookup`] (Rust owns sign-in permanently, sbstndalton/noevia#1071);
     /// `false` only replays the older Node for the recorded differential fixtures.
     pub origin_from_settings: bool,
+    /// `NOEVIA_OLD_COOKIE_NAMES`: default `true` (unset, empty, or `1`); `false` when `0`.
+    pub old_cookie_names: bool,
 }
 
 impl std::fmt::Debug for AuthConfig {
@@ -34,6 +40,7 @@ impl std::fmt::Debug for AuthConfig {
             .field("trust_proxy", &self.trust_proxy)
             .field("native_client_auth_env", &self.native_client_auth_env)
             .field("origin_from_settings", &self.origin_from_settings)
+            .field("old_cookie_names", &self.old_cookie_names)
             .finish()
     }
 }
@@ -48,6 +55,15 @@ impl Drop for AuthConfig {
 /// case); anything else is an error (Node refuses to start).
 pub fn parse_feature_env(raw: Option<&str>) -> Result<Option<bool>, String> {
     server_features::parse_env(raw).map_err(str::to_owned)
+}
+
+/// `NOEVIA_OLD_COOKIE_NAMES`: unset, empty or `1` => `true`; `0` => `false`; anything else fails.
+pub fn parse_old_cookie_names(raw: Option<&str>) -> Result<bool, String> {
+    match raw {
+        None | Some("") | Some("1") => Ok(true),
+        Some("0") => Ok(false),
+        Some(_) => Err(format!("{OLD_COOKIE_NAMES_ENV} must be unset, 0 or 1")),
+    }
 }
 
 impl AuthConfig {
@@ -81,6 +97,7 @@ impl AuthConfig {
             // Rust owns first-run setup (permanent since sbstndalton/noevia#1071), so Node always
             // re-reads the address from settings.
             origin_from_settings: true,
+            old_cookie_names: parse_old_cookie_names(get(OLD_COOKIE_NAMES_ENV).as_deref())?,
         })
     }
 

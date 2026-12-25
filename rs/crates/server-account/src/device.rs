@@ -1348,6 +1348,7 @@ mod issuance_tests {
             trust_proxy: true,
             native_client_auth_env: None,
             origin_from_settings: false,
+            old_cookie_names: true,
         }));
         let settings = Settings {
             public_origin: ORIGIN.into(),
@@ -1369,6 +1370,8 @@ mod issuance_tests {
                 csrf: None,
                 sec_fetch_site: None,
                 authorization: None,
+                sec_fetch_mode: None,
+                sec_fetch_dest: None,
             },
             user_agent: "Synthetic".into(),
             client_ip: "127.0.0.1".into(),

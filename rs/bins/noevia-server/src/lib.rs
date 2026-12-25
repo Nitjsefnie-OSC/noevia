@@ -1434,65 +1434,105 @@ async fn handle_request(
         || req
             .headers()
             .contains_key(axum::http::header::AUTHORIZATION);
+    let raw_req_path = req.uri().path().to_owned();
+    let norm_req_path = identity::whatwg_pathname_of(req.uri());
+    let is_api_req = raw_req_path.starts_with("/api/")
+        || norm_req_path
+            .as_deref()
+            .is_some_and(|p| p.starts_with("/api/"));
+    let is_logout_req = norm_req_path.as_deref().unwrap_or(&raw_req_path) == "/api/auth/logout";
+    let mut transition_cookies: Vec<String> = Vec::new();
     if has_auth_hdr {
-        let peek_creds = server_auth::Creds {
-            cookie: req
-                .headers()
-                .get(axum::http::header::COOKIE)
-                .and_then(|v| v.to_str().ok())
-                .map(str::to_owned),
-            authorization: req
-                .headers()
-                .get(axum::http::header::AUTHORIZATION)
-                .and_then(|v| v.to_str().ok())
-                .map(str::to_owned),
-            csrf: None,
-            origin: None,
-            method: req.method().as_str().to_owned(),
-            sec_fetch_site: None,
-        };
+        let peek_creds = server_auth::Creds::from_headers(
+            req.method().as_str(),
+            req.headers()
+                .iter()
+                .map(|(k, v)| (k.as_str(), v.as_bytes())),
+        );
         let layer = Arc::clone(&app.identity);
         let now = identity::now_ms();
-        if let Ok(Some((uid, scope))) = tokio::task::spawn_blocking(move || {
+        let max_age_secs = server_account::util::ABSOLUTE_MS / 1000;
+        let peeked = tokio::task::spawn_blocking(move || {
             let auth = layer.authenticator()?;
             let store = layer.store_blocking().ok()?;
-            let who = auth.authenticate(&store, &peek_creds, now).ok()??;
-            let scope = match &who.credential {
-                server_auth::Credential::Session { .. } => egress::CredentialScope::BrowserSession,
-                server_auth::Credential::Device {
-                    grant_id,
-                    client_name,
-                    ..
-                } => {
-                    if server_auth::service::parse_client_name(client_name).is_some() {
-                        egress::CredentialScope::ServiceToken {
-                            token_id: grant_id.clone(),
-                        }
-                    } else {
-                        egress::CredentialScope::DeviceToken {
-                            grant_id: grant_id.clone(),
+            let (who, extra) = store
+                .read(|r| {
+                    let who = auth.authenticate_in(r, &peek_creds, now)?;
+                    let extra =
+                        auth.transition_cookies(r, &peek_creds, who.as_ref(), max_age_secs)?;
+                    Ok((who, extra))
+                })
+                .ok()?;
+            let info = who.map(|who| {
+                let scope = match &who.credential {
+                    server_auth::Credential::Session { .. } => {
+                        egress::CredentialScope::BrowserSession
+                    }
+                    server_auth::Credential::Device {
+                        grant_id,
+                        client_name,
+                        ..
+                    } => {
+                        if server_auth::service::parse_client_name(client_name).is_some() {
+                            egress::CredentialScope::ServiceToken {
+                                token_id: grant_id.clone(),
+                            }
+                        } else {
+                            egress::CredentialScope::DeviceToken {
+                                grant_id: grant_id.clone(),
+                            }
                         }
                     }
-                }
-                server_auth::Credential::Legacy => egress::CredentialScope::Legacy,
-            };
-            Some((who.user.id, scope))
+                    server_auth::Credential::Legacy => egress::CredentialScope::Legacy,
+                };
+                (who.user.id, scope)
+            });
+            Some((info, extra))
         })
-        .await
-        {
-            if matches!(scope, egress::CredentialScope::Legacy) {
-                egress_ctx.set_credential_scope(egress::CredentialScope::Legacy);
-            } else {
-                egress_ctx.set_tenant(&uid);
-                egress_ctx.set_credential_scope(scope);
+        .await;
+        if let Ok(Some((info, extra))) = peeked {
+            transition_cookies = extra;
+            if let Some((uid, scope)) = info {
+                if matches!(scope, egress::CredentialScope::Legacy) {
+                    egress_ctx.set_credential_scope(egress::CredentialScope::Legacy);
+                } else {
+                    egress_ctx.set_tenant(&uid);
+                    egress_ctx.set_credential_scope(scope);
+                }
             }
         }
     }
     let ctx_check = egress_ctx.clone();
     egress::scope_context(egress_ctx, async move {
-        let res = handle_request_inner(app, conn, req).await;
+        let mut res = handle_request_inner(app, conn, req).await;
         if ctx_check.was_taint_refused() && res.status() != StatusCode::FORBIDDEN {
             return hermes_diary_bridge::diary_tainted_refused_response();
+        }
+        if res.status() != StatusCode::SWITCHING_PROTOCOLS {
+            if is_api_req {
+                res.headers_mut().insert(
+                    axum::http::header::HeaderName::from_static("cross-origin-resource-policy"),
+                    axum::http::HeaderValue::from_static("same-origin"),
+                );
+            }
+            if !is_logout_req && !transition_cookies.is_empty() {
+                let existing: Vec<String> = res
+                    .headers()
+                    .get_all(axum::http::header::SET_COOKIE)
+                    .iter()
+                    .filter_map(|v| v.to_str().ok())
+                    .filter_map(|s| s.split('=').next().map(|n| n.trim().to_owned()))
+                    .collect();
+                for c in transition_cookies {
+                    let name = c.split('=').next().unwrap_or("").trim();
+                    if !existing.iter().any(|e| e == name) {
+                        if let Ok(v) = axum::http::HeaderValue::from_str(&c) {
+                            res.headers_mut()
+                                .append(axum::http::header::SET_COOKIE, v);
+                        }
+                    }
+                }
+            }
         }
         res
     })
@@ -1613,6 +1653,45 @@ async fn answer(app: Arc<App>, conn: serve::Conn, mut req: Request<Body>) -> Res
         };
         if refused {
             return app.code_net.deny();
+        }
+    }
+    // Every `/api/` route (reads included, and any future route not explicitly exempted in
+    // `identity::API_ROUTE_EXCEPTIONS`) refuses requests that do not come from this server's own
+    // pages. Non-canonical spellings never qualify for an exception.
+    {
+        let raw_api_path = req.uri().path().to_owned();
+        let norm_api_path = identity::whatwg_pathname_of(req.uri());
+        if raw_api_path.starts_with("/api/")
+            || norm_api_path
+                .as_deref()
+                .is_some_and(|p| p.starts_with("/api/"))
+        {
+            let creds = server_auth::Creds::from_headers(
+                req.method().as_str(),
+                req.headers()
+                    .iter()
+                    .map(|(k, v)| (k.as_str(), v.as_bytes())),
+            );
+            let check_path = match norm_api_path.as_deref() {
+                Some(w) if w == raw_api_path => w.to_owned(),
+                _ => "/api/__non_canonical__".to_owned(),
+            };
+            let check_method = req.method().as_str().to_owned();
+            let layer = Arc::clone(&app.identity);
+            match tokio::task::spawn_blocking(move || {
+                layer.api_origin_allowed_blocking(&creds, &check_method, &check_path)
+            })
+            .await
+            {
+                Ok(Ok(true)) => {}
+                Ok(Ok(false)) => return identity::origin_forbidden(),
+                Ok(Err(rej)) => return axum::response::IntoResponse::into_response(rej),
+                Err(_) => {
+                    return axum::response::IntoResponse::into_response(
+                        identity::Rejection::Unavailable,
+                    )
+                }
+            }
         }
     }
     if let Some((asks, creds)) = watcher {

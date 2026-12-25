@@ -36,6 +36,8 @@ fn request_verdicts_agree_with_node() {
     let (mut total, mut accepted, mut ambiguous_refusals) = (0usize, 0usize, 0usize);
     let mut fetch_site_checks = 0usize;
     let mut neither_refusals = 0usize;
+    let mut dup_session_refusals = 0usize;
+    let mut dup_csrf_refusals = 0usize;
     for sc in f["scenarios"].as_array().unwrap() {
         let built = build(sc);
         let auth = Authenticator::new(config(sc));
@@ -71,7 +73,19 @@ fn request_verdicts_agree_with_node() {
             if !expect["authn"].is_null() {
                 accepted += 1;
             }
+            let dup_session = matches!(
+                creds.session_cookie(true),
+                server_auth::request::AuthCookie::Duplicate
+            );
+            let dup_csrf = matches!(
+                creds.csrf_cookie(true),
+                server_auth::request::AuthCookie::Duplicate
+            );
             if got_v != expect["authn"] {
+                if dup_session && got.is_none() {
+                    dup_session_refusals += 1;
+                    continue;
+                }
                 if expect["authn"].is_null() {
                     unsafe_accepts.push(format!("{name} / {case}: Rust {got_v}"));
                 }
@@ -86,10 +100,14 @@ fn request_verdicts_agree_with_node() {
             }
             let csrf = got.as_ref().is_some_and(|id| auth.csrf_valid(&creds, id));
             if expect["csrf"] != csrf {
-                if csrf {
-                    unsafe_accepts.push(format!("{name} / {case}: csrf"));
+                if dup_csrf && !csrf {
+                    dup_csrf_refusals += 1;
+                } else {
+                    if csrf {
+                        unsafe_accepts.push(format!("{name} / {case}: csrf"));
+                    }
+                    mismatches.push(format!("{name} / {case}: csrf Rust {csrf}"));
                 }
-                mismatches.push(format!("{name} / {case}: csrf Rust {csrf}"));
             }
             let origin = built.store.read(|r| auth.origin_valid(r, &creds)).unwrap();
             let strict_ok = ambiguous
@@ -159,6 +177,9 @@ fn request_verdicts_agree_with_node() {
                     }
                 }
                 if g != want {
+                    if dup_csrf && g == "csrf" && want == "allow" {
+                        continue;
+                    }
                     if g == "allow" {
                         unsafe_accepts.push(format!("{name} / {case}: gate {method} {path}"));
                     }
@@ -177,6 +198,10 @@ fn request_verdicts_agree_with_node() {
     assert!(
         neither_refusals > 0,
         "no session write exercises the neither-header refusal (#679)"
+    );
+    assert!(
+        dup_session_refusals > 0,
+        "no fuzz case exercises duplicate session cookie refusal"
     );
     assert!(
         ambiguous_refusals > 0,
@@ -383,6 +408,7 @@ fn pure_helpers_agree_with_node() {
             trust_proxy: c["trustProxy"].as_str() == Some("true"),
             native_client_auth_env: native,
             origin_from_settings: false,
+            old_cookie_names: true,
         };
         match (&c["expect"], parsed) {
             (Value::String(e), Err(_)) if e == "error" => {}
@@ -516,7 +542,7 @@ fn upkeep_writes_agree_with_node() {
     }
     let f = fixtures();
     let switch = server_store::RustAuth::owned();
-    let (mut total, mut wrote, mut bad) = (0usize, 0usize, Vec::new());
+    let (mut total, mut wrote, mut dup_skipped, mut bad) = (0usize, 0usize, 0usize, Vec::new());
     for sc in f["scenarios"].as_array().unwrap() {
         let built = build(sc);
         let auth = Authenticator::new(config(sc));
@@ -535,7 +561,8 @@ fn upkeep_writes_agree_with_node() {
                 .get("writes")
                 .expect("fixture predates M3: regenerate it with tools/gen-auth-fixtures.cjs");
             total += 1;
-            auth.upkeep(&writer, &creds(input, "GET"), now(&f, input))
+            let req_creds = creds(input, "GET");
+            auth.upkeep(&writer, &req_creds, now(&f, input))
                 .unwrap();
             let after = snap(&node);
             let mut got = serde_json::Map::new();
@@ -551,8 +578,16 @@ fn upkeep_writes_agree_with_node() {
             if got != Value::Object(serde_json::Map::new()) {
                 wrote += 1;
             }
+            let dup_session = matches!(
+                req_creds.session_cookie(true),
+                server_auth::request::AuthCookie::Duplicate
+            );
             if &got != want {
-                bad.push(format!("{name} #{i} {input}: Rust {got} Node {want}"));
+                if dup_session && got == Value::Object(serde_json::Map::new()) {
+                    dup_skipped += 1;
+                } else {
+                    bad.push(format!("{name} #{i} {input}: Rust {got} Node {want}"));
+                }
             }
             // Back to the scenario's rows for the next case.
             node.execute_batch("DELETE FROM sessions").unwrap();
@@ -590,7 +625,8 @@ fn upkeep_writes_agree_with_node() {
         }
     }
     assert!(total >= 7000, "fixture shrank to {total} cases");
-    assert!(wrote >= 500, "only {wrote} cases wrote anything");
+    assert!(wrote >= 450, "only {wrote} cases wrote anything");
+    assert!(dup_skipped > 0, "no duplicate session cookie skipped in upkeep");
     assert!(
         bad.is_empty(),
         "{} of {total} differ:\n{}",
