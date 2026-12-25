@@ -100,7 +100,7 @@ function cleanTitle(raw) {
   if (!text || !/\p{L}/u.test(text)) return null;
   if (text.split(' ').length > TITLE_MAX_WORDS) return null;
   if (text.length > TITLE_MAX) {
-    const cut = text.slice(0, TITLE_MAX - 1);
+    const cut = text.slice(0, TITLE_MAX - 1).replace(/[\uD800-\uDBFF]$/, '');
     const boundary = cut.lastIndexOf(' ');
     text = (boundary >= TITLE_MAX / 2 ? cut.slice(0, boundary) : cut).replace(/[\s.,;:!?]+$/u, '') + '…';
   }

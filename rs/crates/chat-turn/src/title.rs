@@ -29,8 +29,7 @@
 //!
 //! The Node behaviour kept as is, quirks included: a `Title:` prefix is stripped before quotes, so
 //! `"Title: X"` keeps its prefix; a reply cut by `finish_reason: length` is used as it is; only the
-//! first line of the reply is read; the word limit is checked before the length cut; a title cut
-//! through an astral letter ends in half of it.
+//! first line of the reply is read; the word limit is checked before the length cut.
 
 mod tables;
 
@@ -125,6 +124,14 @@ fn head(units: &[u16], n: usize) -> &[u16] {
     units.get(..n).unwrap_or(units)
 }
 
+/// `replace(/[\uD800-\uDBFF]$/, '')`: a cut without the high half of a pair it split.
+fn drop_split_half(cut: &[u16]) -> &[u16] {
+    match cut.split_last() {
+        Some((&last, rest)) if is_high(last) => rest,
+        _ => cut,
+    }
+}
+
 /// Code units back to wtf16 text; a lone surrogate becomes its character.
 fn text(units: &[u16]) -> String {
     char::decode_utf16(units.iter().copied())
@@ -147,12 +154,7 @@ pub fn derived_title(message: &str) -> String {
     if all.len() <= CHAT_TITLE_MAX {
         return message.to_owned();
     }
-    let mut cut = head(&all, CHAT_TITLE_MAX - 1);
-    if let Some((&last, rest)) = cut.split_last() {
-        if is_high(last) {
-            cut = rest; // a pair split by the cut
-        }
-    }
+    let mut cut = drop_split_half(head(&all, CHAT_TITLE_MAX - 1));
     // `search(/\s\S*$/)`: the last whitespace, kept only from the middle on.
     if let Some(boundary) = cut.iter().rposition(|&u| is_space_unit(u)) {
         if boundary >= CHAT_TITLE_MAX / 2 {
@@ -525,7 +527,7 @@ pub fn clean_title(raw: &str) -> Option<String> {
     if all.len() <= TITLE_MAX {
         return Some(collapsed.to_owned());
     }
-    let cut = head(&all, TITLE_MAX - 1);
+    let cut = drop_split_half(head(&all, TITLE_MAX - 1));
     let kept = match cut.iter().rposition(|&u| u == 0x20) {
         Some(boundary) if boundary >= TITLE_MAX / 2 => head(cut, boundary),
         _ => cut,
