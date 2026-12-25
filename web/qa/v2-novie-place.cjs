@@ -3,7 +3,7 @@
 // - "Show earlier messages", at the very top and further down
 // - something above him that is ready late, also inside the long answer he is reading
 // - back in the app: what he has loaded is still there, what is new comes after it, and he hasn't moved
-// - at the end he stays at the end
+// - at the end he stays at the end, also when the keyboard takes half of the room; further up he stays where he reads
 // QA_DIST names another build: on the one before this check it has to fail.
 'use strict';
 const fs = require('node:fs');
@@ -117,6 +117,12 @@ async function walk(browser, size) {
     await page.evaluate(() => window.qa.toEnd()); await quiet();
     await page.evaluate(() => { window.qa.find('Message 161.').style.paddingBottom = '300px'; }); await quiet();
     check(await page.evaluate(() => window.qa.below()) <= 1, `${at}: at the end he stays at the end`, await page.evaluate(() => window.qa.below()));
+    const room = async (height) => { await page.setViewportSize({ width: size.width, height }); await quiet(); };
+    await page.evaluate(() => window.qa.toEnd()); await quiet();
+    for (const height of [size.height - 330, size.height]) { await room(height); check(await page.evaluate(() => window.qa.below()) <= 1, `${at}: the keyboard, room for ${height}: the end stays in view`, await page.evaluate(() => window.qa.below())); }
+    await page.evaluate(() => window.qa.to2('Part 9 of 95.', 120));
+    await stays('the keyboard opens while he reads', () => room(size.height - 330), 'Part 9 of 95.');
+    await stays('and closes', () => room(size.height), 'Part 9 of 95.');
   } catch (e) { check(false, `${at}: ${String(e).split('\n')[0]}`); await ctx.pages()[0]?.screenshot({ path: path.join(OUT, `place-${at}-broken.png`) }).catch(() => {}); } finally { await ctx.close(); child.kill(); }
 }
 

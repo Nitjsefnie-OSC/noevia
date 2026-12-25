@@ -1536,15 +1536,15 @@ function layout(d, high = () => 100) {
   const el = d.q('.nt-scroll'), proto = d.w.HTMLElement.prototype, rect = proto.getBoundingClientRect;
   const lines = () => [...el.querySelectorAll('[data-line]')], from = () => Math.max(el.querySelector('.nt-older') ? 50 : 0, 600 - lines().reduce((n, l) => n + high(l), 0));
   const tall = () => lines().reduce((n, l) => n + high(l), from());
-  let top = 0;
-  Object.defineProperties(el, { scrollHeight: { get: () => Math.max(600, tall()) }, clientHeight: { get: () => 600 }, scrollTop: { get: () => Math.min(top, el.scrollHeight - 600), set: (v) => { top = Math.max(0, Math.min(v, el.scrollHeight - 600)); } } });
+  let top = 0, view = 600;
+  Object.defineProperties(el, { scrollHeight: { get: () => Math.max(view, tall()) }, clientHeight: { get: () => view }, scrollTop: { get: () => Math.min(top, el.scrollHeight - view), set: (v) => { top = Math.max(0, Math.min(v, el.scrollHeight - view)); } } });
   proto.getBoundingClientRect = function box() {
     const line = this.closest?.('[data-line]'), all = lines();
-    if (this === el || !line) return { top: 0, bottom: this === el ? 600 : 0, left: 0, right: 0, width: 0, height: this === el ? 600 : 0 };
+    if (this === el || !line) return { top: 0, bottom: this === el ? view : 0, left: 0, right: 0, width: 0, height: this === el ? view : 0 };
     const at = all.slice(0, all.indexOf(line)).reduce((n, l) => n + high(l), from()) - el.scrollTop;
     return { top: at, bottom: at + high(line), left: 0, right: 0, width: 300, height: high(line) };
   };
-  return { el, scrollTo: (y) => d.act(async () => { el.scrollTop = y; el.dispatchEvent(new d.w.Event('scroll')); }), seen: (text) => lines().find((l) => l.textContent.trim() === text)?.getBoundingClientRect().top, undo: () => { proto.getBoundingClientRect = rect; } };
+  return { el, room: (px) => { view = px; }, scrollTo: (y) => d.act(async () => { el.scrollTop = y; el.dispatchEvent(new d.w.Event('scroll')); }), seen: (text) => lines().find((l) => l.textContent.trim() === text)?.getBoundingClientRect().top, undo: () => { proto.getBoundingClientRect = rect; } };
 }
 const many = (from, to, at = (i) => new Date(Date.UTC(2026, 11, 20, 12, 0, i)).toISOString()) => Array.from({ length: to - from }, (_, i) => ({ ...line(`m_${from + i}`, (from + i) % 2 ? 'novie' : 'him', `Line ${from + i}`), at: at(from + i) }));
 const pages = (m, more) => { for (const [mark, messages, older] of more) m.she.answer[`/history?limit=50&before=${mark}`] = () => new Response(JSON.stringify({ messages, older }), { status: 200 }); };
@@ -1601,6 +1601,28 @@ test('a short talk with earlier messages: its lines stay at the bottom, and he i
       assert.equal(box.seen('New'), 500, 'and what is new is in view');
       await d.act(async () => { tab.close(); });
     } finally { box.undo(); }
+  });
+});
+
+test('the keyboard of a phone takes room, and no resize of the window says so: the end of the talk stays in view, and further up he stays where he reads', async () => {
+  const kept = global.ResizeObserver, watching = [];
+  for (const asks of [false, true]) await withDom(server, {}, async (d) => {
+    watching.length = 0;
+    global.ResizeObserver = class { constructor(fn) { this.fn = fn; } observe() { if (!watching.includes(this)) watching.push(this); } disconnect() {} };
+    const m = madeUp();
+    Object.assign(m.she, { messages: many(100, 150), ...(asks ? { runs: ['r_1'], novie: 'answering', approval: card() } : {}) });
+    const { tab } = await page(d, m), box = layout(d);
+    const room = (px) => d.act(async () => { box.room(px); for (const w of [...watching]) w.fn([]); });
+    const below = () => box.el.scrollHeight - box.el.scrollTop - box.el.clientHeight;
+    try {
+      await room(600);
+      await box.scrollTo(99999);
+      for (const px of [280, 240, 600]) { await room(px); assert.equal(below(), 0, `${asks ? 'with her question, ' : ''}room for ${px}`); }
+      await box.scrollTo(1000);
+      const was = box.seen('Line 110');
+      for (const px of [280, 600]) { await room(px); assert.equal(box.seen('Line 110'), was, `further up, room for ${px}`); }
+      await d.act(async () => { tab.close(); });
+    } finally { box.undo(); global.ResizeObserver = kept; }
   });
 });
 

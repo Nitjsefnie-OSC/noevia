@@ -164,18 +164,23 @@ function Talk({ state, tab, name }: { state: NovieState; tab: NovieTab; name: st
   asks.current = !!card;
   const touched = useRef(-Infinity);
   const loads = useRef(false);
+  const room = useRef(0);
   const stay = useCallback(() => {
     const el = scroll.current;
     if (!el) return;
+    // The keyboard of a phone, or a box that grows, takes room from the talk: Safari sends no resize of the window for it. Its end stays in view, her question's too.
+    const less = el.clientHeight !== room.current;
+    room.current = el.clientHeight;
+    if (atEnd.current && less) el.scrollTop = el.scrollHeight;
     // What he opens or folds himself at the end moves nothing.
-    if (atEnd.current && performance.now() - touched.current < 1000) atEnd.current = stillBelow(el) < 48;
+    else if (atEnd.current && performance.now() - touched.current < 1000) atEnd.current = stillBelow(el) < 48;
     else if (atEnd.current && !asks.current) el.scrollTop = el.scrollHeight;
     else if (!atEnd.current) keep();
-    top.current = el.scrollTop;
+    lookBelow();
     remember();
-  }, [keep, remember]);
+  }, [keep, remember, lookBelow]);
   useLayoutEffect(() => { if (!atEnd.current || loads.current) keep(); else remember(); top.current = scroll.current?.scrollTop ?? 0; });
-  // And what is ready later: a picture, a font, long Markdown, or the box below that takes more room.
+  // And what is ready later: a picture, a font, long Markdown.
   useEffect(() => {
     const el = scroll.current;
     if (!el?.firstElementChild || typeof ResizeObserver === 'undefined') return undefined;
