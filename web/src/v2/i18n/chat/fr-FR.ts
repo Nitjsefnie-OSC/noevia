@@ -246,6 +246,7 @@ export const FR_FR_CHAT: Record<ChatKey, string> = {
   "chat.model.effort.highHint": "Réfléchit plus longtemps",
   "chat.model.effortAdminOnly": "Seul un administrateur peut modifier l’effort par défaut.",
   "chat.model.effortCapped": "Jusqu’à {max} (défini par un administrateur)",
+  "chat.model.effortKept": "Ce modèle n’a pas de niveaux de réflexion propres. Le vôtre reste : {level}.",
   "chat.model.effortFailed": "Impossible de modifier l’effort.",
   "chat.model.moreInEngine": "Plus de modèles…",
   "chat.model.thisServer": "Ce serveur",

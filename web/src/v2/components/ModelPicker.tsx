@@ -21,7 +21,7 @@ import type { InstalledModel, Project, Provider } from '../../shared/types';
 import { plainError } from '../lib/errors';
 import { engineHostName } from '../lib/machines-view';
 import { CODEX_CLI, PICK_WORDS, activeProviderId, cliName, cliProgram, contextChoiceOffered, isKnownCliRowId, programModelName, machineModels, modelSource, providerPatch, type ModelSource } from '../lib/model-pick';
-import { AUTO_CHOICE, chipName, isExternalSource, modelChoice, roleChoice, sourceChoice, type ChatModelChoice } from '../lib/chat-model-choice';
+import { AUTO_CHOICE, chipName, isExternalSource, modelChoice, roleChoice, sourceChoice, withLevelOf, type ChatModelChoice } from '../lib/chat-model-choice';
 import { groupModels, matchesQuery, tierModel } from '../lib/model-tiers';
 import {
   buildRailProviders,
@@ -351,6 +351,7 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
   };
 
   const activeChoice = chatModel?.choice ?? null;
+  const chooseModel = (next: ChatModelChoice) => chatModel?.onChoose(withLevelOf(next, activeChoice));
   // One ChatGPT: the old connection stands on its card in Settings, and here only while this project or chat still uses it.
   const providers = useMemo(
     () => withoutOldChatGpt(listedProviders, { provider: project?.provider, source: activeChoice?.routing === 'manual' ? activeChoice.source : null, model: activeChoice?.routing === 'manual' ? activeChoice.model : null }),
@@ -563,6 +564,8 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
   const displayedEffortValue: Effort = effort && !effort.admin ? clampEffort(rawDisplayedEffort, memberMaxEffort) : rawDisplayedEffort;
   const activeEffortOption = EFFORTS.find((e) => e.id === (effortOver ?? displayedEffortValue)) ?? AUTO_EFFORT;
   const effortHeaderValue = t(activeEffortOption.label);
+  // The model has no levels, so there is no slider: his own level is still there, and the menu says so.
+  const levelKept = effectiveScope === 'chat' && !showEffort && effort && activeChoice?.effort && activeChoice.effort !== 'default' ? EFFORTS.find((e) => e.id === activeChoice.effort) : undefined;
   const effortSlider = (noteId: string) => (
     <StepSlider
       title={t('chat.model.thinkingLevel')} steps={EFFORTS.map((e) => ({ id: e.id, name: t(e.label) }))} now={displayedEffortValue}
@@ -710,7 +713,7 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
   const selectAuto = () => {
     if (readOnlyFree || busy) return;
     if (effectiveScope === 'chat' && chatModel) {
-      chatModel.onChoose(AUTO_CHOICE);
+      chooseModel(AUTO_CHOICE);
       onDone();
       return;
     }
@@ -725,7 +728,7 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
   const selectLocal = (name: string) => {
     if (readOnlyFree || busy) return;
     if (effectiveScope === 'chat' && chatModel) {
-      chatModel.onChoose(modelChoice(name));
+      chooseModel(modelChoice(name));
       onDone();
       return;
     }
@@ -740,7 +743,7 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
   const selectCloud = (group: CloudGroup, entry: CloudModelEntry) => {
     if (readOnlyFree || busy) return;
     if (effectiveScope === 'chat' && chatModel) {
-      chatModel.onChoose(cloudChoiceFor(entry));
+      chooseModel(cloudChoiceFor(entry));
       onDone();
       return;
     }
@@ -1157,7 +1160,7 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
                     aria-selected={!useMenuRoles ? checked : undefined}
                     tabIndex={useMenuRoles ? (stopRole === r.id ? 0 : -1) : undefined}
                     disabled={readOnlyFree || busy}
-                    onClick={() => { if (!chatModel) return; chatModel.onChoose(roleChoice(r.id, r.model)); onDone(); }}
+                    onClick={() => { if (!chatModel) return; chooseModel(roleChoice(r.id, r.model)); onDone(); }}
                     title={`${t(ROLE_LABEL[r.id])} — ${labelFor(r.model)}`}
                     className={rowBtn}
                   >
@@ -1283,7 +1286,7 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
           busy={busy}
           onPick={(m) => {
             if (effectiveScope === 'chat' && chatModel && focusedChatSource) {
-              chatModel.onChoose(sourceChoice(focusedChatSource, m));
+              chooseModel(sourceChoice(focusedChatSource, m));
               onDone();
             } else if (project) {
               void save({ provider: focusedProvider.id, routing: 'manual', model: m }, true);
@@ -1330,6 +1333,8 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
         </div>
       )}
 
+      {levelKept && <p role="note" data-effort-kept="" className="px-2.5 py-1.5 text-xs text-fg-muted">{t('chat.model.effortKept', { level: t(levelKept.label) })}</p>}
+
       <UnavailableRows items={unavailableVisible} />
 
       {error && <p role="alert" className="px-2.5 py-1 text-xs text-danger">{error}</p>}
@@ -1340,7 +1345,7 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
     <div data-effort-column className="model-picker-effort">
       <div className="model-picker-effort-head">
         <span className="shrink-0 whitespace-nowrap text-xs font-medium text-fg-muted">{t('chat.model.thinkingLevel')}</span>
-        <span className="min-w-0 truncate text-right text-xs text-fg-subtle" title={activeModelShortLabel ?? effortHeaderValue}>{activeModelShortLabel ?? effortHeaderValue}</span>
+        <span className="min-w-0 truncate text-right text-xs font-medium text-fg" data-effort-level>{effortHeaderValue}</span>
       </div>
       <div className="flex flex-col gap-0.5 p-2">
         {!project && (
@@ -1353,7 +1358,7 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
           </div>
         )}
         {effortSlider('model-picker-effort-cap-desktop')}
-        <p data-effort-level className="px-1 pt-1.5 text-sm font-medium text-fg">{effortHeaderValue}<span className="block text-xs font-normal text-fg-subtle">{t(activeEffortOption.hint)}</span></p>
+        <p className="px-1 pt-1.5 text-xs text-fg-subtle">{t(activeEffortOption.hint)}</p>
         {showCapNote && <p id="model-picker-effort-cap-desktop" data-effort-cap-note className="mt-1.5 rounded-md bg-field/60 px-2 py-1.5 text-xs leading-snug text-fg-subtle">{t('chat.model.effortCapped', { max: capLabel })}</p>}
         {!project && effort && !effort.admin && !chatModel && <p className="px-2 pt-1 text-xs text-fg-subtle">{t('chat.model.effortAdminOnly')}</p>}
         {effortFailed && <p role="alert" className="px-2 py-1 text-xs text-danger">{t('chat.model.effortLoadError')}</p>}

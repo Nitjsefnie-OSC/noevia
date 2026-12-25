@@ -699,7 +699,7 @@ test('LOW-1, LOW-2, LOW-3, LOW-4, LOW-5: override effort source/scope, noevia-en
     await openPicker(d, { project: projCli, choice: { routing: 'manual', model: 'Synth-Think-35B' }, onChoose: () => {}, onClear: () => {} });
     const effortCol = d.q('[data-effort-column]');
     assert.ok(effortCol, 'effort column shows when overriding a CLI project with a local reasoning model');
-    assert.match(effortCol.textContent, /Synth-Think-35B/, 'effort header shows active model short name');
+    assert.equal(effortCol.querySelector('[data-effort-level]').textContent, 'Auto', 'the heading says the level, not a cut model name (2-2)');
     assert.ok(LEVELS.every((id) => mayPick(effortCol.querySelector('[data-step-slider]'), id)), 'effort options active in project chat');
     const useProj = d.q('[role="menuitem"]');
     assert.ok(useProj?.closest('[data-model-row-group]'), 'Use project button is wrapped in data-model-row-group');
@@ -1650,5 +1650,33 @@ test('the thinking slider: a level chosen with the keys is not lost when the men
     await d.waitFor(() => !d.q('[data-step-slider]'), { what: 'the menu closed' });
     await d.settle(600);
     assert.deepEqual(w.puts, [{ default: 'high' }], 'set, and only once');
+  });
+});
+
+test('2-1: another model keeps the thinking level he set for the chat, and back on Auto it is still his', async () => {
+  const reasoning = { default: 'low', maxEffort: 'high', effort: 'low', mode: 'real', admin: false };
+  // Every way to choose: a role, a model by name, one from an outside service, and Auto.
+  for (const [from, name, want] of [
+    [{ routing: 'auto', effort: 'high' }, 'Synth-Plain-8B', { routing: 'manual', model: 'Synth-Plain-8B', effort: 'high' }],
+    [{ routing: 'manual', model: 'Synth-Plain-8B', effort: 'high' }, 'Auto', { routing: 'auto', effort: 'high' }],
+    [{ routing: 'auto', effort: 'high' }, 'alpha-fast', { routing: 'manual', model: 'provider:prov-alpha/alpha-fast', effort: 'high' }],
+    [{ routing: 'auto' }, 'Synth-Plain-8B', { routing: 'manual', model: 'Synth-Plain-8B' }],
+  ]) {
+    const picks = [];
+    await withDom(server, { role: 'member', hash: '#/chat', handler: world({ reasoning }).handler }, async (d) => {
+      await openPicker(d, { choice: from, onChoose: (c) => picks.push(c) });
+      const row = d.qa('[role="menuitemradio"]').find((r) => r.textContent.trim().startsWith(name));
+      assert.ok(row, `${name} is offered`);
+      await d.click(row);
+      assert.deepEqual(picks, [want], `${JSON.stringify(from)} -> ${name}`);
+    });
+  }
+  const { roleChoice, withLevelOf } = await server.ssrLoadModule('/src/v2/lib/chat-model-choice.ts');
+  assert.deepEqual(withLevelOf(roleChoice('smart', 'm'), { routing: 'auto', effort: 'high' }), { routing: 'manual', model: 'm', role: 'smart', effort: 'high' });
+  // A model without levels: no slider, and the menu says that his level stays.
+  await withDom(server, { role: 'member', hash: '#/chat', handler: world({ reasoning }).handler }, async (d) => {
+    await openPicker(d, { choice: { routing: 'manual', model: 'Synth-Plain-8B', effort: 'high' } });
+    assert.ok(!d.q('[data-step-slider]'));
+    assert.equal(d.q('[data-effort-kept]').textContent, 'This model has no thinking levels of its own. Yours stays: High.');
   });
 });

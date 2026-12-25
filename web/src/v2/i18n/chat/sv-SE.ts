@@ -246,6 +246,7 @@ export const SV_SE_CHAT: Record<ChatKey, string> = {
   "chat.model.effort.highHint": "Tänker längre",
   "chat.model.effortAdminOnly": "Bara en administratör kan ändra standardansträngningen.",
   "chat.model.effortCapped": "Upp till {max} (inställt av administratör)",
+  "chat.model.effortKept": "Den här modellen har inga egna tankenivåer. Din nivå behålls: {level}.",
   "chat.model.effortFailed": "Det gick inte att ändra ansträngningen.",
   "chat.model.moreInEngine": "Fler modeller …",
   "chat.model.thisServer": "Den här servern",
