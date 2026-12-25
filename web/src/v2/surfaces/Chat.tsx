@@ -19,7 +19,7 @@ import { RouteFallbackNote } from '../components/RouteFallbackNote';
 import { pausedNoteText, toolScopeText } from '../../shared/chat-labels';
 import { replyWaitLine } from '../lib/queue-words';
 import { toolLabel } from '../../shared/tool-copy';
-import { keyLeavesEnd, wheelLeavesEnd, touchLeavesEnd, TOUCH_SLOP, reconcileScroll } from '../../shared/scroll-away';
+import { END_THRESHOLD, keyLeavesEnd, wheelLeavesEnd, touchLeavesEnd, TOUCH_SLOP, reconcileScroll } from '../../shared/scroll-away';
 import { t as sharedT, useT as useSharedT } from '../../shared/i18n';
 import { replyFooterLine } from '../lib/reply-stats';
 import { Later, lazyNamed } from '../shell/lazy';
@@ -682,20 +682,23 @@ function ChatScreen() {
   // While set, no streamed chunk or resize pins the view to the end, and the position alone does not re-arm following.
   const away = useRef(false);
   const lastTop = useRef(0);
+  const lastHeight = useRef(0);
   const pin = () => {
     const el = viewport.current;
     if (!el || !stick.current || away.current) return;
     el.scrollTop = el.scrollHeight;
     lastTop.current = el.scrollTop;
+    lastHeight.current = el.clientHeight;
   };
   const leaveEnd = () => { away.current = true; stick.current = false; setAtEnd(false); };
   const onScroll = () => {
     const el = viewport.current;
     if (!el) return;
     const previousTop = lastTop.current;
-    // The event of our own jump to the end comes a frame later. Has the page become shorter by then (the memory line above the box comes late when a chat opens), the end is
-    // elsewhere, but he hasn't moved: the page still stands where pin() put it. So it goes on to the end.
-    if (stick.current && !away.current && el.scrollTop === previousTop) pin();
+    // The page got another height (the memory line above the box comes late when a chat opens) before the event of our own jump to the end came: the end is elsewhere now, and
+    // the browser may have cut the place by a few pixels in between. He hasn't moved: a finger, the wheel or a key would have said so. So it goes on to the end.
+    if (stick.current && !away.current && el.clientHeight !== lastHeight.current && Math.abs(el.scrollTop - previousTop) < END_THRESHOLD) pin();
+    lastHeight.current = el.clientHeight;
     lastTop.current = el.scrollTop;
     const out = reconcileScroll(away.current, previousTop, el);
     away.current = out.away;
