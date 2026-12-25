@@ -64,6 +64,13 @@ const METER = { historyCount: 2, model: 'Synth', limit: 32768, limitSource: 'x',
       check(await p.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), `${label}: nothing sticks out sideways`);
       if (SHOTS) { fs.mkdirSync(SHOTS, { recursive: true }); await p.screenshot({ path: path.join(SHOTS, `reply-${where}-${scheme}.png`) }); }
       if (!phone) {
+        const line = p.locator('button[data-reply-line]').last();
+        const whole = await line.innerText().catch(() => '');
+        await line.click({ timeout: 3000 }).catch(() => undefined);
+        const shown = await p.locator('[data-slot="popover-content"]').innerText({ timeout: 3000 }).catch(() => '');
+        check(!!whole && shown === whole, `${label}: a press on the line under a reply shows all of it (${shown})`);
+        await p.keyboard.press('Escape');
+        await p.waitForTimeout(300);
         // Every frame while the menu opens: how much of the page its own layer lets through.
         const frames = await p.evaluate(() => new Promise((done) => {
           const seen = [];

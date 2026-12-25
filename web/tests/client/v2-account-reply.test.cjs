@@ -86,6 +86,11 @@ test('the home model keeps its signature, its memory gauge and its figures', asy
     assert.equal(d.q('[data-account-fresh]'), null);
     assert.ok(d.q('[data-context-meter]'));
     assert.match(d.q('[data-testid="turn-engine-metrics"]').textContent, /Context 56 \/ 32,768/);
+    // The line is cut at the end of the column: a press shows all of it.
+    const whole = d.q('[data-testid="turn-engine-metrics"]').textContent;
+    await d.click(d.q('button[data-reply-line]'));
+    await d.waitFor(() => d.q('[data-slot="popover-content"]'), { what: 'the whole line' });
+    assert.equal(d.q('[data-slot="popover-content"]').textContent, whole);
   });
 });
 

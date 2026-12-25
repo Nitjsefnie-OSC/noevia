@@ -457,7 +457,15 @@ export function AssistantMessage({ m, prev, last, arrive, chat, project, resetMo
             {prev && <Stepper kind="answer" index={prev.answer ?? 0} count={answers} onPick={(n) => chat.chooseAnswer(prev.id, n)} disabled={chat.streaming} />}
             {fullInfo && (
               <>
-                <span data-testid="turn-engine-metrics" className="ml-1 min-w-0 truncate text-xs text-fg-subtle max-md:hidden">{fullInfo}</span>
+                {/* One line, cut where the column ends; pressing it shows all of it. */}
+                <Popover>
+                  <PopoverTrigger asChild>
+                    <button type="button" data-reply-line title={fullInfo} className="ml-1 flex min-h-8 min-w-0 items-center rounded-md px-1 text-left text-xs text-fg-subtle outline-none hover:text-fg-muted focus-visible:ring-2 focus-visible:ring-ring max-md:hidden">
+                      <span data-testid="turn-engine-metrics" className="min-w-0 truncate">{fullInfo}</span>
+                    </button>
+                  </PopoverTrigger>
+                  <PopoverContent align="start" className="w-auto max-w-md px-3 py-2 text-xs text-fg-muted">{fullInfo}</PopoverContent>
+                </Popover>
                 <Popover>
                   <PopoverTrigger asChild>
                     <Button variant="ghost" size="icon-sm" className="md:hidden" aria-label={t('chat.replyInfo')}>
