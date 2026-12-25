@@ -15,9 +15,9 @@
 // recording fake fetch and a real Response, so the request it builds and the way it reads the reply are both
 // captured). Nothing touches the network. The source file's sha256 is recorded.
 //
-// Values are recorded as Node has them: where a cut splits an astral character the string ends in a lone surrogate,
-// which JSON.stringify writes as an escape (\ud83d). The Rust side reads the fixture with js_json::wtf16::parse and
-// holds such text as private-use characters (src/title.rs, "Text and units").
+// Values are recorded as Node has them: the request's clip and the bare 80-unit cut made below can split an astral
+// character and leave a lone surrogate, which JSON.stringify writes as an escape (\ud83d). The Rust side reads the
+// fixture with js_json::wtf16::parse and holds such text as private-use characters (src/title.rs, "Text and units").
 
 const crypto = require('node:crypto');
 const fs = require('node:fs');
