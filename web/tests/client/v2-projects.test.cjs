@@ -617,23 +617,24 @@ test('memory: the same line changed on both sides asks; the new text can be take
   }
 });
 
-test('memory: what he types while it is being saved stays in the box, and a line from elsewhere is not lost with the next save', async () => {
+test('memory: what he types while it is being saved stays in the box, and the next save starts from what this one sent', async () => {
   const save = held();
   await withDom(async (d) => {
     await memoryCard(d, 'One\nTwo\nThree\nFour');
     await d.click(d.byText('button', 'Save memory'));
     await d.settle();
-    await d.setValue(d.q('textarea'), 'One\nTwo\nThree\nFour\nFive');
+    // "Four" is on its way to the server when he takes it out again: it must not come back as a line from elsewhere.
+    await d.setValue(d.q('textarea'), 'One\nTwo\nThree\nFive');
     // Saved, together with a line another device had added.
     d.world.projects[0].memories = ['One', 'Two', 'Three', 'Four', 'From elsewhere'];
     save.answer(json({ ok: true, memories: d.world.projects[0].memories }));
     await d.settle();
-    assert.equal(d.q('textarea')?.value, 'One\nTwo\nThree\nFour\nFive');
+    assert.equal(d.q('textarea')?.value, 'One\nTwo\nThree\nFive');
     save.over = true;
     await d.click(d.byText('button', 'Save memory'));
     await d.settle();
     assert.equal(!!d.q('textarea'), false);
-    assert.deepEqual(d.world.projects[0].memories, ['One', 'Two', 'Three', 'Four', 'Five', 'From elsewhere']);
+    assert.deepEqual(d.world.projects[0].memories, ['One', 'Two', 'Three', 'Five', 'From elsewhere']);
   }, { onRequest: (...a) => (save.over ? undefined : save.onRequest(...a)) });
 });
 
