@@ -191,8 +191,9 @@ test('the tab bar hides for the on-screen keyboard, and stays through pinch-zoom
     const listeners = new Set();
     const vv = { height: d.w.innerHeight, scale: 1, addEventListener: (_, f) => listeners.add(f), removeEventListener: (_, f) => listeners.delete(f) };
     Object.defineProperty(d.w, 'visualViewport', { configurable: true, value: vv });
+    Object.defineProperty(d.w.document.documentElement, 'clientHeight', { configurable: true, value: d.w.innerHeight }); // jsdom lays nothing out
     await phoneShell(d, { settled: 500 });
-    const resize = async (height, scale) => { Object.assign(vv, { height, scale }); await d.act(async () => { listeners.forEach((f) => f()); }); };
+    const resize = async (height, scale) => { Object.assign(vv, { height, scale }); await d.act(async () => { listeners.forEach((f) => f()); }); await d.settle(60); };
     await resize(d.w.innerHeight / 2, 2);
     assert.ok(bar(d), 'zoomed to 2x: half the height in view, but nothing covers the page');
     await resize(d.w.innerHeight / 2, 1);
