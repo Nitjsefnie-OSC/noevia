@@ -111,6 +111,12 @@ test("where Code's own list is on screen the line leaves its tasks to the list; 
   });
 });
 
+test('a very small phone can put the line away while he types: it carries the mark for that, and the bar then keeps clear of the camera itself', async () => {
+  await shell(world(), { phone: true }, async (d) => { assert.equal(line(d).closest('[data-active-tasks]') !== null, true); });
+  const css = require('node:fs').readFileSync(require('node:path').join(__dirname, '../../src/v2/components/waiting.css'), 'utf8');
+  assert.match(css, /main:not\(\[data-little-room\], \[data-little-room\] \*\):has\(\.waiting-line\) \.top\[data-mobile\]/);
+});
+
 test('nothing waits: no line, whatever runs; the page says so, and that other places are not on it', async () => {
   const w = world({ code: [row('t1', { status: 'running', approvalAction: null })], runs: [run('r2', { state: 'running' })] });
   await shell(w, {}, async (d) => {

@@ -2,8 +2,8 @@
 .waiting-slot { flex: none }
 .waiting-line { display: flex; align-items: center; gap: var(--sp-3); min-height: 44px; padding-inline: var(--sp-4); border-bottom: 1px solid var(--border); color: var(--text); font-size: 14px; font-weight: 500 }
 [data-shell="phone"] .waiting-line { min-height: calc(44px + env(safe-area-inset-top, 0px)); padding-top: env(safe-area-inset-top, 0px) }
-/* The line has already kept clear of the camera, so the bar under it needs not. */
-[data-shell="phone"] main:has(.waiting-line) .top[data-mobile] { height: var(--topbar-h); padding-top: 0 }
+/* The line has already kept clear of the camera, so the bar under it needs not; put away for want of room, it keeps clear of nothing. */
+[data-shell="phone"] main:not([data-little-room], [data-little-room] *):has(.waiting-line) .top[data-mobile] { height: var(--topbar-h); padding-top: 0 }
 .waiting-line > span { min-width: 0 }
 .waiting-mark { flex: none; width: 18px; height: 18px; color: var(--warning) }
 .waiting-go { flex: none; width: 16px; height: 16px; margin-inline-start: auto; color: var(--text-subtle) }
