@@ -737,6 +737,8 @@ function ChatScreen() {
     if (!el || typeof ResizeObserver === 'undefined') return;
     const watch = new ResizeObserver(() => { pin(); });
     for (const child of Array.from(el.children)) watch.observe(child);
+    // The page itself gets shorter when the box below grows or a phone's keyboard opens (an iPhone sends no window resize then). A new chat has no end to stay at.
+    if (messages.length > 0) watch.observe(el);
     return () => watch.disconnect();
   }, [messages.length === 0, chat.loading]);
   // A rotation or window resize rewraps the text: stay at the end if the reader was there.
