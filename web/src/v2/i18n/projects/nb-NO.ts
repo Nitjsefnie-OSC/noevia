@@ -64,6 +64,8 @@ export const NB_NO_PROJECTS: Record<ProjectsKey, string> = {
   "projects.cards.saveInstr": "Lagre instruksjoner",
   "projects.cards.memSaveFailed": "Minnet kunne ikke lagres. Teksten din er fortsatt her, så prøv igjen.",
   "projects.cards.memChanged": "Dette minnet ble endret et annet sted etter at du begynte, så ingenting er lagret ennå.",
+  "projects.cards.memTooMany": "Minnet har plass til høyst {max} linjer. Dette er {count}.",
+  "projects.cards.memTooLong": "En linje har plass til høyst {max} tegn. Denne er lengre: «{line}»",
   "projects.cards.forgetFailed": "Kunne ikke glemme det. Prøv igjen.",
   "projects.cards.onlyYou": "Bare du",
   "projects.cards.editMemory": "Rediger minne",

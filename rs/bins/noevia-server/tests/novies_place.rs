@@ -255,6 +255,20 @@ async fn boot(data_dir: &Path, snap_dir: Option<&Path>) -> (SocketAddr, oneshot:
                 "NOEVIA_NOVIE_TAB_HOST_KEY_FILE".into(),
                 secret("door-host", &host),
             ),
+            // And speaking into its box (novie_tab/hear.rs).
+            ("NOEVIA_NOVIE_HEAR".into(), "1".into()),
+            (
+                "NOEVIA_NOVIE_HEAR_AT".into(),
+                "novie-hear@127.0.0.1:9".into(),
+            ),
+            (
+                "NOEVIA_NOVIE_HEAR_KEY_FILE".into(),
+                secret("ear-key", "-----BEGIN OPENSSH PRIVATE KEY-----"),
+            ),
+            (
+                "NOEVIA_NOVIE_HEAR_HOST_KEY_FILE".into(),
+                secret("ear-host", &host.replace("novie-door", "novie-hear")),
+            ),
         ]);
     }
     let config = Config::from_lookup(|k| env.get(k).cloned()).unwrap();
@@ -660,6 +674,7 @@ async fn untainted_whatwg_path_normalization_and_sibling_prefix() {
     // Her computer's screen and her tab are for one account. Nobody else finds as much as the word in the answer.
     assert_eq!(f.json()["flags"]["workspaceNovieComputer"], json!(true));
     assert_eq!(f.json()["flags"]["novieTab"], json!(true));
+    assert_eq!(f.json()["flags"]["novieHears"], json!(true));
     assert_eq!(f.json()["flags"]["workspaceNovieHand"], json!(true));
     let bearer = format!("Bearer {DEVICE_TOKEN}");
     for (name, value) in [
@@ -671,7 +686,7 @@ async fn untainted_whatwg_path_normalization_and_sibling_prefix() {
         // This front has no answer for a device here; the others get the ordinary list.
         assert!(f.status == 200 || name == "Authorization", "{}", f.body);
         let said = f.body.to_lowercase();
-        for word in ["noviecomputer", "noviehand", "novietab"] {
+        for word in ["noviecomputer", "noviehand", "novietab", "noviehears"] {
             assert!(!said.contains(word), "{value}: {word}");
         }
     }
