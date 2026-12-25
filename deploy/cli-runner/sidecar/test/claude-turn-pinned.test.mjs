@@ -33,8 +33,9 @@ before(() => {
 });
 after(() => { if (certs) rmSync(certs, { recursive: true, force: true }); });
 
-/** The proxy and the API behind it. `calls`: tool calls the model makes, one per request, before it answers in text. */
-async function world(calls = []) {
+/** The proxy and the API behind it. `calls`: tool calls the model makes, one per request, before it answers in text.
+ * `failing`: `[status, headers, error type]` to answer with instead. */
+async function world(calls = [], failing) {
   const seen = { hosts: [], asked: [], bodies: [] };
   const api = https({ key: readFileSync(join(certs, "key.pem")), cert: readFileSync(join(certs, "cert.pem")) }, (req, res) => {
     let text = "";
@@ -47,6 +48,10 @@ async function world(calls = []) {
       }
       const body = JSON.parse(text);
       seen.bodies.push(body);
+      if (failing) {
+        res.writeHead(failing[0], { "content-type": "application/json", "x-should-retry": "false", ...failing[1] });
+        return res.end(JSON.stringify({ type: "error", error: { type: failing[2], message: "SECRET-WORDS" } }));
+      }
       const call = calls.shift();
       const start = call ? { type: "tool_use", id: `toolu_${seen.bodies.length}`, name: call.name, input: {} } : { type: "text", text: "" };
       const delta = call ? { type: "input_json_delta", partial_json: JSON.stringify(call.input) } : { type: "text_delta", text: "hello mock" };
@@ -194,6 +199,18 @@ test("with Noevia's own server only its tools are offered, and only a listed one
   assert.equal(last(events), "result", JSON.stringify(events));
   assert.deepEqual(offered(w), ["mcp__noevia__search_pages", "mcp__noevia__write_page"]);
   assert.deepEqual(called, ["search_pages"]);
+});
+
+test("a limit, a lost sign-in and a refusal are each told apart, in our own words", opts, async () => {
+  const limit = { "anthropic-ratelimit-unified-status": "rejected", "anthropic-ratelimit-unified-representative-claim": "five_hour", "anthropic-ratelimit-unified-reset": String(Math.floor(Date.now() / 1000) + 3600) };
+  await Promise.all([[429, limit, "rate_limit_error", "usage_limit"], [401, {}, "authentication_error", "not_signed_in"], [400, {}, "invalid_request_error", "failed"]].map(async ([status, headers, type, kind]) => {
+    const w = await world([], [status, headers, type]);
+    try {
+      const events = await turn(w);
+      assert.deepEqual([last(events), events.at(-1).kind], ["error", kind], `${status}: ${JSON.stringify(events)}`);
+      assert.ok(!JSON.stringify(events.at(-1)).includes("SECRET-WORDS"));
+    } finally { w.end(); }
+  }));
 });
 
 /** The processes of the account (its home is in their environment): `[name, threads]`. */
