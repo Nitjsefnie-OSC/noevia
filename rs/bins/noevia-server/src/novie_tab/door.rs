@@ -677,7 +677,7 @@ impl Ask {
 }
 
 /// Random (version 4).
-fn new_uuid() -> String {
+pub fn new_uuid() -> String {
     use rand_core::RngCore;
     let mut b = [0u8; 16];
     rand_core::OsRng.fill_bytes(&mut b);
@@ -699,9 +699,43 @@ fn new_uuid() -> String {
 /// `ssh` with everything it may do switched off but the one thing: say a line to the door and read the answer. No
 /// command, no forwarding, no agent, no settings of this machine; one key, and one host key that must match.
 pub fn ssh_arguments(s: &Settings) -> Vec<String> {
+    s.line.arguments(HOST_ALIAS)
+}
+
+/// One program on a machine of his, reached over `ssh`: who to be there, where it is, and the two files.
+#[derive(Clone)]
+pub struct Line {
+    pub user: String,
+    pub at: std::net::SocketAddr,
+    pub key_file: std::path::PathBuf,
+    pub host_key_file: std::path::PathBuf,
+    /// Where `ssh` itself is found.
+    pub path: String,
+}
+
+impl Line {
+    pub fn arguments(&self, alias: &str) -> Vec<String> {
+        arguments(self, alias)
+    }
+
+    /// Starts `ssh`. Dropping the child ends it.
+    pub fn start(&self, alias: &str) -> std::io::Result<Child> {
+        Command::new("ssh")
+            .args(self.arguments(alias))
+            .env_clear()
+            .env("PATH", &self.path)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+    }
+}
+
+fn arguments(s: &Line, alias: &str) -> Vec<String> {
     let mut args: Vec<String> = ["-F", "none", "-T", "-a", "-x"].map(String::from).into();
     let known = format!("UserKnownHostsFile={}", s.host_key_file.display());
-    let alias = format!("HostKeyAlias={HOST_ALIAS}");
+    let alias = format!("HostKeyAlias={alias}");
     for option in [
         "BatchMode=yes",
         "IdentitiesOnly=yes",
@@ -751,16 +785,7 @@ impl Answer {
 
 /// Starts the line and says the request.
 pub async fn open(settings: &Settings, ask: Ask) -> Result<Answer, Refusal> {
-    let mut ssh = Command::new("ssh")
-        .args(ssh_arguments(settings))
-        .env_clear()
-        .env("PATH", &settings.path)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|_| Refusal::Lost)?;
+    let mut ssh = settings.line.start(HOST_ALIAS).map_err(|_| Refusal::Lost)?;
     let (Some(mut say), Some(hear)) = (ssh.stdin.take(), ssh.stdout.take()) else {
         return Err(Refusal::Lost);
     };

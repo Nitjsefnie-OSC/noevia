@@ -31,7 +31,7 @@ async function fakeStore(t) {
     req.on('end', () => {
       seen.push({ url: req.url, body });
       res.writeHead(200, { 'content-type': 'text/event-stream' });
-      res.end(['{"t":"turn","ev":{"type":"text","text":"from claude"}}', '{"t":"turn","ev":{"type":"result","usage":{}}}', '{"t":"end"}'].map((d) => `data: ${d}\n\n`).join(''));
+      res.end(['{"t":"turn","ev":{"type":"init","model":"claude-opus-5-5"}}', '{"t":"turn","ev":{"type":"text","text":"from claude"}}', '{"t":"turn","ev":{"type":"result","usage":{}}}', '{"t":"end"}'].map((d) => `data: ${d}\n\n`).join(''));
     });
   });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
@@ -166,4 +166,14 @@ test('a model saved in the project goes with the turn; the row id saved there is
   await run(t, {}, { project: { model: 'opus' } });
   await run(t, {}, { project: { model: 'claude-cli' } });
   assert.deepEqual(seen.map((s) => JSON.parse(s.body).model), ['opus', undefined]);
+});
+
+test('the page hears which account and model answers, and gets no memory figures of the home model', async (t) => {
+  await fakeStore(t);
+  const r = await run(t, {});
+  assert.deepEqual(r.events.find((e) => e.type === 'meta')?.answeredBy, { kind: 'account', label: 'Claude', provider: 'claude-cli' });
+  const named = r.events.findIndex((e) => e.type === 'answered_by');
+  assert.deepEqual(r.events[named]?.answeredBy, { kind: 'account', label: 'Claude', provider: 'claude-cli', model: 'claude-opus-5-5' });
+  assert.ok(named < r.events.findIndex((e) => e.type === 'delta'), 'the name comes before the text');
+  assert.deepEqual(r.events.filter((e) => e.type === 'context'), []);
 });

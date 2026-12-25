@@ -125,12 +125,19 @@ export function answerOf(m: Message): ReplyVariant {
     ...(savedStats(m) ? { stats: savedStats(m) } : {}),
     ...(m.warning ? { warning: m.warning } : {}),
     ...(m.senderLabel ? { senderLabel: m.senderLabel } : {}),
+    ...(m.answeredBy?.kind === 'account' ? { answeredBy: m.answeredBy } : {}),
     ...(m.routingDecision ? { routingDecision: m.routingDecision } : {}),
     ...(m.routeFallbacks?.length ? { routeFallbacks: m.routeFallbacks } : {}),
     ...(m.sources?.length ? { sources: m.sources } : {}),
     ...(m.role === 'assistant' && m.stopped === true ? { stopped: true as const } : {}),
     ...(m.role === 'assistant' && m.ui ? { ui: savedUi(m.ui, genUiSwitchOn()) } : {}),
   };
+}
+
+/** Only a sign-in is kept with a stored answer; the cloud chip is not. */
+function accountOf(raw: unknown): Message['answeredBy'] {
+  const by = parseAnsweredBy(raw);
+  return by?.kind === 'account' ? by : undefined;
 }
 
 /** The fields a stored answer puts on the message that shows it. Every answer field is set (undefined
@@ -154,7 +161,7 @@ export function answerFields(v: ReplyVariant): Partial<Message> {
     interrupted: undefined,
     stopped: v.stopped === true ? true : undefined,
     routeTarget: undefined,
-    answeredBy: undefined,
+    answeredBy: accountOf(v.answeredBy),
     overflow: undefined,
     coworkTask: undefined,
     ui: readUi(v.ui),
