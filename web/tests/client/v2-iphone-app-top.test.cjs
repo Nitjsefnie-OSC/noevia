@@ -16,7 +16,7 @@ test('the phone\'s shell is fixed in the app on the home screen, and only there'
 });
 
 test('the shell has a colour of its own, which the clock gets, and the height of what is visible', () => {
-  const shell = read('shell/AppShell.tsx').match(/data-shell=\{isMobile \? 'phone' : 'desktop'\} className=\{cn\('([^']+)', isMobile && 'phone-shell'\)\}/);
+  const shell = read('shell/AppShell.tsx').match(/data-shell=\{isMobile \? 'phone' : 'desktop'\}[^>]*? className=\{cn\('([^']+)', isMobile && 'phone-shell'\)\}/);
   assert.ok(shell); const words = shell[1].split(' ');
   for (const w of ['bg-bg', 'h-dvh-shell', 'w-full']) assert.ok(words.includes(w), w);
 });
