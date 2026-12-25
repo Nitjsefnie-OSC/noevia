@@ -1531,6 +1531,141 @@ test('scrolled up: a line says that there is something new, and a question of he
   });
 });
 
+/** jsdom has no layout. Here every line of the talk is as high as `high` says (100), below the button for earlier ones (50), in a window of 600. A short talk stands at the bottom. */
+function layout(d, high = () => 100) {
+  const el = d.q('.nt-scroll'), proto = d.w.HTMLElement.prototype, rect = proto.getBoundingClientRect;
+  const lines = () => [...el.querySelectorAll('[data-line]')], from = () => Math.max(el.querySelector('.nt-older') ? 50 : 0, 600 - lines().reduce((n, l) => n + high(l), 0));
+  const tall = () => lines().reduce((n, l) => n + high(l), from());
+  let top = 0;
+  Object.defineProperties(el, { scrollHeight: { get: () => Math.max(600, tall()) }, clientHeight: { get: () => 600 }, scrollTop: { get: () => Math.min(top, el.scrollHeight - 600), set: (v) => { top = Math.max(0, Math.min(v, el.scrollHeight - 600)); } } });
+  proto.getBoundingClientRect = function box() {
+    const line = this.closest?.('[data-line]'), all = lines();
+    if (this === el || !line) return { top: 0, bottom: this === el ? 600 : 0, left: 0, right: 0, width: 0, height: this === el ? 600 : 0 };
+    const at = all.slice(0, all.indexOf(line)).reduce((n, l) => n + high(l), from()) - el.scrollTop;
+    return { top: at, bottom: at + high(line), left: 0, right: 0, width: 300, height: high(line) };
+  };
+  return { el, scrollTo: (y) => d.act(async () => { el.scrollTop = y; el.dispatchEvent(new d.w.Event('scroll')); }), seen: (text) => lines().find((l) => l.textContent.trim() === text)?.getBoundingClientRect().top, undo: () => { proto.getBoundingClientRect = rect; } };
+}
+const many = (from, to, at = (i) => new Date(Date.UTC(2026, 11, 20, 12, 0, i)).toISOString()) => Array.from({ length: to - from }, (_, i) => ({ ...line(`m_${from + i}`, (from + i) % 2 ? 'novie' : 'him', `Line ${from + i}`), at: at(from + i) }));
+const pages = (m, more) => { for (const [mark, messages, older] of more) m.she.answer[`/history?limit=50&before=${mark}`] = () => new Response(JSON.stringify({ messages, older }), { status: 200 }); };
+
+test('"Show earlier messages": what he reads stays exactly where it is, also when something above is ready late, and nothing is left over for later', async () => {
+  const kept = global.ResizeObserver, watching = [];
+  for (const start of [0, 20, 700]) await withDom(server, {}, async (d) => {
+    global.ResizeObserver = class { constructor(fn) { this.fn = fn; } observe() { if (!watching.includes(this)) watching.push(this); } disconnect() { watching.splice(watching.indexOf(this), 1); } };
+    const m = madeUp(), grown = new Set();
+    Object.assign(m.she, { messages: many(100, 150), older: 'p_100' });
+    const { tab } = await page(d, m), box = layout(d, (l) => (grown.has(l.textContent.trim()) ? 340 : 100));
+    try {
+      await box.scrollTo(start);
+      const text = `Line ${100 + Math.floor(Math.max(0, start - 50) / 100)}`, was = box.seen(text);
+      // The first try finds nobody: nothing of it is left to move the page later.
+      m.she.answer['/history?limit=50&before=p_100'] = () => refuse('away', 503);
+      await d.click(d.q('.nt-older')); await d.act(async () => { await tick(); });
+      assert.equal(box.seen(text), was);
+      pages(m, [['p_100', many(50, 100), 'p_50']]);
+      await d.click(d.q('.nt-older')); await d.act(async () => { await tick(); });
+      assert.deepEqual([tab.snapshot().lines.length, box.seen(text)], [100, was], `from ${start}`);
+      // A picture above him is there late, and a long text gets shorter.
+      grown.add('Line 60'); grown.add('Line 70');
+      await d.act(async () => { for (const w of [...watching]) w.fn([]); });
+      assert.equal(box.seen(text), was, 'late');
+      grown.delete('Line 70');
+      await d.act(async () => { for (const w of [...watching]) w.fn([]); });
+      assert.equal(box.seen(text), was, 'and less again');
+      // Her answer comes while he reads: nothing moves.
+      await d.act(async () => { m.she.messages = [...many(100, 150), line('m_150', 'novie', 'New')]; await tab.open(); await tick(); });
+      assert.deepEqual([box.seen(text), tab.snapshot().lines.at(-1).text], [was, 'New']);
+      // He scrolls, and the browser hasn't said so yet: he stays where he has gone.
+      box.el.scrollTop += 130;
+      await d.act(async () => { tab.type('x'); await tick(); });
+      assert.equal(box.seen(text), was - 130);
+      await d.act(async () => { tab.close(); });
+    } finally { box.undo(); watching.length = 0; global.ResizeObserver = kept; }
+  });
+});
+
+test('a short talk with earlier messages: its lines stay at the bottom, and he is still at the end', async () => {
+  await withDom(server, {}, async (d) => {
+    const m = madeUp();
+    Object.assign(m.she, { messages: many(147, 150), older: 'p_147' });
+    const { tab } = await page(d, m), box = layout(d);
+    try {
+      await box.scrollTo(0);
+      pages(m, [['p_147', many(97, 147), null]]);
+      const was = box.seen('Line 147');
+      await d.click(d.q('.nt-older')); await d.act(async () => { await tick(); });
+      assert.deepEqual([was, box.seen('Line 147')], [300, 300]);
+      m.she.messages = [...many(147, 150), line('m_150', 'novie', 'New')];
+      await d.act(async () => { await tab.open(); await tick(); });
+      assert.equal(box.seen('New'), 500, 'and what is new is in view');
+      await d.act(async () => { tab.close(); });
+    } finally { box.undo(); }
+  });
+});
+
+test('at the end he stays at the end when something is ready late, and what he opens himself there moves nothing', async () => {
+  const kept = global.ResizeObserver, watching = [];
+  await withDom(server, {}, async (d) => {
+    global.ResizeObserver = class { constructor(fn) { this.fn = fn; } observe() { if (!watching.includes(this)) watching.push(this); } disconnect() {} };
+    const m = madeUp(), grown = new Set();
+    m.she.messages = many(100, 150);
+    const { tab } = await page(d, m), box = layout(d, (l) => (grown.has(l.textContent.trim()) ? 340 : 100));
+    const late = () => d.act(async () => { for (const w of [...watching]) w.fn([]); });
+    try {
+      await box.scrollTo(99999);
+      grown.add('Line 148'); await late();
+      assert.equal(box.el.scrollTop, box.el.scrollHeight - 600);
+      const at = box.el.scrollTop;
+      box.el.dispatchEvent(new d.w.Event('pointerdown', { bubbles: true }));
+      grown.add('Line 149'); await late();
+      assert.equal(box.el.scrollTop, at, 'opened by him');
+      await d.act(async () => { tab.close(); });
+    } finally { box.undo(); global.ResizeObserver = kept; }
+  });
+});
+
+test('back in the app: earlier messages he has loaded are still there, and what is new comes after them, without a hole', async () => {
+  await withDom(server, {}, async (d) => {
+    const NovieTab = await load(d), m = madeUp(), tab = new NovieTab('u1', m.deps);
+    const numbers = () => tab.snapshot().lines.map((l) => Number(l.text.slice(5)));
+    const row = (from, to) => Array.from({ length: to - from }, (_, i) => from + i);
+    Object.assign(m.she, { messages: many(100, 150), older: 'p_100' });
+    pages(m, [['p_100', many(50, 100), 'p_50'], ['p_50', many(0, 50), null]]);
+    await tab.open();
+    await tab.loadOlder();
+    Object.assign(m.she, { messages: many(103, 153), older: 'p_103' });
+    await tab.open();
+    assert.deepEqual([numbers(), tab.snapshot().older], [row(50, 153), 'p_50'], 'three new ones');
+    // More than one page of new ones: what is between is fetched.
+    Object.assign(m.she, { messages: many(230, 280), older: 'p_230' });
+    pages(m, [['p_230', many(180, 230), 'p_180'], ['p_180', many(130, 180), 'p_130']]);
+    await tab.open();
+    assert.deepEqual([numbers(), tab.snapshot().older], [row(50, 280), 'p_50']);
+    await tab.loadOlder();
+    assert.deepEqual([numbers(), tab.snapshot().older], [row(0, 280), null]);
+    // All of them loaded: still nothing above.
+    await tab.open();
+    assert.deepEqual([numbers().length, tab.snapshot().older], [280, null]);
+    // The names of her door are new after its restart: the same message is still the same.
+    m.she.messages = many(235, 285).map((x) => ({ ...x, message: `new_${x.message}` })); m.she.older = 'p_235';
+    await tab.open();
+    assert.deepEqual(numbers(), row(0, 285));
+    // So much more that a few pages don't reach: the newest, and never a hole that looks like none.
+    Object.assign(m.she, { messages: many(950, 1000), older: 'p_950' });
+    pages(m, [950, 900, 850, 800, 750].map((n) => [`p_${n}`, many(n - 50, n), `p_${n - 50}`]));
+    await tab.open();
+    assert.deepEqual([numbers().at(0), numbers().at(-1), tab.snapshot().older], [750, 999, 'p_750']);
+    assert.deepEqual(numbers(), row(750, 1000));
+    // Locked and opened again: only the newest page, and the way to earlier ones is there.
+    m.she.unlocked = false; await tab.open();
+    m.she.unlocked = true; await tab.open();
+    assert.deepEqual([numbers(), tab.snapshot().older], [row(950, 1000), 'p_950']);
+    tab.close();
+    assert.doesNotMatch(inspect(tab, { depth: 6 }), /Line 9/);
+  });
+});
+
 test('scrolled up when the line breaks: found again, his message has another number, and he stays where he is', async () => {
   for (const words of [true, false]) await withDom(server, {}, async (d) => {
     const m = madeUp();

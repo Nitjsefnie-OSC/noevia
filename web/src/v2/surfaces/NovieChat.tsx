@@ -6,6 +6,7 @@ import { ApprovalCard, ApproveButton, DenyButton } from '../components/ApprovalC
 import { Button } from '../components/ui/button';
 import { Textarea } from '../components/ui/textarea';
 import { SessionContext } from '../data/session';
+import { useHeldPlace } from '../lib/held-place';
 import { useIsMobile } from '../lib/use-mobile';
 import { tooLongForNow, useNovieTab, type Card, type Code, type Failed, type Line, type NovieState, type NovieTab, type Waiting } from '../data/novie-tab';
 import { AgentStopSection } from '../shell/Rail';
@@ -106,7 +107,6 @@ function Talk({ state, tab, name }: { state: NovieState; tab: NovieTab; name: st
   const t = useT();
   const scroll = useRef<HTMLDivElement>(null);
   const atEnd = useRef(true);
-  const height = useRef<number | null>(null);
   const asked = useRef<string | null>(null);
   const followed = useRef(state.sent);
   const top = useRef(0);
@@ -143,41 +143,72 @@ function Talk({ state, tab, name }: { state: NovieState; tab: NovieTab; name: st
     if (started.current && !atEnd.current) fresh.current = true;
     started.current = true;
   }, [newest, words]);
+  const { remember, keep } = useHeldPlace(scroll);
   // Follows her words while he is at the end; never pulls him down when he has scrolled up, and never past a question to its end (it must be read there).
   useLayoutEffect(() => {
     const el = scroll.current;
     if (!el) return;
-    if (height.current !== null) { el.scrollTop += el.scrollHeight - height.current; height.current = null; return; }
     if (card) { // once for each question: he may be reading its end
       const ask = asked.current === card.request ? null : el.querySelector<HTMLElement>('[data-novie-ask]');
       asked.current = card.request;
-      if (ask && atEnd.current) { el.scrollTop = Math.min(ask.offsetTop - 24, el.scrollHeight); atEnd.current = false; }
+      if (ask && atEnd.current) { el.scrollTop = Math.min(ask.offsetTop - 24, el.scrollHeight); atEnd.current = false; remember(); }
       return;
     }
     const justSent = followed.current !== sent;
     followed.current = sent;
     if (atEnd.current || justSent) { el.scrollTop = el.scrollHeight; atEnd.current = true; }
-  }, [newest, last, live, card, sent, waiting.length]); // the list above the box takes room from the talk
+  }, [newest, last, live, card, sent, waiting.length, remember]); // the list above the box takes room from the talk
   useLayoutEffect(lookBelow, [lookBelow, newest, live, card, lastWaiting]);
+  // Further up, whatever is drawn leaves in its place what he reads.
+  const asks = useRef(false);
+  asks.current = !!card;
+  const touched = useRef(-Infinity);
+  const loads = useRef(false);
+  const stay = useCallback(() => {
+    const el = scroll.current;
+    if (!el) return;
+    // What he opens or folds himself at the end moves nothing.
+    if (atEnd.current && performance.now() - touched.current < 1000) atEnd.current = stillBelow(el) < 48;
+    else if (atEnd.current && !asks.current) el.scrollTop = el.scrollHeight;
+    else if (!atEnd.current) keep();
+    top.current = el.scrollTop;
+    remember();
+  }, [keep, remember]);
+  useLayoutEffect(() => { if (!atEnd.current || loads.current) keep(); else remember(); top.current = scroll.current?.scrollTop ?? 0; });
+  // And what is ready later: a picture, a font, long Markdown, or the box below that takes more room.
+  useEffect(() => {
+    const el = scroll.current;
+    if (!el?.firstElementChild || typeof ResizeObserver === 'undefined') return undefined;
+    const watch = new ResizeObserver(stay);
+    watch.observe(el); watch.observe(el.firstElementChild);
+    return () => watch.disconnect();
+  }, [stay]);
   const goBelow = () => {
     const el = scroll.current;
     if (!el) return;
     const ask = below === 'question' ? el.querySelector<HTMLElement>('[data-novie-ask]') : null;
     el.scrollTo({ top: ask ? ask.offsetTop - 24 : el.scrollHeight, behavior: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
   };
-  const older = () => { height.current = scroll.current?.scrollHeight ?? null; void tab.loadOlder(); };
+  const older = async () => {
+    remember();
+    loads.current = true;
+    await tab.loadOlder();
+    loads.current = false;
+    // A short talk stands at its top and its end at once. Now there is more above, and he is no longer at the end only because all of it fits.
+    if (scroll.current) atEnd.current = stillBelow(scroll.current) < 48;
+  };
 
   return (
     <>
-      <div ref={scroll} className="nt-scroll" tabIndex={-1} onScroll={(e) => { const el = e.currentTarget; atEnd.current = stillBelow(el) < 48; lookBelow(); }}>
+      <div ref={scroll} className="nt-scroll" tabIndex={-1} onPointerDownCapture={() => { touched.current = performance.now(); }} onKeyDownCapture={() => { touched.current = performance.now(); }} onScroll={(e) => { const el = e.currentTarget; atEnd.current = stillBelow(el) < 48; lookBelow(); remember(); }}>
         <div className="nt-col">
-          {state.older && <Button type="button" variant="ghost" size="sm" className="nt-older pointer-coarse:min-h-touch" disabled={state.loadingOlder} onClick={older}>{t('novie.older')}</Button>}
+          {state.older && <Button type="button" variant="ghost" size="sm" className="nt-older pointer-coarse:min-h-touch" disabled={state.loadingOlder} onClick={() => void older()}>{t('novie.older')}</Button>}
           {!lines.length && !live && <Hello name={name} />}
           {lines.map((l, i) => <Said key={l.id} line={l} when={days[i] ?? null} next={isNext(l) && lines.slice(i + 1).every(isNext)} />)}
           {asleep && last?.kind === 'said' && last.who === 'him' && <p className="nt-under" data-novie-kept="">{t('novie.keptUntil', { time: formatTime(new Date(asleep)) })}</p>}
           {live?.began && last?.kind === 'said' && last.who === 'him' && <p className="nt-under" data-novie-seen="">{t('novie.seen')}</p>}
           {live && !asleep && (
-            <article aria-label="Novie" className="nt-her" data-novie-live="" aria-busy="true">
+            <article aria-label="Novie" className="nt-her" data-novie-live="" data-line="live" aria-busy="true">
               {live.aside && <p className="nt-aside">{live.aside}</p>}
               {live.text && <div dir="auto" className="break-words text-prose text-fg nv-streaming-prose"><MarkdownPreview text={live.text} autolink /></div>}
               <Doing state={state} />
@@ -284,9 +315,9 @@ const Said = memo(function Said({ line, when, next }: { line: Line; when: string
     <>
       {when && <p className="nt-day"><time dateTime={line.at}>{when}</time></p>}
       {line.who === 'him'
-        ? <div dir="auto" data-novie-him="" className="msg-u forced-outline whitespace-pre-wrap break-words">{line.text}</div>
+        ? <div dir="auto" data-novie-him="" data-line={line.id} className="msg-u forced-outline whitespace-pre-wrap break-words">{line.text}</div>
         : (
-          <article aria-label="Novie" className="nt-her" data-novie-said={line.result ?? 'completed'}>
+          <article aria-label="Novie" className="nt-her" data-line={line.id} data-novie-said={line.result ?? 'completed'}>
             {line.text && <div dir="auto" className="break-words text-prose text-fg"><MarkdownPreview text={line.text} autolink /></div>}
             {line.result === 'stopped' && <p className="nt-over">{t('novie.stopped')}</p>}
             {line.result === 'failed' && <p className="nt-over" role="alert" data-novie-failed={line.why}>{t(FAILED[line.why ?? 'failed'])}</p>}
