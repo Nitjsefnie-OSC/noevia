@@ -33,7 +33,7 @@ f, root = sys.argv[1], sys.argv[2]
 d = json.load(open(f))
 allowed = {"effect": "4.1.6"}
 if f == root:
-    allowed["@anthropic-ai/claude-agent-sdk"] = "0.3.321"
+    allowed["@anthropic-ai/claude-agent-sdk"] = "0.3.358"
 ok = (not d.get("scripts")
       and not any(d.get(k) for k in ("devDependencies", "optionalDependencies", "peerDependencies", "bin", "postinstall"))
       and d.get("dependencies", {}) == allowed)

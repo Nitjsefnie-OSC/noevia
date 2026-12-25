@@ -102,11 +102,17 @@ impl World {
 
     /// The fake CLIs, saying they are the versions the model lists are for.
     async fn pinned_runner(&self) -> cli_runner::Handle {
-        use cli_runner_proto::models::{CLAUDE_VERSION, CODEX_VERSION};
+        self.runner_of(cli_runner_proto::models::CLAUDE_VERSION)
+            .await
+    }
+
+    /// The same with a claude of this version.
+    async fn runner_of(&self, claude: &str) -> cli_runner::Handle {
+        use cli_runner_proto::models::CODEX_VERSION;
         let bin = self.data.with_file_name("bin");
         std::fs::create_dir_all(&bin).unwrap();
         for (name, said, pin) in [
-            ("claude", "9.9.9", CLAUDE_VERSION),
+            ("claude", "9.9.9", claude),
             ("codex", "9.8.7", CODEX_VERSION),
             ("agy", "1.4.2", "1.5.31"),
         ] {
@@ -2291,8 +2297,8 @@ async fn the_list_says_what_a_sign_in_is_good_for_and_which_models_it_has() {
     assert_eq!(
         claude["models"],
         serde_json::json!([
-            {"id": "opus", "name": "Opus"}, {"id": "sonnet", "name": "Sonnet"},
-            {"id": "haiku", "name": "Haiku"}, {"id": "fable", "name": "Fable"}
+            {"id": "opus", "name": "Opus 5.6"}, {"id": "sonnet", "name": "Sonnet 5.6"},
+            {"id": "haiku", "name": "Haiku 5.5"}, {"id": "fable", "name": "Fable 5.2"}
         ])
     );
     for (field, is) in [
@@ -2368,6 +2374,30 @@ async fn a_program_of_another_version_has_no_model_list() {
     let claude = entry(&cli_list(on, MEMBER).await, "claude");
     assert_eq!(claude["uses"]["chat"]["ok"], true, "{claude}");
     assert_eq!(claude["models"], Value::Null, "{claude}");
+}
+
+/// The app and the runner are rolled at different times: while the runner still has the program before, the names are
+/// that program's, so a pick works before the roll and after it. A runner that is ahead of the app has no names.
+#[tokio::test(flavor = "multi_thread")]
+async fn before_and_after_a_roll_the_names_are_those_of_the_program_that_runs() {
+    for (version, opus) in [
+        ("2.1.345", Some("Opus 5.5")),
+        ("2.1.358", Some("Opus 5.6")),
+        ("2.1.359", None),
+    ] {
+        let w = World::new();
+        let _runner = Shutdown(Some(w.runner_of(version).await));
+        let on = front_picks(&w, true).await;
+        signed_in_to_claude(on).await;
+        let claude = entry(&cli_list(on, MEMBER).await, "claude");
+        assert_eq!(claude["version"], version, "{claude}");
+        assert_eq!(claude["uses"]["chat"]["ok"], true, "{claude}");
+        assert_eq!(claude["models"][0]["name"].as_str(), opus, "{claude}");
+        let router = store_router(&w, true);
+        let ask = serde_json::json!({"userId": B, "prompt": "hi", "model": "opus"}).to_string();
+        let (status, body) = internal_turn(&router, Some(STORE_TOKEN), &ask).await;
+        assert_eq!(status, if opus.is_some() { 200 } else { 409 }, "{body}");
+    }
 }
 
 /// Code runs the one harness its deployment names; a sign-in is good for it only where that harness signs in with it.

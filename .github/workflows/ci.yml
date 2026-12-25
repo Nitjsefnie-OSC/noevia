@@ -129,6 +129,8 @@ jobs:
             codex:
               - 'deploy/cli-runner/pins.env'
               - 'deploy/cli-runner/check-codex-pin.sh'
+              - 'deploy/cli-runner/check-claude-turns-pin.sh'
+              - 'deploy/cli-runner/sidecar/**'
               - 'deploy/cli-runner/check-agy-pin.sh'
               - 'deploy/cli-runner/Dockerfile'
               - 'rs/bins/cli-runner/**'
@@ -1214,7 +1216,7 @@ jobs:
 
   # Single aggregate result. Passes when every job succeeded or was skipped;
   # fails on any failure or cancellation.
-  # The pinned codex and agy binaries against the runner's tests for them: required for a pin bump or a runner change.
+  # The pinned codex, agy and claude binaries against the tests for them: required for a pin bump or a runner change.
   codex-pin:
     name: Codex pin
     needs: changes
@@ -1241,6 +1243,15 @@ jobs:
       - name: Tests against the pinned agy
         if: env.RUN_JOB == 'true'
         run: bash deploy/cli-runner/check-agy-pin.sh
+      - uses: actions/setup-node@v4
+        if: env.RUN_JOB == 'true'
+        with:
+          node-version: 22
+      - name: Tests against the pinned claude
+        if: env.RUN_JOB == 'true'
+        run: |
+          npm --prefix deploy/cli-runner/sidecar ci --ignore-scripts --omit=dev --omit=optional --no-audit --no-fund
+          bash deploy/cli-runner/check-claude-turns-pin.sh
 
   ci-required:
     name: CI required
