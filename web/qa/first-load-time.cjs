@@ -4,6 +4,7 @@
 // A phone (390x844) with a 4 times slower processor and Chrome's own "Slow 4G" (1.44 Mbit/s, 562 ms). Builds take turns, so load on the computer hits all of them alike.
 'use strict';
 const fs = require('fs'), path = require('path'), http = require('http'), zlib = require('zlib'), { spawn } = require('child_process');
+const { takePort } = require('./ports.cjs');
 const [web, runsArg, outFile, ...builds] = process.argv.slice(2);
 const only = (process.env.ONLY || 'novie,chat,code,long').split(',');
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
@@ -39,7 +40,6 @@ function front(dist, port, stubPort) {
   });
   return new Promise((r) => srv.listen(port, '127.0.0.1', () => r(srv)));
 }
-const free = () => new Promise((r) => { const s = http.createServer().listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => r(port)); }); });
 
 const READY = {
   novie: () => [...document.querySelectorAll('button, textarea')].some((e) => e.getClientRects().length && (e.tagName === 'TEXTAREA' ? !e.disabled : /passkey|unlock/i.test(e.textContent + (e.getAttribute('aria-label') || '')))),
@@ -53,7 +53,7 @@ const metrics = async (cdp) => Object.fromEntries((await cdp.send('Performance.g
   const browser = await chromium.launch({ executablePath: process.env.QA_CHROME_PATH || undefined });
   const results = []; const sites = [];
   for (const b of builds) {
-    const i = b.indexOf('='), name = b.slice(0, i), dist = path.resolve(b.slice(i + 1)), port = await free(), stubPort = await free();
+    const i = b.indexOf('='), name = b.slice(0, i), dist = path.resolve(b.slice(i + 1)), port = takePort(), stubPort = takePort();
     const srv = await front(dist, port, stubPort);
     const stub = spawn(process.execPath, [path.join(web, 'qa/v2-stub-server.cjs'), String(stubPort)], { env: { ...process.env, QA_DIST: dist, QA_NOVIE_TAB: '1', QA_CODE: '1', AGENTS_BACKEND: '1', QA_AGENT_STATES: '1' }, stdio: 'ignore' });
     for (let n = 0; n < 100; n++) { try { await fetch(`http://127.0.0.1:${stubPort}/api/ready`); break; } catch { await sleep(100); } }

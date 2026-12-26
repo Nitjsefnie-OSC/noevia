@@ -7,6 +7,12 @@
 # The dev tools in qa/ that are not tests are listed here.
 
 live-proxy.cjs dev tool: serves this build against a live server, not a test
+first-load-time.cjs measuring tool: wants the folders of the builds it compares, run by hand
+novie-tab-stub.cjs library for qa/v2-stub-server.cjs (Novie's tab), not a script
+project-was.cjs library for qa/v2-stub-server.cjs (a project's settings), not a script
+ports.cjs library: gives every script its own ports, not a script
+run.cjs starts scripts/qa-ci/run.cjs by hand or on the build host, not a script
+steady.cjs library: waits until a button has stood still, not a script
 v2-stub-server.cjs library for qa/v2-smoke.cjs and for click-testing by hand, not a script
 novie-screen-stub.cjs library for qa/v2-stub-server.cjs (her computer's screen), not a script
 v2-engine-heap.cjs opt-in 10-minute heap sample (QA_HEAP_MIN, QA_HEAP_BUSY); run by hand

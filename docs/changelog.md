@@ -8,6 +8,16 @@ prior to this cleanup can still contain the earlier text.
 
 ## Unreleased
 
+There is one logo, the planet. The choice in Settings, Appearance is gone; whoever had chosen the other one sees the planet in the app, on the sign-in page, in the tab and in notices. An icon already on a home screen can keep the old picture until Noevia is added again.
+
+Signed-in devices: "Signed out that device." stands there only once the server has said yes and the device is gone from the list; otherwise the page says what is so. While one is being signed out, the other buttons wait.
+
+A change to a chat's name, pin, place or model that could not be saved has a Try again that saves that change, as long as nothing else in the chat has changed since. A sheet that slides up gives the focus back to what opened it, on a touch device never to a text field. Search rows are 44 px high on a phone.
+
+Files whose name carries a hash of their content are kept by the browser for a year, on both servers, so an update loads only what has changed (#4832).
+
+For developers: the browser checks run side by side (`node qa/run.cjs <names>`), each with ports of its own from `qa/ports.cjs` (#4645).
+
 Settings, Appearance: True black and Transparency visibly work. With True black on, the page, bars, side list and menus are pure black, and cards keep the theme's tint; with it off, every dark theme has a dark colour of its own. It can't be switched in light mode, and says so. Only colours somebody picked are stored as theirs, so changing the accent alone no longer keeps the page black. Transparency is an extra on a solid page and off until it is chosen: bars, menus, windows and the message box let the page through, a little or more, without moving anything. While something asks for a yes, everything around it is solid. A browser that can't blur says so there (#4819).
 
 One chat open in two tabs, or on a phone and a computer: nothing written or answered is lost or stands twice, and each answer stands under its question (#4678). When two devices send the same text at the same moment, a reply the server keeps goes behind its own message (#4815).

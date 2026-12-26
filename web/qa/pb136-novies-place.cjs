@@ -14,9 +14,9 @@
 'use strict';
 
 const fs = require('node:fs');
-const net = require('node:net');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
+const { takePort } = require('./ports.cjs');
 
 const ROOT = path.join(__dirname, '..');
 const DIST = path.resolve(process.env.QA_DIST || path.join(ROOT, 'dist'));
@@ -33,17 +33,9 @@ const VIEWPORTS = [
 
 const STRESS_LOCALES = ['de-DE', 'fr-FR', 'es-ES', 'nl-NL'];
 
-const freePort = () => new Promise((res, rej) => {
-  const s = net.createServer();
-  s.once('error', rej);
-  s.listen(0, '127.0.0.1', () => {
-    const { port } = s.address();
-    s.close(() => res(port));
-  });
-});
 
 async function startStub(env) {
-  const port = await freePort();
+  const port = takePort();
   const base = `http://127.0.0.1:${port}`;
   const child = spawn(process.execPath, [path.join(__dirname, 'v2-stub-server.cjs'), String(port)], {
     env: { ...process.env, QA_DIST: DIST, ...env },

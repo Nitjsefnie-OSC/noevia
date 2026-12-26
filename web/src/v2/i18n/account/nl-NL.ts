@@ -732,7 +732,7 @@ export const NL_NL_ACCOUNT: Record<AccountKey, string> = {
   "account.diaryLock.accountLockedTitle": "Hele account vergrendeld na lezen van dagboek",
   "account.diaryLock.accountLockedBody": "Er gaat via Noevia niets naar de cloud of externe diensten totdat je deze vergrendeling opheft. App-sleutels kunnen alleen lokale modellen gebruiken en dagboektoegang die nog aanstaat. Je kunt de vergrendeling na {hours} uur opheffen.",
   "account.diaryLock.lastReadLine": "Laatste dagboeklezing: {when}.",
-  "account.diaryLock.cooldownActive": "Deze vergrendeling blijft totdat je haar opheft. Dat kan na {when} (nog {remaining}).",
+  "account.diaryLock.cooldownActive": "Deze vergrendeling blijft totdat je die opheft. Dat kan na {when} (nog {remaining}).",
   "account.diaryLock.readyToClear": "De wachttijd van {hours} uur is voorbij.",
   "account.diaryLock.revokedBody": "Deze sleutel is ingetrokken. De vergrendeling blijft minstens tot {when}, zodat een nieuwe sleutel de wachttijd niet kan omzeilen.",
   "account.diaryLock.activeGrantHelper": "Zet eerst de dagboektoegang uit die voor deze vergrendeling nog aanstaat.",

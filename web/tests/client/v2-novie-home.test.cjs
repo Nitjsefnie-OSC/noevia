@@ -77,6 +77,35 @@ test('the last choice of Chat does not keep her from the start page; an address 
   await app({ flags: { agents: true }, store: { [key]: 'classic' } }, async (d) => assert.notEqual(d.w.location.hash, '#/agents'));
 });
 
+test('her button always opens the talk, also after the earlier tasks; the other rooms go back to their last page', async () => {
+  const to = (d, hash) => d.act(async () => { d.w.location.hash = hash; await new Promise((r) => setTimeout(r, 60)); });
+  for (const phone of [true, false]) await app({ phone }, async (d) => {
+    const press = (mode) => d.click(d.q(phone ? `[data-phone-tab="${mode}"]` : `[data-slim-menu] [data-mode="${mode}"]`));
+    await to(d, '#/projects');
+    await to(d, '#/agents/tasks');
+    await press('classic');
+    await d.settle(60);
+    assert.equal(d.w.location.hash, '#/projects', 'Chat remembers its last page');
+    await press('agent');
+    await d.settle(60);
+    assert.equal(d.w.location.hash, '#/agents', 'she is there, not the old tasks');
+    await to(d, '#/agents/tasks');
+    await press('agent');
+    await d.settle(60);
+    assert.equal(d.w.location.hash, '#/agents', 'and from the tasks themselves one press leads to her');
+    const talk = await d.waitFor(() => d.q('main .nt-scroll'), { what: 'the talk' });
+    Object.defineProperty(talk, 'scrollHeight', { configurable: true, value: 900 });
+    talk.scrollTop = 100;
+    await press('agent');
+    await d.settle(60);
+    assert.equal(d.w.location.hash, '#/agents');
+    if (phone) {
+      assert.equal(talk.scrollTop, 900, 'pressed again: the end of the talk');
+      assert.equal(d.q('[role="dialog"][data-phone-menu]'), null, 'and no menu; that has its own button');
+    } else assert.equal(talk.scrollTop, 100, 'on a computer the entry is the only way to her menu, and moves nothing');
+  });
+});
+
 test('without her everything stays: the old order, names and start page; without an Agents page Chat is in the middle', async () => {
   await app({ flags: { agents: true } }, async (d) => {
     assert.deepEqual(bar(d), ['agent', 'classic', 'diary', 'settings']);

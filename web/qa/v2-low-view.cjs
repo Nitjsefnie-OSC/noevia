@@ -5,8 +5,8 @@
 'use strict';
 const path = require('node:path');
 const fs = require('node:fs');
-const net = require('node:net');
 const { spawn } = require('node:child_process');
+const { takePort } = require('./ports.cjs');
 const DIST = path.resolve(process.env.QA_DIST || path.join(__dirname, '..', 'dist'));
 const SHOTS = process.env.QA_SHOTS || '';
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
@@ -17,7 +17,7 @@ const ROOMS = [
   ['a run', '#/agents/tasks/qa-pelican-pending'], ['diary', '#/diary'], ['diary files', '#/diary/files'], ['make', '#/make'], ['settings', '#/settings'], ['appearance', '#/settings/appearance'], ['models', '#/engine'], ["Novie's computer", '#/workspace/novie-computer'],
 ];
 async function stub(extra) {
-  const port = await new Promise((r) => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => r(p)); }); });
+  const port = takePort();
   const child = spawn(process.execPath, [path.join(__dirname, 'v2-stub-server.cjs'), String(port)], { env: { ...process.env, QA_DIST: DIST, QA_CODE: '1', AGENTS_BACKEND: '1', QA_AGENT_STATES: '1', QA_NOVIE_SCREEN: 'live', ...extra }, stdio: 'ignore' });
   const base = `http://127.0.0.1:${port}`;
   for (let i = 0; i < 300; i++) { try { if ((await fetch(`${base}/api/ready`)).status < 500) return { child, base }; } catch { /* not yet */ } await new Promise((r) => setTimeout(r, 100)); }

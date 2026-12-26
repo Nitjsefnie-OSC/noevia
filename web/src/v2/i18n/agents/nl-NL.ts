@@ -110,7 +110,7 @@ export const NL_NL_AGENTS: Record<AgentsKey, string> = {
   "agents.harness.localEndpoint": "Gebruikt de modellen van deze server",
   "agents.harness.signInLater": "Aanmelden gebeurt in een terminal, die de web-app nog niet heeft.",
   "agents.harness.reason.cannotPin": "De rechten kunnen nog niet worden vastgezet, dus hij staat uit.",
-  "agents.harness.reason.notInstalled": "Hij is niet geïnstalleerd op deze server.",
+  "agents.harness.reason.notInstalled": "Deze server gebruikt een andere code-agent.",
   "agents.harness.reason.disabled": "Een beheerder heeft hem uitgezet.",
   "agents.harness.reason.unknown": "Hij kan nu niet worden gebruikt op deze server.",
   "agents.policy.title": "Wat agents mogen doen",

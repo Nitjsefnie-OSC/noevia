@@ -5,8 +5,9 @@
 const path = require('node:path');
 const fs = require('node:fs');
 const { spawn } = require('node:child_process');
+const { takePort } = require('./ports.cjs');
 const DIST = path.resolve(process.env.QA_DIST || path.join(__dirname, '..', 'dist'));
-const PORT = Number(process.env.QA_PORT || 31911);
+const PORT = takePort();
 const SHOTS = process.env.QA_SHOTS || '';
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const BASE = `http://127.0.0.1:${PORT}`;
@@ -14,7 +15,7 @@ let failed = 0;
 const check = (ok, m) => { if (!ok) failed++; console.log(`${ok ? 'PASS' : 'FAIL'}: ${m}`); };
 /** A new chat with a file on it, sent in each way he has: it is no new chat any more, so New chat, or the app opened again, begins another one. */
 async function sentIsSent(browser) {
-  const port = PORT + 60; const base = `http://127.0.0.1:${port}`;
+  const port = takePort(); const base = `http://127.0.0.1:${port}`;
   const server = spawn(process.execPath, [path.join(__dirname, 'v2-stub-server.cjs'), String(port)], { env: { ...process.env, QA_DIST: DIST, QA_STEER_QUEUE: '1' }, stdio: 'ignore' });
   try {
     for (let i = 0; i < 300; i++) { try { if ((await fetch(`${base}/api/ready`)).status < 500) break; } catch { /* not yet */ } await new Promise((r) => setTimeout(r, 100)); }
@@ -57,7 +58,7 @@ async function sentIsSent(browser) {
 /** One browser, two tabs with the same unsent new chat and two files on it. The one sends it; the other must neither delete a file of the sent message nor make the chat new again.
  *  "Asleep": frozen while the first one sends, and without any sign of what happened meanwhile. */
 async function twoTabs(browser) {
-  const port = PORT + 80; const base = `http://127.0.0.1:${port}`;
+  const port = takePort(); const base = `http://127.0.0.1:${port}`;
   const server = spawn(process.execPath, [path.join(__dirname, 'v2-stub-server.cjs'), String(port)], { env: { ...process.env, QA_DIST: DIST }, stdio: 'ignore' });
   try {
     for (let i = 0; i < 300; i++) { try { if ((await fetch(`${base}/api/ready`)).status < 500) break; } catch { /* not yet */ } await new Promise((r) => setTimeout(r, 100)); }

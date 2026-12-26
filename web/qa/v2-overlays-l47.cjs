@@ -7,11 +7,12 @@
 const path = require('node:path');
 const fs = require('node:fs');
 const { spawn } = require('node:child_process');
+const { takePort } = require('./ports.cjs');
 
 const ROOT = path.join(__dirname, '..');
 const DIST = path.resolve(process.env.QA_DIST || path.join(ROOT, 'dist'));
 const SHOTS = process.env.QA_SHOTS ? path.join(process.env.QA_SHOTS, 'overlays') : '';
-const PORT = Number(process.env.QA_PORT || 4749);
+const PORT = takePort();
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1';
 

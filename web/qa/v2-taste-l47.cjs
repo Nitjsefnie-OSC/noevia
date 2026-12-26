@@ -3,13 +3,14 @@
 // Synthetic stub data only. Needs PLAYWRIGHT_MODULE and a built dist/.
 "use strict";
 const path = require("node:path"), fs = require("node:fs"), { spawn } = require("node:child_process");
+const { takePort } = require('./ports.cjs');
 const ROOT = path.join(__dirname, ".."), DIST = process.env.QA_DIST || path.join(ROOT, "dist"), SHOTS = process.env.QA_SHOTS || "";
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || "playwright");
 
 const CASES = [[390, "en-GB"], [390, "fr-FR"], [390, "nl-NL"], [360, "en-GB"], [360, "fr-FR"], [320, "en-GB"], [320, "fr-FR"], [320, "nl-NL"], [320, "it-IT"], [320, "nb-NO"], [320, "sv-SE"], [320, "es-ES"], [320, "de-DE"]];
 
 (async () => {
-  const port = 31991;
+  const port = takePort();
   const server = spawn(process.execPath, [path.join(__dirname, "v2-stub-server.cjs"), String(port)], { env: { ...process.env, QA_DIST: DIST }, stdio: ["ignore", "ignore", "inherit"] });
   const base = `http://127.0.0.1:${port}`;
   let failed = 0;

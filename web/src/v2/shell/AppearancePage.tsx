@@ -10,7 +10,6 @@ import { formatCount, formatFixed, formatList } from '../i18n/format';
 import { APPEARANCE_GROUPS, type AppearanceGroup } from '../lib/settings-search';
 import { useColorSource } from './color-source';
 import type { ThemeModTokens, useMods } from './mods';
-import { LogoPicker } from './LogoPicker';
 import { SafeColors } from './SafeColors';
 import { ThemePicker } from './ThemePicker';
 import {
@@ -156,7 +155,6 @@ export function AppearancePage({ themeState, modsState, restore, asked = null }:
         </div>
         {syncFailed && <p role="status" className="text-sm text-fg-muted">{t('settings.mode.syncFailed')}</p>}
         <ThemePicker themeState={themeState} colors={colors} />
-        <LogoPicker />
       </>
     ),
     colors: (

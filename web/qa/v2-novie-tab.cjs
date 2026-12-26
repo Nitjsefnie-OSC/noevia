@@ -10,9 +10,9 @@
 'use strict';
 const { steady } = require('./steady.cjs');
 const fs = require('node:fs');
-const net = require('node:net');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
+const { takePort } = require('./ports.cjs');
 
 const DIST = path.resolve(process.env.QA_DIST || path.join(__dirname, '..', 'dist'));
 const OUT = path.resolve(process.env.QA_SHOTS || path.join(__dirname, '..', '..', 'reports', 'novie-tab'));
@@ -29,7 +29,7 @@ let failed = 0, passed = 0;
 const check = (ok, what, seen) => { if (ok) passed += 1; else failed += 1; console.log(`${ok ? 'PASS' : 'FAIL'} ${what}${ok || seen === undefined ? '' : ` ${JSON.stringify(seen)}`}`); };
 
 async function stub(on) {
-  const port = await new Promise((r) => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => r(p)); }); });
+  const port = takePort();
   const child = spawn(process.execPath, [path.join(__dirname, 'v2-stub-server.cjs'), String(port)], { env: { ...process.env, QA_DIST: DIST, AGENTS_BACKEND: '1', QA_AGENT_STATES: '1', QA_WORKSPACES: 'novies-place', QA_NOVIE_TAB: on ? '1' : '' }, stdio: 'ignore' });
   const base = `http://localhost:${port}`;
   for (let i = 0; i < 100; i += 1) { try { if ((await fetch(`${base}/api/ready`)).status < 500) return { child, base }; } catch { /* not up yet */ } await new Promise((r) => setTimeout(r, 100)); }
@@ -114,7 +114,7 @@ async function walk(browser, size, scheme) {
     await fits('hello');
     await shot('2-hello');
     if (size.phone) {
-      await page.locator('[data-phone-tab="agent"]').tap();
+      await page.locator('main [data-menu-button]').first().tap(); // her own tab, pressed again, goes to the end of the talk
       const menu = page.locator('[data-phone-menu]');
       await page.waitForTimeout(500);
       check(/Novie/.test(await menu.locator('h2').first().innerText()), `${at}: the phone's menu is called Novie`);

@@ -7,10 +7,11 @@
 const path = require('node:path');
 const fs = require('node:fs');
 const { spawn } = require('node:child_process');
+const { takePort } = require('./ports.cjs');
 
 const DIST = path.resolve(process.env.QA_DIST || path.join(__dirname, '..', 'dist'));
 const SHOTS = process.env.QA_SHOTS || process.env.QA_SCREENSHOTS || '';
-const PORT = 31987;
+const PORT = takePort();
 const BASE = `http://127.0.0.1:${PORT}`;
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 

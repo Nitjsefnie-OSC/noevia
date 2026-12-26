@@ -110,7 +110,7 @@ export const FR_FR_AGENTS: Record<AgentsKey, string> = {
   "agents.harness.localEndpoint": "Utilise les modèles de ce serveur",
   "agents.harness.signInLater": "La connexion se fait dans un terminal, que l’application web n’a pas encore.",
   "agents.harness.reason.cannotPin": "Ses autorisations ne peuvent pas encore être verrouillées, il est donc désactivé.",
-  "agents.harness.reason.notInstalled": "Il n’est pas installé sur ce serveur.",
+  "agents.harness.reason.notInstalled": "Ce serveur utilise un autre agent de code.",
   "agents.harness.reason.disabled": "Un administrateur l’a désactivé.",
   "agents.harness.reason.unknown": "Il ne peut pas être utilisé sur ce serveur pour le moment.",
   "agents.policy.title": "Ce que les agents peuvent faire",

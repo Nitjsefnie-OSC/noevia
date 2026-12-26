@@ -5,9 +5,10 @@
 const path = require('node:path');
 const fs = require('node:fs');
 const { spawn } = require('node:child_process');
+const { takePort } = require('./ports.cjs');
 
 const DIST = path.resolve(process.env.QA_DIST || path.join(__dirname, '..', 'dist'));
-const PORT = Number(process.env.QA_PORT || 31880);
+const PORT = takePort();
 const SHOTS = process.env.QA_SHOTS || path.join(require('node:os').tmpdir(), 'noevia-qa-shots', 'engine-line');
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 let failed = 0;

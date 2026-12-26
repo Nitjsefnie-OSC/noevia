@@ -6,6 +6,10 @@ const EDITABLE = 'input, textarea, select, [contenteditable=""], [contenteditabl
 /** Things that have their own use for a finger moving sideways. */
 const OWN_SWIPE = 'input[type="range"], [role="slider"], [role="separator"], [role="scrollbar"], [draggable="true"], canvas, iframe, video, audio, [data-own-swipe]';
 
+/** What Tab stops at inside the menu, in order. */
+const stops = (el: Element): HTMLElement[] =>
+  [...el.querySelectorAll<HTMLElement>('a[href], button, input, select, textarea, [tabindex]')].filter((s) => s.tabIndex >= 0 && !s.matches(':disabled') && s.getClientRects().length > 0);
+
 /** Whether a touch on `from` belongs to something under the finger: a slider, a field being typed in, or anything that scrolls sideways (a wide table, code, a chart). */
 export function ownsSideways(from: Element | null, until: Element): boolean {
   if (!from || from.closest(OWN_SWIPE)) return true;
@@ -114,8 +118,20 @@ export function usePhoneMenu(enabled: boolean): PhoneMenuState {
       e.preventDefault();
       go(0);
     };
+    // Tab goes round inside the menu. Out of it, Escape would no longer reach the menu.
+    const round = (e: KeyboardEvent) => {
+      if (e.key !== 'Tab' || e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey) return;
+      const all = stops(el);
+      const first = all[0];
+      const last = all.at(-1);
+      const to = e.shiftKey ? (e.target === el || e.target === first ? last : null) : (e.target === last ? first : null);
+      if (!to) return;
+      e.preventDefault();
+      to.focus();
+    };
     el.addEventListener('keydown', key);
-    return () => el.removeEventListener('keydown', key);
+    el.addEventListener('keydown', round);
+    return () => { el.removeEventListener('keydown', key); el.removeEventListener('keydown', round); };
   }, [open, go]);
 
   useEffect(() => {

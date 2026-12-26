@@ -6,9 +6,9 @@
 const path = require('node:path');
 const fs = require('node:fs');
 const { spawn } = require('node:child_process');
+const { takePort } = require('./ports.cjs');
 
 const DIST = path.resolve(process.env.QA_DIST || path.join(__dirname, '..', 'dist'));
-const PORT = Number(process.env.QA_PORT || 31823);
 const SHOTS = process.env.QA_SHOTS || path.join(require('node:os').tmpdir(), 'noevia-qa-shots', 'signed-in-devices');
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 let failed = 0;
@@ -95,7 +95,6 @@ async function run(browser, port, { mode, width, height, scheme, locale = 'en-GB
 
 (async () => {
   const browser = await chromium.launch(process.env.QA_CHROME_PATH ? { executablePath: process.env.QA_CHROME_PATH } : { channel: 'chrome' });
-  let port = PORT;
   const phone = { width: 390, height: 844 }; const desk = { width: 1440, height: 900 };
   try {
     const jobs = [];
@@ -103,7 +102,7 @@ async function run(browser, port, { mode, width, height, scheme, locale = 'en-GB
     for (const locale of ['de-DE', 'es-ES', 'fr-FR', 'it-IT', 'nb-NO', 'nl-NL', 'pt-BR', 'sv-SE']) jobs.push({ mode: '1', scheme: 'light', locale, ...phone });
     for (const mode of ['some', 'fail']) jobs.push({ mode, scheme: 'light', ...phone });
     // Each has its own server and page, so three run side by side.
-    await Promise.all([0, 1, 2].map(async () => { for (let job = jobs.shift(); job; job = jobs.shift()) await run(browser, port++, job); }));
+    await Promise.all([0, 1, 2].map(async () => { for (let job = jobs.shift(); job; job = jobs.shift()) await run(browser, takePort(), job); }));
   } catch (e) { check(false, `script error: ${e && e.stack ? e.stack : e}`); }
   await browser.close();
   console.log(failed ? `${failed} check(s) failed` : 'QA passed');

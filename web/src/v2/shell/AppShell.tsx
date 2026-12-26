@@ -28,7 +28,6 @@ import { useAiProbeSettled } from '../data/ai-availability';
 import { useAreas } from '../data/areas';
 import { ShellContext, type ShellState } from './shell-context';
 import { Later, lazyNamed } from './lazy';
-import { applyLogo } from '../lib/logo-style';
 import { DEFAULT_APPEARANCE, DEFAULT_THEME, useTheme } from './theme';
 import { SessionContext } from '../data/session';
 import { importAccountAppearance } from '../lib/appearance-import';
@@ -40,7 +39,7 @@ const EngineDrawer = lazyNamed(() => import('../surfaces/EngineDrawer'), 'Engine
 import { MODE_LABEL, useAgentLabel, useStartMode } from './ModeSwitch';
 import { SECOND_MENU_ID, SlimMenu, type MenuEntry } from './SlimMenu';
 import { usePageSlide } from './use-page-slide';
-import { AGENT_MODE, CLASSIC_MODE, CODE_MODE, DIARY_MODE, modeOfRoute, setModeIntent, useModeIntent } from './mode-intent';
+import { AGENT_MODE, CLASSIC_MODE, CODE_MODE, DIARY_MODE, modeOfRoute, setModeIntent, useModeIntent, type ModeIntent } from './mode-intent';
 import { WorkspaceFrame, WorkspaceHead, useActiveWorkspace, useWorkspaceHealth } from './WorkspaceBar';
 import { useFeatureFlagState } from '../../shared/features/useFeatureFlags';
 import { NovieHomeContext, TAB_ORDER, keepHome, lastHome, useAskNovieHome, useNovieHome, type Home } from './novie-home';
@@ -239,6 +238,8 @@ function Shell() {
   // Her page, before it is open: no menu beside it.
   const { at: herAt } = useHer();
   const pageSub = useSubroute();
+  /** On the talk with her itself, not on the earlier tasks beside it. */
+  const withHer = novie.on && !activeApp && surface === 'agents' && !pageSub;
   const herClosed = novie.on && !activeApp && pageSurface === 'agents' && !(overlaid ? parseHash(beneath).rest[0] : pageSub) && herAt !== 'open' && herAt !== 'unreachable';
   const notice = useSyncExternalStore(subscribeEntryNotice, entryNotice, () => '');
   const keyboardOpen = useKeyboardOpen();
@@ -389,7 +390,6 @@ function Shell() {
     setRailCollapsed(false);
     setInspectorOpen(true);
     clearUiPrefs(safeLocal);
-    applyLogo();
     safeLocal.removeItem('noevia.v2.' + startMode.key);
   };
 
@@ -410,6 +410,8 @@ function Shell() {
   const pickEntry = (entry: MenuEntry) => {
     if (entry === 'settings') { openSettingsPage(); return; }
     if (entry === 'make') { go('make'); return; }
+    // Her entry leads to her from the earlier tasks too; on the talk it opens and closes her menu, which has no other button on a computer.
+    if (entry === AGENT_MODE && novie.on && !withHer) { startMode.choose(entry); return; }
     if (entry === currentEntry && !hasMenu) return;
     if (entry === currentEntry && !activeApp) { showMenu(!menuOpen); return; }
     if (entry === currentEntry && !workspaceRailOpen) { showMenu(true); return; }
@@ -455,12 +457,19 @@ function Shell() {
     phoneMenu: phoneMenuOn ? { open: phoneMenuOpen, show: () => showPhoneMenu(true) } : undefined,
   }), [isMobile, isTablet, small, smallInspector, inspectorOpen, setInspectorOpen, layout, layoutState.setLayout, engineDrawerOpen, setEngineDrawerOpen, toggleEngineDrawer, phoneMenuOn, phoneMenuOpen, showPhoneMenu]);
 
+  // Pressed again, a tab opens its menu. Novie's goes to the end of the talk instead: her menu has its button in the bar.
+  const pickTab = (mode: ModeIntent, lit: boolean) => {
+    const again = lit && routedMode === mode && !activeApp;
+    if (again && mode === AGENT_MODE && withHer) { const talk = document.querySelector('main .nt-scroll'); if (talk) talk.scrollTop = talk.scrollHeight; }
+    else if (again && !(mode === AGENT_MODE && novie.on)) phoneMenu.show(true);
+    else startMode.choose(mode);
+  };
   const phoneTabs = TAB_ORDER[order].map((mode) => PHONE_TABS.find((m) => m.mode === mode)!).filter((m) => surfaceVisible(m.surface, facts) || (keepsPlace && m.mode === AGENT_MODE)).map((m) => {
     if (keepsPlace && m.mode === AGENT_MODE) return <span key={m.mode} data-tab-kept="" aria-hidden="true" />;
     const Icon = SURFACE_META[m.surface].icon;
     const lit = !onSettings && phoneRail === m.rail;
     return (
-      <button key={m.mode} type="button" data-phone-tab={m.mode} onClick={() => { if (lit && routedMode === m.mode && !activeApp) phoneMenu.show(true); else startMode.choose(m.mode); }} aria-current={lit ? 'page' : undefined} className={cn('tab', lit && 'cur')}>
+      <button key={m.mode} type="button" data-phone-tab={m.mode} onClick={() => pickTab(m.mode, lit)} aria-current={lit ? 'page' : undefined} className={cn('tab', lit && 'cur')}>
         {novie.on && m.mode === AGENT_MODE ? <NovieSign /> : <Icon className="i" strokeWidth={1.6} />}
         <span>{m.mode === AGENT_MODE ? t(agentLabel) : m.label ? t(m.label) : surfaceLabel(t, m.surface)}</span>
         {novie.on && m.mode === AGENT_MODE && <NovieSays />}

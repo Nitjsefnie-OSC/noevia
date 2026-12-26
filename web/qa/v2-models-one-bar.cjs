@@ -7,10 +7,11 @@
 const path = require('node:path');
 const fs = require('node:fs');
 const { spawn } = require('node:child_process');
+const { takePort } = require('./ports.cjs');
 
 const ROOT = path.join(__dirname, '..');
 const DIST = path.resolve(process.env.QA_DIST || path.join(ROOT, 'dist'));
-const PORT = Number(process.env.QA_PORT || 31885);
+const PORT = takePort();
 const SHOTS = process.env.QA_SHOTS || process.env.QA_SCREENSHOTS || '';
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 
@@ -107,7 +108,7 @@ async function run(browser, base, withPlan) {
   let browser;
   try {
     browser = await chromium.launch(process.env.QA_CHROME_PATH ? { executablePath: process.env.QA_CHROME_PATH } : { channel: 'chrome' });
-    for (const [port, withPlan] of [[PORT, true], [PORT + 1, false]]) {
+    for (const [port, withPlan] of [[PORT, true], [takePort(), false]]) {
       const base = `http://127.0.0.1:${port}`;
       stubs.push(startStub(port, withPlan));
       await waitUp(base);
