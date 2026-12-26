@@ -182,7 +182,7 @@ test('admin can view, diff, confirm-save a new version, inspect history, and con
       captured.push({ url: String(input).replace(/^https?:\/\/[^/]+/, ''), method: (init.method || 'GET').toUpperCase(), headers: hdrs });
       return origFetch(input, init);
     };
-    d.w.document.cookie = 'noevia_csrf=synth-csrf-token';
+    d.w.document.cookie = 'cowork_csrf=synth-csrf-token-xxxxxxxxxxxxxxxxxxxxxxxxxx';
     try {
       await mountPane(d);
       await d.waitFor(() => d.q('[data-constitution-editor]'), { what: 'admin editor loaded' });
@@ -211,7 +211,7 @@ test('admin can view, diff, confirm-save a new version, inspect history, and con
       assert.ok(d.q('[data-constitution-notice]').textContent.includes('v3'), 'banner names saved version');
       const putReq = captured.find((r) => r.url === '/api/admin/constitution' && r.method === 'PUT');
       assert.ok(putReq, 'PUT /api/admin/constitution called');
-      assert.equal(putReq.headers['x-csrf-token'], 'synth-csrf-token', 'CSRF header attached');
+      assert.equal(putReq.headers['x-csrf-token'], 'synth-csrf-token-xxxxxxxxxxxxxxxxxxxxxxxxxx', 'CSRF header attached');
       assert.equal(putReq.headers.authorization, undefined, 'never sends Authorization header');
       assert.equal(state.activeSeq, 3);
 
@@ -229,7 +229,7 @@ test('admin can view, diff, confirm-save a new version, inspect history, and con
 
       const rbReq = captured.find((r) => r.url === '/api/admin/constitution/rollback' && r.method === 'POST');
       assert.ok(rbReq, 'POST /api/admin/constitution/rollback called');
-      assert.equal(rbReq.headers['x-csrf-token'], 'synth-csrf-token', 'CSRF header attached on rollback');
+      assert.equal(rbReq.headers['x-csrf-token'], 'synth-csrf-token-xxxxxxxxxxxxxxxxxxxxxxxxxx', 'CSRF header attached on rollback');
       assert.equal(state.activeSeq, 1);
     } finally {
       global.fetch = origFetch;

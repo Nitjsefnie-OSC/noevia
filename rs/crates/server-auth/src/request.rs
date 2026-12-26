@@ -18,6 +18,12 @@ pub struct Creds {
     /// `Sec-Fetch-Site`, joined with `", "`: where a browser says a request came from
     /// (noevia-rs#679, [`crate::identity::fetch_site_valid`]).
     pub sec_fetch_site: Option<String>,
+    /// `Sec-Fetch-Mode`, joined with `", "` (`navigate`, `cors`, `no-cors`, ...).
+    pub sec_fetch_mode: Option<String>,
+    /// `Sec-Fetch-Dest`, joined with `", "` (`document`, `iframe`, `image`, `empty`, ...).
+    pub sec_fetch_dest: Option<String>,
+    /// `X-Forwarded-Proto`, joined with `", "` (consulted only when `TRUST_PROXY=true`).
+    pub x_forwarded_proto: Option<String>,
     /// The method, upper case as it arrived (Node compares it case-sensitively).
     pub method: String,
 }
@@ -25,6 +31,29 @@ pub struct Creds {
 /// Header bytes as Node decodes them: latin1, one character per byte.
 pub fn latin1(bytes: &[u8]) -> String {
     bytes.iter().map(|b| char::from(*b)).collect()
+}
+
+/// Host-locked cookie names (HTTPS only: Secure, Path=/, SameSite=Lax, no Domain).
+pub const SESSION_COOKIE: &str = "__Host-noevia_session";
+pub const CSRF_COOKIE: &str = "__Host-noevia_csrf";
+/// Legacy cookie names kept for plain-HTTP installs and Release A dual-write / rollback.
+pub const LEGACY_SESSION_COOKIE: &str = "cowork_session";
+pub const LEGACY_CSRF_COOKIE: &str = "cowork_csrf";
+
+/// Result of looking up one cookie name across all Cookie headers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CookieState {
+    Absent,
+    Value(String),
+    Duplicate,
+}
+
+/// Result of looking up a session or CSRF cookie, preferring the new name over the legacy one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AuthCookie {
+    Absent,
+    Value { value: String, from_legacy: bool },
+    Duplicate,
 }
 
 impl Creds {
@@ -59,6 +88,12 @@ impl Creds {
                 join(&mut c.csrf, value, ", ");
             } else if name.eq_ignore_ascii_case("sec-fetch-site") {
                 join(&mut c.sec_fetch_site, value, ", ");
+            } else if name.eq_ignore_ascii_case("sec-fetch-mode") {
+                join(&mut c.sec_fetch_mode, value, ", ");
+            } else if name.eq_ignore_ascii_case("sec-fetch-dest") {
+                join(&mut c.sec_fetch_dest, value, ", ");
+            } else if name.eq_ignore_ascii_case("x-forwarded-proto") {
+                join(&mut c.x_forwarded_proto, value, ", ");
             }
         }
         c
@@ -67,6 +102,70 @@ impl Creds {
     /// `parseCookies(req)[name]`.
     pub fn cookie(&self, name: &str) -> Option<String> {
         cookie_value(self.cookie.as_deref().unwrap_or(""), name)
+    }
+
+    /// Looks up `name`, distinguishing absent, single value, and duplicate occurrences.
+    pub fn cookie_state(&self, name: &str) -> CookieState {
+        cookie_state(self.cookie.as_deref().unwrap_or(""), name)
+    }
+
+    /// Reads `new_name` first; if it is present at all (even empty or invalid), `old_name` is
+    /// never consulted. Duplicates of `new_name` return [`AuthCookie::Duplicate`]. While
+    /// `allow_old` is true (Release A), `old_name` keeps last-wins parsing for compatibility;
+    /// when `allow_old` is false (Release B), `old_name` is never read.
+    pub fn auth_cookie(&self, new_name: &str, old_name: &str, allow_old: bool) -> AuthCookie {
+        match self.cookie_state(new_name) {
+            CookieState::Duplicate => AuthCookie::Duplicate,
+            CookieState::Value(value) => AuthCookie::Value {
+                value,
+                from_legacy: false,
+            },
+            CookieState::Absent if allow_old => match self.cookie(old_name) {
+                Some(value) => AuthCookie::Value {
+                    value,
+                    from_legacy: true,
+                },
+                None => AuthCookie::Absent,
+            },
+            CookieState::Absent => AuthCookie::Absent,
+        }
+    }
+
+    pub fn session_cookie(&self, allow_old: bool) -> AuthCookie {
+        self.auth_cookie(SESSION_COOKIE, LEGACY_SESSION_COOKIE, allow_old)
+    }
+
+    pub fn csrf_cookie(&self, allow_old: bool) -> AuthCookie {
+        self.auth_cookie(CSRF_COOKIE, LEGACY_CSRF_COOKIE, allow_old)
+    }
+}
+
+/// Looks up `wanted` across all `;`-separated pairs in `header`.
+/// Exact name match after JS-space trim; refuses duplicates (count >= 2).
+pub fn cookie_state(header: &str, wanted: &str) -> CookieState {
+    let mut found: Option<&str> = None;
+    let mut count = 0usize;
+    for part in header.split(';') {
+        let Some(i) = part.find('=') else { continue };
+        if i == 0 {
+            continue;
+        }
+        let (Some(name), Some(raw)) = (part.get(..i), part.get(i + 1..)) else {
+            continue;
+        };
+        if name.trim_matches(js::is_space) == wanted {
+            count += 1;
+            if count > 1 {
+                return CookieState::Duplicate;
+            }
+            found = Some(raw);
+        }
+    }
+    match found {
+        None => CookieState::Absent,
+        Some(raw) => {
+            CookieState::Value(js::decode_uri_component(raw).unwrap_or_else(|| raw.to_string()))
+        }
     }
 }
 
@@ -112,21 +211,28 @@ pub fn cookie_value(header: &str, wanted: &str) -> Option<String> {
 }
 
 /// False only when no identity source can match, so the gate's answer is 401 without a store
-/// read: no non-empty `cowork_session` cookie (auth.cjs `authenticate`) and no Authorization
-/// header (a device bearer, or the legacy token, which is never empty when it is accepted).
-pub fn could_authenticate(creds: &Creds) -> bool {
-    creds
-        .cookie("cowork_session")
-        .is_some_and(|v| !v.is_empty())
+/// read: no non-empty session cookie (new, or legacy when `allow_old` is true) and no
+/// Authorization header.
+pub fn could_authenticate_with(creds: &Creds, allow_old: bool) -> bool {
+    let has_cookie = matches!(
+        creds.session_cookie(allow_old),
+        AuthCookie::Value { ref value, .. } if !value.is_empty()
+    );
+    has_cookie
         || creds
             .authorization
             .as_deref()
             .is_some_and(|a| !a.is_empty())
 }
 
-/// device-auth.cjs `hasSessionCookie`: any `;` part whose text before the first `=` (or all of
-/// it), trimmed, is `cowork_session` or `cowork_csrf`.
-pub fn has_session_cookie(creds: &Creds) -> bool {
+/// [`could_authenticate_with`] with legacy names allowed.
+pub fn could_authenticate(creds: &Creds) -> bool {
+    could_authenticate_with(creds, true)
+}
+
+/// Any `;` part whose name (before the first `=`, trimmed) is one of the active session or CSRF
+/// cookies: `__Host-noevia_*`, plus legacy `cowork_*` when `allow_old` is true.
+pub fn has_session_cookie_with(creds: &Creds, allow_old: bool) -> bool {
     creds
         .cookie
         .as_deref()
@@ -138,7 +244,30 @@ pub fn has_session_cookie(creds: &Creds) -> bool {
                 .next()
                 .unwrap_or("")
                 .trim_matches(js::is_space);
-            name == "cowork_session" || name == "cowork_csrf"
+            matches!(name, SESSION_COOKIE | CSRF_COOKIE)
+                || (allow_old && matches!(name, LEGACY_SESSION_COOKIE | LEGACY_CSRF_COOKIE))
+        })
+}
+
+/// [`has_session_cookie_with`] with legacy names allowed.
+pub fn has_session_cookie(creds: &Creds) -> bool {
+    has_session_cookie_with(creds, true)
+}
+
+/// True when the request carries either legacy cookie name (`cowork_session` or `cowork_csrf`).
+pub fn has_legacy_auth_cookie(creds: &Creds) -> bool {
+    creds
+        .cookie
+        .as_deref()
+        .unwrap_or("")
+        .split(';')
+        .any(|part| {
+            let name = part
+                .split('=')
+                .next()
+                .unwrap_or("")
+                .trim_matches(js::is_space);
+            matches!(name, LEGACY_SESSION_COOKIE | LEGACY_CSRF_COOKIE)
         })
 }
 

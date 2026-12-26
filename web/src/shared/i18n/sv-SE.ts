@@ -5,6 +5,7 @@ export const SV_SE: Catalogue = {
 
   // --- account/projects/diary i18n (issue #285) ---
   'account.changedElsewhere': "Kontot ändrades i en annan flik. Laddar om.",
+  'api.reloadForCsrf': "Ladda om sidan för att fortsätta.",
   'account.signingInElsewhere': "Inloggning pågår i en annan flik. Försök igen om en stund.",
   'projects.modeCodeTask': "Uppgift",
   'projects.view.saved': "Sparat",
