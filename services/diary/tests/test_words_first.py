@@ -967,6 +967,7 @@ def test_an_answer_comes_without_the_search_and_the_model_knows_it(diary, model,
     monkeypatch.setattr(appmod, "INDEX_LATER_S", (0.0, 0.1, 0.1, 0.1))
     if why == "never indexed":
         monkeypatch.setattr(appmod, "_index_later", lambda st: None)
+        monkeypatch.setattr(appmod, "_reindex_recovered", lambda st: None)  # the start's own index run may be quicker than the answer
     evening = datetime.now().astimezone() - timedelta(days=3)
     assert diary.client.post("/api/entries/words", json={"id": str(uuid.uuid4()), "text": "three days ago", "entryTime": evening.isoformat(),
                                                          "entryDay": evening.date().isoformat()}).status_code == 200
@@ -985,6 +986,21 @@ def test_an_answer_comes_without_the_search_and_the_model_knows_it(diary, model,
     events = timed(lambda: diary.answer("today", xid), 2.5)
     assert [e["reply"] for e in events if e["type"] == "diary"] == [ANSWER], events
     assert told_search_is_away(model) and "(no older entries matched this message)" not in json.dumps(model.asked[-1][1])
+
+
+def test_the_index_run_of_the_start_may_be_quicker_than_the_answer(diary, model, monkeypatch):
+    """Then the search is there: the old day is found, and nobody says that it can't be looked for."""
+    monkeypatch.setattr(appmod, "_index_later", lambda st: None)
+    run, saved = appmod._reindex_recovered, threading.Event()
+    monkeypatch.setattr(appmod, "_reindex_recovered", lambda st: saved.wait(8) and run(st))  # it finds the words
+    evening = datetime.now().astimezone() - timedelta(days=3)
+    diary.words("three days ago", entryTime=evening.isoformat(), entryDay=evening.date().isoformat())
+    saved.set()
+    diary.st.reindexing.join(8)
+    assert diary.st.journal.dirty_documents() == []
+    xid, _ = diary.words("today")
+    diary.answer("today", xid)
+    assert not told_search_is_away(model) and "three days ago" in json.dumps(model.asked[-1][1])
 
 
 def told_search_is_partial(model):
