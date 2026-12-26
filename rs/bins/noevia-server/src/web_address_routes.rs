@@ -492,6 +492,17 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
         let origin = data.get("origin").map(js_string).unwrap_or_default();
         match candidate(&origin) {
             Ok((value, url)) => {
+                let allow_old = app
+                    .identity
+                    .authenticator()
+                    .is_none_or(|a| a.config().old_cookie_names);
+                if !allow_old && value.to_ascii_lowercase().starts_with("http://") {
+                    return reply::error(
+                        StatusCode::BAD_REQUEST,
+                        "NOEVIA_OLD_COOKIE_NAMES=0 requires https:// addresses only",
+                        true,
+                    );
+                }
                 next = value;
                 parsed = Some(url);
             }

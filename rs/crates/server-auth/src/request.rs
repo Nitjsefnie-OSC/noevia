@@ -22,6 +22,8 @@ pub struct Creds {
     pub sec_fetch_mode: Option<String>,
     /// `Sec-Fetch-Dest`, joined with `", "` (`document`, `iframe`, `image`, `empty`, ...).
     pub sec_fetch_dest: Option<String>,
+    /// `X-Forwarded-Proto`, joined with `", "` (consulted only when `TRUST_PROXY=true`).
+    pub x_forwarded_proto: Option<String>,
     /// The method, upper case as it arrived (Node compares it case-sensitively).
     pub method: String,
 }
@@ -90,6 +92,8 @@ impl Creds {
                 join(&mut c.sec_fetch_mode, value, ", ");
             } else if name.eq_ignore_ascii_case("sec-fetch-dest") {
                 join(&mut c.sec_fetch_dest, value, ", ");
+            } else if name.eq_ignore_ascii_case("x-forwarded-proto") {
+                join(&mut c.x_forwarded_proto, value, ", ");
             }
         }
         c
@@ -106,7 +110,9 @@ impl Creds {
     }
 
     /// Reads `new_name` first; if it is present at all (even empty or invalid), `old_name` is
-    /// never consulted. Duplicates of the consulted name return [`AuthCookie::Duplicate`].
+    /// never consulted. Duplicates of `new_name` return [`AuthCookie::Duplicate`]. While
+    /// `allow_old` is true (Release A), `old_name` keeps last-wins parsing for compatibility;
+    /// when `allow_old` is false (Release B), `old_name` is never read.
     pub fn auth_cookie(&self, new_name: &str, old_name: &str, allow_old: bool) -> AuthCookie {
         match self.cookie_state(new_name) {
             CookieState::Duplicate => AuthCookie::Duplicate,
@@ -114,13 +120,12 @@ impl Creds {
                 value,
                 from_legacy: false,
             },
-            CookieState::Absent if allow_old => match self.cookie_state(old_name) {
-                CookieState::Duplicate => AuthCookie::Duplicate,
-                CookieState::Value(value) => AuthCookie::Value {
+            CookieState::Absent if allow_old => match self.cookie(old_name) {
+                Some(value) => AuthCookie::Value {
                     value,
                     from_legacy: true,
                 },
-                CookieState::Absent => AuthCookie::Absent,
+                None => AuthCookie::Absent,
             },
             CookieState::Absent => AuthCookie::Absent,
         }
@@ -206,11 +211,11 @@ pub fn cookie_value(header: &str, wanted: &str) -> Option<String> {
 }
 
 /// False only when no identity source can match, so the gate's answer is 401 without a store
-/// read: no non-empty session cookie (new or legacy) and no Authorization header (a device bearer,
-/// or the legacy token, which is never empty when it is accepted).
-pub fn could_authenticate(creds: &Creds) -> bool {
+/// read: no non-empty session cookie (new, or legacy when `allow_old` is true) and no
+/// Authorization header.
+pub fn could_authenticate_with(creds: &Creds, allow_old: bool) -> bool {
     let has_cookie = matches!(
-        creds.session_cookie(true),
+        creds.session_cookie(allow_old),
         AuthCookie::Value { ref value, .. } if !value.is_empty()
     );
     has_cookie
@@ -220,9 +225,14 @@ pub fn could_authenticate(creds: &Creds) -> bool {
             .is_some_and(|a| !a.is_empty())
 }
 
-/// Any `;` part whose name (before the first `=`, trimmed) is one of the session or CSRF cookies
-/// (new `__Host-noevia_*` or legacy `cowork_*`).
-pub fn has_session_cookie(creds: &Creds) -> bool {
+/// [`could_authenticate_with`] with legacy names allowed.
+pub fn could_authenticate(creds: &Creds) -> bool {
+    could_authenticate_with(creds, true)
+}
+
+/// Any `;` part whose name (before the first `=`, trimmed) is one of the active session or CSRF
+/// cookies: `__Host-noevia_*`, plus legacy `cowork_*` when `allow_old` is true.
+pub fn has_session_cookie_with(creds: &Creds, allow_old: bool) -> bool {
     creds
         .cookie
         .as_deref()
@@ -234,11 +244,14 @@ pub fn has_session_cookie(creds: &Creds) -> bool {
                 .next()
                 .unwrap_or("")
                 .trim_matches(js::is_space);
-            matches!(
-                name,
-                SESSION_COOKIE | CSRF_COOKIE | LEGACY_SESSION_COOKIE | LEGACY_CSRF_COOKIE
-            )
+            matches!(name, SESSION_COOKIE | CSRF_COOKIE)
+                || (allow_old && matches!(name, LEGACY_SESSION_COOKIE | LEGACY_CSRF_COOKIE))
         })
+}
+
+/// [`has_session_cookie_with`] with legacy names allowed.
+pub fn has_session_cookie(creds: &Creds) -> bool {
+    has_session_cookie_with(creds, true)
 }
 
 /// True when the request carries either legacy cookie name (`cowork_session` or `cowork_csrf`).

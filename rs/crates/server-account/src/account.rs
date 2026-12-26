@@ -35,10 +35,10 @@ pub fn account(
     let legacy = matches!(authn.credential, Credential::Legacy);
     let reply = |r: Reply| Ok(Some(Outcome::Reply(r)));
     if p == "/api/auth/session" && m == "GET" {
+        let allow_old = acct.auth.config().old_cookie_names;
         let token = if legacy {
             JValue::Null
         } else {
-            let allow_old = acct.auth.config().old_cookie_names;
             match req.creds.csrf_cookie(allow_old) {
                 server_auth::request::AuthCookie::Value { value, .. } => JValue::from(value),
                 server_auth::request::AuthCookie::Absent
@@ -51,6 +51,7 @@ pub fn account(
                 ("user", users::public_user(&authn.user)),
                 ("csrfToken", token),
                 ("legacy", JValue::from(legacy)),
+                ("oldCookieNames", JValue::from(allow_old)),
             ]),
         ));
     }
@@ -68,13 +69,7 @@ pub fn account(
                 })?;
             }
         }
-        let request_origin = req.creds.origin.clone().unwrap_or_default();
-        let base = if request_origin.is_empty() {
-            acct.writer.read(|r| Ok(acct.origin(r)))??
-        } else {
-            request_origin
-        };
-        let secure = base.starts_with("https://");
+        let secure = acct.writer.read(|r| acct.auth.is_https(r, &req.creds))?;
         return reply(Reply::json(200, &ok_body()).with_cookies(util::cleared_cookies(secure)));
     }
     if p == "/api/profile/appearance" {

@@ -79,11 +79,32 @@ impl IdentityLayer {
 
     /// Blocking: opens the store if needed.
     pub fn status(&self) -> Status {
-        if let Err(e) = &self.auth {
-            return Status::Refused(e.clone());
-        }
+        let auth = match &self.auth {
+            Ok(a) => a,
+            Err(e) => return Status::Refused(e.clone()),
+        };
         match self.store() {
-            Ok(_) => Status::Ready,
+            Ok(store) => {
+                if !auth.config().old_cookie_names {
+                    let http_origin = store
+                        .read(|r| auth.current_origin(r))
+                        .ok()
+                        .and_then(|o| match o {
+                            server_auth::CurrentOrigin::Exact(s)
+                                if s.trim().to_ascii_lowercase().starts_with("http://") =>
+                            {
+                                Some(s)
+                            }
+                            _ => None,
+                        });
+                    if http_origin.is_some() {
+                        return Status::Refused(
+                            "NOEVIA_OLD_COOKIE_NAMES=0 requires https:// addresses only".into(),
+                        );
+                    }
+                }
+                Status::Ready
+            }
             Err(e @ StoreError::SchemaTooNew { .. }) => Status::Refused(e.to_string()),
             Err(e) => Status::Unavailable(e.to_string()),
         }
@@ -185,7 +206,14 @@ impl IdentityLayer {
                 Ok((valid, current != server_auth::CurrentOrigin::Unset))
             })
             .map_err(|_| Rejection::Unavailable)?;
-        Ok(api_origin_allowed(creds, method, policy, origin_ok, origin_known))
+        Ok(api_origin_allowed(
+            creds,
+            method,
+            policy,
+            origin_ok,
+            origin_known,
+            auth.config().old_cookie_names,
+        ))
     }
 }
 
@@ -242,6 +270,11 @@ pub const API_ROUTE_EXCEPTIONS: &[(&str, &str, ApiReadPolicy)] = &[
         "/api/projects/{id}/{*}/original",
         ApiReadPolicy::LinkDownload,
     ),
+    (
+        "GET",
+        "/api/projects/{id}/assets/{assetId}",
+        ApiReadPolicy::LinkDownload,
+    ),
 ];
 
 /// Matches a `routes.toml`-style path pattern (`{id}`, `{*}`, `{*?}`) against a concrete path.
@@ -296,12 +329,17 @@ pub fn api_read_policy(method: &str, path: &str) -> ApiReadPolicy {
 }
 
 /// Pure header verdict for [`IdentityLayer::api_origin_allowed_blocking`].
+/// In Release A (`old_cookie_names == true`), a request with neither `Origin` nor
+/// `Sec-Fetch-Site` stays allowed so plain-HTTP browsers and existing non-browser clients keep
+/// working. In Release B (`old_cookie_names == false`), a session-cookie request without either
+/// header is refused.
 pub fn api_origin_allowed(
     creds: &Creds,
     method: &str,
     policy: ApiReadPolicy,
     origin_valid: bool,
     origin_known: bool,
+    old_cookie_names: bool,
 ) -> bool {
     if policy == ApiReadPolicy::AllowWithout {
         return true;
@@ -326,14 +364,16 @@ pub fn api_origin_allowed(
         None => {
             if has_origin && origin_known && origin_valid {
                 true
+            } else if old_cookie_names {
+                true
             } else {
-                !server_auth::request::has_session_cookie(creds)
+                !server_auth::request::has_session_cookie_with(creds, false)
             }
         }
     }
 }
 
-/// 403 `{"error":"origin not allowed"}` for cross-origin / sibling-site `/api/` requests.
+/// 403 `{"error":"origin not allowed"}` for cross-origin or same-site `/api/` requests.
 pub fn origin_forbidden() -> Response<Body> {
     reply::json(
         StatusCode::FORBIDDEN,
@@ -643,6 +683,11 @@ mod api_origin_policy_tests {
                 (
                     "GET",
                     "/api/projects/{id}/{*}/original",
+                    ApiReadPolicy::LinkDownload,
+                ),
+                (
+                    "GET",
+                    "/api/projects/{id}/assets/{assetId}",
                     ApiReadPolicy::LinkDownload,
                 ),
             ]
@@ -1003,7 +1048,7 @@ mod api_origin_policy_tests {
                 ],
             );
             assert!(
-                !api_origin_allowed(&c, "GET", ApiReadPolicy::OwnPageOnly, true, true),
+                !api_origin_allowed(&c, "GET", ApiReadPolicy::OwnPageOnly, true, true, true),
                 "{site} must be refused"
             );
         }
@@ -1037,7 +1082,7 @@ mod api_origin_policy_tests {
                         ("cookie", "__Host-noevia_session=s"),
                     ],
                 );
-                assert!(!api_origin_allowed(&c, "GET", pol, true, true), "{path} {site}");
+                assert!(!api_origin_allowed(&c, "GET", pol, true, true, true), "{path} {site}");
             }
             // Same-origin passes.
             let ok = mk_creds(
@@ -1047,7 +1092,7 @@ mod api_origin_policy_tests {
                     ("cookie", "__Host-noevia_session=s"),
                 ],
             );
-            assert!(api_origin_allowed(&ok, "GET", pol, true, true), "{path}");
+            assert!(api_origin_allowed(&ok, "GET", pol, true, true, true), "{path}");
             // Wrong Origin with same-origin Sec-Fetch-Site is refused.
             let bad_origin = mk_creds(
                 "GET",
@@ -1057,11 +1102,13 @@ mod api_origin_policy_tests {
                     ("cookie", "__Host-noevia_session=s"),
                 ],
             );
-            assert!(!api_origin_allowed(&bad_origin, "GET", pol, false, true), "{path}");
-            // Missing Sec-Fetch-Site with session cookie and no valid Origin is refused.
+            assert!(!api_origin_allowed(&bad_origin, "GET", pol, false, true, true), "{path}");
+            // Missing Sec-Fetch-Site and Origin with session cookie: allowed in Release A (plain HTTP
+            // and legacy clients), refused in Release B (NOEVIA_OLD_COOKIE_NAMES=0).
             let no_hdrs = mk_creds("GET", &[("cookie", "__Host-noevia_session=s")]);
-            assert!(!api_origin_allowed(&no_hdrs, "GET", pol, true, true), "{path}");
-            // Release check: exact configured Origin without Sec-Fetch-Site passes.
+            assert!(api_origin_allowed(&no_hdrs, "GET", pol, true, true, true), "{path} release A");
+            assert!(!api_origin_allowed(&no_hdrs, "GET", pol, true, true, false), "{path} release B");
+            // Release check: exact configured Origin without Sec-Fetch-Site passes in both A and B.
             let release_check = mk_creds(
                 "GET",
                 &[
@@ -1069,7 +1116,8 @@ mod api_origin_policy_tests {
                     ("cookie", "__Host-noevia_session=s"),
                 ],
             );
-            assert!(api_origin_allowed(&release_check, "GET", pol, true, true), "{path}");
+            assert!(api_origin_allowed(&release_check, "GET", pol, true, true, true), "{path}");
+            assert!(api_origin_allowed(&release_check, "GET", pol, true, true, false), "{path}");
         }
     }
 
@@ -1091,7 +1139,7 @@ mod api_origin_policy_tests {
                     ("cookie", "__Host-noevia_session=s"),
                 ],
             );
-            assert!(api_origin_allowed(&nav, "GET", pol, true, true), "{path} nav");
+            assert!(api_origin_allowed(&nav, "GET", pol, true, true, true), "{path} nav");
             // Embedded image, frame, fetch, or non-GET method are all refused.
             for (method, mode, dest) in [
                 ("GET", "no-cors", "image"),
@@ -1112,7 +1160,7 @@ mod api_origin_policy_tests {
                 );
                 let p = api_read_policy(method, path);
                 assert!(
-                    !api_origin_allowed(&c, method, p, true, true),
+                    !api_origin_allowed(&c, method, p, true, true, true),
                     "{path} {method} {mode}/{dest} must be refused"
                 );
             }
@@ -1130,6 +1178,7 @@ mod api_origin_policy_tests {
             "/api/projects/p1/documents/original",
             "/api/projects/p1/uploads/original",
             "/api/projects/p1/other/original",
+            "/api/projects/p1/assets/a1",
         ] {
             let pol = api_read_policy("GET", path);
             assert_eq!(pol, ApiReadPolicy::LinkDownload, "{path}");
@@ -1141,7 +1190,7 @@ mod api_origin_policy_tests {
                         ("cookie", "__Host-noevia_session=s"),
                     ],
                 );
-                assert!(api_origin_allowed(&c, "GET", pol, true, true), "{path} {ok_site}");
+                assert!(api_origin_allowed(&c, "GET", pol, true, true, true), "{path} {ok_site}");
             }
             for bad_site in ["same-site", "cross-site"] {
                 let c = mk_creds(
@@ -1151,7 +1200,7 @@ mod api_origin_policy_tests {
                         ("cookie", "__Host-noevia_session=s"),
                     ],
                 );
-                assert!(!api_origin_allowed(&c, "GET", pol, true, true), "{path} {bad_site}");
+                assert!(!api_origin_allowed(&c, "GET", pol, true, true, true), "{path} {bad_site}");
             }
         }
     }
@@ -1179,7 +1228,7 @@ mod api_origin_policy_tests {
         );
         // Passes the origin check only because there is no session cookie...
         let anon = mk_creds("GET", &[]);
-        assert!(api_origin_allowed(&anon, "GET", ApiReadPolicy::OwnPageOnly, true, true));
+        assert!(api_origin_allowed(&anon, "GET", ApiReadPolicy::OwnPageOnly, true, true, false));
         // ...but the auth gate still refuses it with Unauthorized (not anonymous).
         assert_eq!(
             auth.gate(&store, &anon, "/api/account/preferences", now_ms())
@@ -1189,7 +1238,7 @@ mod api_origin_policy_tests {
         );
         // Invalid bearer without cookie is also Unauthorized.
         let bad_bearer = mk_creds("GET", &[("authorization", "Bearer nva_invalid")]);
-        assert!(api_origin_allowed(&bad_bearer, "GET", ApiReadPolicy::OwnPageOnly, true, true));
+        assert!(api_origin_allowed(&bad_bearer, "GET", ApiReadPolicy::OwnPageOnly, true, true, false));
         assert_eq!(
             auth.gate(&store, &bad_bearer, "/api/account/preferences", now_ms())
                 .unwrap()

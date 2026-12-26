@@ -106,6 +106,7 @@ fn call(
             method: method.into(),
             sec_fetch_mode: None,
             sec_fetch_dest: None,
+            x_forwarded_proto: None,
         },
         user_agent: "synthetic-test".into(),
         content_type: "application/json".into(),

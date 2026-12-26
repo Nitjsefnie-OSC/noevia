@@ -204,7 +204,10 @@ pub(crate) fn preflight(
     }
     let issuance = Issuance::capture(acct, req, clock, None)?;
     if !server_auth::request::bearer_token(&req.creds).is_empty()
-        && server_auth::request::has_session_cookie(&req.creds)
+        && server_auth::request::has_session_cookie_with(
+            &req.creds,
+            acct.auth.config().old_cookie_names,
+        )
     {
         return refuse(Reply::json(
             400,
@@ -289,7 +292,10 @@ pub fn open(
     };
     if p.starts_with("/api/")
         && !server_auth::request::bearer_token(&req.creds).is_empty()
-        && server_auth::request::has_session_cookie(&req.creds)
+        && server_auth::request::has_session_cookie_with(
+            &req.creds,
+            acct.auth.config().old_cookie_names,
+        )
     {
         return Ok(Some(
             Reply::json(
@@ -1372,6 +1378,7 @@ mod issuance_tests {
                 authorization: None,
                 sec_fetch_mode: None,
                 sec_fetch_dest: None,
+                x_forwarded_proto: None,
             },
             user_agent: "Synthetic".into(),
             client_ip: "127.0.0.1".into(),

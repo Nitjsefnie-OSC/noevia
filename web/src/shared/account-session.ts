@@ -38,6 +38,16 @@ export const PROBE_MIN_INTERVAL_MS = 5000;
 let tabAccount: string | null = null;
 /** False when the marker could not be stored (blocked or full storage): it then proves nothing. */
 let markerUsable = true;
+/** Whether the server still accepts legacy CSRF cookies (Release A). Updated from `/api/auth/session`. */
+let legacyCsrfCookieAllowed = true;
+
+export function setLegacyCsrfCookieAllowed(allowed: boolean): void {
+  legacyCsrfCookieAllowed = allowed;
+}
+
+export function isLegacyCsrfCookieAllowed(): boolean {
+  return legacyCsrfCookieAllowed;
+}
 let changed = false;
 let probing = false;
 let lastProbeAt = 0;
@@ -152,7 +162,8 @@ async function verifySession(): Promise<void> {
     if (tabAccount !== bound) return;
     if (res.status === 401) { handleAccountChange(); return; }
     if (!res.ok) return;
-    const body = await res.json().catch(() => null) as { user?: { id?: unknown } } | null;
+    const body = await res.json().catch(() => null) as { user?: { id?: unknown }; oldCookieNames?: unknown } | null;
+    if (typeof body?.oldCookieNames === 'boolean') setLegacyCsrfCookieAllowed(body.oldCookieNames);
     if (tabAccount !== bound || typeof body?.user?.id !== 'string') return;
     if (body.user.id !== bound) { handleAccountChange(); return; }
     // Still this account: a "signing in" marker that outlived its tab is put right.

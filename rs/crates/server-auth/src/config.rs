@@ -77,17 +77,28 @@ impl AuthConfig {
         let compat = get("LEGACY_AUTH_COMPAT").map(|v| v.encode_utf16().collect::<Vec<u16>>());
         // The diary token is not this crate's: an empty one is passed and its warning ignored.
         let tokens = policy_leaves::auth_tokens(&[], &units("UI_AUTH_TOKEN"), compat.as_deref());
+        let public_origin = get("PUBLIC_ORIGIN").unwrap_or_default();
+        let additional_origins: Vec<String> = get("ADDITIONAL_TRUSTED_ORIGINS")
+            .unwrap_or_default()
+            .split(',')
+            .map(|s| {
+                let u: Vec<u16> = s.encode_utf16().collect();
+                String::from_utf16_lossy(policy_leaves::js_trim(&u))
+            })
+            .filter(|s| !s.is_empty())
+            .collect();
+        let old_cookie_names = parse_old_cookie_names(get(OLD_COOKIE_NAMES_ENV).as_deref())?;
+        if !old_cookie_names {
+            let is_http = |o: &str| o.trim().to_ascii_lowercase().starts_with("http://");
+            if is_http(&public_origin) || additional_origins.iter().any(|o| is_http(o)) {
+                return Err(format!(
+                    "{OLD_COOKIE_NAMES_ENV}=0 requires https:// addresses only"
+                ));
+            }
+        }
         Ok(AuthConfig {
-            public_origin: get("PUBLIC_ORIGIN").unwrap_or_default(),
-            additional_origins: get("ADDITIONAL_TRUSTED_ORIGINS")
-                .unwrap_or_default()
-                .split(',')
-                .map(|s| {
-                    let u: Vec<u16> = s.encode_utf16().collect();
-                    String::from_utf16_lossy(policy_leaves::js_trim(&u))
-                })
-                .filter(|s| !s.is_empty())
-                .collect(),
+            public_origin,
+            additional_origins,
             legacy_token: String::from_utf16_lossy(&tokens.ui_auth_token),
             legacy_compat: tokens.legacy_compat,
             trust_proxy: get("TRUST_PROXY").as_deref() == Some("true"),
@@ -97,7 +108,7 @@ impl AuthConfig {
             // Rust owns first-run setup (permanent since sbstndalton/noevia#1071), so Node always
             // re-reads the address from settings.
             origin_from_settings: true,
-            old_cookie_names: parse_old_cookie_names(get(OLD_COOKIE_NAMES_ENV).as_deref())?,
+            old_cookie_names,
         })
     }
 

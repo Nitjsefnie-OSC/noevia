@@ -402,6 +402,7 @@ mod tests {
                 authorization: None,
                 sec_fetch_mode: None,
                 sec_fetch_dest: None,
+                x_forwarded_proto: None,
             },
             user_agent: "Synthetic".into(),
             content_type: "application/json".into(),

@@ -1125,6 +1125,30 @@ fn relay_websocket(
     out
 }
 
+fn workspace_cookie_header(
+    h: &HeaderMap,
+    strip_n8n_auth: bool,
+    injected_n8n_auth: Option<&str>,
+) -> Option<HeaderValue> {
+    let mut cookies: Vec<String> = h
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .filter_map(|raw| workspace_cookies_for(raw, strip_n8n_auth))
+        .collect();
+    if let Some(auth) = injected_n8n_auth {
+        cookies.push(format!("{N8N_AUTH_COOKIE}={auth}"));
+    }
+    if cookies.is_empty() {
+        return None;
+    }
+    let mut v = HeaderValue::from_str(&cookies.join("; ")).ok()?;
+    if injected_n8n_auth.is_some() {
+        v.set_sensitive(true);
+    }
+    Some(v)
+}
+
 /// The request to the workspace: Noevia credentials out, forwarding headers rebuilt.
 fn upstream_headers(
     app: &App,
@@ -1154,22 +1178,8 @@ fn upstream_headers(
         out.append(name.clone(), value.clone());
     }
     strip_hop_by_hop(&mut out);
-    let mut cookies: Vec<String> = h
-        .get_all(header::COOKIE)
-        .iter()
-        .filter_map(|v| v.to_str().ok())
-        .filter_map(|raw| workspace_cookies_for(raw, strip_n8n_auth))
-        .collect();
-    if let Some(auth) = injected_n8n_auth {
-        cookies.push(format!("{N8N_AUTH_COOKIE}={auth}"));
-    }
-    if !cookies.is_empty() {
-        if let Ok(mut v) = HeaderValue::from_str(&cookies.join("; ")) {
-            if injected_n8n_auth.is_some() {
-                v.set_sensitive(true);
-            }
-            out.insert(header::COOKIE, v);
-        }
+    if let Some(v) = workspace_cookie_header(h, strip_n8n_auth, injected_n8n_auth) {
+        out.insert(header::COOKIE, v);
     }
     if let Ok(v) = HeaderValue::from_str(&client) {
         out.insert("x-forwarded-for", v);
@@ -2304,6 +2314,26 @@ COWORK_SESSION=S; COWORK_CSRF=C; __HOST-NOEVIA_SESSION=NS; __HOST-NOEVIA_CSRF=NC
             None
         );
         assert_eq!(workspace_cookies(""), None);
+    }
+
+    #[test]
+    fn several_cookie_headers_strip_all_noevia_names() {
+        let mut h = HeaderMap::new();
+        h.append(
+            header::COOKIE,
+            HeaderValue::from_static("keep1=1; __Host-noevia_session=s1; cowork_session=s2"),
+        );
+        h.append(
+            header::COOKIE,
+            HeaderValue::from_static("__HOST-NOEVIA_CSRF=c1; CoWoRk_CsRf=c2; n8n-auth=keep2"),
+        );
+        h.append(
+            header::COOKIE,
+            HeaderValue::from_static("noevia_novie_pass=p1"),
+        );
+        let kept = workspace_cookie_header(&h, false, None)
+            .expect("expected kept cookies");
+        assert_eq!(kept.to_str().unwrap(), "keep1=1; n8n-auth=keep2");
     }
 
     #[test]

@@ -52,4 +52,31 @@ test('the CSRF token is read from __Host-noevia_csrf first, then from the old co
   calls.length = 0;
   await api.apiFetch('/api/synthetic');
   assert.equal(calls[0].headers.get('X-CSRF-Token'), null, 'a read sends no token');
+
+  // A malformed percent-encoding never throws, and a present broken new cookie never falls back to the old name.
+  setCookie('__Host-noevia_csrf=%E0; cowork_csrf=old-token');
+  assert.equal(api.csrfToken(), '', 'broken new cookie is treated as empty without falling back');
+  assert.equal(await post(), null);
+
+  setCookie('cowork_csrf=%E0');
+  assert.equal(api.csrfToken(), '', 'broken legacy cookie is treated as empty');
+
+  // When the server says old cookie names are off, the old CSRF cookie is ignored.
+  api.setLegacyCsrfCookieAllowed(false);
+  setCookie('cowork_csrf=old-only-token');
+  assert.equal(api.csrfToken(), '', 'legacy cookie ignored once server turns oldCookieNames off');
+  assert.equal(await post(), null);
+  api.setLegacyCsrfCookieAllowed(true);
+}));
+
+test('a 403 invalid CSRF token error tells the user to reload the page', () => withApi(async ({ api }) => {
+  const prev = globalThis.fetch;
+  globalThis.fetch = async () => new Response(JSON.stringify({ error: 'invalid CSRF token' }), { status: 403, headers: { 'Content-Type': 'application/json' } });
+  try {
+    await assert.rejects(() => api.postJson('/api/synthetic', {}), /Please reload/);
+    await assert.rejects(() => api.putJson('/api/synthetic', {}), /Please reload/);
+    await assert.rejects(() => api.readApiJson(new Response(JSON.stringify({ error: 'invalid CSRF token' }), { status: 403 })), /Please reload/);
+  } finally {
+    globalThis.fetch = prev;
+  }
 }));

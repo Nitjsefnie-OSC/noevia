@@ -1442,6 +1442,10 @@ async fn handle_request(
             .is_some_and(|p| p.starts_with("/api/"));
     let is_logout_req = norm_req_path.as_deref().unwrap_or(&raw_req_path) == "/api/auth/logout";
     let mut transition_cookies: Vec<String> = Vec::new();
+    let old_cookie_names = app
+        .identity
+        .authenticator()
+        .is_none_or(|a| a.config().old_cookie_names);
     if has_auth_hdr {
         let peek_creds = server_auth::Creds::from_headers(
             req.method().as_str(),
@@ -1451,7 +1455,6 @@ async fn handle_request(
         );
         let layer = Arc::clone(&app.identity);
         let now = identity::now_ms();
-        let max_age_secs = server_account::util::ABSOLUTE_MS / 1000;
         let peeked = tokio::task::spawn_blocking(move || {
             let auth = layer.authenticator()?;
             let store = layer.store_blocking().ok()?;
@@ -1459,7 +1462,7 @@ async fn handle_request(
                 .read(|r| {
                     let who = auth.authenticate_in(r, &peek_creds, now)?;
                     let extra =
-                        auth.transition_cookies(r, &peek_creds, who.as_ref(), max_age_secs)?;
+                        auth.transition_cookies(r, &peek_creds, who.as_ref(), now)?;
                     Ok((who, extra))
                 })
                 .ok()?;
@@ -1515,7 +1518,12 @@ async fn handle_request(
                     axum::http::HeaderValue::from_static("same-origin"),
                 );
             }
-            if !is_logout_req && !transition_cookies.is_empty() {
+            // Never emit upgrade Set-Cookie headers on a refused (4xx/5xx) response.
+            // Clearing legacy cookies when NOEVIA_OLD_COOKIE_NAMES=0 still applies.
+            let attach_transition = !is_logout_req
+                && !transition_cookies.is_empty()
+                && (!old_cookie_names || res.status().as_u16() < 400);
+            if attach_transition {
                 let existing: Vec<String> = res
                     .headers()
                     .get_all(axum::http::header::SET_COOKIE)
@@ -1587,6 +1595,57 @@ async fn handle_request_inner(
 }
 
 async fn answer(app: Arc<App>, conn: serve::Conn, mut req: Request<Body>) -> Response<Body> {
+    // Before any dispatch (static, ready, proxy): a request that arrived on web's own
+    // code-network address gets 403 and nothing else (#1246). No local address: refuse.
+    if app.code_net.enabled() {
+        let refused = match conn.local { // host-hygiene: allow local-hostname -- Rust field access conn.local, not a hostname
+            Some(local) => app.code_net.refuses(local).await,
+            None => true,
+        };
+        if refused {
+            return app.code_net.deny();
+        }
+    }
+    // Every `/api/` route (reads included, and any future route not explicitly exempted in
+    // `identity::API_ROUTE_EXCEPTIONS` or `identity::SIGN_IN_RETURNS`) checks Origin /
+    // `Sec-Fetch-Site` before any route probe (`novie_screen`, `novie_tab`) or dispatch runs.
+    // Non-canonical spellings never qualify for an exception.
+    {
+        let raw_api_path = req.uri().path().to_owned();
+        let norm_api_path = identity::whatwg_pathname_of(req.uri());
+        if raw_api_path.starts_with("/api/")
+            || norm_api_path
+                .as_deref()
+                .is_some_and(|p| p.starts_with("/api/"))
+        {
+            let creds = server_auth::Creds::from_headers(
+                req.method().as_str(),
+                req.headers()
+                    .iter()
+                    .map(|(k, v)| (k.as_str(), v.as_bytes())),
+            );
+            let check_path = match norm_api_path.as_deref() {
+                Some(w) if w == raw_api_path => w.to_owned(),
+                _ => "/api/__non_canonical__".to_owned(),
+            };
+            let check_method = req.method().as_str().to_owned();
+            let layer = Arc::clone(&app.identity);
+            match tokio::task::spawn_blocking(move || {
+                layer.api_origin_allowed_blocking(&creds, &check_method, &check_path)
+            })
+            .await
+            {
+                Ok(Ok(true)) => {}
+                Ok(Ok(false)) => return identity::origin_forbidden(),
+                Ok(Err(rej)) => return axum::response::IntoResponse::into_response(rej),
+                Err(_) => {
+                    return axum::response::IntoResponse::into_response(
+                        identity::Rejection::Unavailable,
+                    )
+                }
+            }
+        }
+    }
     // R9 ONE top-level deny-by-default gate (covers ALL Rust and Node routes alike, independent
     // of NOEVIA_RUST_* switches, and refuses any non-canonical raw != norm path): when the caller
     // is Diary-tainted (or unbound/legacy while any tenant is tainted), ONLY strictly canonical
@@ -1643,56 +1702,6 @@ async fn answer(app: Arc<App>, conn: serve::Conn, mut req: Request<Body>) -> Res
         && egress::check_external_egress_allowed_async().await.is_err()
     {
         return hermes_diary_bridge::diary_tainted_refused_response();
-    }
-    // Before any dispatch (static, ready, proxy): a request that arrived on web's own
-    // code-network address gets 403 and nothing else (#1246). No local address: refuse.
-    if app.code_net.enabled() {
-        let refused = match conn.local {
-            Some(local) => app.code_net.refuses(local).await,
-            None => true,
-        };
-        if refused {
-            return app.code_net.deny();
-        }
-    }
-    // Every `/api/` route (reads included, and any future route not explicitly exempted in
-    // `identity::API_ROUTE_EXCEPTIONS`) refuses requests that do not come from this server's own
-    // pages. Non-canonical spellings never qualify for an exception.
-    {
-        let raw_api_path = req.uri().path().to_owned();
-        let norm_api_path = identity::whatwg_pathname_of(req.uri());
-        if raw_api_path.starts_with("/api/")
-            || norm_api_path
-                .as_deref()
-                .is_some_and(|p| p.starts_with("/api/"))
-        {
-            let creds = server_auth::Creds::from_headers(
-                req.method().as_str(),
-                req.headers()
-                    .iter()
-                    .map(|(k, v)| (k.as_str(), v.as_bytes())),
-            );
-            let check_path = match norm_api_path.as_deref() {
-                Some(w) if w == raw_api_path => w.to_owned(),
-                _ => "/api/__non_canonical__".to_owned(),
-            };
-            let check_method = req.method().as_str().to_owned();
-            let layer = Arc::clone(&app.identity);
-            match tokio::task::spawn_blocking(move || {
-                layer.api_origin_allowed_blocking(&creds, &check_method, &check_path)
-            })
-            .await
-            {
-                Ok(Ok(true)) => {}
-                Ok(Ok(false)) => return identity::origin_forbidden(),
-                Ok(Err(rej)) => return axum::response::IntoResponse::into_response(rej),
-                Err(_) => {
-                    return axum::response::IntoResponse::into_response(
-                        identity::Rejection::Unavailable,
-                    )
-                }
-            }
-        }
     }
     if let Some((asks, creds)) = watcher {
         return novie_screen::serve(&app, asks, creds, req);
@@ -2627,5 +2636,237 @@ mod uses_model_tests {
         ] {
             assert!(!uses_model(&Method::POST, p), "{p}");
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod api_origin_answer_tests {
+    use super::*;
+    use axum::http::header;
+    use std::net::SocketAddr;
+
+    fn test_app(public_origin: &str, old_cookie_names: bool) -> (tempfile::TempDir, Arc<App>) {
+        let dir = tempfile::tempdir().unwrap();
+        let db = server_store::rusqlite::Connection::open(server_store::db_path(dir.path()))
+            .unwrap();
+        db.execute_batch(include_str!(
+            "../../../crates/server-store/tests/fixtures/node-schema.sql"
+        ))
+        .unwrap();
+        let now = identity::now_ms();
+        db.execute(
+            "INSERT INTO users(id,username,username_norm,display_name,role,password_hash,webauthn_user_id,created_at,updated_at)
+             VALUES('u1','qa','qa','QA','member','unused','wa',?1,?1)",
+            [now],
+        )
+        .unwrap();
+        // Remaining lifetime is 1 hour (3_600 s), far below 30 days.
+        db.execute(
+            "INSERT INTO sessions(id_hash,user_id,csrf_hash,created_at,last_seen_at,expires_at,user_agent,ip)
+             VALUES(?1,'u1',?2,?3,?3,?4,'qa','127.0.0.1')",
+            (
+                server_auth::js::digest("legacy-sess"),
+                server_auth::js::digest("legacy-csrf"),
+                now,
+                now + 3_600_000,
+            ),
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO settings(key,value) VALUES('public_origin',?1)",
+            [public_origin],
+        )
+        .unwrap();
+        let cfg = config::Config::from_lookup(|k| match k {
+            "NOEVIA_LEGACY_UPSTREAM" => Some("http://127.0.0.1:9".into()),
+            "UI_DATA_DIR" => Some(dir.path().to_string_lossy().into_owned()),
+            "NOEVIA_START_ID" => Some("11111111111111111111111111111111".into()),
+            "PUBLIC_ORIGIN" => Some(public_origin.to_owned()),
+            "NOEVIA_OLD_COOKIE_NAMES" => Some(if old_cookie_names { "1" } else { "0" }.into()),
+            _ => None,
+        })
+        .unwrap();
+        let app = App::new(cfg);
+        (dir, app)
+    }
+
+    async fn send(
+        app: Arc<App>,
+        method: &str,
+        uri: &str,
+        headers: &[(&str, &str)],
+    ) -> Response<Body> {
+        let mut builder = Request::builder().method(method).uri(uri);
+        for (k, v) in headers {
+            builder = builder.header(*k, *v);
+        }
+        let req = builder.body(Body::empty()).unwrap();
+        let conn = serve::Conn {
+            peer: "127.0.0.1:40000".parse::<SocketAddr>().unwrap(),
+            local: Some("127.0.0.1:8021".parse::<SocketAddr>().unwrap()),
+        };
+        handle_request(State(app), ConnectInfo(conn), req).await
+    }
+
+    #[tokio::test]
+    async fn real_answer_enforces_origin_corp_and_remaining_max_age_upgrade() {
+        let (_d, app) = test_app("https://noevia.example.test", true);
+
+        // same-site GET is refused by the real handler with 403 and no Set-Cookie.
+        let refused = send(
+            Arc::clone(&app),
+            "GET",
+            "/api/auth/session",
+            &[
+                ("cookie", "cowork_session=legacy-sess; cowork_csrf=legacy-csrf"),
+                ("sec-fetch-site", "same-site"),
+            ],
+        )
+        .await;
+        assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+        assert!(refused.headers().get_all(header::SET_COOKIE).iter().next().is_none());
+        assert_eq!(
+            refused.headers().get("cross-origin-resource-policy").and_then(|v| v.to_str().ok()),
+            Some("same-origin")
+        );
+
+        // same-origin GET succeeds, sets CORP: same-origin, and issues __Host- cookies with remaining Max-Age (< 3601s).
+        let ok = send(
+            Arc::clone(&app),
+            "GET",
+            "/api/auth/session",
+            &[
+                ("cookie", "cowork_session=legacy-sess; cowork_csrf=legacy-csrf"),
+                ("sec-fetch-site", "same-origin"),
+            ],
+        )
+        .await;
+        assert_eq!(ok.status(), StatusCode::OK);
+        assert_eq!(
+            ok.headers().get("cross-origin-resource-policy").and_then(|v| v.to_str().ok()),
+            Some("same-origin")
+        );
+        let cookies: Vec<String> = ok
+            .headers()
+            .get_all(header::SET_COOKIE)
+            .iter()
+            .map(|v| v.to_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(cookies.len(), 2, "{cookies:?}");
+        assert!(cookies[0].starts_with("__Host-noevia_session=legacy-sess;"));
+        assert!(cookies[1].starts_with("__Host-noevia_csrf=legacy-csrf;"));
+        for c in &cookies {
+            let age: i64 = c
+                .split(';')
+                .find_map(|p| p.trim().strip_prefix("Max-Age="))
+                .unwrap()
+                .parse()
+                .unwrap();
+            assert!(age > 3500 && age <= 3600, "expected remaining Max-Age, got {age} in {c}");
+            assert!(c.ends_with("; Secure") && !c.contains("Domain="));
+        }
+
+        // Cross-site callback: image refused (403), top-level navigate/document passes origin gate (not "origin not allowed").
+        let cb_img = send(
+            Arc::clone(&app),
+            "GET",
+            "/api/mcp-oauth/callback?code=x&state=y",
+            &[
+                ("cookie", "cowork_session=legacy-sess"),
+                ("sec-fetch-site", "cross-site"),
+                ("sec-fetch-mode", "no-cors"),
+                ("sec-fetch-dest", "image"),
+            ],
+        )
+        .await;
+        assert_eq!(cb_img.status(), StatusCode::FORBIDDEN);
+
+        let cb_nav = send(
+            Arc::clone(&app),
+            "GET",
+            "/api/mcp-oauth/callback?code=x&state=y",
+            &[
+                ("cookie", "cowork_session=legacy-sess"),
+                ("sec-fetch-site", "cross-site"),
+                ("sec-fetch-mode", "navigate"),
+                ("sec-fetch-dest", "document"),
+            ],
+        )
+        .await;
+        let cb_body = axum::body::to_bytes(cb_nav.into_body(), 4096).await.unwrap();
+        assert!(
+            !String::from_utf8_lossy(&cb_body).contains("origin not allowed"),
+            "top-level navigation must pass origin gate"
+        );
+
+        // Plain HTTP in Release A: read (GET /api/auth/session) without Sec-Fetch-Site or Origin
+        // keeps working and emits only legacy cookies (never __Host-).
+        let (_dh, http_app) = test_app("http://127.0.0.1:8021", true);
+        let http_ok = send(
+            Arc::clone(&http_app),
+            "GET",
+            "/api/auth/session",
+            &[("cookie", "cowork_session=legacy-sess; cowork_csrf=legacy-csrf")],
+        )
+        .await;
+        assert_eq!(http_ok.status(), StatusCode::OK);
+        assert!(http_ok.headers().get_all(header::SET_COOKIE).iter().next().is_none());
+        let http_body = axum::body::to_bytes(http_ok.into_body(), 4096).await.unwrap();
+        let http_json: serde_json::Value = serde_json::from_slice(&http_body).unwrap();
+        assert_eq!(http_json.get("oldCookieNames"), Some(&serde_json::Value::Bool(true)));
+
+        // Plain HTTP write with Origin works in Release A and clears legacy cookies on logout without __Host-.
+        let http_logout = send(
+            Arc::clone(&http_app),
+            "POST",
+            "/api/auth/logout",
+            &[
+                ("cookie", "cowork_session=legacy-sess; cowork_csrf=legacy-csrf"),
+                ("x-csrf-token", "legacy-csrf"),
+                ("origin", "http://127.0.0.1:8021"),
+            ],
+        )
+        .await;
+        assert_eq!(http_logout.status(), StatusCode::OK);
+        let logout_cookies: Vec<String> = http_logout
+            .headers()
+            .get_all(header::SET_COOKIE)
+            .iter()
+            .map(|v| v.to_str().unwrap().to_owned())
+            .collect();
+        assert!(logout_cookies.iter().any(|c| c.starts_with("cowork_session=;")));
+        assert!(logout_cookies.iter().any(|c| c.starts_with("cowork_csrf=;")));
+
+        // Release B (NOEVIA_OLD_COOKIE_NAMES=0) refuses an http:// address at startup status().
+        let (_db, b_http_app) = test_app("http://127.0.0.1:8021", false);
+        match b_http_app.identity.status() {
+            identity::Status::Refused(msg) => {
+                assert!(msg.contains("NOEVIA_OLD_COOKIE_NAMES=0"), "{msg}");
+            }
+            other => panic!("expected Refused for http with NOEVIA_OLD_COOKIE_NAMES=0, got {other:?}"),
+        }
+
+        // Release B (NOEVIA_OLD_COOKIE_NAMES=0) over HTTPS refuses legacy-only cookie and emits clears.
+        let (_db2, b_https_app) = test_app("https://noevia.example.test", false);
+        let b_res = send(
+            b_https_app,
+            "GET",
+            "/api/auth/session",
+            &[
+                ("cookie", "cowork_session=legacy-sess; cowork_csrf=legacy-csrf"),
+                ("sec-fetch-site", "same-origin"),
+            ],
+        )
+        .await;
+        assert_eq!(b_res.status(), StatusCode::UNAUTHORIZED);
+        let b_clears: Vec<String> = b_res
+            .headers()
+            .get_all(header::SET_COOKIE)
+            .iter()
+            .map(|v| v.to_str().unwrap().to_owned())
+            .collect();
+        assert!(b_clears.iter().any(|c| c.starts_with("cowork_session=;") && c.contains("Max-Age=0") && c.contains("; Secure")), "{b_clears:?}");
+        assert!(b_clears.iter().any(|c| c.starts_with("cowork_csrf=;") && c.contains("Max-Age=0") && c.contains("; Secure")), "{b_clears:?}");
     }
 }

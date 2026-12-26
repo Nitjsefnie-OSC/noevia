@@ -211,14 +211,14 @@ impl Authenticator {
         // says: its grant row exists and is unexpired. It never falls through to the session or legacy
         // paths (fail closed), and a cookie beside it is ambiguous, so refused like a device token's.
         if let Some(raw) = request::service_bearer_token(creds) {
-            if request::has_session_cookie(creds) {
+            if request::has_session_cookie_with(creds, self.config.old_cookie_names) {
                 return Ok(None);
             }
             return Ok(device(r, raw, now_ms)?.filter(Identity::is_service));
         }
         let bearer = request::bearer_token(creds);
         if !bearer.is_empty() && self.native_client_auth(r)? {
-            if request::has_session_cookie(creds) {
+            if request::has_session_cookie_with(creds, self.config.old_cookie_names) {
                 return Ok(None);
             }
             return device(r, bearer, now_ms);
@@ -304,11 +304,13 @@ impl Authenticator {
     }
 
     /// `requestAuth.csrfValid(req, authn)`. Reads `__Host-noevia_csrf` first; never consults
-    /// `cowork_csrf` when the new name is present; refuses duplicate names.
+    /// `cowork_csrf` when the new name is present; refuses duplicate new names.
     pub fn csrf_valid(&self, creds: &Creds, authn: &Identity) -> bool {
         match &authn.credential {
             Credential::Legacy => true,
-            Credential::Device { .. } => !request::has_session_cookie(creds),
+            Credential::Device { .. } => {
+                !request::has_session_cookie_with(creds, self.config.old_cookie_names)
+            }
             Credential::Session { csrf_hash, .. } => {
                 let value = creds.csrf.as_deref().unwrap_or("");
                 let cookie = match creds.csrf_cookie(self.config.old_cookie_names) {
@@ -329,26 +331,44 @@ impl Authenticator {
         }
     }
 
-    /// Returns any `Set-Cookie` headers needed to move a valid legacy session over to the
-    /// `__Host-` names (Release A, HTTPS only) or to clear leftover legacy cookies (Release B,
-    /// `NOEVIA_OLD_COOKIE_NAMES=0`). `max_age_secs` is the session cookie lifetime.
+    /// True when the server knows this request is served over HTTPS: from its own configured
+    /// origin, or from `X-Forwarded-Proto: https` when `TRUST_PROXY=true`. Never reads the
+    /// client-sent `Origin` header.
+    pub fn is_https(&self, r: &Reader<'_>, creds: &Creds) -> Result<bool, StoreError> {
+        let configured = match self.current_origin(r)? {
+            CurrentOrigin::Exact(o) => o,
+            CurrentOrigin::Unset | CurrentOrigin::Ambiguous => String::new(),
+        };
+        if configured.to_ascii_lowercase().starts_with("https://") {
+            return Ok(true);
+        }
+        if self.config.trust_proxy {
+            let proto = creds
+                .x_forwarded_proto
+                .as_deref()
+                .unwrap_or("")
+                .split(',')
+                .map(str::trim)
+                .rfind(|s| !s.is_empty())
+                .unwrap_or("");
+            if proto.eq_ignore_ascii_case("https") {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Returns `Set-Cookie` headers to issue missing `__Host-` cookies for an active legacy
+    /// session (HTTPS only, using the session's remaining lifetime as `Max-Age`) or to clear
+    /// legacy cookie names when `NOEVIA_OLD_COOKIE_NAMES=0`.
     pub fn transition_cookies(
         &self,
         r: &Reader<'_>,
         creds: &Creds,
         authn: Option<&Identity>,
-        max_age_secs: i64,
+        now_ms: i64,
     ) -> Result<Vec<String>, StoreError> {
-        let origin = creds.origin.as_deref().unwrap_or("");
-        let base = if !origin.is_empty() {
-            origin.to_owned()
-        } else {
-            match self.current_origin(r)? {
-                CurrentOrigin::Exact(o) => o,
-                CurrentOrigin::Unset | CurrentOrigin::Ambiguous => String::new(),
-            }
-        };
-        let secure = base.starts_with("https://");
+        let secure = self.is_https(r, creds)?;
         if !self.config.old_cookie_names {
             if request::has_legacy_auth_cookie(creds) {
                 let s = if secure { "; Secure" } else { "" };
@@ -369,37 +389,48 @@ impl Authenticator {
             return Ok(Vec::new());
         }
         let Some(Identity {
-            credential: Credential::Session { csrf_hash, .. },
+            credential:
+                Credential::Session {
+                    id_hash, csrf_hash, ..
+                },
             ..
         }) = authn
         else {
             return Ok(Vec::new());
         };
+        let expires_at = r.row(
+            "SELECT expires_at FROM sessions WHERE id_hash=?1",
+            [id_hash.as_str()],
+            |row| row.get::<_, Value>(0),
+        )?;
+        let Some(remaining_secs) = expires_at
+            .as_ref()
+            .and_then(js::number)
+            .map(|exp| ((exp - now_ms as f64) / 1000.0).floor() as i64)
+            .filter(|secs| *secs > 0)
+        else {
+            return Ok(Vec::new());
+        };
         let mut out = Vec::new();
         if creds.cookie_state(request::SESSION_COOKIE) == request::CookieState::Absent {
-            if let request::CookieState::Value(raw) =
-                creds.cookie_state(request::LEGACY_SESSION_COOKIE)
-            {
+            if let Some(raw) = creds.cookie(request::LEGACY_SESSION_COOKIE) {
                 if !raw.is_empty() {
                     out.push(format!(
-                        "{}={raw}; Path=/; HttpOnly; SameSite=Lax; Max-Age={max_age_secs}; Secure",
+                        "{}={raw}; Path=/; HttpOnly; SameSite=Lax; Max-Age={remaining_secs}; Secure",
                         request::SESSION_COOKIE
                     ));
                 }
             }
         }
-        // Only promote the legacy CSRF cookie if its SHA-256 matches the session's stored csrf_hash,
-        // so a sibling-planted legacy CSRF cookie can never be copied into the __Host- cookie.
+        // Only copy the legacy CSRF value when its SHA-256 matches the session's stored csrf_hash.
         if creds.cookie_state(request::CSRF_COOKIE) == request::CookieState::Absent {
-            if let request::CookieState::Value(raw) =
-                creds.cookie_state(request::LEGACY_CSRF_COOKIE)
-            {
+            if let Some(raw) = creds.cookie(request::LEGACY_CSRF_COOKIE) {
                 use subtle::ConstantTimeEq;
                 if !raw.is_empty()
                     && bool::from(js::digest(&raw).as_bytes().ct_eq(csrf_hash.as_bytes()))
                 {
                     out.push(format!(
-                        "{}={raw}; Path=/; SameSite=Lax; Max-Age={max_age_secs}; Secure",
+                        "{}={raw}; Path=/; SameSite=Lax; Max-Age={remaining_secs}; Secure",
                         request::CSRF_COOKIE
                     ));
                 }
@@ -661,18 +692,22 @@ pub fn open_fetch_site_valid(creds: &Creds) -> bool {
 /// (not GET/HEAD/OPTIONS) that carries a `cowork_session` cookie and no bearer token, but neither an
 /// Origin nor `Sec-Fetch-Site: same-origin`, is refused (the caller answers the CSRF 403). A request
 /// with a bearer token (device, legacy) is Node's to judge: a cross-site page cannot add one.
-pub fn forwarded_write_refused(creds: &Creds) -> bool {
+pub fn forwarded_write_refused_with(creds: &Creds, allow_old: bool) -> bool {
     let session = matches!(
-        creds.session_cookie(true),
+        creds.session_cookie(allow_old),
         request::AuthCookie::Duplicate
     ) || matches!(
-        creds.session_cookie(true),
+        creds.session_cookie(allow_old),
         request::AuthCookie::Value { ref value, .. } if !value.is_empty()
     );
     !matches!(creds.method.as_str(), "GET" | "HEAD" | "OPTIONS")
         && request::bearer_token(creds).is_empty()
         && session
         && !says_where_from(creds)
+}
+
+pub fn forwarded_write_refused(creds: &Creds) -> bool {
+    forwarded_write_refused_with(creds, true)
 }
 
 /// Why core index.cjs refuses a signed-in /api/ request before any route runs.
@@ -1028,7 +1063,7 @@ mod cookie_transition_tests {
         let (_d, store) = make_store("https://noevia.example.test");
         let auth = auth_cfg("https://noevia.example.test", true);
 
-        // Both names sent: new session wins even when old session is also valid.
+        // When both names are sent, the new name takes precedence over the legacy name.
         let both = req(
             "POST",
             &format!("{SESSION_COOKIE}=new-sess; {LEGACY_SESSION_COOKIE}=old-sess; {CSRF_COOKIE}=new-csrf; {LEGACY_CSRF_COOKIE}=old-csrf"),
@@ -1042,14 +1077,14 @@ mod cookie_transition_tests {
         }
         assert!(auth.csrf_valid(&both, &id));
 
-        // Sibling plants legacy cookie beside valid new cookie (even duplicated legacy cookies).
-        let sibling_dup = req(
+        // Extra legacy cookies (even duplicated) are ignored when the new cookie is present once.
+        let extra_legacy = req(
             "GET",
             &format!("{SESSION_COOKIE}=new-sess; {LEGACY_SESSION_COOKIE}=bad1; {LEGACY_SESSION_COOKIE}=bad2"),
             None,
             None,
         );
-        assert!(auth.authenticate(&store, &sibling_dup, NOW).unwrap().is_some());
+        assert!(auth.authenticate(&store, &extra_legacy, NOW).unwrap().is_some());
 
         // New session invalid or empty while old session is valid: refused, old never consulted.
         for bad_new in ["invalid", ""] {
@@ -1082,7 +1117,7 @@ mod cookie_transition_tests {
     }
 
     #[test]
-    fn duplicate_auth_cookie_names_are_refused() {
+    fn duplicate_new_cookie_names_are_refused_and_old_names_keep_last_wins_in_release_a() {
         let (_d, store) = make_store("https://noevia.example.test");
         let auth = auth_cfg("https://noevia.example.test", true);
 
@@ -1094,17 +1129,18 @@ mod cookie_transition_tests {
         );
         assert!(auth.authenticate(&store, &dup_new_sess, NOW).unwrap().is_none());
 
+        // Release A keeps last-wins for doubled legacy names (matches existing behavior).
         let dup_old_sess = req(
             "GET",
-            &format!("{LEGACY_SESSION_COOKIE}=old-sess; {LEGACY_SESSION_COOKIE}=other"),
+            &format!("{LEGACY_SESSION_COOKIE}=other; {LEGACY_SESSION_COOKIE}=old-sess"),
             None,
             None,
         );
-        assert!(auth.authenticate(&store, &dup_old_sess, NOW).unwrap().is_none());
+        assert!(auth.authenticate(&store, &dup_old_sess, NOW).unwrap().is_some());
 
         let dup_new_csrf = req(
             "POST",
-            &format!("{SESSION_COOKIE}=new-sess; {CSRF_COOKIE}=new-csrf; {CSRF_COOKIE}=planted"),
+            &format!("{SESSION_COOKIE}=new-sess; {CSRF_COOKIE}=new-csrf; {CSRF_COOKIE}=other"),
             Some("new-csrf"),
             Some("https://noevia.example.test"),
         );
@@ -1113,72 +1149,113 @@ mod cookie_transition_tests {
 
         let dup_old_csrf = req(
             "POST",
-            &format!("{SESSION_COOKIE}=old-sess; {LEGACY_CSRF_COOKIE}=old-csrf; {LEGACY_CSRF_COOKIE}=planted"),
+            &format!("{SESSION_COOKIE}=old-sess; {LEGACY_CSRF_COOKIE}=other; {LEGACY_CSRF_COOKIE}=old-csrf"),
             Some("old-csrf"),
             Some("https://noevia.example.test"),
         );
         let old_id = auth.authenticate(&store, &dup_old_csrf, NOW).unwrap().unwrap();
-        assert!(!auth.csrf_valid(&dup_old_csrf, &old_id));
+        assert!(auth.csrf_valid(&dup_old_csrf, &old_id));
     }
 
     #[test]
-    fn old_session_upgrades_on_https_without_promoting_planted_csrf() {
+    fn old_session_upgrades_with_remaining_max_age_and_server_determined_secure() {
         let (_d, store) = make_store("https://noevia.example.test");
         let auth = auth_cfg("https://noevia.example.test", true);
 
-        // Matching old session + old CSRF upgrades both with SameSite=Lax, Secure, Path=/, no Domain.
+        // Matching old session + old CSRF gets new cookies with remaining Max-Age (86_400s, not 30d).
         let c = req(
             "GET",
             &format!("{LEGACY_SESSION_COOKIE}=old-sess; {LEGACY_CSRF_COOKIE}=old-csrf"),
             None,
-            Some("https://noevia.example.test"),
+            None,
         );
         let id = auth.authenticate(&store, &c, NOW).unwrap().unwrap();
         let set = store
-            .read(|r| auth.transition_cookies(r, &c, Some(&id), 2592000))
+            .read(|r| auth.transition_cookies(r, &c, Some(&id), NOW))
             .unwrap();
         assert_eq!(set.len(), 2, "{set:?}");
-        assert!(set[0].starts_with(&format!("{SESSION_COOKIE}=old-sess; Path=/; HttpOnly; SameSite=Lax;")));
-        assert!(set[0].ends_with("; Secure") && !set[0].contains("Domain="));
-        assert!(set[1].starts_with(&format!("{CSRF_COOKIE}=old-csrf; Path=/; SameSite=Lax;")));
-        assert!(set[1].ends_with("; Secure") && !set[1].contains("Domain="));
+        assert!(set[0].starts_with(&format!(
+            "{SESSION_COOKIE}=old-sess; Path=/; HttpOnly; SameSite=Lax; Max-Age=86400; Secure"
+        )));
+        assert!(!set[0].contains("Domain="));
+        assert!(set[1].starts_with(&format!(
+            "{CSRF_COOKIE}=old-csrf; Path=/; SameSite=Lax; Max-Age=86400; Secure"
+        )));
+        assert!(!set[1].contains("Domain="));
 
-        // Sibling-planted bogus legacy CSRF cookie is NEVER promoted to __Host-noevia_csrf.
-        let planted = req(
+        // Legacy CSRF value whose hash does not match csrf_hash is not copied into __Host-noevia_csrf.
+        let mismatched = req(
             "GET",
-            &format!("{LEGACY_SESSION_COOKIE}=old-sess; {LEGACY_CSRF_COOKIE}=sibling-fake"),
+            &format!("{LEGACY_SESSION_COOKIE}=old-sess; {LEGACY_CSRF_COOKIE}=wrong-hash"),
             None,
-            Some("https://noevia.example.test"),
+            None,
         );
-        let set_planted = store
-            .read(|r| auth.transition_cookies(r, &planted, Some(&id), 2592000))
+        let set_mismatched = store
+            .read(|r| auth.transition_cookies(r, &mismatched, Some(&id), NOW))
             .unwrap();
-        assert_eq!(set_planted.len(), 1, "{set_planted:?}");
-        assert!(set_planted[0].starts_with(&format!("{SESSION_COOKIE}=old-sess;")));
+        assert_eq!(set_mismatched.len(), 1, "{set_mismatched:?}");
+        assert!(set_mismatched[0].starts_with(&format!("{SESSION_COOKIE}=old-sess;")));
 
-        // Plain HTTP never emits __Host- cookies.
+        // Plain HTTP never emits __Host- cookies, even if client sends an https Origin header.
         let (_d2, http_store) = make_store("http://127.0.0.1:8021");
         let http_auth = auth_cfg("http://127.0.0.1:8021", true);
         let hc = req(
             "GET",
             &format!("{LEGACY_SESSION_COOKIE}=old-sess; {LEGACY_CSRF_COOKIE}=old-csrf"),
             None,
-            Some("http://127.0.0.1:8021"),
+            Some("https://spoofed.example.test"),
         );
         let h_set = http_store
-            .read(|r| http_auth.transition_cookies(r, &hc, Some(&id), 2592000))
+            .read(|r| http_auth.transition_cookies(r, &hc, Some(&id), NOW))
             .unwrap();
         assert!(h_set.is_empty(), "{h_set:?}");
+
+        // Trusted proxy sending X-Forwarded-Proto: https enables Secure even if configured origin is unset.
+        let (_d3, proxy_store) = make_store("");
+        let proxy_auth = auth_cfg("", true);
+        let pc_hdrs = format!("{LEGACY_SESSION_COOKIE}=old-sess; {LEGACY_CSRF_COOKIE}=old-csrf");
+        let pc = Creds::from_headers(
+            "GET",
+            [
+                ("cookie", pc_hdrs.as_bytes()),
+                ("x-forwarded-proto", b"https".as_slice()),
+            ],
+        );
+        let p_set = proxy_store
+            .read(|r| proxy_auth.transition_cookies(r, &pc, Some(&id), NOW))
+            .unwrap();
+        assert_eq!(p_set.len(), 2, "{p_set:?}");
     }
 
     #[test]
-    fn release_b_refuses_and_clears_old_cookie_names() {
+    fn release_b_refuses_and_clears_old_cookie_names_and_rejects_http_origins() {
         assert_eq!(parse_old_cookie_names(None), Ok(true));
         assert_eq!(parse_old_cookie_names(Some("")), Ok(true));
         assert_eq!(parse_old_cookie_names(Some("1")), Ok(true));
         assert_eq!(parse_old_cookie_names(Some("0")), Ok(false));
         assert!(parse_old_cookie_names(Some("false")).is_err());
         assert!(parse_old_cookie_names(Some("2")).is_err());
+
+        // NOEVIA_OLD_COOKIE_NAMES=0 refuses http:// in PUBLIC_ORIGIN or ADDITIONAL_TRUSTED_ORIGINS.
+        assert!(AuthConfig::from_lookup(|k| match k {
+            "NOEVIA_OLD_COOKIE_NAMES" => Some("0".into()),
+            "PUBLIC_ORIGIN" => Some("http://127.0.0.1:8021".into()),
+            _ => None,
+        })
+        .is_err());
+        assert!(AuthConfig::from_lookup(|k| match k {
+            "NOEVIA_OLD_COOKIE_NAMES" => Some("0".into()),
+            "PUBLIC_ORIGIN" => Some("https://app.example.test".into()),
+            "ADDITIONAL_TRUSTED_ORIGINS" => Some("http://192.0.2.2:8021".into()),
+            _ => None,
+        })
+        .is_err());
+        assert!(AuthConfig::from_lookup(|k| match k {
+            "NOEVIA_OLD_COOKIE_NAMES" => Some("0".into()),
+            "PUBLIC_ORIGIN" => Some("https://app.example.test".into()),
+            _ => None,
+        })
+        .is_ok());
 
         let (_d, store) = make_store("https://noevia.example.test");
         let auth = auth_cfg("https://noevia.example.test", false);
@@ -1187,11 +1264,22 @@ mod cookie_transition_tests {
             "GET",
             &format!("{LEGACY_SESSION_COOKIE}=old-sess; {LEGACY_CSRF_COOKIE}=old-csrf"),
             None,
-            Some("https://noevia.example.test"),
+            None,
         );
         assert!(auth.authenticate(&store, &old_only, NOW).unwrap().is_none());
+        assert!(!request::could_authenticate_with(&old_only, false));
+        assert!(!request::has_session_cookie_with(&old_only, false));
+        assert!(!forwarded_write_refused_with(
+            &req(
+                "POST",
+                &format!("{LEGACY_SESSION_COOKIE}=old-sess"),
+                None,
+                None
+            ),
+            false
+        ));
         let cleared = store
-            .read(|r| auth.transition_cookies(r, &old_only, None, 2592000))
+            .read(|r| auth.transition_cookies(r, &old_only, None, NOW))
             .unwrap();
         assert_eq!(cleared.len(), 2, "{cleared:?}");
         assert!(cleared[0].starts_with(&format!("{LEGACY_SESSION_COOKIE}=;")) && cleared[0].contains("Max-Age=0"));

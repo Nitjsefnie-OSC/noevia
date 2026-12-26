@@ -596,6 +596,7 @@ mod tests {
                 authorization: None,
                 sec_fetch_mode: None,
                 sec_fetch_dest: None,
+                x_forwarded_proto: None,
             },
             user_agent: "Synthetic".to_string(),
             client_ip: "127.0.0.1".to_string(),

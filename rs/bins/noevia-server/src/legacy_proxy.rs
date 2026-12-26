@@ -505,7 +505,11 @@ impl LegacyProxy {
                     .iter()
                     .map(|(k, v)| (k.as_str(), v.as_bytes())),
             );
-            if server_auth::identity::forwarded_write_refused(&creds) {
+            let allow_old = app
+                .identity
+                .authenticator()
+                .is_none_or(|a| a.config().old_cookie_names);
+            if server_auth::identity::forwarded_write_refused_with(&creds, allow_old) {
                 return axum::response::IntoResponse::into_response(
                     crate::identity::Rejection::Refused(server_auth::Refusal::Csrf),
                 );

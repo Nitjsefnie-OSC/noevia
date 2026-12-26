@@ -199,14 +199,8 @@ pub fn issue_session(
         ),
     )?;
     trim_sessions(tx, user_id, &digest, now)?;
-    // Host-scoped cookies: Secure when the request's own Origin (else the public address) is https.
-    let request_origin = req.creds.origin.clone().unwrap_or_default();
-    let base = if request_origin.is_empty() {
-        acct.origin(&tx.reader())?
-    } else {
-        request_origin
-    };
-    let secure = base.starts_with("https://");
+    // Determine Secure from the server's configured origin or trusted proxy header, never Origin.
+    let secure = acct.auth.is_https(&tx.reader(), &req.creds)?;
     Ok(Issued {
         csrf: csrf.clone(),
         cookies: util::session_cookies(&raw, &csrf, secure, acct.auth.config().old_cookie_names),

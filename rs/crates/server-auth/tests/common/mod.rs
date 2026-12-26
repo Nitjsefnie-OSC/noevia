@@ -111,6 +111,7 @@ pub fn creds(input: &Value, method: &str) -> server_auth::Creds {
         sec_fetch_site: None,
         sec_fetch_mode: None,
         sec_fetch_dest: None,
+        x_forwarded_proto: None,
         method: method.to_string(),
     }
 }
