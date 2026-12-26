@@ -29,7 +29,7 @@ const shot = async (p, name) => {
 const FIRST = 'A long synthetic reply about tide pools.';
 const END = 'That is the end of this long synthetic reply.';
 const INTERRUPTED = 'That answer broke off halfway.';
-const CSRF = 'qa-csrf-365';
+const CSRF = 'qa-csrf-365'.padEnd(43, 'x'); // the shape the page accepts
 
 async function waitUp() {
   for (let i = 0; i < 100; i++) {
@@ -135,7 +135,7 @@ async function runPage(p, opts) {
 
 async function runViewport(browser, opts) {
   const ctx = await browser.newContext(opts);
-  await ctx.addCookies([{ name: 'noevia_csrf', value: CSRF, url: BASE }]);
+  await ctx.addCookies([{ name: 'cowork_csrf', value: CSRF, url: BASE }]);
   const p = await ctx.newPage();
   try { await runPage(p, opts); } catch (e) {
     await shot(p, `365-error-${opts.colorScheme}-${opts.viewport.width}`).catch(() => undefined);
