@@ -102,6 +102,7 @@ export function DiaryTalk({ userId, day, today, evening, offers, onDay, onNewDay
     document.addEventListener('visibilitychange', run); window.addEventListener('focus', run);
     return () => { document.removeEventListener('visibilitychange', run); window.removeEventListener('focus', run); };
   }, []);
+  const toBox = (words: string) => { draft.setText(draft.text.trim() ? `${draft.text}\n\n${words}` : words); setGoOn(day); box.current?.focus(); };
   const newest = state.turns[state.turns.length - 1];
   const said = newest && state.fresh.has(newest.id) ? (newest.answerState === 'complete' ? t('diary.talk.sr.answered') : newest.wordsState === 'saved' && newest.answerState === 'running' ? t('diary.talk.saved') : '') : '';
   const heading = (
@@ -132,8 +133,8 @@ export function DiaryTalk({ userId, day, today, evening, offers, onDay, onNewDay
               {empty && (isToday
                 ? <div className="dt-hello"><h2 className="display">{t('diary.talk.hello')}</h2><p>{t('diary.talk.helloMore')}</p></div>
                 : <p className="dt-quiet">{t('diary.talk.nothing')}</p>)}
-              {evening && <Evening day={evening} next={day} userId={userId} onPage={onPage} />}
-              {state.turns.map((turn) => <Row key={turn.id} turn={turn} fresh={state.fresh.has(turn.id)} day={day} userId={userId} talk={talk} state={state} onPage={onPage} toBox={(words) => { draft.setText(draft.text.trim() ? `${draft.text}\n\n${words}` : words); setGoOn(day); box.current?.focus(); }} />)}
+              {evening && <Evening day={evening} next={day} userId={userId} onPage={onPage} toBox={toBox} />}
+              {state.turns.map((turn) => <Row key={turn.id} turn={turn} fresh={state.fresh.has(turn.id)} day={day} userId={userId} talk={talk} state={state} onPage={onPage} toBox={toBox} />)}
             </div>
           </ScrollArea>
           {below && (
@@ -165,19 +166,24 @@ export function DiaryTalk({ userId, day, today, evening, offers, onDay, onNewDay
 }
 
 /** The evening before, with a quiet line where the new day begins. */
-function Evening({ day, next, userId, onPage }: { day: string; next: string; userId: string; onPage: (day: string) => void }) {
+function Evening({ day, next, userId, onPage, toBox }: { day: string; next: string; userId: string; onPage: (day: string) => void; toBox: (words: string) => void }) {
   const t = useT();
   const { talk, state } = useDiaryTalk(userId, day);
   return <>
-    {state.turns.map((turn) => <Row key={turn.id} turn={turn} fresh={state.fresh.has(turn.id)} day={day} userId={userId} talk={talk} state={state} onPage={onPage} toBox={() => undefined} />)}
+    {state.turns.map((turn) => <Row key={turn.id} turn={turn} fresh={state.fresh.has(turn.id)} day={day} userId={userId} talk={talk} state={state} onPage={onPage} toBox={toBox} />)}
     <p className="dt-midnight" data-midnight={next}><span>{formatLongDay(at(next), false, t.locale)}</span></p>
   </>;
 }
 
+/** Tells two texts apart, no more. */
+const mark = (text: string): string => { let h = 5381; for (let i = 0; i < text.length; i++) h = ((h * 33) ^ text.charCodeAt(i)) >>> 0; return `${text.length}-${h.toString(36)}`; };
+
 function Row({ turn, fresh, day, userId, talk, state, onPage, toBox }: { turn: Turn; fresh: boolean; day: string; userId: string; talk: Talk; state: TalkState; onPage: (day: string) => void; toBox: (words: string) => void }) {
   const t = useT();
-  const [editing, setEditing] = useState(false);
-  if (editing) return <Edit turn={turn} draftKey={`${talkDraftKey(userId, day)}:${turn.id}`} talk={talk} onClose={() => setEditing(false)} />;
+  // A change he had begun is still open after a reload, as long as his words there are the same.
+  const draftKey = `${talkDraftKey(userId, day)}:${turn.id}:${mark(turn.words)}`;
+  const [editing, setEditing] = useState(() => !!turn.block && (safeSession.get(`${draftKey}:me`) !== null || safeSession.get(`${draftKey}:summary`) !== null));
+  if (editing) return <Edit turn={turn} draftKey={draftKey} talk={talk} onClose={() => setEditing(false)} />;
   const wrote = turn.time ? new Date(`${turn.added ?? day}T${turn.time.padStart(5, '0')}:00`) : null;
   const clock = wrote && formatTime(wrote, t.locale);
   const time = [turn.added ? t('diary.talk.added', { when: [formatLongDay(at(turn.added), turn.added.slice(0, 4) !== day.slice(0, 4), t.locale), clock].filter(Boolean).join(', ') }) : clock, turn.topic].filter(Boolean).join(' · ');
@@ -258,15 +264,17 @@ function Answer({ turn, mine, busy, onAgain }: { turn: Turn; mine: boolean; busy
 }
 
 /** One entry, changed in its place: his words and, if there is one, the summary under them. Nothing is written over a version he hasn't seen. */
-function Edit({ turn, draftKey, talk, onClose }: { turn: Turn; draftKey: string; talk: Talk; onClose: () => void }) {
+function Edit({ turn: now, draftKey: key, talk, onClose }: { turn: Turn; draftKey: string; talk: Talk; onClose: () => void }) {
   const t = useT();
+  // What he began from, not what has come since.
+  const [{ turn, draftKey }] = useState({ turn: now, draftKey: key });
   const me = useTabDraft(`${draftKey}:me`, turn.words), summary = useTabDraft(`${draftKey}:summary`, turn.summary);
   const [busy, setBusy] = useState(false);
   const [why, setWhy] = useState<'conflict' | 'failed' | null>(null);
   const done = () => { me.clear(); summary.clear(); onClose(); };
   const save = async () => {
     setBusy(true); setWhy(null);
-    const said = await talk.edit(turn.id, me.text, summary.text);
+    const said = await talk.edit(turn, me.text, summary.text);
     setBusy(false);
     if (said === 'saved') done(); else setWhy(said);
   };

@@ -178,9 +178,14 @@ export class DiaryTalk {
     try { await this.api.stop({ exchangeId: id, entryDay: this.day }); } catch { this.set({ stopFailed: true }); }
   }
 
-  async edit(id: string, me: string, summary: string): Promise<'saved' | 'conflict' | 'failed'> {
-    const e = this.entries.find((x) => x.xid === id);
+  /** `was`: the entry as he saw it when he began. If his words there are others by now, nothing is replaced; a summary that has come meanwhile stays. */
+  async edit(was: Pick<Turn, 'id' | 'words' | 'summary' | 'block'>, me: string, summary: string): Promise<'saved' | 'conflict' | 'failed'> {
+    const id = was.id, e = this.entries.find((x) => x.xid === id);
     if (!e?.block || !me.trim()) return 'failed';
+    if (e.block !== was.block) {
+      if (e.words !== was.words.trim() || summary !== was.summary) return 'conflict';
+      summary = e.summary;
+    }
     try {
       const done = await this.api.edit({ xid: id, day: this.day, block: e.block, me, assistant: summary });
       await this.reading; await this.read();
