@@ -9,6 +9,7 @@ import pytest
 
 import agent.app as appmod
 from agent import tenant_writer, webdav
+from agent.storage_backoff import StorageGate
 from tests.test_webdav_dialects import SPACE_HOME, Dav
 from tests.test_words_first import *  # noqa: F401,F403
 from tests.test_words_first import ANSWER
@@ -21,12 +22,13 @@ class Server(Dav):
 
     def __init__(self, *a, **k):
         super().__init__(*a, **k)
-        self.lock, self.trip, self.now, self.most = threading.Lock(), 0.0, 0, 0
+        self.lock, self.trip, self.now, self.most, self.when = threading.Lock(), 0.0, 0, 0, []
 
     def __call__(self, request):
         with self.lock:
             self.now += 1
             self.most = max(self.most, self.now)
+        began = time.monotonic()
         try:
             time.sleep(self.trip)
             with self.lock:
@@ -34,11 +36,24 @@ class Server(Dav):
         finally:
             with self.lock:
                 self.now -= 1
+                self.when.append((began, time.monotonic()))
+
+    def in_a_row(self):
+        """How many requests had to wait for the one before: the longest chain of which none overlap. However slow the
+        machine is, that is what the person waits for."""
+        chain, free = 0, 0.0
+        for began, ended in sorted(self.when, key=lambda t: t[1]):
+            if began >= free:
+                chain, free = chain + 1, ended
+        return chain
 
 
 @pytest.fixture
 def server(monkeypatch):
     dav, real = Server(SPACE_HOME, spaces=True), webdav.make_client
+    # The gate that all of the service's processes share is a file, written twice for each request: on a busy disk these
+    # tests would measure the disk.
+    monkeypatch.setattr(webdav, "gate_for", lambda *a, **k: StorageGate())
     monkeypatch.setattr(webdav, "make_client", lambda **k: real(**{**k, "transport": httpx.MockTransport(dav)}))
     return dav
 
@@ -65,12 +80,12 @@ def test_the_model_is_asked_after_a_few_round_trips_however_many_days_wait(diary
     assert len(diary.st.journal.dirty_documents()) >= waiting
     xid, _ = diary.words("what did I do?")
     asked = []
-    model.answer = lambda body: asked.append((time.monotonic(), str(body["messages"]))) or ANSWER
-    server.trip, server.seen, server.most, began = 0.1, [], 0, time.monotonic()
+    model.answer = lambda body: asked.append((server.in_a_row(), str(body["messages"]))) or ANSWER
+    server.trip, server.seen, server.most, server.when = 0.1, [], 0, []
     assert [e["reply"] for e in diary.answer("what did I do?", xid) if e["type"] == "diary"] == [ANSWER]
-    took, sent = asked[0][0] - began, asked[0][1]
+    in_a_row, sent = asked[0]
     assert "note one" in sent and "note two" in sent and "what did I do?" in sent
-    assert took < 1.0, (took, [method + " " + path[-30:] for method, path in server.seen])
+    assert in_a_row <= 8, (in_a_row, [method + " " + path[-30:] for method, path in server.seen])
     assert 1 < server.most <= 6 and len(server.seen) < 20
     assert len(server.seen) == len(set(server.seen)), "nothing is read twice"
 

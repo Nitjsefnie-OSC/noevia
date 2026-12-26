@@ -1022,10 +1022,11 @@ def test_while_a_part_of_the_diary_waits_for_its_vectors_the_model_knows_it(diar
         page(12, "The dentist called.")
     diary.words("today")
     until(lambda: not diary.st.words_waiting and diary.st.journal.dirty_documents() == [])
-    ask()
-    assert not told_search_is_partial(model), "all of it can be searched; today's page goes along whole"
-    until(lambda: not diary.st.words_waiting and diary.st.journal.dirty_documents() == [])
     monkeypatch.setattr(appmod, "INDEX_LATER_S", (300.0,) * 4)
+    ask()
+    assert diary.st.journal.dirty_documents() == [diary.path()]
+    assert not told_search_is_partial(model), "all of it can be searched; today's page goes along whole"
+    appmod._reindex_dirty(diary.st)
     page(9, "The dentist is on the 14th.")
     sent = ask()
     assert told_search_is_partial(model) and not told_search_is_away(model)
