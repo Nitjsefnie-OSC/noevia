@@ -297,6 +297,33 @@ async fn waiting(app: &Arc<App>, user: &str, place: &Place) -> Result<Read, No> 
     })
 }
 
+/// How an answer went, in one word for his list: the word she gets herself. A list that came is `ok`. Where something was
+/// to be read, it is `ok` only if text of it is in this very answer; if none is, a piece says so to her, too.
+pub fn went(kind: &str, body: &mut Value) -> &'static str {
+    if matches!(kind, "projects" | "project" | "code" | "waiting") {
+        return "ok";
+    }
+    let Some(pieces) = body.get_mut("pieces").and_then(Value::as_array_mut) else {
+        return "ok";
+    };
+    if pieces
+        .iter()
+        .any(|p| p["text"].as_str().is_some_and(|t| !t.is_empty()))
+    {
+        return "ok";
+    }
+    if pieces.iter().any(|p| p["state"] == "too_long") {
+        return "too_long";
+    }
+    // Best a piece that has no state of its own: a chat without words, say, or the last file of a change.
+    let at = pieces.iter().rposition(|p| p.get("state").is_none());
+    let at = at.unwrap_or(pieces.len().saturating_sub(1));
+    if let Some(piece) = pieces.get_mut(at).and_then(Value::as_object_mut) {
+        piece.insert("state".into(), json!("no_text"));
+    }
+    "no_text"
+}
+
 /// One answer out of `pieces`, from where `after` left off: at most [`PAGE_PIECES`], and [`PAGE_BYTES`] of text. A
 /// text longer than that goes on in the next answer, under the same id. `None`: `after` is none of ours.
 pub fn page(pieces: &[Piece], query: Option<&str>) -> Option<Value> {

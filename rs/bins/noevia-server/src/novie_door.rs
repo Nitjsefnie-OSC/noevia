@@ -724,7 +724,7 @@ async fn admitted(
     } else {
         Some(Refusal::Off)
     };
-    let done = if let Some(no) = refused {
+    let mut done = if let Some(no) = refused {
         with_files(app, settings, move |_, numbers| {
             numbers.refused(&number, at, now_s());
             Some(())
@@ -745,8 +745,14 @@ async fn admitted(
             None => Err((Refusal::Missing, None)),
         }
     };
-    let (project, diary, result) = match &done {
-        Ok((_, project, diary)) => (project.clone(), *diary, "ok"),
+    // The word in his list is the word she gets, so an "off" that came while this was read goes first.
+    if let Ok((_, project, _)) = &mut done {
+        if !live.on() {
+            done = Err((Refusal::Off, project.take()));
+        }
+    }
+    let (project, diary, result) = match &mut done {
+        Ok((body, project, diary)) => (project.clone(), *diary, pieces::went(kind, body)),
         Err((no, project)) => (project.clone(), *no == Refusal::DiaryOff, no.word()),
     };
     let row = Row {
@@ -757,8 +763,9 @@ async fn admitted(
         result: result.to_owned(),
     };
     if worth_a_row(live, &done)
-        && with_files(app, settings, move |dir, _| {
-            door_files::note(dir, &row).ok()
+        && with_files(app, settings, {
+            let row = row.clone();
+            move |dir, _| door_files::note(dir, &row).ok()
         })
         .await
         .is_none()
@@ -766,8 +773,12 @@ async fn admitted(
         return Err(Refusal::Unavailable);
     }
     let (body, ..) = done.map_err(|(no, _)| no)?;
-    // He may have turned it off while this was read.
+    // He may have turned it off while the row was written: then she gets nothing, and the row says so.
     if !live.on() {
+        with_files(app, settings, move |dir, _| {
+            door_files::note_was_off(dir, &row).ok()
+        })
+        .await;
         return Err(Refusal::Off);
     }
     Ok(body)

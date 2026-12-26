@@ -202,6 +202,19 @@ pub fn note(dir: &Path, row: &Row) -> Result<(), StoreError> {
     Ok(())
 }
 
+/// `row` stands in the log already, but he turned her off before the answer went: its word becomes `off`.
+pub fn note_was_off(dir: &Path, row: &Row) -> Result<(), StoreError> {
+    let mut all = rows(dir).map_err(StoreError::Io)?;
+    if let Some(it) = all.iter_mut().rev().find(|r| *r == row) {
+        it.result = "off".into();
+        write_atomic(
+            &dir.join(LOG),
+            &all.iter().map(Row::line).collect::<String>(),
+        )?;
+    }
+    Ok(())
+}
+
 /// What she did last, newest first; the same thing several times in a row is one row with how often.
 pub fn last(dir: &Path) -> Result<Vec<(Row, u32)>, StoreError> {
     let mut out: Vec<(Row, u32)> = Vec::new();
@@ -334,6 +347,19 @@ mod tests {
         for i in 0..4000 {
             note(d.path(), &row(1000 + i * 1000, "document")).unwrap();
         }
+        // One that didn't go out after all: only the newest such row changes.
+        let late = row(3_000_000, "document");
+        for _ in 0..2 {
+            note(d.path(), &late).unwrap();
+        }
+        note(d.path(), &row(3_000_000, "goal")).unwrap();
+        note_was_off(d.path(), &late).unwrap();
+        let words: Vec<(String, String)> = last(d.path()).unwrap()[..3]
+            .iter()
+            .map(|(r, _)| (r.kind.clone(), r.result.clone()))
+            .collect();
+        let want = [("goal", "ok"), ("document", "off"), ("document", "ok")];
+        assert_eq!(words, want.map(|(k, r)| (k.to_owned(), r.to_owned())));
         let len = std::fs::metadata(d.path().join(LOG)).unwrap().len();
         assert!(len <= LOG_BYTES + 200, "{len}");
         assert_eq!(last(d.path()).unwrap().len(), SHOWN);

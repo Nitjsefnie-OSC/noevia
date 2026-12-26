@@ -1899,6 +1899,13 @@ async fn a_very_long_one_comes_whole_and_is_read_alone() {
         (&v[0]["state"], v[0].get("text")),
         (&json!("too_long"), None)
     );
+    // His list doesn't say that she read it.
+    let how = |e: &Value| (e["kind"].clone(), e["result"].clone());
+    let last = door.last().await;
+    assert_eq!(how(&last[0]), (json!("document"), json!("too_long")));
+    door.pieces(&of("short.md")).await;
+    let last = door.last().await;
+    assert_eq!(how(&last[0]), (json!("document"), json!("ok")));
     // While somebody else reads, a short one comes and the long ones wait.
     for path in [of("long.md"), chat.to_owned()] {
         let place = novie_door::testing::hold_reading(&door.b.app, 1).unwrap();
@@ -2101,4 +2108,197 @@ async fn a_long_document_and_a_long_chat_come_in_pages() {
             assert_eq!(texts[450], "n449");
         }
     }
+}
+
+// ── his list says what she got ──
+
+/// The word she got: the refusal; `ok` for a list, or if text of what she read is in the answer; else what a piece says.
+fn hers(kind: &str, r: &Reply) -> String {
+    let v = r.json();
+    if let Some(word) = v["error"].as_str() {
+        return word.to_owned();
+    }
+    let pieces = v["pieces"].as_array().unwrap();
+    let list = ["projects", "project", "code", "waiting"].contains(&kind);
+    let text = |p: &Value| p["text"].as_str().is_some_and(|t| !t.is_empty());
+    if list || pieces.iter().any(text) {
+        return "ok".to_owned();
+    }
+    let word = |w: &str| pieces.iter().any(|p| p["state"] == w);
+    let word = ["too_long", "no_text"].into_iter().find(|w| word(w));
+    word.unwrap_or("nothing that says so").to_owned()
+}
+
+impl Door {
+    /// Asks, compares her word with the newest one in his list, and says which it was, and where it goes on.
+    async fn both(&self, kind: &str, path: &str) -> (String, Option<String>) {
+        let r = self.get(path).await;
+        let word = hers(kind, &r);
+        let last = self.last().await;
+        assert_eq!(
+            (&last[0]["kind"], &last[0]["result"]),
+            (&json!(kind), &json!(word)),
+            "{path}: {:.300}",
+            r.body
+        );
+        (word, r.json()["next"].as_str().map(str::to_owned))
+    }
+}
+
+#[tokio::test]
+async fn the_word_in_his_list_is_the_word_she_got() {
+    const WORDLESS: &str = "33333333-3333-4333-8333-333333333333";
+    let d = tempfile::tempdir().unwrap();
+    seed(d.path());
+    furnish(d.path());
+    let home = account(d.path(), OWNER_A);
+    let folder = home.join("project-sources/proj-lamp");
+    std::fs::create_dir_all(&folder).unwrap();
+    let over = "c".repeat(64);
+    let file = std::fs::File::create(folder.join(format!("{over}.txt"))).unwrap();
+    file.set_len((64 << 20) + 1).unwrap();
+    let projects = home.join("projects.json");
+    let mut v: Value = serde_json::from_slice(&std::fs::read(&projects).unwrap()).unwrap();
+    let lamp = &mut v["projects"][0];
+    lamp["files"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"name": "over.md", "textRef": over}));
+    for id in ["c-none", "c-silent", "c-tail"] {
+        let chats = lamp["chats"].as_array_mut().unwrap();
+        chats.push(json!({"id": id, "title": id}));
+    }
+    std::fs::write(&projects, v.to_string()).unwrap();
+    chat(d.path(), "c-none", json!([]));
+    chat(
+        d.path(),
+        "c-silent",
+        json!([{"role": "user", "content": ""}, {"role": "assistant"}]),
+    );
+    // Its first page has words, the second has none.
+    let tail: Vec<Value> = (0..250)
+        .map(|i| json!({"role": "user", "content": if i < 150 { "tock" } else { "" }}))
+        .collect();
+    chat(d.path(), "c-tail", json!(tail));
+    code_task(d.path(), WORDLESS, "proj-lamp", "");
+    let door = open_with(d.path(), &[]).await;
+    door.set(true).await;
+
+    // Everything there is, with the Diary switch off and on, and every page of it.
+    let mut seen = std::collections::BTreeSet::new();
+    let parts = door.pieces("/projects/proj-lamp").await;
+    let mut asks: Vec<(String, String)> = [
+        ("projects", "/projects".to_owned()),
+        ("project", "/projects/proj-lamp".to_owned()),
+        ("project", "/projects/proj-old".to_owned()),
+        ("project", "/projects/proj-none".to_owned()),
+        ("code", "/code".to_owned()),
+        ("code_task", format!("/code/{TASK}")),
+        ("code_task", format!("/code/{WORDLESS}")),
+        ("code_task", format!("/code/{HIDDEN_TASK}")),
+        ("waiting", "/waiting".to_owned()),
+        ("other", "/search".to_owned()),
+        ("other", "/projects/proj-lamp/items/else".to_owned()),
+        ("goal", "/projects/proj-old/items/goal".to_owned()),
+    ]
+    .map(|(kind, path)| (kind.to_owned(), path))
+    .to_vec();
+    asks.extend(parts.iter().map(|p| {
+        let (kind, id) = (p["kind"].as_str().unwrap(), p["id"].as_str().unwrap());
+        (kind.to_owned(), format!("/projects/proj-lamp/items/{id}"))
+    }));
+    let mut words = std::collections::BTreeMap::new();
+    for diary in [false, true] {
+        if diary {
+            door.diary(true).await;
+        }
+        for (kind, path) in &asks {
+            if diary && kind != "chat" {
+                continue;
+            }
+            let mut after = String::new();
+            loop {
+                let (word, next) = door.both(kind, &format!("{path}{after}")).await;
+                seen.insert(word.clone());
+                words.insert((diary, format!("{path}{after}")), word);
+                match next {
+                    Some(next) => after = format!("?after={next}"),
+                    None => break,
+                }
+            }
+        }
+    }
+    let word = |diary: bool, path: &str| {
+        let found: Vec<&str> = words
+            .iter()
+            .filter(|((d, p), _)| *d == diary && p.starts_with(path))
+            .map(|(_, w)| w.as_str())
+            .collect();
+        found.join(" ")
+    };
+    let chat = |id: &str| format!("/projects/proj-lamp/items/chat:{id}");
+    assert_eq!(word(false, &chat("c-none")), "no_text");
+    assert_eq!(word(false, &chat("c-silent")), "no_text");
+    assert_eq!(word(false, &chat("c-tail")), "ok no_text");
+    assert_eq!(word(false, &chat("c-diary")), "diary_off");
+    assert_eq!(word(true, &chat("c-diary")), "ok");
+    assert_eq!(word(true, &chat("c-empty")), "no_text");
+    assert_eq!(word(false, &format!("/code/{WORDLESS}")), "no_text");
+    assert_eq!(word(false, &format!("/code/{TASK}")), "ok");
+
+    // Something of ours is broken.
+    let good = std::fs::read(&projects).unwrap();
+    std::fs::write(&projects, r#"{"projects":[null]}"#).unwrap();
+    let r = door.get("/projects").await;
+    std::fs::write(&projects, good).unwrap();
+    assert_eq!(hers("projects", &r), "unavailable");
+    assert_eq!(door.last().await[0]["result"], "unavailable");
+    seen.insert("unavailable".into());
+
+    // Off while it is read.
+    let place = novie_door::testing::hold_reading(&door.b.app, 2).unwrap();
+    let meanwhile = async {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        novie_door::testing::off_without_a_cut(&door.b.app);
+        drop(place);
+    };
+    let ((word, _), ()) = tokio::join!(
+        door.both("goal", "/projects/proj-lamp/items/goal"),
+        meanwhile
+    );
+    seen.insert(word);
+    let all = "diary_off missing no_text off ok too_long unavailable";
+    assert_eq!(seen.into_iter().collect::<Vec<_>>().join(" "), all);
+}
+
+#[tokio::test]
+async fn an_off_right_after_the_row_changes_its_word() {
+    let d = tempfile::tempdir().unwrap();
+    let door = open(d.path()).await;
+    let log = account(d.path(), OWNER_A).join("novie-door-log.jsonl");
+    let rows = || std::fs::read_to_string(&log).map_or(0, |t| t.lines().count());
+    let mut late = 0;
+    for _ in 0..10 {
+        door.set(true).await;
+        let before = rows();
+        // One thread runs the door and this test. While it sleeps here, only the disk goes on: so the row is seen, and
+        // the switch pressed, before the door gets to its last look at the switch.
+        let press = async {
+            for _ in 0..400 {
+                std::thread::sleep(Duration::from_millis(20));
+                if rows() > before {
+                    novie_door::testing::off_without_a_cut(&door.b.app);
+                    return;
+                }
+                tokio::task::yield_now().await;
+            }
+        };
+        let ((word, _), ()) =
+            tokio::join!(door.both("goal", "/projects/proj-lamp/items/goal"), press);
+        late += usize::from(word == "off");
+        if late == 2 {
+            return;
+        }
+    }
+    panic!("the switch never came between the row and the answer: {late}");
 }

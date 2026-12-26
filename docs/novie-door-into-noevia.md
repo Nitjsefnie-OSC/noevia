@@ -78,7 +78,8 @@ another account's id), `slow` (429, with `until`), `unavailable` (503). Limits: 
 a minute without a good key, signature or time, 300 of any kind. Two are read at a time; whoever waits longer than 5 seconds
 gets `slow`. A document over 16 MiB or a stored chat over 32 MiB is read alone, while nobody else
 reads, and comes whole, page by page. Only a document over 64 MiB, which Noevia reads for nobody, comes without text, with the
-state `too_long`.
+state `too_long`. If there is no text in what she reads, or on that page of it, a piece has the state `no_text`: a picture, say, or a
+chat without words.
 
 ## The switch
 
@@ -98,8 +99,9 @@ when the switch's file can't be read at the start: she stays out until he sets i
 two tabs at once: an "off" always wins over an "on" that began before it. Nothing of hers can delay it.
 
 **The log** (`novie-door-log.jsonl` in the account's folder) has the time, one word for what it was, the project's id, whether
-it was a chat that used the Diary, and one word for how it went: `ok`, `missing`, `diary_off`, `off`,
-`slow`, or `unavailable` (something of Noevia's own didn't work, so she got nothing). No title, no text, no id of a chat. It keeps the newest 500.
+it was a chat that used the Diary, and one word for how it went. It is the word she got herself: `missing`, `diary_off`, `off`,
+`slow`, `too_long`, `no_text`, or `unavailable` (something of Noevia's own didn't work, so she got nothing). `ok` stands only where
+a list came, or text of what she read. No title, no text, no id of a chat. It keeps the newest 500.
 If it can't be written, nothing is answered.
 
 ## Setting it up
