@@ -39,6 +39,8 @@ export interface TalkState {
   stopFailed: boolean;
   /** A message was let go because its entry was deleted meanwhile; said until he writes again. */
   deleted: boolean;
+  /** A message that waited in this tab was found in the file. Only this makes "saved" true of it: it can also have been deleted, put away or taken back. */
+  arrived: boolean;
 }
 
 interface Clock { now(): Date; later(run: () => void, ms: number): unknown; cancel(timer: unknown): void }
@@ -96,7 +98,7 @@ export class DiaryTalk {
     this.kept = readKept(store, user, day);
     this.stored = this.kept.length > 0;
     askBeforeLeaving(this, this.kept.some((k) => k.state === 'sending' || k.state === 'unsaved'));
-    this.state = { day, ready: false, readFailed: false, answersMissing: false, turns: [], live: null, answering: false, fresh: new Set(), stopFailed: false, deleted: false };
+    this.state = { day, ready: false, readFailed: false, answersMissing: false, turns: [], live: null, answering: false, fresh: new Set(), stopFailed: false, deleted: false, arrived: false };
     this.draw();
   }
 
@@ -139,6 +141,7 @@ export class DiaryTalk {
       if (records && text !== null) this.whole = true;
       const inFile = new Set(this.entries.map((e) => e.xid)), known = new Map(this.records.map((x) => [x.id, x]));
       // Let go of what the file has, and of what was confirmed before this read began: then the file is right about it.
+      if (text !== null && this.kept.some((k) => inFile.has(k.id))) this.state = { ...this.state, arrived: true };
       if (text !== null) this.keep(this.kept.filter((k) => !inFile.has(k.id) && !(records && (this.confirmed.get(k.id) ?? Infinity) < started)));
       if (records && text !== null) for (const [id, line] of this.lines) if (!line.open && line.since < started && (known.has(id) || inFile.has(id))) this.lines.delete(id);
       this.set({ ready: this.state.ready || text !== null, readFailed: text === null, answersMissing: !got?.all });

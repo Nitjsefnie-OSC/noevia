@@ -505,4 +505,5 @@ export const NL_NL_DIARY: Record<DiaryKey, string> = {
   "diary.talk.waitQueued": "Je woorden van {day} zijn op de server bewaard. Ze komen in je dagboek zodra de opslag er weer is.",
   "diary.talk.editLater": "De opslag is niet bereikbaar. Je wijziging is op de server bewaard en wordt later geschreven. Je kunt dit sluiten.",
   "diary.talk.entryGone": "Deze tekst is verwijderd, dus er wordt niets meer voor geschreven.",
+  "diary.talk.waitGone": "Een tekst van {day} is verwijderd, dus er wordt niets meer voor geschreven.",
 };

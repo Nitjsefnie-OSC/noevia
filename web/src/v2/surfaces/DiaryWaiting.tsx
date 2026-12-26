@@ -35,7 +35,9 @@ export function DiaryWaiting({ userId, shown, today, onOpen }: { userId: string;
       </div>
     ))}
     {[...waiting].filter(([d, w]) => w.queued && !shown.includes(d) && !rows.has(d)).map(([d]) => <p key={d} role="status" className="dt-quiet" data-waiting-server={d}>{t('diary.talk.waitQueued', { day: name(d) })}</p>)}
-    {[...went.current].filter((d) => !shown.includes(d) && !rows.has(d) && !waiting.has(d)).map((d) => <p key={d} role="status" className="dt-quiet" data-waited={d}>{t('diary.talk.waitDone', { day: name(d) })}</p>)}
+    {[...went.current].filter((d) => !shown.includes(d) && diaryTalkOf(userId, d).get().deleted).map((d) => <p key={d} role="status" className="dt-quiet" data-waited-gone={d}>{t('diary.talk.waitGone', { day: name(d) })}</p>)}
+    {/* Said once all of a day's words are there, and only of words the file really has. */}
+    {[...went.current].filter((d) => !shown.includes(d) && !rows.has(d) && !waiting.has(d) && diaryTalkOf(userId, d).get().arrived).map((d) => <p key={d} role="status" className="dt-quiet" data-waited={d}>{t('diary.talk.waitDone', { day: name(d) })}</p>)}
   </>;
 }
 

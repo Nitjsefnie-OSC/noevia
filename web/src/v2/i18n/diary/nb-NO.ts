@@ -505,4 +505,5 @@ export const NB_NO_DIARY: Record<DiaryKey, string> = {
   "diary.talk.waitQueued": "Ordene dine fra {day} er tatt vare på på serveren. De kommer inn i dagboken når lagringen er tilbake.",
   "diary.talk.editLater": "Lagringen kan ikke nås. Endringen din er tatt vare på på serveren og skrives senere. Du kan lukke dette.",
   "diary.talk.entryGone": "Denne teksten er slettet, så det skrives ikke noe mer til den.",
+  "diary.talk.waitGone": "En tekst fra {day} er slettet, så det skrives ikke noe mer til den.",
 };

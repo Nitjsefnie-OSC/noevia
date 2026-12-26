@@ -505,4 +505,5 @@ export const DE_DE_DIARY: Record<DiaryKey, string> = {
   "diary.talk.waitQueued": "Deine Worte vom {day} sind auf dem Server aufgehoben. Sie kommen in dein Tagebuch, sobald der Speicher wieder da ist.",
   "diary.talk.editLater": "Der Speicher ist nicht erreichbar. Deine Änderung ist auf dem Server aufgehoben und wird später geschrieben. Du kannst das hier schließen.",
   "diary.talk.entryGone": "Dieser Eintrag wurde gelöscht, deshalb wird nichts mehr dazu geschrieben.",
+  "diary.talk.waitGone": "Ein Eintrag vom {day} wurde gelöscht, deshalb wird nichts mehr dazu geschrieben.",
 };

@@ -505,4 +505,5 @@ export const ES_ES_DIARY: Record<DiaryKey, string> = {
   "diary.talk.waitQueued": "Tus palabras del {day} están conservadas en el servidor. Pasarán a tu diario cuando vuelva el almacenamiento.",
   "diary.talk.editLater": "No se puede acceder al almacenamiento. Tu cambio está conservado en el servidor y se escribirá más tarde. Puedes cerrar esto.",
   "diary.talk.entryGone": "Esta entrada se eliminó, así que no se escribe nada más en ella.",
+  "diary.talk.waitGone": "Se eliminó una entrada del {day}, así que no se escribe nada más en ella.",
 };

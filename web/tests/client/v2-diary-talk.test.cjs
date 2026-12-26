@@ -891,3 +891,22 @@ test('S5 the account changes in the tab while words wait and the storage is off:
     dev.clearDeviceState({ keepDiary: true }); assert.equal(un.unsavedDiaryWords('u1').length, 2); assert.equal(un.unsavedDiaryWords('u2').length, 0); dev.claimDeviceState('u2'); assert.equal(un.unsavedDiaryWords().length, 0);
   });
 });
+
+// The fourth reading's probe, and both at once.
+test('S6 a waiting message of ANOTHER day whose entry was deleted is not called saved', async () => {
+  const p = play(), y = yest(); p.st.next.push({ wordsFail: 'entryGone' }); const h = p.handle; p.handle = (u, m, b) => { const out = h(u, m, b); const r = p.st.records.get(OID); if (r && r.words.code === 'entryGone') r.words = { state: 'saved', code: 'entryGone' }; return out; };
+  await diary(p, async (t) => {
+    await t.waitFor(() => t.sent().length === 1); await t.settle(700); const d = t.q(`[data-waited="${y}"]`);
+    assert.equal(t.w.sessionStorage.getItem(`noevia.v2.diary.outbox:u1:${y}`), null); assert.ok(!d, 'SAYS: ' + d?.textContent + ' | in the file: ' + p.st.writes.length);
+  }, { start: (dom) => dom.w.sessionStorage.setItem(`noevia.v2.diary.outbox:u1:${y}`, box1(y, 'Deleted on the phone.')) });
+});
+test('two messages of another day waited, one entry was deleted: both are said, each only of what is true', async () => {
+  const p = play(), y = yest(), g = gate(); p.st.next.push({ wordsFail: 'entryGone' }, { hold: { words: g.wait } }); const h = p.handle; p.handle = (u, m, b) => { const out = h(u, m, b); const r = p.st.records.get(OID); if (r && r.words.code === 'entryGone') r.words = { state: 'saved', code: 'entryGone' }; return out; };
+  const two = [...JSON.parse(box1(y, 'Deleted on the phone.')), ...JSON.parse(box1(y, 'Still wanted.', { id: OID.replace(/^1/, '2') }))];
+  await diary(p, async (t) => {
+    const gone = await t.waitFor(() => t.q(`[data-waited-gone="${y}"]`)); assert.match(gone.textContent, /^An entry from \w+ \d+ \w+ was deleted/);
+    assert.match(t.q(`[data-waiting="${y}"]`).textContent, /not saved yet/); assert.equal(t.q(`[data-waited="${y}"]`), null);
+    g.open(); await t.waitFor(() => t.q(`[data-waited="${y}"]`));
+    assert.ok(t.q(`[data-waited-gone="${y}"]`)); assert.equal(p.st.writes.length, 1); assert.equal(p.st.writes[0].me, 'Still wanted.');
+  }, { start: (dom) => dom.w.sessionStorage.setItem(`noevia.v2.diary.outbox:u1:${y}`, JSON.stringify(two)) });
+});
