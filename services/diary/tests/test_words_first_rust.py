@@ -5,9 +5,11 @@ import threading
 import uuid
 from datetime import datetime, timezone
 
+import pytest
+
 import agent.app as appmod
 from agent import rust_answer, rust_index, tenant_writer
-from agent.llm import LLMClient
+from tests import test_rust_forward
 from tests.test_rust_forward import needs_server, world  # noqa: F401
 from tests.test_rust_forward_d5 import DAILY, Recorder, _writer_registry, needs_cw, request, writers  # noqa: F401
 from tests.test_words_first import ANSWER, NOTE, between, model, typed  # noqa: F401
@@ -15,9 +17,18 @@ from tests.test_words_first import ANSWER, NOTE, between, model, typed  # noqa: 
 REAL_REINDEX_DIRTY = appmod._reindex_dirty
 
 
+@pytest.fixture
+def engine(model, monkeypatch):  # noqa: F811
+    """The accounts of `writers` ask the made-up model, for answers and for the search, in both processes."""
+    real = test_rust_forward.Config
+    monkeypatch.setattr(test_rust_forward, "Config", lambda cfg: real({**cfg, "llm": {
+        "base_url": model.url, "chat_model": "made-up", "embed_model": "made-up", "max_retries": 1,
+        "aux": {"base_url": model.url, "model": "made-up"}}}))
+
+
 @needs_server
 @needs_cw
-def test_words_answer_and_note_of_a_writer_account_with_every_live_switch(writers, model, monkeypatch):  # noqa: F811
+def test_words_answer_and_note_of_a_writer_account_with_every_live_switch(engine, writers, monkeypatch):  # noqa: F811
     client, start, _ = writers
     monkeypatch.setenv("DIARY_RUST_ANSWER", "on")
     monkeypatch.setenv("DIARY_RUST_INDEX", "on")
@@ -26,10 +37,6 @@ def test_words_answer_and_note_of_a_writer_account_with_every_live_switch(writer
     start()
     assert request(client, DAILY, "GET", "/api/months", b"").status_code == 200
     st = next(s for s in appmod._tenant_states.values() if getattr(s, "tenant_id", None) == DAILY)
-    for name in ("llm_main", "llm_aux"):
-        made_up = LLMClient(model.url, chat_model="made-up", embed_model="made-up", max_retries=1)
-        monkeypatch.setattr(st, name, made_up)
-        monkeypatch.setattr(st.pipeline, name, made_up)
     day = datetime.now().astimezone().date()
 
     def post(path, xid, **fields):

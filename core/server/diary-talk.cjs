@@ -24,6 +24,9 @@ const NOTE_GAPS_MS = [30_000, 2 * 60_000, 10 * 60_000, 60 * 60_000, 6 * 60 * 60_
 const ANSWER_LIMIT_MS = 15 * 60_000;
 const HISTORY_TURNS = 8;
 const RECENT_DAYS = 7;
+// Opening a day tries a missing note once more, whatever the gaps say, but not again for one tried just now: the page reads
+// the day over and over while a note is missing.
+const OPENED_AGAIN_MS = 10 * 60_000;
 
 const WORDS = {
   storageAway: 'The Diary storage did not take the words. They are not saved yet.',
@@ -50,6 +53,8 @@ function readRow(file) {
 function createDiaryTalk({ now = Date.now, setTimer = setTimeout, gaps = NOTE_GAPS_MS, log = console.warn } = {}) {
   /** Exchanges that run in this process, by the file of their record. */
   const live = new Map();
+  /** Missing notes that wait for their next try, by file; days whose missing notes are being made. */
+  const waiting = new Set(), making = new Set();
 
   const fileOf = (dir, day, id) => path.join(dir, 'diary-conversations', day, `${id}.json`);
 
@@ -76,7 +81,7 @@ function createDiaryTalk({ now = Date.now, setTimer = setTimeout, gaps = NOTE_GA
   /** The talk of the day so far, as the model is shown it: answered messages only, the newest last. */
   function history(dir, row) {
     return dayRows(dir, row.day).filter((r) => r.id !== row.id && r.startedAt <= row.startedAt && r.answer?.state === 'complete' && r.content)
-      .slice(-HISTORY_TURNS).flatMap((r) => [{ role: 'user', content: r.message }, { role: 'assistant', content: r.content }]);
+      .slice(-HISTORY_TURNS).flatMap((r) => [{ role: 'user', content: r.corrected || r.message }, { role: 'assistant', content: r.content }]);
   }
 
   function newRow({ id, day, time, message }) {
@@ -168,7 +173,7 @@ function createDiaryTalk({ now = Date.now, setTimer = setTimeout, gaps = NOTE_GA
         if (event.type === 'status') { if (event.text === 'Generating companion response…') stage = 'model'; emit(job, { type: 'status', text: String(event.text || '').slice(0, 1000) }); }
         else if (event.type === 'delta' && typeof event.text === 'string') { row.content += event.text; emit(job, { type: 'delta', text: event.text }); if (now() - job.savedAt >= 500) save(job); }
         else if (event.type === 'diary' && typeof event.reply === 'string') whole = event;
-        else if (event.type === 'error') error = { code: event.code === 'contextUnavailable' || stage === 'context' ? 'contextFailed' : 'modelFailed', reason: relayableToken(event.reason) ? event.reason : undefined };
+        else if (event.type === 'error') error = { code: event.code === 'entryGone' ? 'entryGone' : event.code === 'contextUnavailable' || stage === 'context' ? 'contextFailed' : 'modelFailed', reason: relayableToken(event.reason) ? event.reason : undefined };
         else if (event.type === 'done') break;
       }
     } catch { error ??= { code: 'companionAway' }; } finally { clearTimeout(limit); }
@@ -180,6 +185,8 @@ function createDiaryTalk({ now = Date.now, setTimer = setTimeout, gaps = NOTE_GA
     }
     // The service's last word is the answer, without the log line and without a note about its length.
     if (whole.reply !== row.content) { row.content = whole.reply; emit(job, { type: 'answer', text: whole.reply }); }
+    // He had corrected the entry: the service asked with the words as they stand in the file, and says which.
+    if (typeof whole.words === 'string') row.corrected = whole.words;
     row.answer = { state: 'complete', by: 'companion', shortened: whole.truncated === true };
     save(job);
     emit(job, { type: 'answered', by: 'companion', shortened: row.answer.shortened });
@@ -210,8 +217,9 @@ function createDiaryTalk({ now = Date.now, setTimer = setTimeout, gaps = NOTE_GA
   function later({ dir, file, call }) {
     const row = readRow(file);
     const gap = gaps[(row?.summary?.tries || 1) - 1];
-    if (gap === undefined) return;
-    const timer = setTimer(() => { void retryNote(dir, file, call); }, gap);
+    if (gap === undefined || waiting.has(file)) return;
+    waiting.add(file);
+    const timer = setTimer(() => { waiting.delete(file); void retryNote(dir, file, call); }, gap);
     timer?.unref?.();
   }
   async function retryNote(dir, file, call) {
@@ -227,9 +235,17 @@ function createDiaryTalk({ now = Date.now, setTimer = setTimeout, gaps = NOTE_GA
   async function resumeNotes(dir, call, days = RECENT_DAYS) {
     let found = [];
     try { found = fs.readdirSync(path.join(dir, 'diary-conversations')).filter(validDay).sort().slice(-days); } catch { /* no talk yet */ }
-    for (const day of found) for (const row of dayRows(dir, day)) {
-      if (row.answer?.state === 'complete' && !done(row)) await retryNote(dir, fileOf(dir, day, row.id), call);
-    }
+    for (const day of found) await makeNotes(dir, dayRows(dir, day), call);
+  }
+  async function makeNotes(dir, dayOf, call) {
+    for (const row of dayOf) if (row.answer?.state === 'complete' && !done(row)) await retryNote(dir, fileOf(dir, row.day, row.id), call);
+  }
+  /** A day was opened: its missing notes, one after the other, behind the answer to the page. */
+  async function opened(dir, day, dayOf, call) {
+    const key = path.join(dir, day);
+    if (making.has(key)) return;
+    making.add(key);
+    try { await makeNotes(dir, dayOf.filter((row) => !(row.summary?.tries && now() - row.updatedAt < OPENED_AGAIN_MS)), call); } finally { making.delete(key); }
   }
 
   /** A caller joins: everything so far, then what comes. Resolves when the exchange has ended or the caller has gone. */
@@ -252,13 +268,20 @@ function createDiaryTalk({ now = Date.now, setTimer = setTimeout, gaps = NOTE_GA
   }
 
   /** POST /api/chat with `save`. `wire` writes the event stream; `json` a refusal before it. */
-  async function handle({ res, body, dir, json, wire, call, diagnose, probe }) {
+  async function handle({ res, body, dir, json, wire, call, diagnose, probe, on }) {
     try {
       if (body.save !== SAVE) throw refusal(400, 'invalid', 'Unknown way of saving.');
-      if (body.probe === true) return json(res, 200, { wordsFirst: await probe(), wordsRoute: false });
+      if (body.probe === true) {
+        const why = !on ? 'off' : (await probe()) ? null : 'serviceTooOld';
+        return json(res, 200, { wordsFirst: !why, wordsRoute: false, ...(why ? { why } : {}) });
+      }
+      if (!on) throw refusal(409, 'off', 'The Diary talk is switched off; nothing was saved.');
       if (body.read === true) {
         if (!validDay(body.entryDay)) throw refusal(400, 'invalid', 'entryDay must be a day.');
-        return json(res, 200, { exchanges: dayRows(dir, body.entryDay).map((row) => (row.state === 'running' && !live.has(fileOf(dir, row.day, row.id)) ? { ...row, state: 'uncertain' } : row)) });
+        const dayOf = dayRows(dir, body.entryDay);
+        json(res, 200, { exchanges: dayOf.map((row) => (row.state === 'running' && !live.has(fileOf(dir, row.day, row.id)) ? { ...row, state: 'uncertain' } : row)) });
+        void opened(dir, body.entryDay, dayOf, call).catch((e) => log(`[diary] missing summaries could not be made (${e?.code || e?.name || 'error'})`));
+        return undefined;
       }
       const ask = asked(body);
       const file = fileOf(dir, ask.day, ask.id);

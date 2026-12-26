@@ -59,8 +59,10 @@ class Model:
                 said = outer.note if summary else outer.answer
                 if callable(said):
                     said = said(body)
-                if isinstance(said, int):
-                    return self._json({"error": "made-up failure"}, said)
+                if isinstance(said, int):  # a model server that says back in its error what it was sent
+                    return self._json({"error": "made-up failure", "sent": body["messages"], "answer": outer.answer if isinstance(outer.answer, str) else ""}, said)
+                if isinstance(said, dict):
+                    return self._json(said)
                 text, finish = said if isinstance(said, tuple) else (said, "stop")
                 if not body.get("stream"):
                     return self._json({"choices": [{"message": {"content": text}, "finish_reason": finish}]})
@@ -295,6 +297,73 @@ def test_a_note_that_fails_leaves_the_entry_as_it_is_and_can_be_made_later(diary
     model.note = NOTE
     assert diary.summary(xid).json()["text"] == NOTE
     assert "the words" in diary.file() and diary.file().count("<!-- xid:") == 1
+
+
+def test_the_whole_answer_stands_in_no_file_and_no_log_of_this_service(diary, model, tmp_path, caplog, capfd):
+    """It is kept with the exchange (core/server/diary-talk.cjs), never here: finished, cut short, failed, left, and with
+    a note that failed in every way and was made again."""
+    if not diary.st.retrieval.vec_available:
+        pytest.skip("this Python's SQLite loads no extensions: no search, so no second answer")
+    caplog.set_level(0)
+    whole = " ".join(f"Thought {i} of the lantern by the quiet canal." for i in range(40))
+    model.answer = whole
+    texts = {}
+    for said, status in [(NOTE, 200), (500, 502), (whole, 502), (f"Here it is again: {whole}", 502), ("", 502), ((whole[:900], "length"), 502),
+                         ({"unexpected": whole}, 502), ({"choices": [{"text": whole}]}, 502)]:
+        xid, r = diary.words("made up")
+        assert r.status_code == 200
+        assert [e["reply"] for e in diary.answer("made up", xid) if e["type"] == "diary"] == [whole]
+        model.note = said
+        r = diary.summary(xid, answer=whole)
+        assert (r.status_code, whole in r.text) == (status, False), (str(said)[:60], r.text[:200])
+        texts[xid] = status
+    model.note = NOTE  # once more, as the app does it for each that failed
+    assert [diary.summary(xid, answer=whole).status_code for xid in texts] == [200] * len(texts)
+    for said in ((whole, "length"), 500):
+        model.answer = said
+        diary.answer("made up", diary.words("made up")[0])
+    model.answer, model.pause = whole, 0.01
+    xid, _ = diary.words("made up")
+    with diary.client.stream("POST", "/api/entries/answer", json=diary.body("text", "made up", xid)) as r:
+        next(r.iter_raw())  # and gone
+    until(lambda: diary.st.journal.pending_count() == 0)
+    piece = "of the lantern by the quiet canal"
+    files = [p for p in tmp_path.rglob("*") if p.is_file()]
+    assert len(files) >= 2 and any(NOTE.encode() in p.read_bytes() for p in files), "the search looks where things are kept"
+    assert [str(p) for p in files if piece.encode() in p.read_bytes()] == []
+    out = capfd.readouterr()
+    assert piece not in caplog.text + out.out + out.err
+
+
+@pytest.mark.parametrize("text", TEXTS.values(), ids=TEXTS.keys())
+def test_the_file_gives_the_typed_text_back(text):
+    assert fmt.unescape_entry_text(fmt.escape_entry_text(text)) == text
+
+
+def test_the_model_is_asked_with_the_words_as_they_stand_now(diary, model):
+    """A failed answer, the words corrected, and once more: the correction is what the model sees, unescaped."""
+    if not diary.st.retrieval.vec_available:
+        pytest.skip("this Python's SQLite loads no extensions: no search, so no second answer")
+    model.answer = 500
+    xid, r = diary.words("I went to the sae.")
+    diary.answer("I went to the sae.", xid)
+    fixed = "I went to the sea.\n### and home"
+    month = datetime.now().astimezone().strftime("%Y-%m")
+    assert diary.client.post("/api/entries/edit", json={"xid": xid, "me": fixed, "assistant": "", "month": month,
+                                                        "base_hash": r.json()["hash"]}).status_code == 200
+    model.answer = ANSWER
+    events = diary.answer("I went to the sae.", xid)
+    assert [(e["reply"], e.get("words")) for e in events if e["type"] == "diary"] == [(ANSWER, fixed)], events
+    last = model.asked[-1][1][-1]["content"]
+    assert fixed in last and "sae" not in last
+    # Not corrected: nothing is said about it. Gone: no model is asked.
+    other = "  plain\n### words  "
+    xid, _ = diary.words(other)
+    asked = len(model.asked)
+    assert [e.get("words") for e in diary.answer(other, xid) if e["type"] == "diary"] == [None]
+    asked += 1
+    assert [e["code"] for e in diary.answer("never saved", str(uuid.uuid4())) if e["type"] == "error"] == ["entryGone"]
+    assert len(model.asked) == asked
 
 
 def test_the_same_id_again_never_writes_twice_also_side_by_side(diary):

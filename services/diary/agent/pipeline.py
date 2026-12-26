@@ -119,6 +119,10 @@ class LoggingPipeline:
         # is a note of is no note.
         if not note or (len(note) < 12 and len(assistant_message) > 60) or len(note) > max(1200, len(assistant_message)):
             raise RuntimeError("the note is not usable")
+        # The whole answer is kept with the exchange and nowhere else, so a model that only says it again made no note.
+        said, whole = (" ".join(x.split()).casefold() for x in (note, assistant_message))
+        if said == whole or (len(whole) >= 60 and whole in said):
+            raise RuntimeError("the note is the answer itself")
         return note
 
     def maintain_index(self, user_message: str, assistant_summary: str, today: str, budget: Optional[ExchangeBudget] = None) -> bool:

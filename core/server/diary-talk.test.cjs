@@ -10,6 +10,7 @@ const { createDiaryTalk } = require('./diary-talk.cjs');
 const { diaryUse } = require('./diary-scope.cjs');
 const { rows, published } = require('../tests/server/diary-records.cjs');
 
+process.env.NOEVIA_DIARY_TALK = '1';
 const DAY = '2030-05-04';
 const ID = (n) => `0000000${n}-0000-4000-8000-000000000000`;
 const ANSWER = 'You forgot to eat because the work had you. What was it about?';
@@ -169,7 +170,7 @@ test('a note that fails keeps words and answer, says so, and is made up for by i
   const res = new EventEmitter(); const seen = []; Object.assign(res, { write: (e) => seen.push(e), end() {} });
   const wire = { open() {}, stop() {}, frame: (e) => e };
   svc.summary = () => json({ code: 'summaryFailed' }, 502);
-  await talk.handle({ res, dir, call, wire, json: assert.fail, body: { save: 'words-first', exchangeId: ID(1), entryDay: DAY, entryTime: `${DAY}T10:00:00Z`, message: 'mine' } });
+  await talk.handle({ on: true, res, dir, call, wire, json: assert.fail, body: { save: 'words-first', exchangeId: ID(1), entryDay: DAY, entryTime: `${DAY}T10:00:00Z`, message: 'mine' } });
   const row = () => rows({ dir }, DAY)[0];
   assert.deepEqual([seen.at(-2).type, seen.at(-2).code, row().content, row().summary.state, row().state], ['summary_failed', 'summaryFailed', ANSWER, 'failed', 'complete']);
   assert.equal(svc.file[0].note, '', 'the whole answer never takes its place');
@@ -208,7 +209,7 @@ test('an entry he deleted does not come back', async (t) => {
 
 test('an old service saves nothing: the caller is told, and no trace is left', async (t) => {
   const a = app(t); a.svc.old = true;
-  assert.deepEqual((await a.ask({ probe: true })).refused.body, { wordsFirst: false, wordsRoute: false });
+  assert.deepEqual((await a.ask({ probe: true })).refused.body, { wordsFirst: false, wordsRoute: false, why: 'serviceTooOld' });
   const r = await a.ask();
   assert.deepEqual([r.refused.status, r.refused.body.code, r.events, a.row()], [409, 'serviceTooOld', [], undefined]);
   assert.deepEqual(a.svc.calls.map(([route]) => route), ['/api/health', '/api/entries/words']);
@@ -264,4 +265,72 @@ test('no code deletes a finished record or its answer: not by age, not by number
   assert.equal(all(), before + 1);
   const read = (await a.ask({ read: true })).refused.body.exchanges;
   assert.deepEqual([read.length, read.find((r) => r.id === ID(1)).content === long], [127, true], 'a day is read whole, however many there are');
+});
+
+test('the whole answer lies in diary-conversations/ and in no other file and no log: finished, stopped, cut, failed, note made again', async (t) => {
+  const a = app(t); const said = []; for (const name of ['log', 'warn', 'error', 'info']) t.mock.method(console, name, (...x) => said.push(x.join(' ')));
+  const whole = 'The lantern by the quiet canal, thought by thought. '.repeat(30);
+  // Everything ever written, also what is renamed or removed again.
+  const written = []; const write = fs.writeFileSync;
+  t.mock.method(fs, 'writeFileSync', (file, data, ...o) => { written.push([String(file), String(data)]); return write(file, data, ...o); });
+  a.svc.answer = whole;
+  await a.ask(); // finished
+  a.svc.held = new Promise(() => {}); // stopped
+  const two = a.send({ exchangeId: ID(2) }); await until(() => two.events.some((e) => e.type === 'delta')); await a.ask({ exchangeId: ID(2), stop: true }); await two.over; a.svc.held = null;
+  const half = (...end) => () => new Response([{ type: 'status', text: 'Generating companion response…' }, { type: 'delta', text: whole }, ...end].map((e) => `data: ${JSON.stringify(e)}\n\n`).join(''), { headers: { 'Content-Type': 'text/event-stream' } });
+  a.svc.answer = half(); await a.ask({ exchangeId: ID(3) }); // broken off
+  a.svc.answer = half({ type: 'error', code: 'modelFailed', reason: 'chat_timeout', text: whole }); await a.ask({ exchangeId: ID(4) }); // failed
+  a.svc.answer = whole; a.svc.summary = () => json({ error: whole }, 502); await a.ask({ exchangeId: ID(5) }); // no note
+  a.svc.summary = null; await a.ask({ exchangeId: ID(5) }); // and made again
+  assert.deepEqual([1, 2, 3, 4, 5].map((n) => a.row(n).answer.state), ['complete', 'stopped', 'failed', 'failed', 'complete']); assert.equal(a.row(5).summary.state, 'saved');
+  const inside = path.join(a.dir, 'diary-conversations') + path.sep; const piece = 'by the quiet canal';
+  assert.ok(written.some(([file, data]) => file.startsWith(inside) && data.includes(piece)));
+  assert.deepEqual(written.filter(([file, data]) => !file.startsWith(inside) && data.includes(piece)).map(([file]) => file), []);
+  const files = fs.readdirSync(a.dir, { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).map((e) => path.join(e.parentPath, e.name));
+  assert.ok(files.some((file) => !file.startsWith(inside)), 'there are other files to look into');
+  assert.deepEqual(files.filter((file) => !file.startsWith(inside) && fs.readFileSync(file, 'utf8').includes(piece)), []);
+  assert.deepEqual(files.filter((file) => file.endsWith('.tmp')), []);
+  assert.ok(!said.join('\n').includes(piece));
+});
+
+test('the switch: without it nothing of this is there, and the page is told why', async (t) => {
+  const a = app(t); await a.ask(); const calls = a.svc.calls.length;
+  for (const value of [undefined, '', '0', 'true', ' 1']) {
+    if (value === undefined) delete process.env.NOEVIA_DIARY_TALK; else process.env.NOEVIA_DIARY_TALK = value;
+    t.after(() => { process.env.NOEVIA_DIARY_TALK = '1'; });
+    assert.deepEqual((await a.ask({ probe: true })).refused.body, { wordsFirst: false, wordsRoute: false, why: 'off' });
+    for (const body of [{ exchangeId: ID(2) }, { read: true }, { stop: true }]) { const r = await a.ask(body); assert.deepEqual([r.refused.status, r.refused.body.code], [409, 'off']); }
+  }
+  assert.deepEqual([a.svc.calls.length, a.row(2)], [calls, undefined], 'nothing is asked, nothing is written');
+});
+
+test('opening the day starts the missing summaries, also after the last gap, and not over and over', async (t) => {
+  const svc = service(); const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'diary-talk-')); t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  let clock = Date.parse(`${DAY}T10:00:00Z`); const timers = [];
+  const talk = createDiaryTalk({ now: () => clock, setTimer: (fn) => { timers.push(fn); return {}; }, gaps: [30_000], log() {} });
+  const call = (route, body, o = {}) => svc.fetch(`http://diary.invalid${route}`, { body: JSON.stringify(body), signal: o.signal });
+  const wire = { open() {}, stop() {}, frame: (e) => e }; const quiet = () => Object.assign(new EventEmitter(), { write() {}, end() {} });
+  const base = { save: 'words-first', entryDay: DAY, entryTime: `${DAY}T10:00:00Z`, message: 'mine' };
+  const open = async () => { let got; await talk.handle({ on: true, res: quiet(), dir, call, wire, json: (r, status, body) => { got = [status, body.exchanges.length]; }, body: { ...base, read: true } }); assert.deepEqual(got, [200, 2]); };
+  svc.summary = () => json({}, 502);
+  for (const n of [1, 2]) await talk.handle({ on: true, res: quiet(), dir, call, wire, json: assert.fail, body: { ...base, exchangeId: ID(n) } });
+  const asked = () => svc.asked('summary'); const idle = () => until(() => talk.live.size === 0);
+  assert.equal(timers.length, 2); for (const fn of timers.splice(0)) fn(); await until(() => asked() === 4); await idle();
+  assert.equal(timers.length, 0, 'that was the last gap');
+  await open(); await later(); assert.equal(asked(), 4, 'tried just now');
+  clock += 11 * 60_000; await open(); await open(); await until(() => asked() === 6); await idle(); await later(); assert.equal(asked(), 6, 'one try each, though the day was read twice');
+  svc.summary = null; clock += 11 * 60_000; await open(); await until(() => rows({ dir }, DAY).every((r) => r.summary.state === 'saved'));
+  const calls = svc.calls.length; clock += 11 * 60_000; await open(); await later(); assert.equal(svc.calls.length, calls, 'nothing is missing any more');
+});
+
+test('try again after he corrected his words: the record is known by what was sent, the talk goes on with what stands there now', async (t) => {
+  const a = app(t); a.svc.answer = () => json({}, 502); await a.ask({ message: 'I went to the sae.' });
+  const say = (...events) => () => new Response(events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join(''), { headers: { 'Content-Type': 'text/event-stream' } });
+  a.svc.answer = say({ type: 'delta', text: ANSWER }, { type: 'diary', reply: ANSWER, truncated: false, words: 'I went to the sea.' }, { type: 'done' });
+  assert.deepEqual(shape(await a.ask({ message: 'I went to the sae.' })), ['saved:words', 'answered', 'saved:summary', 'done']);
+  assert.deepEqual([a.row().message, a.row().corrected, a.svc.file.length], ['I went to the sae.', 'I went to the sea.', 1]);
+  a.svc.answer = ANSWER; await later(); await a.ask({ exchangeId: ID(2), message: 'and then home' });
+  assert.equal(a.svc.calls.filter(([r]) => r === '/api/entries/answer').at(-1)[1].history[0].content, 'I went to the sea.');
+  a.svc.answer = say({ type: 'error', code: 'entryGone' }, { type: 'done' });
+  assert.deepEqual(shape(await a.ask({ exchangeId: ID(3), message: 'deleted again' })).slice(-2), ['answer_failed:entryGone', 'done']);
 });

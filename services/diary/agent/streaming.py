@@ -35,6 +35,10 @@ class CallerLeft(Exception):
     """The one who asked has gone (or pressed Stop): the work ends, and with it the model call."""
 
 
+class EntryGone(Exception):
+    """The entry an answer was asked for is no longer in the Diary."""
+
+
 def exchange_stream(work, on_closed=None):
     """`on_closed` is told when the reader has gone or the stream has ended."""
     events = queue.Queue(maxsize=256)
@@ -58,6 +62,8 @@ def exchange_stream(work, on_closed=None):
             emit({"type": "done"})
         except CallerLeft:
             log.info("Diary answer ended: the caller left")
+        except EntryGone:
+            emit({"type": "error", "code": "entryGone", "saved": False, "text": "The entry is no longer in the Diary."})
         except TemporalUnavailable:
             emit({"type": "error", "code": "contextUnavailable", "saved": False,
                   "text": TEMPORAL_UNAVAILABLE_TEXT})

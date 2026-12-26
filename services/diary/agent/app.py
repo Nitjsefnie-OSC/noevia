@@ -1594,7 +1594,7 @@ async def api_entries_answer(request: Request):
     fields = _talk_fields(body, "text")
     if isinstance(fields, JSONResponse):
         return fields
-    _, text, _, day = fields
+    xid, text, _, day = fields
     tenant_id = request.headers.get("X-Cowork-User-ID", "legacy")
     history = _replayable_history(body.get("history") if isinstance(body.get("history"), list) else [])
     extra = optional_reference(body)
@@ -1610,12 +1610,23 @@ async def api_entries_answer(request: Request):
         _recover_state(st)
         told({"type": "status", "text": "Reading diary entries and memory…"})
         _reindex_dirty(st)
+        # The words may have been corrected since they were sent: the model is asked with what stands in the file now.
+        # Words that still wait for the storage, or a storage that is away: with what was sent.
+        corrected = None
+        try:
+            place = st.store.summary_place(xid, f"{day.year:04d}-{day.month:02d}")
+            if place is None:
+                raise EntryGone()
+            if place["me"].strip() != fmt.escape_entry_text(text).strip():
+                corrected = fmt.unescape_entry_text(place["me"])
+        except (CorpusError, NativeWriteUnavailable, OSError) as exc:
+            log.warning("the entry could not be read before its answer: %s", describe_failure(exc))
         own = OWN_SYSTEM_PROMPT.set(st.talk_prompt)
         try:
-            visible, truncated, _, _ = _companion_answer(st, text.strip(), history, tenant_id, day, extra, told, None, talk=True)
+            visible, truncated, _, _ = _companion_answer(st, (corrected or text).strip(), history, tenant_id, day, extra, told, None, talk=True)
         finally:
             OWN_SYSTEM_PROMPT.reset(own)
-        return {"reply": visible, "truncated": truncated}
+        return {"reply": visible, "truncated": truncated, **({"words": corrected} if corrected else {})}
 
     return exchange_stream(work, on_closed=left.set)
 

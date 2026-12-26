@@ -299,6 +299,13 @@ def exchange_text(text: Optional[str], xid: str) -> Optional[str]:
     return "\n".join(lines[me_start:marker_idx]).strip()
 
 
+def unescape_entry_text(text: str) -> str:
+    """The text as it was typed, from the text as it stands in the file (what escape_entry_text put there)."""
+    lines = text.replace("<\\!--", "<!--").split("\n")
+    lines[1:] = [re.sub(r"^\\(?=#{1,6}(?:[ \t\r]|$))", "", line) for line in lines[1:]]
+    return "\n".join(re.sub(r"^\\\*\\\*(?=(?:Me|Assistant|Claude):\*\*)", "**", line) for line in lines)
+
+
 def split_exchange(block: str) -> Tuple[str, str]:
     """(the person's words, the note under them) of one block of exchange_text, as they stand in the file. Their own
     lines that look like a label are escaped there, so the first label is the real one."""
