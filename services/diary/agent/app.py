@@ -608,7 +608,7 @@ def _recover_state(state: "AppState") -> None:
         with state.reindex_lock:
             state.reindex_running = False
         log.warning("recovery reindex not started: %s", exc)
-    if isinstance(state.backend, LegacyWriteGuard) and OLDER_INDEX_S and not state.__dict__.get("older_waiting"):
+    if isinstance(getattr(state, "backend", None), LegacyWriteGuard) and OLDER_INDEX_S and not state.__dict__.get("older_waiting"):
         state.older_waiting = True  # until every document is in: an answer says that some days cannot be searched yet
         threading.Thread(target=_index_older, args=(state,), daemon=True, name="diary-older-index").start()
 
