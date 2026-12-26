@@ -192,6 +192,50 @@ def test_of_an_entry_that_stands_twice_the_one_he_sees_is_edited(diary, server, 
     assert stale.status_code == 409 and "too late" not in diary.file() + diary.st.store.backend.get_text(page)[0]
 
 
+def twice(diary):
+    """An entry in the day's file, and on his own page with other words: (id, that page, the hash of what he sees)."""
+    page = own_page(datetime.now().astimezone().date())
+    xid, _ = diary.words("the text")
+    put(diary, page, "# page\n\n" + diary.file()[diary.file().index("### "):].replace("the text", "the text on my page"))
+    return xid, page, as_the_page_shows_it(diary, xid)[1]
+
+
+def test_if_his_page_cannot_be_read_in_that_moment_no_other_copy_is_written(diary, server, monkeypatch):
+    """The storage stumbles between the look at the text and the write. The other copy has other words, and they stay."""
+    xid, page, seen = twice(diary)
+    storage, real, read = diary.st.store.backend, diary.st.store.backend.get_text, []
+
+    def stumbles(path):
+        if path == page:
+            read.append(path)
+            if len(read) == 2:
+                raise httpx.ConnectError("made up", request=httpx.Request("GET", "https://qa-cloud.invalid/"))
+        return real(path)
+    monkeypatch.setattr(storage, "get_text", stumbles)
+    r = diary.client.post("/api/entries/edit", json={"xid": xid, "me": "corrected", "assistant": "", "month": page[8:15], "base_hash": seen})
+    assert r.status_code == 503 and len(read) == 2, "said to be waiting, and not saved"
+    assert "corrected" not in diary.file() and "the text" in diary.file()
+    diary.st.store.apply_pending(force=True)  # the storage is back
+    assert "corrected" in real(page)[0] and "corrected" not in diary.file() and diary.st.journal.pending_count() == 0
+
+
+@pytest.mark.parametrize("moved", ["as it was", "with other words"])
+def test_an_edit_that_waits_follows_the_entry_only_with_the_text_he_saw(diary, server, monkeypatch, moved):
+    xid, page, seen = twice(diary)
+    storage, real = diary.st.store.backend, diary.st.store.backend.get_text
+    with monkeypatch.context() as m:
+        m.setattr(storage, "put", lambda *a, **k: (_ for _ in ()).throw(httpx.ConnectError("away", request=httpx.Request("PUT", "https://qa-cloud.invalid/"))))
+        assert diary.client.post("/api/entries/edit", json={"xid": xid, "me": "corrected", "assistant": "", "month": page[8:15], "base_hash": seen}).status_code == 503
+    today = datetime.now().astimezone().date()
+    other = own_page(today.replace(day=2 if today.day != 2 else 3))
+    text = real(page)[0]
+    put(diary, other, text if moved == "as it was" else text.replace("on my page", "changed again"))
+    put(diary, page, "# page\n")
+    diary.st.store.apply_pending(force=True)
+    assert ("corrected" in real(other)[0]) == (moved == "as it was")
+    assert "corrected" not in diary.file() + real(page)[0] and "the text" in diary.file(), "the other copy keeps its words"
+
+
 def test_the_summary_of_an_entry_on_his_own_page_goes_there(diary, server):
     today = datetime.now().astimezone().date()
     xid, _ = diary.words("the text")

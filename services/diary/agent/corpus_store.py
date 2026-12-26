@@ -965,12 +965,10 @@ class CorpusStore:
         found = self._find_with_text(xid, month)
         if found is None:
             raise CorpusError(f"no corpus document contains exchange {xid}")
-        document = None
-        if base_hash is not None and fmt.exchange_hash(found[2], xid) != base_hash.strip().lower():
+        base = base_hash.strip().lower() if base_hash is not None else None
+        if base is not None and fmt.exchange_hash(found[2], xid) != base:
             # The entry stands in more than one document, and the one he has before him is another: that one is meant.
-            other = self._find_with_text(xid, month or found[1].strftime("%Y-%m"), fits=base_hash.strip().lower())
-            if other is not None:
-                found, document = other, other[0]
+            found = self._find_with_text(xid, month or found[1].strftime("%Y-%m"), fits=base) or found
         original = found[2]
         if self._corpus_write_impl == "rust":
             inspected = native_write.transform("inspect_edit", current=original, xid=xid,
@@ -1015,8 +1013,9 @@ class CorpusStore:
         payload = {"xid": xid, "new_me": new_me, "new_claude": new_claude}
         if month:
             payload["month"] = month
-        if document:
-            payload["document"] = document
+        if base is not None:
+            # The very document whose text was compared: if it cannot be read in a moment, no other copy is written instead.
+            payload.update(document=found[0], base=base)
         jid = self.journal.enqueue("exchange_edit", payload)
         self.apply_pending()
         if self.journal.is_quarantined(jid):
@@ -1105,19 +1104,17 @@ class CorpusStore:
         p = entry.payload
         xid = p["xid"]
         scan_errors: list = []
-        if p.get("document"):  # one of several copies was meant, and no other is touched
-            if not fmt.has_marker(self.backend.get_text(p["document"])[0] or "", xid):
-                raise PermanentApplyError(f"the document no longer contains exchange {xid}")
-            found = p["document"], None
-        else:
-            found = self._find_document_with_xid(xid, p.get("month"), scan_errors)
+        if p.get("document") and fmt.has_marker(self.backend.get_text(p["document"])[0] or "", xid):
+            found = p["document"], None  # an entry may stand in two; this one was meant
+        else:  # it was moved while the edit waited: then only the text he had before him is meant
+            found = self._find_with_text(xid, p.get("month"), scan_errors, fits=p.get("base"))
         if found is None:
             if scan_errors:  # storage trouble during the scan: may succeed later
                 raise CorpusError(
                     f"no corpus document contains exchange {xid} (scan incomplete)"
                 ) from scan_errors[0]
             raise PermanentApplyError(f"no corpus document contains exchange {xid}")
-        target, day = found
+        target = found[0]
         self.journal.mark_dirty(target)
 
         def mutate(current: Optional[str]) -> Tuple[Optional[str], bool]:
