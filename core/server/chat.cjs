@@ -428,6 +428,54 @@ function createChatHandler({
     catch { /* logging never breaks a chat */ }
   }
 
+  // #1422: asked once, only when the companion fails while generating: is the model it is set to
+  // use one the local engine serves at all? (#1065: its configured name need not be a router id.)
+  // Diary turns are local-only by construction: this branch returns before any routing, cloud
+  // provider or sensitivity check, and the diagnosis reads only the companion and the local manager.
+  async function diagnoseDiaryModel() {
+    const healthUrl = `${DIARY_BASE}/api/health`;
+    const health = await fetch(healthUrl, { headers: diaryHeaders('GET', healthUrl), signal: AbortSignal.timeout(3000) });
+    if (!health.ok) return null;
+    const reported = await require('./http.cjs').readCappedJson(health, 64 * 1024);
+    const model = String(reported?.model || '');
+    // `model_source` says how the companion chose it. Only a name taken as configured (or unchecked)
+    // can be a name the engine does not serve; an unreachable engine or one serving no chat model is
+    // a model failure, and a model it picked from the served list is served by definition.
+    const source = reported?.model_source;
+    if (!model || model === 'default' || (source !== undefined && source !== 'configured' && source !== 'unverified')) return null;
+    if (typeof modelManager?.listModels !== 'function') return null;
+    // The manager's full served list, not modelsInstalled(): that hides `-long` profiles and hash-ID rows,
+    // which are served names too.
+    let timer;
+    const listed = await Promise.race([modelManager.listModels(), new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('timeout')), 4000); })]).finally(() => clearTimeout(timer));
+    const rows = listed?.ok && Array.isArray(listed.body?.data) ? listed.body.data : null;
+    if (!rows || !rows.length) return null;
+    const names = new Set(rows.flatMap((m) => [m.id, m.model_name].filter((x) => typeof x === 'string' && x)));
+    return names.size && !names.has(model) ? { code: 'modelNotServed', model } : null;
+  }
+  const diaryTalk = require('./diary-talk.cjs').createDiaryTalk();
+  /** A POST to the Diary service as the account in scope; the storage secret goes along only when it asks for it (428). */
+  function diaryTalkCall(route, payload, { signal } = {}) {
+    const url = `${DIARY_BASE}${route}`;
+    const sent = JSON.stringify(payload);
+    const limit = AbortSignal.timeout(route.endsWith('/answer') ? 16 * 60_000 : 5 * 60_000);
+    const send = (secret) => fetch(url, { method: 'POST', headers: diaryHeaders('POST', url, { secret, body: sent }), body: sent, redirect: 'error', signal: signal ? AbortSignal.any([signal, limit]) : limit });
+    return typeof diaryStorageRetry === 'function' ? diaryStorageRetry(send) : send(true);
+  }
+  async function handleDiaryTalk(req, res, body, authn) {
+    // A person's own signed-in browser session only: no device, service or shared token, whoever holds it.
+    if (!authn?.user || !authn.session || authn.legacy || require('./rust-chat-turn.cjs').relayedService(req)) return jsonOut(res, 403, { error: 'The Diary talk is for a signed-in person.' });
+    if (!authService.diaryEnabled(authn.user.id)) return jsonOut(res, 404, { error: 'Diary add-on is disabled' });
+    return diaryTalk.handle({ res, body, dir: currentWorkspace().dir, json: jsonOut, call: diaryTalkCall, diagnose: diagnoseDiaryModel,
+      wire: require('./rust-chat-wire.cjs').createWire(res, require('./rust-chat-turn.cjs').relayedWire(req)),
+      probe: async () => {
+        const url = `${DIARY_BASE}/api/health`;
+        const health = await fetch(url, { headers: diaryHeaders('GET', url), signal: AbortSignal.timeout(3000) }).catch(() => null);
+        if (!health?.ok) throw Object.assign(new Error('The Diary service does not answer.'), { status: 503, code: 'companionAway' });
+        return (await require('./http.cjs').readCappedJson(health, 64 * 1024))?.words_first === 1;
+      } });
+  }
+
   async function handleChatInner(req, res, body, authn, preparation, execution = {}, verifiedConstitution = null) {
     // Read (and its header removed) before anything else, so no later code sees the front's secret.
     const handoff = !!nativeHandoff?.requested?.(req);
@@ -449,6 +497,8 @@ function createChatHandler({
     const { spaceId, message, history } = body || {};
     if (spaceId !== undefined && spaceId !== null && typeof spaceId !== 'string') return json(res, 400, { error: 'spaceId must be a string' });
     const diarySpace = require('./diary-scope.cjs').isDiarySpace(spaceId);
+    // The Diary as a conversation (diary-talk.cjs): before anything a turn is prepared with, for his words wait for none of it.
+    if (spaceId === 'diary' && body.save !== undefined) return handleDiaryTalk(req, res, body, authn);
     try { recordChatPath({ path: 'node', diary: spaceId === 'diary' || spaceId === 'diary-extras', compact: body?.compactOnly === true }); } catch { /* never fails a turn */ }
     if (spaceId === 'diary-extras') {
       if (body.extrasEnabled !== true) return json(res, 400, { error: 'Extra attachments and tools are off' });
@@ -857,34 +907,9 @@ function createChatHandler({
       const diaryBody = JSON.stringify({stream:true, diary_events:true, messages:msgs,
           session_id:body.sessionId, entryTime:body.entryTime, entryDay:body.entryDay,
           extrasEnabled:body.extrasEnabled === true, extraContext:diaryExtras.reference(body)});
-      // #1422: asked once, only when the companion fails while generating: is the model it is set to
-      // use one the local engine serves at all? (#1065: its configured name need not be a router id.)
-      // Diary turns are local-only by construction: this branch returns before any routing, cloud
-      // provider or sensitivity check, and the diagnosis reads only the companion and the local manager.
-      const diagnose = async () => {
-        const healthUrl = `${DIARY_BASE}/api/health`;
-        const health = await fetch(healthUrl, { headers: diaryHeaders('GET', healthUrl), signal: AbortSignal.timeout(3000) });
-        if (!health.ok) return null;
-        const reported = await require('./http.cjs').readCappedJson(health, 64 * 1024);
-        const model = String(reported?.model || '');
-        // `model_source` says how the companion chose it. Only a name taken as configured (or unchecked)
-        // can be a name the engine does not serve; an unreachable engine or one serving no chat model is
-        // a model failure, and a model it picked from the served list is served by definition.
-        const source = reported?.model_source;
-        if (!model || model === 'default' || (source !== undefined && source !== 'configured' && source !== 'unverified')) return null;
-        if (typeof modelManager?.listModels !== 'function') return null;
-        // The manager's full served list, not modelsInstalled(): that hides `-long` profiles and hash-ID rows,
-        // which are served names too.
-        let timer;
-        const listed = await Promise.race([modelManager.listModels(), new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('timeout')), 4000); })]).finally(() => clearTimeout(timer));
-        const rows = listed?.ok && Array.isArray(listed.body?.data) ? listed.body.data : null;
-        if (!rows || !rows.length) return null;
-        const names = new Set(rows.flatMap((m) => [m.id, m.model_name].filter((x) => typeof x === 'string' && x)));
-        return names.size && !names.has(model) ? { code: 'modelNotServed', model } : null;
-      };
       return require('./diary-stream.cjs').proxyDiaryStream(res, diaryUrl, {
         method: 'POST', headers: (secret) => diaryHeaders('POST', diaryUrl, { secret, body: diaryBody }), body: diaryBody
-      }, {job,diagnose,withStorageCredential:diaryStorageRetry,wire:eventWire});
+      }, {job,diagnose:diagnoseDiaryModel,withStorageCredential:diaryStorageRetry,wire:eventWire});
     }
 
     // ── Ordinary space / project chat: routed via the project's provider ──
@@ -3508,7 +3533,7 @@ function createChatHandler({
     res.end();
   }
 
-  return { handleChat, handleChatInner };
+  return { handleChat, handleChatInner, resumeDiaryNotes: () => diaryTalk.resumeNotes(currentWorkspace().dir, diaryTalkCall) };
 }
 
 module.exports = { CHAT_MOVE_ENFORCEMENT_MARKER, createChatHandler, normalizeReplayHistory, withIdleLimit, CODE_ROUTE_NOTE, FAILED_REPLY_TOOLS_NOTE };

@@ -48,13 +48,13 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 from starlette.datastructures import Headers
-from .streaming import MODEL_TIMEOUT_TEXT, describe_failure, exchange_stream
+from .streaming import MODEL_TIMEOUT_TEXT, CallerLeft, describe_failure, exchange_stream
 from pydantic import BaseModel
 
 from . import corpus as fmt
 from .corpus_write_native import NativeWriteUnavailable
 from .config import load_config
-from .context import ContextAssembler, completed_exchanges
+from .context import OWN_SYSTEM_PROMPT, ContextAssembler, completed_exchanges
 from .temporal_native import TemporalUnavailable, UNAVAILABLE_TEXT as TEMPORAL_UNAVAILABLE_TEXT
 from .deadline import ExchangeBudget, ExchangeTimeout
 from . import corpus_store
@@ -165,6 +165,9 @@ class AppState:
         self.assembler = ContextAssembler(self.store, self.retrieval, cfg)
         templates_path = Path(__file__).resolve().parent.parent / "config" / "prompts" / "logging.md"
         templates = yaml.safe_load(templates_path.read_text(encoding="utf-8"))
+        # The Diary as a conversation (words first): its own voice and its own note, beside the old way's.
+        self.talk_prompt = templates_path.with_name("talk.md").read_text(encoding="utf-8")
+        templates["talk_summary"] = templates_path.with_name("talk-note.md").read_text(encoding="utf-8")
         self.pipeline = LoggingPipeline(self.store, self.llm_main, self.llm_aux, templates)
         self.recover_lock = threading.Lock()
         self.recovered = True
@@ -1192,27 +1195,21 @@ def _replayable_history(messages) -> list:
     return pairs
 
 
-def _run_exchange(st: AppState, message: str, session_id: str, tenant_id: str = "legacy", entry_time=None, entry_day=None, background=True, extra_context="", emit=None, retrieval_trace=False) -> dict:
-    """One full exchange: context build -> main model -> strip marker -> log -> return payload."""
-    st.store.require_write_transform()
-    if emit:
-        emit({"type": "status", "text": "Reading diary entries and memory…"})
-    _reindex_dirty(st)
-    sess = _session(session_id, tenant_id)
-    now = entry_time or datetime.now()
-    day = entry_day or now.date()
-    # Opt-in gate tracing (retrieval_trace.py): a per-call collector, returned only to this caller.
-    trace = RetrievalTrace() if retrieval_trace else None
+def _companion_answer(st: AppState, message: str, history: list, tenant_id, day, extra_context, emit, trace, talk=False):
+    """The companion's answer to `message`: the context build, the model call and the checks of what came
+    back. Nothing is saved. Returns (visible, truncated, trace, budget); raises when there is no answer.
+    `talk`: the Diary as a conversation, answered by this process so that every word is sent as it comes (the Rust
+    answer half keeps the last 128 characters back until the end)."""
     # R9 (DIARY_RUST_ANSWER=shadow; off by default: None): the inputs both sides build from.
-    snap = rust_answer.snapshot(st, sess["turns"])
-    turns = sess["turns"] if snap is None else snap.turns
+    snap = None if talk else rust_answer.snapshot(st, history)
+    turns = history if snap is None else snap.turns
     # #127: every companion answer is capped, and the deadline closes the model call it gives up on.
     cap = getattr(st, "max_answer_tokens", DEFAULT_MAX_ANSWER_TOKENS)
     # R9 (DIARY_RUST_ANSWER=on; off by default): the Rust process builds the context and answers
     # (streamed: its events reach `emit` as they come); Python saves below, as before. Anything it
     # does not take (rust_answer.Declined: nothing was sent to the model) is answered here by Python.
     answered, generating = None, False
-    if rust_answer.answering():
+    if not talk and rust_answer.answering():
         budget = ExchangeBudget()
         if emit:
             emit({"type": "status", "text": "Generating companion response…"})
@@ -1249,15 +1246,15 @@ def _run_exchange(st: AppState, message: str, session_id: str, tenant_id: str = 
         budget = ExchangeBudget()
         # R9: the Rust answer half builds the same context beside the model call; only the comparison's
         # outcome is logged. It is closed on every path, and finished before the save.
-        shadow = rust_answer.begin(st, str(tenant_id or "legacy").lower(), message, snap, day, extra_context,
-                                   messages, cap)
+        shadow = None if talk else rust_answer.begin(st, str(tenant_id or "legacy").lower(), message, snap, day,
+                                                     extra_context, messages, cap)
         try:
             if emit and not generating:
                 emit({"type": "status", "text": "Generating companion response…"})
             try:
                 if emit:
                     reply = budget.run(lambda gate, alive: st.llm_main.chat_stream(messages, gate, temperature=0.7, alive=alive,
-                                                                                    max_tokens=cap),
+                                                                                    max_tokens=cap, **({"flowing": True} if talk else {})),
                                        emit=emit, first_token=True)
                 else:
                     reply = budget.run(lambda gate, alive: st.llm_main.chat(messages, temperature=0.7, max_tokens=cap, alive=alive))
@@ -1284,6 +1281,22 @@ def _run_exchange(st: AppState, message: str, session_id: str, tenant_id: str = 
             rust_answer.close(shadow)
             raise
         rust_answer.finish(shadow)  # the comparison must not read the corpus after this save
+    return visible, truncated, trace, budget
+
+
+def _run_exchange(st: AppState, message: str, session_id: str, tenant_id: str = "legacy", entry_time=None, entry_day=None, background=True, extra_context="", emit=None, retrieval_trace=False) -> dict:
+    """One full exchange: context build -> main model -> strip marker -> log -> return payload."""
+    st.store.require_write_transform()
+    if emit:
+        emit({"type": "status", "text": "Reading diary entries and memory…"})
+    _reindex_dirty(st)
+    sess = _session(session_id, tenant_id)
+    now = entry_time or datetime.now()
+    day = entry_day or now.date()
+    # Opt-in gate tracing (retrieval_trace.py): a per-call collector, returned only to this caller.
+    trace = RetrievalTrace() if retrieval_trace else None
+    visible, truncated, trace, budget = _companion_answer(st, message, sess["turns"], tenant_id, day,
+                                                          extra_context, emit, trace)
     outcome = st.pipeline.log_exchange(user_message=message, assistant_message=visible, now=now, day=day, budget=budget, **({"progress": emit} if emit else {}))
 
     # #1505: remember only an answered exchange that was saved (or deliberately skipped by the
@@ -1515,6 +1528,129 @@ def api_entries_append(body: dict, request: Request) -> JSONResponse:
         return JSONResponse({"ok": True, "queued": True, "xid": xid, "day": day.isoformat(), "document": document}, status_code=202)
     threading.Thread(target=_reindex_today, args=(st, day), daemon=True).start()
     return JSONResponse({"ok": True, "queued": False, "xid": xid, "day": day.isoformat(), "document": document})
+
+
+# ---------------- words first (the Diary as a conversation) ----------------
+#
+# Three steps the caller runs in this order, each safe to repeat with the same id:
+#   words    the person's message goes into the day's file, word for word, before any model is asked
+#   answer   the companion's answer, streamed; nothing is written
+#   summary  a short note of the answer goes under the words
+# No classifier and no log marker decides anything here. /v1/chat/completions is not touched by it.
+
+TALK_TEXT_MAX = 100_000
+_TALK_ID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
+
+
+def _talk_refusal(status: int, code: str, message: str, **extra) -> JSONResponse:
+    return JSONResponse({"error": message, "code": code, **extra}, status_code=status)
+
+
+def _talk_fields(body, text_key: str):
+    """(id, text, time, day) of a words-first step, or the refusal to send."""
+    xid, text = body.get("id"), body.get(text_key)
+    if not isinstance(xid, str) or not _TALK_ID_RE.fullmatch(xid):
+        return _talk_refusal(400, "invalid", "id must be a lowercase UUID v4")
+    if not isinstance(text, str) or not text.strip():
+        return _talk_refusal(400, "invalid", f"{text_key} is required")
+    if len(text) > TALK_TEXT_MAX:
+        return _talk_refusal(413, "tooLong", f"{text_key} is too long", max=TALK_TEXT_MAX)
+    now, day = entry_target(body)
+    return xid, text, now, day
+
+
+@app.post("/api/entries/words")
+def api_entries_words(body: dict, request: Request) -> JSONResponse:
+    """The person's message into the day's file, exactly as written, with no answer yet."""
+    if not check_auth(request):
+        return JSONResponse({"error": "unauthorized"}, status_code=401)
+    fields = _talk_fields(body, "text")
+    if isinstance(fields, JSONResponse):
+        return fields
+    xid, text, now, day = fields
+    st = _tenant_state(request)
+    try:
+        saved = st.store.save_words(xid, day, text, now=now)
+    except (CorpusError, NativeWriteUnavailable, OSError) as exc:
+        log.error("words not saved: %s", describe_failure(exc))
+        return _talk_refusal(503, "storageAway", "The Diary's storage did not take the words; nothing was saved.")
+    return JSONResponse({"ok": True, "xid": xid, **saved},
+                        status_code=202 if saved["queued"] else 200)
+
+
+@app.post("/api/entries/answer")
+async def api_entries_answer(request: Request):
+    """The companion's answer to a message whose words are saved already: an event stream, nothing written.
+    The caller's `history` is the conversation; this process's sessions are not read or changed. A caller
+    that goes away ends the model call."""
+    if not check_auth(request):
+        return JSONResponse({"error": "unauthorized"}, status_code=401)
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001
+        body = None
+    if not isinstance(body, dict):
+        return _talk_refusal(400, "invalid", "invalid request body")
+    fields = _talk_fields(body, "text")
+    if isinstance(fields, JSONResponse):
+        return fields
+    _, text, _, day = fields
+    tenant_id = request.headers.get("X-Cowork-User-ID", "legacy")
+    history = _replayable_history(body.get("history") if isinstance(body.get("history"), list) else [])
+    extra = optional_reference(body)
+    st = await run_in_threadpool(_tenant_state, request, recover=False)
+    left = threading.Event()
+
+    def work(emit):
+        def told(event):
+            if left.is_set():
+                raise CallerLeft()
+            emit(event)
+
+        _recover_state(st)
+        told({"type": "status", "text": "Reading diary entries and memory…"})
+        _reindex_dirty(st)
+        own = OWN_SYSTEM_PROMPT.set(st.talk_prompt)
+        try:
+            visible, truncated, _, _ = _companion_answer(st, text.strip(), history, tenant_id, day, extra, told, None, talk=True)
+        finally:
+            OWN_SYSTEM_PROMPT.reset(own)
+        return {"reply": visible, "truncated": truncated}
+
+    return exchange_stream(work, on_closed=left.set)
+
+
+@app.post("/api/entries/summary")
+def api_entries_summary(body: dict, request: Request) -> JSONResponse:
+    """A short note of the companion's answer under the saved words. It fills an empty place only: what the
+    person wrote or changed there stays. A summary that fails leaves the entry as it is."""
+    if not check_auth(request):
+        return JSONResponse({"error": "unauthorized"}, status_code=401)
+    fields = _talk_fields(body, "answer")
+    if isinstance(fields, JSONResponse):
+        return fields
+    xid, answer, _, day = fields
+    base_hash = body.get("hash") if isinstance(body.get("hash"), str) else None
+    month = f"{day.year:04d}-{day.month:02d}"
+    st = _tenant_state(request)
+    try:
+        place = st.store.summary_place(xid, month)
+        if place is None:
+            return _talk_refusal(410, "entryGone", "The entry is no longer in the Diary.")
+        if not place["assistant"]:
+            note = st.pipeline.talk_summary(place["me"], answer)
+            place = st.store.add_summary(xid, note, month, base_hash)
+            if place is None:
+                return _talk_refusal(410, "entryGone", "The entry is no longer in the Diary.")
+    except (CorpusError, NativeWriteUnavailable, OSError) as exc:
+        log.error("summary not saved: %s", describe_failure(exc))
+        return _talk_refusal(503, "storageAway", "The Diary's storage did not take the summary.")
+    except Exception as exc:  # noqa: BLE001 - the model, its deadline, or an unusable note
+        log.error("summary not made: %s", describe_failure(exc))
+        return _talk_refusal(502, "summaryFailed", "No summary could be made.")
+    threading.Thread(target=_reindex_today, args=(st, day), daemon=True).start()
+    return JSONResponse({"ok": True, "xid": xid, "day": day.isoformat(), "text": place["assistant"],
+                         "hash": place["hash"], "edited": base_hash is not None and place["before"] != base_hash})
 
 
 @app.post("/api/entries/edit")
@@ -1976,6 +2112,8 @@ def api_health(request: Request) -> JSONResponse:
     payload: dict = {
         "ok": True,
         "auth_required": bool(get_state().auth_token),
+        # This service saves a message before it asks the model (/api/entries/words, answer, summary).
+        "words_first": 1,
     }
     payload.update(_health_model())
     if has_tenant:
@@ -2299,6 +2437,9 @@ WRITE_ENTRY_POINTS = {
     ("POST", "/api/entries/append"): "forwarded; store (log_exchange), _reindex_today thread",
     ("POST", "/api/entries/edit"): "forwarded; store (edit_exchange, _reindex_dirty)",
     ("POST", "/v1/chat/completions"): "store (log_exchange, maintain_index), _reindex_today thread",
+    ("POST", "/api/entries/words"): "store (save_words)",
+    ("POST", "/api/entries/answer"): "store (_reindex_dirty only; the answer writes nothing)",
+    ("POST", "/api/entries/summary"): "store (add_summary), _reindex_today thread",
     ("POST", "/api/workspace-ops"): "store + migration",
     ("POST", "/api/workspace-trash"): "store + migration",
     ("POST", "/api/workspace-import"): "store + migration; outbox drain under store",

@@ -177,6 +177,16 @@ class Journal:
         return self._conn.execute("SELECT 1 FROM journal WHERE kind='exchange' LIMIT 1").fetchone() is not None
 
     @synchronized
+    def exchange_day(self, xid: str) -> Optional[str]:
+        """The day (ISO) an exchange was first written for, waiting or written; None when this journal never had it."""
+        needle = '%"xid": ' + json.dumps(xid).replace("%", "") + "%"
+        for row in self._conn.execute("SELECT payload FROM journal WHERE kind='exchange' AND payload LIKE ? ORDER BY rowid", (needle,)):
+            payload = json.loads(row["payload"])
+            if payload.get("xid") == xid:
+                return payload.get("day")
+        return None
+
+    @synchronized
     def unapplied_exchange_edit(self, xid: str) -> Optional[JournalEntry]:
         """Newest unapplied exchange_edit journal entry for xid, if any.
 

@@ -17,7 +17,7 @@ from . import deadline as _deadline
 from . import corpus_write_native as native_write
 from .corpus_store import CorpusStore
 from .deadline import ExchangeBudget
-from .llm import LLMClient
+from .llm import LLMClient, strip_reasoning
 
 log = logging.getLogger(__name__)
 
@@ -104,6 +104,22 @@ class LoggingPipeline:
         except Exception as exc:  # noqa: BLE001 — summary failure must not drop the exchange
             log.error("summarizer failed (%s); logging verbatim assistant reply", exc)
             return assistant_message.strip()
+
+    def talk_summary(self, user_message: str, assistant_message: str, budget: Optional[ExchangeBudget] = None) -> str:
+        """The short note under the person's words. Unlike `summarize` it never falls back to the whole answer:
+        a call that fails, a cut note or an empty one is an error, and the caller says so."""
+        out = self._aux_call("talk_summary", THINKING_MODEL_HINT, budget=budget or ExchangeBudget(),
+                             user_message=user_message, assistant_message=assistant_message)
+        if getattr(out, "truncated", False):
+            raise RuntimeError("the note reached its length cap")
+        note, _ = LLMClient.strip_log_marker(strip_reasoning(out))
+        if note.startswith('"') and note.endswith('"') and len(note) >= 2:
+            note = note[1:-1].strip()
+        # What the model says decides nothing but this text, so a word like "skip" or something longer than what it
+        # is a note of is no note.
+        if not note or (len(note) < 12 and len(assistant_message) > 60) or len(note) > max(1200, len(assistant_message)):
+            raise RuntimeError("the note is not usable")
+        return note
 
     def maintain_index(self, user_message: str, assistant_summary: str, today: str, budget: Optional[ExchangeBudget] = None) -> bool:
         """Gate then edit INDEX.md standing sections. Returns True if INDEX.md changed."""

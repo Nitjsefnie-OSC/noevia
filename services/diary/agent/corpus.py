@@ -133,6 +133,12 @@ def render_exchange(me: str, claude: str, xid: str) -> str:
     )
 
 
+def render_words(text: str, xid: str) -> str:
+    """An entry that holds a message and no note yet. Nothing of the text is trimmed: what was typed is what stands
+    between the label and the blank line before the next one. Only lines that would read as structure are escaped."""
+    return f"**Me:** {escape_entry_text(text)}\n\n**Assistant:** \n\n<!-- xid:{xid} -->\n"
+
+
 def render_subsection_block(header: str, body: str) -> str:
     return f"### {header.strip()}\n\n{body.strip()}\n"
 
@@ -291,6 +297,34 @@ def exchange_text(text: Optional[str], xid: str) -> Optional[str]:
         return None
     lines, me_start, marker_idx = bounds
     return "\n".join(lines[me_start:marker_idx]).strip()
+
+
+def split_exchange(block: str) -> Tuple[str, str]:
+    """(the person's words, the note under them) of one block of exchange_text, as they stand in the file. Their own
+    lines that look like a label are escaped there, so the first label is the real one."""
+    lines = block.split("\n")
+    lines[0] = re.sub(r"^\*\*Me:\*\*[ \t]?", "", lines[0])
+    label = re.compile(r"^\*\*(?:Assistant|Claude):\*\*[ \t]?")
+    at = next((i for i, line in enumerate(lines) if label.match(line)), None)
+    if at is None:
+        return "\n".join(lines).strip(), ""
+    note = [label.sub("", lines[at])] + lines[at + 1:]
+    return "\n".join(lines[:at]).strip(), "\n".join(note).strip()
+
+
+def put_note(text: str, xid: str, note: str) -> Optional[str]:
+    """`note` under the words of one exchange. Not a character of the words or of anything else changes. The text as
+    it is when a note stands there already; None when the exchange is missing or malformed."""
+    bounds = _exchange_bounds(text, xid)
+    if bounds is None:
+        return None
+    lines, start, end = bounds
+    label = re.compile(r"^\*\*(?:Assistant|Claude):\*\*[ \t]?")
+    at = next((i for i in range(start + 1, end) if label.match(lines[i])), None)
+    if at is not None and "\n".join([label.sub("", lines[at])] + lines[at + 1:end]).strip():
+        return text
+    before = lines[:at] if at is not None else lines[:end] + ([] if lines[end - 1] == "" else [""])
+    return "\n".join(before + [f"**Assistant:** {escape_entry_text(note.strip())}", ""] + lines[end:])
 
 
 def replace_exchange_text(text: str, xid: str, new_me: str, new_claude: str) -> Optional[str]:

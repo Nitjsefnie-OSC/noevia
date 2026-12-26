@@ -31,7 +31,12 @@ def describe_failure(exc):
     return " <- ".join(chain)
 
 
-def exchange_stream(work):
+class CallerLeft(Exception):
+    """The one who asked has gone (or pressed Stop): the work ends, and with it the model call."""
+
+
+def exchange_stream(work, on_closed=None):
+    """`on_closed` is told when the reader has gone or the stream has ended."""
     events = queue.Queue(maxsize=256)
     closed = threading.Event()
 
@@ -51,6 +56,8 @@ def exchange_stream(work):
             result = work(emit)
             emit({"type": "diary", **result})
             emit({"type": "done"})
+        except CallerLeft:
+            log.info("Diary answer ended: the caller left")
         except TemporalUnavailable:
             emit({"type": "error", "code": "contextUnavailable", "saved": False,
                   "text": TEMPORAL_UNAVAILABLE_TEXT})
@@ -95,6 +102,8 @@ def exchange_stream(work):
             # The journaled operation can finish after a disconnect. Never retry
             # it implicitly; discard further UI events rather than block saving.
             closed.set()
+            if on_closed is not None:
+                on_closed()
 
     return StreamingResponse(stream(), media_type="text/event-stream", headers={
         "Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no",

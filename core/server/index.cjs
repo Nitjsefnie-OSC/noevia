@@ -990,7 +990,7 @@ afterNativeReady(() => { for (const f of features.describe()) {
 // #778: one decision layer for the sensitivity check, rebuilt only when the backend changes.
 let sensitivityBackend = null, sensitivityDecisions = null;
 // ── Chat: the loop lives in chat.cjs; everything it needs is handed over here ──
-const { handleChat } = require('./chat.cjs').createChatHandler({
+const { handleChat, resumeDiaryNotes } = require('./chat.cjs').createChatHandler({
   dataDir: DATA_DIR,
   stepSupervision: chatStepSupervision,
   recordOutcome: (entry) => recordDecision('outcome', entry),
@@ -1635,6 +1635,13 @@ if (require.main === module) {
     // #2516: so is an auto-tune run when the front owns the runner (no Node auto-tuner is built then).
     // A GGUF that appears in the models folder becomes usable without anyone opening a page.
     folderSync?.start();
+    // The Diary as a conversation: the notes a restart left missing, a minute after the start, one account after the other.
+    setTimeout(async () => {
+      for (const { id } of authService.listUsers()) {
+        try { if (authService.diaryEnabled(id)) await diaryAsUser(id, resumeDiaryNotes); }
+        catch (error) { console.warn(`[diary] missing summaries were not looked for (${error?.code || error?.name || 'error'})`); }
+      }
+    }, 60_000).unref();
   });
   })().catch(() => { console.error('[startup] readiness or initialisation failed'); process.exitCode = 1; });
 }

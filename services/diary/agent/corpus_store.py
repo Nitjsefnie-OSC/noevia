@@ -672,19 +672,24 @@ class CorpusStore:
         claude_text: str,
         now: Optional[datetime] = None,
         xid: Optional[str] = None,
+        words_only: bool = False,
     ) -> str:
         """Durably record the intent to log an exchange, then apply it. Returns the xid.
 
         A caller-chosen ``xid`` makes a retried request idempotent: the applier skips a document
-        that already carries the marker, so a replay never logs the text twice.
+        that already carries the marker, so a replay never logs the text twice. ``words_only``: a message
+        without a note, kept to the last space (fmt.render_words); its caller has looked for the marker itself, or
+        cannot because the storage is away.
         """
         if xid is None:
             xid = str(uuid.uuid4())
-        else:
+        elif not words_only:
             existing, _ = self.backend.get_text(self.document_path(day))
             if existing is not None and fmt.has_marker(existing, xid):
                 return xid
-        if self._corpus_write_impl == "rust":
+        if words_only:
+            body, header_text = fmt.render_words(me_text, xid), fmt.render_subsection_header(now=now, topic=sub_header)[4:]
+        elif self._corpus_write_impl == "rust":
             prepared = native_write.transform(
                 "prepare_append", time_token=(now or datetime.now()).strftime("%H:%M"),
                 topic=sub_header, me=me_text, assistant=claude_text, xid=xid,
@@ -728,6 +733,85 @@ class CorpusStore:
                 "Diary exchange is pending; the save outcome is uncertain until journal replay"
             )
         return xid
+
+    def _waiting(self, xid: str) -> bool:
+        """Whether the exchange is still in the journal only."""
+        return any(e.kind == "exchange" and e.payload.get("xid") == xid for e in self.journal.unapplied(limit=-1))
+
+    @serialized
+    def save_words(self, xid: str, day: date, text: str, now: Optional[datetime] = None) -> dict:
+        """The person's message as an entry without a note yet: {"queued", "hash", "day"}. `queued`: it is safe in the
+        journal and goes into the file once the storage takes it (`hash` is None then). Written once per xid,
+        however often it is asked and also when the storage is away: day and time are those of the first time.
+        Raises when nothing was kept."""
+        first = self.journal.exchange_day(xid)
+        day = date.fromisoformat(first) if first else day
+        path = self.document_path(day)
+
+        def read() -> Optional[str]:
+            try:
+                return self.backend.get_text(path)[0]
+            except Exception as exc:  # noqa: BLE001 - away: the journal keeps the words
+                log.warning("the day's file cannot be read (%s)", type(exc).__name__)
+                return None
+
+        current = read()
+        if current is None or not fmt.has_marker(current, xid):
+            if not self._waiting(xid):
+                try:
+                    # Written on another day than the one it belongs to: the entry says when.
+                    when = now or datetime.now()
+                    added = "" if when.date() == day else f"Added {when.strftime('%B')} {when.day}, {when.year}"
+                    self.log_exchange(day=day, sub_header=added, me_text=text, claude_text="", now=now, xid=xid, words_only=True)
+                except native_write.NativeWriteUnavailable:
+                    if not self._waiting(xid):
+                        raise
+            if self._waiting(xid):
+                self.apply_pending(force=True)  # a person waits: not only when the pause after an outage is over
+            current = read()
+        if current is not None and fmt.has_marker(current, xid):
+            return {"queued": False, "hash": fmt.exchange_hash(current, xid), "day": day.isoformat()}
+        if self._waiting(xid):
+            return {"queued": True, "hash": None, "day": day.isoformat()}
+        raise CorpusError("The entry could not be saved")
+
+    @serialized
+    def summary_place(self, xid: str, month: str) -> Optional[dict]:
+        """What stands in the entry now: {"me", "assistant", "hash"}, or None when the entry is gone. Raises when
+        that cannot be told: the storage is away, or the words still wait in the journal."""
+        if self._waiting(xid) or self.journal.unapplied_exchange_edit(xid) is not None:
+            self.apply_pending(force=True)
+            if self._waiting(xid) or self.journal.unapplied_exchange_edit(xid) is not None:
+                raise CorpusError("The entry still waits for the storage")
+        errors: list = []
+        found = self._find_document_with_xid(xid, month, errors)
+        if found is None:
+            if errors:
+                raise CorpusError("The Diary could not be searched") from errors[0]
+            return None
+        current, _ = self.backend.get_text(found[0])
+        block = fmt.exchange_text(current, xid)
+        if block is None:
+            raise CorpusError("The entry is malformed")
+        me, assistant = fmt.split_exchange(block)
+        digest = fmt.exchange_hash(current, xid)
+        return {"me": me, "assistant": assistant, "hash": digest, "before": digest}
+
+    @serialized
+    def add_summary(self, xid: str, note: str, month: str, base_hash: Optional[str] = None) -> Optional[dict]:
+        """`note` under the words of an entry that has none, else what is there. The words are written back as they
+        stand in the file now, so an edit made meanwhile stays."""
+        place = self.summary_place(xid, month)
+        if place is None or place["assistant"]:
+            return place
+        # `note_only`: the applier leaves the words alone. A release that does not know it replays an ordinary edit.
+        jid = self.journal.enqueue("exchange_edit", {"xid": xid, "new_me": place["me"], "new_claude": note,
+                                                     "month": month, "note_only": True})
+        self.apply_pending(force=True)
+        if not self.journal.is_saved(jid):
+            raise CorpusError("The note could not be written yet")
+        after = self.summary_place(xid, month)
+        return after and {**after, "before": place["before"]}
 
     @serialized
     def import_exchange(
@@ -928,6 +1012,11 @@ class CorpusStore:
         def mutate(current: Optional[str]) -> Tuple[Optional[str], bool]:
             if current is None:
                 raise PermanentApplyError("The entry no longer exists")
+            if p.get("note_only"):
+                noted = fmt.put_note(current, xid, p["new_claude"])
+                if noted is None:
+                    raise PermanentApplyError("The entry cannot be edited safely: malformed or missing block")
+                return noted, noted != current
             if self._corpus_write_impl == "rust":
                 result = native_write.transform("apply_edit", current=current, xid=xid,
                                                 new_me=p["new_me"], new_assistant=p["new_claude"])

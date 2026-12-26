@@ -1,0 +1,72 @@
+"""Words first with the switches as they are live: DIARY_RUST_WRITES for the account (the real noevia-diary beside this
+process, one writer per tenant), DIARY_RUST_INDEX=on and DIARY_RUST_ANSWER=on. Made-up accounts and days, a made-up model."""
+import json
+import threading
+import uuid
+from datetime import datetime, timezone
+
+import agent.app as appmod
+from agent import rust_answer, rust_index, tenant_writer
+from agent.llm import LLMClient
+from tests.test_rust_forward import needs_server, world  # noqa: F401
+from tests.test_rust_forward_d5 import DAILY, Recorder, _writer_registry, needs_cw, request, writers  # noqa: F401
+from tests.test_words_first import ANSWER, NOTE, between, model, typed  # noqa: F401
+
+REAL_REINDEX_DIRTY = appmod._reindex_dirty
+
+
+@needs_server
+@needs_cw
+def test_words_answer_and_note_of_a_writer_account_with_every_live_switch(writers, model, monkeypatch):  # noqa: F811
+    client, start, _ = writers
+    monkeypatch.setenv("DIARY_RUST_ANSWER", "on")
+    monkeypatch.setenv("DIARY_RUST_INDEX", "on")
+    monkeypatch.setattr(appmod, "_reindex_dirty", REAL_REINDEX_DIRTY)
+    assert rust_answer.answering() and rust_index.wanted() and tenant_writer.is_writer(DAILY)
+    start()
+    assert request(client, DAILY, "GET", "/api/months", b"").status_code == 200
+    st = next(s for s in appmod._tenant_states.values() if getattr(s, "tenant_id", None) == DAILY)
+    for name in ("llm_main", "llm_aux"):
+        made_up = LLMClient(model.url, chat_model="made-up", embed_model="made-up", max_retries=1)
+        monkeypatch.setattr(st, name, made_up)
+        monkeypatch.setattr(st.pipeline, name, made_up)
+    day = datetime.now().astimezone().date()
+
+    def post(path, xid, **fields):
+        body = {"id": xid, "entryTime": datetime.now(timezone.utc).astimezone().isoformat(), "entryDay": day.isoformat(), **fields}
+        return request(client, DAILY, "POST", f"/api/entries/{path}", body)
+
+    def file():
+        return st.store.backend.get_text(st.store.document_path(day))[0] or ""
+
+    texts = ["today was good, I worked all day, but I forgot to eat.  ", "  ### and\n\n### more 🌊\n**Me:** x\n", "the third in a row"]
+    ids = []
+    for text in texts:
+        xid = str(uuid.uuid4())
+        r = post("words", xid, text=text)
+        assert (r.status_code, r.json()["queued"]) == (200, False), r.text
+        r = post("answer", xid, text=text, history=[])
+        events = [json.loads(line[6:]) for line in r.text.split("\n") if line.startswith("data: ")]
+        assert [e["reply"] for e in events if e["type"] == "diary"] == [ANSWER], events
+        r = post("summary", xid, answer=ANSWER)
+        assert r.json().get("text") == NOTE, r.text
+        ids.append(xid)
+    assert [typed(between(file(), x)) for x in ids] == texts and file().count(NOTE) == 3
+    # An edit is the Rust process's write; the note that comes after it goes under the edited words.
+    xid = str(uuid.uuid4())
+    base = post("words", xid, text="frist").json()["hash"]
+    Recorder.served.clear()
+    r = request(client, DAILY, "POST", "/api/entries/edit", {"xid": xid, "me": "first", "assistant": "", "month": day.isoformat()[:7], "base_hash": base})
+    assert r.status_code == 200, r.text
+    assert Recorder.served == [True], "the edit was served by the Rust process"
+    r = post("summary", xid, answer=ANSWER, hash=base)
+    assert (r.json()["text"], r.json()["edited"]) == (NOTE, True) and between(file(), xid) == "first"
+    # Both processes write the same account at once: nothing is lost, nothing stands twice.
+    many = [str(uuid.uuid4()) for _ in range(6)]
+    jobs = [threading.Thread(target=post, args=("words", x), kwargs={"text": f"at once {i}"}) for i, x in enumerate(many)]
+    jobs += [threading.Thread(target=request, args=(client, DAILY, "POST", "/api/entries/append", {
+        "text": f"appended {i}", "requestId": str(uuid.uuid4()), "entryTime": datetime.now(timezone.utc).astimezone().isoformat()})) for i in range(3)]
+    [t.start() for t in jobs], [t.join(60) for t in jobs]
+    text = file()
+    assert [text.count(f"at once {i}") for i in range(6)] == [1] * 6 and [text.count(f"appended {i}") for i in range(3)] == [1] * 3
+    assert st.journal.pending_count() == 0 and not tenant_writer.denials

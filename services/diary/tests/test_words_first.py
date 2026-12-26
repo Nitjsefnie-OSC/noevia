@@ -1,0 +1,582 @@
+"""The Diary as a conversation (/api/entries/words, /answer, /summary): the person's words are in the file before a
+model is asked, exactly as typed, whatever becomes of the answer. The whole service runs here with a made-up model
+server and a made-up Diary in a temporary folder; nothing but the model is stood in for."""
+import hashlib
+import io
+import json
+import re
+import threading
+import time
+import uuid
+import zipfile
+from datetime import datetime, timedelta, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import pytest
+from fastapi.testclient import TestClient
+
+import agent.app as appmod
+from agent import corpus as fmt
+from agent import deadline
+from agent.config import Config
+from agent.workspace_export import archive
+
+ANSWER = "Working all day and forgetting to eat: the work seems to have carried you past yourself."
+NOTE = "The companion noticed that the work carried you past your own hunger."
+
+
+class Model:
+    """A made-up model server. `answer` and `note` are what it says; a callable decides per request."""
+
+    def __init__(self):
+        self.answer, self.note = ANSWER, NOTE
+        self.asked, self.gone, self.pause = [], threading.Event(), None
+        outer = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def _json(self, body, status=200):
+                raw = json.dumps(body).encode()
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def do_GET(self):
+                self._json({"data": [{"id": "made-up", "status": {"value": "loaded"}}]})
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)))
+                if self.path.endswith("/embeddings"):
+                    texts = body["input"] if isinstance(body["input"], list) else [body["input"]]
+                    return self._json({"data": [{"index": i, "embedding": [b / 255 for b in hashlib.sha256(t.encode()).digest()] * 2}
+                                                for i, t in enumerate(texts)]})
+                summary = body["messages"][-1]["content"].startswith("A person wrote in their diary, and")
+                outer.asked.append(("note" if summary else "answer", body["messages"]))
+                said = outer.note if summary else outer.answer
+                if callable(said):
+                    said = said(body)
+                if isinstance(said, int):
+                    return self._json({"error": "made-up failure"}, said)
+                text, finish = said if isinstance(said, tuple) else (said, "stop")
+                if not body.get("stream"):
+                    return self._json({"choices": [{"message": {"content": text}, "finish_reason": finish}]})
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                try:
+                    for piece in re.findall(r".{1,12}", text, re.S):
+                        self.wfile.write(("data: " + json.dumps({"choices": [{"delta": {"content": piece}}]}) + "\n\n").encode())
+                        self.wfile.flush()
+                        if outer.pause:
+                            time.sleep(outer.pause)
+                    self.wfile.write(("data: " + json.dumps({"choices": [{"delta": {}, "finish_reason": finish}]}) + "\n\ndata: [DONE]\n\n").encode())
+                except OSError:
+                    outer.gone.set()
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server.daemon_threads = True
+        self.url = "http://127.0.0.1:%d/v1" % self.server.server_address[1]
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def kinds(self):
+        return [kind for kind, _ in self.asked]
+
+
+@pytest.fixture
+def model():
+    m = Model()
+    yield m
+    m.server.shutdown()
+    m.server.server_close()
+
+
+class Diary:
+    def __init__(self, client):
+        self.client = client
+
+    @property
+    def st(self):
+        return next(iter(appmod._tenant_states.values()), None) or appmod.get_state()
+
+    def body(self, key, text, xid, **extra):
+        return {"id": xid, key: text, "entryTime": datetime.now(timezone.utc).astimezone().isoformat(), **extra}
+
+    def words(self, text, xid=None, **extra):
+        xid = xid or str(uuid.uuid4())
+        return xid, self.client.post("/api/entries/words", json=self.body("text", text, xid, **extra))
+
+    def answer(self, text, xid, **extra):
+        r = self.client.post("/api/entries/answer", json=self.body("text", text, xid, **extra))
+        assert r.status_code == 200, r.text
+        return [json.loads(line[6:]) for line in r.text.split("\n") if line.startswith("data: ")]
+
+    def summary(self, xid, answer=ANSWER, **extra):
+        return self.client.post("/api/entries/summary", json=self.body("answer", answer, xid, **extra))
+
+    def path(self, day=None):
+        return self.st.store.document_path(day or datetime.now().astimezone().date())
+
+    def file(self, day=None):
+        return self.st.store.backend.get_text(self.path(day))[0] or ""
+
+    def month(self):
+        """What the page reads: /api/diary/today?month= is this route's `log`."""
+        return self.client.get("/api/day", params={"month": datetime.now().astimezone().strftime("%Y-%m")}).json()["log"]
+
+
+@pytest.fixture
+def diary(tmp_path, monkeypatch, model):
+    cfg = Config({
+        "corpus": {"backend": "local", "root": "", "monthly_prefix": "", "entry_layout": "daily", "entries_prefix": "Entries",
+                   "index_enabled": False, "month_file_template": "{year}-{month02}.md", "index_file": "INDEX.md",
+                   "local": {"root": str(tmp_path / "diary")}},
+        "retrieval": {"db_path": str(tmp_path / "state" / "index.db")},
+        "llm": {"base_url": model.url, "chat_model": "made-up", "embed_model": "made-up", "max_retries": 1,
+                "aux": {"base_url": model.url, "model": "made-up"}},
+        "ui": {},
+    })
+    (tmp_path / "state").mkdir()
+    monkeypatch.setattr(appmod, "_base_cfg", cfg)
+    monkeypatch.setenv("DIARY_LEGACY_USER_ID", "22222222-2222-4222-8222-222222222222")
+    appmod.SESSIONS.clear()
+    state = appmod.AppState(cfg)
+    monkeypatch.setattr(appmod, "_state", state)
+    monkeypatch.setattr(appmod, "_tenant_states", type(appmod._tenant_states)())
+    monkeypatch.setattr(appmod, "_deleted_tenants", {})
+    monkeypatch.setattr(deadline, "RETRY_BACKOFF_S", 0.01, raising=False)
+    yield Diary(TestClient(appmod.app))
+    until(lambda: not [t for t in threading.enumerate() if t.name == "words-first-reindex"])
+    for one in (state, *appmod._tenant_states.values()):
+        appmod._close_state(one)
+
+
+def until(done, seconds=5.0):
+    end = time.monotonic() + seconds
+    while not done():
+        assert time.monotonic() < end, "waited too long"
+        time.sleep(0.02)
+
+
+def between(text, xid):
+    """The words of an entry as they stand in a file: from the label to the blank line before the next label."""
+    head = text[:text.index(f"<!-- xid:{xid} -->")]
+    start = head.rindex("**Me:** ") + len("**Me:** ")
+    return head[start:head.rindex("\n\n**Assistant:**")]
+
+
+def typed(kept):
+    """What the page does to show an entry (SHAPES.md, "Reading his words back")."""
+    kept = kept.replace("<\\!--", "<!--")
+    out = []
+    for i, line in enumerate(re.split(r"(?<=\n)", kept)):
+        if i:
+            line = re.sub(r"^\\(#{1,6}(?=[ \t\r\n]|$))", r"\1", line)
+        out.append(re.sub(r"^\\\*\\\*((?:Me|Assistant|Claude):\*\*)", r"**\1", line))
+    return "".join(out)
+
+
+TEXTS = {
+    "his own example": "today was good, I worked all day, but I forgot to eat.",
+    "typos": "teh day wsa  long,, i dont konw",
+    "line breaks": "first line\nsecond line\nthird",
+    "blank lines inside": "morning\n\n\nevening",
+    "an emoji": "walked by the river 🌊👨‍👩‍👧 then home",
+    "a heading": "notes\n### not a heading of the file\n# nor this\n####### seven",
+    "a heading first": "### first thing",
+    "labels": "she wrote\n**Me:** hello\n**Assistant:** hi\nand that was it",
+    "a label first": "**Assistant:** is what the label says",
+    "a marker": "see <!-- xid:11111111-1111-4111-8111-111111111111 --> there\n<!--\nxid:abc -->",
+    "a day heading": "## Monday, September 1, 2026\nfake day",
+    "spaces at line ends": "one  \ntwo\t\nthree   ",
+    "spaces at the end": "that is all   ",
+    "line breaks at the end": "that is all\n\n\n",
+    "spaces at the start": "   indented",
+    "a line break at the start": "\nlate start",
+    "windows line breaks": "one\r\ntwo\r\n",
+    "the old log marker": "I mean it\n[LOG: skip]",
+    "html and markdown": "<b>loud</b> *soft* `code` | a | b |\n> quote\n---\n- list",
+    "a thousand words in many paragraphs": "\n\n".join(f"Paragraph {i}: " + "so I went on and on about it, damn, " * 5 + "\n\nok." for i in range(26)),
+    "other scripts": "أكلت متأخراً\n今日はよく働いた",
+    "a no-break space and a line separator": "a\u00a0b\u2028c",
+}
+
+
+@pytest.mark.parametrize("text", TEXTS.values(), ids=TEXTS.keys())
+def test_words_stand_in_the_file_and_come_back_exactly_as_typed(diary, text):
+    xid, r = diary.words(text)
+    assert (r.status_code, r.json()["queued"]) == (200, False), r.text
+    for where in (diary.file(), diary.month()):
+        assert typed(between(where, xid)) == text
+    # And they stay so when the note comes, and when it comes twice.
+    before = between(diary.file(), xid)
+    for _ in range(2):
+        r = diary.summary(xid)
+        assert (r.status_code, r.json()["text"]) == (200, NOTE), r.text
+    for where in (diary.file(), diary.month()):
+        assert between(where, xid) == before and typed(between(where, xid)) == text
+        assert where.count(NOTE) == 1
+    days = fmt.parse_diary(diary.file())
+    entries = [e for d in days for s in d.subsections for e in s.exchanges]
+    assert [(e.xid, e.claude) for e in entries] == [(xid, NOTE)], "one entry, whatever the text holds"
+
+
+def test_the_words_are_in_the_file_before_the_model_is_asked(diary, model):
+    xid, r = diary.words("before anything else")
+    assert r.status_code == 200 and not model.asked
+    seen, long = [], ANSWER * 12
+    model.answer = lambda body: (seen.append(diary.file()), long)[1]
+    events = diary.answer("before anything else", xid)
+    assert "before anything else" in seen[0]
+    assert "".join(e["text"] for e in events if e["type"] == "delta") and [e for e in events if e["type"] == "answer"][-1]["text"] == long
+    assert events[-1]["type"] == "done" and events[-2]["reply"] == long
+    assert ANSWER not in diary.file(), "the answer itself is never written"
+
+
+@pytest.mark.parametrize("said, reason", [(500, None), ("", "empty_answer"), (("", "length"), "length_cap"), ("\n[LOG: skip]", "empty_answer")])
+def test_no_answer_leaves_the_words_alone(diary, model, said, reason):
+    xid, _ = diary.words("still here")
+    before = diary.file()
+    model.answer = said
+    events = diary.answer("still here", xid)
+    failure = [e for e in events if e["type"] == "error"]
+    assert len(failure) == 1 and failure[0].get("reason") == reason, events
+    assert not [e for e in events if e["type"] == "diary"] and diary.file() == before
+    model.answer = ANSWER
+    assert diary.answer("still here", xid)[-1]["type"] == "done" and diary.file() == before
+
+
+def test_a_model_that_never_speaks_is_given_up_and_the_words_stay(diary, model, monkeypatch):
+    monkeypatch.setattr(deadline, "FIRST_TOKEN_DEADLINE_S", 0.3)
+    xid, _ = diary.words("still here")
+    held = threading.Event()
+    model.answer = lambda body: (held.wait(3), ANSWER)[1]
+    events = diary.answer("still here", xid)
+    held.set()
+    assert [e.get("reason") for e in events if e["type"] == "error"] == ["chat_timeout"]
+    assert "still here" in diary.file()
+
+
+def test_an_answer_cut_at_the_cap_is_kept_and_says_so(diary, model):
+    xid, _ = diary.words("a long day")
+    model.answer = (ANSWER, "length")
+    done = [e for e in diary.answer("a long day", xid) if e["type"] == "diary"][0]
+    assert (done["reply"], done["truncated"]) == (ANSWER, True)
+
+
+def test_two_sentences_flow_word_by_word_and_a_marker_never_shows(diary, model):
+    model.answer, model.pause = "You were tired. Rest is not a reward [as you once wrote].\n[LOG: ok]", 0.02
+    xid, _ = diary.words("so tired")
+    events = diary.answer("so tired", xid)
+    said = [e["text"] for e in events if e["type"] == "delta"]
+    whole = "You were tired. Rest is not a reward [as you once wrote]."
+    assert len(said) >= 4 and said[0].startswith("You were") and "".join(said) == whole, said
+    assert [e["reply"] for e in events if e["type"] == "diary"] == [whole]
+
+
+def test_the_log_marker_is_taken_out_and_never_obeyed(diary, model):
+    xid, _ = diary.words("nothing substantive")
+    model.answer = ANSWER + "\n[LOG: skip]"
+    assert [e["reply"] for e in diary.answer("nothing substantive", xid) if e["type"] == "diary"] == [ANSWER]
+    assert diary.summary(xid).status_code == 200 and NOTE in diary.file()
+    assert model.kinds() == ["answer", "note"], "no classifier"
+
+
+@pytest.mark.parametrize("said", [500, "", ("A note that stops mid-sen", "length"), '""'])
+def test_a_note_that_fails_leaves_the_entry_as_it_is_and_can_be_made_later(diary, model, said):
+    xid, _ = diary.words("the words")
+    before = diary.file()
+    model.note = said
+    r = diary.summary(xid)
+    assert (r.status_code, r.json()["code"]) == (502, "summaryFailed") and diary.file() == before
+    model.note = NOTE
+    assert diary.summary(xid).json()["text"] == NOTE
+    assert "the words" in diary.file() and diary.file().count("<!-- xid:") == 1
+
+
+def test_the_same_id_again_never_writes_twice_also_side_by_side(diary):
+    xid, first = diary.words("once")
+    assert diary.words("once", xid)[1].json() == first.json()
+    other = str(uuid.uuid4())
+    got = []
+    threads = [threading.Thread(target=lambda: got.append(diary.words("from two devices", other)[1].status_code)) for _ in range(4)]
+    [t.start() for t in threads], [t.join() for t in threads]
+    assert got == [200] * 4
+    assert diary.file().count("**Me:** once") == 1 and diary.file().count("from two devices") == 1
+    threads = [threading.Thread(target=lambda: diary.summary(other)) for _ in range(4)]
+    [t.start() for t in threads], [t.join() for t in threads]
+    assert diary.file().count(NOTE) == 1
+
+
+def test_two_messages_in_the_same_second_are_two_entries_in_their_order(diary):
+    now = datetime.now(timezone.utc).astimezone().isoformat()
+    ids = [diary.words(f"message {i}", entryTime=now)[0] for i in range(3)]
+    text = diary.file()
+    assert [text.index(f"xid:{x}") for x in ids] == sorted(text.index(f"xid:{x}") for x in ids)
+    diary.summary(ids[1])
+    assert [between(diary.file(), x) for x in ids] == ["message 0", "message 1", "message 2"]
+    assert diary.file().index(NOTE) < diary.file().index(ids[1]) and diary.file().index(NOTE) > diary.file().index(ids[0])
+
+
+def test_an_edit_made_meanwhile_wins_and_the_note_goes_under_it(diary):
+    xid, r = diary.words("frist version")
+    edit = diary.client.post("/api/entries/edit", json={"xid": xid, "me": "first version", "assistant": ""})
+    assert edit.status_code == 200, edit.text
+    r = diary.summary(xid, hash=r.json()["hash"])
+    assert (r.json()["text"], r.json()["edited"]) == (NOTE, True)
+    assert "first version" in diary.file() and "frist" not in diary.file() and NOTE in diary.file()
+
+
+def test_what_the_person_wrote_in_the_notes_place_stays(diary, model):
+    xid, _ = diary.words("mine")
+    diary.client.post("/api/entries/edit", json={"xid": xid, "me": "mine", "assistant": "my own note"})
+    r = diary.summary(xid)
+    assert (r.status_code, r.json()["text"]) == (200, "my own note") and NOTE not in diary.file()
+    assert model.kinds() == [], "no model is asked for a place that is taken"
+
+
+def test_a_deleted_entry_does_not_come_back(diary):
+    xid, _ = diary.words("gone soon")
+    backend = diary.st.store.backend
+    _, etag = backend.get_text(diary.path())
+    assert backend.put(diary.path(), b"## a day\n", if_match=etag)[0]
+    r = diary.summary(xid)
+    assert (r.status_code, r.json()["code"]) == (410, "entryGone") and "gone soon" not in diary.file()
+
+
+def test_the_storage_away_keeps_the_words_and_writes_them_once_when_it_is_back(diary, monkeypatch):
+    diary.words("an earlier one")
+    backend = diary.st.store.backend
+    get, put = backend.get_text, backend.put
+    from agent.dedicated_storage import StorageUnavailable
+
+    def away(*a, **k):
+        raise StorageUnavailable("made-up outage")
+    monkeypatch.setattr(backend, "get_text", away)
+    monkeypatch.setattr(backend, "put", away)
+    xid, r = diary.words("written while it was away")
+    assert (r.status_code, r.json()["queued"]) == (202, True), r.text
+    assert diary.words("written while it was away", xid)[1].status_code == 202
+    assert diary.summary(xid).json()["code"] == "storageAway"
+    monkeypatch.setattr(backend, "get_text", get)
+    monkeypatch.setattr(backend, "put", put)
+    assert diary.st.journal.pending_count() == 1, "kept once"
+    diary.st.store.apply_pending(force=True)
+    assert diary.words("written while it was away", xid)[1].json()["queued"] is False
+    assert diary.file().count("written while it was away") == 1 and diary.summary(xid).status_code == 200
+
+
+def test_words_that_nothing_can_keep_are_an_error_and_not_a_success(diary, monkeypatch):
+    diary.client.get("/api/months")
+
+    def full(*a, **k):
+        raise OSError("made-up: disk full")
+    monkeypatch.setattr(diary.st.journal, "enqueue", full)
+    r = diary.words("lost?")[1]
+    assert (r.status_code, r.json()["code"]) == (503, "storageAway") and "lost?" not in diary.file()
+
+
+def test_a_service_killed_between_two_steps_goes_on_where_it_was(diary, monkeypatch):
+    """The journal holds each step before the file does: what a new process finds is replayed once."""
+    diary.client.get("/api/months")
+    store = diary.st.store
+    apply = store.apply_pending
+    monkeypatch.setattr(store, "apply_pending", lambda *a, **k: 0)
+    xid, r = diary.words("then the power went")
+    assert r.status_code == 202 and "then the power went" not in diary.file()
+    monkeypatch.setattr(store, "apply_pending", apply)
+    store.apply_pending()
+    assert diary.file().count("then the power went") == 1
+    monkeypatch.setattr(store, "apply_pending", lambda *a, **k: 0)
+    assert diary.summary(xid).json()["code"] == "storageAway" and NOTE not in diary.file()
+    monkeypatch.setattr(store, "apply_pending", apply)
+    assert diary.summary(xid).json()["text"] == NOTE
+    assert diary.file().count(NOTE) == 1 and diary.file().count("<!-- xid:") == 1
+
+
+def test_the_note_step_replayed_by_an_older_release_is_an_ordinary_edit(diary):
+    xid, _ = diary.words("words with an end  ")
+    place = diary.st.store.summary_place(xid, datetime.now().astimezone().strftime("%Y-%m"))
+    row = {"xid": xid, "new_me": place["me"], "new_claude": NOTE}  # without `note_only`, as an older release reads it
+    diary.st.journal.enqueue("exchange_edit", row)
+    diary.st.store.apply_pending()
+    assert "**Me:** words with an end\n\n**Assistant:** " + NOTE in diary.file()
+
+
+def test_an_older_day_takes_the_words_with_the_present_time(diary):
+    day = (datetime.now().astimezone() - timedelta(days=9)).date()
+    xid, r = diary.words("thinking back", entryDay=day.isoformat())
+    assert r.json()["day"] == day.isoformat()
+    text = diary.file(day)
+    assert fmt.canonical_day_header(day) in text and "thinking back" in text and "thinking back" not in diary.file()
+    now = datetime.now().astimezone()
+    assert re.search(rf"^### {now:%H}:\d\d — Added {now:%B} {now.day}, {now.year}$", text, re.M), text
+    section = fmt.parse_diary(text)[0].subsections[0]
+    assert section.time.startswith(f"{now:%H}:") and section.topic == f"Added {now:%B} {now.day}, {now.year}"
+    assert diary.summary(xid, entryDay=day.isoformat()).status_code == 200 and NOTE in diary.file(day)
+    tomorrow = (datetime.now().astimezone() + timedelta(days=1)).date().isoformat()
+    assert diary.words("too early", entryDay=tomorrow)[1].status_code == 400
+
+
+OLD_DAY = """## {head}
+
+### Morning
+
+**Me:** slept badly again, whatever
+
+and one more line
+
+**Claude:** The bad night explains the short temper better than the argument does.
+
+### Evening
+
+**Me:** ok.
+
+**Claude:** Nothing more was needed.
+
+### Evening
+
+**Me:** cant sleep\u00a0again  
+
+**Claude:** Twice in one day is a pattern worth a note.
+"""
+
+
+def test_an_old_day_with_parts_of_the_day_and_the_old_label_is_read_and_continued_and_stays_byte_for_byte(diary):
+    now = datetime.now().astimezone()
+    day = (now - timedelta(days=100)).date()
+    old = OLD_DAY.replace("{head}", fmt.canonical_day_header(day)[3:])
+    diary.client.get("/api/months")
+    backend, path = diary.st.store.backend, diary.path(day)
+    assert backend.put(path, old.encode())[0]
+    xid, r = diary.words("reading this again", entryDay=day.isoformat())
+    assert r.status_code == 200, r.text
+    assert diary.summary(xid, entryDay=day.isoformat()).status_code == 200
+    text = diary.file(day)
+    assert text.startswith(old.rstrip("\n")), "nothing of the old day moved"
+    parts = fmt.parse_diary(text)[0].subsections
+    assert [s.header for s in parts][:3] == ["Morning", "Evening", "Evening"] and parts[0].time is None
+    assert [e.me for s in parts for e in s.exchanges] == ["slept badly again, whatever\n\nand one more line", "ok.", "cant sleep\u00a0again", "reading this again"]
+    assert [e.claude for s in parts for e in s.exchanges][1:] == ["Nothing more was needed.", "Twice in one day is a pattern worth a note.", NOTE]
+    month = diary.client.get("/api/day", params={"month": day.strftime("%Y-%m")}).json()["log"]
+    assert "### Morning" in month and month.count("**Claude:**") == 3 and between(month, xid) == "reading this again"
+    assert parts[-1].topic == f"Added {now:%B} {now.day}, {now.year}"
+
+
+def test_an_entry_without_a_note_reads_back_right_everywhere(diary):
+    one, _ = diary.words("the first")
+    two, _ = diary.words("the second")
+    now = datetime.now().astimezone()
+    for text in (diary.month(), diary.client.get("/api/day").json()["today_log"], diary.file()):
+        days = fmt.parse_diary(text)
+        entries = [(e.xid, e.me, e.claude) for d in days for s in d.subsections for e in s.exchanges]
+        assert entries == [(one, "the first", ""), (two, "the second", "")]
+    months = diary.client.get("/api/months").json()["months"]
+    assert [m["id"] for m in months] == [now.strftime("%Y-%m")]
+    diary.st.retrieval.apply_reindex(diary.st.retrieval.prepare_reindex(diary.path(), diary.file()))
+    with zipfile.ZipFile(io.BytesIO(archive(diary.st.store.backend, "", {}))) as z:
+        kept = [z.read(n).decode() for n in z.namelist() if n.endswith(".md")]
+    assert any("the first" in t and one in t for t in kept), "the export holds the file as it is"
+    edit = diary.client.post("/api/entries/edit", json={"xid": one, "me": "the first, corrected", "assistant": ""})
+    assert edit.status_code == 200 and "the second" in diary.file()
+
+
+def test_the_talk_has_its_own_voice_and_the_old_way_keeps_its_own(diary, model):
+    xid, _ = diary.words("hello")
+    history = [{"role": "user", "content": "earlier"}, {"role": "assistant", "content": "an earlier answer"}, {"role": "user", "content": "no answer came"}]
+    diary.answer("hello", xid, history=history)
+    sent = model.asked[-1][1]
+    assert sent[0]["content"].startswith("# Diary Companion: the conversation") and "[LOG:" not in sent[0]["content"]
+    assert sent[-1]["content"] == "hello"
+    said = json.dumps(sent)
+    assert "an earlier answer" in said and "no answer came" not in said
+    model.answer = "Old way.\n[LOG: ok]"
+    r = diary.client.post("/v1/chat/completions", json={"messages": [{"role": "user", "content": "the old way"}]})
+    assert r.status_code == 200 and r.json()["diary"]["decision"] == "logged"
+    old = [m for kind, m in model.asked if kind == "answer" and m[-1]["content"] == "the old way"][0]
+    assert "[LOG: skip]" in old[0]["content"] and "an earlier answer" not in json.dumps(old), "nothing of the talk went into its session"
+
+
+def test_the_old_way_does_not_know_the_new_field(diary, model):
+    """A caller that sends `save` to the old address gets the old way; nothing there changed."""
+    model.answer = "Old way.\n[LOG: ok]"
+    model.note = "unused"
+    r = diary.client.post("/v1/chat/completions", json={"save": "words-first", "messages": [{"role": "user", "content": "old address"}]})
+    assert r.json()["diary"]["decision"] == "logged"
+    assert "old address" in diary.file() and diary.client.get("/api/health").json()["words_first"] == 1
+
+
+def test_a_caller_that_leaves_ends_the_model_call(diary, model):
+    model.answer, model.pause = "word " * 400, 0.02
+    xid, _ = diary.words("stop me")
+    left = threading.Event()
+    from agent.streaming import CallerLeft
+    seen = []
+
+    def emit(event):
+        seen.append(event)
+        if len([e for e in seen if e["type"] == "delta"]) > 3:
+            raise CallerLeft()
+    with pytest.raises(CallerLeft):
+        appmod._companion_answer(diary.st, "stop me", [], "legacy", datetime.now().date(), "", emit, None, talk=True)
+    assert model.gone.wait(5), "the model server's connection was closed"
+    left.set()
+
+
+def test_the_time_is_the_one_he_pressed_send_at_however_late_the_words_arrive(diary):
+    sent = (datetime.now().astimezone() - timedelta(days=1)).replace(hour=23, minute=58)
+    xid, r = diary.words("just before midnight", entryTime=sent.isoformat(), entryDay=sent.date().isoformat())
+    assert r.status_code == 200
+    diary.words("just before midnight", xid)  # a retry that says another time changes nothing
+    diary.summary(xid, entryDay=sent.date().isoformat())
+    assert diary.words("just before midnight", xid)[1].json()["day"] == sent.date().isoformat()
+    text = diary.file(sent.date())
+    assert re.findall(r"^### .*$", text, re.M) == ["### 23:58"] and "just before midnight" not in diary.file()
+
+
+NONSENSE = {
+    "skip": "skip", "a marker line": "[LOG: skip]", "both": "SKIP\n[LOG: skip]", "a time of its own": "### 03:14 — My own time\nIt was good to hear from you today, really.",
+    "a day of its own": "## Monday, January 1, 2001\n\n### 00:00\n\nA whole day made up by the model, long enough to be a text.",
+    "labels": "**Me:** words put into your mouth, quite a few of them\n\n**Assistant:** and an answer to them",
+    "an xid marker": "Something was said here. <!-- xid:11111111-1111-4111-8111-111111111111 --> And more of it.",
+    "noise": "\u200b\x07%%% ~~~ ``` {{{ }}} \\\\ ||| and a little more than nothing at all",
+}
+
+
+@pytest.mark.parametrize("said", NONSENSE.values(), ids=NONSENSE.keys())
+def test_whatever_the_model_says_code_decides_what_is_saved_when_and_how(diary, model, said):
+    sent = datetime.now().astimezone().replace(hour=0, minute=1).isoformat()
+    xid, _ = diary.words("my own words  ", entryTime=sent)
+    model.answer = said
+    events = diary.answer("my own words  ", xid)
+    replies = [e["reply"] for e in events if e["type"] == "diary"]
+    model.note = said
+    r = diary.summary(xid, answer=(replies or [ANSWER])[0] + " " + "x" * 80)
+    assert r.status_code in (200, 502), r.text
+    text = diary.file()
+    assert len(fmt.parse_diary(text)) == 1 and between(text, xid) == "my own words  "
+    entries = [(e.xid, s.header) for d in fmt.parse_diary(text) for s in d.subsections for e in s.exchanges]
+    assert entries == [(xid, "00:01")], text
+    if r.status_code == 502:
+        model.note = NOTE
+        assert diary.summary(xid).status_code == 200 and NOTE in diary.file()
+
+
+@pytest.mark.parametrize("change, status", [
+    ({"id": "not-an-id"}, 400), ({"id": str(uuid.uuid4()).upper()}, 400), ({"id": None}, 400), ({"text": ""}, 400),
+    ({"text": " \n\t"}, 400), ({"text": ["a"]}, 400), ({"text": "x" * 100_001}, 413), ({"entryTime": "2026-12-26T10:00:00"}, 400),
+    ({"entryDay": "yesterday"}, 400),
+])
+def test_what_is_not_a_message_is_refused_and_nothing_is_written(diary, change, status):
+    r = diary.client.post("/api/entries/words", json={**diary.body("text", "fine", str(uuid.uuid4())), **change})
+    assert r.status_code == status, r.text
+    assert diary.file() == ""
+
+
+def test_every_step_needs_the_services_key(diary, monkeypatch):
+    monkeypatch.setattr(appmod, "check_auth", lambda r: False)
+    for path in ("words", "answer", "summary"):
+        assert diary.client.post(f"/api/entries/{path}", json=diary.body("text", "x", str(uuid.uuid4()))).status_code == 401
