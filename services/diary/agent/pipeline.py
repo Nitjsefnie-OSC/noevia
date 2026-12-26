@@ -58,14 +58,14 @@ class LoggingPipeline:
 
     # ---------------- LLM template calls (aux server) ----------------
 
-    def _aux_call(self, template_key: str, system_prompt: str, budget: Optional[ExchangeBudget] = None, hint: str = "", **fields) -> str:
+    def _aux_call(self, template_key: str, system_prompt: str, budget: Optional[ExchangeBudget] = None, hint: str = "", client: Optional[LLMClient] = None, **fields) -> str:
         prompt = self.templates[template_key].format(**fields) + hint
 
         def call(gate, alive):
             # #1505: nothing of an aux call reaches the user (no gate is passed on). #172: with the deadline's
             # `alive` the call is streamed internally and its connection is closed when the deadline gives it
             # up, so the model server stops generating instead of holding its slot until max_tokens.
-            return self.llm_aux.chat(
+            return (client or self.llm_aux).chat(
                 messages=[
                     {"role": "system", "content": system_prompt},
                     {"role": "user", "content": prompt},
@@ -120,7 +120,8 @@ class LoggingPipeline:
             log.error("summarizer failed (%s); logging verbatim assistant reply", exc)
             return assistant_message.strip()
 
-    def talk_summary(self, user_message: str, assistant_message: str, budget: Optional[ExchangeBudget] = None) -> str:
+    def talk_summary(self, user_message: str, assistant_message: str, budget: Optional[ExchangeBudget] = None,
+                     waited_for: bool = False) -> str:
         """The short note under the person's words. Unlike `summarize` it never falls back to the whole answer: a call
         that fails, a cut note or an empty one is an error, and the caller says so. A note that is none is asked for
         once more, with a hint. The whole answer is kept with the exchange and nowhere else, so its text said again
@@ -129,6 +130,7 @@ class LoggingPipeline:
         budget, repeated, spoken, spoke = budget or ExchangeBudget(), False, None, False
         for hint in ("", NOTE_HINT):
             out = self._aux_call("talk_summary", THINKING_MODEL_HINT, budget=budget, hint=hint,
+                                 client=getattr(self, "llm_note", None) if waited_for else None,
                                  user_message=user_message, assistant_message=assistant_message)
             if getattr(out, "truncated", False):
                 raise RuntimeError("the note reached its length cap")

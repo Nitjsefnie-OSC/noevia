@@ -32,6 +32,7 @@ class Model:
 
     def __init__(self):
         self.answer, self.note = ANSWER, NOTE
+        self.lanes = []  # (what for, class, credential) of every request that reaches the engine
         self.asked, self.gone, self.pause = [], threading.Event(), None
         self.busy, self.busy_until, self.refused = "refuses", 0.0, 0
         self.hangs, self.let_go = False, threading.Event()
@@ -68,11 +69,13 @@ class Model:
                 if self.path.endswith("/embeddings"):
                     texts = body["input"] if isinstance(body["input"], list) else [body["input"]]
                     outer.embedded.extend(texts)
+                    outer.lanes.append(("vectors", self.headers.get("x-noevia-class"), self.headers.get("x-noevia-class-token")))
                     time.sleep(outer.slow)
                     return self._json({"data": [{"index": i, "embedding": [b / 255 for b in hashlib.sha256(t.encode()).digest()] * 2}
                                                 for i, t in enumerate(texts)]})
                 summary = body["messages"][-1]["content"].startswith("A person wrote in their diary, and")
                 outer.asked.append(("note" if summary else "answer", body["messages"]))
+                outer.lanes.append(("note" if summary else "answer", self.headers.get("x-noevia-class"), self.headers.get("x-noevia-class-token")))
                 said = outer.note if summary else outer.answer
                 if callable(said):
                     said = said(body)
@@ -171,11 +174,16 @@ class Diary:
 
 
 @pytest.fixture
-def diary(tmp_path, monkeypatch, model):
+def storage(tmp_path):
+    """Where the Diary lies; test_words_first_own_storage.py puts it on a WebDAV server."""
+    return {"backend": "local", "index_enabled": False, "local": {"root": str(tmp_path / "diary")}}
+
+
+@pytest.fixture
+def diary(tmp_path, monkeypatch, model, storage):
     cfg = Config({
-        "corpus": {"backend": "local", "root": "", "monthly_prefix": "", "entry_layout": "daily", "entries_prefix": "Entries",
-                   "index_enabled": False, "month_file_template": "{year}-{month02}.md", "index_file": "INDEX.md",
-                   "local": {"root": str(tmp_path / "diary")}},
+        "corpus": {"root": "", "monthly_prefix": "", "entry_layout": "daily", "entries_prefix": "Entries",
+                   "month_file_template": "{year}-{month02}.md", "index_file": "INDEX.md", **storage},
         "retrieval": {"db_path": str(tmp_path / "state" / "index.db")},
         "llm": {"base_url": model.url, "chat_model": "made-up", "embed_model": "made-up", "max_retries": 1,
                 "aux": {"base_url": model.url, "model": "made-up"}},
@@ -389,7 +397,7 @@ def test_the_whole_answer_stands_in_no_file_and_no_log_of_this_service(diary, mo
         next(r.iter_raw())  # and gone
     until(lambda: diary.st.journal.pending_count() == 0)
     piece = "of the lantern by the quiet canal"
-    files = [p for p in tmp_path.rglob("*") if p.is_file()]
+    files = [p for p in tmp_path.rglob("*") if p.is_file() and not p.name.endswith("-journal")]  # SQLite's own, there for a moment
     assert len(files) >= 2 and any(NOTE.encode() in p.read_bytes() for p in files), "the search looks where things are kept"
     assert [str(p) for p in files if piece.encode() in p.read_bytes()] == []
     out = capfd.readouterr()
@@ -718,17 +726,17 @@ def test_an_entry_the_person_deleted_is_never_written_again(diary, model):
     assert [e["code"] for e in diary.answer("Gone on purpose.", xid) if e["type"] == "error"] == ["entryGone"] and model.asked == []
 
 
-def test_an_entry_the_person_moved_to_the_days_own_page_stays_there_and_gets_its_note(diary, tmp_path):
+def test_an_entry_the_person_moved_to_the_days_own_page_stays_there_and_gets_its_note(diary):
     xid, _ = diary.words("Moved by him.")
     text = diary.file()
     day = datetime.now().astimezone().date().isoformat()
-    page = tmp_path / "diary" / "Entries" / f"{day}.md"
-    page.write_text(f"# {day}\n\n" + text[text.index("### "):])
+    page, storage = f"Entries/{day}.md", diary.st.store.backend
+    assert storage.put(page, (f"# {day}\n\n" + text[text.index("### "):]).encode())[0]
     rewrite(diary, without(xid))
     _, r = diary.words("Moved by him.", xid)
     assert (r.status_code, r.json()["queued"]) == (200, False)
-    assert sum(f.read_text().count("Moved by him.") for f in (tmp_path / "diary").rglob("*.md")) == 1
-    assert diary.summary(xid).json()["text"] == NOTE and NOTE in page.read_text()
+    assert (diary.file() + storage.get_text(page)[0]).count("Moved by him.") == 1
+    assert diary.summary(xid).json()["text"] == NOTE and NOTE in storage.get_text(page)[0]
 
 
 def test_deleted_or_not_cannot_be_told_while_the_storage_is_away(diary, monkeypatch):
@@ -979,6 +987,65 @@ def test_an_answer_comes_without_the_search_and_the_model_knows_it(diary, model,
     assert told_search_is_away(model) and "(no older entries matched this message)" not in json.dumps(model.asked[-1][1])
 
 
+def told_search_is_partial(model):
+    return "Some older entries cannot be searched yet" in json.dumps(model.asked[-1][1])
+
+
+@pytest.mark.parametrize("found", [False, True])
+def test_while_a_part_of_the_diary_waits_for_its_vectors_the_model_knows_it(diary, model, monkeypatch, found):
+    """The page of another day was just saved: the search works, but not for that page. Nothing may be called unrecorded."""
+    monkeypatch.setattr(appmod, "INDEX_LATER_S", (0.0, 0.1, 0.1, 0.1))
+    def page(ago, text):
+        when = (datetime.now().astimezone() - timedelta(days=ago)).date().isoformat()
+        assert diary.client.put("/api/file", json={"path": f"Entries/{when}.md", "content": text, "version": None}).status_code == 200
+    def ask():
+        xid, _ = diary.words("when is the dentist?")
+        assert [e["reply"] for e in diary.answer("when is the dentist?", xid) if e["type"] == "diary"] == [ANSWER]
+        return json.dumps(model.asked[-1][1])
+    if found:
+        page(12, "The dentist called.")
+    diary.words("today")
+    until(lambda: not diary.st.words_waiting and diary.st.journal.dirty_documents() == [])
+    ask()
+    assert not told_search_is_partial(model), "all of it can be searched; today's page goes along whole"
+    until(lambda: not diary.st.words_waiting and diary.st.journal.dirty_documents() == [])
+    monkeypatch.setattr(appmod, "INDEX_LATER_S", (300.0,) * 4)
+    page(9, "The dentist is on the 14th.")
+    sent = ask()
+    assert told_search_is_partial(model) and not told_search_is_away(model)
+    assert "(no older entries matched this message)" not in sent and ("The dentist called." in sent) == found
+    appmod._reindex_dirty(diary.st)
+    sent = ask()
+    assert "on the 14th" in sent and not told_search_is_partial(model)
+
+
+@pytest.mark.parametrize("first", [500, "refused connection"])
+def test_a_hiccup_of_the_engine_does_not_end_the_waiting(diary, model, monkeypatch, first):
+    """An engine that restarts or changes its model: refused at first, then busy, then there. One that stays away is given up."""
+    from agent import llm
+    monkeypatch.setattr(llm, "BUSY_GAP_S", 0.1)
+    real, n, steps = diary.st.llm_main._stream_completion if diary.client.get("/api/day") and diary.st else None, [], ["bad", "bad", "busy", "bad", "bad", "bad", "busy"]
+    request = httpx.Request("POST", "http://engine.invalid")
+    def step(*a, **k):
+        n.append(1)
+        kind = steps.pop(0) if steps else None
+        if kind == "busy":
+            raise httpx.HTTPStatusError("x", request=request, response=httpx.Response(409, json={"error": {"code": "engine_busy", "retryable": True}}, request=request))
+        if kind == "bad" and first == 500:
+            raise httpx.HTTPStatusError("x", request=request, response=httpx.Response(500, request=request))
+        if kind == "bad":
+            raise httpx.ConnectError("x", request=request)
+        return real(*a, **k)
+    monkeypatch.setattr(diary.st.llm_main, "_stream_completion", step)
+    xid, _ = diary.words("hiccup")
+    events = diary.answer("hiccup", xid)
+    assert [e.get("reply") for e in events if e["type"] == "diary"] == [ANSWER] and len(n) == 8, events
+    steps[:] = ["bad"] * 50
+    n.clear()
+    events = diary.answer("hiccup", xid)
+    assert [e["type"] for e in events][-1] == "error" and len(n) == llm.HICCUPS + 1, events
+
+
 @pytest.mark.parametrize("how", ["refuses", "queues"])
 def test_an_engine_busy_for_forty_seconds_is_waited_for_and_never_called_away(diary, model, monkeypatch, how):
     """Novie, a chat or Code has the one slot. His words are saved at once, he is told that the model is busy, and the answer comes."""
@@ -993,6 +1060,38 @@ def test_an_engine_busy_for_forty_seconds_is_waited_for_and_never_called_away(di
     first = next(e for e in events if e.get("code") == "busyModel")
     assert first["type"] == "status" and events.index(first) < next(i for i, e in enumerate(events) if e["type"] == "delta")
     assert (model.refused > 5) == (how == "refuses") and model.kinds() == ["answer"]
+
+
+@pytest.mark.parametrize("how", ["refuses", "queues"])
+def test_the_page_is_told_once_the_busy_engine_took_the_message(diary, model, monkeypatch, how):
+    """The first word may be far away then; "busy" must not stand there while the model thinks."""
+    from agent import llm
+    monkeypatch.setattr(llm, "BUSY_GAP_S", 0.2)
+    monkeypatch.setattr(llm, "TAKEN_AFTER_S", 0.3)
+    monkeypatch.setattr(appmod, "TALK_SILENCE_S", 0.2)
+    model.busy, model.busy_until = how, time.monotonic() + 1
+    seen = {}
+
+    def slowly(body):
+        seen["asked"] = time.monotonic()
+        time.sleep(1.5)
+        return ANSWER
+    model.answer = slowly
+    real = appmod.exchange_stream
+
+    def watched(work, on_closed=None):
+        def told(emit):
+            def told_when(event):
+                seen.setdefault(event.get("code") or event["type"], time.monotonic())
+                emit(event)
+            return work(told_when)
+        return real(told, on_closed=on_closed)
+    monkeypatch.setattr(appmod, "exchange_stream", watched)
+    xid, _ = diary.words("the words")
+    codes = [e.get("code") or e["type"] for e in diary.answer("the words", xid) if e.get("code") or e["type"] == "delta"]
+    assert codes[0] == "busyModel" and codes.index("thinking") < codes.index("delta") and "busyModel" not in codes[codes.index("thinking"):], codes
+    if how == "refuses":  # nothing has come back from the engine yet, and he is told all the same
+        assert seen["thinking"] - seen["asked"] < 1.0 < seen["delta"] - seen["asked"]
 
 
 def test_an_engine_that_stays_busy_is_called_busy_and_one_that_is_gone_behind_the_gate_away(diary, model, monkeypatch):
@@ -1156,6 +1255,67 @@ def test_the_models_text_cannot_make_structure(diary, model, note):
     assert (len(days), [e.me.strip() for e in entries]) == (1, ["real"])
 
 
+@pytest.mark.parametrize("which", ["the store", "the recovery"])
+def test_whoever_holds_an_account_too_long_makes_the_talk_say_busy(diary, model, monkeypatch, which):
+    """The real locks. An account that writes through Python has only these: another write of it may take half a minute."""
+    monkeypatch.setattr(appmod, "TALK_PATIENCE_S", 0.4)
+    xid, _ = diary.words("the words")
+    diary.answer("the words", xid)
+    st, held, let_go = diary.st, threading.Event(), threading.Event()
+    if which == "the recovery":
+        st.recovered = False
+
+    def hold():
+        with (st.store._write_lock if which == "the store" else st.recover_lock):
+            held.set()
+            let_go.wait(20)
+    holder = threading.Thread(target=hold)
+    holder.start()
+    assert held.wait(5)
+    try:
+        other = str(uuid.uuid4())
+        r = timed(lambda: diary.words("more", other)[1], 1.5)
+        assert (r.status_code, r.json()["code"]) == (503, "busy")
+        r = timed(lambda: diary.summary(xid), 1.5)
+        assert (r.status_code, r.json()["code"]) == (503, "busy")
+        events = timed(lambda: diary.answer("the words", xid), 2.5)
+        if which == "the store":  # reading takes no lock
+            assert [e["reply"] for e in events if e["type"] == "diary"] == [ANSWER], events
+        else:
+            assert [e["code"] for e in events if e["type"] == "error"] == ["busy"], events
+    finally:
+        let_go.set()
+        holder.join()
+    assert diary.words("more", other)[1].json()["queued"] is False and diary.file().count("more") == 1
+    # The old way still waits as long as it takes.
+    assert appmod.tenant_writer.PATIENCE_S.get() is None
+    st.store._write_lock.local().acquire()
+    try:
+        done = []
+        t = threading.Thread(target=lambda: [st.store._write_lock.__enter__(), done.append(1), st.store._write_lock.__exit__()])
+        t.start()
+        time.sleep(0.8)
+        assert done == []
+    finally:
+        st.store._write_lock.local().release()
+    t.join(5)
+    assert done == [1]
+
+
+def test_six_messages_at_the_same_moment_are_all_saved_and_answered(diary, model):
+    texts = [f"message number {i}" for i in range(6)]
+    got = {}
+
+    def send(text):
+        xid, r = diary.words(text)
+        got[text] = (r.status_code, r.json()["queued"], [e["reply"] for e in diary.answer(text, xid) if e["type"] == "diary"], diary.summary(xid).status_code)
+    crowd = [threading.Thread(target=send, args=(t,)) for t in texts]
+    [t.start() for t in crowd]
+    [t.join(30) for t in crowd]
+    assert got == {t: (200, False, [ANSWER], 200) for t in texts}
+    assert [diary.file().count(t) for t in texts] == [1] * 6 and diary.file().count(NOTE) == 6
+
+
 def test_a_busy_account_is_called_busy_and_an_answer_goes_on(diary, model, monkeypatch):
     xid, _ = diary.words("the words")
 
@@ -1184,6 +1344,51 @@ def test_index_work_of_a_talking_account_never_holds_the_lock_while_the_engine_w
     diary.words("hello")
     appmod._reindex_dirty(diary.st)
     assert len(asked) == 1
+
+
+@pytest.mark.parametrize("lane", ["user", "agent", "", None])
+def test_only_what_somebody_waits_for_goes_in_the_persons_lane(tmp_path, monkeypatch, model, lane):
+    monkeypatch.setattr(appmod, "INDEX_LATER_S", (0.0, 0.1, 0.1, 0.1))
+    gate = {} if lane is None else {"gate_lane_token": "made-up-lane-credential-0123456789", **({"gate_class": lane} if lane else {})}
+    (tmp_path / "state").mkdir()
+    cfg = Config({"corpus": {"backend": "local", "root": "", "monthly_prefix": "", "entry_layout": "daily", "entries_prefix": "Entries",
+                             "index_enabled": True, "month_file_template": "{year}-{month02}.md", "index_file": "INDEX.md", "local": {"root": str(tmp_path / "diary")}},
+                  "retrieval": {"db_path": str(tmp_path / "state" / "index.db")}, "ui": {},
+                  "llm": {"base_url": model.url, "chat_model": "made-up", "embed_model": "made-up", "max_retries": 1, **gate,
+                          "aux": {"base_url": model.url, "model": "made-up"}}})
+    monkeypatch.setattr(appmod, "_base_cfg", cfg)
+    monkeypatch.setenv("DIARY_LEGACY_USER_ID", "22222222-2222-4222-8222-222222222222")
+    state = appmod.AppState(cfg)
+    monkeypatch.setattr(appmod, "_state", state)
+    monkeypatch.setattr(appmod, "_tenant_states", type(appmod._tenant_states)())
+    d = Diary(TestClient(appmod.app))
+    try:
+        xid, _ = d.words("somebody waits")
+        d.answer("somebody waits", xid)
+        assert d.summary(xid).status_code == 200
+        late, _ = d.words("made up for later")
+        assert d.summary(late, later=True).status_code == 200
+        until(lambda: not d.st.words_waiting)
+        talk, model.lanes = model.lanes, []
+        model.answer = "Old way.\n[LOG: ok]"
+        assert d.client.post("/v1/chat/completions", json={"messages": [{"role": "user", "content": "the old way"}]}).status_code == 200
+        until(lambda: len([1 for kind, *_ in model.lanes if kind != "vectors"]) >= 3)  # the answer, and the old way's own calls
+        old = model.lanes
+        token = gate.get("gate_lane_token")
+        waited, aside = (("user", token), ("background", token)) if lane == "user" else ((lane or "background", token),) * 2 if token else ((None, None),) * 2
+        chat = [(kind, tuple(sent)) for kind, *sent in talk if kind != "vectors"]
+        assert chat == [("answer", waited), ("note", waited), ("note", aside)]
+        vectors = {tuple(sent) for kind, *sent in talk + old if kind == "vectors"}
+        assert aside in vectors and vectors <= {aside, waited}, vectors  # the index's own in the background, a search as the answer
+        for kind, sent in (("query", waited), ("document", aside)):
+            model.lanes = []
+            state.retrieval._embed_one("made up", None, kind)
+            assert ("vectors", *sent) in model.lanes and set(model.lanes) <= {("vectors", *aside), ("vectors", *sent)}, kind  # the old way may still be indexing
+        calls = [tuple(sent) for kind, *sent in old if kind != "vectors"]
+        assert calls[0] == waited and set(calls[1:]) == {aside}, calls
+    finally:
+        for one in (state, *appmod._tenant_states.values()):
+            appmod._close_state(one)
 
 
 def test_the_old_way_does_not_know_the_new_field(diary, model):

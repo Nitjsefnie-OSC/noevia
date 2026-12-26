@@ -453,6 +453,23 @@ def is_exempt(uid: Optional[str]) -> bool:
     return bool(uid) and any(e[0] == uid.lower() for e in _exempt.get())
 
 
+def acquire_in_patience(lock, tenant=None) -> None:
+    """Take a lock of this process. An account that writes through Python has no other lock than these: whoever has set
+    PATIENCE_S waits no longer here either."""
+    patience = PATIENCE_S.get()
+    if not lock.acquire(timeout=patience or -1):
+        raise WriterBusy((tenant or "").lower())
+
+
+@contextmanager
+def in_patience(lock, tenant=None):
+    acquire_in_patience(lock, tenant)
+    try:
+        yield
+    finally:
+        lock.release()
+
+
 class TenantWriteLock:
     """CorpusStore._write_lock: the tenant writer lock, then the store's RLock. `local()` is the
     RLock alone, for bookkeeping that writes nothing (closing a state)."""
@@ -465,7 +482,7 @@ class TenantWriteLock:
     def __enter__(self):
         h = acquire(self.tenant)
         try:
-            self._rlock.acquire()
+            acquire_in_patience(self._rlock, self.tenant)
         except BaseException:
             h.release()
             raise

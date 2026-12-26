@@ -17,7 +17,7 @@ from datetime import date, timedelta
 from contextvars import ContextVar
 import logging
 import re
-from typing import List, Optional
+from typing import Callable, List, Optional
 
 from . import entity_focus, follow_up, score_gap, temporal_native
 from .corpus_store import CorpusStore
@@ -67,6 +67,10 @@ def _enabled(value) -> bool:
 # on without the search, and the model is told so.
 SEARCH_AWAY_NOTE = ("(The older entries could not be searched for this message. If it asks about the past, say that you cannot look "
                     "there right now; never say that something is not recorded.)")
+# The same when the search works, but not for everything yet: SEARCH_PART says whether documents still wait for their vectors.
+SEARCH_PART: ContextVar[Optional[Callable[[], bool]]] = ContextVar("diary_search_part", default=None)
+SEARCH_PART_NOTE = ("(Some older entries cannot be searched yet, so something may be missing here. If it asks about the past and the answer "
+                    "is not below, say that you cannot look everywhere right now; never say that something is not recorded.)")
 
 
 class ContextAssembler:
@@ -121,9 +125,14 @@ class ContextAssembler:
 
         # 3. Retrieved past entries
         # #173: a standalone question needs no earlier turns; they would pull in the earlier person's entries.
+        part = SEARCH_PART.get()
+        in_part = part is not None and part()
         retrieved, labels, notes = self._retrieve_focused(question, [] if resolved is not None else session_turns,
                                                           trace)
         blocks.append("=== RETRIEVED PAST ENTRIES (semantic matches; reference material) ===")
+        in_part = SEARCH_AWAY_NOTE not in notes and (in_part or part is not None and part())  # an edit may have come meanwhile
+        if in_part:
+            blocks.append(SEARCH_PART_NOTE)
         if retrieved:
             blocks.extend(notes)
             for r, label in zip(retrieved, labels):
@@ -134,7 +143,8 @@ class ContextAssembler:
             # #145: when the only candidates were near spellings of an asked person nobody names, the note
             # telling the answer to abstain must survive an empty list.
             blocks.extend(line for line in notes if entity_focus.ABSENT_NOTE in line)
-            blocks.append(SEARCH_AWAY_NOTE if SEARCH_AWAY_NOTE in notes else "(no older entries matched this message)")
+            if not in_part:
+                blocks.append(SEARCH_AWAY_NOTE if SEARCH_AWAY_NOTE in notes else "(no older entries matched this message)")
         blocks.append("=== END RETRIEVED PAST ENTRIES ===")
         # #179: whether an entry naming the asked name exactly was loaded decides the conversation note's form.
         exact_loaded = resolved is not None and any(

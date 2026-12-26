@@ -271,10 +271,23 @@ class EngineBusy(LLMError):
 
 
 BUSY_STATUS = {"type": "status", "code": "busyModel", "text": "Just a moment, the model is busy."}
+# The engine has taken the request after all: nobody is waited for any more.
+THINKING_STATUS = {"type": "status", "code": "thinking", "text": "The model has read it and is thinking."}
+# A refusal comes at once; after this long without one the request was taken, though its first byte may be far away.
+TAKEN_AFTER_S = 1.5
 # The talk waits for a busy engine this long, asking again every few seconds. The inference gate does not queue a caller
 # without a person's credential: it refuses at once (409 engine_busy) while somebody else has the slot.
 BUSY_WAIT_S = 300.0
 BUSY_GAP_S = 2.0
+# Refused connections and 5xx in a row before the talk gives up: an engine that restarts or changes its model looks like that.
+HICCUPS = 4
+
+
+def _quietly(emit, event) -> None:
+    try:
+        emit(event)
+    except Exception:  # noqa: BLE001 - nobody listens any more; the call itself ends by that too
+        pass
 
 
 def refused_as(exc) -> Optional[str]:
@@ -440,6 +453,11 @@ class LLMClient:
             make_client(base_url=embed_base, timeout_s=timeout_s, headers={"Content-Type": "application/json"}, follow_redirects=False)
             if embed_base and embed_base != self.base_url
             else make_client(base_url=self.base_url, timeout_s=timeout_s, headers=headers, follow_redirects=False)
+        )
+        # In a person's lane, the vectors of the index still go in the background: nobody waits for them.
+        self._index_client = (
+            make_client(base_url=self.base_url, timeout_s=timeout_s, headers={**headers, _GATE_CLASS_HEADER: "background"}, follow_redirects=False)
+            if self._gate_token and self._gate_class == "user" and embed_base in ("", self.base_url) else None
         )
 
     def __repr__(self) -> str:
@@ -724,21 +742,35 @@ class LLMClient:
         Nothing reached `emit` before such a failure, so a retry never repeats an event. A 4xx, a failure
         after the answer began, or a call the exchange deadline gave up is not retried; when every
         attempt fails the last failure is raised unchanged."""
-        since = time.monotonic()
-        while flowing:
+        since, hiccups, told = time.monotonic(), 0, False
+        while flowing:  # the talk: ends with the answer or an error
+            taken = threading.Timer(TAKEN_AFTER_S, _quietly, (emit, THINKING_STATUS))
+            taken.daemon = True
             try:
+                if told:
+                    taken.start()
                 return self._stream_completion(messages, None, temperature, max_tokens, None, alive, emit, flowing)
             except httpx.HTTPStatusError as exc:
+                taken.cancel()  # before the page is told again that the engine is busy
                 if refused_as(exc) != "busy":
-                    break  # as below
+                    if exc.response.status_code < 500 or refused_as(exc) == "away" or hiccups >= HICCUPS:
+                        raise
+                    hiccups += 1
+                    self._wait_for_the_engine(alive)
+                    continue
+                hiccups = 0  # it is there
                 if time.monotonic() - since > BUSY_WAIT_S:
                     raise EngineBusy("the engine stayed busy") from exc
-                if alive is not None:
-                    alive()  # a sign of life, and the end of it when the caller has gone
                 emit(BUSY_STATUS)
-                self._sleep(BUSY_GAP_S)
+                told = True
+                self._wait_for_the_engine(alive)
             except (httpx.ConnectError, httpx.ConnectTimeout, EngineUnreachable):
-                break
+                if hiccups >= HICCUPS:
+                    raise
+                hiccups += 1
+                self._wait_for_the_engine(alive)
+            finally:
+                taken.cancel()
         for attempt in range(max(1, self.max_retries)):
             try:
                 return self._stream_completion(messages, None, temperature, max_tokens, None, alive, emit, flowing)
@@ -752,6 +784,13 @@ class LLMClient:
                 wait = self.retry_backoff_s * (2**attempt)
                 log.warning("chat stream attempt %d failed (%s); retrying in %.1fs", attempt + 1, type(exc).__name__, wait)
                 self._sleep(wait)
+
+    def _wait_for_the_engine(self, alive) -> None:
+        if getattr(alive, "abandoned", False):
+            raise LLMError("the answer was given up")
+        if alive is not None:
+            alive()  # a sign of life, and the end of it when the caller has gone
+        self._sleep(BUSY_GAP_S)
 
     def _request_tokens(self, answer_cap: int) -> int:
         """#164: the max_tokens sent to the model server: the visible-answer cap plus the reasoning allowance."""
@@ -803,6 +842,8 @@ class LLMClient:
                 if flowing and response.status_code >= 400:
                     response.read()  # why it was refused: refused_as
                 response.raise_for_status()
+                if flowing:
+                    emit(THINKING_STATUS)
                 if "text/event-stream" not in response.headers.get("content-type", ""):
                     data = json.loads(response.read())
                     if alive is not None:
@@ -904,7 +945,7 @@ class LLMClient:
 
     # ---------------- embeddings ----------------
 
-    def embed(self, texts: List[str], model: Optional[str] = None) -> List[List[float]]:
+    def embed(self, texts: List[str], model: Optional[str] = None, for_index: bool = False) -> List[List[float]]:
         if not texts:
             return []
 
@@ -921,11 +962,13 @@ class LLMClient:
             {"model": model or self.embed_model, "input": texts},
             "embeddings",
             parse_embed,
-            client=self._embed_client,
+            client=(self._index_client if for_index else None) or self._embed_client,
             refuse_redirect=True,
             detect_too_large=True,
         )
 
     def close(self) -> None:
         self._embed_client.close()
+        if self._index_client is not None:
+            self._index_client.close()
         self._client.close()

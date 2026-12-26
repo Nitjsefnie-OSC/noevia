@@ -55,7 +55,7 @@ from pydantic import BaseModel
 from . import corpus as fmt
 from .corpus_write_native import NativeWriteUnavailable
 from .config import load_config
-from .context import OWN_SYSTEM_PROMPT, ContextAssembler, completed_exchanges
+from .context import OWN_SYSTEM_PROMPT, SEARCH_PART, ContextAssembler, completed_exchanges
 from .temporal_native import TemporalUnavailable, UNAVAILABLE_TEXT as TEMPORAL_UNAVAILABLE_TEXT
 from .deadline import ExchangeBudget, ExchangeTimeout
 from . import corpus_store
@@ -71,6 +71,7 @@ from . import journal as journal_mod
 from .llm import (BUSY_STATUS, BUSY_WAIT_S, DEFAULT_MAX_ANSWER_TOKENS, DEFAULT_MAX_REASONING_TOKENS, EMPTY_ANSWER_TEXT, LENGTH_CAP_TEXT, EmptyAnswerError, EngineBusy, EngineUnreachable, LengthCapError, LLMClient, LLMError, ModelNotServed, one_listing_per_check, refused_as,
                   strip_reasoning, with_shortened_note)
 from .pipeline import LoggingPipeline
+from .once_read import reading_once
 from .retrieval import OPEN_DOCUMENT, QUERY_PATIENCE_S, Retriever, SEARCH_UNAVAILABLE_TEXT, SearchUnavailable
 from . import retrieval as retrieval_mod
 from .retrieval_trace import RetrievalTrace, attach as attach_trace, trace_requested
@@ -139,26 +140,35 @@ class AppState:
             gate_token=cfg.get("llm.gate_lane_token") or "",
             gate_class=cfg.get("llm.gate_class") or "background",
         )
-        self.llm_aux = LLMClient(
-            base_url=cfg.get("llm.aux.base_url"),
-            api_key=cfg.get("llm.aux.api_key") or "",
-            chat_model=cfg.get("llm.aux.model"),
-            embed_model=cfg.get("llm.embed_model"),
-            timeout_s=float(cfg.get("llm.timeout_s", 300)),
-            max_retries=int(cfg.get("llm.max_retries", 3)),
-            resolve_served_model=True,
-            fallback_model=cfg.get("llm.aux.fallback_model") or "",
-            setting_key="LLM_AUX_MODEL",
-            fallback_setting_key="LLM_AUX_FALLBACK_MODEL",
-            # Same engine: when the aux model is not served either, follow the chat model's choice.
-            prefer_model_from=self.llm_main if cfg.get("llm.aux.base_url") == cfg.get("llm.base_url") else None,
-            gate_token=cfg.get("llm.gate_lane_token") or "",
-            gate_class=cfg.get("llm.gate_class") or "background",
-        )
+
+        def aux(gate_class: str) -> LLMClient:
+            return LLMClient(
+                base_url=cfg.get("llm.aux.base_url"),
+                api_key=cfg.get("llm.aux.api_key") or "",
+                chat_model=cfg.get("llm.aux.model"),
+                embed_model=cfg.get("llm.embed_model"),
+                timeout_s=float(cfg.get("llm.timeout_s", 300)),
+                max_retries=int(cfg.get("llm.max_retries", 3)),
+                resolve_served_model=True,
+                fallback_model=cfg.get("llm.aux.fallback_model") or "",
+                setting_key="LLM_AUX_MODEL",
+                fallback_setting_key="LLM_AUX_FALLBACK_MODEL",
+                # Same engine: when the aux model is not served either, follow the chat model's choice.
+                prefer_model_from=self.llm_main if cfg.get("llm.aux.base_url") == cfg.get("llm.base_url") else None,
+                gate_token=cfg.get("llm.gate_lane_token") or "",
+                gate_class=gate_class,
+            )
+
+        # With a person's lane (INFERENCE_GATE_CLASS=user) the gate lets these calls go before Novie's and the agents'. That
+        # is for what somebody waits for: the answer (llm_main) and the note right under it (llm_note). The other small
+        # calls, the upkeep of the old way and a note made up for later, stay in the background.
+        lane = cfg.get("llm.gate_class") or "background"
+        self.llm_aux = aux("background" if lane == "user" else lane)
+        self.llm_note = aux(lane) if lane == "user" else self.llm_aux
         # #127: the token cap sent with every companion answer.
         self.max_answer_tokens = answer_token_cap(cfg)
         # #164: the reasoning allowance added to each capped model call (the cap applies to the visible answer).
-        self.llm_main.reasoning_tokens = self.llm_aux.reasoning_tokens = reasoning_token_allowance(cfg)
+        self.llm_main.reasoning_tokens = self.llm_aux.reasoning_tokens = self.llm_note.reasoning_tokens = reasoning_token_allowance(cfg)
         self.store = CorpusStore(cfg, self.backend, self.journal)
         # #1636: the service's one embedding configuration (shared by every tenant state).
         self.retrieval = Retriever(Path(cfg.get("retrieval.db_path")), self.llm_main,
@@ -171,12 +181,13 @@ class AppState:
         self.talk_now = templates_path.with_name("talk-now.md").read_text(encoding="utf-8")
         templates["talk_summary"] = templates_path.with_name("talk-note.md").read_text(encoding="utf-8")
         self.pipeline = LoggingPipeline(self.store, self.llm_main, self.llm_aux, templates)
+        self.pipeline.llm_note = self.llm_note
         self.recover_lock = threading.Lock()
         self.recovered = True
 
 
     def __del__(self):
-        for name in ("backend", "llm_main", "llm_aux", "retrieval", "journal"):
+        for name in ("backend", "llm_main", "llm_aux", "llm_note", "retrieval", "journal"):
             try:
                 resource = getattr(self, name, None)
                 if resource is not None:
@@ -550,7 +561,7 @@ def _recover_state(state: "AppState") -> None:
     # its writer lock, taken before recover_lock (tenant_writer lock order).
     # setdefault is atomic: tests and legacy code may build AppState without __init__.
     with tenant_writer.hold(getattr(state, "tenant_id", None)), \
-            state.__dict__.setdefault("recover_lock", threading.Lock()):
+            tenant_writer.in_patience(state.__dict__.setdefault("recover_lock", threading.Lock()), getattr(state, "tenant_id", None)):
         if state.recovered:
             return
         # Every Markdown file of a managed tenant is reindexed once per state (moved here from the
@@ -744,6 +755,8 @@ def _close_state(state: AppState) -> None:
         state.backend.close()
         state.llm_main.close()
         state.llm_aux.close()
+        if getattr(state, "llm_note", state.llm_aux) is not state.llm_aux:
+            state.llm_note.close()
         state.retrieval.close()
         state.journal.close()
     except Exception:  # noqa: BLE001
@@ -896,6 +909,8 @@ async def lifespan(_app: FastAPI):
     st.backend.close()
     st.llm_main.close()
     st.llm_aux.close()
+    if getattr(st, "llm_note", st.llm_aux) is not st.llm_aux:
+        st.llm_note.close()
     st.retrieval.close()
     st.journal.close()
 
@@ -1198,11 +1213,11 @@ def _replayable_history(messages) -> list:
     return pairs
 
 
-def _companion_answer(st: AppState, message: str, history: list, tenant_id, day, extra_context, emit, trace, talk=False):
+def _companion_answer(st: AppState, message: str, history: list, tenant_id, day, extra_context, emit, trace, talk=False, assembler=None):
     """The companion's answer to `message`: the context build, the model call and the checks of what came
     back. Nothing is saved. Returns (visible, truncated, trace, budget); raises when there is no answer.
     `talk`: the Diary as a conversation, answered by this process so that every word is sent as it comes (the Rust
-    answer half keeps the last 128 characters back until the end)."""
+    answer half keeps the last 128 characters back until the end). `assembler`: this answer's own (once_read)."""
     # R9 (DIARY_RUST_ANSWER=shadow; off by default: None): the inputs both sides build from.
     snap = None if talk else rust_answer.snapshot(st, history)
     turns = history if snap is None else snap.turns
@@ -1238,8 +1253,9 @@ def _companion_answer(st: AppState, message: str, history: list, tenant_id, day,
         if trace is not None:
             trace = rust_answer.trace_of(answered)
     else:
-        messages = (st.assembler.build(day, message, session_turns=turns) if trace is None
-                    else st.assembler.build(day, message, session_turns=turns, trace=trace))
+        assembler = assembler or st.assembler
+        messages = (assembler.build(day, message, session_turns=turns) if trace is None
+                    else assembler.build(day, message, session_turns=turns, trace=trace))
         if extra_context:
             # Per-exchange reference only: never change the journaled user message,
             # session history, system prompt, or shared assembler state.
@@ -1350,6 +1366,9 @@ def _reindex_documents(st: AppState, engine: bool) -> None:
         if engine and not _index_aside(st) and rust_index.reindex_dirty(st, getattr(st, "tenant_id", None)):
             return
         documents = st.journal.dirty_documents()
+        if not engine:  # nothing can be taken out for a document that was never indexed: it isn't read, however many wait
+            holds = getattr(st.retrieval, "holds", lambda document: True)
+            documents = [document for document in documents if holds(document)]
         # R9 (DIARY_RUST_INDEX=shadow; off by default: None): the Rust process's plans for these
         # documents, compared with the plan Python applies.
         shadow = rust_index.shadow(st, getattr(st, "tenant_id", None), documents)
@@ -1777,14 +1796,16 @@ async def api_entries_answer(request: Request):
             if getattr(st, "recovered", True) is not True:
                 raise
             log.warning("the index was not brought up to date before an answer: the account is busy")
+        assembler = None
         # The words may have been corrected since they were sent, entries deleted: what stands in the Diary now counts.
         # What cannot be told (still waiting for the storage, or the storage is away) is taken as it was sent.
         try:
+            store, assembler = reading_once(st.store, st.assembler, day)
             evening = day - timedelta(days=1)
             before = [t["id"] for t in so_far if t.get("day") == evening.isoformat()]
-            now = st.store.words_now([xid] + [t["id"] for t in so_far if t["id"] not in before], day)
+            now = store.words_now([xid] + [t["id"] for t in so_far if t["id"] not in before], day)
             if before:
-                now.update(st.store.words_now(before, evening))
+                now.update(store.words_now(before, evening))
         except Exception as exc:  # noqa: BLE001 - the answer's own reads say what is wrong
             log.warning("the talk could not be compared with the Diary: %s", describe_failure(exc))
             now = {}
@@ -1796,9 +1817,11 @@ async def api_entries_answer(request: Request):
                                        for m in ({"role": "user", "content": now.get(t["id"]) or t["user"]},
                                                  {"role": "assistant", "content": t["assistant"]})])
         own = OWN_SYSTEM_PROMPT.set(st.talk_prompt)
-        held = OPEN_DOCUMENT.set(st.store.document_path(day))
+        today = st.store.document_path(day)  # goes along whole
+        held = OPEN_DOCUMENT.set(today)
+        part = SEARCH_PART.set(lambda: any(document != today for document in st.journal.dirty_documents()))
         try:
-            visible, truncated, _, _ = _companion_answer(st, (corrected or text).strip(), history, tenant_id, day, extra, told, None, talk=True)
+            visible, truncated, _, _ = _companion_answer(st, (corrected or text).strip(), history, tenant_id, day, extra, told, None, talk=True, assembler=assembler)
         except httpx.HTTPStatusError as exc:
             if refused_as(exc) == "away":  # the gate is there, but no engine behind it
                 raise EngineAway() from exc
@@ -1810,6 +1833,7 @@ async def api_entries_answer(request: Request):
         finally:
             OWN_SYSTEM_PROMPT.reset(own)
             OPEN_DOCUMENT.reset(held)
+            SEARCH_PART.reset(part)
         return {"reply": visible, "truncated": truncated, **({"words": corrected} if corrected else {})}
 
     return exchange_stream(work, on_closed=left.set)
@@ -1818,7 +1842,8 @@ async def api_entries_answer(request: Request):
 @app.post("/api/entries/summary")
 def api_entries_summary(body: dict, request: Request) -> JSONResponse:
     """A short note of the companion's answer under the saved words. It fills an empty place only: what the
-    person wrote or changed there stays. A summary that fails leaves the entry as it is."""
+    person wrote or changed there stays. A summary that fails leaves the entry as it is. `later`: one that is made up
+    for, which nobody waits for."""
     if not check_auth(request):
         return JSONResponse({"error": "unauthorized"}, status_code=401)
     fields = _talk_fields(body, "answer")
@@ -1835,7 +1860,7 @@ def api_entries_summary(body: dict, request: Request) -> JSONResponse:
         if not place["assistant"]:
             if st.llm_aux.away():
                 return _talk_refusal(502, "summaryFailed", "The model engine is not there.")
-            note = st.pipeline.talk_summary(place["me"], answer)
+            note = st.pipeline.talk_summary(place["me"], answer, waited_for=body.get("later") is not True)
             place = st.store.add_summary(xid, note, month, base_hash)
             if place is None:
                 return _talk_missing(st, xid)
@@ -2669,6 +2694,8 @@ BACKGROUND_ENTRY_POINTS = {
     "embedding_migration:self._recheck": "kicks self._run",
     "embedding:fn": "no tenant writes (embeddings address re-check)",
     "retrieval:ask": "no tenant writes (the vector of a question)",
+    "once_read:quietly": "no tenant writes (reads of the storage for one answer)",
+    "llm:_quietly": "no tenant writes (tells the page that the engine took the message)",
     "deadline:target": "the model call; its caller writes under store",
     "streaming:run": "the exchange; store (log_exchange)",
     "score_gap_native:write": "subprocess pipe", "score_gap_native:read": "subprocess pipe",

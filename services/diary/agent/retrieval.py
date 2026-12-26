@@ -197,6 +197,11 @@ class Retriever:
         from .corpus_parse import parse
         return parse(month_text).chunks
 
+    @synchronized
+    def holds(self, file_name: str) -> bool:
+        """Whether the index has anything of this file."""
+        return self._conn.execute("SELECT 1 FROM chunks WHERE file = ? LIMIT 1", (file_name,)).fetchone() is not None
+
     def _indexed(self, file_name: str, target: Optional[Target] = None) -> dict:
         """{content_hash: (chunk id, has a current vector for ``target``)} for one file. Read-only."""
         slot = slots.find_slot(self._conn, target) if (self.vec_available and target is not None) else None

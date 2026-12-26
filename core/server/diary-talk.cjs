@@ -42,6 +42,8 @@ const WORDS = {
   serviceTooOld: 'The Diary service is too old for this; nothing was saved.',
   storageLogin: 'The Diary storage refused the saved login. The words are not saved yet.',
   modelFailed: 'No answer came. The words are saved.',
+  waiting: 'Just a moment, the model is busy.',
+  thinking: 'The model has read it and is thinking.',
   busyModel: 'The model was busy the whole time, so no answer came. The words are saved.',
   modelNotServed: 'The model the Diary is set to is not there. The words are saved.',
   contextFailed: 'The Diary could not be read for an answer. The words are saved.',
@@ -225,7 +227,13 @@ function createDiaryTalk({ now = Date.now, setTimer = setTimeout, gaps = NOTE_GA
       const r = await signed(job, '/api/entries/answer', { id: row.id, text: row.message, talk: soFar(job.dir, row), entryDay: row.day, entryTime: row.entryTime }, { signal: job.stop.signal });
       if (!r.ok || !r.body) { try { await r.body?.cancel?.(); } catch { /* gone */ } error = { code: r.status === 424 || r.status === 428 ? 'contextFailed' : r.status === 401 || r.status === 503 ? 'busy' : 'companionAway' }; }
       else for await (const event of events(r.body)) {
-        if (event.type === 'status') { if (event.text === 'Generating companion response…') stage = 'model'; emit(job, { type: 'status', text: String(event.text || '').slice(0, 1000), ...(event.code === 'busyModel' ? { code: event.code } : {}) }); }
+        const busy = event.type === 'status' && event.code === 'busyModel';
+        const taken = event.code === 'thinking' || ['delta', 'answer', 'diary'].includes(event.type);
+        // Busy stands in the record as long as it lasts, for a page that is opened meanwhile.
+        if (busy && !row.answer.code) { row.answer.code = 'busyModel'; save(job); }
+        if (taken && row.answer.code) { delete row.answer.code; save(job); emit(job, { type: 'status', code: 'thinking', text: WORDS.thinking }); }
+        if (event.code === 'thinking') continue;
+        if (event.type === 'status') { if (event.text === 'Generating companion response…') stage = 'model'; emit(job, { type: 'status', text: String(event.text || '').slice(0, 1000), ...(busy ? { code: 'busyModel' } : {}) }); }
         else if (event.type === 'delta' && typeof event.text === 'string') { row.content += event.text; emit(job, { type: 'delta', text: event.text }); if (now() - job.savedAt >= 500) save(job); }
         else if (event.type === 'answer' && typeof event.text === 'string' && event.text !== row.content) { row.content = event.text; save(job); emit(job, { type: 'answer', text: event.text }); } // replaces all so far
         else if (event.type === 'diary' && typeof event.reply === 'string') whole = event;
@@ -250,11 +258,11 @@ function createDiaryTalk({ now = Date.now, setTimer = setTimeout, gaps = NOTE_GA
     emit(job, { type: 'answered', by: 'companion', shortened: row.answer.shortened });
   }
 
-  async function note(job) {
+  async function note(job, late = false) {
     const { row } = job;
     const tries = (row.summary.tries || 0) + 1;
     row.summary = { ...row.summary, state: 'running', at: now() }; save(job);
-    const { status, body } = await post(job, '/api/entries/summary', { id: row.id, answer: row.content, entryDay: row.day, entryTime: row.entryTime, ...(row.words.hash ? { hash: row.words.hash } : {}) }, 256 * 1024);
+    const { status, body } = await post(job, '/api/entries/summary', { id: row.id, answer: row.content, entryDay: row.day, entryTime: row.entryTime, ...(row.words.hash ? { hash: row.words.hash } : {}), ...(late ? { later: true } : {}) }, 256 * 1024);
     if (status === 200 && body?.ok === true && typeof body.text === 'string') {
       row.summary = { state: 'saved', text: body.text, edited: body.edited === true };
       if (row.words.state !== 'saved') row.words = { ...row.words, state: 'saved' };
@@ -295,7 +303,7 @@ function createDiaryTalk({ now = Date.now, setTimer = setTimeout, gaps = NOTE_GA
       if (answering(dir)) return wait(dir, file, call, gaps[0] ?? 30_000);
       try { door = background(); } catch { return wait(dir, file, call, gaps[0] ?? 30_000); }
       const job = begin(dir, file, row, (route, body, o) => call(route, body, { ...o, ...(door?.signal ? { signal: door.signal } : {}) }), null, false);
-      try { await note(job); } catch (e) { log(`[diary] an exchange stopped early (${e?.code || e?.name || 'error'})`); }
+      try { await note(job, true); } catch (e) { log(`[diary] an exchange stopped early (${e?.code || e?.name || 'error'})`); }
       row.state = row.words.state === 'failed' ? 'failed' : 'complete';
       // Interrupted for the engine's maintenance: that was no try.
       if (door?.signal?.aborted && row.summary.state === 'failed') row.summary = { ...row.summary, tries: row.summary.tries - 1 };
@@ -356,6 +364,7 @@ function createDiaryTalk({ now = Date.now, setTimer = setTimeout, gaps = NOTE_GA
   }
   function so_far(row, send) {
     if (['saved', 'queued'].includes(row.words.state) && row.words.code !== 'entryGone') send({ type: 'saved', part: 'words', xid: row.id, queued: row.words.state === 'queued' });
+    if (row.answer.state === 'running' && row.answer.code === 'busyModel') send({ type: 'status', code: 'busyModel', text: WORDS.waiting });
     if (row.content && ['running', 'complete'].includes(row.answer.state)) send({ type: 'answer', text: row.content });
     if (row.answer.state === 'complete') send({ type: 'answered', by: row.answer.by, shortened: row.answer.shortened === true });
     if (row.summary.state === 'saved') send({ type: 'saved', part: 'summary', xid: row.id, text: row.summary.text, edited: row.summary.edited === true });

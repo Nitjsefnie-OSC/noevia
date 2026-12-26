@@ -179,6 +179,7 @@ test('a note that fails keeps words and answer, says so, and is made up for by i
   assert.equal(svc.file[0].note, '', 'the whole answer never takes its place');
   for (const gap of [30_000, 120_000, 600_000]) { const [fn, ms] = timers.shift(); assert.ok(ms <= gap && ms > gap - 5000, `${ms}`); fn(); await until(() => timers.length); }
   svc.summary = null; timers.shift()[0](); await until(() => row().summary.state === 'saved');
+  assert.deepEqual(svc.calls.filter(([r]) => r === '/api/entries/summary').map(([, b]) => b.later), [undefined, true, true, true, true], 'only the first is waited for');
   assert.deepEqual([svc.file[0].note, svc.asked('answer'), timers.length], [NOTE, 1, 0]);
 });
 
@@ -540,9 +541,23 @@ test('two accounts in one process, one of them on the list; and after a restart 
   await again.ask({ exchangeId: ID(2), message: 'no summary yet' }); assert.equal(rows({ dir: him.dir }, DAY).find((r) => r.id === ID(2)).summary.state, 'saved');
 });
 
+test('busy stands in the record while it lasts, also for a page opened meanwhile, and is taken back once the model thinks', async (t) => {
+  const a = mk(t); let out; const enc = new TextEncoder(); const say = (e) => out.enqueue(enc.encode(`data: ${JSON.stringify(e)}\n\n`));
+  a.svc.answer = () => new Response(new ReadableStream({ start: (c) => { out = c; } }), { headers: { 'Content-Type': 'text/event-stream' } });
+  const first = a.done({}); await until(() => out); const code = () => a.rows()[0].answer.code;
+  say({ type: 'status', code: 'thinking', text: 'x' }); say({ type: 'status', code: 'busyModel', text: 'busy' }); await until(() => code() === 'busyModel');
+  const second = a.done({ follow: true }); await new Promise((r) => setTimeout(r, 50));
+  say({ type: 'status', code: 'thinking', text: 'x' }); await until(() => !code()); assert.equal(a.rows()[0].answer.state, 'running');
+  say({ type: 'status', code: 'busyModel', text: 'busy' }); await until(() => code() === 'busyModel');
+  say({ type: 'delta', text: ANSWER }); await until(() => !code()); say({ type: 'diary', reply: ANSWER, truncated: false }); say({ type: 'done' }); out.close();
+  const told = (r) => r.events.filter((e) => e.type === 'status').map((e) => e.code);
+  assert.deepEqual([told(await first), told(await second)], [['busyModel', 'thinking', 'busyModel', 'thinking'], ['busyModel', 'thinking', 'busyModel', 'thinking']]);
+  assert.deepEqual(a.rows()[0].answer, { state: 'complete', by: 'companion', shortened: false });
+});
+
 test('a busy model is said to be busy while he waits, and the answer comes', async (t) => {
   const a = mk(t); const say = (...events) => () => new Response(events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join(''), { headers: { 'Content-Type': 'text/event-stream' } });
   a.svc.answer = say({ type: 'status', text: 'Generating companion response…' }, { type: 'status', code: 'busyModel', text: 'Just a moment, the model is busy.' }, { type: 'status', code: 'x y', text: 'z' }, { type: 'delta', text: ANSWER }, { type: 'diary', reply: ANSWER, truncated: false }, { type: 'done' });
-  const r = await a.done({}); assert.deepEqual(r.events.filter((e) => e.type === 'status').map((e) => e.code), [undefined, 'busyModel', undefined]);
+  const r = await a.done({}); assert.deepEqual(r.events.filter((e) => e.type === 'status').map((e) => e.code), [undefined, 'busyModel', undefined, 'thinking']);
   assert.deepEqual([shape(r).at(-1), a.rows()[0].answer.state], ['done', 'complete']);
 });
