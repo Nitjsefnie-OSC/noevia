@@ -7,6 +7,8 @@ import threading
 from concurrent.futures import Future
 from contextlib import nullcontext
 
+from .read_again import TIME
+
 
 class OnceRead:
     def __init__(self, backend):
@@ -46,7 +48,10 @@ class OnceRead:
         if self._at_once <= 1:
             return
 
+        again = TIME.get()
+
         def quietly(read):
+            TIME.set(again)  # one time for all reads of the request
             try:
                 read()
             except Exception:  # noqa: BLE001 - asked for again where it is needed
