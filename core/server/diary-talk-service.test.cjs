@@ -13,7 +13,7 @@ const { fetchJson } = require('./http.cjs');
 
 const PYTHON = process.env.DIARY_SERVICE_PYTHON;
 const USER = '99999999-9999-4999-8999-999999999999';
-const RUST_ROUTES = ['/api/health', '/api/months', '/api/day', '/api/files', '/api/storage-status', '/api/workspace-export', '/api/external-sources'];
+const RUST_ROUTES = ['/api/health', '/api/files', '/api/storage-status', '/api/workspace-export', '/api/external-sources'];
 const ANSWER = 'You forgot to eat because the work had you. That is one thing, not two, and it belongs to the good day.';
 const NOTE = 'The good day and the forgotten meal are probably the same thing: he was absorbed, not careless.';
 const sleep = (ms) => new Promise((r) => { setTimeout(r, ms); });
@@ -42,12 +42,12 @@ const SKIP = { skip: PYTHON ? false : 'DIARY_SERVICE_PYTHON is not set', timeout
 const shape = (r) => r.events.filter((e) => !['status', 'delta', 'answer'].includes(e.type)).map((e) => e.part || e.type);
 
 /** The app's half and the service with the switches as they are live, for one made-up account on `storage`. */
-async function live(t, storage = { kind: 'local' }) {
+async function live(t, index, storage = { kind: 'local' }) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'diary-live-')); const model = await madeUpModel(t); const port = await freePort();
   fs.mkdirSync(path.join(dir, 'state')); fs.mkdirSync(path.join(dir, 'app'));
   const key = 'made-up-tenant-key-0123456789abcdef0123456789'; const token = 'made-up-token';
   fs.writeFileSync(path.join(dir, 'config.yaml'), JSON.stringify({
-    corpus: { backend: 'local', root: '', monthly_prefix: '', entry_layout: 'daily', entries_prefix: 'Entries', index_enabled: false, month_file_template: '{year}-{month02}.md', index_file: 'INDEX.md', local: { root: path.join(dir, 'default') } },
+    corpus: { backend: 'local', root: '', monthly_prefix: '', entry_layout: 'daily', entries_prefix: 'Entries', index_enabled: index, month_file_template: '{year}-{month02}.md', index_file: 'INDEX.md', local: { root: path.join(dir, 'default') } },
     retrieval: { db_path: path.join(dir, 'state', 'index.db') }, context: {}, ui: { auth_token: token },
     llm: { base_url: model.url, chat_model: 'made-up', embed_model: 'made-up', max_retries: 1, aux: { base_url: model.url, model: 'made-up' } },
   }));
@@ -78,15 +78,16 @@ async function live(t, storage = { kind: 'local' }) {
   };
   const get = (at) => diary.diaryFetchJson(`${DIARY_BASE}${at}`);
 
-  // Up, and its Rust half answers /api/health: the state in which the page asks.
-  for (let i = 0; i < 300 && by('GET', '/api/health') !== 'rust'; i++) { await get('/api/health').catch(() => {}); assert.equal(service.exitCode, null, out.slice(-2000)); await sleep(100); }
-  assert.equal(by('GET', '/api/health'), 'rust', out.slice(-2000));
+  // Up. Without an index file its Rust half answers for itself: the state in which it once hid that this can be done.
+  const up = () => by('GET', '/api/health') === 'rust' || (index && out.includes('ANSWERED GET /api/health'));
+  for (let i = 0; i < 300 && !up(); i++) { await get('/api/health').catch(() => {}); assert.equal(service.exitCode, null, out.slice(-2000)); await sleep(100); }
+  assert.ok(up(), out.slice(-2000));
   const now = () => { const d = new Date(), off = -d.getTimezoneOffset(), two = (n) => String(n).padStart(2, '0'); const time = new Date(d.getTime() + off * 60_000).toISOString().slice(0, 19); return { entryDay: time.slice(0, 10), entryTime: `${time}${off < 0 ? '-' : '+'}${two(Math.floor(Math.abs(off) / 60))}:${two(Math.abs(off) % 60)}` }; };
   return { dir, workspace, model, diary, ask, get, by, now, base: DIARY_BASE, out: () => out };
 }
 
-test('the Diary talk, from the app to the file and back, with the service as it is live', SKIP, async (t) => {
-  const { dir, workspace, model, diary, ask, get, by, now, base: DIARY_BASE, out: said } = await live(t);
+for (const index of [true, false]) test(`the Diary talk, from the app to the file and back, with the service as it is live, index file ${index ? 'on' : 'off'}`, SKIP, async (t) => {
+  const { dir, workspace, model, diary, ask, get, by, now, base: DIARY_BASE, out: said } = await live(t, index);
   assert.equal((await get('/api/health')).body.words_first, undefined);
   assert.deepEqual((await ask({ probe: true })).refused, { status: 200, body: { wordsFirst: true, wordsRoute: false } });
 
@@ -95,9 +96,8 @@ test('the Diary talk, from the app to the file and back, with the service as it 
   for (const n of [0, 1]) { const r = await ask({ exchangeId: ids[n], entryDay, entryTime, message: texts[n] }); assert.deepEqual(shape(r), ['words', 'answered', 'summary', 'done'], JSON.stringify(r.events.slice(-3)) + JSON.stringify(r.refused || '') + said().slice(-1500)); }
   model.fail = true; assert.deepEqual(shape(await ask({ exchangeId: ids[2], entryDay, entryTime, message: texts[2] })), ['words', 'answer_failed', 'done']); model.fail = false;
 
-  // What the page reads (/api/diary/today asks this): answered by the Rust half once the index is quiet, an entry without a summary too.
-  let day; for (let i = 0; i < 200; i++) { day = await get(`/api/day?month=${month}`); if (by('GET', '/api/day') === 'rust') break; await sleep(100); }
-  assert.equal(by('GET', '/api/day'), 'rust', said().slice(-1500));
+  // What the page reads (/api/diary/today asks this), an entry without a summary too.
+  const day = await get(`/api/day?month=${month}`);
   for (const [n, text] of texts.entries()) { assert.equal(day.body.log.split(`**Me:** ${text}\n\n**Assistant:** ${n < 2 ? NOTE : ''}\n\n<!-- xid:${ids[n]} -->`).length, 2, day.body.log); }
   assert.equal(day.body.log.includes(ANSWER), false);
   const own = await diary.diaryFetchJson(`${DIARY_BASE}/api/file`, { method: 'POST', body: JSON.stringify({ path: (await get('/api/files')).body.files.map((f) => f.path || f).find((p) => String(p).includes(', ')) }) });
@@ -147,8 +147,8 @@ async function madeUpStorage(t) {
   return { files, url: `http://127.0.0.1:${server.address().port}`, text: () => [...files].filter(([p]) => p.endsWith('.md')).map(([, f]) => f.data.toString()).join('\n') };
 }
 
-test('three messages in a row on a storage of the person\'s own, with the service as it is live', SKIP, async (t) => {
-  const dav = await madeUpStorage(t); const a = await live(t, { kind: 'nextcloud', baseUrl: dav.url, username: 'made-up', secret: 'made-up', corpusRoot: '' });
+for (const index of [true, false]) test(`three messages in a row on a storage of the person's own, with the service as it is live, index file ${index ? 'on' : 'off'}`, SKIP, async (t) => {
+  const dav = await madeUpStorage(t); const a = await live(t, index, { kind: 'nextcloud', baseUrl: dav.url, username: 'made-up', secret: 'made-up', corpusRoot: '' });
   assert.deepEqual((await a.ask({ probe: true })).refused.body, { wordsFirst: true, wordsRoute: false });
   const texts = ['first', 'second\n\nwith a gap', 'third'];
   for (const message of texts) { const r = await a.ask({ exchangeId: crypto.randomUUID(), ...a.now(), message }); assert.deepEqual(shape(r), ['words', 'answered', 'summary', 'done'], JSON.stringify(r.events.slice(-3)) + JSON.stringify(r.refused || '') + a.out().slice(-1500)); }
@@ -156,13 +156,13 @@ test('three messages in a row on a storage of the person\'s own, with the servic
   assert.equal(kept.includes(ANSWER), false);
 });
 
-test('a day with a page of its own is read whole, right after a message and once the index is quiet', SKIP, async (t) => {
-  const a = await live(t); const { entryDay, entryTime } = a.now(); const month = entryDay.slice(0, 7); const PAGE = 'What he wrote on the page of the day.';
+for (const index of [true, false]) test(`a day with a page of its own is read whole, right after a message and once the index is quiet, index file ${index ? 'on' : 'off'}`, SKIP, async (t) => {
+  const a = await live(t, index); const { entryDay, entryTime } = a.now(); const month = entryDay.slice(0, 7); const PAGE = 'What he wrote on the page of the day.';
   await a.get('/api/storage-status');
   const put = await a.diary.diaryFetchJson(`${a.base}/api/file`, { method: 'PUT', body: JSON.stringify({ path: `Entries/${entryDay}.md`, content: `# ${entryDay}\n\n${PAGE}\n`, version: null }) }); assert.equal(put.ok, true, JSON.stringify(put));
   assert.equal(shape(await a.ask({ exchangeId: crypto.randomUUID(), entryDay, entryTime, message: 'and in the talk' })).at(-1), 'done');
-  const seen = {};
-  for (let i = 0; i < 100 && !(seen.rust && seen.python); i++) { const log = (await a.get(`/api/day?month=${month}`)).body.log; seen[a.by('GET', '/api/day')] ??= [log.includes(PAGE), log.includes('and in the talk')]; if (seen.rust) break; await sleep(100); }
-  t.diagnostic(`a day with both files, [own page, talk] by who answers: ${JSON.stringify(seen)}`);
-  assert.deepEqual(Object.values(seen).filter(([page, talk]) => !page || !talk), [], JSON.stringify(seen));
+  const seen = [];
+  for (const wait of [0, 1000, 3000]) { await sleep(wait); const log = (await a.get(`/api/day?month=${month}`)).body.log; seen.push([log.includes(PAGE), log.includes('and in the talk')]); }
+  assert.deepEqual(seen, [[true, true], [true, true], [true, true]]);
+  assert.ok((await a.get('/api/months')).body.months.some((m) => m.id === month));
 });
