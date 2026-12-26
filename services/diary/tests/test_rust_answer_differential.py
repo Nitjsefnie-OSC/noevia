@@ -328,6 +328,80 @@ def test_the_rust_reindex_writes_the_index_python_writes(world, monkeypatch):
             db.close()
 
 
+ALWAYS_RUST = "d4e5f607-3142-4d5e-8f60-718293a4b5c6"
+TALKING = "e5f60718-4253-4e6f-9071-8293a4b5c6d7"
+
+
+def test_an_account_that_talks_moves_between_the_two_halves_and_its_index_stays_the_same(world, monkeypatch):
+    """The index work of an account that talks with its Diary is Python's (app._talking), so that the lock is free while
+    the engine works. The index it was given by the Rust half is carried on, not built anew, and handed back as good."""
+    import shadow_compare as sc
+    from agent import rust_index
+    make, server, state_dir = world
+    monkeypatch.setattr(tenant_writer, "_writers", frozenset({ALWAYS_RUST, TALKING}))
+    monkeypatch.setattr(rust_forward, "_server", server)
+    monkeypatch.setenv("DIARY_RUST_INDEX", "on")
+    monkeypatch.setattr(appmod, "_talking", set())
+    handled = []
+    real = rust_index.reindex_dirty
+    monkeypatch.setattr(appmod.rust_index, "reindex_dirty", lambda st, uid: handled.append(uid) or real(st, uid))
+    sides = {uid: make(uid, index=False) for uid in (ALWAYS_RUST, TALKING)}
+
+    def change(files):
+        """The same change of both Diaries, re-indexed as each account is: {account: texts sent to the engine}."""
+        sent = {}
+        for uid, st in sides.items():
+            with tenant_writer.hold(uid):
+                for path, text in files.items():
+                    _, tag = st.store.backend.get_text(path)
+                    assert st.managed.put(path, text.encode(), tag)[0]
+                    st.journal.mark_dirty(path)
+            before = sum(Engine.calls)
+            appmod._reindex_dirty(st)
+            assert st.journal.dirty_documents() == []
+            sent[uid] = sum(Engine.calls) - before
+        return sent
+
+    def same():
+        digest = [sc.storage_digest(state_dir / "users" / uid, numbering=sc.UuidNumbering(()), load_vec=load_vec)["managed-index.db"]
+                  for uid in sides]
+        assert not digest[0].get("unreadable") and digest[0] == digest[1]
+        import sqlite3
+        for uid in sides:
+            db = sqlite3.connect(state_dir / "users" / uid / "managed-index.db")
+            try:
+                load_vec(db)
+                assert db.execute("SELECT count(*) FROM (SELECT 1 FROM chunks GROUP BY file, content_hash HAVING count(*) > 1)").fetchone()[0] == 0
+                tables = [n for (n, sql) in db.execute("SELECT name, sql FROM sqlite_master WHERE type='table'") if sql and "USING vec0" in sql]
+                assert sum(db.execute(f'SELECT count(*) FROM "{t}"').fetchone()[0] for t in tables) == db.execute("SELECT count(*) FROM chunks").fetchone()[0] > 0
+            finally:
+                db.close()
+
+    today, older = day_file(TODAY), day_file(TODAY - datetime.timedelta(days=9))
+    whole = change({})  # the first index of everything, by the Rust half for both
+    assert handled == [ALWAYS_RUST, TALKING] and whole[TALKING] == whole[ALWAYS_RUST] > len(CORPUS)
+    same()
+    # It talks: a message more today, an entry taken out of an older day. Only what is new goes to the engine.
+    appmod._talking.add(TALKING)
+    handled.clear()
+    grown = CORPUS[today] + "\n### 18:20\n\n**Me:** The synthetic lamp by the door is lit.\n\n**Assistant:** \n\n<!-- xid:00000000-0000-4000-8000-0000000000aa -->\n"
+    shorter = entry(TODAY - datetime.timedelta(days=9), [("07:30", "Synthetic run along the river, 5 km.", "Nice pace.")])
+    sent = change({today: grown, older: shorter})
+    assert handled == [ALWAYS_RUST] and sent[TALKING] == sent[ALWAYS_RUST] and 0 < sent[TALKING] <= 2 < whole[TALKING]
+    same()
+    # The same words with their note under them, as a talk writes them.
+    noted = grown.replace("**Assistant:** \n\n<!-- xid:00000000-0000-4000-8000-0000000000aa", "**Assistant:** The lamp is the day's good end.\n\n<!-- xid:00000000-0000-4000-8000-0000000000aa")
+    assert noted != grown and change({today: noted})[TALKING] <= 1
+    same()
+    # It talks no more (the switch is off, the service was started again): the Rust half goes on with this index.
+    appmod._talking.clear()
+    handled.clear()
+    assert change({}) == {ALWAYS_RUST: 0, TALKING: 0}, "nothing is made anew"
+    sent = change({today: CORPUS[today], older: CORPUS[older]})
+    assert handled[-2:] == [ALWAYS_RUST, TALKING] and sent[TALKING] == sent[ALWAYS_RUST] <= 3
+    same()
+
+
 ON_PYTHON = "a1b2c3d4-0e1f-4a2b-8c3d-4e5f60718293"
 ON_RUST = "b2c3d4e5-1f20-4b3c-9d4e-5f6071829304"
 
