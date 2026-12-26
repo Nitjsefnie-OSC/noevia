@@ -2649,7 +2649,11 @@ mod api_origin_answer_tests {
     use axum::http::header;
     use std::net::SocketAddr;
 
-    fn test_app(public_origin: &str, old_cookie_names: bool) -> (tempfile::TempDir, Arc<App>) {
+    fn test_app_with_env(
+        db_origin: &str,
+        env_origin: Option<&str>,
+        old_cookie_names: bool,
+    ) -> (tempfile::TempDir, Arc<App>) {
         let dir = tempfile::tempdir().unwrap();
         let db = server_store::rusqlite::Connection::open(server_store::db_path(dir.path()))
             .unwrap();
@@ -2678,20 +2682,24 @@ mod api_origin_answer_tests {
         .unwrap();
         db.execute(
             "INSERT INTO settings(key,value) VALUES('public_origin',?1)",
-            [public_origin],
+            [db_origin],
         )
         .unwrap();
         let cfg = config::Config::from_lookup(|k| match k {
             "NOEVIA_LEGACY_UPSTREAM" => Some("http://127.0.0.1:9".into()),
             "UI_DATA_DIR" => Some(dir.path().to_string_lossy().into_owned()),
             "NOEVIA_START_ID" => Some("11111111111111111111111111111111".into()),
-            "PUBLIC_ORIGIN" => Some(public_origin.to_owned()),
+            "PUBLIC_ORIGIN" => env_origin.map(str::to_owned),
             "NOEVIA_OLD_COOKIE_NAMES" => Some(if old_cookie_names { "1" } else { "0" }.into()),
             _ => None,
         })
         .unwrap();
         let app = App::new(cfg);
         (dir, app)
+    }
+
+    fn test_app(public_origin: &str, old_cookie_names: bool) -> (tempfile::TempDir, Arc<App>) {
+        test_app_with_env(public_origin, Some(public_origin), old_cookie_names)
     }
 
     async fn send(
@@ -2840,9 +2848,22 @@ mod api_origin_answer_tests {
             .collect();
         assert!(logout_cookies.iter().any(|c| c.starts_with("cowork_session=;")));
         assert!(logout_cookies.iter().any(|c| c.starts_with("cowork_csrf=;")));
+        assert!(logout_cookies.iter().all(|c| !c.starts_with("__Host-")), "{logout_cookies:?}");
 
-        // Release B (NOEVIA_OLD_COOKIE_NAMES=0) refuses an http:// address at startup status().
-        let (_db, b_http_app) = test_app("http://127.0.0.1:8021", false);
+        // Release B (NOEVIA_OLD_COOKIE_NAMES=0) refuses an http:// PUBLIC_ORIGIN in Config::from_lookup.
+        let cfg_err = config::Config::from_lookup(|k| match k {
+            "NOEVIA_LEGACY_UPSTREAM" => Some("http://127.0.0.1:9".into()),
+            "UI_DATA_DIR" => Some("/tmp/unused-qa-dir".into()),
+            "NOEVIA_START_ID" => Some("11111111111111111111111111111111".into()),
+            "PUBLIC_ORIGIN" => Some("http://127.0.0.1:8021".into()),
+            "NOEVIA_OLD_COOKIE_NAMES" => Some("0".into()),
+            _ => None,
+        })
+        .unwrap_err();
+        assert!(cfg_err.contains("NOEVIA_OLD_COOKIE_NAMES=0"), "{cfg_err}");
+
+        // Release B (NOEVIA_OLD_COOKIE_NAMES=0) refuses an http:// DB public_origin at startup status().
+        let (_db, b_http_app) = test_app_with_env("http://127.0.0.1:8021", None, false);
         match b_http_app.identity.status() {
             identity::Status::Refused(msg) => {
                 assert!(msg.contains("NOEVIA_OLD_COOKIE_NAMES=0"), "{msg}");
