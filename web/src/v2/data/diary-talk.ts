@@ -185,6 +185,8 @@ export class DiaryTalk {
     const got = await this.api.records(this.day).catch(() => null);
     if (this.closed || !this.watched) return;
     const now = got?.rows.map(readExchange).find((x) => x?.id === id);
+    // What the record says now, not what it said when the day was read: the model may have become free since.
+    if (now?.running) this.records = this.records.map((x) => (x.id === id ? now : x));
     if (now?.running && !this.state.answering) await this.deliver(id, true); else await this.read();
   }
 
@@ -324,8 +326,8 @@ export class DiaryTalk {
         if (ev.type === 'idle') { ended = true; this.lines.delete(id); return; } // nothing runs there any more: the day says how it ended
         if (ev.type === 'saved' && ev.part === 'words') { saved = true; quiet(); const state = ev.queued === true ? 'queued' : 'saved'; say({ words: { state, code: null } }); this.confirm(id, state); }
         else if (ev.type === 'words_failed') { this.lines.delete(id); this.fail(id, ev.code ?? 'lost'); ended = true; return; }
-        // Said again and again while the model works for somebody else. With the first word of the answer it is no longer shown.
-        else if (ev.type === 'status') { if (ev.code === BUSY_MODEL && line.x.answer.state === 'running') say({ answer: { ...line.x.answer, code: BUSY_MODEL } }); }
+        // Busy is said again and again while the model works for somebody else; any other status, or the first word of the answer, means that it has begun.
+        else if (ev.type === 'status') { if (line.x.answer.state === 'running') say({ answer: { ...line.x.answer, code: ev.code === BUSY_MODEL ? BUSY_MODEL : null } }); }
         else if (ev.type === 'delta') { say({ content: (fresh && line.x.answer.state !== 'complete' ? '' : line.x.content) + (ev.text ?? '') }); fresh = false; }
         else if (ev.type === 'answer') { say({ content: ev.text ?? '' }); fresh = false; }
         else if (ev.type === 'answered') {

@@ -292,3 +292,25 @@ for (const recordSays of [true, false]) for (const how of ['reload', 'device']) 
     free.open(); await t.waitFor(() => t.answers()[0]?.includes('That is a made-up answer')); assert.equal(p.st.asked.length, 1); assert.equal(t.q('[data-model-busy]'), null); assert.deepEqual(t.bubbles(), ['Seen from elsewhere.']);
   });
 });
+
+for (const taken of ['', 'modelTook']) test(`X1 the model has taken the request (a status ${taken ? 'with another code' : 'without a code'}): no longer "busy", it is being written`, async () => {
+  const p = play(), free = gate(), word = gate(); p.st.next.push({ busy: free.wait, taken, hold: { answer: word.wait } });
+  await diary(p, async (t) => {
+    await t.write('Now it is my turn.'); await t.waitFor(() => t.q('[data-model-busy]'));
+    free.open(); await t.waitFor(() => !t.q('[data-model-busy]'));
+    assert.match(say(t), WRITTEN); assert.doesNotMatch(say(t), BUSY); assert.ok(saved(t)); assert.ok(stopKey(t));
+    // After a reload the record no longer says it.
+    await t.reload(); await t.waitFor(() => stopKey(t)); assert.match(say(t), WRITTEN); assert.equal(t.q('[data-model-busy]'), null);
+    word.open(); await t.waitFor(() => t.q('[data-summary-fold]')); assert.equal(p.st.asked.length, 1);
+  });
+});
+
+test('X1 the model becomes free between the reading of the day and the listening: the newer record counts', async () => {
+  const p = play(), free = gate(), word = gate(); p.st.next.push({ busy: free.wait, every: 60_000, hold: { answer: word.wait } });
+  await diary(p, async (t) => {
+    await t.write('Just then.'); await t.waitFor(() => t.q('[data-model-busy]'));
+    await t.reload(); await t.waitFor(() => t.q('[data-model-busy]')); assert.equal(stopKey(t), undefined, 'not listening yet'); free.open();
+    await t.waitFor(() => stopKey(t)); assert.equal(t.q('[data-model-busy]'), null); assert.match(say(t), WRITTEN);
+    word.open(); await t.waitFor(() => t.q('[data-summary-fold]'));
+  });
+});

@@ -15,7 +15,7 @@ const pause = (ms) => new Promise((r) => { setTimeout(r, ms); });
 /**
  * `next` holds what happens to the coming exchanges, one step per request that runs something; an empty list means that all goes well:
  *   {refuse:{status,code}} said before anything is done; {wordsFail:code}; {queued:true}; {answer:'…'|''}; {fail:{code,reason}} after the words;
- *   {busy:promise} until then the model works for somebody else, said again and again; with {fail:{code:'busyModel'}} it never gets free. {recordSays:false}: the record doesn't say so while it lasts; {every:ms} how often it is said;
+ *   {busy:promise} until then the model works for somebody else, said again and again; with {fail:{code:'busyModel'}} it never gets free. {recordSays:false}: the record doesn't say so while it lasts; {every:ms} how often it is said; {taken:code|''} the status said once the model has taken the request;
  *   {summary:'…'|null} null: it fails; {cut:'words'|'saved'|'answer'} the line breaks before the words are saved (and they are lost with it), right after them, or in the middle of the answer;
  *   {hold:{words,answer,summary}} promises to wait for.
  */
@@ -65,8 +65,9 @@ function play({ first = true, why = 'serviceTooOld', wordsRoute = false, days = 
         if (step.busy) {
           let free = false; void Promise.resolve(step.busy).then(() => { free = true; });
           if (step.recordSays !== false) rec.answer.code = 'busyModel';
-          while (!free && !run.stop) { say({ type: 'status', code: 'busyModel', text: 'x' }); await Promise.race([pause(step.every ?? 60), step.busy, run.stopped]); }
+          while (!free && !run.stop) { say({ type: 'status', code: 'busyModel', text: 'x' }); await Promise.race([new Promise((r) => { setTimeout(r, step.every ?? 60).unref(); }), step.busy, run.stopped]); }
           delete rec.answer.code;
+          if (step.taken !== undefined && !run.stop) say({ type: 'status', ...(step.taken ? { code: step.taken } : {}) });
         }
         if (hold.answer) await Promise.race([hold.answer, run.stopped]);
         if (step.fail && !run.stop) { rec.answer = { state: 'failed', ...step.fail }; say({ type: 'answer_failed', text: 'x', ...step.fail }); return; }
