@@ -12,7 +12,7 @@ from agent import tenant_writer, webdav
 from agent.storage_backoff import StorageGate
 from tests.test_webdav_dialects import SPACE_HOME, Dav
 from tests.test_words_first import *  # noqa: F401,F403
-from tests.test_words_first import ANSWER
+from tests.test_words_first import ANSWER, until
 
 del test_only_what_somebody_waits_for_goes_in_the_persons_lane  # noqa: F821 - has a storage of its own
 
@@ -88,6 +88,65 @@ def test_the_model_is_asked_after_a_few_round_trips_however_many_days_wait(diary
     assert in_a_row <= 8, (in_a_row, [method + " " + path[-30:] for method, path in server.seen])
     assert 1 < server.most <= 6 and len(server.seen) < 20
     assert len(server.seen) == len(set(server.seen)), "nothing is read twice"
+
+
+def a_month(diary, days):
+    for ago in range(1, days + 1):
+        when = datetime.now().astimezone() - timedelta(days=ago)
+        diary.words(f"day {ago}", entryTime=when.isoformat(), entryDay=when.date().isoformat())
+
+
+@pytest.mark.parametrize("days", [3, 25])
+def test_an_edit_a_summary_and_a_page_read_a_few_files_however_long_the_month_is(diary, model, server, monkeypatch, days):
+    """Each of them read every day of the month, twice; a saved page also every day that waited for its vectors."""
+    monkeypatch.setattr(appmod, "INDEX_LATER_S", (0.0, 0.1, 0.1, 0.1))
+    a_month(diary, days)
+    until(lambda: not diary.st.words_waiting and diary.st.journal.dirty_documents() == [], 20)
+    monkeypatch.setattr(appmod, "INDEX_LATER_S", (300.0,) * 4)  # no run of its own in the count
+    for ago in range(1, days + 1):  # all of them wait for their vectors now, with old text in the index
+        path, storage = diary.path((datetime.now().astimezone() - timedelta(days=ago)).date()), diary.st.store.backend
+        text, etag = storage.get_text(path)
+        assert storage.put(path, (text + "\n### 23:59\n\n**Me:** one thing more\n").encode(), if_match=etag)[0]
+        diary.st.journal.mark_dirty(path)
+    monkeypatch.setattr(diary.st.retrieval, "_embed_one", lambda *a: None)  # and no vectors are made for the new text
+    assert diary.client.put("/api/file", json={"path": "memory/one.md", "content": "note", "version": None}).status_code == 200
+    today = datetime.now().astimezone()
+    xid, r = diary.words("hello")
+
+    def count(call):
+        server.seen = []
+        assert call().status_code == 200
+        return [method for method, _ in server.seen]
+    counts = {
+        "edit": count(lambda: diary.client.post("/api/entries/edit", json={"xid": xid, "me": "hello you", "assistant": "", "month": today.strftime("%Y-%m")})),
+        "edit without a month": count(lambda: diary.client.post("/api/entries/edit", json={"xid": xid, "me": "hello all", "assistant": ""})),
+        "summary": count(lambda: diary.summary(xid)),
+        "page": count(lambda: diary.client.put("/api/file", json={"path": f"Entries/{today.date().isoformat()}.md", "content": "his page", "version": None})),
+    }
+    assert "hello all" in diary.file() and all(len(c) <= 8 for c in counts.values()), {k: len(c) for k, c in counts.items()}
+
+
+def test_an_entry_that_was_moved_or_deleted_is_still_looked_for_in_the_whole_month(diary, server):
+    """Where it was last is only the first place to look."""
+    a_month(diary, 3)
+    xid, r = diary.words("Moved by him.")
+    text, storage = diary.file(), diary.st.store.backend
+    today = datetime.now().astimezone().date()
+    page = f"Entries/{today.isoformat()}.md"
+    edit = lambda me: diary.client.post("/api/entries/edit", json={"xid": xid, "me": me, "assistant": "", "month": today.strftime("%Y-%m")})  # noqa: E731
+    assert edit("Edited once.").status_code == 200
+    text = diary.file()
+    assert storage.put(page, (f"# {today}\n\n" + text[text.index("### "):]).encode())[0]
+    current, etag = storage.get_text(diary.path())
+    assert storage.put(diary.path(), current[:current.index("### ")].encode(), if_match=etag)[0]
+    assert edit("Edited where it is now.").status_code == 200
+    assert "Edited where it is now." in storage.get_text(page)[0] and "Edited" not in diary.file()
+    current, etag = storage.get_text(page)
+    assert storage.put(page, b"# empty\n", if_match=etag)[0]
+    assert edit("Gone.").status_code == 404 and "Gone." not in diary.file() + storage.get_text(page)[0]
+    other = (today - timedelta(days=40)).strftime("%Y-%m")
+    xid, _ = diary.words("Here.")
+    assert diary.client.post("/api/entries/edit", json={"xid": xid, "me": "x", "assistant": "", "month": other}).status_code == 404, "the month that is given counts"
 
 
 def test_a_read_that_fails_is_asked_again_and_not_kept(diary, model, server, monkeypatch):
