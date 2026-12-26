@@ -115,7 +115,7 @@ export class DiaryTalk {
   private async open(): Promise<void> {
     await this.read();
     // What he sent, and nobody has said yet that it is saved, goes out again under the same id: nothing is written twice.
-    if (canSend()) for (const k of [...this.kept]) if ((k.state === 'sending' || (k.state === 'unsaved' && (k.code === 'signedOut' || PASSING.has(k.code ?? 'lost')))) && !this.lines.get(k.id)?.open) void this.deliver(k.id);
+    if (canSend()) for (const k of [...this.kept]) if ((k.state === 'sending' || (k.state === 'unsaved' && (k.code === 'signedOut' || k.code === 'reload' || PASSING.has(k.code ?? 'lost')))) && !this.lines.get(k.id)?.open) void this.deliver(k.id);
   }
 
   /** The page came back into view, or the connection did. */
@@ -327,7 +327,7 @@ export class DiaryTalk {
         ended = true;
         // It goes on there, whether or not this tab may listen: the record will say how it ended.
         if (join) { this.lines.delete(id); return; }
-        const code = e.status === 401 ? 'signedOut' : e.status === 403 ? 'locked' : e.status === 429 || e.status === 503 ? 'busy' : e.code ?? 'refused';
+        const code = e.status === 401 ? 'signedOut' : e.status === 403 ? (e.code === 'reload' ? e.code : 'locked') : e.status === 429 || e.status === 503 ? 'busy' : e.code ?? 'refused';
         if (e.code === 'serviceTooOld' || e.code === 'off') tellTalkSwitch(e.code === 'off' ? 'off' : 'old');
         if (e.status === 409 && e.code === 'differentText') { this.lines.delete(id); this.rename(id); return; }
         if (saved) say({ answer: { ...line.x.answer, state: 'failed', code, reason: null } }); else { this.lines.delete(id); this.fail(id, code); }

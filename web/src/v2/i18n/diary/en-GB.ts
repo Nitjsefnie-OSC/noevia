@@ -506,5 +506,6 @@ export const EN_GB_DIARY = {
   "diary.talk.editLater": "The storage can’t be reached. Your change is kept on the server and will be written later. You can close this.",
   "diary.talk.entryGone": "This entry was deleted, so nothing more is written for it.",
   "diary.talk.waitGone": "An entry from {day} was deleted, so nothing more is written for it.",
+  "diary.talk.why.reload": "Not saved yet. This page has to be loaded again first. Your words stay in this tab and go out then.",
 };
 export type DiaryKey = keyof typeof EN_GB_DIARY;

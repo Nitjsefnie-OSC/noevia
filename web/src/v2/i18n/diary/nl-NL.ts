@@ -506,4 +506,5 @@ export const NL_NL_DIARY: Record<DiaryKey, string> = {
   "diary.talk.editLater": "De opslag is niet bereikbaar. Je wijziging is op de server bewaard en wordt later geschreven. Je kunt dit sluiten.",
   "diary.talk.entryGone": "Deze tekst is verwijderd, dus er wordt niets meer voor geschreven.",
   "diary.talk.waitGone": "Een tekst van {day} is verwijderd, dus er wordt niets meer voor geschreven.",
+  "diary.talk.why.reload": "Nog niet opgeslagen. Deze pagina moet eerst opnieuw worden geladen. Je woorden blijven in dit tabblad en gaan daarna weg.",
 };

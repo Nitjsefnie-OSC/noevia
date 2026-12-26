@@ -33,7 +33,8 @@ export interface TalkApi {
 export class Refused extends Error { constructor(public status: number, public code: string | null) { super(`refused ${status}`); this.name = 'Refused'; } }
 
 const post = (path: string, body: unknown, signal?: AbortSignal) => apiFetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal });
-const codeOf = async (r: Response): Promise<string | null> => { const v = await r.json().catch(() => null) as { code?: unknown } | null; return typeof v?.code === 'string' && /^[a-z0-9_]{1,40}$/i.test(v.code) ? v.code : null; };
+/** `reload`: this page's token is no longer the session's (another tab, or a release, renewed it). Nothing was done, and only a loaded page gets the new one. */
+const codeOf = async (r: Response): Promise<string | null> => { const v = await r.json().catch(() => null) as { code?: unknown; error?: unknown } | null; if (r.status === 403 && typeof v?.error === 'string' && /invalid csrf token/i.test(v.error)) return 'reload'; return typeof v?.code === 'string' && /^[a-z0-9_]{1,40}$/i.test(v.code) ? v.code : null; };
 const WORDS = '/api/diary/entries/words';
 
 export const talkApi: TalkApi = {
@@ -62,7 +63,7 @@ export const talkApi: TalkApi = {
     }
     if (r.status === 409 && code === 'differentText') return { kind: 'taken' };
     if (r.status === 400 || r.status === 413) return { kind: 'refused', code: code ?? (r.status === 413 ? 'tooLong' : 'invalid') };
-    return { kind: 'unsure', code: r.status === 401 ? 'signedOut' : r.status === 403 ? 'locked' : code ?? 'lost' };
+    return { kind: 'unsure', code: r.status === 401 ? 'signedOut' : r.status === 403 ? (code === 'reload' ? code : 'locked') : code ?? 'lost' };
   },
   async *answer(m, signal) {
     const r = await post('/api/chat', { spaceId: 'diary', save: 'words-first', stream: true, ...m }, signal);

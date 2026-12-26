@@ -23,7 +23,7 @@ import './diary-talk.css';
 
 /** Said by the server and worth another word than "Not saved yet". */
 const WORDS_WHY: Record<string, V2Key> = {
-  offline: 'diary.talk.why.offline', signedOut: 'diary.talk.why.signedOut', locked: 'diary.talk.why.locked', tooLong: 'diary.talk.why.tooLong', storageLogin: 'diary.talk.why.storageLogin', storageAway: 'diary.talk.why.storageAway',
+  offline: 'diary.talk.why.offline', signedOut: 'diary.talk.why.signedOut', locked: 'diary.talk.why.locked', reload: 'diary.talk.why.reload', tooLong: 'diary.talk.why.tooLong', storageLogin: 'diary.talk.why.storageLogin', storageAway: 'diary.talk.why.storageAway',
 };
 /** These are sent again by themselves (data/diary-talk.ts). */
 const BY_ITSELF = new Set(['lost', 'offline', 'busy', 'stillBusy', 'storageAway', 'interrupted', 'companionAway']);
@@ -266,7 +266,7 @@ function NotSaved({ code, day, onAgain, onBack, onAway }: { code: string; day: s
     <div role="alert" className="dt-note" data-not-saved={code}>
       <p>{t(WORDS_WHY[code] ?? (BY_ITSELF.has(code) ? 'diary.talk.notYet' : 'diary.talk.notSaved'))}</p>
       <span className="flex flex-wrap gap-2">
-        {code !== 'tooLong' && <Button size="sm" variant="outline" onClick={onAgain}><RotateCcw /> {t('common.tryAgain')}</Button>}
+        {code === 'reload' ? <Button size="sm" variant="outline" onClick={() => window.location.reload()}><RotateCcw /> {t('diary.tr.reload')}</Button> : code !== 'tooLong' && <Button size="sm" variant="outline" onClick={onAgain}><RotateCcw /> {t('common.tryAgain')}</Button>}
         {NEEDS_CHANGE.has(code) && <Button size="sm" variant="ghost" onClick={onBack}>{t('diary.talk.toBox')}</Button>}
         {/* Only where the server has said no: of the others it may have the words, and nothing here could take those back. */}
         {!BY_ITSELF.has(code) && code !== 'signedOut' && onAway && <Discard day={day} onYes={onAway} />}

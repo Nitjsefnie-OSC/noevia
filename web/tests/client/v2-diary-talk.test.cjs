@@ -910,3 +910,15 @@ test('two messages of another day waited, one entry was deleted: both are said, 
     assert.ok(t.q(`[data-waited-gone="${y}"]`)); assert.equal(p.st.writes.length, 1); assert.equal(p.st.writes[0].me, 'Still wanted.');
   }, { start: (dom) => dom.w.sessionStorage.setItem(`noevia.v2.diary.outbox:u1:${y}`, JSON.stringify(two)) });
 });
+
+test('the page has an old token (403 "Invalid CSRF token"): said truly, with Reload and no trying by itself; after the reload the words go out with the same id and time', async () => {
+  const p = play(); p.st.next.push({ refuse: { status: 403 } }); const h = p.handle;
+  p.handle = (u, m, b) => { const out = h(u, m, b); if (out?.status === 403) out.json = { error: 'Invalid CSRF token.' }; return out; };
+  await diary(p, async (t) => {
+    await t.write('Old token.'); const note = await t.waitFor(() => t.q('[data-not-saved=reload]'));
+    assert.match(note.textContent, /has to be loaded again/); assert.ok(t.byText('[data-not-saved] button', 'Reload')); assert.equal(t.byText('[data-not-saved] button', 'Try again'), undefined);
+    await t.settle(3500); assert.equal(t.sent().length, 1);
+    await t.reload(); await t.waitFor(() => p.st.writes.length === 1);
+    assert.equal(new Set(t.sent().map((b) => b.exchangeId + b.entryTime)).size, 1); assert.deepEqual(t.bubbles(), ['Old token.']);
+  });
+});

@@ -506,4 +506,5 @@ export const FR_FR_DIARY: Record<DiaryKey, string> = {
   "diary.talk.editLater": "Le stockage est injoignable. Votre modification est conservée sur le serveur et sera écrite plus tard. Vous pouvez fermer.",
   "diary.talk.entryGone": "Ce texte a été supprimé, rien de plus n’est donc écrit pour lui.",
   "diary.talk.waitGone": "Un texte du {day} a été supprimé, rien de plus n’est donc écrit pour lui.",
+  "diary.talk.why.reload": "Pas encore enregistré. Cette page doit d’abord être rechargée. Vos mots restent dans cet onglet et partiront ensuite.",
 };

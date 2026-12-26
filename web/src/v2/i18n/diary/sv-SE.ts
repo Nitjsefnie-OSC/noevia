@@ -506,4 +506,5 @@ export const SV_SE_DIARY: Record<DiaryKey, string> = {
   "diary.talk.editLater": "Lagringen går inte att nå. Din ändring är bevarad på servern och skrivs senare. Du kan stänga det här.",
   "diary.talk.entryGone": "Den här texten är borttagen, så inget mer skrivs till den.",
   "diary.talk.waitGone": "En text från {day} är borttagen, så inget mer skrivs till den.",
+  "diary.talk.why.reload": "Inte sparat än. Den här sidan måste läsas in på nytt först. Dina ord finns kvar i den här fliken och skickas sedan.",
 };

@@ -506,4 +506,5 @@ export const PT_BR_DIARY: Record<DiaryKey, string> = {
   "diary.talk.editLater": "O armazenamento está inacessível. Sua alteração está guardada no servidor e será gravada mais tarde. Você pode fechar isto.",
   "diary.talk.entryGone": "Este texto foi excluído, então nada mais é escrito para ele.",
   "diary.talk.waitGone": "Um texto de {day} foi excluído, então nada mais é escrito para ele.",
+  "diary.talk.why.reload": "Ainda não foi salvo. Esta página precisa ser recarregada primeiro. Suas palavras ficam nesta aba e serão enviadas depois.",
 };
