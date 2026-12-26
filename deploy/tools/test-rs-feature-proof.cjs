@@ -94,4 +94,13 @@ for (const text of [
  assert.equal(detect('pub const FEATURES: &[&str] = &[#[cfg(feature = "rust-routing-mode")] "cap"];',
   'FEATURES', 'cap', deriveFeatures(text,cargo)), 'invalid(production-features-underivable)');
 }
+check('literal CARGO_BUILD_JOBS prefix accepted', df({build:'CARGO_BUILD_JOBS=2 '+BUILD}), {yes:['rust-reasoning-settings','default-only']});
+check('actual narrowed touch and CARGO_BUILD_JOBS accepted', actual.replace('mkdir -p /out;', 'mkdir -p /out; find /src/Cargo.toml /src/Cargo.lock /src/bins/noevia-server /src/crates /src/contracts -type f -exec touch {} +;').replace('cargo build --release', 'CARGO_BUILD_JOBS=2 cargo build --release'), {yes:['rust-reasoning-settings']}, minimal);
+for (const bad of [
+  'CARGO_BUILD_JOBS=0 '+BUILD,
+  'CARGO_BUILD_JOBS=$J '+BUILD,
+  'CARGO_BUILD_JOBS=2; '+BUILD,
+  'RUSTC=evil '+BUILD,
+]) check('unsafe env prefix refused '+bad, df({build:bad}), null);
+check('arbitrary find command refused', actual.replace('mkdir -p /out;', 'mkdir -p /out; find /src -type f -exec rm {} +;'), null, minimal);
 console.log(`Shipped binary feature proof: ${count+2} passed`);

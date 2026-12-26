@@ -220,7 +220,7 @@ function frontRun(text, cargo) {
   for (let m; (m = mountFlag.exec(text));) text = text.slice(m[0].length);
   if (/^\s*(--|\[)/.test(text) || /<</.test(text)) fail('unsupported RUN form');
   let command;
-  const prefix = /^set -e;\s*mkdir -p \/out;\s*(?:find \/src -path \/src\/target -prune -o -type f -exec touch \{\} \+;\s*)?if \[ -f bins\/noevia-server\/Cargo.toml \]; then\s*features=([A-Za-z0-9_,-]+);\s*/.exec(text);
+  const prefix = /^set -e;\s*mkdir -p \/out;\s*(?:find (?:\/src -path \/src\/target -prune -o -type f|\/src\/Cargo\.toml \/src\/Cargo\.lock \/src\/bins\/noevia-server \/src\/crates \/src\/contracts -type f) -exec touch \{\} \+;\s*)?if \[ -f bins\/noevia-server\/Cargo.toml \]; then\s*features=([A-Za-z0-9_,-]+);\s*/.exec(text);
   if (prefix) {
     const features = new Set(prefix[1].split(','));
     let tail = text.slice(prefix[0].length);
@@ -233,15 +233,17 @@ function frontRun(text, cargo) {
       if (cargo.split('\n').some(line => exact ? line === m[3] + ' = []' : line.startsWith(m[3] + ' = '))) features.add(m[3]);
       tail = tail.slice(m[0].length);
     }
-    const m = /^(cargo[\s\S]*?);\s*cp target\/release\/noevia-server \/out\/noevia-server;\s*(?:rm -f target\/release\/noevia-server;\s*)?\/out\/noevia-server 2>&1 \| grep -q NOEVIA_LEGACY_UPSTREAM;\s*else\s*echo "noevia-rs in this tree has no bins\/noevia-server: the image ships without the Rust front";\s*fi$/.exec(tail);
+    const m = /^((?:CARGO_BUILD_JOBS=[1-9][0-9]*\s+)?cargo[\s\S]*?);\s*cp target\/release\/noevia-server \/out\/noevia-server;\s*(?:rm -f target\/release\/noevia-server;\s*)?\/out\/noevia-server 2>&1 \| grep -q NOEVIA_LEGACY_UPSTREAM;\s*else\s*echo "noevia-rs in this tree has no bins\/noevia-server: the image ships without the Rust front";\s*fi$/.exec(tail);
     if (!m) fail('unsupported complete front build/output program');
     command = m[1].replace('"$features"', [...features].join(','));
   } else {
     // Literal unconditional build form, also used for the adversarial probe suite.
-    const m = /^(?:mkdir -p \/out && )?(cargo[\s\S]*?) && cp target\/release\/noevia-server \/out\/noevia-server$/.exec(text);
+    const m = /^(?:mkdir -p \/out && )?((?:CARGO_BUILD_JOBS=[1-9][0-9]*\s+)?cargo[\s\S]*?) && cp target\/release\/noevia-server \/out\/noevia-server$/.exec(text);
     if (!m) fail('unsupported unconditional front build/output program');
     command = m[1];
   }
+  const jobsPrefix = /^CARGO_BUILD_JOBS=[1-9][0-9]*\s+/.exec(command);
+  if (jobsPrefix) command = command.slice(jobsPrefix[0].length);
   const segments = shell(command);
   if (segments.length !== 1 || segments[0].redirs.length || segments[0].before || segments[0].after ||
       segments[0].words[0]?.v !== 'cargo') fail('exactly one plain producing cargo command is required');

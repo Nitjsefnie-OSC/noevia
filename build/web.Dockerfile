@@ -33,12 +33,14 @@ FROM rust:1.99-slim-bookworm AS front
 ENV RUSTUP_TOOLCHAIN=1.99.0 CARGO_TERM_COLOR=never
 COPY rs/ /src/
 WORKDIR /src
-# Cache mounts: the crates and the compiled third-party dependencies are kept between builds (CI restores them). The find
-# touches every source first, so cargo reuses only dependencies, never an artifact of this tree's own code.
-RUN --mount=type=cache,id=noevia-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
+# Cache mounts: each Rust stage keeps its own Cargo registry and target cache so all three stages build side by side
+# with no cross-stage lock wait and no shared mutable registry state. Each stage touches its own source files first, so
+# Cargo reuses only third-party dependencies, never an artifact of this tree's own code. CARGO_BUILD_JOBS across the
+# three stages sums to 4 (2 + 1 + 1).
+RUN --mount=type=cache,id=noevia-front-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,id=noevia-front-target,target=/src/target \
     set -e; mkdir -p /out; \
-    find /src -path /src/target -prune -o -type f -exec touch {} +; \
+    find /src/Cargo.toml /src/Cargo.lock /src/bins/noevia-server /src/crates /src/contracts -type f -exec touch {} +; \
     if [ -f bins/noevia-server/Cargo.toml ]; then \
       features=rust-reasoning-settings,rust-routing-mode; \
       if grep -qx 'rust-project-chats = \[\]' bins/noevia-server/Cargo.toml; then features="$features,rust-project-chats"; fi; \
@@ -50,7 +52,7 @@ RUN --mount=type=cache,id=noevia-cargo-registry,target=/usr/local/cargo/registry
       if grep -q '^rust-storage-browse = ' bins/noevia-server/Cargo.toml; then features="$features,rust-storage-browse"; fi; \
       if grep -qx 'rust-export = \[\]' bins/noevia-server/Cargo.toml; then features="$features,rust-export"; fi; \
       if grep -q '^rust-chatgpt-status = ' bins/noevia-server/Cargo.toml; then features="$features,rust-chatgpt-status"; fi; \
-      cargo build --release --locked -p noevia-server --features "$features"; \
+      CARGO_BUILD_JOBS=2 cargo build --release --locked -p noevia-server --features "$features"; \
       cp target/release/noevia-server /out/noevia-server; rm -f target/release/noevia-server; \
       /out/noevia-server 2>&1 | grep -q NOEVIA_LEGACY_UPSTREAM; \
     else \
@@ -65,11 +67,11 @@ FROM rust:1.99-slim-bookworm AS web-supervisor
 ENV RUSTUP_TOOLCHAIN=1.99.0 CARGO_TERM_COLOR=never
 COPY rs/ /src/
 WORKDIR /src
-RUN --mount=type=cache,id=noevia-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
+RUN --mount=type=cache,id=noevia-web-supervisor-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,id=noevia-web-supervisor-target,target=/src/target \
     set -e; mkdir -p /out; \
-    find /src -path /src/target -prune -o -type f -exec touch {} +; \
-    cargo build --release --locked -p web-supervisor; \
+    find /src/Cargo.toml /src/Cargo.lock /src/bins/web-supervisor -type f -exec touch {} +; \
+    CARGO_BUILD_JOBS=1 cargo build --release --locked -p web-supervisor; \
     cp target/release/noevia-web-supervisor /out/noevia-web-supervisor; rm -f target/release/noevia-web-supervisor
 
 # The autoengine planner (noevia-rs vendor/ae-plan: B50's planner, vendored unedited, checked against its
@@ -80,13 +82,13 @@ FROM rust:1.99-slim-bookworm AS planner
 ENV RUSTUP_TOOLCHAIN=1.99.0 CARGO_TERM_COLOR=never
 COPY rs/ /src/
 WORKDIR /src
-RUN --mount=type=cache,id=noevia-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
+RUN --mount=type=cache,id=noevia-planner-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,id=noevia-planner-target,target=/src/vendor/ae-plan/target \
     set -e; mkdir -p /opt/autoengine/share; \
-    find /src -path /src/vendor/ae-plan/target -prune -o -type f -exec touch {} +; \
+    find /src/vendor/ae-plan -path /src/vendor/ae-plan/target -prune -o -type f -exec touch {} +; \
     if [ -f vendor/ae-plan/Cargo.toml ]; then \
       (cd vendor/ae-plan && sha256sum -c --quiet SHA256SUMS); \
-      cargo build --release --locked --manifest-path vendor/ae-plan/Cargo.toml; \
+      CARGO_BUILD_JOBS=1 cargo build --release --locked --manifest-path vendor/ae-plan/Cargo.toml; \
       cp vendor/ae-plan/target/release/ae-plan /opt/autoengine/ae-plan; rm -f vendor/ae-plan/target/release/ae-plan; \
       cp vendor/ae-plan/share/rules.json vendor/ae-plan/share/planner-hw-gpu0.json /opt/autoengine/share/; \
     fi
