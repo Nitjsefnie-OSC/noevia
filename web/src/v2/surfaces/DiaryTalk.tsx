@@ -6,7 +6,7 @@ import { ReplyProse } from '../components/ReplyProse';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '../components/ui/dropdown-menu';
 import { ScrollArea } from '../components/ui/scroll-area';
 import { Textarea } from '../components/ui/textarea';
-import { diaryTalkOf, talkDraftKey, useDiaryTalk, type DiaryTalk as Talk, type TalkState } from '../data/diary-talk';
+import { NEEDS_CHANGE, diaryTalkOf, talkDraftKey, useDiaryTalk, type DiaryTalk as Talk, type TalkState } from '../data/diary-talk';
 import { useTabDraft } from '../data/diary-talk-draft';
 import { safeSession } from '../../shared/safe-storage';
 import type { Turn } from '../lib/diary-talk';
@@ -193,15 +193,13 @@ function Row({ turn, fresh, day, userId, talk, state, onPage, toBox }: { turn: T
           {turn.wordsState === 'saved' ? <>{time && <time data-turn-time="">{time}</time>}{fresh && <span data-saved=""><Check aria-hidden /> {t('diary.talk.saved')}</span>}</>
             : turn.wordsState === 'queued' ? <span>{t('diary.talk.queued')}</span>
             : turn.wordsState === 'sending' ? <span role="status">{t('diary.talk.saving')}</span> : null}
-          {(change || safe) && (
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild><Button variant="ghost" size="icon-sm" data-turn-menu="" aria-label={t('diary.talk.more')}><MoreHorizontal /></Button></DropdownMenuTrigger>
-              <DropdownMenuContent align="end">
-                {change && <DropdownMenuItem onSelect={change}>{t(turn.kind === 'page' ? 'diary.talk.editPage' : 'common.edit')}</DropdownMenuItem>}
-                <DropdownMenuItem onSelect={() => { navigator.clipboard?.writeText(turn.words).catch(() => {}); }}>{t('common.copy')}</DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
-          )}
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild><Button variant="ghost" size="icon-sm" data-turn-menu="" aria-label={t('diary.talk.more')}><MoreHorizontal /></Button></DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              {change && <DropdownMenuItem onSelect={change}>{t(turn.kind === 'page' ? 'diary.talk.editPage' : 'common.edit')}</DropdownMenuItem>}
+              <DropdownMenuItem onSelect={() => { navigator.clipboard?.writeText(turn.words).catch(() => {}); }}>{t('common.copy')}</DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
         </div>
         {turn.wordsState === 'unsaved' && <NotSaved code={turn.wordsCode ?? 'lost'} onAgain={() => talk.retry(turn.id)} onBack={() => { const words = talk.takeBack(turn.id); if (words !== null) toBox(words); }} />}
       </div>
@@ -217,7 +215,7 @@ function NotSaved({ code, onAgain, onBack }: { code: string; onAgain: () => void
       <p>{t(WORDS_WHY[code] ?? (BY_ITSELF.has(code) ? 'diary.talk.notYet' : 'diary.talk.notSaved'))}</p>
       <span className="flex flex-wrap gap-2">
         {code !== 'tooLong' && <Button size="sm" variant="outline" onClick={onAgain}><RotateCcw /> {t('common.tryAgain')}</Button>}
-        {!BY_ITSELF.has(code) && <Button size="sm" variant="ghost" onClick={onBack}>{t('diary.talk.toBox')}</Button>}
+        {NEEDS_CHANGE.has(code) && <Button size="sm" variant="ghost" onClick={onBack}>{t('diary.talk.toBox')}</Button>}
       </span>
     </div>
   );

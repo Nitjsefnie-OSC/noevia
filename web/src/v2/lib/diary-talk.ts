@@ -17,7 +17,9 @@ const MARKER = /^\s*<!--\s*xid:([0-9a-fA-F-]+)\s*-->\s*$/;
 const TIME = /^#{2,3} (\d{1,2}:\d{2})(?:\s*[—–-]\s*(.*?))?\s*$/;
 const ADDED = /^Added [A-Z][a-z]+ \d{1,2}, \d{4}$/;
 const ME = '**Me:**';
-const HIS = ['**Assistant:**', '**Claude:**'];
+const HIS = ['**Assistant:**', '**Novie:**', '**Claude:**'];
+/** Old days have a part of the day where new ones have the time. It is shown as it stands; no time is made up for it. */
+const PART = /^### (?:Morning|Noon|Afternoon|Evening|Night)(?:\s*[—–-].*)?\s*$/i;
 
 /** Undoes what the Diary puts before lines that look like its own structure (services/diary/agent/corpus.py escape_entry_text). */
 export function plainEntryText(text: string): string {
@@ -37,12 +39,16 @@ export function readDay(text: string): DayEntry[] {
     if (part !== 'page' && (words || summary || xid)) out.push({ kind: 'talk', xid, time, topic, added, words: plainEntryText(words), summary: plainEntryText(summary), block: block.join('\n').trim() });
     page = []; me = []; his = []; block = []; part = 'page';
   };
-  for (const raw of text.split('\n')) {
+  const lines = text.split('\n');
+  /** Any heading with his label right under it is one of the file's own (his own headings are escaped in there). */
+  const heads = (i: number): boolean => { for (let j = i + 1; j < lines.length; j++) if (lines[j]!.trim()) return lines[j]!.startsWith(ME); return false; };
+  for (const [i, raw] of lines.entries()) {
     const line = raw.endsWith('\r') ? raw.slice(0, -1) : raw;
     const marker = MARKER.exec(line);
     if (marker) { flush(marker[1]!.toLowerCase()); continue; }
     const head = TIME.exec(line);
     if (head) { flush(null); time = head[1]!; topic = head[2] ?? ''; added = ADDED.test(topic) ? dateInText(topic) : null; if (added) topic = ''; continue; }
+    if (PART.test(line) || (/^### \S/.test(line) && heads(i))) { flush(null); time = null; added = null; topic = line.slice(4).trim(); continue; }
     if (/^#{1,2} /.test(line) && dateInText(line)) { flush(null); time = null; topic = ''; added = null; continue; }
     if (line.startsWith(ME)) { flush(null); part = 'me'; me.push(line.slice(ME.length).trimStart()); block.push(raw); continue; }
     if (part !== 'page') block.push(raw);

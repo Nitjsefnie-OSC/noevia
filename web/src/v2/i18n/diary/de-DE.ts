@@ -460,7 +460,7 @@ export const DE_DE_DIARY: Record<DiaryKey, string> = {
   "diary.talk.notYet": "Noch nicht gespeichert. Es wird von selbst noch einmal versucht.",
   "diary.talk.notSaved": "Nicht gespeichert. Deine Worte sind noch hier.",
   "diary.talk.why.offline": "Noch nicht gespeichert: Du bist offline. Es wird von selbst noch einmal versucht.",
-  "diary.talk.why.signedOut": "Nicht gespeichert: Du bist abgemeldet. Kopiere deine Worte, bevor du dich wieder anmeldest.",
+  "diary.talk.why.signedOut": "Noch nicht gespeichert: Du bist abgemeldet. Deine Worte bleiben in diesem Tab und gehen hinaus, wenn du dich wieder anmeldest.",
   "diary.talk.why.locked": "Noch nicht gespeichert. Deine Worte sind noch hier. Versuche es gleich noch einmal.",
   "diary.talk.why.tooLong": "Nicht gespeichert: Das ist zu lang für eine Nachricht. Hol es zurück ins Feld und sende es in Teilen.",
   "diary.talk.why.storageLogin": "Nicht gespeichert: Der Speicher deines Tagebuchs hat die Anmeldung abgelehnt. Verbinde ihn in den Einstellungen neu.",

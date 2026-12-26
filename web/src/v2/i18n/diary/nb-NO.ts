@@ -460,7 +460,7 @@ export const NB_NO_DIARY: Record<DiaryKey, string> = {
   "diary.talk.notYet": "Ikke lagret ennå. Det prøves på nytt av seg selv.",
   "diary.talk.notSaved": "Ikke lagret. Ordene dine er fortsatt her.",
   "diary.talk.why.offline": "Ikke lagret ennå: Du er frakoblet. Det prøves på nytt av seg selv.",
-  "diary.talk.why.signedOut": "Ikke lagret: Du er logget ut. Kopier ordene dine før du logger inn igjen.",
+  "diary.talk.why.signedOut": "Ikke lagret ennå: Du er logget ut. Ordene dine blir i denne fanen og sendes når du logger inn igjen.",
   "diary.talk.why.locked": "Ikke lagret ennå. Ordene dine er fortsatt her. Prøv igjen om litt.",
   "diary.talk.why.tooLong": "Ikke lagret: Dette er for langt for én melding. Legg det tilbake i feltet og send det i deler.",
   "diary.talk.why.storageLogin": "Ikke lagret: Lagringen for dagboken avviste påloggingen. Koble den til på nytt i Innstillinger.",

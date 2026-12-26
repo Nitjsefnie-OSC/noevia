@@ -460,7 +460,7 @@ export const ES_ES_DIARY: Record<DiaryKey, string> = {
   "diary.talk.notYet": "Aún no se ha guardado. Se volverá a intentar solo.",
   "diary.talk.notSaved": "No se ha guardado. Tus palabras siguen aquí.",
   "diary.talk.why.offline": "Aún no se ha guardado: no tienes conexión. Se volverá a intentar solo.",
-  "diary.talk.why.signedOut": "No se ha guardado: se cerró tu sesión. Copia tus palabras antes de volver a iniciarla.",
+  "diary.talk.why.signedOut": "Aún no se ha guardado: se cerró tu sesión. Tus palabras se quedan en esta pestaña y saldrán cuando vuelvas a iniciarla.",
   "diary.talk.why.locked": "Aún no se ha guardado. Tus palabras siguen aquí. Inténtalo de nuevo en un momento.",
   "diary.talk.why.tooLong": "No se ha guardado: es demasiado largo para un mensaje. Devuélvelo al cuadro y envíalo por partes.",
   "diary.talk.why.storageLogin": "No se ha guardado: el almacenamiento de tu diario rechazó el acceso. Vuelve a conectarlo en Ajustes.",

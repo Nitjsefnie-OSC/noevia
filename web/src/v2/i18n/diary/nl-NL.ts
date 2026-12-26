@@ -460,7 +460,7 @@ export const NL_NL_DIARY: Record<DiaryKey, string> = {
   "diary.talk.notYet": "Nog niet opgeslagen. Het wordt vanzelf opnieuw geprobeerd.",
   "diary.talk.notSaved": "Niet opgeslagen. Je woorden staan nog hier.",
   "diary.talk.why.offline": "Nog niet opgeslagen: je bent offline. Het wordt vanzelf opnieuw geprobeerd.",
-  "diary.talk.why.signedOut": "Niet opgeslagen: je bent afgemeld. Kopieer je woorden voordat je je weer aanmeldt.",
+  "diary.talk.why.signedOut": "Nog niet opgeslagen: je bent afgemeld. Je woorden blijven in dit tabblad en gaan weg zodra je je weer aanmeldt.",
   "diary.talk.why.locked": "Nog niet opgeslagen. Je woorden staan nog hier. Probeer het zo opnieuw.",
   "diary.talk.why.tooLong": "Niet opgeslagen: dit is te lang voor één bericht. Zet het terug in het vak en verstuur het in delen.",
   "diary.talk.why.storageLogin": "Niet opgeslagen: de opslag van je dagboek weigerde de aanmelding. Verbind hem opnieuw in Instellingen.",

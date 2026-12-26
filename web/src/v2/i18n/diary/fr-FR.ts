@@ -460,7 +460,7 @@ export const FR_FR_DIARY: Record<DiaryKey, string> = {
   "diary.talk.notYet": "Pas encore enregistré. Un nouvel essai se fera tout seul.",
   "diary.talk.notSaved": "Pas enregistré. Vos mots sont toujours ici.",
   "diary.talk.why.offline": "Pas encore enregistré : vous êtes hors ligne. Un nouvel essai se fera tout seul.",
-  "diary.talk.why.signedOut": "Pas enregistré : vous êtes déconnecté. Copiez vos mots avant de vous reconnecter.",
+  "diary.talk.why.signedOut": "Pas encore enregistré : vous êtes déconnecté. Vos mots restent dans cet onglet et partiront quand vous vous reconnecterez.",
   "diary.talk.why.locked": "Pas encore enregistré. Vos mots sont toujours ici. Réessayez dans un instant.",
   "diary.talk.why.tooLong": "Pas enregistré : c’est trop long pour un seul message. Remettez-le dans le champ et envoyez-le en plusieurs parties.",
   "diary.talk.why.storageLogin": "Pas enregistré : le stockage de votre journal a refusé la connexion. Reconnectez-le dans les réglages.",

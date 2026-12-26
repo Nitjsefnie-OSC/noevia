@@ -460,7 +460,7 @@ export const SV_SE_DIARY: Record<DiaryKey, string> = {
   "diary.talk.notYet": "Inte sparat än. Det försöks igen av sig självt.",
   "diary.talk.notSaved": "Inte sparat. Dina ord finns kvar här.",
   "diary.talk.why.offline": "Inte sparat än: du är offline. Det försöks igen av sig självt.",
-  "diary.talk.why.signedOut": "Inte sparat: du är utloggad. Kopiera dina ord innan du loggar in igen.",
+  "diary.talk.why.signedOut": "Inte sparat än: du är utloggad. Dina ord finns kvar i den här fliken och skickas när du loggar in igen.",
   "diary.talk.why.locked": "Inte sparat än. Dina ord finns kvar här. Försök igen om en stund.",
   "diary.talk.why.tooLong": "Inte sparat: det är för långt för ett meddelande. Lägg tillbaka det i rutan och skicka det i delar.",
   "diary.talk.why.storageLogin": "Inte sparat: lagringen för din dagbok nekade inloggningen. Anslut den igen i Inställningar.",

@@ -460,7 +460,7 @@ export const PT_BR_DIARY: Record<DiaryKey, string> = {
   "diary.talk.notYet": "Ainda não foi salvo. Uma nova tentativa será feita sozinha.",
   "diary.talk.notSaved": "Não foi salvo. Suas palavras ainda estão aqui.",
   "diary.talk.why.offline": "Ainda não foi salvo: você está offline. Uma nova tentativa será feita sozinha.",
-  "diary.talk.why.signedOut": "Não foi salvo: sua sessão terminou. Copie suas palavras antes de entrar de novo.",
+  "diary.talk.why.signedOut": "Ainda não foi salvo: sua sessão terminou. Suas palavras ficam nesta aba e serão enviadas quando você entrar de novo.",
   "diary.talk.why.locked": "Ainda não foi salvo. Suas palavras ainda estão aqui. Tente de novo daqui a pouco.",
   "diary.talk.why.tooLong": "Não foi salvo: é longo demais para uma mensagem. Coloque de volta na caixa e envie em partes.",
   "diary.talk.why.storageLogin": "Não foi salvo: o armazenamento do seu diário recusou o acesso. Conecte-o de novo nas Configurações.",

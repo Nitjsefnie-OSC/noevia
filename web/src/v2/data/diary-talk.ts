@@ -42,6 +42,8 @@ const realClock: Clock = { now: () => new Date(), later: (run, ms) => setTimeout
 
 /** Waits that say nothing about his words themselves: the same id is sent again by itself. */
 const PASSING = new Set(['lost', 'offline', 'busy', 'storageAway', 'interrupted', 'companionAway']);
+/** Refused for what they are, before anything was kept of them. */
+export const NEEDS_CHANGE: ReadonlySet<string> = new Set(['tooLong', 'invalid']);
 const AGAIN_MS = [3_000, 10_000, 30_000, 60_000];
 const FOLLOW_MS = 3_000;
 /** Past midnight the talk goes on for the model too, while the last words are younger than this. */
@@ -61,6 +63,9 @@ export class DiaryTalk {
   private readonly fresh = new Set<string>();
   private reads = 0;
   private whole = false;
+  /** The outbox stands in the tab's storage. */
+  private stored = false;
+  private closed = false;
   private alone = false;
   private reading: Promise<void> | null = null;
   private follow: unknown = null;
@@ -72,6 +77,7 @@ export class DiaryTalk {
   constructor(private readonly user: string, readonly day: string, private readonly api: TalkApi = talkApi, private readonly store: StorageLike = safeSession, private readonly clock: Clock = realClock,
     private readonly dayOf: (day: string) => DiaryTalk = (d) => diaryTalkOf(user, d)) {
     this.kept = readKept(store, user, day);
+    this.stored = this.kept.length > 0;
     this.state = { day, ready: false, readFailed: false, able: null, turns: [], live: null, answering: false, fresh: new Set(), stopFailed: false };
     this.draw();
   }
@@ -91,7 +97,7 @@ export class DiaryTalk {
     const [able] = await Promise.all([this.api.able(), this.read()]);
     if (able) { this.alone = able.alone; this.set({ able: able.first ? 'yes' : 'old' }); }
     // What he sent, and nobody has said yet that it is saved, goes out again under the same id: nothing is written twice.
-    if (this.state.able !== 'old') for (const k of [...this.kept]) if ((k.state === 'sending' || (k.state === 'unsaved' && PASSING.has(k.code ?? 'lost'))) && !this.lines.get(k.id)?.open) void this.deliver(k.id);
+    if (this.state.able !== 'old') for (const k of [...this.kept]) if ((k.state === 'sending' || (k.state === 'unsaved' && (k.code === 'signedOut' || PASSING.has(k.code ?? 'lost')))) && !this.lines.get(k.id)?.open) void this.deliver(k.id);
   }
 
   /** The page came back into view, or the connection did. */
@@ -155,10 +161,10 @@ export class DiaryTalk {
     if (!this.state.answering) void this.deliver(id);
   }
 
-  /** Words that were not saved go back into the box. Only when the server said so itself: otherwise they could be there twice. */
+  /** Words the server won't take as they are go back into the box, to be changed. Only those: of any others it may hold a record, and they would stand there twice. */
   takeBack(id: string): string | null {
     const k = this.kept.find((x) => x.id === id);
-    if (!k || k.state !== 'unsaved' || PASSING.has(k.code ?? 'lost')) return null;
+    if (!k || k.state !== 'unsaved' || !NEEDS_CHANGE.has(k.code ?? '')) return null;
     this.keep(this.kept.filter((x) => x.id !== id));
     this.lines.delete(id);
     this.draw();
@@ -182,7 +188,20 @@ export class DiaryTalk {
     } catch { return 'failed'; }
   }
 
+  /** This account signed out, or another one signed in: its outbox was emptied from outside (shared/account-device-state.ts). From then on this talk writes nothing and sends nothing. */
+  private gone(): boolean {
+    if (this.stored && this.store.getItem(outboxKey(this.user, this.day)) === null) this.closed = true;
+    return this.closed;
+  }
+  close(): void {
+    this.closed = true;
+    this.clock.cancel(this.follow);
+    for (const a of this.again.values()) this.clock.cancel(a.timer);
+    this.again.clear();
+  }
+
   private async deliver(id: string): Promise<void> {
+    if (this.gone()) return;
     const kept = this.kept.find((k) => k.id === id), turn = this.state.turns.find((t) => t.id === id);
     const words = kept?.words ?? turn?.words;
     if (!words || this.lines.get(id)?.open) return;
@@ -279,6 +298,7 @@ export class DiaryTalk {
   }
 
   private later(id: string): void {
+    if (!this.stored) return; // a tab that can't keep them can't tell whose they are later on: he sends them again himself
     const tries = (this.again.get(id)?.tries ?? 0) + 1;
     const timer = this.clock.later(() => { const a = this.again.get(id); if (a) a.timer = null; void this.deliver(id); }, AGAIN_MS[Math.min(tries, AGAIN_MS.length) - 1]!);
     this.again.set(id, { timer, tries });
@@ -308,7 +328,11 @@ export class DiaryTalk {
 
   private keep(kept: Kept[]): void {
     this.kept = kept;
-    if (kept.length) this.store.setItem(outboxKey(this.user, this.day), JSON.stringify(kept)); else this.store.removeItem(outboxKey(this.user, this.day));
+    if (!this.gone()) {
+      const key = outboxKey(this.user, this.day);
+      if (kept.length) this.store.setItem(key, JSON.stringify(kept)); else this.store.removeItem(key);
+      this.stored = kept.length > 0 && this.store.getItem(key) !== null;
+    }
     this.draw();
   }
 
@@ -328,14 +352,14 @@ const talks = new Map<string, DiaryTalk>();
 let whose = '';
 export function diaryTalkOf(user: string, day: string): DiaryTalk {
   // Another account in this tab finds nothing of the one before.
-  if (whose !== user) { talks.clear(); whose = user; }
+  if (whose !== user) { forgetTalks(); whose = user; }
   const key = `${user}:${day}`;
   let talk = talks.get(key);
   if (!talk) { talk = new DiaryTalk(user, day); talks.set(key, talk); }
   return talk;
 }
 /** For tests: as after a reload, only the tab's storage goes on. */
-export function forgetTalks(): void { talks.clear(); }
+export function forgetTalks(): void { for (const talk of talks.values()) talk.close(); talks.clear(); }
 
 export function useDiaryTalk(user: string, day: string): { talk: DiaryTalk; state: TalkState } {
   const talk = diaryTalkOf(user, day);

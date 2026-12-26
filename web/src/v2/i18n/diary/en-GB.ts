@@ -460,7 +460,7 @@ export const EN_GB_DIARY = {
   "diary.talk.notYet": "Not saved yet. It will be tried again by itself.",
   "diary.talk.notSaved": "Not saved. Your words are still here.",
   "diary.talk.why.offline": "Not saved yet: you’re offline. It will be tried again by itself.",
-  "diary.talk.why.signedOut": "Not saved: you’re signed out. Copy your words before you sign in again.",
+  "diary.talk.why.signedOut": "Not saved yet: you’re signed out. Your words are kept in this tab and go out when you sign in again.",
   "diary.talk.why.locked": "Not saved yet. Your words are still here. Try again in a moment.",
   "diary.talk.why.tooLong": "Not saved: this is too long for one message. Put it back into the box and send it in parts.",
   "diary.talk.why.storageLogin": "Not saved: your Diary’s storage refused the sign-in. Connect it again in Settings.",

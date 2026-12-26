@@ -51,18 +51,22 @@ export function DiarySurface() {
   const userId = useSession().user.id;
   const [today, setToday] = useState(() => localDay());
   const [editing, setEditing] = useState(today);
+  const [editorOpen, setEditorOpen] = useState(false);
   // The Diary is a conversation once the server can save his words before anything else (`diaryTalk`); calendar, list and the day's page are one step behind it.
   // Without that, or when nobody could be asked, it is what it was.
-  const talk = useFeature('diaryTalk');
+  const flag = useFeature('diaryTalk');
+  // Nothing changes under his hands: a read of the switch that failed says nothing, and a box he has already opened on the old page stays.
+  const lastTalk = useRef(false);
+  if (flag.known && !flag.failed && !(flag.on && editorOpen)) lastTalk.current = flag.on;
+  const talkOn = lastTalk.current;
   const [chosen, setView] = useState<'talk' | 'calendar' | 'list' | 'day'>('talk');
-  const view = chosen === 'talk' && !talk.on ? 'calendar' : chosen;
+  const view = chosen === 'talk' && !talkOn ? 'calendar' : chosen;
   const [talkDay, setDay] = useState(today);
   const [evening, setEvening] = useState<string | null>(null);
   const setTalkDay = (day: string) => { setDay(day); setEvening(null); };
   const [restore, setRestore] = useState<string | null>(null);
   const back = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => { if (view === 'day') back.current?.focus(); }, [view]);
-  const [editorOpen, setEditorOpen] = useState(false);
   // Back in the month the focus is on the day he came from, while the box above it is still being read. When it has grown, that day is kept in view
   // (Safari does not hold the place by itself).
   useLayoutEffect(() => {
@@ -156,7 +160,7 @@ export function DiarySurface() {
     setView('day');
   };
   const selectDay = (day: string) => {
-    if (!talk.on) { openPage(day); return; }
+    if (!talkOn) { openPage(day); return; }
     setTalkDay(day);
     setView('talk');
   };
@@ -192,7 +196,7 @@ export function DiarySurface() {
     <div data-diary-writing="" className={cn('journal-write', view !== 'day' && 'journal-write-first')}>
         {offers}
         {/* With the conversation there is one place to write; the day's page is opened from there. */}
-        {(!talk.on || view !== 'calendar') && <DiaryEditor
+        {(!talkOn || view !== 'calendar') && <DiaryEditor
           key={editing}
           userId={userId}
           day={editing}
@@ -233,6 +237,8 @@ export function DiarySurface() {
         </AlertDialog>
   );
 
+  // Until the server has said which of the two it is, neither is shown: no page that is gone a moment later.
+  if (!flag.known && tab === 'journal') return <SurfaceLayout title={t('diary.title')}><p role="status" data-diary-wait="" className="text-sm text-fg-muted">{t('common.loading')}</p></SurfaceLayout>;
   if (view === 'talk' && tab === 'journal') {
     return <>
       <DiaryTalk userId={userId} day={talkDay} today={today} evening={evening} onDay={setTalkDay}
@@ -266,7 +272,7 @@ export function DiarySurface() {
         {tab === 'extras' && <div data-diary-section="extras"><Later><DiaryExtras /></Later></div>}
         {/* The journal stays mounted while another section is open, so a half-written entry is never torn down. */}
         <div data-diary-section="journal" hidden={tab !== 'journal'} className="flex flex-col gap-6">
-        {talk.on && <Button variant="ghost" size="sm" data-back-talk="" className="self-start phone:min-h-touch" onClick={() => setView('talk')}><ChevronLeft /> {t('diary.talk.back')}</Button>}
+        {talkOn && <Button variant="ghost" size="sm" data-back-talk="" className="self-start phone:min-h-touch" onClick={() => setView('talk')}><ChevronLeft /> {t('diary.talk.back')}</Button>}
         {view === 'day' && (
           <div className="journal-day-nav">
             <button ref={back} type="button" className="journal-back" data-back-month onClick={() => {
