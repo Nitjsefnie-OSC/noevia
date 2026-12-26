@@ -41,6 +41,8 @@ export const EN_GB_NOVIE = {
   "novie.hello.body": "This is your talk with Novie. Nothing has been said here yet.",
   "novie.older": "Show earlier messages",
   "novie.begins": "This chat begins here.",
+  "novie.began.new": "New",
+  "novie.began.said": "Novie has written to you.",
   "novie.why.noOlder": "The earlier messages didn’t come. Try again later.",
   "novie.sending": "Sending…",
   "novie.thinking": "She has your message.",

@@ -42,6 +42,8 @@ export const IT_IT_NOVIE: Record<NovieKey, string> = {
   "novie.hello.body": "Questa è la tua conversazione con Novie. Non è ancora stato detto nulla.",
   "novie.older": "Mostra i messaggi precedenti",
   "novie.begins": "Questa chat inizia qui.",
+  "novie.began.new": "Nuovo",
+  "novie.began.said": "Novie ti ha scritto.",
   "novie.why.noOlder": "I messaggi precedenti non sono arrivati. Riprova più tardi.",
   "novie.sending": "Invio…",
   "novie.thinking": "Ha il tuo messaggio.",

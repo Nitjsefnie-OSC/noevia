@@ -20,6 +20,8 @@ const handler = (rel, method) => {
   if (rel.startsWith('/api/tool-approvals')) return { pending: [] };
   return undefined;
 };
+/** Mail is a page only where the server offers it. */
+const MAIL = { '/api/features': { flags: { mail: true } }, '/api/mail/accounts': { accounts: [] } };
 const historyCalls = (d) => d.requests.filter((r) => /^\/api\/chats\/[^/]+\/history(\?|$)/.test(r.url)).map((r) => r.url);
 
 async function shell(d) {
@@ -90,7 +92,7 @@ test('through the shell: opening every #/settings/<page> opens that Settings pag
   const sent = {}; // every page is opened before the verdict, so a failure lists them all
   for (const slug of Object.keys(SETTINGS_PAGES)) {
     const expectedHash = resolveSettingsPage(slug, true).canonical ?? `#/settings/${slug}`;
-    await withDom(server, { role: 'admin', hash: `#/settings/${slug}`, handler }, async (d) => {
+    await withDom(server, { role: 'admin', hash: `#/settings/${slug}`, handler: (rel, method) => (slug === 'mail' && MAIL[rel]) || handler(rel, method) }, async (d) => {
       await shell(d);
       await d.waitFor(() => d.q('nav[aria-label="Settings pages"] [aria-current="page"]'), { what: `the open Settings page for ${slug}` });
       assert.ok(d.q('[data-settings-page]'), `Settings is open for ${slug}`);

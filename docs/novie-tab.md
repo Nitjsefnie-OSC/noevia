@@ -51,6 +51,7 @@ Browser → Noevia's web server → `ssh` → her door → Novie, over the home 
 | `POST /unlock` | `begin`, `answer`, `lock` |
 | `POST /send` | His message; the answer is an event stream like the ordinary chat's |
 | `POST /stop`, `POST /approval` | Stop; `deny`, or `begin` and `answer` for `once` |
+| `POST /seen` | He has seen what she wrote first, up to this `mark` |
 
 A field that is not in the format is refused before the door is asked. Refusals carry a code and
 nothing else: `{"event":"error","code":"away","retry_after":null}`. `lost` means that the line broke
@@ -62,6 +63,20 @@ or never came up, `update` that the door speaks a newer version.
 her Diary, `thread` is the name of his chat with her. The app passes on only what belongs to the kind, whatever the door says:
 place and thread only for `elsewhere`, for `own` nothing but her words, the time and a step she allows, for `here` and `night`
 nothing. An older door leaves fields out; then the page says less. It draws all of it as plain text.
+
+## She writes first
+
+She can put a message into the open chat that answers nothing he wrote. In the history it is an ordinary message with `"began":true`.
+`status` names the newest one in `began`: its id, its time, a `mark` that says which is newer, and whether he has seen it. Never its
+words. `null` means that there is none; a door that is older, or can't say just now, leaves the field out, and the page keeps what it knew.
+
+The page fetches it with the next look at her (on her own page within seconds; on another page of the app every minute while it is in view, and
+at once when he comes back to it) and shows a dot beside it and on her sign in the menus. The dot goes when the message was
+really in view, from its beginning to its end, by the rule of every question (`web/src/v2/components/use-seen.ts`): never on a hidden page,
+never while it is locked, never under a box or a menu. Then `POST /seen` tells her door, which keeps it for all his devices. With several,
+it goes up to the last one before the first that he hasn't seen. What doesn't arrive is told with the next look. Her door names only the
+newest one, so when there are more the page asks how far he has seen, by telling the very first moment (`0000000000001`), which changes nothing. A message of his counts as
+well. Nothing of it is stored in the browser.
 
 ## When the browser leaves
 

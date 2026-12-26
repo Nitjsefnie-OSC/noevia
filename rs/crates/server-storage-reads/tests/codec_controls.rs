@@ -441,7 +441,19 @@ fn new_partial_encoded_feed_parent_cancel_and_deadline_ownership() {
         process::Command,
         sync::atomic::{AtomicBool, Ordering},
     };
-    for cancel_mode in [true, false] {
+    // The child's start counts towards the budget. The deadline run is about a budget that ends while a body
+    // is half read, so one that ended before the child had asked at all (a busy machine, noevia#4512) proves
+    // nothing: it is done again with twice the budget. The cancel run has no short limit to run into.
+    let mut runs = vec![(true, Duration::from_secs(20))];
+    let mut budget = Duration::from_millis(100);
+    let mut deadline_judged = false;
+    while let Some((cancel_mode, limit)) = runs.pop().or_else(|| {
+        (!deadline_judged && budget <= Duration::from_secs(13)).then(|| {
+            let next = (false, budget);
+            budget *= 2;
+            next
+        })
+    }) {
         let listener = lab::listener();
         let address = listener.local_addr().unwrap_or_else(|_| unreachable!());
         let mut message =
@@ -450,24 +462,19 @@ fn new_partial_encoded_feed_parent_cancel_and_deadline_ownership() {
         message.push(31);
         let delivered = AtomicBool::new(false);
         let cancel = AtomicBool::new(false);
+        let finished = AtomicBool::new(false);
         let admission = Admission::default();
         let lease = admission
             .try_acquire("codec-owner")
             .unwrap_or_else(|_| unreachable!());
         let mut before_reap = false;
-        std::thread::scope(|scope| {
+        let judged = std::thread::scope(|scope| {
             let server = scope.spawn(|| {
-                lab::serve_control(
-                    listener,
-                    &message,
-                    1,
-                    Duration::from_millis(250),
-                    Some(&delivered),
-                )
+                lab::serve_control(listener, &message, 1, Some(&finished), Some(&delivered))
             });
             let trigger = scope.spawn(|| {
                 if cancel_mode {
-                    let deadline = Instant::now() + Duration::from_secs(1);
+                    let deadline = Instant::now() + limit;
                     while !delivered.load(Ordering::Acquire) && Instant::now() < deadline {
                         std::thread::sleep(Duration::from_millis(1));
                     }
@@ -485,13 +492,9 @@ fn new_partial_encoded_feed_parent_cancel_and_deadline_ownership() {
                     headers: vec![],
                     body_cap: TEXT_BYTES,
                     body: Default::default(),
-                    attempt_timeout: Duration::from_millis(100),
+                    attempt_timeout: limit,
                 },
-                if cancel_mode {
-                    Duration::from_secs(1)
-                } else {
-                    Duration::from_millis(100)
-                },
+                limit,
                 &cancel,
                 lease,
                 |observation, _| {
@@ -501,6 +504,7 @@ fn new_partial_encoded_feed_parent_cancel_and_deadline_ownership() {
                     }
                 },
             );
+            finished.store(true, Ordering::Release);
             if cancel_mode {
                 assert!(matches!(result, Err(Error::Cancelled)));
             } else {
@@ -508,9 +512,17 @@ fn new_partial_encoded_feed_parent_cancel_and_deadline_ownership() {
             }
             trigger.join().unwrap_or_else(|_| unreachable!());
             let input = server.join().unwrap_or_else(|_| unreachable!());
-            assert!(!input.is_empty());
+            let judged = delivered.load(Ordering::Acquire);
+            assert!(!cancel_mode || judged, "the child never asked");
+            assert!(!judged || !input.is_empty());
+            judged
         });
-        assert!(delivered.load(Ordering::Acquire) && before_reap);
+        assert!(before_reap);
         assert!(admission.try_acquire("codec-owner").is_ok());
+        deadline_judged |= judged && !cancel_mode;
     }
+    assert!(
+        deadline_judged,
+        "no budget outlasted the child's start and ended while the body was half read"
+    );
 }

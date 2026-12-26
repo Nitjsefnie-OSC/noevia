@@ -9,7 +9,7 @@ import {
 import { fetchDiaryMonth } from '../../shared/api';
 import { readFile, writeFile, type DiaryFile } from '../../shared/diary-workspace';
 import { splitDays } from '../../shared/diary-data';
-import { composeEntry, dayBody, dayTitle, entryPath, isEntryDirty, readDraft, saveFailure, splitEntry, writeDraft, type SaveFailure } from '../lib/diary-model';
+import { composeEntry, composeKey as composeKeyOf, dayBody, dayTitle, editWords, entryPath, isEntryDirty, readDraft, readNoteEdit, saveFailure, splitEntry, writeDraft, writeNoteEdit, type NoteEdit, type SaveFailure } from '../lib/diary-model';
 import { appendNote, noteTime, parseNotes, replaceNote } from '../lib/diary-notes';
 import { MarkdownPreview } from '../../shared/markdown-preview';
 import { usePref } from '../lib/persist';
@@ -63,9 +63,13 @@ export function DiaryEditor({ userId, day, today, onSaved, onClose, onOpen, layo
   const box = useRef<HTMLTextAreaElement>(null);
   const [dayLayout, setDayLayout] = usePref<'notes' | 'page'>('diaryDayLayout', 'notes');
   const asNotes = layout === 'notes' && dayLayout !== 'page';
-  const [editingNote, setEditingNote] = useState<number | null>(null);
-  const [noteText, setNoteText] = useState('');
-  const composeKey = `noevia.v2.diary.compose:${userId}:${day}`;
+  // A note being changed: which one, what stood there when he began, and his words so far. It outlives a change of view, so it never counts by its number alone.
+  const [edit, setEdit] = useState<NoteEdit | null>(() => readNoteEdit(draftStore(), userId, day)?.edit ?? null);
+  // Words of an edit that was never saved and has lost its note, or was left for another one. Shown until he takes or discards them.
+  const [aside, setAside] = useState(() => readNoteEdit(draftStore(), userId, day)?.aside ?? '');
+  // Both are kept in this tab as he types, so another day, a reload or leaving the Diary takes nothing from him; gone once saved, cancelled or discarded.
+  useEffect(() => { writeNoteEdit(draftStore(), userId, day, { edit, aside }); }, [edit, aside, userId, day]);
+  const composeKey = composeKeyOf(userId, day);
   const [compose, setComposeState] = useState(() => draftStore()?.getItem(composeKey) ?? '');
   // The note being written is kept in this tab like the page draft, and dropped once it is in the text.
   const setCompose = (v: string) => {
@@ -167,10 +171,16 @@ export function DiaryEditor({ userId, day, today, onSaved, onClose, onOpen, layo
       setCompose('');
     }
   };
-  const saveNote = (index: number) => {
-    const next = replaceNote(text, index, noteText);
+  /** The edit still has its note: the same text under the same time at the same place. Only then may it be shown there, and only then may it replace anything. */
+  const holds = (e: NoteEdit | null, body: string): boolean => {
+    const n = e && parseNotes(body)[e.index];
+    return !!e && !!n && n.time === e.time && n.text === e.from;
+  };
+  const saveNote = () => {
+    if (!edit || !holds(edit, text)) return; // looked at again here: his words then stand above the notes, and nothing is written
+    const next = replaceNote(text, edit.index, edit.text);
     setText(next);
-    setEditingNote(null);
+    setEdit(null);
     void save(base.version, next);
   };
 
@@ -192,13 +202,23 @@ export function DiaryEditor({ userId, day, today, onSaved, onClose, onOpen, layo
 
   const title = dayTitle(day, today);
   const notes = asNotes ? parseNotes(text) : [];
+  const changing = asNotes && holds(edit, text) ? edit : null;
+  const join = (...parts: string[]) => parts.filter(Boolean).join('\n\n');
+  const kept = join(aside, changing ? '' : editWords(edit));
+  const editButton = (i: number) => (
+    <Button variant="ghost" size="sm" disabled={busy || conflict} aria-label={t('diary.notes.editAria', { n: i + 1 })}
+      onClick={() => { setAside(join(aside, editWords(edit))); setEdit({ index: i, time: notes[i].time, from: notes[i].text, text: notes[i].text }); }}>{t('common.edit')}</Button>
+  );
+  // A first note without a time would have a row for its Edit alone: that button stands beside the choice of layout instead, and his words come sooner.
+  const editAbove = notes.length > 0 && !notes[0].time;
 
   return (
-    <section aria-label={t('diary.ed.aria')} className="flex flex-col gap-3">
+    <section aria-label={t('diary.ed.aria')} data-diary-phase={load.phase} className="flex flex-col gap-3">
       <div className="flex items-start justify-between gap-3">
         <div className="flex flex-col gap-1">
           <h2 className="font-diary font-display-greeting text-xl">{title}</h2>
           {day === today && <p className="text-sm text-fg-muted">{t('diary.ed.breath')}</p>}
+          {layout === 'notes' && <span className="journal-filename">{day}.md</span>}
         </div>
         {onClose && <Button variant="ghost" size="sm" onClick={onClose}>{t('diary.ed.backToToday')}</Button>}
       </div>
@@ -225,13 +245,29 @@ export function DiaryEditor({ userId, day, today, onSaved, onClose, onOpen, layo
             </p>
           )}
           {layout === 'notes' && (
-            <div role="group" aria-label={t('diary.notes.layoutAria')} data-diary-layout="" className="flex gap-1 self-end rounded-md bg-surface p-0.5 text-xs">
+            <div className="flex flex-wrap items-center gap-2">
+            {editAbove && changing?.index !== 0 && editButton(0)}
+            <div role="group" aria-label={t('diary.notes.layoutAria')} data-diary-layout="" className="ms-auto flex gap-1 rounded-md bg-surface p-0.5 text-xs">
               {(['notes', 'page'] as const).map((id) => (
-                <button key={id} type="button" aria-pressed={(id === 'notes') === asNotes} onClick={() => { setDayLayout(id); setEditingNote(null); }}
+                <button key={id} type="button" aria-pressed={(id === 'notes') === asNotes} onClick={() => setDayLayout(id)}
                   className={cn('min-h-touch rounded-sm px-3 text-fg-muted transition-colors duration-instant hover:text-fg', (id === 'notes') === asNotes && 'bg-selected font-medium text-fg')}>
                   {id === 'notes' ? t('diary.notes.asNotes') : t('diary.notes.wholePage')}
                 </button>
               ))}
+            </div>
+            </div>
+          )}
+          {/* Also over the whole page, which shows no note edits: there the way leads back to the notes. */}
+          {layout === 'notes' && kept && (
+            <div role="status" data-diary-kept="" className="flex flex-col gap-2 rounded-md bg-surface p-3 text-sm">
+              <p className="text-fg">{t('diary.notes.kept')}</p>
+              <p dir="auto" className="max-h-48 overflow-y-auto whitespace-pre-wrap break-words text-fg-muted">{kept}</p>
+              <div className="flex flex-wrap gap-2">
+                {asNotes
+                  ? <Button variant="outline" size="sm" disabled={busy} onClick={() => { setCompose(join(compose.trimEnd(), kept)); setAside(''); if (!changing) setEdit(null); }}>{t('diary.notes.keptAdd')}</Button>
+                  : <Button variant="outline" size="sm" disabled={busy} onClick={() => setDayLayout('notes')}>{t('diary.continueIt')}</Button>}
+                <Button variant="ghost" size="sm" disabled={busy} onClick={() => { setAside(''); if (!changing) setEdit(null); }}>{t('diary.discard')}</Button>
+              </div>
             </div>
           )}
           {asNotes ? (
@@ -241,20 +277,19 @@ export function DiaryEditor({ userId, day, today, onSaved, onClose, onOpen, layo
                 <ol aria-label={t('diary.notes.listAria')} className="flex flex-col gap-4">
                   {notes.map((n, i) => (
                     <li key={`${i}:${n.start}`} data-diary-note={i} className="flex flex-col gap-1.5">
-                      <div className="flex min-h-touch items-center justify-between gap-2 text-xs text-fg-subtle">
-                        {n.time ? <time aria-label={t('diary.notes.timeAria', { time: n.time })}>{n.time}</time> : <span />}
-                        {editingNote !== i && (
-                          <Button variant="ghost" size="sm" disabled={busy || conflict} aria-label={t('diary.notes.editAria', { n: i + 1 })}
-                            onClick={() => { setEditingNote(i); setNoteText(n.text); }}>{t('common.edit')}</Button>
-                        )}
-                      </div>
-                      {editingNote === i ? (
+                      {!(i === 0 && editAbove) && (
+                        <div className="flex min-h-touch items-center justify-between gap-2 text-xs text-fg-subtle">
+                          {n.time ? <time aria-label={t('diary.notes.timeAria', { time: n.time })}>{n.time}</time> : <span />}
+                          {changing?.index !== i && editButton(i)}
+                        </div>
+                      )}
+                      {changing?.index === i ? (
                         <div className="flex flex-col gap-2 rounded-lg bg-elevated p-3 shadow-raised">
-                          <Textarea autoFocus value={noteText} readOnly={busy} onChange={(e) => setNoteText(e.target.value)} aria-label={t('diary.notes.editAria', { n: i + 1 })}
+                          <Textarea autoFocus value={changing.text} readOnly={busy} onChange={(e) => setEdit({ ...changing, text: e.target.value })} aria-label={t('diary.notes.editAria', { n: i + 1 })}
                             className="min-h-24 px-0 font-diary font-display-body text-prose" />
                           <div className="flex flex-wrap gap-2">
-                            <Button size="sm" disabled={busy || !noteText.trim() || noteText.trim() === n.text} onClick={() => saveNote(i)}>{t('diary.notes.saveNote')}</Button>
-                            <Button size="sm" variant="ghost" disabled={busy} onClick={() => setEditingNote(null)}>{t('common.cancel')}</Button>
+                            <Button size="sm" disabled={busy || !changing.text.trim() || changing.text.trim() === n.text} onClick={saveNote}>{t('diary.notes.saveNote')}</Button>
+                            <Button size="sm" variant="ghost" disabled={busy} onClick={() => setEdit(null)}>{t('common.cancel')}</Button>
                           </div>
                         </div>
                       ) : (

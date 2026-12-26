@@ -324,6 +324,9 @@ read-only that says `none` or `open`, a space and the time in Unix seconds, writ
   is asleep, work in progress, a maintenance hold or an open claim refuse the wake (409, code in
   `error.code`). A claims file that is missing or older than five minutes refuses it too.
 - It waits up to five minutes for the model (504 `wake_timeout`). It starts no owner hold.
+- `{"purpose": "round"}` is for an agent that starts a round of its own when it chooses to. Same rules, and
+  at most one wake every five minutes (429 `too_soon` with `Retry-After`). A model that is already awake and
+  a refused wake do not count; the planned task has no such limit.
 
 **Live status.** `INFERENCE_GATE_LIVE_STATUS=1` (off otherwise) lets a client follow its own request:
 `GET /gate/v1/events` with the request's ticket (`X-Noevia-Ticket`) and the credential of its lane

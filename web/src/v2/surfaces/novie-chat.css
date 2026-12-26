@@ -29,7 +29,14 @@ header.nt-bar { flex: none; padding: var(--sp-4) var(--sp-5) 0 }
 .nt-hello { font-size: 32px; line-height: 1.2; text-wrap: balance }
 .nt-aside, .nt-over { color: var(--text-muted); font-size: 14px }
 .nt-over { margin-top: calc(var(--sp-3) * -1) }
-.nt-her > .nt-over { margin-top: 0 }
+.nt-her > .nt-over, .nt-began > .nt-over { margin-top: 0 }
+/* What she wrote first: where it begins and ends, and the dot while he hasn't seen it. Nothing of it takes room. */
+.nt-began { position: relative; min-width: 0 }
+.nt-mark { position: absolute; inset-inline: 0; height: 1px; pointer-events: none }
+.nt-mark:first-child { top: 0 }
+.nt-mark:last-child { bottom: 0 }
+.nt-new { position: absolute; top: 10px; inset-inline-start: -12px; width: 7px; height: 7px; border-radius: 50%; background: var(--accent) }
+@media (forced-colors: active) { .nt-new { background: Highlight; forced-color-adjust: none } }
 .nt-doing { display: flex; align-items: center; gap: var(--sp-2); min-height: 24px; color: var(--text-muted); font-size: 14px }
 .nt-doing i { width: 8px; height: 8px; border-radius: 50%; background: var(--text-muted); animation: nt-breathe calc(var(--dur-lg) * 5) var(--ease-in-out) infinite alternate }
 @keyframes nt-breathe { from { opacity: .25 } to { opacity: 1 } }

@@ -10,6 +10,7 @@ import { useFeature } from '../data/features';
 import { Hearing, putIn, type HearDeps, type HearWhy } from '../data/hearing';
 import { SessionContext } from '../data/session';
 import { useHeldPlace } from '../lib/held-place';
+import { JustBefore } from '../lib/just-before';
 import { useRunFoot } from '../lib/run-foot';
 import { LONGEST_S } from '../lib/plain-sound';
 import { useIsMobile } from '../lib/use-mobile';
@@ -135,9 +136,11 @@ function Talk({ state, tab, name }: { state: NovieState; tab: NovieTab; name: st
   const scroll = useRef<HTMLDivElement>(null);
   const atEnd = useRef(true);
   const asked = useRef<string | null>(null);
+  const metFirst = useRef<string | null>(null);
   const followed = useRef(state.sent);
   const top = useRef(0);
-  const { lines, live, card, waiting, sent, told } = state;
+  const { lines, live, card, waiting, sent, told, unread } = state;
+  const saw = useCallback((id: string) => tab.saw(id), [tab]);
   const lastWaiting = waiting[waiting.length - 1]?.id;
   const days = useMemo(() => lines.map((_, i) => whenBefore(lines, i)), [lines]);
   const last = lines[lines.length - 1];
@@ -175,6 +178,8 @@ function Talk({ state, tab, name }: { state: NovieState; tab: NovieTab; name: st
     const el = scroll.current;
     if (el && el.scrollTop < top.current - 1 && stillBelow(el) >= 48 && (shapeOf(el) === shape.current || byHand())) atEnd.current = false;
   });
+  // The browser may just have moved the page by itself, still to the end (just-before.ts): that is where it stands now, and no way up of his.
+  const stands = () => { const el = scroll.current; if (el && atEnd.current && stillBelow(el) < 48) top.current = el.scrollTop; };
   // Before the next one, which may move the page: what counts is where he was when it came.
   useLayoutEffect(() => {
     if (started.current && !atEnd.current) fresh.current = true;
@@ -219,8 +224,18 @@ function Talk({ state, tab, name }: { state: NovieState; tab: NovieTab; name: st
     }
     const justSent = followed.current !== sent;
     followed.current = sent;
+    // What she writes first and is longer than the view is met at its beginning, once: at its end he would not see how it begins. With several, at the first he hasn't seen.
+    const all = last?.kind === 'said' && last.began && unread.includes(last.id) && metFirst.current !== last.id ? [...el.querySelectorAll<HTMLElement>('[data-novie-began]')] : [];
+    const hers = all.find((x) => unread.includes(x.dataset.line!)), end = all.at(-1);
+    if (hers && end && atEnd.current && !justSent && end.offsetTop + end.offsetHeight - hers.offsetTop > el.clientHeight - (parseFloat(getComputedStyle(el).paddingBottom) || 0) - 24) {
+      metFirst.current = last!.id;
+      el.scrollTop = hers.offsetTop - 24;
+      atEnd.current = false;
+      remember();
+      return;
+    }
     if (atEnd.current || justSent) { toEnd(el); atEnd.current = true; }
-  }, [newest, last, live, card, sent, waiting.length, remember]); // the list above the box takes room from the talk
+  }, [newest, last, live, card, sent, waiting.length, unread, remember]); // the list above the box takes room from the talk
   useLayoutEffect(lookBelow, [lookBelow, newest, live, card, lastWaiting]);
   // Further up, whatever is drawn leaves in its place what he reads.
   const asks = useRef(false);
@@ -296,12 +311,13 @@ function Talk({ state, tab, name }: { state: NovieState; tab: NovieTab; name: st
 
   return (
     <>
+      <JustBefore look={stands} what={[lines, live, card, waiting]} />
       <div ref={scroll} className="nt-scroll run-scroll" tabIndex={-1} onPointerDownCapture={touch} onKeyDownCapture={touch} onWheel={() => { hand.current = performance.now(); }} onTouchMove={() => { hand.current = performance.now(); }} onScroll={(e) => scrolled(e.currentTarget)}>
         <div className="nt-col">
           {state.older && <Button type="button" variant="ghost" size="sm" className="nt-older pointer-coarse:min-h-touch" disabled={state.loadingOlder} onClick={() => void older()}>{t('novie.older')}</Button>}
           {state.begins && <p className="nt-under nt-begins" data-novie-begins="">{t('novie.begins')}</p>}
           {!lines.length && !live && <Hello name={name} />}
-          {lines.map((l, i) => <Said key={l.id} line={l} when={days[i] ?? null} next={isNext(l) && lines.slice(i + 1).every(isNext)} />)}
+          {lines.map((l, i) => <Said key={l.id} line={l} when={days[i] ?? null} next={isNext(l) && lines.slice(i + 1).every(isNext)} saw={unread.includes(l.id) ? saw : undefined} />)}
           {asleep && last?.kind === 'said' && last.who === 'him' && <p className="nt-under" data-novie-kept="">{t('novie.keptUntil', { time: formatTime(new Date(asleep)) })}</p>}
           {live?.began && last?.kind === 'said' && last.who === 'him' && <p className="nt-under" data-novie-seen="">{t('novie.seen')}</p>}
           {live && !asleep && (
@@ -317,6 +333,7 @@ function Talk({ state, tab, name }: { state: NovieState; tab: NovieTab; name: st
               <p className="nt-under" role="status">{t(TOLD[h.how === 'read' && !h.used && live?.stopping ? 'next' : h.how])}{h.cut && ` ${t('novie.cut')}`}</p>
             </Fragment>
           ))}
+          <p role="status" className="sr-only" data-novie-wrote-said="">{unread.length > 0 && t('novie.began.said')}</p>
           {card && <Ask key={card.request} card={card} state={state} tab={tab} />}
         </div>
       </div>
@@ -407,7 +424,9 @@ function whenBefore(lines: Line[], i: number): string | null {
   if (line.kind !== 'said') return null;
   const before = lines.slice(0, i).reverse().find((l) => l.kind === 'said');
   const at = new Date(line.at);
-  if (before && formatDay(new Date(before.at)) === formatDay(at) && at.getTime() - Date.parse(before.at) < PAUSE) return null;
+  // What she writes first answers nothing: when that was belongs to it, unless it follows another one of these at once.
+  const first = line.began && !(before?.kind === 'said' && before.began && at.getTime() - Date.parse(before.at) < PAUSE);
+  if (!first && before && formatDay(new Date(before.at)) === formatDay(at) && at.getTime() - Date.parse(before.at) < PAUSE) return null;
   const midnight = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
   const ago = Math.round((midnight(new Date()) - midnight(at)) / 86_400_000);
   const day = ago === 0 || ago === 1 ? new Intl.RelativeTimeFormat(activeLocale(), { numeric: 'auto' }).format(-ago, 'day') : formatLongDay(at, at.getFullYear() !== new Date().getFullYear());
@@ -415,24 +434,49 @@ function whenBefore(lines: Line[], i: number): string | null {
 }
 
 /** Drawn once: a long talk is not drawn again for every letter he types or every piece of her answer. */
-const Said = memo(function Said({ line, when, next }: { line: Line; when: string | null; /** Nothing has been said since, so she still has it for his next message. */ next: boolean }) {
+/** She wrote it first and he hasn't seen it: a dot beside it, which takes no room, so that nothing moves when it goes. It goes once the message was before him from its beginning
+ *  to its end, by the rule of every question (use-seen.ts). */
+function Began({ id, saw, children }: { id: string; /** Only while it is unread. */ saw?: (id: string) => void; children: ReactNode }) {
+  const t = useT();
+  const start = useRef<HTMLSpanElement>(null), end = useRef<HTMLSpanElement>(null);
+  const says = useSeen(saw ? id : '', end, false, start);
+  useEffect(() => {
+    if (says !== 'seen' || !saw) return undefined;
+    // The page can be gone in the very moment in which he has seen it: then it is told when he is back.
+    const tell = () => saw(id);
+    tell();
+    document.addEventListener('visibilitychange', tell);
+    return () => document.removeEventListener('visibilitychange', tell);
+  }, [says, id, saw]);
+  return (
+    <div className="nt-began">
+      <span ref={start} aria-hidden data-novie-began-start="" className="nt-mark" />
+      {saw && <span className="nt-new" data-novie-new=""><span className="sr-only">{t('novie.began.new')}</span></span>}
+      {children}
+      <span ref={end} aria-hidden data-novie-began-end="" className="nt-mark" />
+    </div>
+  );
+}
+
+const Said = memo(function Said({ line, when, next, saw }: { line: Line; when: string | null; /** Nothing has been said since, so she still has it for his next message. */ next: boolean; /** Only while it is unread. */ saw?: (id: string) => void }) {
   const t = useT();
   if (line.kind === 'answered') return <p className="nt-over" data-novie-answered={line.outcome}>{t(OUTCOME[line.outcome])}</p>;
-  const more = [line.cut && t('novie.cut'), line.pictures > 0 && t.plural('novie.pictures', line.pictures)].filter(Boolean).join(' ');
+  const words = line.text && <div dir="auto" className="break-words text-prose text-fg"><MarkdownPreview text={line.text} autolink /></div>;
+  const more = [line.cut && t('novie.cut'), line.pictures > 0 && t.plural('novie.pictures', line.pictures)].filter(Boolean).join(' '), over = more && <p className="nt-over">{more}</p>;
   return (
     <>
       {when && <p className="nt-day"><time dateTime={line.at}>{when}</time></p>}
       {line.who === 'him'
         ? <div dir="auto" data-novie-him="" data-line={line.id} className="msg-u forced-outline whitespace-pre-wrap break-words">{line.text}</div>
         : (
-          <article aria-label="Novie" className="nt-her" data-line={line.id} data-novie-said={line.result ?? 'completed'}>
-            {line.text && <div dir="auto" className="break-words text-prose text-fg"><MarkdownPreview text={line.text} autolink /></div>}
+          <article aria-label="Novie" className="nt-her" data-line={line.id} data-novie-said={line.result ?? 'completed'} data-novie-began={line.began ? '' : undefined}>
+            {line.began ? <Began id={line.id} saw={saw}>{words}{over}</Began> : words}
             {line.result === 'stopped' && <p className="nt-over">{t('novie.stopped')}</p>}
             {line.result === 'failed' && <p className="nt-over" role="alert" data-novie-failed={line.why}>{t(FAILED[line.why ?? 'failed'])}</p>}
           </article>
         )}
       {next && <p className="nt-under" role="status" data-novie-next="">{t(TOLD.next)}</p>}
-      {more && <p className="nt-over">{more}</p>}
+      {!line.began && over}
     </>
   );
 });

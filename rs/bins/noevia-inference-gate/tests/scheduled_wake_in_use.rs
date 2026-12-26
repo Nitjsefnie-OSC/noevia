@@ -9,7 +9,7 @@
 
 mod support;
 
-use noevia_inference_gate::scheduled_wake::ScheduledWake;
+use noevia_inference_gate::scheduled_wake::{LastRound, ScheduledWake};
 use serde_json::{json, Value};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use support::*;
@@ -63,6 +63,7 @@ async fn setup(
         model: HERS.into(),
         claims_file: p,
         timeout: Duration::from_secs(wake_s),
+        last_round: LastRound::default(),
     });
     let gate = start_gate(cfg).await;
     assert!(eventually(2_000, || router.listings() > 0).await);

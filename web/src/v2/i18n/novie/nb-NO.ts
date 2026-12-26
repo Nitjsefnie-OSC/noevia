@@ -42,6 +42,8 @@ export const NB_NO_NOVIE: Record<NovieKey, string> = {
   "novie.hello.body": "Dette er samtalen din med Novie. Ingenting er sagt her ennå.",
   "novie.older": "Vis tidligere meldinger",
   "novie.begins": "Denne samtalen begynner her.",
+  "novie.began.new": "Ny",
+  "novie.began.said": "Novie har skrevet til deg.",
   "novie.why.noOlder": "De tidligere meldingene kom ikke. Prøv igjen senere.",
   "novie.sending": "Sender…",
   "novie.thinking": "Hun har meldingen din.",

@@ -20,8 +20,9 @@ use std::time::Duration;
 
 const PAD: &str = "This is synthetic padding for a context allocation validation.\n";
 const T0: f64 = 1_700_000_000_000.0;
-/// How long a call may wait for its event to come up before the replay calls it a mismatch.
-const WAIT: Duration = Duration::from_millis(1500);
+/// How long a call may wait for its event to come up before the replay calls it a mismatch. A replay that
+/// matches waits for the events alone; this only decides how soon a wrong one says so.
+const WAIT: Duration = Duration::from_secs(20);
 
 /// The recorded traces; `TRACE_DIR` (with `TRACE`) replays another directory, such as edited copies
 /// made to check that the replay catches a change.
@@ -293,11 +294,21 @@ impl Replay {
                 c = g;
                 continue;
             }
-            if head.v.get("method").as_str() == Some("cancelProbe") {
+            let method = head.v.get("method").as_str().unwrap_or("").to_owned();
+            if matches!(
+                method.as_str(),
+                "cancelProbe" | "compareAndAbort" | "cancel"
+            ) {
                 // The stream read resumes when this nested event is consumed. Set the
-                // cancellation state first so the read's error follows the cancelled path.
+                // cancellation state first so the read's error follows the cancelled path (consumed
+                // first, the read could end before the abort was set: noevia#4512, S020 and S029).
+                let at = c.pos;
                 drop(c);
-                self.ctx.get().unwrap().cancel_probe();
+                if method == "cancelProbe" {
+                    self.ctx.get().unwrap().cancel_probe();
+                } else {
+                    self.drive(at, &head.v);
+                }
                 c = self.cur.lock().unwrap();
                 c.pos += 1;
                 self.changed.notify_all();

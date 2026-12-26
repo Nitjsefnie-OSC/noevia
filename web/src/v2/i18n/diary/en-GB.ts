@@ -93,6 +93,8 @@ export const EN_GB_DIARY = {
   "diary.notes.timeAria": "Written at {time}",
   "diary.notes.editAria": "Edit note {n}",
   "diary.notes.saveNote": "Save note",
+  "diary.notes.kept": "You began to change a note and did not save it. The note stands as it is now, nothing was replaced. Your words:",
+  "diary.notes.keptAdd": "Put into a new note",
   "diary.notes.addAria": "New note",
   "diary.notes.placeholder": "Add a note to this day…",
   "diary.notes.add": "Add note",

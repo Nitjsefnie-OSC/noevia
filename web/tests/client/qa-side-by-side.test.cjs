@@ -7,7 +7,7 @@ const { spawn, spawnSync } = require('node:child_process');
 const QA = path.join(__dirname, '../../qa'), PORTS = path.join(QA, 'ports.cjs');
 
 test('no browser script names a port or looks for one by itself', () => {
-  const servers = new Set(['ports.cjs', 'v2-stub-server.cjs', 'novie-screen-stub.cjs', 'novie-tab-stub.cjs', 'live-proxy.cjs']);
+  const servers = new Set(['ports.cjs', 'v2-stub-server.cjs', 'novie-screen-stub.cjs', 'novie-tab-stub.cjs', 'mail-stub.cjs', 'live-proxy.cjs']);
   const wrong = [];
   for (const f of fs.readdirSync(QA).filter((n) => n.endsWith('.cjs') && !servers.has(n))) {
     const src = fs.readFileSync(path.join(QA, f), 'utf8');

@@ -93,6 +93,8 @@ export const NB_NO_DIARY: Record<DiaryKey, string> = {
   "diary.notes.timeAria": "Skrevet kl. {time}",
   "diary.notes.editAria": "Rediger notat {n}",
   "diary.notes.saveNote": "Lagre notat",
+  "diary.notes.kept": "Du begynte å endre et notat uten å lagre det. Notatet står slik det er nå, ingenting ble erstattet. Ordene dine:",
+  "diary.notes.keptAdd": "Legg i et nytt notat",
   "diary.notes.addAria": "Nytt notat",
   "diary.notes.placeholder": "Legg til et notat for denne dagen…",
   "diary.notes.add": "Legg til notat",

@@ -770,29 +770,42 @@ async fn when_node_does_not_answer_the_wait_ends_at_two_seconds_and_a_live_marke
     );
 }
 
+/// The server is not stuck on a client that left: the next request is answered at the end of the same wait of two
+/// seconds, it does not wait one of its own after it. Two waits, one after the other, take four seconds from the first
+/// request at least, however fast the machine is; a busy machine only makes a shared one longer. So one try below that
+/// proves it, and a busy machine gets five.
 #[tokio::test]
 async fn a_client_that_leaves_during_the_wait_is_not_waited_for() {
     let _env = ENV.lock().await;
-    let dir = data();
-    let provider = stand(Canned::ok()).await;
-    set_provider(&provider.base, None);
-    let addr = front(dir.path(), "http://127.0.0.1:9").await;
-    let mut s = TcpStream::connect(addr).await.unwrap();
-    s.write_all(
-        format!("GET /api/health HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\nCookie: {COOKIE_B}\r\n\r\n").as_bytes(),
-    )
-    .await
-    .unwrap();
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    drop(s);
-    // The server is not stuck: another request is answered, and promptly (the wait window is shared,
-    // so it waits out what is left of the first one, no more).
-    let started = std::time::Instant::now();
-    let r = call(addr, "GET", "/api/health", COOKIE_B).await;
-    assert_eq!(r.status, 200);
-    assert!(
-        started.elapsed() < Duration::from_millis(2500),
-        "{:?}",
-        started.elapsed()
-    );
+    let mut took = Vec::new();
+    for _ in 0..5 {
+        let dir = data();
+        let provider = stand(Canned::ok()).await;
+        set_provider(&provider.base, None);
+        let addr = front(dir.path(), "http://127.0.0.1:9").await;
+        let mut s = TcpStream::connect(addr).await.unwrap();
+        let first = std::time::Instant::now();
+        s.write_all(
+            format!("GET /api/health HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\nCookie: {COOKIE_B}\r\n\r\n").as_bytes(),
+        )
+        .await
+        .unwrap();
+        // The server has the request and waits for Node once it has left its marker: a client that left before
+        // that would have left nothing behind to be stuck on.
+        while !marker(dir.path()).exists() {
+            assert!(
+                first.elapsed() < Duration::from_secs(30),
+                "the server never came to the wait"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        drop(s);
+        let r = call(addr, "GET", "/api/health", COOKIE_B).await;
+        assert_eq!(r.status, 200);
+        took.push(first.elapsed());
+        if first.elapsed() < Duration::from_millis(3500) {
+            return;
+        }
+    }
+    panic!("the second request waited on its own: {took:?}");
 }

@@ -93,6 +93,8 @@ export const SV_SE_DIARY: Record<DiaryKey, string> = {
   "diary.notes.timeAria": "Skriven kl. {time}",
   "diary.notes.editAria": "Redigera anteckning {n}",
   "diary.notes.saveNote": "Spara anteckning",
+  "diary.notes.kept": "Du började ändra en anteckning utan att spara den. Anteckningen står som den är nu, inget har ersatts. Dina ord:",
+  "diary.notes.keptAdd": "Lägg i en ny anteckning",
   "diary.notes.addAria": "Ny anteckning",
   "diary.notes.placeholder": "Lägg till en anteckning för den här dagen…",
   "diary.notes.add": "Lägg till anteckning",

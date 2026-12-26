@@ -34,11 +34,12 @@ function madeUp(more = false) {
       const special = she.answer[`${p}${body?.step ? ` ${body.step}` : ''}`];
       if (special) return special();
       const ok = (v) => new Response(JSON.stringify(v), { status: 200 });
-      if (p === '/status') return ok(she.unlocked ? { unlocked: true, until: soon(), novie: she.novie, wakes: she.wakes, runs: she.runs, waiting: she.waiting, doing: she.doing, steer: she.steer, added: she.added, approval: she.approval } : { unlocked: false });
+      if (p === '/status') return ok(she.unlocked ? { unlocked: true, until: soon(), novie: she.novie, wakes: she.wakes, runs: she.runs, waiting: she.waiting, doing: she.doing, steer: she.steer, added: she.added, approval: she.approval, ...(she.began === undefined ? {} : { began: she.began, chat: she.chat }) } : { unlocked: false });
       if (p.startsWith('/history')) return she.unlocked ? ok({ messages: she.messages, older: she.older }) : refuse('locked', 423);
       if (p === '/unlock') { if (body.step === 'begin') return ok({ challenge_id: 'c_1', options: { for: 'unlock' } }); she.unlocked = true; return ok({ until: soon() }); }
       if (p === '/approval') return ok(body.step === 'begin' ? { challenge_id: 'c_2', options: { for: 'once' } } : { choice: body.choice });
       if (p === '/stop') return ok({ stopping: true });
+      if (p === '/seen') { if (she.began && she.began.mark <= body.mark) she.began = { ...she.began, seen: true }; return ok({ mark: body.mark }); }
       if (p === '/send') {
         if (she.send) return she.send(body);
         const stream = new ReadableStream({ start(c) { line = c; } }), mine = line;
@@ -1639,6 +1640,23 @@ function layout(d, high = () => 100) {
 const many = (from, to, at = (i) => new Date(Date.UTC(2026, 11, 20, 12, 0, i)).toISOString()) => Array.from({ length: to - from }, (_, i) => ({ ...line(`m_${from + i}`, (from + i) % 2 ? 'novie' : 'him', `Line ${from + i}`), at: at(from + i) }));
 const pages = (m, more) => { for (const [mark, messages, older] of more) m.she.answer[`/history?limit=50&before=${mark}`] = () => new Response(JSON.stringify({ messages, older }), { status: 200 }); };
 
+// As recorded in Code (#4851) and seen here with a font that takes effect between two frames: the talk gets shorter, the browser moves the page back to its end, and her next words
+// are drawn before the page has heard of that.
+test('a late font makes the talk shorter, the browser moves the page, and her words come before anybody heard of it: the page goes on to its end; his own way up in that moment counts', async () => {
+  for (const heard of [false, true]) for (const up of [0, 90]) await withDom(server, {}, async (d) => {
+    const m = madeUp(); m.she.messages = many(0, 20); let px = 100;
+    const { tab } = await page(d, m), box = layout(d, (l) => (l.dataset.line === 'live' && /The last lines/.test(l.textContent) ? 5 * px : px));
+    const below = () => box.el.scrollHeight - box.el.scrollTop - box.el.clientHeight, told = () => d.act(async () => { box.el.dispatchEvent(new d.w.Event('scroll')); }), at = `${heard ? 'the scroll event right after' : 'no scroll event'}, ${up} px up`;
+    await d.act(async () => { tab.type('Hello'); void tab.send(); await tick(); m.say({ event: 'accepted', run: 'r_1' }); await tick(); m.say({ event: 'text', add: 'One ' }); await tick(); });
+    await told(); assert.equal(below(), 0, `${at}: at the end`);
+    px = 96; box.el.scrollTop -= up; /* also 0: the browser's move is for good */ assert.equal(below(), up, `${at}: where the browser, or he, put it`);
+    await d.act(async () => { m.say({ event: 'text', add: 'The last lines. ' }); await tick(); });
+    if (heard) await told();
+    // Further up his line keeps its place (held-place.ts), so only that he isn't taken to the end.
+    if (up) assert.ok(below() > 300, `${at}: ${below()}`); else assert.equal(below(), 0, at);
+  });
+});
+
 test('"Show earlier messages": what he reads stays exactly where it is, also when something above is ready late, and nothing is left over for later', async () => {
   const kept = global.ResizeObserver, watching = [];
   for (const start of [0, 20, 700]) await withDom(server, {}, async (d) => {
@@ -2125,7 +2143,10 @@ test('how often she is asked: every few seconds while she does something elsewhe
     const tab = new NovieTab('u1', m.deps);
     const asks = async (seconds) => { const before = m.asked.filter((a) => a.p === '/status').length; for (let s = 5; s <= seconds; s += 5) { now += 5000; await tab.glance(); await tick(); } return m.asked.filter((a) => a.p === '/status').length - before; };
     await tab.open();
-    assert.equal(await asks(120), 1, 'he looks at another page');
+    assert.equal(await asks(120), 2, 'he looks at another page');
+    const looks = () => m.asked.filter((a) => a.p === '/status').length;
+    await asks(10); let was = looks(); await tab.back(); assert.equal(looks(), was + 1, 'he comes back to the app, on another page');
+    now += 5000; const hers = tab.subscribe(() => {}); was = looks(); await tab.back(); assert.equal(looks(), was, 'her own page asks by itself'); hers();
     const away = tab.subscribe(() => {});
     assert.equal(await asks(120), 6, 'she is awake');
     m.she.doing = { kind: 'elsewhere', words: null, done: null, of: null, since: null };
@@ -2487,7 +2508,7 @@ test('what he typed outlives a reload, for his account only, at most a day, and 
     const other = new NovieTab('u2', m.deps);
     assert.equal(other.snapshot().draft, '');
     other.type('x'); other.type('');
-    claimDeviceState('u2'); assert.equal(stored(), null);
+    d.w.localStorage.setItem(KEY, kept); claimDeviceState('u2'); assert.equal(stored(), null);
     d.w.localStorage.setItem(KEY, kept); claimDeviceState('u1'); assert.equal(stored(), kept);
     clearDeviceState(); assert.equal(stored(), null);
     d.w.localStorage.setItem(KEY, kept.replace(/"at":\d+/, `"at":${Date.now() - 25 * 3_600_000}`));
@@ -2744,6 +2765,22 @@ test('an answer that runs is no longer read once he is signed out, however that 
   }
 });
 
+test('he comes back to the app on another page than hers: she is asked at once, and only once; not while the page is hidden', async () => {
+  const she = { answer: (p) => (p === '/status' ? { unlocked: true, until: soon(), novie: 'awake', wakes: null, runs: [], approval: null } : { messages: [], older: null }) };
+  await withDom(server, { handler: accountServer(she) }, async (d) => {
+    const { novieTabOf } = await d.ssr('/src/v2/data/novie-tab.ts'), tab = novieTabOf('u1');
+    const asked = () => d.requests.filter((r) => r.url.startsWith('/api/novie-tab/status')).length;
+    const seen = (as) => Object.defineProperty(d.w.document, 'visibilityState', { configurable: true, value: as });
+    const comes = async (as) => { seen(as); d.w.document.dispatchEvent(new d.w.Event('visibilitychange')); await tick(); };
+    seen('visible'); await tab.open(); await tick();
+    const was = asked(); assert.ok(was);
+    await comes('hidden'); assert.equal(asked(), was);
+    await comes('visible'); assert.equal(asked(), was + 1);
+    (await d.ssr('/src/v2/data/streaming-state.ts')).clearChatStreams();
+    await comes('visible'); assert.equal(asked(), was + 1, 'signed out');
+  });
+});
+
 test('Send after his session has run out: the message is in the box again once he is signed in, for him only and written down nowhere', async () => {
   const text = `My ${WORD}`;
   const other = { ...me, id: 'u2', username: 'another', displayName: 'Another' };
@@ -2836,4 +2873,212 @@ test('the shell shows her page only behind the switch, and asks her routes nothi
   const root = path.join(__dirname, '..', '..', 'src');
   const users = walk(root).filter((f) => /\.tsx?$/.test(f) && /api\/novie-tab|data\/novie-tab/.test(fs.readFileSync(f, 'utf8'))).map((f) => path.relative(root, f)).sort();
   assert.deepEqual(users, ['v2/data/novie-tab.ts', 'v2/surfaces/NovieChat.tsx']);
+});
+
+/** She writes first: the words stand in the history, and the status names the newest. */
+/** The mark of the n-th one, and when that was: her door tells the time to the second. */
+const BEGAN = Math.floor(Date.now() / 1000) * 1000 - 60_000;
+const mark = (n) => String(BEGAN + n * 5000 + 372);
+const wrote = (m, n, text = `Hers ${n}`, more = {}) => { const id = `m_b${n}`; m.she.messages = [...m.she.messages, { ...line(id, 'novie', text), at: new Date(BEGAN + n * 5000).toISOString(), began: true, ...more }]; m.she.began = { message: id, at: new Date(BEGAN + n * 5000).toISOString(), mark: mark(n), seen: false }; m.she.chat = 't_1'; };
+/** What her door was told he has seen. The very first moment tells nothing: with it the page asks how far that is. */
+const toldSeen = (m) => m.asked.filter((a) => a.p === '/seen' && a.body.mark !== '0000000000001').map((a) => a.body);
+const unread = (tab) => tab.snapshot().unread;
+
+test('she writes first: two of them come before him together, and her door is told of both at once, not only with the next look', async () => {
+  await withDom(server, {}, async (d) => {
+    const m = madeUp(), clock = { now: Date.now() }; m.deps.now = () => clock.now;
+    m.she.messages = many(100, 104); m.she.began = null; m.she.chat = 't_1';
+    const tab = new (await load(d))('u1', m.deps), look = async () => { clock.now += 25_000; await tab.look(); await tick(); };
+    await tab.open(); wrote(m, 1); await look(); wrote(m, 2); await look();
+    assert.deepEqual(unread(tab), ['m_b1', 'm_b2']);
+    tab.saw('m_b1'); tab.saw('m_b2'); await tick(); await tick();
+    assert.deepEqual([unread(tab), toldSeen(m).map((x) => x.mark)], [[], [mark(1), mark(2)]]);
+    // Her door's clock is behind: it takes less than it was told, and is not asked again and again.
+    wrote(m, 3); await look(); let asked = 0; m.she.answer['/seen'] = () => ((asked += 1) > 9 ? refuse('door_failed') : new Response(JSON.stringify({ mark: mark(2) }), { status: 200 })); tab.saw('m_b3'); await tick(); await tick();
+    assert.equal(asked, 1);
+    tab.close();
+  });
+});
+
+test('she writes first: it is there with the next look, unread until he has seen it, and her door is told once, with the mark and the chat', async () => {
+  await withDom(server, {}, async (d) => {
+    const m = madeUp(), clock = { now: Date.now() }; m.deps.now = () => clock.now;
+    let shown = true; m.deps.visible = () => shown;
+    m.she.messages = many(100, 104); m.she.began = null; m.she.chat = 't_1';
+    const tab = new (await load(d))('u1', m.deps), look = async () => { clock.now += 25_000; await tab.look(); await tick(); };
+    await tab.open();
+    assert.deepEqual(unread(tab), []);
+    wrote(m, 1); await look();
+    assert.deepEqual([tab.snapshot().lines.at(-1).text, tab.snapshot().lines.at(-1).began, unread(tab)], ['Hers 1', true, ['m_b1']]);
+    shown = false; tab.saw('m_b1'); await tick();
+    assert.deepEqual([unread(tab), toldSeen(m)], [['m_b1'], []], 'a page that nobody sees has shown him nothing');
+    shown = true; tab.saw('m_b9'); tab.saw('m_b1'); await tick(); tab.saw('m_b1'); await tick();
+    assert.deepEqual([unread(tab), toldSeen(m)], [[], [{ mark: mark(1), chat: 't_1' }]]);
+    await look(); assert.deepEqual([unread(tab), toldSeen(m).length], [[], 1], 'and not again');
+    // Seen on his other device.
+    wrote(m, 2); await look(); assert.deepEqual(unread(tab), ['m_b2']);
+    m.she.began.seen = true; await look(); assert.deepEqual([unread(tab), toldSeen(m).length], [[], 1]);
+    // Nobody can say just now: what the page knows stays. "There is none" is an answer.
+    wrote(m, 3); await look(); const { began } = m.she; m.she.began = undefined; await look(); assert.deepEqual(unread(tab), ['m_b3']);
+    m.she.began = null; await look(); assert.deepEqual(unread(tab), []); m.she.messages.pop();
+    // Seen, and the next one is there before she was asked again: only what is new to her door is told.
+    wrote(m, 4); await look(); tab.saw('m_b4'); await tick(); wrote(m, 5); await look();
+    assert.deepEqual([unread(tab), toldSeen(m).map((x) => x.mark)], [['m_b5'], [mark(1), mark(4)]]);
+    m.she.began.seen = true; await look();
+    // He writes to her: her door counts what came before as seen, and so does the page.
+    wrote(m, 6); await look(); m.she.began = began; await look(); assert.deepEqual(unread(tab), ['m_b6'], 'an older one says nothing new');
+    tab.type('Hello'); void tab.send(); await tick(); assert.deepEqual(unread(tab), ['m_b6'], 'not before she has it');
+    m.say({ event: 'accepted', run: 'r_1' }); await tick(); assert.deepEqual(unread(tab), []);
+    tab.close();
+  });
+});
+
+test('two of hers: seen goes up to the last one before the first he has not seen; what does not arrive is told with the next look; locked, nothing is told and nothing said', async () => {
+  await withDom(server, {}, async (d) => {
+    const m = madeUp(), clock = { now: Date.now() }; m.deps.now = () => clock.now;
+    m.she.began = null; m.she.chat = 't_1';
+    const tab = new (await load(d))('u1', m.deps), look = async () => { clock.now += 25_000; await tab.look(); await tick(); };
+    await tab.open(); wrote(m, 1); await look(); wrote(m, 2); await look();
+    assert.deepEqual(unread(tab), ['m_b1', 'm_b2']);
+    tab.saw('m_b2'); await tick();
+    assert.deepEqual([unread(tab), toldSeen(m)], [['m_b1'], []], 'the one before it he has not seen, and "up to here" would say so');
+    m.she.answer['/seen'] = () => refuse('away', 503);
+    tab.saw('m_b1'); await tick(); assert.deepEqual([unread(tab), toldSeen(m).map((x) => x.mark)], [[], [mark(2)]]);
+    delete m.she.answer['/seen']; await look();
+    assert.deepEqual([unread(tab), toldSeen(m).length, m.she.began.seen], [[], 2, true], 'told again, and he sees no mark for it');
+    // Another chat is open there now.
+    wrote(m, 3); await look(); m.she.answer['/seen'] = () => refuse('not_found'); tab.saw('m_b3'); await tick(); await look();
+    // One that the history doesn't have is not looked for again and again.
+    delete m.she.answer['/seen']; m.she.began = { message: 'm_gone', at: soon(), mark: mark(9), seen: false };
+    const pagesAsked = () => m.asked.filter((a) => a.p.startsWith('/history')).length;
+    await look(); const was = pagesAsked(); await look(); await look(); assert.equal(pagesAsked(), was);
+    const before = toldSeen(m).length; m.she.unlocked = false; await look();
+    assert.deepEqual([tab.snapshot().at, unread(tab)], ['locked', []]);
+    tab.saw('m_gone'); await tick(); assert.equal(toldSeen(m).length, before);
+    tab.close();
+  });
+});
+
+test('an answer that was asked for before he saw it brings no mark back: seen here, and seen by writing to her', async () => {
+  await withDom(server, {}, async (d) => {
+    for (const how of ['seen', 'he writes', 'he writes, and it waits']) {
+      const m = madeUp(), clock = { now: Date.now() }; m.deps.now = () => clock.now;
+      m.she.messages = many(100, 104); m.she.began = null; m.she.chat = 't_1';
+      const tab = new (await load(d))('u1', m.deps), look = async () => { clock.now += 25_000; await tab.look(); await tick(); };
+      await tab.open();
+      if (how === 'he writes, and it waits') { m.she.runs = ['r_0']; m.she.novie = 'answering'; }
+      wrote(m, 1); await tab.open(); await tick(); assert.deepEqual(unread(tab), ['m_b1'], how);
+      const old = m.she.began, slow = held(() => status({ began: old, chat: 't_1', runs: m.she.runs, novie: m.she.novie }));
+      m.she.answer['/status'] = slow.answer; const asked = tab.look(); await tick();
+      if (how === 'seen') tab.saw('m_b1'); else { tab.type('Hello'); void tab.send(); await tick(); m.say({ event: 'accepted', run: 'r_9' }); }
+      await tick(); assert.deepEqual(unread(tab), [], how);
+      delete m.she.answer['/status']; slow.go(); await asked; await tick(20);
+      assert.deepEqual([unread(tab), toldSeen(m).length], [[], how === 'seen' ? 1 : 0], `${how}: the older answer`);
+      // A message that doesn't reach her is no word that he has seen anything; and another chat counts for itself.
+      if (how === 'seen') { wrote(m, 2); await look(); m.she.send = () => refuse('busy', 503); tab.type('Hello'); await tab.send(); await look(); assert.deepEqual([unread(tab), toldSeen(m).length], [['m_b2'], 1]);
+        m.she.chat = 't_2'; m.she.messages = []; m.she.began = null; await look(); wrote(m, 1); m.she.chat = 't_2'; await look(); assert.deepEqual(unread(tab), ['m_b1'], 'another chat'); }
+      tab.close();
+    }
+  });
+});
+
+test('two of hers before one look: both count, so a short one does not make a long one before it seen; where he has seen the first elsewhere, only the second is new', async () => {
+  await withDom(server, {}, async (d) => {
+    for (const upTo of ['0000000000001', mark(1), 'not to be had']) {
+      const m = madeUp(), clock = { now: Date.now() }; m.deps.now = () => clock.now;
+      wrote(m, 1, 'A long one.'); wrote(m, 2, 'A short one.');
+      m.she.answer['/seen'] = () => (upTo === 'not to be had' ? refuse('away', 503) : new Response(JSON.stringify({ mark: upTo }), { status: 200 }));
+      const tab = new (await load(d))('u1', m.deps); await tab.open(); await tick();
+      assert.deepEqual([[...unread(tab)].sort(), m.asked.filter((a) => a.p === '/seen').map((a) => a.body)], [upTo === '0000000000001' ? ['m_b1', 'm_b2'] : ['m_b2'], [{ mark: '0000000000001', chat: 't_1' }]], upTo);
+      delete m.she.answer['/seen'];
+      tab.saw('m_b2'); await tick();
+      if (upTo === '0000000000001') { assert.deepEqual([unread(tab), toldSeen(m)], [['m_b1'], []], 'the long one he has not seen'); tab.saw('m_b1'); await tick(); }
+      assert.deepEqual([unread(tab), toldSeen(m).map((x) => x.mark)], [[], [mark(2)]], upTo);
+      tab.close();
+    }
+  });
+});
+
+test('while her door is asked how far he has seen he sees the first one: it is not new again when the answer comes', async () => {
+  await withDom(server, {}, async (d) => {
+    const m = madeUp(), clock = { now: Date.now() }; m.deps.now = () => clock.now; m.she.began = null; m.she.chat = 't_1';
+    const tab = new (await load(d))('u1', m.deps); await tab.open();
+    wrote(m, 1); clock.now += 25_000; await tab.look(); await tick(); assert.deepEqual(unread(tab), ['m_b1']);
+    const slow = held(() => new Response(JSON.stringify({ mark: '0000000000001' }), { status: 200 }));
+    m.she.answer['/seen'] = () => { const { body } = m.asked.at(-1); return body.mark === '0000000000001' ? slow.answer() : new Response(JSON.stringify({ mark: body.mark }), { status: 200 }); };
+    wrote(m, 2); clock.now += 25_000; const looks = tab.look(); await tick(10);
+    tab.saw('m_b1'); await tick(); assert.deepEqual(unread(tab), []);
+    slow.go(); await looks; await tick(10); assert.deepEqual(unread(tab), ['m_b2']);
+    tab.close();
+  });
+});
+
+test('what she begins answers nothing he wrote: a message of his that failed, or that she keeps, says so until she has answered it', async () => {
+  const at = (s) => ({ at: new Date(Date.now() + s * 1000).toISOString() });
+  await withDom(server, {}, async (d) => {
+    const NovieTab = await load(d);
+    for (const [code, text, says] of [['model', '', 'novie model'], ['model', 'Half', 'novie Half model'], ['kept', '', 'novie back']]) {
+      const m = madeUp(), tab = new NovieTab('u1', m.deps); m.she.began = null; m.she.chat = 't_1';
+      await tab.open(); await ends(m, tab, code, text);
+      m.she.messages = [{ ...line('m_1', 'him', 'Hello'), ...at(1) }, { ...line('m_b1', 'novie', 'By the way.'), ...at(2), began: true }, ...(text ? [{ ...line('m_2', 'novie', text), ...at(3) }] : [])];
+      await tab.open(); await tick();
+      assert.deepEqual(texts(tab), ['him Hello', says, 'novie By the way.'], `${code} ${text}`);
+      m.she.messages = [...m.she.messages.slice(0, 2), { ...line('m_3', 'novie', 'Hi.'), ...at(4) }];
+      await tab.open(); await tick();
+      assert.deepEqual(texts(tab), ['him Hello', 'novie By the way.', 'novie Hi.'], `${code} ${text}: answered`);
+      tab.close();
+    }
+  });
+});
+
+test('on the page: seen in the very moment in which the page goes is told when he is back; one with only a picture has its words between the marks', async () => {
+  await withDom(server, {}, async (d) => {
+    const watched = [], before = global.IntersectionObserver, m = madeUp(); let shown = true; m.deps.visible = () => shown;
+    wrote(m, 1, '', { pictures: 1 });
+    const { tab } = await page(d, m);
+    d.w.IntersectionObserver = global.IntersectionObserver = class { constructor(fn) { this.fn = fn; } observe(el) { watched.push([el, this.fn]); } disconnect() {} };
+    try {
+      wrote(m, 2, 'And this.'); await d.act(async () => { await tab.open(); });
+      const el = d.q('[data-line="m_b1"]'), [from, to] = ['start', 'end'].map((x) => el.querySelector(`[data-novie-began-${x}]`)), words = [...el.querySelectorAll('p')].find((p) => /picture/i.test(p.textContent));
+      assert.ok(words && from.compareDocumentPosition(words) & 4 && words.compareDocumentPosition(to) & 4, 'something stands between them that can be covered');
+      shown = false;
+      await d.act(async () => { for (const [x, fn] of watched) if (d.q('[data-line="m_b2"]').contains(x)) fn([{ isIntersecting: true }]); await tick(); });
+      assert.ok(d.q('[data-line="m_b2"] [data-novie-new]'), 'nobody has seen it');
+      shown = true;
+      await d.act(async () => { d.w.document.dispatchEvent(new d.w.Event('visibilitychange')); await tick(); });
+      assert.ok(!d.q('[data-line="m_b2"] [data-novie-new]'), 'told now');
+    } finally { global.IntersectionObserver = before; }
+    const { NovieSign, NovieSays } = await d.ssr('/src/v2/components/NovieSign.tsx'), { tellHer } = await d.ssr('/src/v2/data/novie-mood.ts');
+    await d.mount(d.React.createElement('div', null, d.React.createElement(NovieSign), d.React.createElement(NovieSays)));
+    await d.act(async () => { tellHer({ at: 'open', mood: null, working: false, running: false, asleepOver: false, wrote: true, stop: null }); });
+    assert.ok(d.q('[data-novie-wrote]')); assert.equal(d.text(), ', has written to you', 'nobody knows how she is, and the dot is said all the same');
+    tab.close();
+  });
+});
+
+test('on the page: a dot beside it and a word for a screen reader, its time above it, and it goes when its beginning and its end were in view; the sign in the menus says it too', async () => {
+  await withDom(server, {}, async (d) => {
+    const m = madeUp();
+    m.she.messages = [line('m_1', 'him', 'Hello'), line('m_2', 'novie', 'Hi.')]; wrote(m, 1, 'Bertha has **her first bud**.');
+    const { NovieSign, NovieSays } = await d.ssr('/src/v2/components/NovieSign.tsx');
+    const { tab } = await page(d, m);
+    const dot = () => d.q('[data-novie-new]'), of = (x) => d.q(`[data-novie-began-${x}]`);
+    assert.ok(dot().closest('[data-novie-began]').textContent.includes('Bertha has her first bud.'));
+    assert.match(dot().textContent, /^New$/);
+    assert.equal(d.q('[data-novie-wrote-said]').textContent, 'Novie has written to you.');
+    assert.equal(d.qa('[data-novie-began]').length, 1);
+    assert.match(d.q('[data-novie-began]').previousElementSibling.textContent, /^Today, /, 'when that was');
+    assert.ok(of('start').compareDocumentPosition(of('end')) & 4);
+    assert.deepEqual(toldSeen(m), []);
+    const words = d.q('[data-novie-began] strong');
+    await d.act(async () => { tab.saw('m_b1'); await tick(); });
+    assert.deepEqual([dot(), d.q('[data-novie-wrote-said]').textContent, toldSeen(m).length], [null, '', 1]);
+    assert.equal(d.q('[data-novie-began] strong'), words, 'nothing is drawn anew when the dot goes');
+    wrote(m, 2); await d.act(async () => { await tab.open(); });
+    await d.mount(d.React.createElement('div', null, d.React.createElement(NovieSign), d.React.createElement(NovieSays)));
+    assert.ok(d.q('[data-novie-wrote]')); assert.equal(d.text(), ', awake, has written to you');
+    await d.act(async () => { tab.saw('m_b2'); await tick(); });
+    assert.equal(d.q('[data-novie-wrote]'), null); assert.equal(d.text(), ', awake');
+    tab.close();
+  });
 });

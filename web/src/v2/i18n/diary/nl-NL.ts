@@ -93,6 +93,8 @@ export const NL_NL_DIARY: Record<DiaryKey, string> = {
   "diary.notes.timeAria": "Geschreven om {time}",
   "diary.notes.editAria": "Notitie {n} bewerken",
   "diary.notes.saveNote": "Notitie opslaan",
+  "diary.notes.kept": "Je begon een notitie te wijzigen en hebt dat niet opgeslagen. De notitie staat er zoals ze nu is, er is niets vervangen. Jouw woorden:",
+  "diary.notes.keptAdd": "In een nieuwe notitie zetten",
   "diary.notes.addAria": "Nieuwe notitie",
   "diary.notes.placeholder": "Een notitie aan deze dag toevoegen…",
   "diary.notes.add": "Notitie toevoegen",

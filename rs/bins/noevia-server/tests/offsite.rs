@@ -297,10 +297,16 @@ async fn connect_drive(w: &World) {
 }
 
 /// Waits for the background copy a run starts (the page's `google.copy.state`).
+/// Waits until the copy says `state` and nothing runs. While a job runs the test waits for it (a busy machine
+/// takes its time over a backup); thirty seconds with nothing running and another state are a failure.
 async fn wait_copy(a: std::net::SocketAddr, state: &str) {
-    let started = Instant::now();
+    let begun = Instant::now();
+    let mut started = Instant::now();
     loop {
         let s = get(a, ROOT, ADMIN).await.json();
+        if !s["busy"].is_null() && begun.elapsed() < Duration::from_secs(600) {
+            started = Instant::now();
+        }
         if s["google"]["copy"]["state"] == state && s["busy"].is_null() {
             return;
         }

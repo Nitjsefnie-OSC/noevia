@@ -48,8 +48,8 @@ if (vite.status !== 0) process.exit(vite.status || 1);
 const page = path.join(outDir, 'ui-v2.html');
 if (!fs.existsSync(page)) { console.error(`build: ${page} was not written`); process.exit(1); }
 
-// The scripts that run before the first paint: under a name made of their content beside the other hashed files, which a browser keeps. At their plain
-// address each opening of the app asked the server for them again and painted nothing until it had answered. The plain ones stay for pages from before.
+// The scripts that run before the first paint: under a name made of their content, beside the other hashed files. A browser that still keeps the ones of the
+// last release then never runs them with the new app. How long it keeps any of them is the server's word. The plain ones stay for pages from before.
 let html = fs.readFileSync(page, 'utf8');
 for (const name of ['v2-boot', 'layout-mode', 'viewport']) {
   const body = fs.readFileSync(path.join(outDir, `${name}.js`));

@@ -42,6 +42,8 @@ export const SV_SE_NOVIE: Record<NovieKey, string> = {
   "novie.hello.body": "Det här är ditt samtal med Novie. Inget har sagts här än.",
   "novie.older": "Visa tidigare meddelanden",
   "novie.begins": "Den här chatten börjar här.",
+  "novie.began.new": "Nytt",
+  "novie.began.said": "Novie har skrivit till dig.",
   "novie.why.noOlder": "De tidigare meddelandena kom inte. Försök igen senare.",
   "novie.sending": "Skickar…",
   "novie.thinking": "Hon har ditt meddelande.",

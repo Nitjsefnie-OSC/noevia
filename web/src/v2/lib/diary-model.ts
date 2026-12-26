@@ -2,6 +2,7 @@
 // text is ever logged here. Saving uses the Diary's own file routes (POST /api/diary/file to read, PUT /api/diary/file to
 // write with the version it read), the same ones classic's editor uses (src/diary-workspace.ts readFile / writeFile).
 import { dateInText } from '../../shared/diary-data';
+import { DIARY_DRAFT_PREFIXES } from '../../shared/diary-draft-keys';
 import { formatLongDay } from '../i18n/format';
 import { t, tPlural } from '../i18n';
 import '../i18n/diary';
@@ -84,7 +85,7 @@ export function saveFailure(e: unknown): SaveFailure {
  *  the moment the entry is saved or discarded, and it goes when the tab closes. */
 export interface Draft { text: string; version: string | null }
 
-export const draftKey = (userId: string, day: string): string => `noevia.v2.diary.draft:${userId}:${day}`;
+export const draftKey = (userId: string, day: string): string => `${DIARY_DRAFT_PREFIXES.page}${userId}:${day}`;
 
 export function readDraft(store: Pick<Storage, 'getItem'>, userId: string, day: string): Draft | null {
   try {
@@ -118,6 +119,66 @@ export function listDraftDays(store: Pick<Storage, 'getItem' | 'key' | 'length'>
     }
   } catch { return []; }
   return days.sort((a, b) => b.localeCompare(a));
+}
+
+/** The new note being written for a day, not added yet. */
+export const composeKey = (userId: string, day: string): string => `${DIARY_DRAFT_PREFIXES.compose}${userId}:${day}`;
+
+/** A note being changed: which one, what stood there when it began, and the words so far. */
+export interface NoteEdit { index: number; time: string | null; from: string; text: string }
+/** What is kept of note changes that were not saved: the open one, and words set aside because their note changed or another was opened. */
+export interface KeptNoteEdit { edit: NoteEdit | null; aside: string }
+
+export const noteEditKey = (userId: string, day: string): string => `${DIARY_DRAFT_PREFIXES.noteEdit}${userId}:${day}`;
+
+/** The words of an edit that are nowhere else yet: none when nothing was changed. */
+export const editWords = (e: NoteEdit | null): string => (e && e.text.trim() && e.text.trim() !== e.from ? e.text.trim() : '');
+
+export function readNoteEdit(store: Pick<Storage, 'getItem'>, userId: string, day: string): KeptNoteEdit | null {
+  try {
+    const v = JSON.parse(store.getItem(noteEditKey(userId, day)) ?? 'null') as { edit?: Partial<NoteEdit> | null; aside?: unknown } | null;
+    const e = v?.edit;
+    const edit = e && Number.isInteger(e.index) && e.index! >= 0 && (e.time === null || typeof e.time === 'string') && typeof e.from === 'string' && typeof e.text === 'string'
+      ? { index: e.index!, time: e.time, from: e.from, text: e.text } : null;
+    const aside = typeof v?.aside === 'string' ? v.aside : '';
+    return editWords(edit) || aside.trim() ? { edit, aside } : null;
+  } catch { return null; }
+}
+
+/** Keeps the words while there are any, and removes the key the moment there are none. Never throws. */
+export function writeNoteEdit(store: Pick<Storage, 'setItem' | 'removeItem'>, userId: string, day: string, kept: KeptNoteEdit | null): void {
+  try {
+    if (kept && (editWords(kept.edit) || kept.aside.trim())) store.setItem(noteEditKey(userId, day), JSON.stringify(kept));
+    else store.removeItem(noteEditKey(userId, day));
+  } catch { /* storage full or off: the words are still on the page */ }
+}
+
+/** Words that only the notes of a day show: a half-made change, or a new note not added yet. */
+export function hasNoteWords(store: Pick<Storage, 'getItem'>, userId: string, day: string): boolean {
+  try { return readNoteEdit(store, userId, day) !== null || !!store.getItem(composeKey(userId, day))?.trim(); } catch { return false; }
+}
+
+/** The days with unsaved words of any kind kept in this tab for this account, newest first. */
+export function listUnsavedDays(store: Pick<Storage, 'getItem' | 'key' | 'length'>, userId: string): string[] {
+  const days = new Set(listDraftDays(store, userId));
+  const prefixes = [noteEditKey(userId, ''), composeKey(userId, '')];
+  try {
+    for (let i = 0; i < store.length; i++) {
+      const k = store.key(i);
+      const prefix = k && prefixes.find((p) => k.startsWith(p));
+      if (!k || !prefix) continue;
+      const day = k.slice(prefix.length);
+      if (isDayId(day) && hasNoteWords(store, userId, day)) days.add(day);
+    }
+  } catch { /* what was found so far */ }
+  return [...days].sort((a, b) => b.localeCompare(a));
+}
+
+/** Discards every unsaved word kept for a day. What is saved is not touched. */
+export function forgetDay(store: Pick<Storage, 'setItem' | 'removeItem'>, userId: string, day: string): void {
+  writeDraft(store, userId, day, null);
+  writeNoteEdit(store, userId, day, null);
+  try { store.removeItem(composeKey(userId, day)); } catch { /* storage off */ }
 }
 
 /** Folds case and accents, so a search for "cafe" finds "Café". */

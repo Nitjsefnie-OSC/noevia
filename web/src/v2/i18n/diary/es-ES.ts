@@ -93,6 +93,8 @@ export const ES_ES_DIARY: Record<DiaryKey, string> = {
   "diary.notes.timeAria": "Escrita a las {time}",
   "diary.notes.editAria": "Editar nota {n}",
   "diary.notes.saveNote": "Guardar nota",
+  "diary.notes.kept": "Empezaste a cambiar una nota y no la guardaste. La nota sigue como está ahora, no se ha reemplazado nada. Tus palabras:",
+  "diary.notes.keptAdd": "Poner en una nota nueva",
   "diary.notes.addAria": "Nueva nota",
   "diary.notes.placeholder": "Añade una nota a este día…",
   "diary.notes.add": "Añadir nota",
