@@ -23,6 +23,7 @@ async function mount(t, { logout }) {
         function Probe(){ session=useSession(); return <div id="app">app</div>; }
         export async function render(){await act(async()=>{root.render(<SessionGate signIn={(p)=>{props=p; return <div id="signin">{p.error ?? ''}</div>;}}><Probe/></SessionGate>);await new Promise(r=>setTimeout(r,0));});}
         export async function signOut(){let failure=null;await act(async()=>{try{await session.signOut();}catch(e){failure=String(e&&e.message||e);}});return failure;}
+        export const beginSignOut=()=>session.signOut().then(()=>null,(e)=>String(e&&e.message||e));
         export async function close(){await act(async()=>root.unmount());}`,
       resolveDir: path.resolve(__dirname, '../..'), loader: 'tsx',
     },
@@ -93,42 +94,44 @@ test('unsaved words of a project’s boxes stay when a logout fails, and go with
   assert.equal(fx.boxes.unsavedDraft(A.id, 'p1', 'memory'), undefined);
 });
 
-// Words of the Diary's conversation that were not saved: the sign-in page never covers them without a word (#4869). Made-up text.
-const OUTBOX = 'noevia.v2.diary.outbox:synthetic-user-a:2026-12-26', TYPED = 'noevia.v2.diary.talk:synthetic-user-a:2026-12-25';
-const later = (ms = 30) => new Promise((r) => setTimeout(r, ms));
-for (const how of ['the session ends', 'signing out by hand']) test(`unsaved words of the Diary when ${how}: told before the sign-in page, hidden until asked for, gone from the device`, async (t) => {
+// Unsaved Diary words (#4869): a sign-out by hand asks before it, and nothing of them is left or shown afterwards. Made-up text.
+const DIARY = { outbox: ['noevia.v2.diary.outbox:synthetic-user-a:2026-12-26', JSON.stringify([{ id: 'x', words: 'Not saved yet.', state: 'unsaved', code: 'offline' }, { id: 'y', words: 'Safe already.', state: 'saved' }])],
+  typed: ['noevia.v2.diary.talk:synthetic-user-a:2026-12-25', 'Only typed.'], page: ['noevia.v2.diary.draft:synthetic-user-a:2026-12-24', JSON.stringify({ text: 'A page.', version: null })] };
+const later = (ms = 40) => new Promise((r) => setTimeout(r, ms));
+async function asked(t) {
   const fx = await mount(t, { logout: [] });
   await fx.render();
-  const { w } = fx, q = (sel) => w.document.querySelector(sel);
-  w.sessionStorage.setItem(OUTBOX, JSON.stringify([{ id: 'x', words: 'Not saved yet, line one.\n\nline two', state: 'unsaved', code: 'offline' }, { id: 'y', words: 'Safe already.', state: 'saved' }]));
-  w.sessionStorage.setItem(TYPED, 'Only typed.');
-  if (how === 'the session ends') { w.dispatchEvent(new w.Event('noevia:unauthorized')); await later(); } else await fx.signOut();
-  await later();
-  assert.equal(q('#signin'), null, 'the sign-in page waits');
-  assert.equal(appShown(w), false);
-  assert.match(w.document.body.textContent, /only on this page/);
-  assert.ok(!w.document.body.textContent.includes('line one'), 'not shown to whoever sits there');
-  assert.equal(w.sessionStorage.getItem(OUTBOX), null); assert.equal(w.sessionStorage.getItem(TYPED), null);
-  const leaving = new w.Event('beforeunload', { cancelable: true }); w.dispatchEvent(leaving); assert.ok(leaving.defaultPrevented);
-  q('[data-words-show]').click(); await later();
-  assert.deepEqual([...w.document.querySelectorAll('[data-words-left] p')].map((p) => p.textContent), ['Only typed.', 'Not saved yet, line one.\n\nline two']);
-  // A copy that failed is never called one; one that worked is.
-  q('[data-words-copy]').click(); await later();
-  assert.match(w.document.body.textContent, /couldn.t be copied/);
-  let copied = ''; Object.defineProperty(w.navigator, 'clipboard', { value: { writeText: async (x) => { copied = x; } }, configurable: true });
-  q('[data-words-copy]').click(); await later();
-  assert.equal(copied, 'Only typed.\n\nNot saved yet, line one.\n\nline two');
-  assert.match(w.document.body.textContent, /Copied\./);
-  w.dispatchEvent(new w.Event('noevia:unauthorized')); await later();
-  assert.equal(q('#signin'), null, 'another 401 does not take them away');
-  q('[data-words-leave]').click(); await later();
-  assert.ok(q('#signin'));
+  for (const [k, v] of Object.values(DIARY)) fx.w.sessionStorage.setItem(k, v);
+  const going = fx.boxes.beginSignOut(); await later(300);
+  const q = (sel) => fx.w.document.querySelector(sel), button = (text) => [...fx.w.document.querySelectorAll('[role=alertdialog] button')].find((b) => b.textContent === text);
+  assert.ok(q('[role=alertdialog]'), 'he is asked');
+  assert.equal(fx.logouts.length, 0, 'before anything is sent');
+  return { ...fx, going, q, button };
+}
+test('unsaved Diary words: Stay keeps him signed in and the words where they are', async (t) => {
+  const fx = await asked(t);
+  fx.button('Stay').click(); assert.equal(await fx.going, null, 'staying is no failure'); await later();
+  assert.equal(fx.logouts.length, 0); assert.ok(appShown(fx.w)); assert.equal(fx.q('[role=alertdialog]'), null);
+  for (const [k, v] of Object.values(DIARY)) assert.equal(fx.w.sessionStorage.getItem(k), v);
 });
-
-test('nothing unsaved in the Diary: straight to the sign-in page', async (t) => {
-  const fx = await mount(t, { logout: [] });
-  await fx.render();
-  fx.w.sessionStorage.setItem(OUTBOX, JSON.stringify([{ id: 'y', words: 'Safe already.', state: 'saved' }]));
-  fx.w.dispatchEvent(new fx.w.Event('noevia:unauthorized')); await later();
-  assert.ok(fx.w.document.querySelector('#signin'));
+test('unsaved Diary words: copied, and signed out anyway; nothing of them is left or shown', async (t) => {
+  const fx = await asked(t);
+  fx.button('Copy').click(); await later(); assert.match(fx.q('[role=alertdialog]').textContent, /couldn.t be copied/);
+  let copied = ''; Object.defineProperty(fx.w.navigator, 'clipboard', { value: { writeText: async (x) => { copied = x; } }, configurable: true });
+  fx.button('Copy').click(); await later(); assert.match(fx.q('[role=alertdialog]').textContent, /Copied\./);
+  assert.equal(copied, 'Only typed.\n\nNot saved yet.\n\nA page.');
+  fx.button('Sign out anyway').click(); await fx.going; await later();
+  assert.equal(fx.logouts.length, 1); assert.ok(fx.q('#signin'));
+  assert.ok(!/Only typed|Not saved yet|A page/.test(fx.w.document.body.textContent + JSON.stringify({ ...fx.w.sessionStorage }) + JSON.stringify({ ...fx.w.localStorage })));
+});
+test('unsaved Diary words that get saved while he is asked are no longer called unsaved', async (t) => {
+  const fx = await asked(t);
+  for (const [k] of Object.values(DIARY)) fx.w.sessionStorage.removeItem(k);
+  await later(700); assert.match(fx.q('[role=alertdialog]').textContent, /saved now/); assert.equal(fx.button('Copy'), undefined);
+  fx.button('Stay').click(); await fx.going;
+});
+test('nothing unsaved: signed out without a question', async (t) => {
+  const fx = await mount(t, { logout: [] }); await fx.render();
+  fx.w.sessionStorage.setItem(DIARY.outbox[0], JSON.stringify([{ id: 'y', words: 'Safe already.', state: 'queued' }]));
+  await fx.signOut(); assert.equal(fx.logouts.length, 1); assert.ok(fx.w.document.querySelector('#signin'));
 });

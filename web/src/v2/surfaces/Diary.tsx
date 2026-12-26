@@ -277,7 +277,7 @@ export function DiarySurface() {
         {tab === 'extras' && <div data-diary-section="extras"><Later><DiaryExtras /></Later></div>}
         {/* The journal stays mounted while another section is open, so a half-written entry is never torn down. */}
         <div data-diary-section="journal" hidden={tab !== 'journal'} className="flex flex-col gap-6">
-        {talkOn && <Button variant="ghost" size="sm" data-back-talk="" className="self-start phone:min-h-touch" onClick={() => setView('talk')}><ChevronLeft /> {t('diary.talk.back')}</Button>}
+        {talkOn && <Button variant="ghost" size="sm" data-back-talk="" className="-ml-3 self-start justify-start phone:min-h-touch" onClick={() => setView('talk')}><ChevronLeft /> {t('diary.talk.back')}</Button>}
         {view === 'day' && (
           <div className="journal-day-nav">
             <button ref={back} type="button" className="journal-back" data-back-month onClick={() => {

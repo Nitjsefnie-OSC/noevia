@@ -121,7 +121,9 @@ test('the line breaks before anything is saved: the words stay, go out again by 
 for (const cut of ['saved', 'answer']) test(`the line breaks after the words were saved (${cut}): the page listens again, and nothing is written or asked twice`, async () => {
   const p = play(), rest = gate();
   p.st.next.push({ cut, answer: 'The whole made-up answer.', hold: { rest: rest.wait } });
+  let cried = 0;
   await diary(p, async (t) => {
+    new t.w.MutationObserver(() => { if (t.q('[data-not-saved]')) cried += 1; }).observe(t.w.document.body, { childList: true, subtree: true });
     await t.write('Still here.');
     await t.waitFor(() => saved(t));
     await t.settle(200);
@@ -129,6 +131,7 @@ for (const cut of ['saved', 'answer']) test(`the line breaks after the words wer
     assert.ok(!t.q('[data-no-answer]'), 'nothing is called failed while the server goes on');
     rest.open();
     await t.waitFor(() => t.answers()[0]?.includes('The whole made-up answer.'), { what: 'the rest of the answer' });
+    assert.equal(cried, 0, 'never, not even for a moment, called not saved');
     assert.equal(p.st.writes.length, 1); assert.equal(p.st.asked.length, 1);
     assert.equal(new Set(t.sent().map((b) => b.exchangeId + b.entryTime)).size, 1);
   });
@@ -194,25 +197,33 @@ test('refused while the account is locked (403): not saved yet, no trying by its
   }, { net });
 });
 
-test('the session ends in the middle, in the real order: nothing is said to be kept that is not, and after signing in without a reload everything is saved again', async () => {
-  const p = play(), net = {};
+for (const reload of [false, true]) test(`the session ends in the middle, in the real order; the same account comes back ${reload ? 'after a reload' : 'without a reload'}: the words go out with the same id and time, what was typed is there`, async () => {
+  const p = play(), net = {}, y = yest();
   await diary(p, async (t) => {
     const device = await t.ssr('/src/shared/account-device-state.ts');
     device.claimDeviceState('u1');
-    t.w.addEventListener('noevia:unauthorized', () => device.clearDeviceState(), { once: true });
+    t.w.sessionStorage.setItem(`noevia.v2.diary.talk:u1:${y}`, 'Half typed.');
+    t.w.sessionStorage.setItem('noevia.v2.diary.draft:u1:2026-11-20', 'x');
+    t.w.addEventListener('noevia:unauthorized', () => device.clearDeviceState({ keepDiary: true }), { once: true });
     net.status = 401;
     await t.write('Signed out meanwhile.');
     const note = await t.waitFor(() => t.q('[data-not-saved=signedOut]'));
-    assert.match(note.textContent, /only on this page\. Copy them/);
+    assert.match(note.textContent, /wait in this tab.*same account/);
     assert.deepEqual(t.bubbles(), ['Signed out meanwhile.']);
-    assert.ok(!Object.keys(t.w.sessionStorage).some((k) => /diary\.(talk|outbox)/.test(k)));
+    assert.equal(t.w.sessionStorage.getItem('noevia.v2.diary.draft:u1:2026-11-20'), 'x', 'and so does an unsaved page');
+    assert.ok(!JSON.stringify({ ...t.w.localStorage }).includes('Signed out'), 'never in localStorage');
     await t.write('Not taken.');
     assert.equal(t.box().value, 'Not taken.', 'a talk whose session is over takes no words');
-    net.status = 0; await t.mount(null); device.claimDeviceState('u1'); await t.show(); await t.ready();
-    await t.write('After signing in.');
+    await t.setValue(t.box(), '');
+    await t.settle(3500); assert.equal(t.sent().length, 1, 'nothing goes out while nobody is signed in');
+    await t.mount(null); if (reload) t.data.forgetTalks();
+    net.status = 0; device.claimDeviceState('u1'); await t.show(); await t.ready();
     await t.waitFor(() => p.st.writes.length === 1);
-    await t.reload(); await t.waitFor(() => t.bubbles().length === 1);
-    assert.deepEqual(t.bubbles(), ['After signing in.']);
+    assert.deepEqual(t.bubbles(), ['Signed out meanwhile.']);
+    assert.equal(new Set(t.sent().map((b) => b.exchangeId + b.entryTime)).size, 1);
+    assert.ok(t.q(`[data-waiting="${y}"]`), 'and the half-typed words of another day are named');
+    await t.waitFor(() => !t.q('.composer .stop')); await t.write('After signing in.');
+    await t.waitFor(() => p.st.writes.length === 2);
   }, { net });
 });
 
@@ -699,5 +710,142 @@ test('A14 a half-made change whose words were changed elsewhere, after a reload'
     await t.click(await t.waitFor(() => t.byText('[role=menuitem]', 'Edit'))); await t.setValue(t.q('[data-turn-edit] textarea'), 'A long half-made change.');
     p.entry(id).me = 'Changed on the phone.'; await t.reload(); await t.waitFor(() => t.bubbles().length === 1); await t.settle(200);
     assert.ok(t.text().includes('A long half-made change.') || t.q('[data-turn-edit] textarea')?.value === 'A long half-made change.', 'HIS CHANGE IS GONE WITHOUT A WORD');
+  });
+});
+
+// The second reading's probes, and what they led to.
+const OID = '11111111-1111-4111-8111-111111111111';
+const box1 = (day, words, extra = {}) => JSON.stringify([{ id: OID, day, words, at: 1, entryTime: `${day}T21:00:00+00:00`, state: 'unsaved', code: 'offline', ...extra }]);
+test('B1 he presses Stop on one device; the other one, about to listen, does not have the answer made again', async () => {
+  const p = play(), today = localDay();
+  p.st.days[today] = [{ xid: OID, time: '09:00', me: 'From the phone.', assistant: '' }];
+  const rec = { id: OID, day: today, kind: 'capture', save: 'words-first', state: 'running', message: 'From the phone.', entryTime: `${today}T09:00:00+00:00`, startedAt: 1, words: { state: 'saved' }, answer: { state: 'running' }, summary: { state: 'none' }, content: 'Half' };
+  p.st.records.set(OID, rec); const h = p.handle;
+  p.handle = (u, m, b) => { const out = h(u, m, b); if (b?.read) queueMicrotask(() => { rec.state = 'failed'; rec.answer = { state: 'stopped', code: 'stopped' }; }); return out; }; // stopped on the phone right after this page has read the day
+  await diary(p, async (t) => { await t.waitFor(() => t.bubbles().length === 1); await t.settle(1500); assert.equal(p.st.asked.length, 0, 'THE STOPPED ANSWER IS MADE AGAIN'); });
+});
+test('B2 words of another day that only wait on the server are not called saved', async () => {
+  const p = play(), y = yest(); p.st.next.push({ queued: true });
+  await diary(p, async (t) => { await t.waitFor(() => t.sent().length === 1); await t.settle(400); const d = t.q(`[data-waited="${y}"]`); assert.ok(!d, 'SAYS: ' + d?.textContent + ' | in the file: ' + p.st.writes.length); },
+    { start: (dom) => dom.w.sessionStorage.setItem(`noevia.v2.diary.outbox:u1:${y}`, box1(y, 'Said yesterday.')) });
+});
+test('B3 words of two other days: once each, on their own day, also when he opens one of them meanwhile', async () => {
+  const p = play(), y = yest(), z = shift(localDay(), -3), g = gate(); p.st.next.push({ hold: { words: g.wait } }, { hold: { words: g.wait } });
+  await diary(p, async (t) => {
+    await t.waitFor(() => t.sent().length === 2); await t.click(t.q('[data-day-before]')); await t.settle(100); g.open(); await t.waitFor(() => p.st.writes.length === 2); await t.settle(500);
+    assert.equal(JSON.stringify(p.st.writes.map((w) => [w.day, w.me]).sort()), JSON.stringify([[z, 'Older.'], [y, 'Said yesterday.']])); assert.equal(p.st.asked.length, 2);
+  }, { start: (dom) => { dom.w.sessionStorage.setItem(`noevia.v2.diary.outbox:u1:${y}`, box1(y, 'Said yesterday.')); dom.w.sessionStorage.setItem(`noevia.v2.diary.outbox:u1:${z}`, box1(z, 'Older.', { id: OID.replace(/^1/, '2') })); } });
+});
+test('B4 the switch goes off while words wait: he can put them away once he has them elsewhere', async () => {
+  const p = play({ first: false, why: 'off' }), y = yest(), net = { rest: world({ files: {} }).handler };
+  await withDom(server, { hash: '#/diary', handler: answerOf(p, net) }, async (t) => {
+    (await t.ssr('/src/v2/data/diary-talk.ts')).forgetTalks(); (await t.ssr('/src/shared/request-cache.ts')).clearRequestCache();
+    t.w.sessionStorage.setItem(`noevia.v2.diary.outbox:u1:${y}`, box1(y, 'Waiting.'));
+    const { DiarySurface } = await t.ssr('/src/v2/surfaces/Diary.tsx'); await t.mount(t.React.createElement(DiarySurface)); await t.waitFor(() => t.q(`[data-waiting="${y}"]`));
+    assert.ok([...t.q(`[data-waiting="${y}"]`).querySelectorAll('button')].some((b) => /discard|delete|away/i.test(b.textContent)), 'ONLY: ' + t.q(`[data-waiting="${y}"]`).textContent);
+  });
+});
+test('B5 only the summary came while he was changing his words, then a reload: his change is still open', async () => {
+  const p = play(), s = gate(); p.st.next.push({ hold: { summary: s.wait } });
+  await diary(p, async (t) => {
+    await t.write('First.'); await t.waitFor(() => t.answers()[0]?.includes('two parts')); await t.settle(300);
+    const talk = t.data.diaryTalkOf('u1', localDay()); await t.act(async () => { await talk.read(); }); await t.device();
+    await t.waitFor(() => t.bubbles().length === 1); await t.settle(100);
+    const b = t.q('[data-turn-menu]'); await t.act(async () => { b.dispatchEvent(new t.w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); });
+    const e = await t.waitFor(() => t.byText('[role=menuitem]', 'Copy')) && t.byText('[role=menuitem]', 'Edit'); if (!e) return; await t.click(e); await t.setValue(t.q('[data-turn-edit] textarea'), 'My change.');
+    s.open(); await t.settle(200); await t.reload(); await t.waitFor(() => t.bubbles().length === 1 || t.q('[data-turn-edit]')); await t.settle(300);
+    assert.ok(t.q('[data-turn-edit]'), 'SAYS: ' + t.q('[data-set-aside]')?.textContent);
+  });
+});
+test('B6 both ways to the answers fail: the file is shown', async () => {
+  const y = yest(), p = play({ days: { [y]: [{ xid: ID1, time: '09:12', me: 'In the file.', assistant: 'S.' }] } }), h = p.handle;
+  p.handle = (u, m, b) => (b?.read ? { status: 403, json: {} } : /exchanges/.test(u) ? { status: 500, json: {} } : h(u, m, b));
+  await diary(p, async (t) => { await t.click(t.q('[data-day-before]')); await t.settle(400); assert.equal(JSON.stringify(t.bubbles()), '["In the file."]'); });
+});
+test('B7 there is no page any more that shows unsaved words after a sign-out', async () => {
+  await withDom(server, { hash: '#/chat', handler: () => undefined }, async (t) => { assert.equal((await t.ssr('/src/v2/shell/GetIn.tsx')).WordsLeftScreen, undefined); });
+});
+test('listening says so, and "nothing runs" starts nothing', async () => {
+  const p = play(), today = localDay();
+  p.st.days[today] = [{ xid: OID, time: '09:00', me: 'From the phone.', assistant: '' }];
+  const rec = { id: OID, day: today, kind: 'capture', save: 'words-first', state: 'running', message: 'From the phone.', entryTime: `${today}T09:00:00+00:00`, startedAt: 1, words: { state: 'saved' }, answer: { state: 'running' }, summary: { state: 'none' }, content: 'Half' };
+  p.st.records.set(OID, rec); const h = p.handle;
+  p.handle = (u, m, b) => { if (u === '/api/chat' && b?.exchangeId) { rec.state = 'failed'; rec.answer = { state: 'stopped', code: 'stopped' }; } return h(u, m, b); }; // stopped in the last gap there is
+  await diary(p, async (t) => {
+    await t.waitFor(() => t.q('[data-stopped]'), { what: 'how it ended' });
+    assert.deepEqual(t.sent().map((b) => b.follow), [true]);
+    assert.equal(p.st.asked.length, 0);
+    await t.click(t.byText('[data-stopped] button', 'Try again'));
+    await t.waitFor(() => p.st.asked.length === 1);
+    assert.equal(t.sent().at(-1).follow, undefined, 'his own press does start it');
+  });
+});
+test('words of another day that wait on the server are said to wait, and to be saved once the file has them', async () => {
+  const p = play(), y = yest(); p.st.next.push({ queued: true });
+  await diary(p, async (t) => {
+    const row = await t.waitFor(() => t.q(`[data-waiting-server="${y}"]`)); assert.match(row.textContent, /kept on the server/);
+    await t.waitFor(() => p.entry(OID) === null && p.st.records.get(OID).summary.state === 'saved');
+    p.storageBack(); await t.act(async () => { t.w.dispatchEvent(new t.w.Event('focus')); });
+    await t.waitFor(() => t.q(`[data-waited="${y}"]`));
+  }, { start: (dom) => dom.w.sessionStorage.setItem(`noevia.v2.diary.outbox:u1:${y}`, box1(y, 'Said yesterday.')) });
+});
+test('putting words away asks first, and then they are gone from the tab', async () => {
+  const p = play({ first: false, why: 'off' }), y = yest(), net = { rest: world({ files: {} }).handler }, key = `noevia.v2.diary.outbox:u1:${y}`;
+  await withDom(server, { hash: '#/diary', handler: answerOf(p, net) }, async (t) => {
+    (await t.ssr('/src/v2/data/diary-talk.ts')).forgetTalks(); (await t.ssr('/src/shared/request-cache.ts')).clearRequestCache();
+    t.w.sessionStorage.setItem(key, box1(y, 'Waiting.'));
+    const { DiarySurface } = await t.ssr('/src/v2/surfaces/Diary.tsx'); await t.mount(t.React.createElement(DiarySurface)); await t.waitFor(() => t.q(`[data-waiting="${y}"]`));
+    await t.click(t.byText(`[data-waiting="${y}"] button`, 'Discard'));
+    await t.waitFor(() => t.q('[role=alertdialog]')); assert.ok(t.w.sessionStorage.getItem(key), 'not before he has said so');
+    await t.click(t.byText('[role=alertdialog] button', 'Discard'));
+    await t.waitFor(() => !t.q(`[data-waiting="${y}"]`)); assert.equal(t.w.sessionStorage.getItem(key), null);
+  });
+  const q = play(), n = { status: 403 };
+  await diary(q, async (t) => {
+    await t.write('Refused.'); await t.waitFor(() => t.q('[data-not-saved=locked]'));
+    await t.click(t.byText('[data-not-saved] button', 'Discard')); await t.click(await t.waitFor(() => t.byText('[role=alertdialog] button', 'Discard')));
+    await t.waitFor(() => t.bubbles().length === 0);
+    const ev = new t.w.Event('beforeunload', { cancelable: true }); t.w.dispatchEvent(ev); assert.ok(!ev.defaultPrevented);
+  }, { net: n });
+});
+test('busy for long: said plainly, with the button', async () => {
+  const p = play(); p.st.next.push(...Array.from({ length: 9 }, () => ({ wordsFail: 'busy' })));
+  await diary(p, async (t) => {
+    await t.write('Patience.'); await t.waitFor(() => t.q('[data-not-saved=busy]'));
+    for (let i = 0; i < 3; i += 1) { const talk = t.data.diaryTalkOf('u1', localDay()); await t.act(async () => { await talk.deliver(t.sent()[0].exchangeId); }); }
+    const note = await t.waitFor(() => t.q('[data-not-saved=stillBusy]'));
+    assert.match(note.textContent, /Not saved yet\. It will be tried again by itself\./); assert.ok(note.querySelector('button'));
+  });
+});
+test('a change the server keeps until the storage is back is not called lost', async () => {
+  const p = play();
+  await diary(p, async (t) => {
+    await t.write('Frist.'); await t.waitFor(() => t.q('[data-summary-fold]')); await t.settle(200);
+    const talk = t.data.diaryTalkOf('u1', localDay()); p.st.editLater = true;
+    assert.equal(await talk.edit(talk.get().turns[0], 'First.', talk.get().turns[0].summary), 'later');
+  });
+});
+test('the browser refuses its storage: the words stay in the page, go out by themselves, and are cleared with another account', async () => {
+  const p = play(); p.st.next.push({ cut: 'words' });
+  await diary(p, async (t) => {
+    const { safeSession } = await t.ssr('/src/shared/safe-storage.ts');
+    await t.write('Only in memory.'); await t.waitFor(() => p.st.writes.length === 1);
+    p.st.next.push({ cut: 'words' }); await t.settle(400); await t.write('For nobody else.'); await t.waitFor(() => t.q('[data-not-saved]'));
+    assert.equal(Object.keys({ ...t.w.sessionStorage }).filter((k) => /outbox/.test(k)).length, 0);
+    const device = await t.ssr('/src/shared/account-device-state.ts');
+    await t.act(async () => { device.clearDeviceState({ keepDiary: true }); });
+    assert.ok(safeSession.keys().some((k) => /outbox:u1/.test(k)), 'they wait for the same account');
+    device.claimDeviceState('u2'); assert.ok(!safeSession.keys().some((k) => /outbox/.test(k)));
+    await t.settle(3500); assert.equal(p.st.writes.length, 1);
+  }, { start: (dom) => { dom.w.Storage.prototype.setItem = () => { throw new Error('refused'); }; } });
+});
+
+test('what the file escapes is taken away again, exactly that, at every kind of line break', async () => {
+  await withDom(server, { handler: () => undefined }, async (t) => {
+    const { plainEntryText } = await t.ssr('/src/v2/lib/diary-talk.ts');
+    assert.equal(plainEntryText('a\n\\# b\n\\## c\n\\#\n\\#tag'), 'a\n# b\n## c\n#\n\\#tag');
+    assert.equal(plainEntryText('\\# first line'), '\\# first line');
+    for (const br of ['\n', '\r', '\u2028', '\u2029', '\u0085', '\v', '\f', '\x1c']) assert.equal(plainEntryText(`a${br}\\# b${br}\\*\\*Me:** c`), `a${br}# b${br}**Me:** c`);
+    assert.equal(plainEntryText('\\*\\*Claude:** x <\\!-- xid:1 --> <\\!-- other'), '**Claude:** x <!-- xid:1 --> <\\!-- other');
   });
 });

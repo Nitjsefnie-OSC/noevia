@@ -109,6 +109,7 @@ function play({ first = true, why = 'serviceTooOld', wordsRoute = false, days = 
       if (!st.first) return { status: 409, json: { code: st.why } };
       const on = runs.get(b.exchangeId);
       if (on && !on.done) return { events: follow(on) };
+      if (b.follow && st.records.get(b.exchangeId)?.answer.state !== 'complete') return { events: (async function* () { yield { type: 'idle' }; yield { type: 'done' }; })() };
       const step = st.next.shift() ?? {};
       if (step.refuse) return { status: step.refuse.status, json: { error: 'x', code: step.refuse.code } };
       const rec = st.records.get(b.exchangeId);
@@ -122,6 +123,7 @@ function play({ first = true, why = 'serviceTooOld', wordsRoute = false, days = 
     if ((m = /^\/api\/diary\/today\?month=(.+)$/.exec(url)) && method === 'GET') return { status: 200, json: { todayLog: month(m[1]), standing: '' } };
     if (url === '/api/diary/entries/edit' && method === 'POST') {
       const e = entry(b.xid);
+      if (st.editLater) return { status: 503, json: { error: 'The edit is queued until the storage is back' } };
       if (!e || crypto.createHash('sha256').update(block(e).trim()).digest('hex') !== b.base_hash) return { status: 409, json: { code: 'conflict' } };
       e.me = b.me.trim(); e.assistant = b.assistant;
       return { status: 200, json: { ok: true } };

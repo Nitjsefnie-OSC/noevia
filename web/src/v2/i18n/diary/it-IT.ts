@@ -459,7 +459,7 @@ export const IT_IT_DIARY: Record<DiaryKey, string> = {
   "diary.talk.notYet": "Non ancora salvato. Verrà riprovato da solo.",
   "diary.talk.notSaved": "Non salvato. Le tue parole sono ancora qui.",
   "diary.talk.why.offline": "Non ancora salvato: sei offline. Verrà riprovato da solo.",
-  "diary.talk.why.signedOut": "Non salvato: la sessione è terminata. Queste parole sono solo in questa pagina. Copiale prima di lasciarla.",
+  "diary.talk.why.signedOut": "Non ancora salvato: la sessione è terminata. Le tue parole aspettano in questa scheda e partiranno quando accederai di nuovo con lo stesso account.",
   "diary.talk.why.locked": "Non ancora salvato. Le tue parole sono ancora qui. Riprova tra un momento.",
   "diary.talk.why.tooLong": "Non salvato: è troppo lungo per un solo messaggio. Rimettilo nel campo e invialo in più parti.",
   "diary.talk.why.storageLogin": "Non salvato: l’archivio del tuo diario ha rifiutato l’accesso. Collegalo di nuovo nelle impostazioni.",
@@ -502,4 +502,6 @@ export const IT_IT_DIARY: Record<DiaryKey, string> = {
   "diary.talk.summaryAgain": "Crea ora il riassunto",
   "diary.talk.summaryInstead": "Riassunto. Al momento non è stato possibile caricare la risposta intera.",
   "diary.talk.why.moment": "Un attimo. Non ancora salvato, prosegue da solo.",
+  "diary.talk.waitQueued": "Le tue parole di {day} sono conservate sul server. Entreranno nel tuo diario quando l’archivio sarà di nuovo disponibile.",
+  "diary.talk.editLater": "L’archivio non è raggiungibile. La tua modifica è conservata sul server e verrà scritta più tardi. Puoi chiudere.",
 };

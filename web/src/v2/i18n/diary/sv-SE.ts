@@ -459,7 +459,7 @@ export const SV_SE_DIARY: Record<DiaryKey, string> = {
   "diary.talk.notYet": "Inte sparat än. Det försöks igen av sig självt.",
   "diary.talk.notSaved": "Inte sparat. Dina ord finns kvar här.",
   "diary.talk.why.offline": "Inte sparat än: du är offline. Det försöks igen av sig självt.",
-  "diary.talk.why.signedOut": "Inte sparat: du är utloggad. De här orden finns bara på den här sidan. Kopiera dem innan du lämnar den.",
+  "diary.talk.why.signedOut": "Inte sparat än: du är utloggad. Dina ord väntar i den här fliken och skickas när du loggar in igen med samma konto.",
   "diary.talk.why.locked": "Inte sparat än. Dina ord finns kvar här. Försök igen om en stund.",
   "diary.talk.why.tooLong": "Inte sparat: det är för långt för ett meddelande. Lägg tillbaka det i rutan och skicka det i delar.",
   "diary.talk.why.storageLogin": "Inte sparat: lagringen för din dagbok nekade inloggningen. Anslut den igen i Inställningar.",
@@ -502,4 +502,6 @@ export const SV_SE_DIARY: Record<DiaryKey, string> = {
   "diary.talk.summaryAgain": "Skapa sammanfattningen nu",
   "diary.talk.summaryInstead": "Sammanfattning. Hela svaret kunde inte läsas in just nu.",
   "diary.talk.why.moment": "Ett ögonblick. Inte sparat än, det fortsätter av sig självt.",
+  "diary.talk.waitQueued": "Dina ord från {day} är bevarade på servern. De hamnar i din dagbok när lagringen är tillbaka.",
+  "diary.talk.editLater": "Lagringen går inte att nå. Din ändring är bevarad på servern och skrivs senare. Du kan stänga det här.",
 };

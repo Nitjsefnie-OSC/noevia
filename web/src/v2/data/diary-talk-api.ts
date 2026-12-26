@@ -12,7 +12,9 @@ export type WordsAnswer =
   | { kind: 'unsure'; code: string };
 
 export interface TalkEvent { type: string; text?: string; part?: string; code?: string; reason?: string; by?: string; queued?: boolean; shortened?: boolean; edited?: boolean }
-export interface AnswerRequest { exchangeId: string; entryDay: string; entryTime: string; message: string; }
+export interface AnswerRequest { exchangeId: string; entryDay: string; entryTime: string; message: string;
+  /** Only listens to what runs, or gets what is finished; it never starts anything. */
+  follow?: true }
 
 export interface TalkApi {
   /** Whether this server saves his words before a model is asked, and whether it takes them alone. Null: not known, whatever the reason. */
@@ -24,8 +26,8 @@ export interface TalkApi {
   /** `all`: false when older ones of a long day may be missing here. */
   records(day: string): Promise<{ rows: unknown[]; all: boolean }>;
   text(day: string): Promise<string>;
-  /** Changes one entry, only while it still is what `block` says. `conflict`: it isn't, and nothing was written. */
-  edit(m: { xid: string; day: string; block: string; me: string; assistant: string }): Promise<'saved' | 'conflict'>;
+  /** Changes one entry, only while it still is what `block` says. `conflict`: it isn't, and nothing was written. `later`: the server has the change and writes it once the storage is back. */
+  edit(m: { xid: string; day: string; block: string; me: string; assistant: string }): Promise<'saved' | 'conflict' | 'later'>;
 }
 
 export class Refused extends Error { constructor(public status: number, public code: string | null) { super(`refused ${status}`); this.name = 'Refused'; } }
@@ -42,7 +44,9 @@ export const talkApi: TalkApi = {
       if (r.status === 400 || r.status === 404) return { first: false, alone: false, off: true };
       // A locked account or a server in trouble says nothing about what it can do.
       if (!r.ok) return null;
-      const v = await r.json().catch(() => null) as { wordsFirst?: unknown; wordsRoute?: unknown; why?: unknown } | null;
+      // A page of somebody else's (a public Wi-Fi wants a sign-in) is no answer.
+      const v = await r.json().catch(() => undefined) as { wordsFirst?: unknown; wordsRoute?: unknown; why?: unknown } | null;
+      if (v === undefined) return null;
       if (typeof v?.wordsFirst !== 'boolean') return { first: false, alone: false, off: true };
       return { first: v.wordsFirst, alone: v.wordsFirst && v.wordsRoute === true, off: v.why === 'off' };
     } catch { return null; }
@@ -102,6 +106,7 @@ export const talkApi: TalkApi = {
     const base_hash = Array.from(new Uint8Array(bytes), (b) => b.toString(16).padStart(2, '0')).join('');
     const r = await post('/api/diary/entries/edit', { xid, me, assistant, month: day.slice(0, 7), base_hash });
     if (r.status === 409) return 'conflict';
+    if (r.status === 503 && /queued/.test(String((await r.clone().json().catch(() => null) as { error?: unknown } | null)?.error ?? ''))) return 'later';
     if (!r.ok) throw new Refused(r.status, await codeOf(r));
     return 'saved';
   },

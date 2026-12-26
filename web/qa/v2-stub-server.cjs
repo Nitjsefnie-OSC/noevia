@@ -1708,6 +1708,7 @@ http.createServer(async (req, res) => {
     }
     if (said) return json(said.json, said.status);
   }
+  if (p === '/api/chat' && b?.probe === true) return json({ wordsFirst: false, wordsRoute: false, why: 'off' });
   if (p === '/api/chat') {
     state.chatCalls += 1;
     state.lastChat = b;

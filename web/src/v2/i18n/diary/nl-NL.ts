@@ -459,7 +459,7 @@ export const NL_NL_DIARY: Record<DiaryKey, string> = {
   "diary.talk.notYet": "Nog niet opgeslagen. Het wordt vanzelf opnieuw geprobeerd.",
   "diary.talk.notSaved": "Niet opgeslagen. Je woorden staan nog hier.",
   "diary.talk.why.offline": "Nog niet opgeslagen: je bent offline. Het wordt vanzelf opnieuw geprobeerd.",
-  "diary.talk.why.signedOut": "Niet opgeslagen: je bent afgemeld. Deze woorden staan alleen op deze pagina. Kopieer ze voordat je weggaat.",
+  "diary.talk.why.signedOut": "Nog niet opgeslagen: je bent afgemeld. Je woorden wachten in dit tabblad en gaan weg zodra je je met hetzelfde account weer aanmeldt.",
   "diary.talk.why.locked": "Nog niet opgeslagen. Je woorden staan nog hier. Probeer het zo opnieuw.",
   "diary.talk.why.tooLong": "Niet opgeslagen: dit is te lang voor één bericht. Zet het terug in het vak en verstuur het in delen.",
   "diary.talk.why.storageLogin": "Niet opgeslagen: de opslag van je dagboek weigerde de aanmelding. Verbind hem opnieuw in Instellingen.",
@@ -502,4 +502,6 @@ export const NL_NL_DIARY: Record<DiaryKey, string> = {
   "diary.talk.summaryAgain": "Samenvatting nu maken",
   "diary.talk.summaryInstead": "Samenvatting. Het hele antwoord kon nu niet worden geladen.",
   "diary.talk.why.moment": "Een ogenblik. Nog niet opgeslagen, het gaat vanzelf verder.",
+  "diary.talk.waitQueued": "Je woorden van {day} zijn op de server bewaard. Ze komen in je dagboek zodra de opslag er weer is.",
+  "diary.talk.editLater": "De opslag is niet bereikbaar. Je wijziging is op de server bewaard en wordt later geschreven. Je kunt dit sluiten.",
 };

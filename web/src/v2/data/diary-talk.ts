@@ -29,8 +29,6 @@ export interface TalkState {
   readFailed: boolean;
   /** The file was read, the whole answers were not: what stands under his words is the summary. */
   answersMissing: boolean;
-  /** This tab keeps his words over a reload, and sends them again by itself. */
-  keeps: boolean;
   turns: Turn[];
   /** The message an answer is being written for in this tab. */
   live: string | null;
@@ -45,7 +43,7 @@ interface Clock { now(): Date; later(run: () => void, ms: number): unknown; canc
 const realClock: Clock = { now: () => new Date(), later: (run, ms) => setTimeout(run, ms), cancel: (timer) => clearTimeout(timer as ReturnType<typeof setTimeout>) };
 
 /** Waits that say nothing about his words themselves: the same id is sent again by itself. */
-const PASSING = new Set(['lost', 'offline', 'busy', 'storageAway', 'interrupted', 'companionAway']);
+const PASSING = new Set(['lost', 'offline', 'busy', 'stillBusy', 'storageAway', 'interrupted', 'companionAway']);
 /** Refused for what they are, before anything was kept of them. */
 export const NEEDS_CHANGE: ReadonlySet<string> = new Set(['tooLong', 'invalid']);
 const AGAIN_MS = [3_000, 10_000, 30_000, 60_000];
@@ -96,7 +94,7 @@ export class DiaryTalk {
     this.kept = readKept(store, user, day);
     this.stored = this.kept.length > 0;
     askBeforeLeaving(this, this.kept.some((k) => k.state === 'sending' || k.state === 'unsaved'));
-    this.state = { day, ready: false, readFailed: false, answersMissing: false, keeps: true, turns: [], live: null, answering: false, fresh: new Set(), stopFailed: false };
+    this.state = { day, ready: false, readFailed: false, answersMissing: false, turns: [], live: null, answering: false, fresh: new Set(), stopFailed: false };
     this.draw();
   }
 
@@ -157,13 +155,21 @@ export class DiaryTalk {
     if (running && !this.state.answering && canSend()) {
       const n = this.joins.get(running.id) ?? 0;
       this.joins.set(running.id, n + 1);
-      this.follow = this.clock.later(() => { void this.deliver(running.id, true); }, JOIN_MS[Math.min(n, JOIN_MS.length - 1)]!);
+      this.follow = this.clock.later(() => { void this.join(running.id); }, JOIN_MS[Math.min(n, JOIN_MS.length - 1)]!);
       return;
     }
     const waits = !!running || [...this.lines.values()].some((l) => !l.open) || this.kept.some((k) => k.state === 'queued') || this.state.readFailed || this.state.answersMissing
       || this.state.turns.some((t) => t.wordsState === 'saved' && t.summaryState === 'failed');
     if (!waits) { this.looks = 0; return; }
     this.follow = this.clock.later(() => { void this.read(); }, ++this.looks * LOOK_MS <= LATER_MS ? LOOK_MS : LATER_MS);
+  }
+
+  /** Listens to what runs on another device or went on without this page. It is looked at once more right before: an answer he has stopped meanwhile stays stopped. */
+  private async join(id: string): Promise<void> {
+    const got = await this.api.records(this.day).catch(() => null);
+    if (this.closed || !this.watched) return;
+    const now = got?.rows.map(readExchange).find((x) => x?.id === id);
+    if (now?.running && !this.state.answering) await this.deliver(id, true); else await this.read();
   }
 
   /** Takes his words. False: nothing was taken, and they stay in the box. */
@@ -195,6 +201,13 @@ export class DiaryTalk {
     return k.words;
   }
 
+  /** He puts a message away that the server refused before keeping anything of it. */
+  putAway(id: string): void {
+    const a = this.again.get(id);
+    if (a) { this.clock.cancel(a.timer); this.again.delete(id); }
+    this.keep(this.kept.filter((k) => k.id !== id || k.state !== 'unsaved'));
+  }
+
   async stop(): Promise<void> {
     const id = this.state.live;
     if (!id) return;
@@ -208,7 +221,7 @@ export class DiaryTalk {
   }
 
   /** `was`: the entry as he saw it when he began. If his words there are others by now, nothing is replaced; a summary that has come meanwhile stays. */
-  async edit(was: Pick<Turn, 'id' | 'words' | 'summary' | 'block'>, me: string, summary: string): Promise<'saved' | 'conflict' | 'failed' | 'unsure'> {
+  async edit(was: Pick<Turn, 'id' | 'words' | 'summary' | 'block'>, me: string, summary: string): Promise<'saved' | 'conflict' | 'failed' | 'unsure' | 'later'> {
     const id = was.id, e = this.entries.find((x) => x.xid === id);
     if (!e?.block || !me.trim()) return 'failed';
     if (e.block !== was.block) {
@@ -220,8 +233,8 @@ export class DiaryTalk {
       await this.reading; await this.read();
       return done;
     } catch (error) {
-      if (error instanceof Refused) return 'failed';
-      // The line broke: it may have been written all the same. The day itself says so.
+      if (error instanceof Refused && error.status < 500) return 'failed';
+      // The line broke, or the server had trouble: it may have been written all the same. The day itself says so.
       await this.reading; await this.read();
       const now = this.entries.find((x) => x.xid === id);
       return !this.state.readFailed && now?.words.trim() === me.trim() && now.summary === summary.trim() ? 'saved' : 'unsure';
@@ -285,8 +298,9 @@ export class DiaryTalk {
     const quiet = () => { this.clock.cancel(still); still = this.clock.later(() => cut.abort(), saved ? QUIET_MS : WORDS_MS); };
     quiet();
     try {
-      for await (const ev of this.api.answer({ exchangeId: id, entryDay: this.day, entryTime: this.sentAt(id), message: words }, cut.signal)) {
+      for await (const ev of this.api.answer({ exchangeId: id, entryDay: this.day, entryTime: this.sentAt(id), message: words, ...(join ? { follow: true as const } : {}) }, cut.signal)) {
         quiet();
+        if (ev.type === 'idle') { ended = true; this.lines.delete(id); return; } // nothing runs there any more: the day says how it ended
         if (ev.type === 'saved' && ev.part === 'words') { saved = true; quiet(); const state = ev.queued === true ? 'queued' : 'saved'; say({ words: { state, code: null } }); this.confirm(id, state); }
         else if (ev.type === 'words_failed') { this.lines.delete(id); this.fail(id, ev.code ?? 'lost'); ended = true; return; }
         else if (ev.type === 'delta') { say({ content: (fresh && line.x.answer.state !== 'complete' ? '' : line.x.content) + (ev.text ?? '') }); fresh = false; }
@@ -339,7 +353,6 @@ export class DiaryTalk {
   }
 
   private later(id: string): void {
-    if (!this.stored) return; // a tab that can't keep them can't tell whose they are later on: he sends them again himself
     const tries = (this.again.get(id)?.tries ?? 0) + 1;
     const timer = this.clock.later(() => { const a = this.again.get(id); if (a) a.timer = null; void this.deliver(id); }, AGAIN_MS[Math.min(tries, AGAIN_MS.length) - 1]!);
     this.again.set(id, { timer, tries });
@@ -352,6 +365,8 @@ export class DiaryTalk {
   }
 
   private fail(id: string, code: string): void {
+    // A moment has its end: after a few tries it is said plainly, with a button.
+    if (code === 'busy' && (this.again.get(id)?.tries ?? 0) >= 3) code = 'stillBusy';
     this.mark(id, 'unsaved', code);
     if (PASSING.has(code) && this.kept.some((k) => k.id === id)) this.later(id);
   }
@@ -369,12 +384,11 @@ export class DiaryTalk {
 
   private keep(kept: Kept[]): void {
     this.kept = kept;
-    askBeforeLeaving(this, kept.some((k) => k.state === 'sending' || k.state === 'unsaved'));
+    askBeforeLeaving(this, !this.closed && kept.some((k) => k.state === 'sending' || k.state === 'unsaved'));
     if (!this.gone()) {
       const key = outboxKey(this.user, this.day);
       if (kept.length) this.store.setItem(key, JSON.stringify(kept)); else this.store.removeItem(key);
       this.stored = kept.length > 0 && this.store.getItem(key) !== null;
-      if (kept.length) this.state = { ...this.state, keeps: this.stored };
     }
     this.draw();
   }

@@ -34,8 +34,9 @@ function claimQueuedMessages(userId: string): void {
   for (const key of safeSession.keys()) if (key.startsWith(V2_QUEUE_PREFIX)) safeSession.remove(key);
   safeSession.set(V2_QUEUE_OWNER_KEY, userId);
 }
-function clearDiaryDrafts(): void {
-  try { for (const key of safeSession.keys()) if (V2_DIARY_DRAFT_PREFIXES.some((p) => key.startsWith(p)) || key.startsWith(V2_QUEUE_PREFIX)) safeSession.remove(key); } catch { /* nothing to clear */ }
+function clearDiaryDrafts(keepDiary: boolean): void {
+  const gone = keepDiary ? [V2_QUEUE_PREFIX] : [...V2_DIARY_DRAFT_PREFIXES, V2_QUEUE_PREFIX];
+  try { for (const key of safeSession.keys()) if (gone.some((p) => key.startsWith(p))) safeSession.remove(key); } catch { /* nothing to clear */ }
 }
 // #1643, for the Diary: at sign-in only the account's own drafts are kept, as with chat drafts.
 function claimDiaryDrafts(userId: string): void {
@@ -97,18 +98,20 @@ export function claimDeviceState(userId: string): void {
   claimMailReturn(userId);
 }
 
-/** Sign-out: nothing typed or opened by this account stays behind on the device. */
 const whenCleared = new Set<() => void>();
 /** What a module keeps of an account in the page's own memory goes with it: `run` is called at every sign-out and at the end of a session. */
 export function onDeviceCleared(run: () => void): void { whenCleared.add(run); }
 
-export function clearDeviceState(): void {
+/** Sign-out: nothing typed or opened by this account stays behind on the device.
+ *  `keepDiary`: the session ended by itself. Diary words that aren't saved wait in this tab (its session storage, or the page's memory without one), under his account's name, until somebody
+ *  signs in: the same account finds it again, for any other `claimDeviceState` takes it away before anything is drawn (Security, Dec 26, 2026). */
+export function clearDeviceState({ keepDiary = false }: { keepDiary?: boolean } = {}): void {
   for (const run of whenCleared) run();
   releaseTabAccount();
   clearAllDrafts();
   clearNewChatFiles();
   clearAllPageDrafts();
-  clearDiaryDrafts();
+  clearDiaryDrafts(keepDiary);
   clearLastPlace();
   clearPreferences();
   clearFavoriteModels();

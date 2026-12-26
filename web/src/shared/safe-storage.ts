@@ -37,8 +37,10 @@ function createSafeStorage(kind: Kind): SafeStorage {
     return found;
   };
   const get = (key: string): string | null => {
-    try { const store = backing(kind); if (store) return store.getItem(key); } catch { /* blocked: the in-memory copy answers */ }
-    return memory.get(key) ?? null;
+    // Held in memory only when the browser refused the last write: then it is newer than whatever is stored.
+    if (memory.has(key)) return memory.get(key)!;
+    try { const store = backing(kind); if (store) return store.getItem(key); } catch { /* blocked */ }
+    return null;
   };
   const set = (key: string, value: string): boolean => {
     try { const store = backing(kind); if (store) { store.setItem(key, value); memory.delete(key); return true; } } catch { /* blocked or full */ }

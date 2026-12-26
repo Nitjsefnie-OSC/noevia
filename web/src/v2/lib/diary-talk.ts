@@ -22,9 +22,12 @@ const HIS = ['**Assistant:**', '**Claude:**'];
 /** Old days have a part of the day where new ones have the time. It is shown as it stands; no time is made up for it. */
 const PART = /^### (?:Morning|Noon|Afternoon|Evening|Night)(?:\s*[—–-].*)?\s*$/i;
 
+// A line ends for the Diary service wherever Python's splitlines() ends one, not only at a newline.
+const ESCAPED_HEADING = /([\n\r\v\f\u001c-\u001e\u0085\u2028\u2029])\\(?=#{1,6}(?:[ \t\n\r\v\f\u001c-\u001e\u0085\u2028\u2029]|$))/g;
+const ESCAPED_LABEL = /(^|[\n\r\v\f\u001c-\u001e\u0085\u2028\u2029])\\\*\\\*(?=(?:Me|Assistant|Claude):\*\*)/g;
 /** Undoes what the Diary puts before lines that look like its own structure (services/diary/agent/corpus.py escape_entry_text). */
 export function plainEntryText(text: string): string {
-  return text.replace(/<\\!--/g, '<!--').split('\n').map((line, i) => (i > 0 && /^\\#{1,6}(?:[ \t]|$)/.test(line) ? line.slice(1) : line.replace(/^\\\*\\\*(?=(?:Me|Assistant|Claude):\*\*)/, '**'))).join('\n');
+  return text.replace(/<\\!--(?=\s*xid)/g, '<!--').replace(ESCAPED_HEADING, '$1').replace(ESCAPED_LABEL, '$1**');
 }
 
 /** The day's text, entry by entry, in the order of the file. */

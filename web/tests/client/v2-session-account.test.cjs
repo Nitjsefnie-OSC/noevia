@@ -26,6 +26,7 @@ async function mount(t, { probe = 401, login = null } = {}) {
         let props=null;
         export async function render(){await act(async()=>{root.render(<SessionGate signIn={(p)=>{props=p; return <div id="signin">{p.error ?? ''}</div>;}}><div id="app">app</div></SessionGate>);await new Promise(r=>setTimeout(r,0));});}
         export async function submit(u,p){await act(async()=>{await props.onSubmit(u,p);});}
+        export const notice=()=>props?.notice;
         export async function settle(){await act(async()=>{await new Promise(r=>setTimeout(r,10));});}
         export async function close(){await act(async()=>root.unmount());}`,
       resolveDir: path.resolve(__dirname, '../..'), loader: 'tsx',
@@ -109,4 +110,35 @@ test('signing in as someone else does not keep the previous account cached prefe
   await fx.submit(B.username, 'synthetic-password');
   assert.equal(appShown(fx.w), true);
   assert.equal(fx.w.localStorage.getItem(PREFS), null, 'the previous account preferences survived a sign-in as someone else');
+});
+
+// #4869, Security Dec 26: unsaved words of the Diary's conversation wait behind the sign-in page for the same account only. Made-up text.
+const WAITS = 'noevia.v2.diary.outbox:synthetic-user-a:2026-12-26', TYPED = 'noevia.v2.diary.talk:synthetic-user-a:2026-12-26';
+const KEPT = JSON.stringify([{ id: 'x', words: 'A made-up secret.', state: 'unsaved', code: 'signedOut' }]);
+for (const [who, stays] of [[A, true], [B, false]]) test(`the session ends by itself with unsaved Diary words, then ${stays ? 'the same account' : 'another account'} signs in: ${stays ? 'they are there' : 'gone before anything is drawn'}`, async (t) => {
+  const fx = await mount(t, { probe: A, login: { status: 200, body: { user: who } } });
+  const { w } = fx, seen = [];
+  await w.SessionFixture.render();
+  w.sessionStorage.setItem(WAITS, KEPT); w.sessionStorage.setItem(TYPED, 'Half typed.');
+  w.dispatchEvent(new w.Event('noevia:unauthorized')); await w.SessionFixture.settle();
+  assert.ok(w.document.getElementById('signin'), 'straight to the sign-in page');
+  assert.equal(w.sessionStorage.getItem(WAITS), KEPT);
+  assert.ok(!JSON.stringify({ ...w.localStorage }).includes('made-up secret'));
+  assert.ok(!w.document.body.textContent.includes('secret') && !w.document.body.textContent.includes('Half typed'), 'nothing of them is shown');
+  assert.match(w.SessionFixture.notice() ?? '', /waiting in this tab/);
+  const leaving = new w.Event('beforeunload', { cancelable: true }); w.dispatchEvent(leaving); assert.ok(leaving.defaultPrevented, 'closing the tab asks');
+  new w.MutationObserver(() => { if (w.document.getElementById('app')) seen.push(w.sessionStorage.getItem(WAITS), w.sessionStorage.getItem(TYPED)); }).observe(w.document.body, { childList: true, subtree: true });
+  await w.SessionFixture.submit('x', 'y'); await w.SessionFixture.settle();
+  assert.ok(w.document.getElementById('app'));
+  assert.deepEqual(seen.slice(0, 2), stays ? [KEPT, 'Half typed.'] : [null, null]);
+});
+test('a reload behind the sign-in page: the session itself comes back as another account, and the words are gone before anything is drawn', async (t) => {
+  const fx = await mount(t, { probe: A });
+  const { w } = fx;
+  w.sessionStorage.setItem(WAITS.replace('user-a', 'user-b'), KEPT); w.sessionStorage.setItem(WAITS, KEPT);
+  const seen = [];
+  new w.MutationObserver(() => { if (w.document.getElementById('app')) seen.push(w.sessionStorage.getItem(WAITS), w.sessionStorage.getItem(WAITS.replace('user-a', 'user-b'))); }).observe(w.document.body, { childList: true, subtree: true });
+  await w.SessionFixture.render(); await w.SessionFixture.settle();
+  assert.ok(w.document.getElementById('app'));
+  assert.deepEqual(seen.slice(0, 2), [KEPT, null], 'only the words of the account that is there');
 });

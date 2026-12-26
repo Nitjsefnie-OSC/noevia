@@ -459,7 +459,7 @@ export const FR_FR_DIARY: Record<DiaryKey, string> = {
   "diary.talk.notYet": "Pas encore enregistré. Un nouvel essai se fera tout seul.",
   "diary.talk.notSaved": "Pas enregistré. Vos mots sont toujours ici.",
   "diary.talk.why.offline": "Pas encore enregistré : vous êtes hors ligne. Un nouvel essai se fera tout seul.",
-  "diary.talk.why.signedOut": "Pas enregistré : vous êtes déconnecté. Ces mots ne sont que sur cette page. Copiez-les avant de la quitter.",
+  "diary.talk.why.signedOut": "Pas encore enregistré : vous êtes déconnecté. Vos mots attendent dans cet onglet et partiront quand vous vous reconnecterez avec le même compte.",
   "diary.talk.why.locked": "Pas encore enregistré. Vos mots sont toujours ici. Réessayez dans un instant.",
   "diary.talk.why.tooLong": "Pas enregistré : c’est trop long pour un seul message. Remettez-le dans le champ et envoyez-le en plusieurs parties.",
   "diary.talk.why.storageLogin": "Pas enregistré : le stockage de votre journal a refusé la connexion. Reconnectez-le dans les réglages.",
@@ -502,4 +502,6 @@ export const FR_FR_DIARY: Record<DiaryKey, string> = {
   "diary.talk.summaryAgain": "Créer le résumé maintenant",
   "diary.talk.summaryInstead": "Résumé. La réponse entière n’a pas pu être chargée pour l’instant.",
   "diary.talk.why.moment": "Un instant. Pas encore enregistré, cela continue tout seul.",
+  "diary.talk.waitQueued": "Vos mots du {day} sont conservés sur le serveur. Ils seront ajoutés à votre journal dès que le stockage sera de retour.",
+  "diary.talk.editLater": "Le stockage est injoignable. Votre modification est conservée sur le serveur et sera écrite plus tard. Vous pouvez fermer.",
 };

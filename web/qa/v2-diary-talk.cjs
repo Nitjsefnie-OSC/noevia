@@ -82,15 +82,19 @@ async function view(browser, { w, h, phone = false, theme, lang = 'en-US' }) {
     if (!phone) { const seen = new Set(); await box.focus(); for (let i = 0; i < 40; i += 1) { await p.keyboard.press('Shift+Tab'); seen.add(await p.evaluate(() => { const e = document.activeElement; return ['data-turn-menu', 'data-summary-fold', 'data-day-before', 'data-diary-calendar', 'data-diary-day-title'].find((a) => e.hasAttribute(a)) ?? ''; })); }
       check(['data-turn-menu', 'data-summary-fold', 'data-day-before', 'data-diary-calendar', 'data-diary-day-title'].every((a) => seen.has(a)), `${at}: everything can be reached with Tab`); }
     // Text at twice its size.
-    await p.evaluate(() => { document.documentElement.style.fontSize = '200%'; }); await p.waitForTimeout(250); await shot('4c-large'); await whole('large text');
-    await p.evaluate(() => { document.documentElement.style.fontSize = ''; }); await p.waitForTimeout(150);
+    // The sizes are in px, so the root's size moves only the distances: every text is made twice as large itself, as a browser's text zoom does.
+    await p.evaluate(() => { const all = [...document.querySelectorAll('body *')].filter((e) => !(e instanceof SVGElement)).map((e) => { const s = getComputedStyle(e); return [e, parseFloat(s.fontSize), parseFloat(s.lineHeight)]; }); for (const [e, size, line] of all) { e.dataset.big = ''; e.style.fontSize = `${size * 2}px`; if (line) e.style.lineHeight = `${line * 2}px`; } });
+    check(parseFloat(await p.locator('.msg-u').last().evaluate((e) => getComputedStyle(e).fontSize)) >= 28, `${at}: the text really is twice as large`); await p.waitForTimeout(250); await shot('4c-large'); await whole('large text');
+    await p.locator('.run-talk').evaluate((e) => { const v = e.querySelector('[data-radix-scroll-area-viewport]') ?? e; v.scrollTop = 0; }); await p.waitForTimeout(150); await shot('4d-large-top');
+    await p.evaluate(() => { for (const e of document.querySelectorAll('[data-big]')) { e.style.fontSize = ''; e.style.lineHeight = ''; } }); await p.waitForTimeout(150);
     await p.reload(); await p.locator('.msg-u').nth(1).waitFor(); await p.waitForTimeout(400);
     check((await p.locator('[data-role=assistant]').allTextContents()).every((x, i) => x.includes([A1, A2][i].slice(0, 60))), `${at}: whole answers after a reload`); await shot('5-reloaded'); await atEnd('reloaded');
     // A missing summary, and words that were refused: both said, his words there, never "Saved" for what is not.
     await ctx.request.post(`${base}/api/qa-diary`, { data: { talk: { next: [{ answer: A1, summary: null }, { refuse: { status: 403, code: 'diaryLocked' } }] } } });
     await box.fill(H1); await p.locator('.composer [data-control=send]').click(); await p.locator('[data-summary-failed]').waitFor({ timeout: 20000 }); await p.waitForTimeout(300); await shot('5b-missing-summary'); await whole('a missing summary');
     await box.fill(H2); await p.locator('.composer [data-control=send]').click(); await p.locator('[data-not-saved=locked]').waitFor(); await p.waitForTimeout(300); await shot('5c-not-saved'); await whole('not saved yet'); await atEnd('not saved yet');
-    check(await p.getByText(/^(Try again|Erneut versuchen)$/).count() === 1, `${at}: one Try again, for the unsaved words`);
+    const again = await p.locator('[data-diary-talk]').getByRole('button', { name: /^\s*(Try again|Erneut versuchen)\s*$/ }).evaluateAll((all) => all.map((e) => e.closest('[data-not-saved], [data-no-answer], [data-stopped], .dt-note')?.outerHTML.slice(0, 60) ?? '?'));
+    check(again.length === 1, `${at}: one Try again, for the unsaved words (${again.length}) ${again.join(' ')}`);
     check(await p.locator('[data-turn]').last().locator('[data-saved]').count() === 0 && await p.locator('.msg-u').last().textContent() === H2, `${at}: refused: his words stand there, without "Saved"`);
     await p.locator('.run-talk').evaluate((e) => { const v = e.querySelector('[data-radix-scroll-area-viewport]') ?? e; v.scrollTop = 0; }); await p.waitForTimeout(150);
     await p.locator('[data-day-before]').click(); await p.locator('[data-diary-go-on]').waitFor(); await p.waitForTimeout(300); await shot('6-yesterday'); await whole('yesterday');

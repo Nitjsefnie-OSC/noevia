@@ -459,7 +459,7 @@ export const EN_GB_DIARY = {
   "diary.talk.notYet": "Not saved yet. It will be tried again by itself.",
   "diary.talk.notSaved": "Not saved. Your words are still here.",
   "diary.talk.why.offline": "Not saved yet: you’re offline. It will be tried again by itself.",
-  "diary.talk.why.signedOut": "Not saved: you’re signed out. These words are only on this page. Copy them before you leave it.",
+  "diary.talk.why.signedOut": "Not saved yet: you’re signed out. Your words wait in this tab and go out when you sign in again with the same account.",
   "diary.talk.why.locked": "Not saved yet. Your words are still here. Try again in a moment.",
   "diary.talk.why.tooLong": "Not saved: this is too long for one message. Put it back into the box and send it in parts.",
   "diary.talk.why.storageLogin": "Not saved: your Diary’s storage refused the sign-in. Connect it again in Settings.",
@@ -502,5 +502,7 @@ export const EN_GB_DIARY = {
   "diary.talk.summaryAgain": "Make the summary now",
   "diary.talk.summaryInstead": "Summary. The whole answer couldn’t be loaded just now.",
   "diary.talk.why.moment": "Just a moment. Not saved yet, it goes on by itself.",
+  "diary.talk.waitQueued": "Your words from {day} are kept on the server. They go into your Diary when the storage is back.",
+  "diary.talk.editLater": "The storage can’t be reached. Your change is kept on the server and will be written later. You can close this.",
 };
 export type DiaryKey = keyof typeof EN_GB_DIARY;

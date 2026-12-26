@@ -459,7 +459,7 @@ export const ES_ES_DIARY: Record<DiaryKey, string> = {
   "diary.talk.notYet": "Aún no se ha guardado. Se volverá a intentar solo.",
   "diary.talk.notSaved": "No se ha guardado. Tus palabras siguen aquí.",
   "diary.talk.why.offline": "Aún no se ha guardado: no tienes conexión. Se volverá a intentar solo.",
-  "diary.talk.why.signedOut": "No se ha guardado: se cerró tu sesión. Estas palabras solo están en esta página. Cópialas antes de salir de ella.",
+  "diary.talk.why.signedOut": "Aún no se ha guardado: se cerró tu sesión. Tus palabras esperan en esta pestaña y saldrán cuando vuelvas a entrar con la misma cuenta.",
   "diary.talk.why.locked": "Aún no se ha guardado. Tus palabras siguen aquí. Inténtalo de nuevo en un momento.",
   "diary.talk.why.tooLong": "No se ha guardado: es demasiado largo para un mensaje. Devuélvelo al cuadro y envíalo por partes.",
   "diary.talk.why.storageLogin": "No se ha guardado: el almacenamiento de tu diario rechazó el acceso. Vuelve a conectarlo en Ajustes.",
@@ -502,4 +502,6 @@ export const ES_ES_DIARY: Record<DiaryKey, string> = {
   "diary.talk.summaryAgain": "Crear el resumen ahora",
   "diary.talk.summaryInstead": "Resumen. No se pudo cargar ahora la respuesta completa.",
   "diary.talk.why.moment": "Un momento. Aún no se ha guardado, continúa solo.",
+  "diary.talk.waitQueued": "Tus palabras del {day} están conservadas en el servidor. Pasarán a tu diario cuando vuelva el almacenamiento.",
+  "diary.talk.editLater": "No se puede acceder al almacenamiento. Tu cambio está conservado en el servidor y se escribirá más tarde. Puedes cerrar esto.",
 };

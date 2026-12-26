@@ -459,7 +459,7 @@ export const NB_NO_DIARY: Record<DiaryKey, string> = {
   "diary.talk.notYet": "Ikke lagret ennå. Det prøves på nytt av seg selv.",
   "diary.talk.notSaved": "Ikke lagret. Ordene dine er fortsatt her.",
   "diary.talk.why.offline": "Ikke lagret ennå: Du er frakoblet. Det prøves på nytt av seg selv.",
-  "diary.talk.why.signedOut": "Ikke lagret: Du er logget ut. Disse ordene står bare på denne siden. Kopier dem før du forlater den.",
+  "diary.talk.why.signedOut": "Ikke lagret ennå: Du er logget ut. Ordene dine venter i denne fanen og sendes når du logger inn igjen med samme konto.",
   "diary.talk.why.locked": "Ikke lagret ennå. Ordene dine er fortsatt her. Prøv igjen om litt.",
   "diary.talk.why.tooLong": "Ikke lagret: Dette er for langt for én melding. Legg det tilbake i feltet og send det i deler.",
   "diary.talk.why.storageLogin": "Ikke lagret: Lagringen for dagboken avviste påloggingen. Koble den til på nytt i Innstillinger.",
@@ -502,4 +502,6 @@ export const NB_NO_DIARY: Record<DiaryKey, string> = {
   "diary.talk.summaryAgain": "Lag sammendraget nå",
   "diary.talk.summaryInstead": "Sammendrag. Hele svaret kunne ikke lastes inn akkurat nå.",
   "diary.talk.why.moment": "Et øyeblikk. Ikke lagret ennå, det fortsetter av seg selv.",
+  "diary.talk.waitQueued": "Ordene dine fra {day} er tatt vare på på serveren. De kommer inn i dagboken når lagringen er tilbake.",
+  "diary.talk.editLater": "Lagringen kan ikke nås. Endringen din er tatt vare på på serveren og skrives senere. Du kan lukke dette.",
 };

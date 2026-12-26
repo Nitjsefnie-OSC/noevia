@@ -1,4 +1,4 @@
-import { useEffect, useId, useState, type FormEvent, type ReactNode } from 'react';
+import { useId, useState, type FormEvent, type ReactNode } from 'react';
 import { Eye, EyeOff } from 'lucide-react';
 import { NoeviaMark } from '../components/NoeviaMark';
 import { Button } from '../components/ui/button';
@@ -35,30 +35,6 @@ export function AccountChangedScreen() {
   );
 }
 
-/** The session is over and words he wrote in the Diary were not saved. They are hidden until he asks for them: whoever sits here now may be somebody else. */
-export function WordsLeftScreen({ words, onLeave }: { words: string[]; onLeave: () => void }) {
-  const t = useT();
-  const [open, setOpen] = useState(false);
-  const [did, setDid] = useState<'yes' | 'no' | null>(null);
-  useEffect(() => {
-    if (did === 'yes') return;
-    const warn = (e: BeforeUnloadEvent) => { e.preventDefault(); };
-    window.addEventListener('beforeunload', warn);
-    return () => { window.removeEventListener('beforeunload', warn); };
-  }, [did]);
-  const copy = async () => { try { await navigator.clipboard.writeText(words.join('\n\n')); setDid('yes'); } catch { setDid('no'); setOpen(true); } };
-  return (
-    <GetInCard title={t('auth.wordsLeft.title')} onSubmit={(e) => { e.preventDefault(); void copy(); }}>
-      <p role="alert" className="text-sm text-fg-muted">{t('auth.wordsLeft.body')}</p>
-      <Button type="submit" data-words-copy="">{t('auth.wordsLeft.copy')}</Button>
-      {did && <p role="status" className="text-sm text-fg-muted">{t(did === 'yes' ? 'auth.wordsLeft.copied' : 'auth.wordsLeft.copyFailed')}</p>}
-      <Button type="button" variant="outline" aria-expanded={open} data-words-show="" onClick={() => setOpen(!open)}>{t(open ? 'auth.wordsLeft.hide' : 'auth.wordsLeft.show')}</Button>
-      {open && <div data-words-left="" className="flex max-h-80 flex-col gap-3 overflow-y-auto text-left text-sm text-fg">{words.map((w, i) => <p key={i} className="whitespace-pre-wrap break-words">{w}</p>)}</div>}
-      <Button type="button" variant="ghost" data-words-leave="" onClick={onLeave}>{t(did === 'yes' ? 'auth.wordsLeft.leave' : 'auth.wordsLeft.leaveWithout')}</Button>
-    </GetInCard>
-  );
-}
-
 /** A recovery or invitation link opened in a browser that is already signed in. The link is for someone signed out: signing out
  *  keeps it and goes on to its form; staying signed in lets it go. Nothing is sent with the link before the person chooses. */
 export function LinkWhileSignedInScreen({ kind, name, onSignOut, onStay }: { kind: 'invite' | 'recovery'; name: string; onSignOut: () => Promise<void>; onStay: () => void }) {
@@ -69,7 +45,8 @@ export function LinkWhileSignedInScreen({ kind, name, onSignOut, onStay }: { kin
     e.preventDefault();
     setBusy(true);
     setFailed(false);
-    try { await onSignOut(); } catch { setFailed(true); setBusy(false); }
+    try { await onSignOut(); } catch { setFailed(true); }
+    setBusy(false); // he may have stayed after all
   };
   return (
     <GetInCard title={t(kind === 'recovery' ? 'auth.linkSignedIn.recoveryTitle' : 'auth.linkSignedIn.inviteTitle')} onSubmit={(e) => void signOut(e)}>

@@ -459,7 +459,7 @@ export const DE_DE_DIARY: Record<DiaryKey, string> = {
   "diary.talk.notYet": "Noch nicht gespeichert. Es wird von selbst noch einmal versucht.",
   "diary.talk.notSaved": "Nicht gespeichert. Deine Worte sind noch hier.",
   "diary.talk.why.offline": "Noch nicht gespeichert: Du bist offline. Es wird von selbst noch einmal versucht.",
-  "diary.talk.why.signedOut": "Nicht gespeichert: Du bist abgemeldet. Diese Worte stehen nur auf dieser Seite. Kopiere sie, bevor du sie verlässt.",
+  "diary.talk.why.signedOut": "Noch nicht gespeichert: Du bist abgemeldet. Deine Worte warten in diesem Tab und gehen hinaus, wenn du dich mit demselben Konto wieder anmeldest.",
   "diary.talk.why.locked": "Noch nicht gespeichert. Deine Worte sind noch hier. Versuche es gleich noch einmal.",
   "diary.talk.why.tooLong": "Nicht gespeichert: Das ist zu lang für eine Nachricht. Hol es zurück ins Feld und sende es in Teilen.",
   "diary.talk.why.storageLogin": "Nicht gespeichert: Der Speicher deines Tagebuchs hat die Anmeldung abgelehnt. Verbinde ihn in den Einstellungen neu.",
@@ -502,4 +502,6 @@ export const DE_DE_DIARY: Record<DiaryKey, string> = {
   "diary.talk.summaryAgain": "Zusammenfassung jetzt erstellen",
   "diary.talk.summaryInstead": "Zusammenfassung. Die ganze Antwort konnte gerade nicht geladen werden.",
   "diary.talk.why.moment": "Einen Moment. Noch nicht gespeichert, es geht von selbst weiter.",
+  "diary.talk.waitQueued": "Deine Worte vom {day} sind auf dem Server aufgehoben. Sie kommen in dein Tagebuch, sobald der Speicher wieder da ist.",
+  "diary.talk.editLater": "Der Speicher ist nicht erreichbar. Deine Änderung ist auf dem Server aufgehoben und wird später geschrieben. Du kannst das hier schließen.",
 };
