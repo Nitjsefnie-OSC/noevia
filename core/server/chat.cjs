@@ -453,7 +453,7 @@ function createChatHandler({
     const names = new Set(rows.flatMap((m) => [m.id, m.model_name].filter((x) => typeof x === 'string' && x)));
     return names.size && !names.has(model) ? { code: 'modelNotServed', model } : null;
   }
-  const diaryTalk = require('./diary-talk.cjs').createDiaryTalk();
+  const diaryTalk = require('./diary-talk.cjs').createDiaryTalk({ background: () => modelManager?.enterInferenceBackground?.(), enter: () => modelManager?.enterInference?.() });
   /** The switch of the Diary talk; missing means off, and then the Diary is what it was. */
   const diaryTalkOn = () => process.env.NOEVIA_DIARY_TALK === '1';
   /** A POST to the Diary service as the account in scope; the storage secret goes along only when it asks for it (428). */
@@ -471,10 +471,13 @@ function createChatHandler({
     return diaryTalk.handle({ res, body, on: diaryTalkOn(), dir: currentWorkspace().dir, json: jsonOut, call: diaryTalkCall, diagnose: diagnoseDiaryModel,
       wire: require('./rust-chat-wire.cjs').createWire(res, require('./rust-chat-turn.cjs').relayedWire(req)),
       probe: async () => {
-        const url = `${DIARY_BASE}/api/health`;
-        const health = await fetch(url, { headers: diaryHeaders('GET', url), signal: AbortSignal.timeout(3000) }).catch(() => null);
-        if (!health?.ok) throw Object.assign(new Error('The Diary service does not answer.'), { status: 503, code: 'companionAway' });
-        return (await require('./http.cjs').readCappedJson(health, 64 * 1024))?.words_first === 1;
+        // Not /api/health: that one may be answered by the Rust half of the service, which knows nothing of this.
+        const url = `${DIARY_BASE}/api/entries/words`;
+        const known = await fetch(url, { headers: diaryHeaders('GET', url), redirect: 'error', signal: AbortSignal.timeout(5000) }).catch(() => null);
+        if (known?.status === 404 || known?.status === 405) return false;
+        const said = known?.ok ? await require('./http.cjs').readCappedJson(known, 64 * 1024).catch(() => null) : null;
+        if (said?.words_first !== 1) throw Object.assign(new Error('The Diary service does not answer.'), { status: 503, code: 'companionAway' });
+        return true;
       } });
   }
 

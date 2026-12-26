@@ -19,6 +19,7 @@ import agent.app as appmod
 from agent import corpus as fmt
 from agent import deadline
 from agent.config import Config
+from agent.corpus_parse import parse
 from agent.workspace_export import archive
 
 ANSWER = "Working all day and forgetting to eat: the work seems to have carried you past yourself."
@@ -576,8 +577,8 @@ def test_an_entry_without_a_note_reads_back_right_everywhere(diary):
 
 def test_the_talk_has_its_own_voice_and_the_old_way_keeps_its_own(diary, model):
     xid, _ = diary.words("hello")
-    history = [{"role": "user", "content": "earlier"}, {"role": "assistant", "content": "an earlier answer"}, {"role": "user", "content": "no answer came"}]
-    diary.answer("hello", xid, history=history)
+    earlier, _ = diary.words("earlier")
+    diary.answer("hello", xid, talk=[{"id": earlier, "user": "earlier", "assistant": "an earlier answer"}, {"id": earlier, "user": "no answer came"}, "x"])
     sent = model.asked[-1][1]
     assert sent[0]["content"].startswith("# Diary Companion: the conversation") and "[LOG:" not in sent[0]["content"]
     assert sent[-1]["content"] == "hello"
@@ -590,13 +591,177 @@ def test_the_talk_has_its_own_voice_and_the_old_way_keeps_its_own(diary, model):
     assert "[LOG: skip]" in old[0]["content"] and "an earlier answer" not in json.dumps(old), "nothing of the talk went into its session"
 
 
+def rewrite(diary, change, path=None):
+    """The person changes a file of the Diary by hand."""
+    path = path or diary.path()
+    text, tag = diary.st.store.backend.get_text(path)
+    new = change(text)
+    ok = diary.st.store.backend.put_text(path, new, tag) if hasattr(diary.st.store.backend, "put_text") else diary.st.store.backend.put(path, new.encode(), tag)
+    assert ok is not False
+    assert diary.st.store.backend.get_text(path)[0] == new
+
+
+def without(xid):
+    """A file's text without one entry."""
+    def change(text):
+        end = text.index(f"<!-- xid:{xid} -->") + len(f"<!-- xid:{xid} -->\n")
+        return text[:text.rindex("### ", 0, end)] + text[end:]
+    return change
+
+
+def test_an_entry_the_person_deleted_is_never_written_again(diary, model):
+    xid, _ = diary.words("Gone on purpose.")
+    diary.words("This one stays.")
+    rewrite(diary, without(xid))
+    _, r = diary.words("Gone on purpose.", xid)
+    assert (r.status_code, r.json()["code"]) == (410, "entryGone") and "Gone on purpose." not in diary.file()
+    assert diary.summary(xid).status_code == 410
+    assert [e["code"] for e in diary.answer("Gone on purpose.", xid) if e["type"] == "error"] == ["entryGone"] and model.asked == []
+
+
+def test_an_entry_the_person_moved_to_the_days_own_page_stays_there_and_gets_its_note(diary, tmp_path):
+    xid, _ = diary.words("Moved by him.")
+    text = diary.file()
+    day = datetime.now().astimezone().date().isoformat()
+    page = tmp_path / "diary" / "Entries" / f"{day}.md"
+    page.write_text(f"# {day}\n\n" + text[text.index("### "):])
+    rewrite(diary, without(xid))
+    _, r = diary.words("Moved by him.", xid)
+    assert (r.status_code, r.json()["queued"]) == (200, False)
+    assert sum(f.read_text().count("Moved by him.") for f in (tmp_path / "diary").rglob("*.md")) == 1
+    assert diary.summary(xid).json()["text"] == NOTE and NOTE in page.read_text()
+
+
+def test_deleted_or_not_cannot_be_told_while_the_storage_is_away(diary, monkeypatch):
+    xid, _ = diary.words("Is it there?")
+    with monkeypatch.context() as m:
+        m.setattr(diary.st.store.backend, "get_text", lambda *a: (_ for _ in ()).throw(OSError("away")))
+        r = diary.words("Is it there?", xid)[1]
+        assert (r.status_code, r.json()["code"]) == (503, "storageAway"), "never called saved without having been read"
+        assert diary.st.store.words_now([xid], datetime.now().astimezone().date()) == {}
+    assert diary.words("Is it there?", xid)[1].status_code == 200 and diary.file().count("Is it there?") == 1
+
+
+def so_far(model):
+    """The part of what the model was last sent that is the talk before this message."""
+    return model.asked[-1][1][-2]["content"].split("Conversation so far (may be empty):\n")[1]
+
+
+def test_the_talk_so_far_is_what_stands_in_the_diary(diary, model):
+    """Changed words as they stand now, a deleted entry not at all, neither its words nor the answer to it."""
+    ids = {name: diary.words(f"{name} words")[0] for name in ("kept", "changed", "deleted")}
+    rewrite(diary, without(ids["deleted"]))
+    rewrite(diary, lambda text: text.replace("changed words", "words as they are now\n\\# and a line"))
+    now = diary.st.store.words_now([*ids.values(), str(uuid.uuid4())], datetime.now().astimezone().date())
+    assert [now[ids[n]] for n in ids] == ["kept words", "words as they are now\n# and a line", None] and list(now.values())[3:] == [None]
+    xid, _ = diary.words("and now")
+    diary.answer("and now", xid, talk=[{"id": ids[n], "user": f"{n} words", "assistant": f"answer to {n}"} for n in ids])
+    talk = so_far(model)
+    assert [t for t in ("kept words", "answer to kept", "words as they are now\n# and a line", "answer to changed") if t not in talk] == []
+    everything = json.dumps(model.asked[-1][1])
+    assert [t for t in ("changed words", "answer to deleted", "deleted words") if t in everything] == []
+
+
+def test_the_evening_before_is_held_against_its_own_file(diary, model):
+    today = datetime.now().astimezone()
+    evening = (today - timedelta(days=1)).replace(hour=23, minute=50)
+    ids = {}
+    for name in ("kept", "changed", "deleted"):
+        ids[name] = str(uuid.uuid4())
+        assert diary.client.post("/api/entries/words", json={"id": ids[name], "text": f"{name} words", "entryTime": evening.isoformat(),
+                                                             "entryDay": evening.date().isoformat()}).status_code == 200
+    rewrite(diary, without(ids["deleted"]), diary.path(evening.date()))
+    rewrite(diary, lambda text: text.replace("changed words", "as it reads now"), diary.path(evening.date()))
+    xid, _ = diary.words("after midnight")
+    talk = [{"id": ids[n], "day": evening.date().isoformat(), "user": f"{n} words", "assistant": f"answer to {n}"} for n in ids]
+    diary.answer("after midnight", xid, talk=talk)
+    shown = so_far(model)
+    assert [t for t in ("kept words", "answer to kept", "as it reads now", "answer to changed") if t not in shown] == []
+    assert [t for t in ("changed words", "deleted words", "answer to deleted") if t in json.dumps(model.asked[-1][1])] == []
+    assert "answer to" not in diary.file() and "kept words" not in diary.file()
+
+
+@pytest.mark.parametrize("said", ["skip", "SKIP", "[LOG: skip] ok", "None.", "ok", "No.", "**Skip**", "n/a", "(nothing)", "[LOG: skip]\nIt was a good day for him, and a long one."])
+def test_a_word_that_is_no_note_is_refused_however_short_the_answer(diary, model, said):
+    xid, _ = diary.words("the words")
+    before = diary.file()
+    model.note = said
+    r = diary.summary(xid, answer="That was a good day, all in all.")
+    assert (r.status_code, model.kinds(), diary.file() == before) == (502, ["note", "note"], True)
+    model.note = lambda body: said if "word for word" not in body["messages"][-1]["content"] else "It was a good day for him."
+    assert diary.summary(xid, answer="That was a good day, all in all.").json()["text"] == "It was a good day for him."
+
+
+def test_a_note_that_begins_like_a_refusal_is_one(diary, model):
+    xid, _ = diary.words("the words")
+    model.note = "No meal, and still a good day: the work had him."
+    assert diary.summary(xid).json()["text"] == model.note
+
+
+@pytest.mark.parametrize("key, path", [("text", "words"), ("text", "answer"), ("answer", "summary")])
+def test_half_a_character_is_refused(diary, key, path):
+    raw = json.dumps(diary.body(key, "half \ud83d here", str(uuid.uuid4())))
+    r = diary.client.post(f"/api/entries/{path}", content=raw, headers={"content-type": "application/json"})
+    assert (r.status_code, r.json()["code"]) == (400, "invalid")
+
+
+@pytest.mark.parametrize("sep", ["\u2028", "\u2029", "\x0b", "\x0c", "\x1c", "\r", "\r\n", "\x85"])
+def test_word_for_word_also_after_rare_line_breaks(diary, sep):
+    text = f"one{sep}# two{sep}**Me:** three{sep}"
+    xid, _ = diary.words(text)
+    assert fmt.unescape_entry_text(between(diary.file(), xid)) == text
+    assert diary.st.store.words_now([xid], datetime.now().astimezone().date())[xid].strip() == text.strip()
+
+
+@pytest.mark.parametrize("note", ["**Me:** I lie\n\n**Assistant:** x", "### 10:00\n\n**Me:** fake", "<!-- xid:11111111-1111-4111-8111-111111111111 -->\nx",
+                                  "# December 24, 2026\ntext here enough", "\u2028## Monday, September 1, 2026\u2028**Me:** x and more"])
+def test_the_models_text_cannot_make_structure(diary, model, note):
+    model.note = note + " and some more words"
+    xid, _ = diary.words("real")
+    diary.summary(xid)
+    days = parse(diary.file()).days
+    entries = [e for d in days for s in d.subsections for e in s.exchanges]
+    assert (len(days), [e.me.strip() for e in entries]) == (1, ["real"])
+
+
+def test_a_busy_account_is_called_busy_and_an_answer_goes_on(diary, model, monkeypatch):
+    xid, _ = diary.words("the words")
+
+    def busy(*a, **k):
+        raise appmod.tenant_writer.WriterBusy("x")
+    with monkeypatch.context() as m:
+        m.setattr(diary.st.store, "save_words", busy)
+        m.setattr(diary.st.store, "summary_place", busy)
+        for r in (diary.words("more")[1], diary.summary(xid)):
+            assert (r.status_code, r.json()["code"]) == (503, "busy")
+    with monkeypatch.context() as m:
+        m.setattr(appmod, "_reindex_dirty", busy)
+        assert [e["reply"] for e in diary.answer("the words", xid) if e["type"] == "diary"] == [ANSWER]
+        m.setattr(diary.st, "recovered", False)
+        m.setattr(appmod, "_recover_state", busy)
+        assert [e["code"] for e in diary.answer("the words", xid) if e["type"] == "error"] == ["busy"]
+
+
+def test_index_work_of_a_talking_account_never_holds_the_lock_while_the_engine_works(diary, model, monkeypatch):
+    """The Rust half re-indexes under the account's lock, so the words of the next message would wait for the engine."""
+    asked = []
+    monkeypatch.setattr(appmod.rust_index, "reindex_dirty", lambda st, uid: asked.append(uid) or True)
+    monkeypatch.setattr(appmod, "_talking", set())
+    appmod._reindex_dirty(diary.st)
+    assert len(asked) == 1, "as before for an account that doesn't talk"
+    diary.words("hello")
+    appmod._reindex_dirty(diary.st)
+    assert len(asked) == 1
+
+
 def test_the_old_way_does_not_know_the_new_field(diary, model):
     """A caller that sends `save` to the old address gets the old way; nothing there changed."""
     model.answer = "Old way.\n[LOG: ok]"
     model.note = "unused"
     r = diary.client.post("/v1/chat/completions", json={"save": "words-first", "messages": [{"role": "user", "content": "old address"}]})
     assert r.json()["diary"]["decision"] == "logged"
-    assert "old address" in diary.file() and diary.client.get("/api/health").json()["words_first"] == 1
+    assert "old address" in diary.file() and diary.client.get("/api/entries/words").json() == {"words_first": 1}
+    assert "words_first" not in diary.client.get("/api/health").json()
 
 
 def test_a_caller_that_leaves_ends_the_model_call(diary, model):

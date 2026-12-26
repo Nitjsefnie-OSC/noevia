@@ -9,6 +9,7 @@ Decision sequence per exchange:
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Optional
@@ -34,6 +35,11 @@ class LogOutcome:
     reason: str
 
 
+# talk_summary: words a model gives instead of a note ("skip", "None.", "[LOG: skip] ok"); never a note, however short the
+# answer is.
+MARKER_RE = re.compile(r"\[\s*log\b", re.I)
+NO_NOTE_RE = re.compile(r"^\W*(?:(?:log|skip(?:ped)?|ok(?:ay)?|none|null|nil|nothing|n/?a|no|yes|done|empty|undefined|"
+                        r"no (?:note|summary|text|output)|not applicable|nichts|keine?r?|ja|nein)\W*)+$", re.I)
 # talk_summary: up to this many characters an answer is so short that a note may be the same words.
 SHORT_ANSWER = 300
 NOTE_HINT = ("\n\nYour last text could not be used: it was empty, too long, or the answer word for word. Say the thought of the "
@@ -128,7 +134,7 @@ class LoggingPipeline:
                 note = note[1:-1].strip()
             # What the model says decides nothing but this text, so a word like "skip" or something longer than what
             # it is a note of is no note.
-            if not note or (len(note) < 12 and len(assistant_message) > 60) or len(note) > max(1200, len(assistant_message)):
+            if MARKER_RE.search(note) or NO_NOTE_RE.match(note[:80]) or not note or (len(note) < 12 and len(assistant_message) > 60) or len(note) > max(1200, len(assistant_message)):
                 continue
             said, whole = (" ".join(x.split()).casefold() for x in (note, assistant_message))
             repeated = said == whole or (len(whole) >= 60 and whole in said)

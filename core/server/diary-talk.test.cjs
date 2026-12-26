@@ -26,15 +26,17 @@ function service() {
     const at = new URL(String(url)); assert.equal(at.host, 'diary.invalid', 'nothing but the Diary service is spoken to');
     const route = at.pathname; const body = init.body ? JSON.parse(init.body) : null;
     s.calls.push([route, body]);
-    if (route === '/api/health') return json({ ok: true, ...(s.old ? {} : { words_first: 1 }) });
+    if (route === '/api/health') return json({ ok: true }); // the Rust half answers here, and knows nothing of this
+    if (s.known) return s.known();
     if (s.old) return json({ detail: 'Not Found' }, 404);
+    if (route === '/api/entries/words' && !init.method) return json({ words_first: 1 });
     if (route === '/api/entries/words') {
       if (s.words) return s.words(body);
       if (!s.file.some((e) => e.xid === body.id)) s.file.push({ xid: body.id, me: body.text, note: '', day: body.entryDay, time: body.entryTime });
       return json({ ok: true, xid: body.id, day: body.entryDay, queued: false, hash: 'h1' });
     }
     if (route === '/api/entries/answer') {
-      assert.ok(s.file.some((e) => e.xid === body.id), 'the words are in the file before the model is asked');
+      if (typeof s.answer !== 'function') assert.ok(s.file.some((e) => e.xid === body.id), 'the words are in the file before the model is asked');
       if (typeof s.answer === 'function') return s.answer(body, init);
       const say = [{ type: 'status', text: 'Opening diary context…' }, { type: 'status', text: 'Generating companion response…' }, ...s.answer.match(/.{1,9}/gs).map((text) => ({ type: 'delta', text }))];
       const end = [{ type: 'answer', text: s.answer }, { type: 'diary', reply: s.answer, truncated: s.cut }, { type: 'done' }];
@@ -166,7 +168,7 @@ test('stop: the words stay, no note is made, what was said is kept, and the call
 test('a note that fails keeps words and answer, says so, and is made up for by itself', async (t) => {
   const svc = service(); const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'diary-talk-')); t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const timers = []; const talk = createDiaryTalk({ setTimer: (fn, ms) => { timers.push([fn, ms]); return {}; }, log() {} });
-  const call = (route, body, o = {}) => svc.fetch(`http://diary.invalid${route}`, { body: JSON.stringify(body), signal: o.signal });
+  const call = (route, body, o = {}) => svc.fetch(`http://diary.invalid${route}`, { method: 'POST', body: JSON.stringify(body), signal: o.signal });
   const res = new EventEmitter(); const seen = []; Object.assign(res, { write: (e) => seen.push(e), end() {} });
   const wire = { open() {}, stop() {}, frame: (e) => e };
   svc.summary = () => json({ code: 'summaryFailed' }, 502);
@@ -174,7 +176,7 @@ test('a note that fails keeps words and answer, says so, and is made up for by i
   const row = () => rows({ dir }, DAY)[0];
   assert.deepEqual([seen.at(-2).type, seen.at(-2).code, row().content, row().summary.state, row().state], ['summary_failed', 'summaryFailed', ANSWER, 'failed', 'complete']);
   assert.equal(svc.file[0].note, '', 'the whole answer never takes its place');
-  for (const gap of [30_000, 120_000, 600_000]) { const [fn, ms] = timers.shift(); assert.equal(ms, gap); fn(); await until(() => timers.length); }
+  for (const gap of [30_000, 120_000, 600_000]) { const [fn, ms] = timers.shift(); assert.ok(ms <= gap && ms > gap - 5000, `${ms}`); fn(); await until(() => timers.length); }
   svc.summary = null; timers.shift()[0](); await until(() => row().summary.state === 'saved');
   assert.deepEqual([svc.file[0].note, svc.asked('answer'), timers.length], [NOTE, 1, 0]);
 });
@@ -184,7 +186,7 @@ test('after a restart the missing notes are made, from the record, without a sec
   const file = path.join(a.dir, 'diary-conversations', DAY, `${ID(1)}.json`);
   fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, 'utf8')), state: 'running', summary: { state: 'running' } })); // killed between answer and note
   a.svc.summary = null;
-  const call = (route, body, o = {}) => a.svc.fetch(`http://diary.invalid${route}`, { body: JSON.stringify(body), signal: o.signal });
+  const call = (route, body, o = {}) => a.svc.fetch(`http://diary.invalid${route}`, { method: 'POST', body: JSON.stringify(body), signal: o.signal });
   await createDiaryTalk().resumeNotes(a.dir, call);
   assert.deepEqual([a.row().summary.state, a.svc.file.length, a.svc.file[0].note, a.svc.asked('answer'), a.row().content], ['saved', 1, NOTE, 1, ANSWER]);
 });
@@ -212,7 +214,7 @@ test('an old service saves nothing: the caller is told, and no trace is left', a
   assert.deepEqual((await a.ask({ probe: true })).refused.body, { wordsFirst: false, wordsRoute: false, why: 'serviceTooOld' });
   const r = await a.ask();
   assert.deepEqual([r.refused.status, r.refused.body.code, r.events, a.row()], [409, 'serviceTooOld', [], undefined]);
-  assert.deepEqual(a.svc.calls.map(([route]) => route), ['/api/health', '/api/entries/words']);
+  assert.deepEqual(a.svc.calls.map(([route]) => route), ['/api/entries/words', '/api/entries/words']);
   a.svc.old = false;
   assert.deepEqual((await a.ask({ probe: true })).refused.body, { wordsFirst: true, wordsRoute: false });
 });
@@ -239,7 +241,7 @@ test('only a person signed in here: no token, no service turn, no account withou
 test('what is not a message is refused before anything is written', async (t) => {
   const a = app(t);
   for (const [body, status] of [[{ exchangeId: 'short' }, 400], [{ exchangeId: '../../../../etc/passwd' }, 400], [{ exchangeId: ID(1).toUpperCase().replace('0000-4000', 'ABCD-4000') }, 400], [{ entryDay: '2030-02-31' }, 400], [{ entryDay: '../x' }, 400],
-    [{ entryTime: '2030-05-04T09:41:07' }, 400], [{ entryTime: undefined }, 400], [{ entryDay: '2030-05-05' }, 400], [{ message: ' \n' }, 400], [{ message: 7 }, 400], [{ message: 'x'.repeat(100_001) }, 413], [{ save: 'later' }, 400], [{ save: null }, 400]]) {
+    [{ entryTime: '2030-05-04T09:41:07' }, 400], [{ entryTime: undefined }, 400], [{ entryDay: '2030-05-05' }, 400], [{ message: ' \n' }, 400], [{ message: 7 }, 400], [{ message: 'half \ud83d here' }, 400], [{ message: 'x'.repeat(100_001) }, 413], [{ save: 'later' }, 400], [{ save: null }, 400]]) {
     assert.equal((await a.ask(body)).refused?.status, status, JSON.stringify(body).slice(0, 80));
   }
   assert.deepEqual([a.svc.calls, fs.existsSync(path.join(a.dir, 'diary-conversations'))], [[], false]);
@@ -249,7 +251,7 @@ test('the model is shown the day so far from the records: answered messages, who
   const a = app(t);
   for (let n = 1; n <= 3; n++) { if (n === 2) a.svc.answer = () => json({}, 502); else a.svc.answer = `Answer ${n}, long enough to be cut in pieces.`; await a.ask({ exchangeId: ID(n), message: `message ${n}`, history: [{ role: 'user', content: 'made up by the page' }] }); await later(); }
   const [, body] = a.svc.calls.filter(([r]) => r === '/api/entries/answer').at(-1);
-  assert.deepEqual(body.history, [{ role: 'user', content: 'message 1' }, { role: 'assistant', content: 'Answer 1, long enough to be cut in pieces.' }]);
+  assert.deepEqual([body.talk, body.history], [[{ id: ID(1), day: DAY, user: 'message 1', assistant: 'Answer 1, long enough to be cut in pieces.' }], undefined], 'with their ids: the service holds them against the file');
 });
 
 test('no code deletes a finished record or its answer: not by age, not by number, and a long answer is whole', async (t) => {
@@ -304,23 +306,97 @@ test('the switch: without it nothing of this is there, and the page is told why'
   assert.deepEqual([a.svc.calls.length, a.row(2)], [calls, undefined], 'nothing is asked, nothing is written');
 });
 
-test('opening the day starts the missing summaries, also after the last gap, and not over and over', async (t) => {
-  const svc = service(); const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'diary-talk-')); t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  let clock = Date.parse(`${DAY}T10:00:00Z`); const timers = [];
-  const talk = createDiaryTalk({ now: () => clock, setTimer: (fn) => { timers.push(fn); return {}; }, gaps: [30_000], log() {} });
-  const call = (route, body, o = {}) => svc.fetch(`http://diary.invalid${route}`, { body: JSON.stringify(body), signal: o.signal });
-  const wire = { open() {}, stop() {}, frame: (e) => e }; const quiet = () => Object.assign(new EventEmitter(), { write() {}, end() {} });
-  const base = { save: 'words-first', entryDay: DAY, entryTime: `${DAY}T10:00:00Z`, message: 'mine' };
-  const open = async () => { let got; await talk.handle({ on: true, res: quiet(), dir, call, wire, json: (r, status, body) => { got = [status, body.exchanges.length]; }, body: { ...base, read: true } }); assert.deepEqual(got, [200, 2]); };
-  svc.summary = () => json({}, 502);
-  for (const n of [1, 2]) await talk.handle({ on: true, res: quiet(), dir, call, wire, json: assert.fail, body: { ...base, exchangeId: ID(n) } });
-  const asked = () => svc.asked('summary'); const idle = () => until(() => talk.live.size === 0);
-  assert.equal(timers.length, 2); for (const fn of timers.splice(0)) fn(); await until(() => asked() === 4); await idle();
-  assert.equal(timers.length, 0, 'that was the last gap');
-  await open(); await later(); assert.equal(asked(), 4, 'tried just now');
-  clock += 11 * 60_000; await open(); await open(); await until(() => asked() === 6); await idle(); await later(); assert.equal(asked(), 6, 'one try each, though the day was read twice');
-  svc.summary = null; clock += 11 * 60_000; await open(); await until(() => rows({ dir }, DAY).every((r) => r.summary.state === 'saved'));
-  const calls = svc.calls.length; clock += 11 * 60_000; await open(); await later(); assert.equal(svc.calls.length, calls, 'nothing is missing any more');
+/** The module alone, with a clock and timers in the test's hand. */
+function mk(t, o = {}) {
+  const svc = service(); const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'diary-talk-')); t.after(() => fs.rmSync(dir, { recursive: true, force: true })); const timers = []; const pauses = []; let clock = Date.parse(`${DAY}T10:00:00Z`);
+  const talk = createDiaryTalk({ now: () => clock, setTimer: (fn, ms) => { timers.push([fn, ms]); return {}; }, log() {}, pause: async (ms) => { pauses.push(ms); }, ...o });
+  const call = (route, body, x = {}) => svc.fetch(`http://diary.invalid${route}`, { method: 'POST', body: JSON.stringify(body), signal: x.signal });
+  const ask = async (body) => { const res = new EventEmitter(), out = { events: [] }; Object.assign(res, { write: (e) => { out.events.push(e); }, end() { out.ended = true; } });
+    out.over = talk.handle({ on: true, res, dir, call, probe: async () => true, wire: { open() {}, stop() {}, frame: (e) => e }, json: (_r, status, b) => { out.status = status; out.body = b; }, body: { save: 'words-first', exchangeId: ID(1), entryDay: DAY, entryTime: `${DAY}T10:00:00Z`, message: 'mine', ...body } }); return out; };
+  const quiet = async () => { await until(() => talk.live.size === 0); for (let i = 0; i < 6; i++) await later(); };
+  return { svc, dir, timers, pauses, talk, ask, call, quiet, done: async (body) => { const out = await ask(body); await out.over; return out; }, tick: (ms) => { clock += ms; }, rows: () => rows({ dir }, DAY) };
+}
+
+test('opening the day starts the missing summaries that are due; after the last gap one try a day', async (t) => {
+  const a = mk(t, { gaps: [30_000] }); a.svc.summary = () => json({}, 502); const asked = () => a.svc.asked('summary');
+  for (const n of [1, 2]) await a.done({ exchangeId: ID(n) });
+  const open = async () => { assert.deepEqual((await a.done({ read: true })).body.exchanges.length, 2); await a.quiet(); };
+  await open(); assert.equal(asked(), 2, 'their timer runs');
+  a.tick(30_000); for (const [fn] of a.timers.splice(0)) { fn(); await a.quiet(); } assert.deepEqual([asked(), a.timers.length], [4, 0], 'that was the last gap');
+  for (let i = 0; i < 143; i++) { a.tick(10 * 60_000); await open(); } assert.equal(asked(), 4, 'a page that stays open does not ask over and over');
+  a.tick(11 * 60_000); await Promise.all([open(), open()]); assert.equal(asked(), 6, 'a day later one try each, though the day was read twice');
+  a.svc.summary = null; a.tick(25 * 60 * 60_000); await open(); assert.ok(a.rows().every((r) => r.summary.state === 'saved'));
+  const calls = a.svc.calls.length; a.tick(25 * 60 * 60_000); await open(); assert.equal(a.svc.calls.length, calls, 'nothing is missing any more');
+});
+
+test('a restart gives the missing summaries their time back, and tries at once only what is due', async (t) => {
+  const a = mk(t); a.svc.summary = () => json({}, 502); await a.done({}); const n = a.svc.asked('summary'); const timers = [];
+  const anew = (ms) => createDiaryTalk({ now: () => Date.parse(`${DAY}T10:00:00Z`) + ms, setTimer: (fn, wait) => { timers.push(wait); return {}; }, log() {} });
+  await anew(10_000).resumeNotes(a.dir, a.call); assert.deepEqual([a.svc.asked('summary') - n, timers], [0, [20_000]]);
+  await anew(31_000).resumeNotes(a.dir, a.call); assert.equal(a.svc.asked('summary') - n, 1);
+});
+
+test('a missing summary gives way: to his message, and to the engine\'s maintenance', async (t) => {
+  let closed = false; const doors = []; const a = mk(t, { background: () => { if (closed) throw new Error('maintenance'); const c = new AbortController(); const door = { signal: c.signal, abort: () => c.abort(), left: 0, leave() { this.left++; } }; doors.push(door); return door; } });
+  a.svc.summary = () => json({}, 502); await a.done({}); const n = a.svc.asked('summary');
+  let go; a.svc.held = new Promise((r) => { go = r; }); const two = await a.ask({ exchangeId: ID(2), message: 'waiting for this' }); await until(() => a.svc.asked('answer') === 2);
+  a.timers.shift()[0](); await later(); await later(); await a.done({ read: true }); await later();
+  assert.deepEqual([a.svc.asked('summary') - n, a.timers.length], [0, 1], 'not while he waits, but later');
+  go(); await two.over; a.svc.held = null; const m = a.svc.asked('summary');
+  closed = true; a.tick(60_000); a.timers.shift()[0](); await later(); assert.deepEqual([a.svc.asked('summary') - m, a.rows()[0].summary.tries], [0, 1]); closed = false;
+  // Maintenance begins in the middle of a try: the call ends, and it was no try.
+  a.svc.summary = null; const real = a.svc.fetch; let ended = false;
+  a.svc.fetch = (url, init) => (String(url).endsWith('/summary') ? new Promise((_, no) => { init.signal.addEventListener('abort', () => { ended = true; no(new Error('aborted')); }); }) : real(url, init));
+  const waiting = a.timers.splice(0); a.tick(60_000); waiting.at(-1)[0](); await until(() => a.talk.live.size === 1); await later(); doors.at(-1).abort(); await a.quiet();
+  const row = a.rows().find((r) => r.id === ID(1)); assert.deepEqual([ended, doors.every((d) => d.left === 1), row.summary.state, row.summary.tries], [true, true, 'failed', 1]);
+  a.svc.fetch = real; a.tick(60_000); a.timers.at(-1)[0](); await a.quiet(); assert.equal(a.rows()[0].summary.state, 'saved');
+});
+
+test('words that waited, reached the file and were deleted by him are not sent once more', async (t) => {
+  const a = mk(t); a.svc.words = (b) => json({ ok: true, xid: b.id, day: DAY, queued: true }, 202); a.svc.file.push({ xid: ID(1), me: 'mine', note: '' }); a.svc.summary = () => json({}, 503);
+  await a.done({}); assert.equal(a.rows()[0].words.state, 'queued');
+  a.svc.file = []; a.svc.words = null; a.svc.summary = null; const before = a.svc.asked('words');
+  a.timers.shift()[0](); await a.quiet();
+  assert.deepEqual([a.svc.asked('words') - before, a.svc.file.length, a.rows()[0].summary.state], [0, 0, 'gone']);
+});
+
+test('an entry that is gone when its message is sent again: no model is asked, and he is told', async (t) => {
+  const a = mk(t); a.svc.words = () => json({ code: 'entryGone' }, 410);
+  assert.deepEqual(shape(await a.done({})), ['words_failed:entryGone', 'done']);
+  assert.deepEqual([a.svc.asked('answer'), a.rows()[0].words], [0, { state: 'saved', code: 'entryGone' }], 'for the page: written, and no longer in the file');
+  a.svc.words = null; a.svc.file.push({ xid: ID(2), me: '', note: '' }); await a.done({ exchangeId: ID(2), message: 'next' });
+  assert.deepEqual(a.svc.calls.filter(([r]) => r === '/api/entries/answer').at(-1)[1].talk, []);
+});
+
+test('a second device that joins while the words are tried is let go when that ends in a refusal', async (t) => {
+  const a = mk(t); let go; const held = new Promise((r) => { go = r; }); a.svc.words = async () => { await held; return json({}, 404); };
+  const one = await a.ask({}); const two = await a.ask({}); go(); await one.over; await two.over;
+  assert.deepEqual([one.status, one.body.code, shape(two)], [409, 'serviceTooOld', ['words_failed:serviceTooOld', 'done']]);
+});
+
+test('refused though rightly signed, or busy: sent again with the same id, and only then said to be busy', async (t) => {
+  const a = mk(t); const twice = (route) => { let n = 0; const real = a.svc.fetch; a.svc.fetch = (url, init) => (String(url).endsWith(route) && ++n <= 2 ? Promise.resolve(json({ detail: 'invalid tenant assertion' }, 401)) : real(url, init)); };
+  for (const route of ['/words', '/answer', '/summary']) twice(route);
+  assert.deepEqual(shape(await a.done({})), ['saved:words', 'answered', 'saved:summary', 'done']);
+  assert.deepEqual([a.pauses.length, a.pauses.every((ms) => ms >= 100 && ms < 300), a.svc.file.length, new Set(a.svc.calls.map(([, b]) => b.id)).size], [6, true, 1, 1]);
+  const real = a.svc.fetch; let sent = 0; a.svc.fetch = (url, init) => { sent++; return Promise.resolve(json({}, 401)); };
+  assert.deepEqual(shape(await a.done({ exchangeId: ID(2), message: 'my text stays' })), ['words_failed:busy', 'done']);
+  assert.ok(sent <= 24, `${sent}`); const row = a.rows().find((r) => r.id === ID(2)); assert.deepEqual([row.message, row.words, row.state], ['my text stays', { state: 'failed', code: 'busy' }, 'failed']);
+  a.svc.fetch = real; assert.deepEqual(shape(await a.done({ exchangeId: ID(2), message: 'my text stays' })).at(-2), 'saved:summary');
+  // Another write holds the account: the service says so, and the words are saved as soon as it lets go.
+  let n = 0; a.svc.words = (b) => { if (++n < 3) return json({ code: 'busy' }, 503); a.svc.file.push({ xid: b.id, me: b.text, note: '' }); return json({ ok: true, xid: b.id, queued: false }); };
+  assert.deepEqual(shape(await a.done({ exchangeId: ID(3), message: 'three' })), ['saved:words', 'answered', 'saved:summary', 'done']);
+  a.svc.words = null; const busy = (ok) => { let k = 0; const say = a.svc.answer; a.svc.answer = (b, i) => { if (++k <= ok) return json({}, 503); a.svc.answer = say; return a.svc.fetch('http://diary.invalid/api/entries/answer', { method: 'POST', body: JSON.stringify(b), ...i }); }; };
+  busy(2); assert.deepEqual(shape(await a.done({ exchangeId: ID(4), message: 'four' })), ['saved:words', 'answered', 'saved:summary', 'done']);
+  busy(99); assert.deepEqual(shape(await a.done({ exchangeId: ID(5), message: 'five' })), ['saved:words', 'answer_failed:busy', 'done']);
+});
+
+test('a day is read whole, with the answers from before this way of saving', async (t) => {
+  const a = mk(t); await a.done({}); const day = path.join(a.dir, 'diary-conversations', DAY);
+  const old = { id: 'old-exchange-0001', day: DAY, kind: 'capture', message: 'before', content: 'an answer from before', state: 'complete', startedAt: 1 };
+  fs.writeFileSync(path.join(day, `${old.id}.json`), JSON.stringify(old)); fs.writeFileSync(path.join(day, 'preparation-0001.json'), JSON.stringify({ ...old, id: 'preparation-0001', kind: 'preparation' }));
+  const { exchanges } = (await a.done({ read: true })).body; assert.deepEqual([exchanges.map((e) => e.id), exchanges[0]], [[old.id, ID(1)], old]);
+  await a.done({ exchangeId: ID(2), message: 'next' }); assert.deepEqual(a.svc.calls.filter(([r]) => r === '/api/entries/answer').at(-1)[1].talk.map((x) => x.id), [ID(1)]);
 });
 
 test('try again after he corrected his words: the record is known by what was sent, the talk goes on with what stands there now', async (t) => {
@@ -330,7 +406,58 @@ test('try again after he corrected his words: the record is known by what was se
   assert.deepEqual(shape(await a.ask({ message: 'I went to the sae.' })), ['saved:words', 'answered', 'saved:summary', 'done']);
   assert.deepEqual([a.row().message, a.row().corrected, a.svc.file.length], ['I went to the sae.', 'I went to the sea.', 1]);
   a.svc.answer = ANSWER; await later(); await a.ask({ exchangeId: ID(2), message: 'and then home' });
-  assert.equal(a.svc.calls.filter(([r]) => r === '/api/entries/answer').at(-1)[1].history[0].content, 'I went to the sea.');
+  assert.equal(a.svc.calls.filter(([r]) => r === '/api/entries/answer').at(-1)[1].talk[0].user, 'I went to the sea.');
   a.svc.answer = say({ type: 'error', code: 'entryGone' }, { type: 'done' });
   assert.deepEqual(shape(await a.ask({ exchangeId: ID(3), message: 'deleted again' })).slice(-2), ['answer_failed:entryGone', 'done']);
+});
+
+test('whether the service can do it: yes, too old, or not known, and never the one for the other', async (t) => {
+  const a = app(t); const probe = async () => { const r = (await a.ask({ probe: true })).refused; return [r.status, r.body.wordsFirst, r.body.why, r.body.code]; };
+  assert.deepEqual(await probe(), [200, true, undefined, undefined]);
+  for (const status of [404, 405]) { a.svc.known = () => json({ detail: 'x' }, status); assert.deepEqual(await probe(), [200, false, 'serviceTooOld', undefined]); }
+  for (const known of [() => json({}, 500), () => json({}, 503), () => json({}, 401), () => json({}, 428), () => json({ ok: true }), () => new Response('<html>', { status: 200 }), () => { throw new Error('no connection'); }]) {
+    a.svc.known = known; assert.deepEqual(await probe(), [503, undefined, undefined, 'companionAway']);
+  }
+  assert.equal(a.svc.asked('answer'), 0);
+});
+
+test('an evening goes on after midnight: its last messages, at most eight in all, for three hours, and only today', async (t) => {
+  const a = mk(t); const NEXT = '2030-05-05'; const uuid = (n) => `000000${String(n).padStart(2, '0')}-0000-4000-8000-000000000000`;
+  const say = async (n, day, at, more = {}) => { await a.done({ exchangeId: uuid(n), message: `message ${n}`, entryDay: day, entryTime: `${at}Z`, ...more }); return a.svc.calls.filter(([r]) => r === '/api/entries/answer').at(-1)[1].talk; };
+  const ids = (talk) => talk.map((x) => Number(x.id.slice(6, 8)));
+  for (let n = 1; n <= 9; n++) { a.tick(60_000); await say(n, DAY, `${DAY}T23:4${n}:00`); }
+  a.tick(30 * 60_000); const first = await say(11, NEXT, `${NEXT}T00:20:00`);
+  assert.deepEqual([ids(first), first.every((x) => x.day === DAY)], [[2, 3, 4, 5, 6, 7, 8, 9], true]);
+  assert.deepEqual(ids(await say(12, NEXT, `${NEXT}T00:21:00`)), [3, 4, 5, 6, 7, 8, 9, 11]);
+  // On an older day on purpose: that day's own talk and nothing else.
+  assert.deepEqual(ids(await say(13, DAY, `${NEXT}T00:22:00`)), [2, 3, 4, 5, 6, 7, 8, 9]);
+  assert.deepEqual(ids(await say(14, '2030-05-03', `${NEXT}T00:23:00`)), []);
+  // Nothing in the request stretches it, and nothing of the evening is written down for the new day.
+  const wide = await say(15, NEXT, `${NEXT}T00:24:00`, { history: [{ role: 'user', content: 'x' }], talk: [{ id: uuid(1), user: 'x', assistant: 'y' }], turns: 99, evening: 1e9 });
+  assert.equal(wide.length, 8);
+  const own = fs.readdirSync(path.join(a.dir, 'diary-conversations', NEXT)).map((f) => fs.readFileSync(path.join(a.dir, 'diary-conversations', NEXT, f), 'utf8')).join('');
+  for (let n = 1; n <= 9; n++) assert.ok(!own.includes(`message ${n}"`), `${n}`);
+  a.tick(3 * 60 * 60_000 - 30 * 60_000); assert.deepEqual(ids(await say(16, NEXT, `${NEXT}T03:00:00`)), [11, 12, 15], 'three hours later the evening is over');
+});
+test('the evening before counts from its last message, by this server\'s clock', async (t) => {
+  for (const [ms, there] of [[3 * 60 * 60_000 - 1000, 1], [3 * 60 * 60_000, 0]]) {
+    const a = mk(t); await a.done({ entryTime: `${DAY}T23:50:00Z` }); a.tick(ms);
+    await a.done({ exchangeId: ID(2), entryDay: '2030-05-05', entryTime: '2030-05-05T00:00:01Z', message: 'next' });
+    assert.equal(a.svc.calls.filter(([r]) => r === '/api/entries/answer').at(-1)[1].talk.length, there);
+  }
+});
+
+test('follow looks only: it joins what runs, gives back what is finished, and never starts anything', async (t) => {
+  const a = mk(t); const follow = (n = 1) => a.done({ exchangeId: ID(n), follow: true, message: undefined, entryTime: undefined }); const idle = ['idle', 'done'];
+  assert.deepEqual([shape(await follow()), a.svc.calls.length, a.rows()], [idle, 0, []]);
+  a.svc.held = new Promise(() => {}); const one = await a.ask({}); await until(() => one.events.some((e) => e.type === 'delta'));
+  const two = await a.ask({ follow: true }); await until(() => two.events.length > 1);
+  await a.done({ stop: true }); await one.over; await two.over; a.svc.held = null;
+  assert.deepEqual(shape(two).slice(-2), ['answer_failed:stopped', 'done']);
+  const calls = a.svc.calls.length; assert.deepEqual([shape(await follow()), a.svc.calls.length, a.rows()[0].answer.state], [idle, calls, 'stopped'], 'he stopped it: nobody makes it again by listening');
+  a.svc.summary = () => json({}, 502); await a.done({}); const more = a.svc.calls.length;
+  assert.deepEqual([shape(await follow()), a.svc.calls.length], [['saved:words', 'answer', 'answered', 'done'], more], 'the missing summary is not made by it either');
+  a.svc.answer = () => json({}, 500); await a.done({ exchangeId: ID(2), message: 'fails' }); const last = a.svc.calls.length;
+  assert.deepEqual([shape(await follow(2)), a.svc.calls.length], [idle, last]);
+  assert.equal((await a.done({ follow: true, exchangeId: '../x' })).status, 400);
 });

@@ -52,7 +52,7 @@ def test_words_answer_and_note_of_a_writer_account_with_every_live_switch(engine
         xid = str(uuid.uuid4())
         r = post("words", xid, text=text)
         assert (r.status_code, r.json()["queued"]) == (200, False), r.text
-        r = post("answer", xid, text=text, history=[])
+        r = post("answer", xid, text=text, talk=[])
         events = [json.loads(line[6:]) for line in r.text.split("\n") if line.startswith("data: ")]
         assert [e["reply"] for e in events if e["type"] == "diary"] == [ANSWER], events
         r = post("summary", xid, answer=ANSWER)
@@ -87,7 +87,8 @@ def test_words_answer_and_note_of_a_writer_account_with_every_live_switch(engine
         if told[i].status_code == 200:
             assert text.count(f"at once {i}") == 1, said
         else:
-            assert told[i].status_code in (202, 503), said
+            # 401: only a few signatures are checked at once (tenant_assertion); the app signs anew and comes again
+            assert told[i].status_code in (202, 401, 503), said
             again = post("words", many[i], text=f"at once {i}")
             assert again.status_code == 200, (said, again.text)
     text = file()

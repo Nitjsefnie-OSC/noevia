@@ -739,41 +739,99 @@ class CorpusStore:
         return any(e.kind == "exchange" and e.payload.get("xid") == xid for e in self.journal.unapplied(limit=-1))
 
     @serialized
-    def save_words(self, xid: str, day: date, text: str, now: Optional[datetime] = None) -> dict:
+    def save_words(self, xid: str, day: date, text: str, now: Optional[datetime] = None) -> Optional[dict]:
         """The person's message as an entry without a note yet: {"queued", "hash", "day"}. `queued`: it is safe in the
-        journal and goes into the file once the storage takes it (`hash` is None then). Written once per xid,
-        however often it is asked and also when the storage is away: day and time are those of the first time.
-        Raises when nothing was kept."""
+        journal and goes into the file once the storage takes it (`hash` is None then). Day and time are those of the
+        first time. An id the journal has once written is never written again: where the entry stands now is looked up
+        (the person may have moved it), and None says that it is gone. "Not queued" is said only of an entry that was
+        just read in its file. Raises when nothing was kept, or when that cannot be told."""
         first = self.journal.exchange_day(xid)
         day = date.fromisoformat(first) if first else day
         path = self.document_path(day)
 
-        def read() -> Optional[str]:
+        def standing() -> Optional[dict]:
+            current = self.backend.get_text(path)[0]
+            if current is not None and fmt.has_marker(current, xid):
+                return {"queued": False, "hash": fmt.exchange_hash(current, xid), "day": day.isoformat()}
+            return None
+
+        def seen() -> Optional[dict]:
             try:
-                return self.backend.get_text(path)[0]
+                return standing()
             except Exception as exc:  # noqa: BLE001 - away: the journal keeps the words
                 log.warning("the day's file cannot be read (%s)", type(exc).__name__)
                 return None
 
-        current = read()
-        if current is None or not fmt.has_marker(current, xid):
-            if not self._waiting(xid):
-                try:
-                    # Written on another day than the one it belongs to: the entry says when.
-                    when = now or datetime.now()
-                    added = "" if when.date() == day else f"Added {when.strftime('%B')} {when.day}, {when.year}"
-                    self.log_exchange(day=day, sub_header=added, me_text=text, claude_text="", now=now, xid=xid, words_only=True)
-                except native_write.NativeWriteUnavailable:
-                    if not self._waiting(xid):
-                        raise
-            if self._waiting(xid):
-                self.apply_pending(force=True)  # a person waits: not only when the pause after an outage is over
-            current = read()
-        if current is not None and fmt.has_marker(current, xid):
-            return {"queued": False, "hash": fmt.exchange_hash(current, xid), "day": day.isoformat()}
+        state = self.journal.exchange_state(xid)
+        if state == "written":
+            errors: list = []
+            try:
+                here = standing()
+            except Exception as exc:  # noqa: BLE001
+                here, errors = None, [exc]
+            if here:
+                return here
+            found = self._find_document_with_xid(xid, day.strftime("%Y-%m"), errors)
+            if found:
+                return {"queued": False, "hash": fmt.exchange_hash(self.backend.get_text(found[0])[0], xid), "day": day.isoformat()}
+            if errors:
+                raise CorpusError("The Diary could not be searched") from errors[0]
+            return None
+        if state != "waiting":
+            here = seen()  # written by a journal that is no longer there
+            if here:
+                return here
+            try:
+                # Written on another day than the one it belongs to: the entry says when.
+                when = now or datetime.now()
+                added = "" if when.date() == day else f"Added {when.strftime('%B')} {when.day}, {when.year}"
+                self.log_exchange(day=day, sub_header=added, me_text=text, claude_text="", now=now, xid=xid, words_only=True)
+            except native_write.NativeWriteUnavailable:
+                if not self._waiting(xid):
+                    raise
+        if self._waiting(xid):
+            self.apply_pending(force=True)  # a person waits: not only when the pause after an outage is over
+        here = seen()
+        if here:
+            return here
         if self._waiting(xid):
             return {"queued": True, "hash": None, "day": day.isoformat()}
         raise CorpusError("The entry could not be saved")
+
+    def words_now(self, xids: List[str], day: date) -> Dict[str, Optional[str]]:
+        """The words of entries of one day as they stand in the Diary now, unescaped: {xid: words, or None when the
+        entry is certainly gone}. An xid that is missing here could not be told (it still waits, or the storage is
+        away). Reads only, so nothing that writes, however long, is waited for."""
+        out: Dict[str, Optional[str]] = {}
+        left = [x for x in dict.fromkeys(xids) if not self._waiting(x)]
+        for xid in list(left):
+            edit = self.journal.unapplied_exchange_edit(xid)
+            if edit is not None and not edit.payload.get("note_only"):
+                out[xid] = edit.payload.get("new_me") or ""
+                left.remove(xid)
+
+        def look(texts) -> None:
+            for text in texts:
+                for xid in list(left):
+                    if text and fmt.has_marker(text, xid):
+                        block = fmt.exchange_text(text, xid)
+                        if block is not None:
+                            out[xid] = fmt.unescape_entry_text(fmt.split_exchange(block)[0])
+                        left.remove(xid)
+
+        errors: list = []
+        paths = [self.document_path(day)]
+        texts = self._read_many(paths) if left else []
+        look([t for t in texts if not isinstance(t, Exception)])
+        if left:  # moved within the month, or gone
+            errors += [t for t in texts if isinstance(t, Exception)]
+            rest = [path for path, _ in self._documents_for_month(day.strftime("%Y-%m"), errors) if path not in paths]
+            texts = self._read_many(rest)
+            errors += [t for t in texts if isinstance(t, Exception)]
+            look([t for t in texts if not isinstance(t, Exception)])
+        if not errors:
+            out.update({xid: None for xid in left})
+        return out
 
     @serialized
     def summary_place(self, xid: str, month: str) -> Optional[dict]:

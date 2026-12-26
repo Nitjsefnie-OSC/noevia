@@ -187,6 +187,16 @@ class Journal:
         return None
 
     @synchronized
+    def exchange_state(self, xid: str) -> Optional[str]:
+        """What became of an exchange: "waiting" for the storage, "written" once into the corpus, "set aside" (never
+        written), or None when this journal never had it."""
+        needle = '%"xid": ' + json.dumps(xid).replace("%", "") + "%"
+        found = {"waiting" if not row["applied"] else "set aside" if (row["last_error"] or "").startswith("quarantined:") else "written"
+                 for row in self._conn.execute("SELECT payload, applied, last_error FROM journal WHERE kind='exchange' AND payload LIKE ?", (needle,))
+                 if json.loads(row["payload"]).get("xid") == xid}
+        return next((state for state in ("waiting", "written", "set aside") if state in found), None)
+
+    @synchronized
     def unapplied_exchange_edit(self, xid: str) -> Optional[JournalEntry]:
         """Newest unapplied exchange_edit journal entry for xid, if any.
 

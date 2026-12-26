@@ -82,6 +82,7 @@ class Service:
 
     def __init__(self, base):
         self.base = base.rstrip("/")
+        self.talk = []
 
     def _post(self, path, body):
         headers = {"Content-Type": "application/json"}
@@ -93,7 +94,7 @@ class Service:
         own = {"id": str(uuid.uuid4()), "entryDay": now.date().isoformat(), "entryTime": now.isoformat()}
         json.load(self._post("/api/entries/words", {**own, "text": text}))
         said = {"answer": "", "note": None, "first": None, "failed": None}
-        for event in events(self._post("/api/entries/answer", {**own, "text": text, "history": history[-16:]})):
+        for event in events(self._post("/api/entries/answer", {**own, "text": text, "talk": self.talk[-8:]})):
             if event["type"] in ("delta", "answer"):
                 said["first"] = said["first"] or time.monotonic()
             if event["type"] == "diary":
@@ -101,6 +102,7 @@ class Service:
             elif event["type"] == "error":
                 said["failed"] = event.get("reason") or event.get("code") or "error"
         if said["answer"]:
+            self.talk.append({"id": own["id"], "day": own["entryDay"], "user": text, "assistant": said["answer"]})
             said["note"] = json.load(self._post("/api/entries/summary", {**own, "answer": said["answer"]}))["text"]
         return said
 

@@ -1332,7 +1332,9 @@ def _reindex_dirty(st: AppState) -> None:
         drain_index_outbox(st.store.backend, st.journal)
         # R9 (DIARY_RUST_INDEX=on; off by default): a writer tenant's re-index runs in the Rust
         # process under these same locks; anything short of its complete reply re-indexes here.
-        if rust_index.reindex_dirty(st, getattr(st, "tenant_id", None)):
+        # Not for an account that talks with its Diary: there the lock would be held while the engine makes the
+        # vectors, and the person's next words would wait behind it. The loop below embeds without the lock.
+        if (getattr(st, "tenant_id", None) or "").lower() not in _talking and rust_index.reindex_dirty(st, getattr(st, "tenant_id", None)):
             return
         documents = st.journal.dirty_documents()
         # R9 (DIARY_RUST_INDEX=shadow; off by default: None): the Rust process's plans for these
@@ -1553,10 +1555,36 @@ def _talk_fields(body, text_key: str):
         return _talk_refusal(400, "invalid", "id must be a lowercase UUID v4")
     if not isinstance(text, str) or not text.strip():
         return _talk_refusal(400, "invalid", f"{text_key} is required")
+    if re.search("[\ud800-\udfff]", text):
+        return _talk_refusal(400, "invalid", f"{text_key} holds half a character")
     if len(text) > TALK_TEXT_MAX:
         return _talk_refusal(413, "tooLong", f"{text_key} is too long", max=TALK_TEXT_MAX)
     now, day = entry_target(body)
     return xid, text, now, day
+
+
+# Accounts that talk with their Diary (this process). Their index work never holds the writer lock while it waits for
+# the model engine: the person's words go first (_reindex_dirty).
+_talking: set = set()
+
+
+def _talk_state(request: Request, **kw) -> AppState:
+    _talking.add((request.headers.get("X-Cowork-User-ID", "") or os.environ.get("DIARY_LEGACY_USER_ID", "")).lower())
+    return _tenant_state(request, **kw)
+
+
+def _talk_busy() -> JSONResponse:
+    """Something else wrote for this account the whole time. Nothing was done; the same request may come again."""
+    return _talk_refusal(503, "busy", "The Diary is busy with this account; nothing was done yet.")
+
+
+@app.get("/api/entries/words")
+def api_entries_words_known(request: Request) -> JSONResponse:
+    """Does this service save a message before it asks the model (words, answer, summary)? Asked here and not in
+    /api/health, which the Rust process may answer; an older service has no such address (404 or 405)."""
+    if not check_auth(request):
+        return JSONResponse({"error": "unauthorized"}, status_code=401)
+    return JSONResponse({"words_first": 1})
 
 
 @app.post("/api/entries/words")
@@ -1568,12 +1596,16 @@ def api_entries_words(body: dict, request: Request) -> JSONResponse:
     if isinstance(fields, JSONResponse):
         return fields
     xid, text, now, day = fields
-    st = _tenant_state(request)
     try:
+        st = _talk_state(request)
         saved = st.store.save_words(xid, day, text, now=now)
+    except tenant_writer.WriterBusy:
+        return _talk_busy()
     except (CorpusError, NativeWriteUnavailable, OSError) as exc:
         log.error("words not saved: %s", describe_failure(exc))
         return _talk_refusal(503, "storageAway", "The Diary's storage did not take the words; nothing was saved.")
+    if saved is None:
+        return _talk_refusal(410, "entryGone", "The entry was written before and is no longer in the Diary.")
     return JSONResponse({"ok": True, "xid": xid, **saved},
                         status_code=202 if saved["queued"] else 200)
 
@@ -1581,8 +1613,9 @@ def api_entries_words(body: dict, request: Request) -> JSONResponse:
 @app.post("/api/entries/answer")
 async def api_entries_answer(request: Request):
     """The companion's answer to a message whose words are saved already: an event stream, nothing written.
-    The caller's `history` is the conversation; this process's sessions are not read or changed. A caller
-    that goes away ends the model call."""
+    `talk` is the conversation so far, [{"id", "day", "user", "assistant"}], of this day or the evening before it: what the person said is taken from the Diary as it
+    stands now, and an exchange whose entry is gone is left out, words and answer. This process's sessions are not read
+    or changed. A caller that goes away ends the model call."""
     if not check_auth(request):
         return JSONResponse({"error": "unauthorized"}, status_code=401)
     try:
@@ -1596,9 +1629,10 @@ async def api_entries_answer(request: Request):
         return fields
     xid, text, _, day = fields
     tenant_id = request.headers.get("X-Cowork-User-ID", "legacy")
-    history = _replayable_history(body.get("history") if isinstance(body.get("history"), list) else [])
+    so_far = [t for t in (body.get("talk") if isinstance(body.get("talk"), list) else []) if isinstance(t, dict)
+              and isinstance(t.get("id"), str) and isinstance(t.get("user"), str) and isinstance(t.get("assistant"), str)][-8:]
     extra = optional_reference(body)
-    st = await run_in_threadpool(_tenant_state, request, recover=False)
+    st = await run_in_threadpool(_talk_state, request, recover=False)
     left = threading.Event()
 
     def work(emit):
@@ -1607,20 +1641,32 @@ async def api_entries_answer(request: Request):
                 raise CallerLeft()
             emit(event)
 
-        _recover_state(st)
         told({"type": "status", "text": "Reading diary entries and memory…"})
-        _reindex_dirty(st)
-        # The words may have been corrected since they were sent: the model is asked with what stands in the file now.
-        # Words that still wait for the storage, or a storage that is away: with what was sent.
-        corrected = None
         try:
-            place = st.store.summary_place(xid, f"{day.year:04d}-{day.month:02d}")
-            if place is None:
-                raise EntryGone()
-            if place["me"].strip() != fmt.escape_entry_text(text).strip():
-                corrected = fmt.unescape_entry_text(place["me"])
-        except (CorpusError, NativeWriteUnavailable, OSError) as exc:
-            log.warning("the entry could not be read before its answer: %s", describe_failure(exc))
+            _recover_state(st)
+            _reindex_dirty(st)
+        except tenant_writer.WriterBusy:
+            if getattr(st, "recovered", True) is not True:
+                raise
+            log.warning("the index was not brought up to date before an answer: the account is busy")
+        # The words may have been corrected since they were sent, entries deleted: what stands in the Diary now counts.
+        # What cannot be told (still waiting for the storage, or the storage is away) is taken as it was sent.
+        try:
+            evening = day - timedelta(days=1)
+            before = [t["id"] for t in so_far if t.get("day") == evening.isoformat()]
+            now = st.store.words_now([xid] + [t["id"] for t in so_far if t["id"] not in before], day)
+            if before:
+                now.update(st.store.words_now(before, evening))
+        except Exception as exc:  # noqa: BLE001 - the answer's own reads say what is wrong
+            log.warning("the talk could not be compared with the Diary: %s", describe_failure(exc))
+            now = {}
+        if xid in now and now[xid] is None:
+            raise EntryGone()
+        words = now.get(xid)
+        corrected = words if words and words.strip() != text.strip() else None
+        history = _replayable_history([m for t in so_far if now.get(t["id"], t["user"]) is not None
+                                       for m in ({"role": "user", "content": now.get(t["id"]) or t["user"]},
+                                                 {"role": "assistant", "content": t["assistant"]})])
         own = OWN_SYSTEM_PROMPT.set(st.talk_prompt)
         try:
             visible, truncated, _, _ = _companion_answer(st, (corrected or text).strip(), history, tenant_id, day, extra, told, None, talk=True)
@@ -1643,8 +1689,8 @@ def api_entries_summary(body: dict, request: Request) -> JSONResponse:
     xid, answer, _, day = fields
     base_hash = body.get("hash") if isinstance(body.get("hash"), str) else None
     month = f"{day.year:04d}-{day.month:02d}"
-    st = _tenant_state(request)
     try:
+        st = _talk_state(request)
         place = st.store.summary_place(xid, month)
         if place is None:
             return _talk_refusal(410, "entryGone", "The entry is no longer in the Diary.")
@@ -1653,6 +1699,8 @@ def api_entries_summary(body: dict, request: Request) -> JSONResponse:
             place = st.store.add_summary(xid, note, month, base_hash)
             if place is None:
                 return _talk_refusal(410, "entryGone", "The entry is no longer in the Diary.")
+    except tenant_writer.WriterBusy:
+        return _talk_busy()
     except (CorpusError, NativeWriteUnavailable, OSError) as exc:
         log.error("summary not saved: %s", describe_failure(exc))
         return _talk_refusal(503, "storageAway", "The Diary's storage did not take the summary.")
@@ -2123,8 +2171,6 @@ def api_health(request: Request) -> JSONResponse:
     payload: dict = {
         "ok": True,
         "auth_required": bool(get_state().auth_token),
-        # This service saves a message before it asks the model (/api/entries/words, answer, summary).
-        "words_first": 1,
     }
     payload.update(_health_model())
     if has_tenant:
@@ -2463,7 +2509,7 @@ WRITE_ENTRY_POINTS = {
 # Write nothing of a tenant's own, beyond what every tenant request may do: build its state (the
 # #2378 construction write, hold; a fresh activation, exempt) and recover it (hold).
 READ_ENTRY_POINTS = {
-    ("GET", "/api/health"), ("GET", "/api/day"), ("GET", "/api/months"), ("GET", "/api/files"),
+    ("GET", "/api/health"), ("GET", "/api/entries/words"), ("GET", "/api/day"), ("GET", "/api/months"), ("GET", "/api/files"),
     ("POST", "/api/file"), ("GET", "/api/storage-status"), ("GET", "/api/workspace-trash"),
     ("GET", "/api/workspace-export"), ("GET", "/api/external-sources"), ("GET", "/api/internal/embedding"),
     ("POST", "/api/local-exchange"),  # an in-memory corpus and index only

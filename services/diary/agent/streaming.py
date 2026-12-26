@@ -9,6 +9,7 @@ from fastapi.responses import StreamingResponse
 from .deadline import ExchangeTimeout
 from .llm import EMPTY_ANSWER_TEXT, LENGTH_CAP_TEXT, EmptyAnswerError, LengthCapError
 from .retrieval import SEARCH_UNAVAILABLE_TEXT, SearchUnavailable
+from .tenant_writer import WriterBusy
 from .temporal_native import TemporalUnavailable, UNAVAILABLE_TEXT as TEMPORAL_UNAVAILABLE_TEXT
 
 log = logging.getLogger("diary.streaming")
@@ -64,6 +65,8 @@ def exchange_stream(work, on_closed=None):
             log.info("Diary answer ended: the caller left")
         except EntryGone:
             emit({"type": "error", "code": "entryGone", "saved": False, "text": "The entry is no longer in the Diary."})
+        except WriterBusy:
+            emit({"type": "error", "code": "busy", "saved": False, "text": "The Diary is busy with this account."})
         except TemporalUnavailable:
             emit({"type": "error", "code": "contextUnavailable", "saved": False,
                   "text": TEMPORAL_UNAVAILABLE_TEXT})

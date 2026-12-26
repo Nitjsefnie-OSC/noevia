@@ -300,10 +300,17 @@ def exchange_text(text: Optional[str], xid: str) -> Optional[str]:
 
 
 def unescape_entry_text(text: str) -> str:
-    """The text as it was typed, from the text as it stands in the file (what escape_entry_text put there)."""
-    lines = text.replace("<\\!--", "<!--").split("\n")
-    lines[1:] = [re.sub(r"^\\(?=#{1,6}(?:[ \t\r]|$))", "", line) for line in lines[1:]]
-    return "\n".join(re.sub(r"^\\\*\\\*(?=(?:Me|Assistant|Claude):\*\*)", "**", line) for line in lines)
+    """The text as it was typed, from the text as it stands in the file (what escape_entry_text put there). Lines are
+    split exactly as there, at every separator str.splitlines() knows."""
+    out = []
+    for i, line in enumerate(text.replace("<\\!--", "<!--").splitlines(keepends=True)):
+        body = line.rstrip(_LINE_BREAK_CHARS)
+        if i and body.startswith("\\") and _HEADING_LINE_RE.match(body[1:]):
+            line = line[1:]
+        elif body.startswith("\\*\\*") and _ROLE_LINE_RE.match("**" + body[4:]):
+            line = "**" + line[4:]
+        out.append(line)
+    return "".join(out)
 
 
 def split_exchange(block: str) -> Tuple[str, str]:
