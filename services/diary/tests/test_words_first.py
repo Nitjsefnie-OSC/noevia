@@ -299,6 +299,27 @@ def test_a_note_that_fails_leaves_the_entry_as_it_is_and_can_be_made_later(diary
     assert "the words" in diary.file() and diary.file().count("<!-- xid:") == 1
 
 
+def test_a_short_answer_always_ends_with_a_note_also_when_the_model_only_repeats_it(diary, model):
+    for size, status, asked in ((14, 200, 2), (80, 200, 2), (300, 200, 2), (301, 502, 2), (2000, 502, 2)):
+        short = ("Rest is no debt. " * 200)[:size - 1] + "."
+        xid, _ = diary.words("the words")
+        model.asked.clear()
+        model.note = short
+        r = diary.summary(xid, answer=short)
+        assert (r.status_code, r.json().get("text"), model.kinds()) == (status, short if status == 200 else None, ["note"] * asked), size
+        assert "word for word" not in model.asked[0][1][-1]["content"] and "word for word" in model.asked[1][1][-1]["content"]
+    # Close to the answer, but not its words: taken at once, however long the answer is.
+    for answer in (ANSWER, ANSWER * 6):
+        xid, _ = diary.words("the words")
+        model.asked.clear()
+        model.note = answer[:-1] + ", he thinks."
+        assert (diary.summary(xid, answer=answer).status_code, model.kinds()) == (200, ["note"])
+    # The hint helps: the second text is the note.
+    xid, _ = diary.words("the words")
+    model.note = lambda body: NOTE if "word for word" in body["messages"][-1]["content"] else ANSWER * 6
+    assert diary.summary(xid, answer=ANSWER * 6).json()["text"] == NOTE
+
+
 def test_the_whole_answer_stands_in_no_file_and_no_log_of_this_service(diary, model, tmp_path, caplog, capfd):
     """It is kept with the exchange (core/server/diary-talk.cjs), never here: finished, cut short, failed, left, and with
     a note that failed in every way and was made again."""
