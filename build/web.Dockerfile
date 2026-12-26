@@ -133,7 +133,7 @@ RUN set -e; set -a; . ./release-refs; set +a; export STAMP_VERSION="$NOEVIA_SHA"
       node -e 'const fs=require("fs"),path=require("path"),{spawnSync}=require("child_process"),{pathToFileURL}=require("url");\
 const rep="/tmp/noevia-count-reporter.mjs",sum="/tmp/noevia-test-summary.json";\
 fs.writeFileSync(rep,"export default async function*(src){const files=new Set();let c={tests:0,passed:0,failed:0,skipped:0,cancelled:0,todo:0};\
-for await(const e of src){const f=e.data&&e.data.file;if(f&&(e.type===\"test:start\"||e.type===\"test:pass\"||e.type===\"test:fail\"))files.add(f);\
+for await(const e of src){const f=e.data&&e.data.file;if(f&&(e.type===\"test:summary\"||(e.type===\"test:pass\"&&e.data.name===f)))files.add(f);\
 if(e.type===\"test:summary\"&&!f&&e.data&&e.data.counts)c=e.data.counts;}\
 yield JSON.stringify({files:[...files].sort(),counts:c})+\"\\n\";}\n");\
 const listDir=(d)=>fs.readdirSync(d).filter((f)=>f.endsWith(".test.cjs")).sort().map((f)=>path.resolve(d,f));\
