@@ -1097,7 +1097,8 @@ class CorpusStore:
                 except Exception:  # noqa: BLE001 - the scan reads it again and says what is wrong
                     return None
                 if text and fmt.has_marker(text, xid):
-                    return path, day, text
+                    # A month's file belongs to the first of it, as the scan says too (_documents_for_month).
+                    return path, day.replace(day=1) if path == self.month_path(day) else day, text
         return None
 
     def _apply_exchange_edit(self, entry: JournalEntry) -> None:

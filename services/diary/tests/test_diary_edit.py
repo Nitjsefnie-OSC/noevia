@@ -197,6 +197,17 @@ def test_apply_exchange_edit_survives_transient_list_dir_failure(tmp_path):
     assert "**Me:** queued" in text
 
 
+@pytest.mark.parametrize("layout, owner", [("monthly", "2026-09-01"), ("daily", "2026-09-17")])
+def test_an_edit_names_the_day_its_document_belongs_to(tmp_path, layout, owner):
+    """The short way to an entry and the scan of the month say the same: a month's file belongs to the first of it."""
+    st = _store(tmp_path, layout=layout)
+    xid = st.log_exchange(date(2026, 9, 17), "t", "original", "reply", now=datetime(2026, 9, 17, 9, 0))
+    short = st.edit_exchange(xid, "one", "r", month="2026-09")
+    st._where_it_was = lambda *a: None
+    scanned = st.edit_exchange(xid, "two", "r", month="2026-09")
+    assert short[:2] == scanned[:2] and short[1] == owner
+
+
 def test_edit_exchange_surfaces_clean_storage_error_not_a_crash(tmp_path):
     """edit_exchange's synchronous apply_pending call must not blow up with the
     _documents_for_month NameError; it should raise a plain CorpusError so the
