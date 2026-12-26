@@ -256,6 +256,7 @@ class CorpusStore:
         # D5: the tenant writer lock (shared with the Rust process for a writer tenant), then the
         # store's RLock. app.py sets .tenant on tenant states.
         self._write_lock = tenant_writer.TenantWriteLock()
+        self._seen_in: Dict[str, date] = {}  # entries, by the day they were last found on
         self._corpus_write_impl = native_write.implementation()
         self.closed = False
         self.cfg = cfg
@@ -843,12 +844,12 @@ class CorpusStore:
             if self.is_waiting(xid) or self.journal.unapplied_exchange_edit(xid) is not None:
                 raise CorpusError("The entry still waits for the storage")
         errors: list = []
-        found = self._find_document_with_xid(xid, month, errors)
+        found = self._find_with_text(xid, month, errors)
         if found is None:
             if errors:
                 raise CorpusError("The Diary could not be searched") from errors[0]
             return None
-        current, _ = self.backend.get_text(found[0])
+        current = found[2]
         block = fmt.exchange_text(current, xid)
         if block is None:
             raise CorpusError("The entry is malformed")
@@ -961,10 +962,14 @@ class CorpusStore:
         """
         if month is not None and not MONTH_ID_RE.fullmatch(month):
             raise ValueError("month must be YYYY-MM")
-        found = self._find_document_with_xid(xid, month)
+        found = self._find_with_text(xid, month)
         if found is None:
             raise CorpusError(f"no corpus document contains exchange {xid}")
-        original, _ = self.backend.get_text(found[0])
+        base = base_hash.strip().lower() if base_hash is not None else None
+        if base is not None and fmt.exchange_hash(found[2], xid) != base:
+            # The entry stands in more than one document, and the one he has before him is another: that one is meant.
+            found = self._find_with_text(xid, month or found[1].strftime("%Y-%m"), fits=base) or found
+        original = found[2]
         if self._corpus_write_impl == "rust":
             inspected = native_write.transform("inspect_edit", current=original, xid=xid,
                                                new_me=new_me, new_assistant=new_claude)
@@ -1008,6 +1013,9 @@ class CorpusStore:
         payload = {"xid": xid, "new_me": new_me, "new_claude": new_claude}
         if month:
             payload["month"] = month
+        if base is not None:
+            # The very document whose text was compared: if it cannot be read in a moment, no other copy is written instead.
+            payload.update(document=found[0], base=base)
         jid = self.journal.enqueue("exchange_edit", payload)
         self.apply_pending()
         if self.journal.is_quarantined(jid):
@@ -1015,7 +1023,7 @@ class CorpusStore:
             raise CorpusError("The entry cannot be edited safely: malformed or missing block")
         if not self.journal.is_saved(jid):
             raise CorpusError("Correction is queued but could not be saved yet. It will retry when storage is available.")
-        path, day = found
+        path, day = found[:2]
         return path, day.isoformat(), edited_hash
 
     def _documents_for_month(
@@ -1029,12 +1037,24 @@ class CorpusStore:
     def _find_document_with_xid(
         self, xid: str, month: Optional[str] = None, errors: Optional[list] = None
     ) -> Optional[Tuple[str, date]]:
-        """Newest-first scan for the document containing an exchange marker.
+        found = self._find_with_text(xid, month, errors)
+        return found and found[:2]
+
+    def _find_with_text(
+        self, xid: str, month: Optional[str] = None, errors: Optional[list] = None, fits: Optional[str] = None
+    ) -> Optional[Tuple[str, date, str]]:
+        """The document containing an exchange marker, and its text as it was just read: where the entry was last,
+        else a newest-first scan. `fits`: only the copy with this hash, looked for in all of the month.
 
         Edits overwhelmingly target recent entries, so months are walked in
         reverse; without a month hint this remains O(months) GETs — acceptable
-        for an explicit, human-initiated action. Returns (path, owning day).
+        for an explicit, human-initiated action. Returns (path, owning day, text).
         """
+        if fits is None:
+            here = self._where_it_was(xid, month)
+            if here is not None:
+                return here
+            self._seen_in.pop(xid, None)
         if month:
             candidates = self._documents_for_month(month, errors)
         else:
@@ -1051,21 +1071,50 @@ class CorpusStore:
                     errors.append(exc)
                 continue
             if text and fmt.has_marker(text, xid):
-                return path, day
+                if fits is not None and fmt.exchange_hash(text, xid) != fits:
+                    continue
+                self._seen_in[xid] = day
+                while len(self._seen_in) > 500:
+                    self._seen_in.pop(next(iter(self._seen_in)))
+                return path, day, text
+        return None
+
+    def _where_it_was(self, xid: str, month: Optional[str]) -> Optional[Tuple[str, date, str]]:
+        """The entry in the documents of the day it was written for, or was last seen on: two or three reads instead of a
+        whole month. In the order in which all of the Diary reads a day (his own page of it first), for an entry may stand
+        in two of them. None when it isn't there (moved, deleted) or that cannot be told; then the whole month says."""
+        written = self.journal.exchange_day(xid)
+        days = [date.fromisoformat(written)] if written else []
+        if xid in self._seen_in:
+            days.append(self._seen_in[xid])
+        for day in dict.fromkeys(days):
+            if month and day.strftime("%Y-%m") != month:
+                continue
+            for path in dict.fromkeys((self.editor_path(day), self.daily_path(day), self.month_path(day))):
+                try:
+                    text, _ = self.backend.get_text(path)
+                except Exception:  # noqa: BLE001 - the scan reads it again and says what is wrong
+                    return None
+                if text and fmt.has_marker(text, xid):
+                    # A month's file belongs to the first of it, as the scan says too (_documents_for_month).
+                    return path, day.replace(day=1) if path == self.month_path(day) else day, text
         return None
 
     def _apply_exchange_edit(self, entry: JournalEntry) -> None:
         p = entry.payload
         xid = p["xid"]
         scan_errors: list = []
-        found = self._find_document_with_xid(xid, p.get("month"), scan_errors)
+        if p.get("document") and fmt.has_marker(self.backend.get_text(p["document"])[0] or "", xid):
+            found = p["document"], None  # an entry may stand in two; this one was meant
+        else:  # it was moved while the edit waited: then only the text he had before him is meant
+            found = self._find_with_text(xid, p.get("month"), scan_errors, fits=p.get("base"))
         if found is None:
             if scan_errors:  # storage trouble during the scan: may succeed later
                 raise CorpusError(
                     f"no corpus document contains exchange {xid} (scan incomplete)"
                 ) from scan_errors[0]
             raise PermanentApplyError(f"no corpus document contains exchange {xid}")
-        target, day = found
+        target = found[0]
         self.journal.mark_dirty(target)
 
         def mutate(current: Optional[str]) -> Tuple[Optional[str], bool]:

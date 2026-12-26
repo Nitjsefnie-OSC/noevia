@@ -179,7 +179,9 @@ def test_apply_exchange_edit_survives_transient_list_dir_failure(tmp_path):
         calls["n"] += 1
         raise StorageUnavailable("WebDAV blip")
 
-    st.backend.list_dir = flaky_list_dir
+    # All of the storage is away: with only the listing gone the entry is read where it was written, and nothing fails.
+    real_get_text = st.backend.get_text
+    st.backend.list_dir = st.backend.get_text = flaky_list_dir
     jid = st.journal.enqueue("exchange_edit", {"xid": xid, "new_me": "queued", "new_claude": "r", "month": "2026-09"})
     applied = st.apply_pending(force=True)
     assert applied == 0
@@ -189,10 +191,21 @@ def test_apply_exchange_edit_survives_transient_list_dir_failure(tmp_path):
     assert st._transient_until > 0  # cooldown engaged like any other transient failure
 
     # Restore storage and confirm the entry still applies cleanly afterwards.
-    st.backend.list_dir = real_list_dir
+    st.backend.list_dir, st.backend.get_text = real_list_dir, real_get_text
     st.apply_pending(force=True)
     text, _ = st.read_month(DAY)
     assert "**Me:** queued" in text
+
+
+@pytest.mark.parametrize("layout, owner", [("monthly", "2026-09-01"), ("daily", "2026-09-17")])
+def test_an_edit_names_the_day_its_document_belongs_to(tmp_path, layout, owner):
+    """The short way to an entry and the scan of the month say the same: a month's file belongs to the first of it."""
+    st = _store(tmp_path, layout=layout)
+    xid = st.log_exchange(date(2026, 9, 17), "t", "original", "reply", now=datetime(2026, 9, 17, 9, 0))
+    short = st.edit_exchange(xid, "one", "r", month="2026-09")
+    st._where_it_was = lambda *a: None
+    scanned = st.edit_exchange(xid, "two", "r", month="2026-09")
+    assert short[:2] == scanned[:2] and short[1] == owner
 
 
 def test_edit_exchange_surfaces_clean_storage_error_not_a_crash(tmp_path):
@@ -205,9 +218,12 @@ def test_edit_exchange_surfaces_clean_storage_error_not_a_crash(tmp_path):
     def flaky_list_dir(path):
         raise StorageUnavailable("WebDAV blip")
 
-    st.backend.list_dir = flaky_list_dir
+    real_get_text = st.backend.get_text
+    st.backend.list_dir = st.backend.get_text = flaky_list_dir
     with pytest.raises(CorpusError):
         st.edit_exchange(xid, "edited", "r", month="2026-09")
+    st.backend.get_text = real_get_text  # only the listing is gone: the entry is read where it was written
+    assert st.edit_exchange(xid, "edited", "r", month="2026-09")[1] == DAY.isoformat()
     # The pre-check fails fast (by design, before anything is enqueued) — the
     # key regression is that this raises a clean CorpusError instead of an
     # unhandled NameError from the old buggy `errors` reference.

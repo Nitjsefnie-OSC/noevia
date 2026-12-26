@@ -1347,7 +1347,11 @@ def _reindex_dirty(st: AppState) -> None:
     _reindex_documents(st, True)
 
 
-def _reindex_documents(st: AppState, engine: bool) -> None:
+def _text_hash(text: Optional[str]) -> str:
+    return hashlib.sha256((text or "").encode("utf-8", "surrogatepass")).hexdigest()
+
+
+def _reindex_documents(st: AppState, engine: bool, only: Optional[str] = None) -> None:
     """Re-index the dirty documents. Each one is embedded WITHOUT the store write lock (the embedding
     model may be busy for minutes) and applied under it only if the document still holds the text
     that was embedded, as _reindex_today does (noevia-services#256). A document that changed
@@ -1355,7 +1359,9 @@ def _reindex_documents(st: AppState, engine: bool) -> None:
     A first pass applies the documents that need no new embedding (their chunks are all indexed
     already), so one document waiting on the engine does not keep the others out of search. A pass
     stops when the state is closed or its tenant deleted. Without `engine` nothing is embedded: what no longer stands
-    in the documents leaves the index, what is new stays marked for a later pass."""
+    in the documents leaves the index, what is new stays marked for a later pass. Such a pass goes
+    through a document once for each text of it: what is left to do then takes the engine. `only`: just this one, after
+    it was saved."""
     with st.store._write_lock:
         from .workspace_import import drain_index_outbox
         drain_index_outbox(st.store.backend, st.journal)
@@ -1368,10 +1374,18 @@ def _reindex_documents(st: AppState, engine: bool) -> None:
         documents = st.journal.dirty_documents()
         if not engine:  # nothing can be taken out for a document that was never indexed: it isn't read, however many wait
             holds = getattr(st.retrieval, "holds", lambda document: True)
-            documents = [document for document in documents if holds(document)]
+            documents = [document for document in documents if (only is None or document == only) and holds(document)]
         # R9 (DIARY_RUST_INDEX=shadow; off by default: None): the Rust process's plans for these
         # documents, compared with the plan Python applies.
         shadow = rust_index.shadow(st, getattr(st, "tenant_id", None), documents)
+    done = st.__dict__.setdefault("old_text_gone", {})
+    if not engine and only is None and done:
+        # Whoever changed it since (this process, the Rust half, a file put there directly): the text says it. Looked at side
+        # by side where the storage allows it; what cannot be read is left to the loop.
+        known = [document for document in documents if document in done]
+        same = {document for document, text in zip(known, st.store._read_many(known))
+                if not isinstance(text, Exception) and done[document] == _text_hash(text)}
+        documents = [document for document in documents if document not in same]
     needs_engine = []
     away = getattr(getattr(st, "llm_main", None), "away", None)
     for embed, batch in ((False, documents), (True, needs_engine)) if engine else (("later", documents),):
@@ -1397,6 +1411,9 @@ def _reindex_documents(st: AppState, engine: bool) -> None:
                     st.retrieval.apply_reindex(plan)
                     if not getattr(st.retrieval, "pending_embeddings", False):
                         st.journal.clear_dirty(document)
+                        done.pop(document, None)
+                    elif not engine:
+                        done[document] = _text_hash(text)
                 if embed is True and plan.pending and away is not None and away(vectors=True) is True:
                     log.warning("edit reindex pending: the engine for vectors went away")
                     return
@@ -1911,7 +1928,7 @@ def api_entries_edit(req: EditEntryRequest, request: Request) -> JSONResponse:
     except Exception as exc:  # noqa: BLE001 — persistent write conflict etc.
         log.exception("entry edit failed")
         return JSONResponse({"error": "edit failed"}, status_code=502)
-    _reindex_documents(st, False)  # the edit is saved: the old text leaves the search now, the new one follows by itself
+    _reindex_documents(st, False, path)  # the edit is saved: the old text leaves the search now, the new one follows by itself
     _index_later(st)
     return JSONResponse({"ok": True, "document": path, "day": day_iso, "hash": new_hash})
 
@@ -2568,7 +2585,7 @@ def workspace_file_save(body: dict, request: Request):
         raise HTTPException(401, "unauthorized")
     st = _tenant_state(request)
     result = file_write(st.store, body)
-    _reindex_documents(st, False)  # as after an edit: the page is saved, the vectors are made afterwards
+    _reindex_documents(st, False, st.store._join(result["path"]))  # as after an edit: the page is saved, the vectors are made afterwards
     _index_later(st)
     return result
 
