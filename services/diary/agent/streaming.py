@@ -37,7 +37,11 @@ class CallerLeft(Exception):
 
 
 class EntryGone(Exception):
-    """The entry an answer was asked for is no longer in the Diary."""
+    """The entry an answer was asked for is not in the Diary: deleted, or (`written` false) never written there."""
+
+    def __init__(self, written=True):
+        super().__init__()
+        self.written = written
 
 
 def exchange_stream(work, on_closed=None):
@@ -63,8 +67,9 @@ def exchange_stream(work, on_closed=None):
             emit({"type": "done"})
         except CallerLeft:
             log.info("Diary answer ended: the caller left")
-        except EntryGone:
-            emit({"type": "error", "code": "entryGone", "saved": False, "text": "The entry is no longer in the Diary."})
+        except EntryGone as exc:
+            emit({"type": "error", "code": "entryGone" if exc.written else "notSaved", "saved": False,
+                  "text": "The entry is no longer in the Diary." if exc.written else "The words were never written into the Diary."})
         except WriterBusy:
             emit({"type": "error", "code": "busy", "saved": False, "text": "The Diary is busy with this account."})
         except TemporalUnavailable:

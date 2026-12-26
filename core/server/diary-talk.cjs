@@ -48,6 +48,7 @@ const WORDS = {
   stopped: 'Stopped. The words are saved.',
   summaryFailed: 'The summary could not be made yet. Words and answer are kept.',
   entryGone: 'The entry is no longer in the Diary.',
+  notSaved: 'The words are not in the Diary. They are kept here and can be sent again.',
 };
 
 const refusal = (status, code, error) => Object.assign(new Error(error), { status, code });
@@ -226,7 +227,7 @@ function createDiaryTalk({ now = Date.now, setTimer = setTimeout, gaps = NOTE_GA
         if (event.type === 'status') { if (event.text === 'Generating companion response…') stage = 'model'; emit(job, { type: 'status', text: String(event.text || '').slice(0, 1000) }); }
         else if (event.type === 'delta' && typeof event.text === 'string') { row.content += event.text; emit(job, { type: 'delta', text: event.text }); if (now() - job.savedAt >= 500) save(job); }
         else if (event.type === 'diary' && typeof event.reply === 'string') whole = event;
-        else if (event.type === 'error') error = { code: ['entryGone', 'busy'].includes(event.code) ? event.code : event.code === 'contextUnavailable' || stage === 'context' ? 'contextFailed' : 'modelFailed', reason: relayableToken(event.reason) ? event.reason : undefined };
+        else if (event.type === 'error') error = { code: ['entryGone', 'notSaved', 'busy'].includes(event.code) ? event.code : event.code === 'contextUnavailable' || stage === 'context' ? 'contextFailed' : 'modelFailed', reason: relayableToken(event.reason) ? event.reason : undefined };
         else if (event.type === 'done') break;
       }
     } catch { error ??= { code: 'companionAway' }; } finally { clearTimeout(limit); }
@@ -235,6 +236,7 @@ function createDiaryTalk({ now = Date.now, setTimer = setTimeout, gaps = NOTE_GA
       error ??= { code: 'companionAway' };
       if (error.code === 'modelFailed' && !error.reason && job.diagnose) { try { if ((await job.diagnose())?.code === 'modelNotServed') error = { code: 'modelNotServed' }; } catch { /* the plain reason stands */ } }
       if (error.code === 'busy' && turn < BUSY_TRIES) { await pause(BUSY_GAP_MS); return answerIt(job, turn + 1); }
+      if (error.code === 'notSaved') row.words = { state: 'failed', code: 'notSaved' };
       return failed(error.code, error.reason);
     }
     // The service's last word is the answer, without the log line and without a note about its length.
@@ -256,6 +258,12 @@ function createDiaryTalk({ now = Date.now, setTimer = setTimeout, gaps = NOTE_GA
       if (row.words.state !== 'saved') row.words = { ...row.words, state: 'saved' };
       save(job);
       emit(job, { type: 'saved', part: 'summary', xid: row.id, text: body.text, edited: row.summary.edited });
+      return;
+    }
+    if (status === 409 && body?.code === 'notSaved') { // nothing to put it under until he sends the words again
+      row.words = { state: 'failed', code: 'notSaved' }; row.summary = { state: 'none' };
+      save(job);
+      emit(job, { type: 'words_failed', xid: row.id, code: 'notSaved', text: WORDS.notSaved });
       return;
     }
     const code = status === 410 ? 'entryGone' : 'summaryFailed';
@@ -281,12 +289,12 @@ function createDiaryTalk({ now = Date.now, setTimer = setTimeout, gaps = NOTE_GA
     let door = null;
     try {
       const row = readRow(file);
-      if (row?.save !== SAVE || row.answer?.state !== 'complete' || done(row)) return;
+      if (row?.save !== SAVE || row.answer?.state !== 'complete' || row.words?.state === 'failed' || done(row)) return;
       if (answering(dir)) return wait(dir, file, call, gaps[0] ?? 30_000);
       try { door = background(); } catch { return wait(dir, file, call, gaps[0] ?? 30_000); }
       const job = begin(dir, file, row, (route, body, o) => call(route, body, { ...o, ...(door?.signal ? { signal: door.signal } : {}) }), null, false);
       try { await note(job); } catch (e) { log(`[diary] an exchange stopped early (${e?.code || e?.name || 'error'})`); }
-      row.state = 'complete';
+      row.state = row.words.state === 'failed' ? 'failed' : 'complete';
       // Interrupted for the engine's maintenance: that was no try.
       if (door?.signal?.aborted && row.summary.state === 'failed') row.summary = { ...row.summary, tries: row.summary.tries - 1 };
       try { save(job); } finally { job.end(); letGo(job); }
@@ -304,7 +312,7 @@ function createDiaryTalk({ now = Date.now, setTimer = setTimeout, gaps = NOTE_GA
   async function makeNotes(dir, among, call, again = false) {
     for (const row of among) {
       const file = fileOf(dir, row.day, row.id);
-      if (row.answer?.state !== 'complete' || done(row) || waiting.has(file)) continue;
+      if (row.answer?.state !== 'complete' || row.words?.state === 'failed' || done(row) || waiting.has(file)) continue;
       const ms = dueIn(row);
       if (ms === 0) await retryNote(dir, file, call);
       else if (again && gaps[row.summary.tries - 1] !== undefined) wait(dir, file, call, ms);
@@ -316,10 +324,11 @@ function createDiaryTalk({ now = Date.now, setTimer = setTimeout, gaps = NOTE_GA
     const file = fileOf(dir, row.day, row.id);
     let status = 0;
     try { const r = await call('/api/entries/words', { ask: true, id: row.id, entryDay: row.day, entryTime: row.entryTime }, { signal: AbortSignal.timeout(ASK_MS) }); status = r.status; await r.body?.cancel?.(); } catch { /* not known */ }
-    if (live.has(file) || ![200, 410].includes(status)) return row;
+    if (live.has(file) || ![200, 409, 410].includes(status)) return row;
     const now = readRow(file);
     if (now?.words?.state !== 'queued') return now || row;
-    now.words = { state: 'saved', ...(status === 410 ? { code: 'entryGone' } : {}) };
+    now.words = status === 409 ? { state: 'failed', code: 'notSaved' } : { state: 'saved', ...(status === 410 ? { code: 'entryGone' } : {}) };
+    if (status === 409) now.state = 'failed';
     if (status === 410 && now.answer.state === 'complete') now.summary = { state: 'gone', code: 'entryGone' };
     atomicJson(file, now);
     return now;

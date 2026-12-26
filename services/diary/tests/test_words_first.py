@@ -387,7 +387,7 @@ def test_the_model_is_asked_with_the_words_as_they_stand_now(diary, model):
     asked = len(model.asked)
     assert [e.get("words") for e in diary.answer(other, xid) if e["type"] == "diary"] == [None]
     asked += 1
-    assert [e["code"] for e in diary.answer("never saved", str(uuid.uuid4())) if e["type"] == "error"] == ["entryGone"]
+    assert [e["code"] for e in diary.answer("never saved", str(uuid.uuid4())) if e["type"] == "error"] == ["notSaved"]
     assert len(model.asked) == asked
 
 
@@ -820,11 +820,35 @@ def test_an_index_run_after_a_restart_is_kept_aside_too(diary, monkeypatch):
     assert not appmod._index_aside(st), "a week after the last words the old way is back"
 
 
+def test_words_the_journal_set_aside_are_not_called_deleted_and_can_be_sent_again(diary, model, monkeypatch):
+    """The reviewer's G2 and G3: after failed tries the journal gives up on them. They were never in the Diary."""
+    diary.words("first")
+    now = {"entryTime": datetime.now(timezone.utc).astimezone().isoformat()}
+    with monkeypatch.context() as m:
+        m.setattr(diary.st.store.backend, "put", lambda *a, **k: (_ for _ in ()).throw(OSError("away")))
+        m.setattr(diary.st.store, "apply_pending", lambda *a, **k: 0)
+        xid, r = diary.words("never written")
+        assert r.status_code == 202
+    waiting = next(e for e in diary.st.journal.unapplied(limit=-1) if e.payload.get("xid") == xid)
+    diary.st.journal.quarantine(waiting.id, "quarantined: made up")
+    assert "never written" not in diary.file()
+    r = diary.client.post("/api/entries/words", json={"ask": True, "id": xid, **now})
+    assert (r.status_code, r.json()["code"]) == (409, "notSaved")
+    assert (diary.summary(xid).status_code, diary.summary(xid).json()["code"]) == (409, "notSaved")
+    assert [e["code"] for e in diary.answer("never written", xid) if e["type"] == "error"] == ["notSaved"] and model.asked == []
+    # The way back: the same id once more, and they stand there once, answered and summed up.
+    assert diary.words("never written", xid)[1].json()["queued"] is False and diary.file().count("never written") == 1
+    assert [e["reply"] for e in diary.answer("never written", xid) if e["type"] == "diary"] == [ANSWER]
+    assert diary.summary(xid).json()["text"] == NOTE
+    rewrite(diary, without(xid))
+    assert diary.words("never written", xid)[1].status_code == 410, "and now it is deleted, and stays so"
+
+
 def test_asking_for_words_writes_nothing(diary, monkeypatch):
     def ask(xid):
         r = diary.client.post("/api/entries/words", json={"ask": True, "id": xid, "entryTime": datetime.now(timezone.utc).astimezone().isoformat()})
         return r.status_code, r.json().get("code") or r.json().get("queued")
-    assert ask(str(uuid.uuid4())) == (410, "entryGone") and diary.st.journal.pending_count() == 0
+    assert ask(str(uuid.uuid4())) == (409, "notSaved") and diary.st.journal.pending_count() == 0
     xid, _ = diary.words("here")
     kept = diary.file()
     assert ask(xid) == (200, False)

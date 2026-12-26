@@ -73,6 +73,8 @@ test('#1428 an upload refused with a code is worded from the code', () => {
 test('#1428 the API keeps the server code on a failed request', () => {
   const api = fs.readFileSync(srcPath('api.ts'), 'utf8');
   assert.match(api, /async function failureFromResponse\(res: Response, fallback: string\)/);
-  assert.match(api, /failureWithCode\(typeof payload\?\.error === 'string' && payload\.error \? payload\.error : `\$\{fallback\}: \$\{res\.status\}`, payload\?\.code\)/);
+  // The server's message (only "invalid CSRF token" gets words of its own), and always its code with it.
+  assert.match(api, /: \(typeof payload\?\.error === 'string' && payload\.error \? payload\.error : `\$\{fallback\}: \$\{res\.status\}`\);/);
+  assert.match(api, /failureWithCode\(message, payload\?\.code\)/);
   assert.match(api, /if \(!res\.ok\) throw await failureFromResponse\(res, `POST \$\{url\} failed`\);/);
 });

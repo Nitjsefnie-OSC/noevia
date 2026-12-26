@@ -5,6 +5,7 @@ export const PT_BR: Catalogue = {
 
   // --- account/projects/diary i18n (issue #285) ---
   'account.changedElsewhere': "A conta mudou em outra aba. Recarregando.",
+  'api.reloadForCsrf': "Recarregue a página para continuar.",
   'account.signingInElsewhere': "Entrando em outra aba. Tente novamente em instantes.",
   'projects.modeCodeTask': "Tarefa",
   'projects.view.saved': "Salvo",

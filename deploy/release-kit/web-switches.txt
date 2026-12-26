@@ -126,3 +126,4 @@ NOEVIA_DIARY_PERSISTENT_GRANT ^1$ front
 NOEVIA_DIARY_BACKGROUND_JOBS ^(proven|block)$ front
 # The Diary as a conversation (words first, then the answer, then a summary). Off = the Diary as before.
 NOEVIA_DIARY_TALK ^1$ core
+NOEVIA_OLD_COOKIE_NAMES ^(0|1)$ both

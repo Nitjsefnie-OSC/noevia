@@ -113,9 +113,12 @@ function bearerToken(req) {
 }
 
 function hasSessionCookie(req) {
+  const allowOld = process.env.NOEVIA_OLD_COOKIE_NAMES !== '0';
   return String(req.headers?.cookie || '').split(';').some((part) => {
     const name = part.split('=')[0].trim();
-    return name === 'cowork_session' || name === 'cowork_csrf';
+    return name === '__Host-noevia_session'
+      || name === '__Host-noevia_csrf'
+      || (allowOld && (name === 'cowork_session' || name === 'cowork_csrf'));
   });
 }
 

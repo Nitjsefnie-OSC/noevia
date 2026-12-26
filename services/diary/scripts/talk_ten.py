@@ -57,7 +57,8 @@ class App:
 
     def _post(self, path, body):
         headers = {"Content-Type": "application/json", "Origin": self.base}
-        token = next((c.value for c in self.jar if c.name.endswith("csrf")), None)
+        named = {c.name: c.value for c in self.jar}
+        token = named.get("__Host-noevia_csrf") or named.get("cowork_csrf")  # the second one without HTTPS
         if token:
             headers["X-CSRF-Token"] = token
         return self.opener.open(urllib.request.Request(self.base + path, json.dumps(body).encode(), headers), timeout=900)

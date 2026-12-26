@@ -10,6 +10,40 @@ const { DEFAULT_S3_REGION, normalizeS3Region } = require('./s3-region.cjs');
 
 // Sessions are issued by the Rust front (#1071); the gate still refuses one idle this long.
 const IDLE_MS = 7 * 24 * 60 * 60 * 1000;
+const SESSION_COOKIE = '__Host-noevia_session';
+const CSRF_COOKIE = '__Host-noevia_csrf';
+const LEGACY_SESSION_COOKIE = 'cowork_session';
+const LEGACY_CSRF_COOKIE = 'cowork_csrf';
+
+function parseOldCookieNames(raw) {
+  if (raw === undefined || raw === '' || raw === '1') return true;
+  if (raw === '0') return false;
+  throw new Error('NOEVIA_OLD_COOKIE_NAMES must be unset, 0 or 1');
+}
+
+function cookieState(req, wanted, refuseDuplicates) {
+  let found = null;
+  let count = 0;
+  for (const part of String(req.headers.cookie || '').split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const name = part.slice(0, idx).trim();
+    if (name !== wanted) continue;
+    count += 1;
+    if (refuseDuplicates && count > 1) return { state: 'duplicate', value: '' };
+    const raw = part.slice(idx + 1);
+    try { found = decodeURIComponent(raw); } catch { found = raw; }
+  }
+  return count === 0 ? { state: 'absent', value: '' } : { state: 'value', value: found };
+}
+
+function readAuthCookie(req, newName, oldName, allowOld) {
+  const fresh = cookieState(req, newName, true);
+  if (fresh.state !== 'absent') return fresh;
+  if (!allowOld) return { state: 'absent', value: '' };
+  // Legacy names keep last-wins behavior while Release A is active.
+  return cookieState(req, oldName, false);
+}
 
 // Client IP resolution. By default the direct socket address is used.
 // Behind a reverse proxy (a documented first-class deployment), every
@@ -352,8 +386,12 @@ function createAuth({ dataDir, publicOrigin, rpId, legacyToken = '', legacyCompa
       disabled: !!row.disabled_at, diaryEnabled: !!feature?.diary_enabled, onboarded: !!(feature?.onboarded ?? 1) };
   }
 
+  const oldCookieNames = parseOldCookieNames(process.env.NOEVIA_OLD_COOKIE_NAMES);
+
   function authenticate(req) {
-    const raw = parseCookies(req).cowork_session;
+    const picked = readAuthCookie(req, SESSION_COOKIE, LEGACY_SESSION_COOKIE, oldCookieNames);
+    if (picked.state === 'duplicate') return null;
+    const raw = picked.state === 'value' ? picked.value : '';
     const now = Date.now();
     if (raw) {
       const row = db.prepare(`SELECT s.*,u.id AS id,u.username,u.display_name,u.role,u.disabled_at,u.credential_epoch
@@ -378,7 +416,9 @@ function createAuth({ dataDir, publicOrigin, rpId, legacyToken = '', legacyCompa
   function csrfValid(req, authn) {
     if (!authn || authn.legacy) return !!authn;
     const value = String(req.headers['x-csrf-token'] || '');
-    const cookie = parseCookies(req).cowork_csrf || '';
+    const picked = readAuthCookie(req, CSRF_COOKIE, LEGACY_CSRF_COOKIE, oldCookieNames);
+    if (picked.state !== 'value') return false;
+    const cookie = picked.value;
     return value && value === cookie && digest(value) === authn.session.csrf_hash;
   }
 

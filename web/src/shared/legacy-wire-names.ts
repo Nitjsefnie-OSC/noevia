@@ -8,8 +8,8 @@
 
 /** CSRF cookie the server sets today. The client reads CSRF_COOKIE first and falls back to this one. */
 export const LEGACY_CSRF_COOKIE = 'cowork_csrf';
-/** CSRF cookie name the server is moving to (the client already reads it first). */
-export const CSRF_COOKIE = 'noevia_csrf';
+/** CSRF cookie name for HTTPS installs (host-locked). The client reads this first and falls back to LEGACY_CSRF_COOKIE. */
+export const CSRF_COOKIE = '__Host-noevia_csrf';
 
 /** Where this browser kept the phone/desktop layout choice before the rename. Read once, moved, then removed. */
 export const LEGACY_LAYOUT_KEY = 'cowork-layout-mode';

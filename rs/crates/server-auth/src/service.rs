@@ -504,6 +504,7 @@ mod tests {
             trust_proxy: true,
             native_client_auth_env: Some(native),
             origin_from_settings: false,
+            old_cookie_names: true,
         })
     }
 

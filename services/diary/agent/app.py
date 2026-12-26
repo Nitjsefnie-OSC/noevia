@@ -1636,6 +1636,14 @@ def _index_words(st: AppState) -> None:
                 return
 
 
+def _talk_missing(st: AppState, xid: str) -> JSONResponse:
+    """The entry is not in the Diary: deleted, when it was written once. Words that never got there (set aside after
+    failed tries, or an id this journal does not know) are not saved, and nobody may take them for deleted."""
+    if st.journal.exchange_state(xid) == "written":
+        return _talk_refusal(410, "entryGone", "The entry is no longer in the Diary.")
+    return _talk_refusal(409, "notSaved", "The words were never written into the Diary. Send them again.")
+
+
 def _talk_busy() -> JSONResponse:
     """Something else wrote for this account the whole time. Nothing was done; the same request may come again."""
     return _talk_refusal(503, "busy", "The Diary is busy with this account; nothing was done yet.")
@@ -1654,7 +1662,7 @@ def api_entries_words_known(request: Request) -> JSONResponse:
 @app.post("/api/entries/words")
 def api_entries_words(body: dict, request: Request) -> JSONResponse:
     """The person's message into the day's file, exactly as written, with no answer yet. With `ask` nothing is written:
-    does the entry stand in the Diary (200), wait for the storage (202), or is it gone (410)?"""
+    does the entry stand in the Diary (200), wait for the storage (202), was it deleted (410) or never written (409)?"""
     if not check_auth(request):
         return JSONResponse({"error": "unauthorized"}, status_code=401)
     ask = body.get("ask") is True
@@ -1671,7 +1679,7 @@ def api_entries_words(body: dict, request: Request) -> JSONResponse:
             if xid not in standing:
                 return _talk_refusal(503, "storageAway", "The Diary's storage cannot be read.")
             if standing[xid] is None:
-                return _talk_refusal(410, "entryGone", "The entry is no longer in the Diary.")
+                return _talk_missing(st, xid)
             return JSONResponse({"ok": True, "xid": xid, "queued": False, "day": day.isoformat()})
         saved = st.store.save_words(xid, day, text, now=now)
     except tenant_writer.WriterBusy:
@@ -1752,7 +1760,7 @@ async def api_entries_answer(request: Request):
             log.warning("the talk could not be compared with the Diary: %s", describe_failure(exc))
             now = {}
         if xid in now and now[xid] is None:
-            raise EntryGone()
+            raise EntryGone(st.journal.exchange_state(xid) == "written")
         words = now.get(xid)
         corrected = words if words and words.strip() != text.strip() else None
         history = _replayable_history([m for t in so_far if now.get(t["id"], t["user"]) is not None
@@ -1786,12 +1794,12 @@ def api_entries_summary(body: dict, request: Request) -> JSONResponse:
         st = _talk_state(request)
         place = st.store.summary_place(xid, month)
         if place is None:
-            return _talk_refusal(410, "entryGone", "The entry is no longer in the Diary.")
+            return _talk_missing(st, xid)
         if not place["assistant"]:
             note = st.pipeline.talk_summary(place["me"], answer)
             place = st.store.add_summary(xid, note, month, base_hash)
             if place is None:
-                return _talk_refusal(410, "entryGone", "The entry is no longer in the Diary.")
+                return _talk_missing(st, xid)
     except tenant_writer.WriterBusy:
         return _talk_busy()
     except (CorpusError, NativeWriteUnavailable, OSError) as exc:

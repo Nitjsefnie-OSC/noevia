@@ -475,3 +475,19 @@ test('words that waited for the storage: the day says what became of them, and n
   assert.deepEqual([await read(), asked.length, asked.some((b) => 'text' in b)], [[['saved', undefined], ['saved', 'entryGone']], before, false]);
   assert.deepEqual(shape(await a.done({ exchangeId: ID(2), message: 'message 2' })), ['words_failed:entryGone', 'done']);
 });
+
+test('words the Diary never got are shown as not saved, and sending them again saves them', async (t) => {
+  const never = () => json({ code: 'notSaved' }, 409); const back = async (a, n = 1) => { const r = await a.done({ exchangeId: ID(n), message: `message ${n}` }); const row = a.rows().find((x) => x.id === ID(n)); assert.deepEqual([shape(r).at(0), shape(r).slice(-2), row.words.state, row.state, a.svc.file.filter((e) => e.xid === ID(n)).length], ['saved:words', ['saved:summary', 'done'], 'saved', 'complete', 1]); };
+  const wait = (a) => { a.svc.words = (b) => { if (b.ask) return never(); a.svc.file.push({ xid: b.id, me: b.text, note: '' }); return json({ ok: true, xid: b.id, queued: true }, 202); }; };
+  // Seen when the day is read, with an answer and without one.
+  const a = mk(t); wait(a); a.svc.summary = () => json({}, 503); await a.done({ message: 'message 1' }); a.svc.answer = () => json({}, 502); await a.done({ exchangeId: ID(2), message: 'message 2' }); a.svc.file = [];
+  const { exchanges } = (await a.done({ read: true })).body; await a.quiet();
+  assert.deepEqual(exchanges.map((e) => [e.message, e.words, e.state, e.content]), [['message 1', { state: 'failed', code: 'notSaved' }, 'failed', ANSWER], ['message 2', { state: 'failed', code: 'notSaved' }, 'failed', '']]);
+  const calls = a.svc.calls.length; for (const [fn] of a.timers.splice(0)) fn(); await a.quiet(); assert.equal(a.svc.calls.length, calls, 'no summary is tried for words that are not there');
+  a.svc.words = null; a.svc.summary = null; a.svc.answer = ANSWER; const answers = a.svc.asked('answer'); await back(a, 1); assert.equal(a.svc.asked('answer'), answers, 'his answer is there already'); await back(a, 2);
+  // Seen by the summary, and by the answer.
+  const b = mk(t); wait(b); b.svc.summary = () => { b.svc.file = []; return never(); }; assert.deepEqual(shape(await b.done({ message: 'message 1' })).slice(-2), ['words_failed:notSaved', 'done']);
+  assert.deepEqual([b.rows()[0].words.state, b.rows()[0].content, b.timers.length], ['failed', ANSWER, 0]); b.svc.words = null; b.svc.summary = null; await back(b);
+  const c = mk(t); wait(c); c.svc.answer = () => { c.svc.file = []; return new Response('data: {"type":"error","code":"notSaved"}\n\n', { headers: { 'Content-Type': 'text/event-stream' } }); };
+  assert.deepEqual([shape(await c.done({ message: 'message 1' })).slice(-2), c.rows()[0].words.state], [['answer_failed:notSaved', 'done'], 'failed']); c.svc.words = null; c.svc.answer = ANSWER; await back(c);
+});
