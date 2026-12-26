@@ -1299,7 +1299,7 @@ mod cookie_transition_tests {
         svc_db.execute_batch(&format!(
             "INSERT INTO device_grants(id,user_id,client_name,created_at,last_used_at,expires_at,ip,user_agent)
              VALUES('sg1','u1','service:qa',{n},{n},{far},'127.0.0.1','qa');
-             INSERT INTO device_tokens(token_hash,grant_id,kind,created_at,expires_at,revoked_at,last_used_at)
+             INSERT INTO device_tokens(token_hash,grant_id,kind,created_at,expires_at,used_at,replaced_by)
              VALUES('{th}','sg1','access',{n},{far},NULL,NULL);",
             n = NOW - 1000,
             far = NOW + 60_000,
