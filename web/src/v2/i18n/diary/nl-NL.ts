@@ -485,8 +485,8 @@ export const NL_NL_DIARY: Record<DiaryKey, string> = {
   "diary.talk.summary": "Samenvatting",
   "diary.talk.savedSummary": "Als samenvatting in je dagboek opgeslagen",
   "diary.talk.summing": "De samenvatting voor je dagboek wordt geschreven…",
-  "diary.talk.summaryFailed": "De samenvatting voor je dagboek ontbreekt nog. Die wordt vanzelf toegevoegd.",
-  "diary.talk.answersMissing": "De antwoorden van deze dag konden nu niet worden geladen. Waar een samenvatting is, staat die op hun plaats.",
+  "diary.talk.summaryFailed": "De samenvatting voor je dagboek ontbreekt nog. Het wordt vanzelf opnieuw geprobeerd.",
+  "diary.talk.answersMissing": "Niet alle antwoorden van deze dag konden nu worden geladen. Ze zijn er nog.",
   "diary.talk.waitSent": "Woorden van {day} zijn nog niet opgeslagen.",
   "diary.talk.waitTyped": "Je hebt woorden van {day} die niet verstuurd en niet opgeslagen zijn.",
   "diary.talk.waitChange": "Je hebt een niet-opgeslagen wijziging van {day}.",
@@ -500,4 +500,6 @@ export const NL_NL_DIARY: Record<DiaryKey, string> = {
   "diary.talk.openTalk": "Gesprek openen",
   "diary.talk.summarySaved": "Samenvatting opgeslagen",
   "diary.talk.summaryAgain": "Samenvatting nu maken",
+  "diary.talk.summaryInstead": "Samenvatting. Het hele antwoord kon nu niet worden geladen.",
+  "diary.talk.why.moment": "Een ogenblik. Nog niet opgeslagen, het gaat vanzelf verder.",
 };

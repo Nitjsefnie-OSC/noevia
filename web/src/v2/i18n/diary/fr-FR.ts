@@ -485,8 +485,8 @@ export const FR_FR_DIARY: Record<DiaryKey, string> = {
   "diary.talk.summary": "Résumé",
   "diary.talk.savedSummary": "Enregistré en résumé dans votre journal",
   "diary.talk.summing": "Le résumé pour votre journal est en cours d’écriture…",
-  "diary.talk.summaryFailed": "Le résumé pour votre journal manque encore. Il sera ajouté tout seul.",
-  "diary.talk.answersMissing": "Les réponses de cette journée n’ont pas pu être chargées pour l’instant. Là où il existe un résumé, il les remplace.",
+  "diary.talk.summaryFailed": "Le résumé pour votre journal manque encore. De nouveaux essais se feront tout seuls.",
+  "diary.talk.answersMissing": "Toutes les réponses de cette journée n’ont pas pu être chargées pour l’instant. Elles existent toujours.",
   "diary.talk.waitSent": "Des mots du {day} ne sont pas encore enregistrés.",
   "diary.talk.waitTyped": "Vous avez des mots du {day} ni envoyés ni enregistrés.",
   "diary.talk.waitChange": "Vous avez une modification non enregistrée du {day}.",
@@ -500,4 +500,6 @@ export const FR_FR_DIARY: Record<DiaryKey, string> = {
   "diary.talk.openTalk": "Ouvrir la conversation",
   "diary.talk.summarySaved": "Résumé enregistré",
   "diary.talk.summaryAgain": "Créer le résumé maintenant",
+  "diary.talk.summaryInstead": "Résumé. La réponse entière n’a pas pu être chargée pour l’instant.",
+  "diary.talk.why.moment": "Un instant. Pas encore enregistré, cela continue tout seul.",
 };

@@ -118,7 +118,7 @@ test('the line breaks before anything is saved: the words stay, go out again by 
   });
 });
 
-for (const cut of ['saved', 'answer']) test(`the line breaks after the words were saved (${cut}): nothing is sent again, the answer comes from the record`, async () => {
+for (const cut of ['saved', 'answer']) test(`the line breaks after the words were saved (${cut}): the page listens again, and nothing is written or asked twice`, async () => {
   const p = play(), rest = gate();
   p.st.next.push({ cut, answer: 'The whole made-up answer.', hold: { rest: rest.wait } });
   await diary(p, async (t) => {
@@ -128,8 +128,9 @@ for (const cut of ['saved', 'answer']) test(`the line breaks after the words wer
     assert.deepEqual(t.bubbles(), ['Still here.']);
     assert.ok(!t.q('[data-no-answer]'), 'nothing is called failed while the server goes on');
     rest.open();
-    await t.waitFor(() => t.answers()[0]?.includes('The whole made-up answer.'), { what: 'the answer from the record' });
-    assert.equal(t.sent().length, 1);
+    await t.waitFor(() => t.answers()[0]?.includes('The whole made-up answer.'), { what: 'the rest of the answer' });
+    assert.equal(p.st.writes.length, 1); assert.equal(p.st.asked.length, 1);
+    assert.equal(new Set(t.sent().map((b) => b.exchangeId + b.entryTime)).size, 1);
   });
 });
 
@@ -302,6 +303,7 @@ test('the storage: refused, away, and back', async () => {
     await t.waitFor(() => t.q('[data-words=queued]'));
     assert.match(t.text(), /It goes into your Diary when the storage is back/);
     p.storageBack();
+    await t.act(async () => { t.w.dispatchEvent(new t.w.Event('focus')); });
     await t.waitFor(() => !t.q('[data-words=queued]'), { what: 'the file having it' });
     assert.deepEqual(t.bubbles(), ['Kept anyway!', 'Waits on the server.']);
   });
@@ -500,6 +502,50 @@ test('the answers cannot be loaded, the file can: his words and the summaries, a
     assert.ok(t.q('[data-answers-missing]'));
     assert.ok(t.q('[data-summary]'));
     assert.ok(!t.q('[data-no-answer]'));
+  });
+});
+
+for (const status of [403, 429, 503]) test(`the whole day refused (${status}): the newest hundred answers all the same, the older ones neither missing nor called a summary without a word`, async () => {
+  const y = yest(), p = play(), id = (n) => `00000000-0000-4000-8000-${pad(n).padStart(12, '0')}`;
+  p.st.days[y] = Array.from({ length: 101 }, (_, i) => ({ xid: id(i), time: '09:12', me: `Words ${i}.`, assistant: 'Note.' }));
+  for (let i = 0; i < 101; i += 1) p.st.records.set(id(i), { id: id(i), day: y, kind: 'capture', save: 'words-first', state: 'complete', message: `Words ${i}.`, entryTime: `${y}T09:12:00+00:00`, startedAt: i, words: { state: 'saved' }, answer: { state: 'complete', by: 'companion' }, summary: { state: 'saved', text: 'Note.' }, content: `Whole ${i}.` });
+  p.st.refuseWhole = status;
+  await diary(p, async (t) => {
+    await t.click(t.q('[data-day-before]')); await t.waitFor(() => t.bubbles().length === 101 && t.answers()[100]?.includes('Whole 100.'));
+    assert.ok(t.q('[data-answers-missing]'));
+    assert.equal(t.qa('[data-summary]').length, 1);
+    assert.match(t.q('[data-summary]').textContent, /whole answer couldn.t be loaded/);
+  });
+});
+
+for (const step of [{ wordsFail: 'busy' }, { refuse: { status: 503, code: 'busy' } }]) test(`the Diary is busy for a moment (${Object.keys(step)[0]}): said quietly, and it goes on by itself with the same id and time`, async () => {
+  const p = play(); p.st.next.push(step);
+  await diary(p, async (t) => {
+    await t.write('One moment.');
+    const note = await t.waitFor(() => t.q('[data-not-saved=busy]'));
+    assert.match(note.textContent, /Just a moment\. Not saved yet/); assert.ok(!note.querySelector('button')); assert.ok(!saved(t));
+    await t.waitFor(() => p.st.writes.length === 1);
+    assert.deepEqual(t.bubbles(), ['One moment.']);
+    assert.equal(new Set(t.sent().map((b) => b.exchangeId + b.entryTime)).size, 1);
+  });
+});
+
+test('while nothing runs the server is asked rarely, and not at all from a tab nobody sees', async () => {
+  const p = play(); p.st.next.push({ summary: null });
+  await diary(p, async (t) => {
+    await t.write('Without a summary.'); await t.waitFor(() => t.q('[data-summary-failed]')); await t.settle(300);
+    const reads = () => t.requests.filter((r) => r.body?.read).length, n = reads();
+    const RealTimeout = global.setTimeout, asked = [];
+    await t.settle(5000);
+    assert.equal(reads(), n, 'not within five seconds');
+    global.setTimeout = (run, ms, ...a) => { if (ms >= 10_000) { asked.push(ms); return RealTimeout(() => undefined, 0); } return RealTimeout(run, ms, ...a); };
+    try {
+      const talk = t.data.diaryTalkOf('u1', localDay());
+      for (let i = 0; i < 6; i += 1) await t.act(async () => { await talk.read(); });
+      assert.ok(asked.slice(0, 2).every((ms) => ms >= 15_000)); assert.equal(asked.at(-1), 60_000);
+      Object.defineProperty(t.w.document, 'visibilityState', { value: 'hidden', configurable: true });
+      const before = asked.length; await t.act(async () => { await talk.read(); }); assert.equal(asked.length, before);
+    } finally { global.setTimeout = RealTimeout; }
   });
 });
 

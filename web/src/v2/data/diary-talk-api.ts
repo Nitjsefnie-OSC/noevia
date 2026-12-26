@@ -21,7 +21,8 @@ export interface TalkApi {
   /** Throws `Refused` when the server says no before the first word; any other end without `done` is a broken line. */
   answer(m: AnswerRequest, signal: AbortSignal): AsyncGenerator<TalkEvent>;
   stop(m: { exchangeId: string; entryDay: string }): Promise<boolean>;
-  records(day: string): Promise<unknown[]>;
+  /** `all`: false when older ones of a long day may be missing here. */
+  records(day: string): Promise<{ rows: unknown[]; all: boolean }>;
   text(day: string): Promise<string>;
   /** Changes one entry, only while it still is what `block` says. `conflict`: it isn't, and nothing was written. */
   edit(m: { xid: string; day: string; block: string; me: string; assistant: string }): Promise<'saved' | 'conflict'>;
@@ -87,11 +88,13 @@ export const talkApi: TalkApi = {
     return (await r.json().catch(() => null) as { stopped?: unknown } | null)?.stopped === true;
   },
   async records(day) {
-    const r = await post('/api/chat', { spaceId: 'diary', save: 'words-first', entryDay: day, read: true });
+    const whole = await post('/api/chat', { spaceId: 'diary', save: 'words-first', entryDay: day, read: true });
+    // Locked, too many requests, or the engine is being set up: the old address still gives the newest hundred.
+    const r = [403, 429, 503].includes(whole.status) ? await apiFetch(`/api/diary/exchanges?day=${encodeURIComponent(day)}`) : whole;
     if (!r.ok) throw new Refused(r.status, await codeOf(r));
     const v = await r.json() as { exchanges?: unknown };
     if (!Array.isArray(v?.exchanges)) throw new Refused(r.status, null);
-    return v.exchanges;
+    return { rows: v.exchanges, all: r === whole || v.exchanges.length < 100 };
   },
   async text(day) { return splitDays((await fetchDiaryMonth(day.slice(0, 7))).todayLog ?? '')[day] ?? ''; },
   async edit({ xid, day, block, me, assistant }) {

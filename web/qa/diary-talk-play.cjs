@@ -103,6 +103,7 @@ function play({ first = true, why = 'serviceTooOld', wordsRoute = false, days = 
   function handle(url, method, b) {
     if (url === '/api/chat' && b?.spaceId === 'diary' && b.save === 'words-first') {
       if (b.probe) return { status: 200, json: { wordsFirst: st.first, wordsRoute: st.first && st.wordsRoute, ...(st.first ? {} : { why: st.why }) } };
+      if (b.read && st.refuseWhole) return { status: st.refuseWhole, json: { error: 'x' } };
       if (b.read) return st.refuseReads || st.refuseRecords ? { status: st.refuseReads || st.refuseRecords, json: { error: 'x' } } : { status: 200, json: { exchanges: rows(b.entryDay) } };
       if (b.stop) { const run = runs.get(b.exchangeId); const on = !!run && !run.done; if (on) run.end(); return { status: 200, json: { stopped: on } }; }
       if (!st.first) return { status: 409, json: { code: st.why } };

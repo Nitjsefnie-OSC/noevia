@@ -91,6 +91,8 @@ export interface Turn {
   edited: boolean;
   /** Its record is from before: the server takes no request for it. */
   old: boolean;
+  /** There is a record of it, or a line that is open now. */
+  recorded: boolean;
   /** The entry as it stands in the file; empty while it isn't there, and then it can't be changed. */
   block: string;
 }
@@ -150,12 +152,12 @@ export function readExchange(raw: unknown): Exchange | null {
 }
 
 const blank = (id: string, kind: Turn['kind'], time: string | null, words: string): Turn => ({ id, kind, time, topic: '', added: null, words, wordsState: 'saved', wordsCode: null, answer: '', answerState: 'none', answerCode: null, answerReason: null,
-  shortened: false, by: null, summary: '', summaryState: 'none', edited: false, old: false, block: '' });
+  shortened: false, by: null, summary: '', summaryState: 'none', edited: false, old: false, recorded: false, block: '' });
 
 function withExchange(turn: Turn, x: Exchange | undefined): Turn {
   if (!x) return turn;
   const answered = x.answer.state;
-  return { ...turn, old: x.words === null, answer: x.content, answerState: answered === 'none' && x.running ? 'running' : answered, answerCode: x.answer.code, answerReason: x.answer.reason, shortened: x.answer.shortened, by: x.answer.by,
+  return { ...turn, old: x.words === null, recorded: true, answer: x.content, answerState: answered === 'none' && x.running ? 'running' : answered, answerCode: x.answer.code, answerReason: x.answer.reason, shortened: x.answer.shortened, by: x.answer.by,
     summary: turn.summary || x.summary.text, summaryState: turn.summary ? 'saved' : x.summary.state === 'saved' ? 'none' : x.summary.state, edited: x.summary.edited };
 }
 

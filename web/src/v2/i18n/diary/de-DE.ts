@@ -485,8 +485,8 @@ export const DE_DE_DIARY: Record<DiaryKey, string> = {
   "diary.talk.summary": "Zusammenfassung",
   "diary.talk.savedSummary": "Als Zusammenfassung im Tagebuch gespeichert",
   "diary.talk.summing": "Die Zusammenfassung für dein Tagebuch wird geschrieben …",
-  "diary.talk.summaryFailed": "Die Zusammenfassung für dein Tagebuch fehlt noch. Sie wird von selbst ergänzt.",
-  "diary.talk.answersMissing": "Die Antworten dieses Tages konnten gerade nicht geladen werden. Wo es eine Zusammenfassung gibt, steht sie an ihrer Stelle.",
+  "diary.talk.summaryFailed": "Die Zusammenfassung für dein Tagebuch fehlt noch. Es wird von selbst wieder versucht.",
+  "diary.talk.answersMissing": "Gerade konnten nicht alle Antworten dieses Tages geladen werden. Sie sind noch da.",
   "diary.talk.waitSent": "Worte vom {day} sind noch nicht gespeichert.",
   "diary.talk.waitTyped": "Du hast Worte vom {day}, die nicht gesendet und nicht gespeichert sind.",
   "diary.talk.waitChange": "Du hast eine nicht gespeicherte Änderung am {day}.",
@@ -500,4 +500,6 @@ export const DE_DE_DIARY: Record<DiaryKey, string> = {
   "diary.talk.openTalk": "Gespräch öffnen",
   "diary.talk.summarySaved": "Zusammenfassung gespeichert",
   "diary.talk.summaryAgain": "Zusammenfassung jetzt erstellen",
+  "diary.talk.summaryInstead": "Zusammenfassung. Die ganze Antwort konnte gerade nicht geladen werden.",
+  "diary.talk.why.moment": "Einen Moment. Noch nicht gespeichert, es geht von selbst weiter.",
 };

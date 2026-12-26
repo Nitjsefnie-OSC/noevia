@@ -49,13 +49,13 @@ const PASSING = new Set(['lost', 'offline', 'busy', 'storageAway', 'interrupted'
 /** Refused for what they are, before anything was kept of them. */
 export const NEEDS_CHANGE: ReadonlySet<string> = new Set(['tooLong', 'invalid']);
 const AGAIN_MS = [3_000, 10_000, 30_000, 60_000];
-const FOLLOW_MS = 3_000;
+const JOIN_MS = [300, 3_000, 10_000, 30_000, 60_000];
+/** Where there is no line to listen to: how often the day is read again, and how often after a minute. In a tab nobody sees: not at all. */
+const LOOK_MS = 15_000, LATER_MS = 60_000;
 /** Past midnight the evening before stays above the new day while its last words are younger than this. */
 const EVENING_MS = 3 * 3_600_000;
 /** A line that says nothing for this long is taken for broken: before his words are saved, and after. The same id finds the running exchange again. */
 const WORDS_MS = 60_000, QUIET_MS = 300_000;
-/** A missing summary is made up for by the server in its own time. */
-const SUMMARY_MS = 30_000;
 
 const canSend = (): boolean => { const { says } = talkSwitch(); return says !== 'off' && says !== 'old'; };
 
@@ -85,6 +85,8 @@ export class DiaryTalk {
   private closed = false;
   private reading: Promise<void> | null = null;
   private follow: unknown = null;
+  private looks = 0;
+  private readonly joins = new Map<string, number>();
   private readonly again = new Map<string, { timer: unknown; tries: number }>();
   /** To be sent again, but another answer was being written: they go out right after it. */
   private readonly next = new Set<string>();
@@ -117,6 +119,7 @@ export class DiaryTalk {
   /** The page came back into view, or the connection did. */
   wake(): void {
     if (!this.watched) return;
+    this.looks = 0;
     void this.read();
     for (const [id, a] of [...this.again]) { this.clock.cancel(a.timer); this.again.delete(id); void this.deliver(id); }
   }
@@ -125,10 +128,12 @@ export class DiaryTalk {
   read(): Promise<void> {
     this.reading ??= (async () => {
       const started = ++this.reads;
-      const records = await this.api.records(this.day).then((all) => all.map(readExchange).filter((x): x is Exchange => !!x), () => null);
+      const got = await this.api.records(this.day).catch(() => null);
+      let records = got && got.rows.map(readExchange).filter((x): x is Exchange => !!x);
       const text = await this.api.text(this.day).catch(() => null);
       if (this.closed) { this.reading = null; return; }
       if (text !== null) this.entries = readDay(text);
+      if (records && !got!.all) { const now = new Set(records.map((x) => x.id)); records = [...this.records.filter((x) => !now.has(x.id)), ...records]; }
       // Records are only taken together with the file: against an older one, a new entry would look like one he deleted. If nothing was read yet, they are better than nothing.
       if (records && (text !== null || !this.state.ready)) this.records = records;
       if (records && text !== null) this.whole = true;
@@ -136,22 +141,29 @@ export class DiaryTalk {
       // Let go of what the file has, and of what was confirmed before this read began: then the file is right about it.
       if (text !== null) this.keep(this.kept.filter((k) => !inFile.has(k.id) && !(records && (this.confirmed.get(k.id) ?? Infinity) < started)));
       if (records && text !== null) for (const [id, line] of this.lines) if (!line.open && line.since < started && (known.has(id) || inFile.has(id))) this.lines.delete(id);
-      this.set({ ready: this.state.ready || text !== null, readFailed: text === null, answersMissing: records === null });
+      this.set({ ready: this.state.ready || text !== null, readFailed: text === null, answersMissing: !got?.all });
       this.reading = null;
       this.plan();
     })();
     return this.reading;
   }
 
-  /** Reads again while something is still being written, here after a broken line or on another device. */
+  /** What still runs on the server is listened to. Only where there is nothing to listen to, the day is read again now and then. */
   private plan(): void {
     this.clock.cancel(this.follow);
     this.follow = null;
-    if (!this.watched) return;
-    const waits = this.records.some((x) => x.running && !this.lines.get(x.id)?.open) || [...this.lines.values()].some((l) => !l.open) || this.kept.some((k) => k.state === 'queued');
-    const missing = this.state.turns.some((t) => t.wordsState === 'saved' && t.summaryState === 'failed');
-    const failed = this.state.readFailed || this.state.answersMissing;
-    if (waits || missing || failed) this.follow = this.clock.later(() => { void this.read(); }, waits ? FOLLOW_MS : failed ? 10_000 : SUMMARY_MS);
+    if (!this.watched || this.closed || (typeof document !== 'undefined' && document.visibilityState === 'hidden')) return;
+    const running = this.records.find((x) => x.running && x.words && !this.lines.get(x.id)?.open);
+    if (running && !this.state.answering && canSend()) {
+      const n = this.joins.get(running.id) ?? 0;
+      this.joins.set(running.id, n + 1);
+      this.follow = this.clock.later(() => { void this.deliver(running.id, true); }, JOIN_MS[Math.min(n, JOIN_MS.length - 1)]!);
+      return;
+    }
+    const waits = !!running || [...this.lines.values()].some((l) => !l.open) || this.kept.some((k) => k.state === 'queued') || this.state.readFailed || this.state.answersMissing
+      || this.state.turns.some((t) => t.wordsState === 'saved' && t.summaryState === 'failed');
+    if (!waits) { this.looks = 0; return; }
+    this.follow = this.clock.later(() => { void this.read(); }, ++this.looks * LOOK_MS <= LATER_MS ? LOOK_MS : LATER_MS);
   }
 
   /** Takes his words. False: nothing was taken, and they stay in the box. */
@@ -229,7 +241,7 @@ export class DiaryTalk {
     this.again.clear();
   }
 
-  private async deliver(id: string): Promise<void> {
+  private async deliver(id: string, join = false): Promise<void> {
     if (this.gone()) return;
     const kept = this.kept.find((k) => k.id === id), turn = this.state.turns.find((t) => t.id === id);
     // For an answer that is still missing: the message as it was sent. If he has corrected it since, the server asks with the words as they stand in the file now.
@@ -247,7 +259,7 @@ export class DiaryTalk {
         else if (said.kind === 'taken') { this.rename(id); return; }
         else { this.fail(id, said.code); return; }
       }
-      await this.answer(id, words);
+      await this.answer(id, words, join);
     } finally {
       if (this.state.live === id) this.set({ live: null });
       const [first] = this.next;
@@ -255,13 +267,14 @@ export class DiaryTalk {
     }
   }
 
-  private async answer(id: string, words: string): Promise<void> {
+  /** `join`: it is running on the server already; this only listens. */
+  private async answer(id: string, words: string, join: boolean): Promise<void> {
     const recorded = this.records.find((r) => r.id === id)?.words?.state;
     /** His words are safe already; this is about the answer or the summary. */
     const known = this.confirmed.has(id) || recorded === 'saved' || recorded === 'queued' || this.entries.some((e) => e.xid === id);
     const before = this.lines.get(id)?.x ?? this.records.find((r) => r.id === id);
     const x: Exchange = { id, message: words, entryTime: this.sentAt(id), startedAt: before?.startedAt ?? this.kept.find((k) => k.id === id)?.at ?? this.clock.now().getTime(), running: true, words: known ? null : { state: 'pending', code: null },
-      answer: { state: before?.answer.state === 'complete' ? 'complete' : 'running', by: before?.answer.by ?? null, shortened: before?.answer.shortened ?? false, code: null, reason: null }, summary: { state: 'none', text: '', edited: false, code: null }, content: before?.answer.state === 'complete' ? before.content : '' };
+      answer: { state: before?.answer.state === 'complete' ? 'complete' : 'running', by: before?.answer.by ?? null, shortened: before?.answer.shortened ?? false, code: null, reason: null }, summary: { state: 'none', text: '', edited: false, code: null }, content: join || before?.answer.state === 'complete' ? before?.content ?? '' : '' };
     const line = { x, open: true, since: this.reads };
     this.lines.set(id, line);
     const say = (patch: Partial<Exchange>) => { line.x = { ...line.x, ...patch }; this.draw(); };
@@ -291,6 +304,8 @@ export class DiaryTalk {
       if (e instanceof Refused) {
         // Said before anything was done: his words are where they were.
         ended = true;
+        // It goes on there, whether or not this tab may listen: the record will say how it ended.
+        if (join) { this.lines.delete(id); return; }
         const code = e.status === 401 ? 'signedOut' : e.status === 403 ? 'locked' : e.status === 429 || e.status === 503 ? 'busy' : e.code ?? 'refused';
         if (e.code === 'serviceTooOld' || e.code === 'off') tellTalkSwitch(e.code === 'off' ? 'off' : 'old');
         if (e.status === 409 && e.code === 'differentText') { this.lines.delete(id); this.rename(id); return; }

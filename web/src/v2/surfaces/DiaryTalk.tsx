@@ -248,13 +248,14 @@ function Row({ turn, fresh, day, userId, talk, state, onPage, toBox, onGrow }: {
         {aside && <SetAside draftKey={draftKey} gone={false} onAway={() => again((n) => n + 1)} />}
         {turn.wordsState === 'unsaved' && <NotSaved keeps={state.keeps} code={turn.wordsCode ?? 'lost'} onAgain={() => talk.retry(turn.id)} onBack={() => { const words = talk.takeBack(turn.id); if (words !== null) toBox(words); }} />}
       </div>
-      {turn.kind === 'talk' && safe && <Answer turn={turn} mine={mine} busy={state.answering} unknown={state.answersMissing} onGrow={onGrow} onAgain={() => talk.retry(turn.id)} />}
+      {turn.kind === 'talk' && safe && <Answer turn={turn} mine={mine} busy={state.answering} unknown={state.answersMissing && !turn.recorded} onGrow={onGrow} onAgain={() => talk.retry(turn.id)} />}
     </>
   );
 }
 
 function NotSaved({ code, keeps, onAgain, onBack }: { code: string; keeps: boolean; onAgain: () => void; onBack: () => void }) {
   const t = useT();
+  if (code === 'busy' && keeps) return <p role="status" className="dt-quiet" data-not-saved={code}>{t('diary.talk.why.moment')}</p>;
   return (
     <div role="alert" className="dt-note" data-not-saved={code}>
       <p>{t(BY_ITSELF.has(code) && !keeps ? 'diary.talk.notSaved' : WORDS_WHY[code] ?? (BY_ITSELF.has(code) ? 'diary.talk.notYet' : 'diary.talk.notSaved'))}</p>
@@ -276,7 +277,7 @@ function Answer({ turn, mine, busy, unknown, onGrow, onAgain }: { turn: Turn; mi
   const running = s === 'running';
   const whole = !!turn.answer.trim() && s !== 'none' && s !== 'failed' && !(s === 'partial' && turn.summary.trim());
   if (!whole && turn.summary.trim()) {
-    return <div className="msg-a dt-summary" data-role="assistant" data-summary=""><small>{t('diary.talk.summary')}</small><ReplyProse text={turn.summary} live={false} /></div>;
+    return <div className="msg-a dt-summary" data-role="assistant" data-summary=""><small>{t(unknown ? 'diary.talk.summaryInstead' : 'diary.talk.summary')}</small><ReplyProse text={turn.summary} live={false} /></div>;
   }
   // Nothing is said about an answer where nobody can ask for one any more (an old entry), or nobody knows whether there is one.
   if (s === 'none' && (turn.old || unknown || turn.id.startsWith('entry-'))) return null;

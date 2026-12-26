@@ -485,8 +485,8 @@ export const SV_SE_DIARY: Record<DiaryKey, string> = {
   "diary.talk.summary": "Sammanfattning",
   "diary.talk.savedSummary": "Sparat i din dagbok som sammanfattning",
   "diary.talk.summing": "Sammanfattningen till din dagbok skrivs …",
-  "diary.talk.summaryFailed": "Sammanfattningen till din dagbok saknas fortfarande. Den läggs till av sig själv.",
-  "diary.talk.answersMissing": "Den här dagens svar kunde inte läsas in just nu. Där det finns en sammanfattning står den i stället.",
+  "diary.talk.summaryFailed": "Sammanfattningen till din dagbok saknas fortfarande. Det försöks igen av sig självt.",
+  "diary.talk.answersMissing": "Alla svar för den här dagen kunde inte läsas in just nu. De finns kvar.",
   "diary.talk.waitSent": "Ord från {day} är inte sparade än.",
   "diary.talk.waitTyped": "Du har ord från {day} som varken är skickade eller sparade.",
   "diary.talk.waitChange": "Du har en osparad ändring från {day}.",
@@ -500,4 +500,6 @@ export const SV_SE_DIARY: Record<DiaryKey, string> = {
   "diary.talk.openTalk": "Öppna samtalet",
   "diary.talk.summarySaved": "Sammanfattning sparad",
   "diary.talk.summaryAgain": "Skapa sammanfattningen nu",
+  "diary.talk.summaryInstead": "Sammanfattning. Hela svaret kunde inte läsas in just nu.",
+  "diary.talk.why.moment": "Ett ögonblick. Inte sparat än, det fortsätter av sig självt.",
 };

@@ -485,8 +485,8 @@ export const EN_GB_DIARY = {
   "diary.talk.summary": "Summary",
   "diary.talk.savedSummary": "Saved to your Diary as a summary",
   "diary.talk.summing": "The summary for your Diary is being written…",
-  "diary.talk.summaryFailed": "The summary for your Diary is still missing. It will be added by itself.",
-  "diary.talk.answersMissing": "The answers of this day couldn’t be loaded just now. Where there is a summary, it stands in their place.",
+  "diary.talk.summaryFailed": "The summary for your Diary is still missing. It will be tried again by itself.",
+  "diary.talk.answersMissing": "Not every answer of this day could be loaded just now. They are still there.",
   "diary.talk.waitSent": "Words from {day} are not saved yet.",
   "diary.talk.waitTyped": "You have unsaved words from {day} that weren’t sent.",
   "diary.talk.waitChange": "You have an unsaved change to {day}.",
@@ -500,5 +500,7 @@ export const EN_GB_DIARY = {
   "diary.talk.openTalk": "Open the conversation",
   "diary.talk.summarySaved": "Summary saved",
   "diary.talk.summaryAgain": "Make the summary now",
+  "diary.talk.summaryInstead": "Summary. The whole answer couldn’t be loaded just now.",
+  "diary.talk.why.moment": "Just a moment. Not saved yet, it goes on by itself.",
 };
 export type DiaryKey = keyof typeof EN_GB_DIARY;

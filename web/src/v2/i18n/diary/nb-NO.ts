@@ -485,8 +485,8 @@ export const NB_NO_DIARY: Record<DiaryKey, string> = {
   "diary.talk.summary": "Sammendrag",
   "diary.talk.savedSummary": "Lagret i dagboken som sammendrag",
   "diary.talk.summing": "Sammendraget til dagboken skrives …",
-  "diary.talk.summaryFailed": "Sammendraget til dagboken mangler fortsatt. Det legges til av seg selv.",
-  "diary.talk.answersMissing": "Svarene for denne dagen kunne ikke lastes inn akkurat nå. Der det finnes et sammendrag, står det i stedet.",
+  "diary.talk.summaryFailed": "Sammendraget til dagboken mangler fortsatt. Det prøves på nytt av seg selv.",
+  "diary.talk.answersMissing": "Ikke alle svarene for denne dagen kunne lastes inn akkurat nå. De finnes fortsatt.",
   "diary.talk.waitSent": "Ord fra {day} er ikke lagret ennå.",
   "diary.talk.waitTyped": "Du har ord fra {day} som ikke er sendt eller lagret.",
   "diary.talk.waitChange": "Du har en ulagret endring fra {day}.",
@@ -500,4 +500,6 @@ export const NB_NO_DIARY: Record<DiaryKey, string> = {
   "diary.talk.openTalk": "Åpne samtalen",
   "diary.talk.summarySaved": "Sammendrag lagret",
   "diary.talk.summaryAgain": "Lag sammendraget nå",
+  "diary.talk.summaryInstead": "Sammendrag. Hele svaret kunne ikke lastes inn akkurat nå.",
+  "diary.talk.why.moment": "Et øyeblikk. Ikke lagret ennå, det fortsetter av seg selv.",
 };
