@@ -139,12 +139,26 @@ test("a turn without a sign of the model ends with our own sentence, and the CLI
   const events = await collect(runTurn({ prompt: "hi", ...a, executable: stub, firstSignMs: 1500 }));
   assert.deepEqual(events.map((e) => e.kind ?? e.type), ["init", "no_answer"]);
   assert.ok(Date.now() - begun >= 1400);
+  const gone = () => { try { process.kill(record(a).pid, 0); return false; } catch { return true; } };
+  for (let i = 0; i < 80 && !gone(); i += 1) await new Promise((r) => setTimeout(r, 100));
+  assert.ok(gone(), "the CLI still runs");
   const abort = new AbortController();
   setTimeout(() => abort.abort(), 1000);
   assert.deepEqual((await collect(runTurn({ prompt: "hi", ...a, executable: stub, firstSignMs: 1500, abort }))).map((e) => e.type), ["init"]);
   // Once the model began, this limit is over: an answer that takes longer than it comes whole.
   writeFileSync(join(a["home"], "stub-mode"), "slow");
   assert.equal((await collect(runTurn({ prompt: "hi", ...a, executable: stub, firstSignMs: 1500 }))).at(-1).type, "result");
+});
+
+test("an answer that is still on its way when the time is over never comes together with the sentence", async () => {
+  const a = account();
+  const events = [];
+  for await (const e of runTurn({ prompt: "hi", ...a, executable: stub, firstSignMs: 1500 })) {
+    events.push(e.kind ?? e.type);
+    // The CLI answers at once, and the turn only gets to look at it after its time.
+    if (e.type === "init") await new Promise((r) => setTimeout(r, 2000));
+  }
+  assert.deepEqual(events, ["init", "no_answer"]);
 });
 
 test("classify: sign-in problems and other failures get fixed sentences", () => {

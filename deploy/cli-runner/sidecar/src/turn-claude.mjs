@@ -206,6 +206,7 @@ export async function* runTurn({ prompt, firstSignMs = FIRST_SIGN_MS, ...setting
   const late = setTimeout(() => { silent = !abort.signal.aborted; abort.abort(); }, firstSignMs);
   try {
     for await (const message of query({ prompt: oneMessage(prompt), options })) {
+      if (silent) break; // over: what was still on its way does not come before the sentence
       if (SIGNS.has(message.type)) clearTimeout(late);
       for (const event of events(message, state)) {
         if (event.type === "result" || event.type === "error") ended = true;
