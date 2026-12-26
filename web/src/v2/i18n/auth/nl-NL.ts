@@ -76,4 +76,5 @@ export const NL_NL_AUTH: Record<AuthKey, string> = {
   "auth.unsaved.anyway": "Toch afmelden",
   "auth.unsaved.copied": "Gekopieerd.",
   "auth.unsaved.copyFailed": "Dat kon niet worden gekopieerd.",
+  "auth.session.signInAgain": "Meld je opnieuw aan om verder te gaan. Tot die tijd ben je in deze browser nog aangemeld.",
 };

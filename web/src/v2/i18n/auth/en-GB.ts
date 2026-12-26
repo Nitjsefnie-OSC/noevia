@@ -75,5 +75,6 @@ export const EN_GB_AUTH = {
   "auth.unsaved.anyway": "Sign out anyway",
   "auth.unsaved.copied": "Copied.",
   "auth.unsaved.copyFailed": "That couldn’t be copied.",
+  "auth.session.signInAgain": "Sign in again to go on. Until then you’re still signed in in this browser.",
 };
 export type AuthKey = keyof typeof EN_GB_AUTH;

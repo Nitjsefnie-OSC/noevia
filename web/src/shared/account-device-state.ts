@@ -136,6 +136,9 @@ export function claimDeviceState(userId: string): void {
   claimMailReturn(userId);
 }
 
+/** The page wants a new sign-in although the session has not ended (its token is no longer taken): the sign-in page says it that way. */
+export const SIGN_IN_AGAIN_EVENT = 'noevia:sign-in-again';
+
 const whenCleared = new Set<() => void>();
 /** What a module keeps of an account in the page's own memory goes with it: `run` is called at every sign-out and at the end of a session. */
 export function onDeviceCleared(run: () => void): void { whenCleared.add(run); }

@@ -10,6 +10,7 @@ import { NEEDS_CHANGE, diaryTalkOf, talkDraftKey, useDiaryTalk, type DiaryTalk a
 import { useTabDraft } from '../data/diary-talk-draft';
 import { CopyWords, DiaryWaiting, Discard } from './DiaryWaiting';
 import { safeSession } from '../../shared/safe-storage';
+import { SIGN_IN_AGAIN_EVENT } from '../../shared/account-device-state';
 import type { Turn } from '../lib/diary-talk';
 import { useRunFoot } from '../lib/run-foot';
 import { localDay, shiftDay } from '../../shared/diary-data';
@@ -282,7 +283,7 @@ function NotSaved({ code, day, words, keeps, token, onAgain, onBack, onAway }: {
 function NewToken({ token }: { token: TalkState['token'] }) {
   const t = useT();
   return token === 'signIn'
-    ? <Button size="sm" variant="outline" onClick={() => window.dispatchEvent(new Event('noevia:unauthorized'))}>{t('diary.talk.signInAgain')}</Button>
+    ? <Button size="sm" variant="outline" onClick={() => window.dispatchEvent(new Event(SIGN_IN_AGAIN_EVENT))}>{t('diary.talk.signInAgain')}</Button>
     : <Button size="sm" variant="outline" onClick={() => window.location.reload()}><RotateCcw /> {t('diary.tr.reload')}</Button>;
 }
 

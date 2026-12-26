@@ -76,4 +76,5 @@ export const IT_IT_AUTH: Record<AuthKey, string> = {
   "auth.unsaved.anyway": "Esci comunque",
   "auth.unsaved.copied": "Copiato.",
   "auth.unsaved.copyFailed": "Non è stato possibile copiare.",
+  "auth.session.signInAgain": "Accedi di nuovo per continuare. Fino ad allora la tua sessione resta aperta in questo browser.",
 };

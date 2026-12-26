@@ -76,4 +76,5 @@ export const FR_FR_AUTH: Record<AuthKey, string> = {
   "auth.unsaved.anyway": "Se déconnecter quand même",
   "auth.unsaved.copied": "Copié.",
   "auth.unsaved.copyFailed": "La copie n’a pas fonctionné.",
+  "auth.session.signInAgain": "Reconnectez-vous pour continuer. D’ici là, vous êtes toujours connecté dans ce navigateur.",
 };

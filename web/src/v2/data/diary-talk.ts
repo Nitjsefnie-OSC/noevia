@@ -318,7 +318,9 @@ export class DiaryTalk {
     try {
       for await (const ev of this.api.answer({ exchangeId: id, entryDay: this.day, entryTime: this.sentAt(id), message: words, ...(join ? { follow: true as const } : {}) }, cut.signal)) {
         quiet();
-        if (this.state.token) { tokenWorks(); this.set({ token: null }); }
+        // The server took this page's token: whatever was remembered of a refusal is over, also from before a reload.
+        if (tokenInDoubt()) tokenWorks();
+        if (this.state.token) this.set({ token: null });
         if (ev.type === 'idle') { ended = true; this.lines.delete(id); return; } // nothing runs there any more: the day says how it ended
         if (ev.type === 'saved' && ev.part === 'words') { saved = true; quiet(); const state = ev.queued === true ? 'queued' : 'saved'; say({ words: { state, code: null } }); this.confirm(id, state); }
         else if (ev.type === 'words_failed') { this.lines.delete(id); this.fail(id, ev.code ?? 'lost'); ended = true; return; }
@@ -445,6 +447,7 @@ const TOKEN_KEY = 'noevia.v2.diary-token-refused';
 let refusedBefore: boolean | null = null;
 const wasRefused = (): boolean => (refusedBefore ??= safeSession.get(TOKEN_KEY) !== null);
 function tokenRefused(): 'reload' | 'signIn' { const before = wasRefused(); safeSession.set(TOKEN_KEY, '1'); return before ? 'signIn' : 'reload'; }
+const tokenInDoubt = (): boolean => refusedBefore !== false || safeSession.get(TOKEN_KEY) !== null;
 function tokenWorks(): void { refusedBefore = false; safeSession.remove(TOKEN_KEY); }
 
 const talks = new Map<string, DiaryTalk>();

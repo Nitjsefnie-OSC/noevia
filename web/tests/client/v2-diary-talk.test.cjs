@@ -1000,7 +1000,7 @@ test('the token is refused again after a reload: "Sign in again" with Copy inste
   const p = play(); let old = true; const h = p.handle; p.handle = (u, m, b) => (old && u === '/api/chat' && b?.exchangeId && !b.stop ? { status: 403, json: { error: 'invalid CSRF token' } } : h(u, m, b));
   await diary(p, async (t) => {
     const device = await t.ssr('/src/shared/account-device-state.ts'); device.claimDeviceState('u1'); let signIn = 0;
-    t.w.addEventListener('noevia:unauthorized', () => { signIn += 1; device.clearDeviceState({ keepDiary: true }); });
+    t.w.addEventListener('noevia:sign-in-again', () => { signIn += 1; device.clearDeviceState({ keepDiary: true }); });
     await t.write('Once.'); await t.waitFor(() => t.byText('[data-not-saved] button', 'Reload')); assert.equal(t.byText('[data-not-saved] button', 'Copy'), undefined);
     await t.reload(); const b = await t.waitFor(() => t.byText('[data-not-saved] button', 'Sign in again'));
     assert.match(t.q('[data-not-saved]').textContent, /didn.t help/); assert.ok(t.byText('[data-not-saved] button', 'Copy')); assert.equal(t.byText('[data-not-saved] button', 'Reload'), undefined);
@@ -1015,4 +1015,11 @@ test('old token and the browser keeps nothing: the sentence says so and tells hi
     await t.write('Only in memory.'); const n = await t.waitFor(() => t.q('[data-not-saved=reload]')); assert.match(n.textContent, /won.t keep your words for it\. Copy them first\./); assert.ok(!/stay in this tab/.test(n.textContent));
     let copied = ''; Object.defineProperty(t.w.navigator, 'clipboard', { value: { writeText: async (x) => { copied = x; } }, configurable: true }); await t.click(t.byText('[data-not-saved] button', 'Copy')); assert.equal(copied, 'Only in memory.');
   }, { start: (dom) => { dom.w.Storage.prototype.setItem = () => { throw new Error('refused'); }; } });
+});
+
+// The seventh reading's probe.
+test('U3 the reload helped: the mark is gone, and a refusal much later asks for a reload first again', async () => {
+  const p = play(); let old = true; const h = p.handle; p.handle = (u, m, b) => (old && u === '/api/chat' && b?.exchangeId && !b.stop ? { status: 403, json: { error: 'invalid CSRF token' } } : h(u, m, b));
+  await diary(p, async (t) => { await t.write('One.'); await t.waitFor(() => t.byText('[data-not-saved] button', 'Reload')); old = false; await t.reload(); await t.waitFor(() => p.st.writes.length === 1); await t.waitFor(() => t.q('[data-summary-fold]')); await t.settle(200);
+    const mark = t.w.sessionStorage.getItem('noevia.v2.diary-token-refused'); old = true; await t.write('Two.'); const n = await t.waitFor(() => t.q('[data-not-saved=reload]')); assert.ok(mark === null && /has to be loaded again/.test(n.textContent), `mark ${mark}; SAYS: ${n.textContent}`); });
 });

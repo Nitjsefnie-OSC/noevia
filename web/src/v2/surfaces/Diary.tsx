@@ -243,7 +243,7 @@ export function DiarySurface() {
   );
 
   // Until the server has said which of the two it is, neither is shown: no page that is gone a moment later.
-  if (shownAs.current === null && tab === 'journal') return <SurfaceLayout title={t('diary.title')}><p role="status" data-diary-wait="" className="text-sm text-fg-muted">{t('common.loading')}</p></SurfaceLayout>;
+  if (shownAs.current === null && tab === 'journal') return <SurfaceLayout title={t('diary.title')}><p role="status" data-diary-wait="" className="text-sm text-fg-muted">{t('diary.reading')}</p></SurfaceLayout>;
   if (view === 'talk' && tab === 'journal') {
     return <>
       <DiaryTalk userId={userId} day={talkDay} today={today} evening={evening} onDay={setTalkDay}

@@ -21,10 +21,12 @@ let bundle;
 async function mount(t, { probe = 401, login = null, search = '', more = {} } = {}) {
   bundle ??= build({
     stdin: {
-      contents: `import {act} from 'react'; import {createRoot} from 'react-dom/client'; import {SessionGate} from './src/v2/data/session';
+      contents: `import {act} from 'react'; import {createRoot} from 'react-dom/client'; import {SessionGate, useSession} from './src/v2/data/session';
         const root=createRoot(document.getElementById('root'));
-        let props=null;
-        export async function render(){await act(async()=>{root.render(<SessionGate signIn={(p)=>{props=p; return <div id="signin">{p.error ?? ''}</div>;}}><div id="app">app</div></SessionGate>);await new Promise(r=>setTimeout(r,0));});}
+        let props=null, session=null;
+        function App(){ session=useSession(); return <div id="app">app</div>; }
+        export async function signOut(){let failure=null;await act(async()=>{try{await session.signOut();}catch(e){failure=String(e&&e.message||e);}});return failure;}
+        export async function render(){await act(async()=>{root.render(<SessionGate signIn={(p)=>{props=p; return <div id="signin">{p.error ?? ''}</div>;}}><App/></SessionGate>);await new Promise(r=>setTimeout(r,0));});}
         export async function submit(u,p){await act(async()=>{await props.onSubmit(u,p);});}
         export async function mfa(code){await act(async()=>{await props.mfa.onSubmit(code);});}
         export async function passkey(){await act(async()=>{await props.onPasskey('b');});}
@@ -46,17 +48,17 @@ async function mount(t, { probe = 401, login = null, search = '', more = {} } = 
   w.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
   w.indexedDB = undefined;
   const requests = [];
-  const answer = (method, url) => {
+  const answer = (method, url, init) => {
     const now = typeof probe === 'function' ? probe() : probe;
     if (method === 'GET' && url === '/api/auth/session') return now === 401 ? { status: 401, body: { error: 'Not signed in.' } } : { status: 200, body: { user: now } };
     if (method === 'POST' && url === '/api/auth/login/password') return login ?? { status: 401, body: { error: 'Invalid username or password.' } };
-    if (more[url]) return more[url];
+    if (more[url]) return typeof more[url] === 'function' ? more[url](init, w) : more[url];
     throw Error(`unexpected synthetic ${method} ${url}`);
   };
   w.fetch = async (input, init = {}) => {
     const url = String(input), method = (init.method || 'GET').toUpperCase();
     requests.push({ url, method, marker: w.localStorage.getItem(MARKER) });
-    const { status, body } = answer(method, url);
+    const { status, body } = answer(method, url, init);
     return new w.Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
   };
   w.eval(code);
@@ -230,4 +232,38 @@ test('words of A wait behind the sign-in page and B comes in with a passkey: gon
   await w.SessionFixture.passkey(); await w.SessionFixture.settle();
   assert.ok(w.document.getElementById('app'), w.document.body.textContent + fx.requests.map((r) => r.url).join());
   assert.ok(fx.requests.some((r) => r.url === '/api/auth/login/passkey/verify')); assert.deepEqual([...new Set(seen)], [null]);
+});
+
+// The seventh reading's probes. U1 presses the button's own way, which is no longer the one of an ended session.
+test('U1 after "Sign in again" somebody else reloads the sign-in page: not in the account without a sign-in', async (t) => {
+  const one = await mount(t, { probe: A }); await one.w.SessionFixture.render(); one.w.sessionStorage.setItem(WAITS, KEPT); one.w.dispatchEvent(new one.w.Event('noevia:sign-in-again')); await one.w.SessionFixture.settle();
+  const said = one.w.document.getElementById('signin').textContent; assert.ok(!one.requests.some((r) => /logout/.test(r.url)), 'nothing told the server');
+  assert.match(said, /still signed in in this browser/); assert.match(one.w.SessionFixture.notice() ?? '', /waiting in this tab/);
+  const two = await mount(t, { probe: A }); two.w.sessionStorage.setItem(WAITS, KEPT); await two.w.SessionFixture.render(); await two.w.SessionFixture.settle(); // the server still knows the session
+  assert.ok(!(two.w.document.getElementById('app') && /ended/i.test(said)), `SAID "${said}", AND A RELOAD OPENS THE ACCOUNT, words there: ${two.w.sessionStorage.getItem(WAITS) !== null}`);
+});
+test('U2 after "Sign in again" another account signs in: nothing of his is there or sent', async (t) => {
+  const fx = await mount(t, { probe: A, login: { status: 200, body: { user: B } } }); const { w } = fx, seen = []; await w.SessionFixture.render(); w.sessionStorage.setItem(WAITS, KEPT); w.sessionStorage.setItem(TYPED, 'Half typed.'); w.dispatchEvent(new w.Event('noevia:sign-in-again')); await w.SessionFixture.settle();
+  assert.ok(!w.document.body.textContent.includes('secret')); new w.MutationObserver(() => { if (w.document.getElementById('app')) seen.push(w.sessionStorage.getItem(WAITS), w.sessionStorage.getItem(TYPED)); }).observe(w.document.body, { childList: true, subtree: true });
+  await w.SessionFixture.submit('b', 'x'); await w.SessionFixture.settle(); assert.deepEqual([...new Set(seen)], [null]); assert.ok(!fx.requests.some((r) => /chat|diary/.test(r.url)));
+});
+test('a session that really ended is still called ended', async (t) => {
+  const { w } = await mount(t, { probe: A }); await w.SessionFixture.render(); w.dispatchEvent(new w.Event('noevia:unauthorized')); await w.SessionFixture.settle();
+  assert.match(w.document.getElementById('signin').textContent, /session ended/i);
+});
+
+test('after "Sign in again" and a new sign-in he has a token the server takes, and can really sign out', async (t) => {
+  const token = (c) => c.repeat(43); let good = token('g'), signedIn = true; const out = [];
+  const guarded = (body) => (init) => (new Headers(init.headers).get('X-CSRF-Token') === good ? { status: 200, body } : { status: 403, body: { error: 'invalid CSRF token' } });
+  const fx = await mount(t, { probe: () => (signedIn ? A : 401), more: {
+    '/api/auth/logout': (init) => { const said = guarded({ ok: true })(init); out.push(said.status); if (said.status === 200) signedIn = false; return said; },
+  }, login: { status: 200, body: { user: A } } });
+  const { w } = fx; w.document.cookie = `cowork_csrf=${token('x')}`; // not the session's any more
+  await w.SessionFixture.render(); assert.ok(await w.SessionFixture.signOut(), 'with the wrong token the server refuses the sign-out'); assert.ok(appShown(w)); assert.deepEqual(out, [403]);
+  w.sessionStorage.setItem(WAITS, KEPT);
+  w.dispatchEvent(new w.Event('noevia:sign-in-again')); await w.SessionFixture.settle();
+  assert.ok(w.document.getElementById('signin')); assert.ok(!w.document.body.textContent.includes('secret'), 'nothing of his on the sign-in page');
+  good = token('n'); w.document.cookie = `cowork_csrf=${good}`; // what the server sets with a sign-in
+  await w.SessionFixture.submit('a', 'x'); assert.ok(appShown(w)); w.sessionStorage.clear();
+  assert.equal(await w.SessionFixture.signOut(), null); assert.deepEqual(out, [403, 200]); assert.equal(signedIn, false); assert.ok(w.document.getElementById('signin'));
 });

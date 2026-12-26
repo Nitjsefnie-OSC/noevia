@@ -76,4 +76,5 @@ export const SV_SE_AUTH: Record<AuthKey, string> = {
   "auth.unsaved.anyway": "Logga ut ändå",
   "auth.unsaved.copied": "Kopierat.",
   "auth.unsaved.copyFailed": "Det gick inte att kopiera.",
+  "auth.session.signInAgain": "Logga in igen för att fortsätta. Tills dess är du fortfarande inloggad i den här webbläsaren.",
 };

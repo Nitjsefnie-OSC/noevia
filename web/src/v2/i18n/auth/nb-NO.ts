@@ -76,4 +76,5 @@ export const NB_NO_AUTH: Record<AuthKey, string> = {
   "auth.unsaved.anyway": "Logg ut likevel",
   "auth.unsaved.copied": "Kopiert.",
   "auth.unsaved.copyFailed": "Det kunne ikke kopieres.",
+  "auth.session.signInAgain": "Logg inn igjen for å fortsette. Inntil da er du fortsatt logget inn i denne nettleseren.",
 };

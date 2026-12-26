@@ -76,4 +76,5 @@ export const DE_DE_AUTH: Record<AuthKey, string> = {
   "auth.unsaved.anyway": "Trotzdem abmelden",
   "auth.unsaved.copied": "Kopiert.",
   "auth.unsaved.copyFailed": "Das konnte nicht kopiert werden.",
+  "auth.session.signInAgain": "Melde dich neu an, um weiterzumachen. Bis dahin bist du in diesem Browser noch angemeldet.",
 };

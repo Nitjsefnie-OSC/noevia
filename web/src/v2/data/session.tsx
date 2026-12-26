@@ -6,7 +6,7 @@ import '../i18n/mfa';
 import { t } from '../i18n';
 import { addressWithoutEntryParams, currentPasskeySupport, entryLinkErrorMessage, hasEntryParams, readEntryLink, type EntryLink, type PasskeySupport } from '../lib/get-in-model';
 import { passkeyStepDeferred } from '../../shared/passkey-later';
-import { ACCOUNT_KEYS, announceSignIn, claimDeviceState, clearDeviceState, dropDiaryOfOthers } from '../../shared/account-device-state';
+import { ACCOUNT_KEYS, SIGN_IN_AGAIN_EVENT, announceSignIn, claimDeviceState, clearDeviceState, dropDiaryOfOthers } from '../../shared/account-device-state';
 import { unsavedDiaryWords } from '../../shared/diary-unsent';
 import { ACCOUNT_CHANGED_EVENT, ACCOUNT_RELOAD_BLOCKED_EVENT, watchAccountSession } from '../../shared/account-session';
 import { AccountChangedScreen, LinkWhileSignedInScreen } from '../shell/GetIn';
@@ -146,7 +146,7 @@ export function SessionGate({ signIn, guided, onSignedIn, children }: { signIn: 
     const stay = () => { asked.current?.(false); };
     // apiFetch raises this on any 401: the session ended (signed out elsewhere, expired). The first-run wizard has no session
     // to lose before its account exists, and a refused setup code must not throw the person out of it.
-    const dropped = () => {
+    const leave = (why: string) => {
       if (phaseKind.current === 'setup' || phaseKind.current === 'account-changed') return;
       // On the sign-in screen there is no session to lose: a refused credential is a 401 too, and wiping the tab's marker here
       // would undo the restore the sign-in itself does (the tab's previous account must stay named for the other tabs).
@@ -156,19 +156,24 @@ export function SessionGate({ signIn, guided, onSignedIn, children }: { signIn: 
       // The one exception: Diary words that aren't saved wait in this tab for the same account; anybody else's sign-in takes them away.
       clearDeviceState({ keepDiary: true });
       clearChatStreams('ran-out');
-      setPhase({ kind: 'signed-out', error: t('auth.session.ended') });
+      setPhase({ kind: 'signed-out', error: why });
     };
+    const dropped = () => leave(t('auth.session.ended'));
+    // The server still knows this browser: "ended" would be untrue, and he might walk away thinking that he is signed out.
+    const again = () => leave(t('auth.session.signInAgain'));
     // #1643: another tab signed in as someone else. Nothing of this tab's account stays on screen while the page reloads; if the
     // reload is declined, the screen says why this tab is empty.
     const changed = () => { stay(); dropDiaryOfOthers(); clearChatStreams(); setPhase({ kind: 'account-changed', blocked: false }); };
     const reloadBlocked = () => { clearChatStreams(); setPhase({ kind: 'account-changed', blocked: true }); };
     window.addEventListener('noevia:unauthorized', dropped);
+    window.addEventListener(SIGN_IN_AGAIN_EVENT, again);
     window.addEventListener(ACCOUNT_CHANGED_EVENT, changed);
     window.addEventListener(ACCOUNT_RELOAD_BLOCKED_EVENT, reloadBlocked);
     const stopWatching = watchAccountSession();
     return () => {
       live = false;
       window.removeEventListener('noevia:unauthorized', dropped);
+      window.removeEventListener(SIGN_IN_AGAIN_EVENT, again);
       window.removeEventListener(ACCOUNT_CHANGED_EVENT, changed);
       window.removeEventListener(ACCOUNT_RELOAD_BLOCKED_EVENT, reloadBlocked);
       stopWatching();
