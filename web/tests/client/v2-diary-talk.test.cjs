@@ -238,6 +238,20 @@ test('no answer in it: the words are saved, it says so, and Try again asks once 
   });
 });
 
+test('no answer came and the day cannot be read just then: it is said all the same', async () => {
+  const p = play(), answer = gate();
+  p.st.next.push({ hold: { answer: answer.wait }, fail: { code: 'modelFailed', reason: 'chat_timeout' } });
+  await diary(p, async (t) => {
+    await t.write('Nobody reads now.');
+    await t.waitFor(() => saved(t));
+    p.st.refuseReads = 503;
+    answer.open();
+    const note = await t.waitFor(() => t.q('[data-no-answer]'), { timeout: 3000, what: 'the failure from the line itself' });
+    assert.match(note.textContent, /Your words are saved\. No answer came\. The model took too long\./);
+    assert.deepEqual(t.bubbles(), ['Nobody reads now.']);
+  });
+});
+
 test('sending twice: one press is one message, and the next one does not wait for the summary', async () => {
   const p = play(), summary = gate();
   p.st.next.push({ hold: { summary: summary.wait } });

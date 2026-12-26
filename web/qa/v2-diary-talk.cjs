@@ -76,6 +76,11 @@ async function view(browser, { w, h, phone = false, theme, lang = 'en-US' }) {
     await p.locator('[data-summary-fold]').last().click(); check((await p.locator('.dt-summary').textContent()).includes('The walk shows it'), `${at}: a tap shows the saved summary`); await shot('4-summary');
     await p.reload(); await p.locator('.msg-u').nth(1).waitFor(); await p.waitForTimeout(400);
     check((await p.locator('[data-role=assistant]').allTextContents()).every((x, i) => x.includes([A1, A2][i].slice(0, 60))), `${at}: whole answers after a reload`); await shot('5-reloaded'); await atEnd('reloaded');
+    // A missing summary, and words that were refused: both said, his words there, never "Saved" for what is not.
+    await ctx.request.post(`${base}/api/qa-diary`, { data: { talk: { next: [{ answer: A1, summary: null }, { refuse: { status: 403, code: 'diaryLocked' } }] } } });
+    await box.fill(H1); await p.locator('.composer [data-control=send]').click(); await p.locator('[data-summary-failed]').waitFor({ timeout: 20000 }); await p.waitForTimeout(300); await shot('5b-missing-summary'); await whole('a missing summary');
+    await box.fill(H2); await p.locator('.composer [data-control=send]').click(); await p.locator('[data-not-saved=locked]').waitFor(); await p.waitForTimeout(300); await shot('5c-not-saved'); await whole('not saved yet'); await atEnd('not saved yet');
+    check(await p.locator('[data-turn]').last().locator('[data-saved]').count() === 0 && await p.locator('.msg-u').last().textContent() === H2, `${at}: refused: his words stand there, without "Saved"`);
     await p.locator('.run-talk').evaluate((e) => { const v = e.querySelector('[data-radix-scroll-area-viewport]') ?? e; v.scrollTop = 0; }); await p.waitForTimeout(150);
     await p.locator('[data-day-before]').click(); await p.locator('[data-diary-go-on]').waitFor(); await p.waitForTimeout(300); await shot('6-yesterday'); await whole('yesterday');
     check(await p.locator('[data-summary]').count() === 0, `${at}: yesterday has its whole answers`);
