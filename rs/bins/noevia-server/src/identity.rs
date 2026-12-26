@@ -187,6 +187,21 @@ impl IdentityLayer {
             return Ok(true);
         }
         let auth = self.auth.as_ref().map_err(|_| Rejection::Unavailable)?;
+        let old_cookie_names = auth.config().old_cookie_names;
+        let has_origin = creds.origin.as_deref().is_some_and(|o| !o.is_empty());
+        if !has_origin {
+            // Without an Origin header the verdict depends only on Sec-Fetch-Site / cookies,
+            // never on the stored origin, so we avoid opening the store (keeps probes and
+            // pre-setup routes answering as their own handler would, never 503 here).
+            return Ok(api_origin_allowed(
+                creds,
+                method,
+                policy,
+                true,
+                true,
+                old_cookie_names,
+            ));
+        }
         let store = self.store().map_err(|_| Rejection::Unavailable)?;
         let (origin_ok, origin_known) = store
             .read(|r| {
@@ -201,7 +216,7 @@ impl IdentityLayer {
             policy,
             origin_ok,
             origin_known,
-            auth.config().old_cookie_names,
+            old_cookie_names,
         ))
     }
 }
