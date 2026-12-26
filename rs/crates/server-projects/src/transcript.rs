@@ -191,26 +191,39 @@ pub fn tombstoned(dir: &Path, safe: &str) -> Result<bool, StoreError> {
     })
 }
 
-/// How long [`unless_deleted`] and [`deleted`] wait for the lock.
-const DELETE_CHECK_WAIT_MS: i64 = 200;
+/// What became of a write that must not bring a deleted chat back ([`unless_deleted`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Guarded<R> {
+    Written(R),
+    /// The chat is deleted: nothing was written.
+    Deleted,
+    /// The lock stayed taken (or the account's folder or list cannot be read), so nobody knows: nothing was written.
+    Unknown,
+}
 
-/// Runs `write` for a file of the chat `safe`, unless the chat is deleted (noevia#2977): `None` then, and nothing is
-/// written. The check and the write share the lock every delete holds, so a delete comes before both (nothing is
-/// written) or after both (it removes the file). A lock that is busy for longer than [`DELETE_CHECK_WAIT_MS`] costs that
-/// exactness, not the write: a Stop waits for the last of these writes. `write` must not take the lock itself.
-pub fn unless_deleted<R>(dir: &Path, safe: &str, write: impl FnOnce() -> R) -> Option<R> {
-    let _held = lock::acquire_within(&dir.join(LOCK_NAME), DELETE_CHECK_WAIT_MS);
-    if matches!(tombstoned(dir, safe), Ok(true)) {
-        return None;
+/// Runs `write` for a file of the chat `safe`, unless the chat is deleted (noevia#2977). The check and the write share
+/// the lock every delete holds, so a delete comes before both (nothing is written) or after both (it removes the file).
+/// Without the lock nothing is ever written; it is waited for at most `wait_ms`. `write` must not take it itself.
+pub fn unless_deleted<R>(
+    dir: &Path,
+    safe: &str,
+    wait_ms: i64,
+    write: impl FnOnce() -> R,
+) -> Guarded<R> {
+    let Ok(_held) = lock::acquire_within(&dir.join(LOCK_NAME), wait_ms) else {
+        return Guarded::Unknown;
+    };
+    match tombstoned(dir, safe) {
+        Ok(false) => Guarded::Written(write()),
+        Ok(true) => Guarded::Deleted,
+        Err(_) => Guarded::Unknown,
     }
-    Some(write())
 }
 
 /// Whether the chat `safe` is deleted for good: read under the lock, since a delete whose list could not be saved takes
-/// its tombstone back before it lets go.
-pub fn deleted(dir: &Path, safe: &str) -> bool {
-    lock::acquire_within(&dir.join(LOCK_NAME), DELETE_CHECK_WAIT_MS)
-        .is_ok_and(|_held| matches!(tombstoned(dir, safe), Ok(true)))
+/// its tombstone back before it lets go. False while the lock is taken for longer than `wait_ms`.
+pub fn deleted(dir: &Path, safe: &str, wait_ms: i64) -> bool {
+    unless_deleted(dir, safe, wait_ms, || ()) == Guarded::Deleted
 }
 
 /// The parsed file (`None`: missing, unreadable or not JSON, Node's catch).
@@ -1157,6 +1170,38 @@ mod tests {
 
     fn saved_text(dir: &Path, id: &str) -> String {
         std::fs::read_to_string(history_file(dir, id)).unwrap()
+    }
+
+    /// noevia#2977: no write without the lock, however long it is taken, and none for a deleted chat; the same chat id
+    /// in another account is another chat.
+    #[test]
+    fn a_guarded_write_needs_the_lock_and_a_chat_that_is_there() {
+        let (root, dir) = setup();
+        let other = store::user_dir(root.path(), OTHER).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        let file = dir.join("qa-guarded");
+        let put = |wait| unless_deleted(&dir, "qa-c1", wait, || std::fs::write(&file, "x").is_ok());
+
+        let held = lock_user(&dir).unwrap();
+        let began = std::time::Instant::now();
+        assert_eq!(put(700), Guarded::Unknown);
+        assert!(began.elapsed() >= std::time::Duration::from_millis(600));
+        assert!(!file.exists(), "written without the lock");
+        // A delete at work, or one that takes its tombstone back: nothing is certain while it holds the lock.
+        std::fs::write(dir.join(TOMBSTONES_FILE), r#"["qa-c1"]"#).unwrap();
+        assert!(!deleted(&dir, "qa-c1", 50));
+        drop(held);
+
+        assert!(deleted(&dir, "qa-c1", 50));
+        assert_eq!(put(50), Guarded::Deleted);
+        assert!(!file.exists(), "written for a deleted chat");
+        assert_eq!(
+            unless_deleted(&other, "qa-c1", 50, || 7),
+            Guarded::Written(7)
+        );
+        std::fs::remove_file(dir.join(TOMBSTONES_FILE)).unwrap();
+        assert_eq!(put(50), Guarded::Written(true));
+        assert!(file.exists());
     }
 
     #[test]

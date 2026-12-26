@@ -125,7 +125,7 @@ function partialFor(dir, chatId) {
  * `deleted()`: whether the chat was deleted meanwhile (noevia#2977); then nothing is written any more.
  * Returns { finish() }, which stops the saves and clears the file; call it once the reply has ended.
  */
-function startPartialSaves({ dir, chatId, record, everyMs = PARTIAL_SAVE_MS, deleted = () => false }) {
+function startPartialSaves({ dir, chatId, record, everyMs = PARTIAL_SAVE_MS, deleted = () => false, watchMs = 1000 }) {
   const id = String(chatId);
   clearPartial(dir, id);
   active.add(id);
@@ -139,6 +139,9 @@ function startPartialSaves({ dir, chatId, record, everyMs = PARTIAL_SAVE_MS, del
   };
   const timer = setInterval(save, everyMs);
   timer.unref?.();
+  // A delete ends the turn within about a second, not only at the next save (noevia#2977).
+  const watch = setInterval(() => { if (deleted()) clearInterval(watch); }, watchMs);
+  watch.unref?.();
   return {
     // `keep`: the reply's final partial entry when the transcript did not take it (store failure,
     // no user message to append after). The file is then rewritten with it, without the running
@@ -147,6 +150,7 @@ function startPartialSaves({ dir, chatId, record, everyMs = PARTIAL_SAVE_MS, del
       if (done) return;
       done = true;
       clearInterval(timer);
+      clearInterval(watch);
       active.delete(id);
       if (keep && !deleted()) {
         const outcome = writeUnmarked(fileFor(dir, id), JSON.stringify({ ...bounded(keep), interrupted: true }));

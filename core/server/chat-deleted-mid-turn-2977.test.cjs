@@ -63,3 +63,40 @@ test('deleting a chat stops its running turn and the model, and nothing comes ba
   assert.ok(words <= asked + 1, 'the model is let go');
   assert.deepEqual(holding(dir), []);
 });
+
+test('a chat deleted while a tool runs: the model is not asked again, nothing is written, and the turn ends without a fault', { timeout: 40000 }, async (t) => {
+  for (const remove of [false, true]) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'noevia-deleted-tool-')); t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const res = new EventEmitter();
+    res.writeHead = () => {}; res.write = () => true; res.end = () => { res.writableEnded = true; res.emit('finish'); };
+    res.destroy = () => { res.destroyed = true; res.emit('close'); };
+    let ran = 0, asked = 0;
+    const fetch = async () => {
+      asked += 1;
+      const delta = asked === 1 ? { tool_calls: [{ index: 0, id: 'qa-1', type: 'function', function: { name: 'qa_look', arguments: '{}' } }] } : { content: 'Synthetic end.' };
+      return { ok: true, body: (async function* () { yield Buffer.from('data: ' + JSON.stringify({ choices: [{ delta, finish_reason: asked === 1 ? 'tool_calls' : 'stop' }] }) + '\n\n'); })() };
+    };
+    const { handleChat } = createChatHandler({
+      modelManager: { enabled: true, health: async () => ({ ok: true, body: { all_models_loaded: [{ model_name: 'answer-model', loaded: true, recipe_options: { ctx_size: 32768 } }] } }) },
+      reasoningEffort: require('./reasoning-effort.cjs'), authService: { audit() {} }, crypto: require('node:crypto'), path, fs, fetch,
+      HISTORY_CAP: 20, DEFAULT_PROVIDER_ID: 'default', createToolExchange: () => async () => { ran += 1; if (remove) fs.writeFileSync(path.join(dir, 'deleted-chats.json'), JSON.stringify(['qa-chat-2977'])); return `${CANARY} result`; },
+      currentWorkspace: () => ({ userId: 'synthetic-user', dir, assetDir: () => '/synthetic-only', transcripts: { appendIfLast: async () => 'deleted', deleteChat: async () => {} } }),
+      getProject: () => ({ id: 'fixture-project', model: 'answer-model', assets: [] }),
+      skillsIndexFor: () => [], getProvider: () => ({ id: 'default', baseUrl: 'http://default.invalid' }), providerHeaders: () => ({}), autoRoles: () => null,
+      visionDescriptions: new Map(), visionProbe: async () => ({ supported: false, reason: 'synthetic' }),
+      chatSkillRouter: { select: async () => ({ loaded: [] }) }, oauthServerIds: () => new Set(), accountReady: () => true, mcpOAuth: { connected: () => false },
+      chatToolRouter: { select: async (ids) => ({ ids, routed: false }) }, DEFAULT_TOOLBOXES: [], CONNECTOR_BOXES: new Set(), connectedBoxes: () => [],
+      toolPolicy: { mode: () => 'allow' }, requestScope: { getStore: () => ({}) },
+      resolveTools: () => ({ tools: [{ type: 'function', function: { name: 'qa_look', description: 'QA', parameters: { type: 'object', properties: {} } } }], dropped: [] }), isWriteTool: () => false,
+      rag: { filesContext: async () => null }, prefill: { recordSample() {} }, reduceToolResult: () => ({ text: 'reduced' }), diaryExtras: require('./diary-extras.cjs'),
+      DIARY_BASE: 'http://fixture.invalid', TOOL_RESULT_CAP: 8000, json: () => {}, saveChats() {}, endpointApproved: () => true, diaryHeaders: () => ({}),
+      lastLoadedModel: () => null, classifyFastOrSmart: async () => 'fast', servedCatalogue: async () => [], modelsInstalled: async () => [], missingRoles: () => [], staleRolesError: () => null,
+      allToolboxes: () => [], grantContext: async raw => require('../tests/server/chat-grant-fixture.cjs').context(raw, { holder: { kind: 'absent' } }), chatWideApproved: () => false, recordUsage() {}, recordToolUse() {}, executeToolCall: async () => { ran += 1; if (remove) fs.writeFileSync(path.join(dir, 'deleted-chats.json'), JSON.stringify(['qa-chat-2977'])); return `${CANARY} result`; }, awaitApproval: async () => 'deny',
+    });
+  await handleChat({}, res, { projectId: 'fixture-project', chatId: 'qa-chat-2977', message: 'Look it up.', history: [] });
+    assert.equal(ran, 1, 'the tool ran');
+    assert.equal(asked, remove ? 1 : 2, remove ? 'asked again for a deleted chat' : 'the turn goes on');
+    assert.equal(!!res.destroyed, remove);
+    if (remove) assert.deepEqual(holding(dir), []);
+  }
+});
