@@ -43,6 +43,16 @@ for (const room of ['none at all', 'a cache']) test(`the storage is full (what c
   assert.deepEqual(b.state.sent.filter((x) => x.as === 'account-b' && x.body), [], 'nothing of A under B');
   assert.equal(two.X.accountChangedElsewhere(), false, 'and the tab of B works');
 });
+test('the storage is full and a tab is loaded as B, without a sign-in there: the old name does not stay, and the tab of A sends nothing', async () => {
+  const b = browser(), one = b.tab();
+  one.X.claimDeviceState('account-a'); b.fill(); b.state.cookie = 'account-b'; // B signed in where nothing could be written
+  const longer = 'account-b-with-a-longer-name'; // doesn't fit in the old one's place
+  const two = b.tab(); two.X.claimDeviceState(longer); // what a loaded page does with the session it finds
+  assert.notEqual(b.shared.get(MARK), 'account-a', 'the new name, or none: never the old one');
+  try { await one.X.apiFetch('/api/chat', { method: 'POST', body: 'A made-up diary line of A.' }); } catch { /* refused in this tab */ }
+  assert.deepEqual(b.state.sent.filter((x) => x.body), []);
+  assert.equal(two.X.accountChangedElsewhere(), false);
+});
 test('the tab\'s own storage: after a refused write the newest words are the ones in memory, and removing them removes both', () => {
   const b = browser(), one = b.tab(), { safeSession, safeLocal } = one.X, real = one.Storage.prototype.setItem;
   safeSession.set('k', 'old'); one.Storage.prototype.setItem = () => { throw new Error('full'); }; safeSession.set('k', 'new'); one.Storage.prototype.setItem = real;

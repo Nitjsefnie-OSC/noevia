@@ -27,6 +27,7 @@ async function mount(t, { probe = 401, login = null, search = '', more = {} } = 
         export async function render(){await act(async()=>{root.render(<SessionGate signIn={(p)=>{props=p; return <div id="signin">{p.error ?? ''}</div>;}}><div id="app">app</div></SessionGate>);await new Promise(r=>setTimeout(r,0));});}
         export async function submit(u,p){await act(async()=>{await props.onSubmit(u,p);});}
         export async function mfa(code){await act(async()=>{await props.mfa.onSubmit(code);});}
+        export async function passkey(){await act(async()=>{await props.onPasskey('b');});}
         export async function invite(){await act(async()=>{await props.onAcceptInvite({username:'b',displayName:'b',password:'made-up-password',diaryEnabled:false});});}
         export const notice=()=>props?.notice;
         export async function settle(){await act(async()=>{await new Promise(r=>setTimeout(r,10));});}
@@ -46,7 +47,8 @@ async function mount(t, { probe = 401, login = null, search = '', more = {} } = 
   w.indexedDB = undefined;
   const requests = [];
   const answer = (method, url) => {
-    if (method === 'GET' && url === '/api/auth/session') return probe === 401 ? { status: 401, body: { error: 'Not signed in.' } } : { status: 200, body: { user: probe } };
+    const now = typeof probe === 'function' ? probe() : probe;
+    if (method === 'GET' && url === '/api/auth/session') return now === 401 ? { status: 401, body: { error: 'Not signed in.' } } : { status: 200, body: { user: now } };
     if (method === 'POST' && url === '/api/auth/login/password') return login ?? { status: 401, body: { error: 'Invalid username or password.' } };
     if (more[url]) return more[url];
     throw Error(`unexpected synthetic ${method} ${url}`);
@@ -213,4 +215,19 @@ for (const wakes of ['wakes up', 'is loaded again']) test(`a tab slept while B c
 test('every sign-in says who it was, for the tabs that sleep', async (t) => {
   const { w } = await mount(t, { probe: 401, login: { status: 200, body: { user: B } } }); w.localStorage.setItem(LAST, A.id);
   await w.SessionFixture.render(); await w.SessionFixture.submit('x', 'y'); assert.equal(w.localStorage.getItem(LAST), B.id);
+});
+
+test('words of A wait behind the sign-in page and B comes in with a passkey: gone before anything is drawn', async (t) => {
+  let who = 401; const seen = [], b64 = 'bWFkZS11cA';
+  const fx = await mount(t, { probe: () => who, more: { '/api/auth/login/passkey/options': { status: 200, body: { options: { challenge: b64, rpId: 'localhost', allowCredentials: [], userVerification: 'required' }, challengeToken: 'made-up' } }, '/api/auth/login/passkey/verify': { status: 200, body: { ok: true } } } }); const { w } = fx;
+  // The browser's own part: a made-up passkey, answered at once.
+  const bytes = () => new w.Uint8Array([1, 2, 3]).buffer;
+  w.PublicKeyCredential = class {};
+  Object.defineProperty(w.navigator, 'credentials', { configurable: true, value: { get: async () => { who = B; return { id: b64, rawId: bytes(), type: 'public-key', response: { authenticatorData: bytes(), clientDataJSON: bytes(), signature: bytes(), userHandle: null }, getClientExtensionResults: () => ({}) }; } } });
+  w.sessionStorage.setItem(WAITS, KEPT); w.sessionStorage.setItem(TYPED, 'Half typed.');
+  new w.MutationObserver(() => { if (w.document.getElementById('app')) seen.push(w.sessionStorage.getItem(WAITS), w.sessionStorage.getItem(TYPED)); }).observe(w.document.body, { childList: true, subtree: true });
+  await w.SessionFixture.render(); await w.SessionFixture.settle(); assert.equal(w.sessionStorage.getItem(WAITS), KEPT);
+  await w.SessionFixture.passkey(); await w.SessionFixture.settle();
+  assert.ok(w.document.getElementById('app'), w.document.body.textContent + fx.requests.map((r) => r.url).join());
+  assert.ok(fx.requests.some((r) => r.url === '/api/auth/login/passkey/verify')); assert.deepEqual([...new Set(seen)], [null]);
 });
