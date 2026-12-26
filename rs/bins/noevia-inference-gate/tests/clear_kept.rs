@@ -38,6 +38,17 @@ struct Setup {
 }
 
 async fn setup(name: &str, hers: St, other: St, claim: &str, times: [u64; 2]) -> Setup {
+    setup_with(name, hers, other, claim, times, |_| {}).await
+}
+
+async fn setup_with(
+    name: &str,
+    hers: St,
+    other: St,
+    claim: &str,
+    times: [u64; 2],
+    change: impl FnOnce(&mut noevia_inference_gate::GateConfig),
+) -> Setup {
     let router = FakeRouter::start(
         &[
             (HERS, hers, false),
@@ -47,7 +58,7 @@ async fn setup(name: &str, hers: St, other: St, claim: &str, times: [u64; 2]) ->
         FakeConfig {
             stop_ms: 100,
             // The big one and the small one beside it, or the made-up router makes room by itself.
-            models_max: 2,
+            models_max: 3,
             ..FakeConfig::default()
         },
     )
@@ -67,8 +78,10 @@ async fn setup(name: &str, hers: St, other: St, claim: &str, times: [u64; 2]) ->
             Duration::from_millis(20),
             Duration::from_millis(times[0]),
             Duration::from_millis(times[1]),
+            Duration::from_millis(600),
         ),
     });
+    change(&mut cfg);
     let gate = start_gate(cfg).await;
     assert!(eventually(2_000, || router.listings() > 0).await);
     Setup { router, gate }
@@ -152,6 +165,7 @@ async fn the_model_goes_and_comes_back_whichever_it_is() {
         s.settled(there).await;
         let done = s.state().await;
         assert_eq!(done["asked_at"], noted["asked_at"], "{name}");
+        assert_eq!(done["reload"], "loaded", "{name}");
         assert!(
             done["done_at"].as_u64().unwrap() >= noted["asked_at"].as_u64().unwrap(),
             "{name}"
@@ -170,11 +184,126 @@ async fn it_is_not_done_before_the_model_is_gone() {
     s.router.set_stuck(true);
     s.ask().await;
     assert!(eventually(2_000, || !s.unloads().is_empty()).await);
-    assert!(!s.is_done(700).await);
+    // Longer than the gate waits for it in one try.
+    assert!(!s.is_done(900).await);
     assert_eq!(s.router.status(HERS), St::Stopping);
     s.router.set_stuck(false);
+    // The try that ended without it still owes the model.
     s.settled(HERS).await;
+    assert_eq!(s.state().await["reload"], "loaded");
     assert_eq!(s.unloads().len(), 1);
+}
+
+/// Neither when the listing has a word of its own for a process on its way out, or one nobody knows.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn on_its_way_out_is_not_gone() {
+    for (name, word) in [("unloading", "unloading"), ("word", "winding-down")] {
+        let s = setup(name, St::Loaded, St::Unloaded, "none", [0, 0]).await;
+        s.router.configure(|c| c.stopping_says = word);
+        s.router.set_stuck(true);
+        s.ask().await;
+        assert!(eventually(2_000, || !s.unloads().is_empty()).await);
+        assert!(!s.is_done(300).await, "{name}");
+        s.router.set_stuck(false);
+        s.settled(HERS).await;
+        assert_eq!(s.state().await["reload"], "loaded", "{name}");
+    }
+    // It was on its way out before anybody asked.
+    let s = setup("before", St::Stopping, St::Unloaded, "none", [0, 0]).await;
+    s.router.configure(|c| c.stopping_says = "unloading");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    s.ask().await;
+    assert!(!s.is_done(300).await);
+}
+
+/// In the minutes after a person's turn the owner hold keeps others out, and not the gate's own work.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_model_comes_back_during_the_owner_hold() {
+    let s = setup_with("owner", St::Loaded, St::Unloaded, "none", [0, 0], |c| {
+        c.admission.owner_hold_ms = 120_000;
+    })
+    .await;
+    let answer = s.person(1, 1).send().await.unwrap();
+    assert_eq!(answer.status(), 200);
+    answer.text().await.unwrap();
+    assert_eq!(
+        status(&s.gate).await["scheduler"]["owner_hold"],
+        json!(true)
+    );
+    s.ask().await;
+    s.settled(HERS).await;
+    assert_eq!(s.state().await["reload"], "loaded");
+}
+
+/// A model that is not for chat beside hers: both go, one after the other, and hers comes back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_models_go_one_after_the_other() {
+    let s = setup_with("two", St::Loaded, St::Loaded, "none", [0, 0], |c| {
+        c.admission.not_chat = [OTHER.to_owned()].into_iter().collect();
+    })
+    .await;
+    s.ask().await;
+    s.settled(HERS).await;
+    let mut gone = s.unloads();
+    gone.sort();
+    assert_eq!(gone, [(HERS.to_owned(), false), (OTHER.to_owned(), false)]);
+    assert_eq!(s.router.status(OTHER), St::Unloaded);
+    assert_eq!(s.state().await["reload"], "loaded");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_claim_in_between_keeps_the_model_out() {
+    let s = setup("between", St::Loaded, St::Unloaded, "none", [0, 0]).await;
+    s.router.configure(|c| c.stop_ms = 400);
+    s.ask().await;
+    assert!(eventually(2_000, || !s.unloads().is_empty()).await);
+    drop(claims("between", "open"));
+    assert!(s.is_done(3_000).await);
+    let until = std::time::Instant::now() + Duration::from_secs(3);
+    while s.state().await["reload"] == "loading" {
+        assert!(std::time::Instant::now() < until);
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(s.state().await["reload"], "skipped");
+    assert_eq!(s.router.status(HERS), St::Unloaded);
+}
+
+/// The caller hears that the chats are gone, and also that the model did not come back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_failed_reload_is_told() {
+    let s = setup_with("fails", St::Loaded, St::Unloaded, "none", [0, 0], |c| {
+        if let Some(wake) = c.scheduled_wake.as_mut() {
+            wake.timeout = Duration::from_millis(300);
+        }
+    })
+    .await;
+    s.router.configure(|c| c.load_ms = 1_500);
+    s.ask().await;
+    assert!(s.is_done(3_000).await);
+    assert_eq!(s.state().await["reload"], "loading");
+    let until = std::time::Instant::now() + Duration::from_secs(3);
+    while s.state().await["reload"] == "loading" {
+        assert!(std::time::Instant::now() < until);
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let state = s.state().await;
+    assert_eq!(
+        (&state["state"], &state["reload"]),
+        (&json!("done"), &json!("failed"))
+    );
+}
+
+/// The rest begins when the work ends: a long answer that is just over is no rest.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_rest_counts_from_the_end_of_the_work() {
+    let s = setup("end", St::Loaded, St::Unloaded, "none", [500, 60_000]).await;
+    let person = tokio::spawn(s.person(40, 20).send());
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    s.ask().await;
+    person.await.unwrap().unwrap().text().await.unwrap();
+    assert!(!s.is_done(300).await);
+    assert!(s.unloads().is_empty());
+    s.settled(HERS).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -182,6 +311,7 @@ async fn with_no_model_there_is_nothing_to_clear() {
     let s = setup("empty", St::Unloaded, St::Unloaded, "none", [0, 0]).await;
     s.ask().await;
     assert!(s.is_done(2_000).await);
+    assert_eq!(s.state().await["reload"], "none");
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert!(s.unloads().is_empty());
     assert_eq!(s.router.status(HERS), St::Unloaded);

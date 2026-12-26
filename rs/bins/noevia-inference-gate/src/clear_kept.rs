@@ -3,7 +3,8 @@
 //!
 //! The engine keeps read chats in memory (its slots and its prompt cache) and has no limit of time
 //! for them. Unloading the model is what surely ends all of it, so that is what happens here: the
-//! model is unloaded, the listing is read until it is gone, and it is loaded again if it was there.
+//! model is unloaded, the listing is read until it says `unloaded`, and it is loaded again if it was
+//! there.
 //!
 //! The same token opens it as the scheduled wake (`x-noevia-wake-token`) and it exists only with
 //! that one. A request names nothing: no model, no chat, no reason; a body is not read. It is noted
@@ -11,6 +12,9 @@
 //! under a maintenance hold of the gate's own, never beside a claim on the GPU, and after a minute
 //! without a new request, so that it does not fall between two steps of somebody's work. After half
 //! an hour of waiting for that minute, the first idle moment is enough.
+//!
+//! `done` speaks of the kept chats alone. Whether the model came back stands beside it (`reload`): it
+//! does not when a claim on the GPU was opened in between, or when the engine fails.
 //!
 //! The note is in memory only: after a restart of the gate the state is `none`, and whoever still
 //! waits for `done` asks again.
@@ -28,19 +32,18 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub(crate) const PATH: &str = "/gate/v1/clear-kept";
-/// Longest the model may take to be gone after its unload was asked for.
-const GONE_WITHIN: Duration = Duration::from_secs(60);
-
 /// What is asked for and done, and how patient the gate is. Shared by all copies of the settings.
 #[derive(Clone)]
 pub struct ClearKept {
     note: Arc<Mutex<Note>>,
     /// How often the gate looks whether it can begin.
     every: Duration,
-    /// How long nothing new may have begun before it does.
+    /// How long the engine must have been idle before it does.
     quiet: Duration,
     /// After this long, any idle moment will do.
     patience: Duration,
+    /// Longest a model may take to be gone after its unload was asked for.
+    gone_within: Duration,
 }
 
 impl Default for ClearKept {
@@ -49,7 +52,34 @@ impl Default for ClearKept {
             Duration::from_secs(1),
             Duration::from_secs(60),
             Duration::from_secs(1_800),
+            Duration::from_secs(60),
         )
+    }
+}
+
+/// How it went with the model that was unloaded.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Reload {
+    /// Nothing to load again (yet).
+    #[default]
+    None,
+    Loading,
+    Loaded,
+    /// The engine did not do it, or not in time.
+    Failed,
+    /// Somebody claimed the GPU in between, or it can't be told.
+    Skipped,
+}
+
+impl Reload {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Loading => "loading",
+            Self::Loaded => "loaded",
+            Self::Failed => "failed",
+            Self::Skipped => "skipped",
+        }
     }
 }
 
@@ -59,6 +89,7 @@ struct Note {
     asked_at: Option<u64>,
     /// Unix seconds; set once the chats kept for everybody who had asked are gone.
     done_at: Option<u64>,
+    reload: Reload,
     /// Whether a task looks after it.
     running: bool,
 }
@@ -69,6 +100,7 @@ impl Note {
         if !self.open() {
             self.asked_at = Some(now);
             self.done_at = None;
+            self.reload = Reload::None;
         }
         !std::mem::replace(&mut self.running, true)
     }
@@ -77,24 +109,42 @@ impl Note {
         self.asked_at.is_some() && self.done_at.is_none()
     }
 
+    fn done(&mut self, now: u64, reload: Reload) {
+        self.done_at = Some(now);
+        self.reload = reload;
+    }
+
+    /// Says nothing about a request that came after the one this reload belongs to.
+    fn reloaded(&mut self, reload: Reload) {
+        if !self.open() {
+            self.reload = reload;
+        }
+    }
+
     fn json(&self) -> serde_json::Value {
         let state = match (self.asked_at, self.done_at) {
             (None, _) => "none",
             (_, None) => "noted",
             _ => "done",
         };
-        serde_json::json!({ "state": state, "asked_at": self.asked_at, "done_at": self.done_at })
+        serde_json::json!({ "state": state, "asked_at": self.asked_at, "done_at": self.done_at, "reload": self.reload.as_str() })
     }
 }
 
 impl ClearKept {
     /// With times of its own; [`Default`] has those of production.
-    pub fn with_times(every: Duration, quiet: Duration, patience: Duration) -> Self {
+    pub fn with_times(
+        every: Duration,
+        quiet: Duration,
+        patience: Duration,
+        gone_within: Duration,
+    ) -> Self {
         Self {
             note: Arc::default(),
             every,
             quiet,
             patience,
+            gone_within,
         }
     }
 
@@ -140,21 +190,38 @@ fn log(gate: &Arc<Gate>, result: &str) {
     gate.emit_log("gate.clear_kept", &[("result", result.into())]);
 }
 
+/// The engine at a glance: how many requests it ever admitted, and whether chat work is under way.
+fn work(gate: &Arc<Gate>) -> (u64, bool) {
+    gate.with(|inner, now| {
+        let status = inner.sched.status(now);
+        let busy = status.leases > 0
+            || status.session_holds > 0
+            || !status.queue.is_empty()
+            || status
+                .in_flight
+                .iter()
+                .any(|(model, n)| *n > 0 && !inner.sched.exempt(model));
+        (status.counters.admitted, busy)
+    })
+}
+
 /// Tries until nothing is asked for any more.
 async fn look_after(gate: Arc<Gate>, cfg: ScheduledWake) {
-    let admitted = || gate.with(|inner, now| inner.sched.status(now).counters.admitted);
     let mut began = Instant::now();
-    let (mut seen, mut since) = (admitted(), Instant::now());
+    let (mut seen, mut since) = (work(&gate).0, Instant::now());
+    // The chat model this has unloaded and not loaded again yet, also across failed tries.
+    let mut owed: Option<String> = None;
     loop {
         tokio::time::sleep(cfg.clear.every).await;
-        let count = admitted();
-        if count != seen {
+        // The rest counts from the end of the last work, not from its start.
+        let (count, busy) = work(&gate);
+        if busy || count != seen {
             (seen, since) = (count, Instant::now());
         }
         if since.elapsed() < cfg.clear.quiet && began.elapsed() < cfg.clear.patience {
             continue;
         }
-        match attempt(&gate, &cfg).await {
+        match attempt(&gate, &cfg, &mut owed).await {
             Tried::NotNow => continue,
             Tried::Failed(why) => {
                 log(&gate, why);
@@ -182,16 +249,22 @@ enum Tried {
     Failed(&'static str),
 }
 
-async fn attempt(gate: &Arc<Gate>, cfg: &ScheduledWake) -> Tried {
-    let Ok(hold) = OwnHold::take(gate, cfg.timeout + GONE_WITHIN * 2, "clearing kept chats") else {
-        return Tried::NotNow;
-    };
+/// Whether nobody claims the GPU. A file that can't be read counts as a claim.
+async fn unclaimed(cfg: &ScheduledWake) -> bool {
     let file = cfg.claims_file.clone();
-    let claimed = tokio::task::spawn_blocking(move || gpu_claimed(&file, SystemTime::now()))
+    tokio::task::spawn_blocking(move || gpu_claimed(&file, SystemTime::now()))
         .await
         .ok()
-        .flatten();
-    if claimed != Some(false) || !gate.refresh_listing().await {
+        .flatten()
+        == Some(false)
+}
+
+async fn attempt(gate: &Arc<Gate>, cfg: &ScheduledWake, owed: &mut Option<String>) -> Tried {
+    let limit = cfg.timeout + cfg.clear.gone_within * 4;
+    let Ok(hold) = OwnHold::take(gate, limit, "clearing kept chats") else {
+        return Tried::NotNow;
+    };
+    if !unclaimed(cfg).await || !gate.refresh_listing().await {
         return Tried::NotNow;
     }
     let Some(there) = resident(gate) else {
@@ -200,34 +273,56 @@ async fn attempt(gate: &Arc<Gate>, cfg: &ScheduledWake) -> Tried {
     if there.iter().any(|(_, s, _)| *s == RowStatus::Loading) {
         return Tried::NotNow;
     }
-    for (model, _, _) in &there {
+    // One after the other: the gate lets only one unload run at a time.
+    for (model, status, chat) in &there {
         if !unload(gate, model, &hold.token).await {
             return Tried::Failed("unload_refused");
         }
-    }
-    // The answer to an unload only says that it began. The listing says when the process is gone.
-    let until = Instant::now() + GONE_WITHIN;
-    while !(gate.refresh_listing().await && resident(gate).is_some_and(|r| r.is_empty())) {
-        if Instant::now() >= until {
-            return Tried::Failed("not_gone");
+        // There is one place for a chat model: the one that was awake gets it back.
+        if *chat && (owed.is_none() || *status == RowStatus::Loaded) {
+            *owed = Some(model.clone());
         }
-        tokio::time::sleep(cfg.clear.every.min(Duration::from_millis(500))).await;
+        // The answer to an unload only says that it began. The listing says when the process is gone.
+        let until = Instant::now() + cfg.clear.gone_within;
+        while !(gate.refresh_listing().await && gone(gate, model)) {
+            if Instant::now() >= until {
+                return Tried::Failed("not_gone");
+            }
+            tokio::time::sleep(cfg.clear.every.min(Duration::from_millis(500))).await;
+        }
     }
-    cfg.clear.note().done_at = Some(unix_now());
+    if !resident(gate).is_some_and(|r| r.is_empty()) {
+        return Tried::Failed("not_gone");
+    }
+    let back = owed.take();
+    let first = match back {
+        Some(_) => Reload::Loading,
+        None => Reload::None,
+    };
+    cfg.clear.note().done(unix_now(), first);
     log(gate, "done");
     // Cleared from here on. A model that does not come back now is loaded by the next request.
-    for (model, _, _) in there.iter().filter(|(_, _, chat)| *chat) {
-        let back = tokio::time::timeout(cfg.timeout, wake(gate, model, &hold.token)).await;
-        log(
-            gate,
-            if matches!(back, Ok(Woke::Yes)) {
-                "loaded_again"
-            } else {
-                "not_loaded_again"
-            },
-        );
+    if let Some(model) = back {
+        let (reload, result) = if unclaimed(cfg).await {
+            let woke = wake(gate, &model, &hold.token, "clear-kept");
+            match tokio::time::timeout(cfg.timeout, woke).await {
+                Ok(Woke::Yes) => (Reload::Loaded, "loaded_again"),
+                _ => (Reload::Failed, "not_loaded_again"),
+            }
+        } else {
+            (Reload::Skipped, "gpu_claimed_not_loaded_again")
+        };
+        cfg.clear.note().reloaded(reload);
+        log(gate, result);
     }
     Tried::Done
+}
+
+/// Whether the last listing says that `model` has no process: `unloaded`, or no row at all. Any other
+/// word, also one the gate does not know, is not gone.
+fn gone(gate: &Arc<Gate>, model: &str) -> bool {
+    gate.with(|inner, _| inner.sched.row_status(model))
+        .is_none_or(|s| s == RowStatus::Unloaded)
 }
 
 /// The models that take the chat slot and have a process of their own, which is where chats are
@@ -256,7 +351,10 @@ async fn unload(gate: &Arc<Gate>, model: &str, token: &str) -> bool {
         request.headers_mut().insert("x-noevia-gate-admin", admin);
     }
     let response = crate::forward::proxy(Arc::clone(gate), request).await;
-    let ok = response.status().is_success();
+    let refused = response.headers().contains_key("x-noevia-gate-refusal");
+    // The router answers 400 or 404 when it is not running: then the listing decides, as always.
+    let ok = response.status().is_success()
+        || (!refused && matches!(response.status().as_u16(), 400 | 404));
     response.into_body().collect().await.is_ok() && ok
 }
 
@@ -274,19 +372,24 @@ mod tests {
         assert!(!note.ask(160));
         assert_eq!(
             note.json(),
-            serde_json::json!({"state": "noted", "asked_at": 100, "done_at": null})
+            serde_json::json!({"state": "noted", "asked_at": 100, "done_at": null, "reload": "none"})
         );
-        note.done_at = Some(170);
+        note.done(170, Reload::Loading);
         assert_eq!(
             note.json(),
-            serde_json::json!({"state": "done", "asked_at": 100, "done_at": 170})
+            serde_json::json!({"state": "done", "asked_at": 100, "done_at": 170, "reload": "loading"})
         );
         // Also in the same second: what was said since then is not covered by the last one. The task
         // of the last one still runs (it loads the model again) and goes on with this.
         assert!(!note.ask(170));
         assert!(note.open());
         assert_eq!(note.json()["asked_at"], 170);
-        note.done_at = Some(180);
+        // The reload of the last one ends now: nothing about the new one.
+        note.reloaded(Reload::Loaded);
+        assert_eq!(note.json()["reload"], "none");
+        note.done(180, Reload::Loading);
+        note.reloaded(Reload::Failed);
+        assert_eq!(note.json()["reload"], "failed");
         note.running = false;
         assert!(note.ask(190));
     }
