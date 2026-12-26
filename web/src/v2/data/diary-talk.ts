@@ -6,7 +6,7 @@ import { DIARY_DRAFT_PREFIXES } from '../../shared/diary-draft-keys';
 import { localTimestamp } from '../../shared/diary-data';
 import { randomSessionId } from '../../shared/diary-workspace';
 import { safeSession, type StorageLike } from '../../shared/safe-storage';
-import { conversation, readDay, readExchange, type DayEntry, type Exchange, type Kept, type Turn } from '../lib/diary-talk';
+import { BUSY_MODEL, conversation, readDay, readExchange, type DayEntry, type Exchange, type Kept, type Turn } from '../lib/diary-talk';
 import { Refused, talkApi, type TalkApi } from './diary-talk-api';
 import { forgetTalkSwitch, talkSwitch, tellTalkSwitch } from './diary-talk-switch';
 
@@ -305,7 +305,7 @@ export class DiaryTalk {
     const known = this.confirmed.has(id) || recorded === 'saved' || recorded === 'queued' || this.entries.some((e) => e.xid === id);
     const before = this.lines.get(id)?.x ?? this.records.find((r) => r.id === id);
     const x: Exchange = { id, message: words, entryTime: this.sentAt(id), startedAt: before?.startedAt ?? this.kept.find((k) => k.id === id)?.at ?? this.clock.now().getTime(), running: true, words: known ? null : { state: 'pending', code: null },
-      answer: { state: before?.answer.state === 'complete' ? 'complete' : 'running', by: before?.answer.by ?? null, shortened: before?.answer.shortened ?? false, code: null, reason: null }, summary: { state: 'none', text: '', edited: false, code: null }, content: join || before?.answer.state === 'complete' ? before?.content ?? '' : '' };
+      answer: { state: before?.answer.state === 'complete' ? 'complete' : 'running', by: before?.answer.by ?? null, shortened: before?.answer.shortened ?? false, code: join && before?.answer.code === BUSY_MODEL ? BUSY_MODEL : null, reason: null }, summary: { state: 'none', text: '', edited: false, code: null }, content: join || before?.answer.state === 'complete' ? before?.content ?? '' : '' };
     const line = { x, open: true, since: this.reads };
     this.lines.set(id, line);
     const say = (patch: Partial<Exchange>) => { line.x = { ...line.x, ...patch }; this.draw(); };
@@ -324,6 +324,8 @@ export class DiaryTalk {
         if (ev.type === 'idle') { ended = true; this.lines.delete(id); return; } // nothing runs there any more: the day says how it ended
         if (ev.type === 'saved' && ev.part === 'words') { saved = true; quiet(); const state = ev.queued === true ? 'queued' : 'saved'; say({ words: { state, code: null } }); this.confirm(id, state); }
         else if (ev.type === 'words_failed') { this.lines.delete(id); this.fail(id, ev.code ?? 'lost'); ended = true; return; }
+        // Said again and again while the model works for somebody else. With the first word of the answer it is no longer shown.
+        else if (ev.type === 'status') { if (ev.code === BUSY_MODEL && line.x.answer.state === 'running') say({ answer: { ...line.x.answer, code: BUSY_MODEL } }); }
         else if (ev.type === 'delta') { say({ content: (fresh && line.x.answer.state !== 'complete' ? '' : line.x.content) + (ev.text ?? '') }); fresh = false; }
         else if (ev.type === 'answer') { say({ content: ev.text ?? '' }); fresh = false; }
         else if (ev.type === 'answered') {

@@ -238,3 +238,57 @@ test('A14 a half-made change whose words were changed elsewhere, after a reload'
     assert.ok(t.text().includes('A long half-made change.') || t.q('[data-turn-edit] textarea')?.value === 'A long half-made change.', 'HIS CHANGE IS GONE WITHOUT A WORD');
   });
 });
+
+// The model can be busy with somebody else (Novie, a chat, Code): the server waits for it and says so, for five minutes at most.
+const BUSY = /The model is busy with something else\. Your answer comes as soon as it’s free\./, ALL_BUSY = /Your words are saved\. The model was busy the whole time\./, WRITTEN = /being written/, NO_MODEL = /isn’t running|No answer came/;
+const stopKey = (t) => t.qa('.composer button').find((b) => /stop/i.test(b.getAttribute('aria-label') ?? ''));
+
+test('the model is busy: his words are saved at once, it is said quietly, he can go on writing, and the answer comes when it is free', async () => {
+  const p = play(), free = gate(); p.st.next.push({ busy: free.wait });
+  await diary(p, async (t) => {
+    await t.write('While she works.');
+    const note = await t.waitFor(() => t.q('[data-model-busy]'));
+    assert.match(note.textContent, BUSY); assert.ok(saved(t)); assert.doesNotMatch(say(t), WRITTEN); assert.doesNotMatch(say(t), NO_MODEL); assert.equal(t.q('[data-no-answer], [role=alert]'), null);
+    await t.setValue(t.box(), 'And one more thing.'); assert.equal(t.box().value, 'And one more thing.'); assert.ok(stopKey(t));
+    free.open();
+    await t.waitFor(() => t.q('[data-summary-fold]'));
+    assert.equal(t.q('[data-model-busy]'), null); assert.match(t.answers()[0], /That is a made-up answer/); assert.equal(t.box().value, 'And one more thing.'); assert.equal(t.sent().length, 1);
+  });
+});
+
+test('Stop while the model is busy ends the waiting', async () => {
+  const p = play(), free = gate(); p.st.next.push({ busy: free.wait });
+  await diary(p, async (t) => {
+    await t.write('Never mind.');
+    await t.waitFor(() => t.q('[data-model-busy]')); await t.click(stopKey(t));
+    await t.waitFor(() => t.q('[data-stopped]'));
+    assert.equal(t.q('[data-model-busy]'), null); assert.ok(saved(t)); assert.equal(p.st.writes.length, 1);
+    await t.write('The next one.'); await t.waitFor(() => t.q('[data-summary-fold]')); assert.deepEqual(t.bubbles(), ['Never mind.', 'The next one.']);
+  });
+});
+
+for (const queued of [false, true]) test(`the model was busy the whole time${queued ? ', and the storage is away' : ''}: said so, also after a reload and on another device, never that it is not there; Try again gets the answer`, async () => {
+  const p = play(); p.st.next.push({ queued, busy: new Promise((r) => { setTimeout(r, 150); }), fail: { code: 'busyModel' } });
+  const line = queued ? /Your words are kept\. The model was busy the whole time\./ : ALL_BUSY;
+  const shown = async (t) => { const n = await t.waitFor(() => t.q('[data-no-answer=busyModel]')); assert.match(n.textContent, line); assert.doesNotMatch(say(t), NO_MODEL); assert.doesNotMatch(say(t), BUSY); assert.doesNotMatch(n.textContent, /The server is busy/); };
+  await diary(p, async (t) => {
+    await t.write('All day long.'); await shown(t);
+    await t.reload(); await shown(t);
+    await t.device(); await shown(t);
+    const again = [...t.q('[data-no-answer=busyModel]').querySelectorAll('button')]; assert.equal(again.length, 1); await t.click(again[0]);
+    await t.waitFor(() => t.answers()[0]?.includes('That is a made-up answer')); assert.equal(new Set(t.sent().map((b) => b.exchangeId)).size, 1); assert.deepEqual(t.bubbles(), ['All day long.']);
+  });
+});
+
+for (const recordSays of [true, false]) for (const how of ['reload', 'device']) test(`the model is busy, then ${how === 'reload' ? 'a reload' : 'another device'} (${recordSays ? 'the record says it' : 'only the line says it'}): the same, with Stop, asked once`, async () => {
+  const p = play(), free = gate(); p.st.next.push({ busy: free.wait, recordSays, every: recordSays ? 60_000 : 60 });
+  await diary(p, async (t) => {
+    await t.write('Seen from elsewhere.'); await t.waitFor(() => t.q('[data-model-busy]'));
+    await t[how]();
+    assert.match((await t.waitFor(() => t.q('[data-model-busy]'))).textContent, BUSY);
+    await t.waitFor(() => stopKey(t));
+    // Listening begins with what is known: it doesn't turn into "being written" in between.
+    if (recordSays) { await t.settle(150); assert.match(t.q('[data-model-busy]')?.textContent ?? '', BUSY); assert.doesNotMatch(say(t), WRITTEN); }
+    free.open(); await t.waitFor(() => t.answers()[0]?.includes('That is a made-up answer')); assert.equal(p.st.asked.length, 1); assert.equal(t.q('[data-model-busy]'), null); assert.deepEqual(t.bubbles(), ['Seen from elsewhere.']);
+  });
+});

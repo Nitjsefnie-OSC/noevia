@@ -65,6 +65,8 @@ export function readDay(text: string): DayEntry[] {
   return out;
 }
 
+/** The model works for somebody else. On an answer that is running: it waits for the model. On one that failed: it waited for as long as the server does. */
+export const BUSY_MODEL = 'busyModel';
 export type WordsState = 'sending' | 'saved' | 'queued' | 'unsaved';
 /** `partial`: what is left of an answer from before his words were saved first; nobody can say how it ended, and it can't be asked again. */
 export type AnswerState = 'none' | 'running' | 'complete' | 'failed' | 'stopped' | 'partial';

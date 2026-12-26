@@ -91,6 +91,14 @@ async function view(browser, { w, h, phone = false, theme, lang = 'en-US' }) {
     await p.evaluate(() => { for (const e of document.querySelectorAll('[data-big]')) { e.style.fontSize = ''; e.style.lineHeight = ''; } }); await p.waitForTimeout(150);
     await p.reload(); await p.locator('.msg-u').nth(1).waitFor(); await p.waitForTimeout(400);
     check((await p.locator('[data-role=assistant]').allTextContents()).every((x, i) => x.includes([A1, A2][i].slice(0, 60))), `${at}: whole answers after a reload`); await shot('5-reloaded'); await atEnd('reloaded');
+    if (w === 393 && theme === 'black') {
+      // The model works for somebody else: said quietly under his words, with Stop; then not free the whole time.
+      await ctx.request.post(`${base}/api/qa-diary`, { data: { talk: { next: [{ busyMs: 4000, fail: { code: 'busyModel' } }] } } });
+      await box.fill(H1); await p.locator('.composer [data-control=send]').click(); await p.locator('[data-model-busy]').waitFor(); await box.fill('And while I wait, I go on writing.'); await p.waitForTimeout(300);
+      check(await p.locator('[data-turn]').last().locator('[data-saved]').count() === 1 && await p.locator('.composer').getByRole('button', { name: /stop/i }).count() === 1, `${at}: the model is busy: "Saved", and Stop`); await shot('5d-model-busy'); await whole('the model is busy'); await atEnd('the model is busy');
+      await p.locator('[data-no-answer=busyModel]').waitFor({ timeout: 15000 }); check(await box.inputValue() === 'And while I wait, I go on writing.', `${at}: and what he writes meanwhile stays in the box`); await p.waitForTimeout(200); await shot('5e-model-was-busy'); await whole('the model was busy'); await box.fill('');
+      const folds = await p.locator('[data-summary-fold]').count(); await p.locator('[data-no-answer=busyModel] button').click(); await p.locator('[data-summary-fold]').nth(folds).waitFor({ timeout: 20000 }); check(await p.locator('[data-no-answer]').count() === 0, `${at}: Try again gets the answer`);
+    }
     // A missing summary, and words that were refused: both said, his words there, never "Saved" for what is not.
     await ctx.request.post(`${base}/api/qa-diary`, { data: { talk: { next: [{ answer: A1, summary: null }, { refuse: { status: 403, code: 'diaryLocked' } }] } } });
     await box.fill(H1); await p.locator('.composer [data-control=send]').click(); await p.locator('[data-summary-failed]').waitFor({ timeout: 20000 }); await p.waitForTimeout(300); await shot('5b-missing-summary'); await whole('a missing summary');

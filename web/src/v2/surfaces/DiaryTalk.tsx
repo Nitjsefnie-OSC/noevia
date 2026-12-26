@@ -11,7 +11,7 @@ import { useTabDraft } from '../data/diary-talk-draft';
 import { CopyWords, DiaryWaiting, Discard } from './DiaryWaiting';
 import { safeSession } from '../../shared/safe-storage';
 import { SIGN_IN_AGAIN_EVENT } from '../../shared/account-device-state';
-import type { Turn } from '../lib/diary-talk';
+import { BUSY_MODEL, type Turn } from '../lib/diary-talk';
 import { useRunFoot } from '../lib/run-foot';
 import { localDay, shiftDay } from '../../shared/diary-data';
 import { SurfaceLayout } from '../shell/SurfaceLayout';
@@ -304,11 +304,13 @@ function Answer({ turn, mine, busy, token, unknown, onGrow, onAgain }: { turn: T
   return (
     <div className="msg-a flex min-w-0 flex-col gap-2" data-role="assistant" data-streaming={running && mine ? 'true' : undefined} data-answer={s}>
       {(whole || (s === 'failed' && turn.answer.trim())) && <ReplyProse text={turn.answer} live={running} />}
-      {running && !turn.answer.trim() && <p role="status" className="dt-quiet motion-safe:animate-pulse">{t('diary.talk.thinking')}</p>}
+      {running && !turn.answer.trim() && (turn.answerCode === BUSY_MODEL
+        ? <p role="status" className="dt-quiet" data-model-busy="">{t('diary.talk.modelBusy')}</p>
+        : <p role="status" className="dt-quiet motion-safe:animate-pulse">{t('diary.talk.thinking')}</p>)}
       {turn.shortened && <p className="dt-quiet">{t('diary.talk.shortened')}</p>}
       {(s === 'failed' || s === 'none') && (
         <div className="dt-note" data-no-answer={turn.answerCode ?? ''}>
-          <p>{t(turn.wordsState === 'queued' ? 'diary.talk.noAnswerQueued' : 'diary.talk.noAnswer')}{(ANSWER_WHY[turn.answerReason ?? ''] ?? ANSWER_WHY[turn.answerCode ?? '']) && <> {t(ANSWER_WHY[turn.answerReason ?? ''] ?? ANSWER_WHY[turn.answerCode ?? '']!)}</>}</p>
+          <p>{turn.answerCode === BUSY_MODEL ? t(turn.wordsState === 'queued' ? 'diary.talk.modelBusyAllQueued' : 'diary.talk.modelBusyAll') : <>{t(turn.wordsState === 'queued' ? 'diary.talk.noAnswerQueued' : 'diary.talk.noAnswer')}{(ANSWER_WHY[turn.answerReason ?? ''] ?? ANSWER_WHY[turn.answerCode ?? '']) && <> {t(ANSWER_WHY[turn.answerReason ?? ''] ?? ANSWER_WHY[turn.answerCode ?? '']!)}</>}</>}</p>
           {again}
         </div>
       )}

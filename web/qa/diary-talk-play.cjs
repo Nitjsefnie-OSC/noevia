@@ -15,6 +15,7 @@ const pause = (ms) => new Promise((r) => { setTimeout(r, ms); });
 /**
  * `next` holds what happens to the coming exchanges, one step per request that runs something; an empty list means that all goes well:
  *   {refuse:{status,code}} said before anything is done; {wordsFail:code}; {queued:true}; {answer:'…'|''}; {fail:{code,reason}} after the words;
+ *   {busy:promise} until then the model works for somebody else, said again and again; with {fail:{code:'busyModel'}} it never gets free. {recordSays:false}: the record doesn't say so while it lasts; {every:ms} how often it is said;
  *   {summary:'…'|null} null: it fails; {cut:'words'|'saved'|'answer'} the line breaks before the words are saved (and they are lost with it), right after them, or in the middle of the answer;
  *   {hold:{words,answer,summary}} promises to wait for.
  */
@@ -61,8 +62,14 @@ function play({ first = true, why = 'serviceTooOld', wordsRoute = false, days = 
         // The words as they stand in the file now, and the talk before them from the records.
         st.asked.push({ id: rec.id, words: entry(rec.id)?.me ?? rec.message, history: [...st.records.values()].filter((r) => r.id !== rec.id && r.day === rec.day && r.answer.state === 'complete').slice(-8).map((r) => r.message) });
         if (step.notSaved === 'answer') { never(); say({ type: 'answer_failed', code: 'notSaved', text: 'x' }); return; }
+        if (step.busy) {
+          let free = false; void Promise.resolve(step.busy).then(() => { free = true; });
+          if (step.recordSays !== false) rec.answer.code = 'busyModel';
+          while (!free && !run.stop) { say({ type: 'status', code: 'busyModel', text: 'x' }); await Promise.race([pause(step.every ?? 60), step.busy, run.stopped]); }
+          delete rec.answer.code;
+        }
         if (hold.answer) await Promise.race([hold.answer, run.stopped]);
-        if (step.fail) { rec.answer = { state: 'failed', ...step.fail }; say({ type: 'answer_failed', text: 'x', ...step.fail }); return; }
+        if (step.fail && !run.stop) { rec.answer = { state: 'failed', ...step.fail }; say({ type: 'answer_failed', text: 'x', ...step.fail }); return; }
         const answer = step.answer ?? 'That is a made-up answer.\n\nIt has two parts.';
         for (const part of answer.match(/\s*\S+/g) ?? []) {
           if (run.stop) break;
@@ -95,10 +102,12 @@ function play({ first = true, why = 'serviceTooOld', wordsRoute = false, days = 
   function storageBack() {
     for (const r of st.records.values()) if (r.words.state === 'queued') { r.words = { state: 'saved' }; (st.days[r.day] ??= []).push({ xid: r.id, time: r.entryTime.slice(11, 16), added: null, me: r.message, assistant: r.summary.text ?? '' }); }
   }
-  async function* follow(run) {
+  async function* follow(run, late = false) {
     let i = 0;
+    // Who listens later gets what is there so far, and the next "busy" when it is said again.
+    const had = late ? run.events.length : 0;
     for (;;) {
-      while (i < run.events.length && (run.cut === null || i < run.cut)) yield run.events[i++];
+      while (i < run.events.length && (run.cut === null || i < run.cut)) { const ev = run.events[i++]; if (i > had || ev.type !== 'status') yield ev; }
       if (run.done || (run.cut !== null && i >= run.cut)) return;
       await new Promise((r) => { run.wake.push(r); });
     }
@@ -112,9 +121,10 @@ function play({ first = true, why = 'serviceTooOld', wordsRoute = false, days = 
       if (b.stop) { const run = runs.get(b.exchangeId); const on = !!run && !run.done; if (on) run.end(); return { status: 200, json: { stopped: on } }; }
       if (!st.first) return { status: 409, json: { code: st.why } };
       const on = runs.get(b.exchangeId);
-      if (on && !on.done) return { events: follow(on) };
+      if (on && !on.done) return { events: follow(on, true) };
       if (b.follow && st.records.get(b.exchangeId)?.answer.state !== 'complete') return { events: (async function* () { yield { type: 'idle' }; yield { type: 'done' }; })() };
       const step = st.next.shift() ?? {};
+      if (step.busyMs) step.busy = pause(step.busyMs); // over the wire, where no promise fits
       if (step.refuse) return { status: step.refuse.status, json: { error: 'x', code: step.refuse.code } };
       const rec = st.records.get(b.exchangeId);
       if (rec && rec.message !== b.message) return { status: 409, json: { code: 'differentText' } };
