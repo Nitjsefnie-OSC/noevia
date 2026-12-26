@@ -122,6 +122,7 @@ test('unsaved Diary words: copied, and signed out anyway; nothing of them is lef
   assert.equal(copied, 'Only typed.\n\nNot saved yet.\n\nA page.');
   fx.button('Sign out anyway').click(); await fx.going; await later();
   assert.equal(fx.logouts.length, 1); assert.ok(fx.q('#signin'));
+  assert.deepEqual(Object.keys({ ...fx.w.sessionStorage }).filter((k) => /diary/.test(k)), [], 'the tab he signs out in keeps none of them');
   assert.ok(!/Only typed|Not saved yet|A page/.test(fx.w.document.body.textContent + JSON.stringify({ ...fx.w.sessionStorage }) + JSON.stringify({ ...fx.w.localStorage })));
 });
 test('unsaved Diary words that get saved while he is asked are no longer called unsaved', async (t) => {

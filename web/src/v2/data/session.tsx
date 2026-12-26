@@ -6,7 +6,7 @@ import '../i18n/mfa';
 import { t } from '../i18n';
 import { addressWithoutEntryParams, currentPasskeySupport, entryLinkErrorMessage, hasEntryParams, readEntryLink, type EntryLink, type PasskeySupport } from '../lib/get-in-model';
 import { passkeyStepDeferred } from '../../shared/passkey-later';
-import { announceSignIn, claimDeviceState, clearDeviceState } from '../../shared/account-device-state';
+import { ACCOUNT_KEYS, announceSignIn, claimDeviceState, clearDeviceState, dropDiaryOfOthers } from '../../shared/account-device-state';
 import { unsavedDiaryWords } from '../../shared/diary-unsent';
 import { ACCOUNT_CHANGED_EVENT, ACCOUNT_RELOAD_BLOCKED_EVENT, watchAccountSession } from '../../shared/account-session';
 import { AccountChangedScreen, LinkWhileSignedInScreen } from '../shell/GetIn';
@@ -138,6 +138,7 @@ export function SessionGate({ signIn, guided, onSignedIn, children }: { signIn: 
         if (phaseKind.current === 'account-changed') return;
         // Also before the question about the link: the tab is this account's from here on, and whatever waited in it for another one goes.
         if (user && openedWithLink.current) { claimDeviceState(user.id); setPhase({ kind: 'link-signed-in', user, link: openedWithLink.current.kind }); return; }
+        if (!user) dropDiaryOfOthers();
         setPhase(user ? nextPhase(user, hasGuided.current) : { kind: 'signed-out' });
       } catch { if (live && phaseKind.current !== 'account-changed') setPhase({ kind: 'signed-out', error: t('auth.session.unreachable') }); }
     })();
@@ -151,6 +152,7 @@ export function SessionGate({ signIn, guided, onSignedIn, children }: { signIn: 
       // would undo the restore the sign-in itself does (the tab's previous account must stay named for the other tabs).
       if (phaseKind.current === 'signed-out' || phaseKind.current === 'mfa') return;
       stay();
+      dropDiaryOfOthers();
       // The one exception: Diary words that aren't saved wait in this tab for the same account; anybody else's sign-in takes them away.
       clearDeviceState({ keepDiary: true });
       clearChatStreams('ran-out');
@@ -158,7 +160,7 @@ export function SessionGate({ signIn, guided, onSignedIn, children }: { signIn: 
     };
     // #1643: another tab signed in as someone else. Nothing of this tab's account stays on screen while the page reloads; if the
     // reload is declined, the screen says why this tab is empty.
-    const changed = () => { stay(); clearChatStreams(); setPhase({ kind: 'account-changed', blocked: false }); };
+    const changed = () => { stay(); dropDiaryOfOthers(); clearChatStreams(); setPhase({ kind: 'account-changed', blocked: false }); };
     const reloadBlocked = () => { clearChatStreams(); setPhase({ kind: 'account-changed', blocked: true }); };
     window.addEventListener('noevia:unauthorized', dropped);
     window.addEventListener(ACCOUNT_CHANGED_EVENT, changed);
@@ -272,6 +274,17 @@ export function SessionGate({ signIn, guided, onSignedIn, children }: { signIn: 
     window.addEventListener('beforeunload', warn);
     return () => { window.removeEventListener('beforeunload', warn); };
   }, [waiting]);
+
+  // Nobody is signed in in this tab, and it may hold words that wait. Whoever signs in in another tab is heard here too; a tab that slept looks when it wakes up.
+  const [, drawAgain] = useState(0);
+  useEffect(() => {
+    if (phase.kind !== 'signed-out' && phase.kind !== 'mfa') return;
+    const look = () => { if (dropDiaryOfOthers()) drawAgain((n) => n + 1); };
+    const onStorage = (e: StorageEvent) => { if (e.key === null || ACCOUNT_KEYS.includes(e.key)) look(); };
+    look();
+    window.addEventListener('storage', onStorage); window.addEventListener('focus', look); document.addEventListener('visibilitychange', look);
+    return () => { window.removeEventListener('storage', onStorage); window.removeEventListener('focus', look); document.removeEventListener('visibilitychange', look); };
+  }, [phase.kind]);
 
   const setDiaryEnabled = useCallback((diaryEnabled: boolean) => {
     setPhase((p) => (p.kind === 'signed-in' && p.user.diaryEnabled !== diaryEnabled ? { ...p, user: { ...p.user, diaryEnabled } } : p));

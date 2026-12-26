@@ -80,6 +80,23 @@ function claimMailReturn(userId: string): void {
 
 /** The mark every tab of the browser reads (account-session.ts, MARKER_KEY). */
 const ACCOUNT_MARK = 'noevia:session-account';
+/** Who signed in last in this browser, an id and nothing else. It outlives a sign-out: a tab that slept while somebody else came and went still learns of it. */
+const LAST_ACCOUNT = 'noevia:last-account';
+export const ACCOUNT_KEYS: readonly string[] = [ACCOUNT_MARK, LAST_ACCOUNT];
+
+/** Diary words that wait in this tab for one account go as soon as another one has signed in anywhere in this browser (Security, Dec 26, 2026), without this tab having
+ *  to be used for it. A sign-out by hand elsewhere is no other account: then they go on waiting. True: something went. */
+export function dropDiaryOfOthers(): boolean {
+  const mark = safeLocal.get(ACCOUNT_MARK), who = mark && !mark.startsWith('signing-in:') ? mark : safeLocal.get(LAST_ACCOUNT);
+  if (!who) return false;
+  const count = () => safeSession.keys().filter((key) => V2_DIARY_DRAFT_PREFIXES.some((p) => key.startsWith(p))).length;
+  const before = count();
+  claimDiaryDrafts(who);
+  if (count() === before) return false;
+  for (const run of whenCleared) run();
+  return true;
+}
+
 /** `beginSignIn`, also when the browser's storage is full: the other tabs must hear of it before this one has another account's cookie. First a cache makes room;
  *  if that isn't enough, the old name goes, and every other tab asks the server who is signed in. */
 export function announceSignIn(): () => void {
@@ -104,6 +121,7 @@ export function claimDeviceState(userId: string): void {
     safeLocal.remove(ACCOUNT_MARK);
     bindTabAccount(userId);
   }
+  if (safeLocal.get(LAST_ACCOUNT) !== userId) { safeLocal.remove(LAST_ACCOUNT); safeLocal.set(LAST_ACCOUNT, userId); }
   const place = readLastPlace();
   claimDrafts(userId, place?.user ?? null);
   claimFavoriteModels(userId, place?.user ?? null);

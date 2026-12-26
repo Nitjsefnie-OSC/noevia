@@ -180,3 +180,37 @@ test('signed out by hand in another tab: this one goes to the sign-in page, says
   assert.match(second.w.SessionFixture.notice() ?? '', /waiting in this tab/); assert.ok(!second.w.document.body.textContent.includes('secret'));
   await second.w.SessionFixture.submit('x', 'y'); assert.equal(second.w.sessionStorage.getItem(WAITS), KEPT);
 });
+
+// Security, Dec 26: another account signs in anywhere in this browser, by whatever way in, and A's words are gone in every tab.
+const elsewhere = async (w, writes) => { for (const [k, v] of writes) { if (v === null) w.localStorage.removeItem(k); else w.localStorage.setItem(k, v); w.dispatchEvent(new w.StorageEvent('storage', { key: k })); await w.SessionFixture.settle(); } };
+const LAST = 'noevia:last-account';
+test('a tab on the sign-in page: B signs in in another tab, and the words and the sentence about them go', async (t) => {
+  const { w } = await mount(t, { probe: A }); await w.SessionFixture.render();
+  w.sessionStorage.setItem(WAITS, KEPT); w.sessionStorage.setItem(TYPED, 'Half typed.');
+  w.dispatchEvent(new w.Event('noevia:unauthorized')); await w.SessionFixture.settle();
+  await elsewhere(w, [[MARKER, `signing-in:${Date.now()}:x:`]]); assert.equal(w.sessionStorage.getItem(WAITS), KEPT, 'nobody knows yet who it is');
+  await elsewhere(w, [[MARKER, A.id]]); assert.equal(w.sessionStorage.getItem(WAITS), KEPT, 'the same account in another tab');
+  await elsewhere(w, [[MARKER, null]]); assert.equal(w.sessionStorage.getItem(WAITS), KEPT, 'and its sign-out by hand there');
+  assert.match(w.SessionFixture.notice(), /waiting in this tab/);
+  await elsewhere(w, [[MARKER, B.id]]);
+  assert.equal(w.sessionStorage.getItem(WAITS), null); assert.equal(w.sessionStorage.getItem(TYPED), null); assert.equal(w.SessionFixture.notice(), undefined);
+});
+test('a tab that shows A: B signs in in another tab, and the words are gone before the page changes, also when the reload is declined', async (t) => {
+  const { w } = await mount(t, { probe: A }); await w.SessionFixture.render();
+  w.sessionStorage.setItem(WAITS, KEPT); w.sessionStorage.setItem(TYPED, 'Half typed.'); const seen = [];
+  new w.MutationObserver(() => { seen.push(w.sessionStorage.getItem(WAITS), w.sessionStorage.getItem(TYPED)); }).observe(w.document.body, { childList: true, subtree: true });
+  await elsewhere(w, [[MARKER, B.id]]);
+  assert.equal(w.document.getElementById('app'), null); assert.ok(seen.length); assert.deepEqual([...new Set(seen)], [null]);
+});
+for (const wakes of ['wakes up', 'is loaded again']) test(`a tab slept while B came and went; it ${wakes}: the words of A are gone`, async (t) => {
+  const { w } = await mount(t, { probe: wakes === 'wakes up' ? A : 401 });
+  if (wakes === 'wakes up') { await w.SessionFixture.render(); w.sessionStorage.setItem(WAITS, KEPT); w.dispatchEvent(new w.Event('noevia:unauthorized')); await w.SessionFixture.settle(); assert.equal(w.sessionStorage.getItem(WAITS), KEPT); } else w.sessionStorage.setItem(WAITS, KEPT);
+  w.localStorage.setItem(LAST, B.id); w.localStorage.removeItem(MARKER);
+  if (wakes === 'wakes up') { w.dispatchEvent(new w.Event('focus')); await w.SessionFixture.settle(); } else await w.SessionFixture.render();
+  await w.SessionFixture.settle(); assert.ok(w.document.getElementById('signin'));
+  assert.equal(w.sessionStorage.getItem(WAITS), null); assert.equal(w.SessionFixture.notice(), undefined);
+});
+test('every sign-in says who it was, for the tabs that sleep', async (t) => {
+  const { w } = await mount(t, { probe: 401, login: { status: 200, body: { user: B } } }); w.localStorage.setItem(LAST, A.id);
+  await w.SessionFixture.render(); await w.SessionFixture.submit('x', 'y'); assert.equal(w.localStorage.getItem(LAST), B.id);
+});
