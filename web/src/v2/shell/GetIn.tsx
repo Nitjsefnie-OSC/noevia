@@ -45,7 +45,8 @@ export function LinkWhileSignedInScreen({ kind, name, onSignOut, onStay }: { kin
     e.preventDefault();
     setBusy(true);
     setFailed(false);
-    try { await onSignOut(); } catch { setFailed(true); setBusy(false); }
+    try { await onSignOut(); } catch { setFailed(true); }
+    setBusy(false); // he may have stayed after all
   };
   return (
     <GetInCard title={t(kind === 'recovery' ? 'auth.linkSignedIn.recoveryTitle' : 'auth.linkSignedIn.inviteTitle')} onSubmit={(e) => void signOut(e)}>
