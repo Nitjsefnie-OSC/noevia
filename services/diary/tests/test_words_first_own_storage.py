@@ -12,7 +12,7 @@ from agent import tenant_writer, webdav
 from agent.storage_backoff import StorageGate
 from tests.test_webdav_dialects import SPACE_HOME, Dav
 from tests.test_words_first import *  # noqa: F401,F403
-from tests.test_words_first import ANSWER, until
+from tests.test_words_first import ANSWER, NOTE, indexed, until
 
 del test_only_what_somebody_waits_for_goes_in_the_persons_lane  # noqa: F821 - has a storage of its own
 
@@ -123,7 +123,7 @@ def test_an_edit_a_summary_and_a_page_read_a_few_files_however_long_the_month_is
         "summary": count(lambda: diary.summary(xid)),
         "page": count(lambda: diary.client.put("/api/file", json={"path": f"Entries/{today.date().isoformat()}.md", "content": "his page", "version": None})),
     }
-    assert "hello all" in diary.file() and all(len(c) <= 8 for c in counts.values()), {k: len(c) for k, c in counts.items()}
+    assert "hello all" in diary.file() and all(len(c) <= 10 for c in counts.values()), {k: len(c) for k, c in counts.items()}
 
 
 def test_an_entry_that_was_moved_or_deleted_is_still_looked_for_in_the_whole_month(diary, server):
@@ -147,6 +147,83 @@ def test_an_entry_that_was_moved_or_deleted_is_still_looked_for_in_the_whole_mon
     other = (today - timedelta(days=40)).strftime("%Y-%m")
     xid, _ = diary.words("Here.")
     assert diary.client.post("/api/entries/edit", json={"xid": xid, "me": "x", "assistant": "", "month": other}).status_code == 404, "the month that is given counts"
+
+
+def own_page(day):
+    return f"Entries/{day.isoformat()}.md"
+
+
+def put(diary, path, text):
+    storage = diary.st.store.backend
+    _, etag = storage.get_text(path)
+    assert storage.put(path, text.encode(), if_match=etag)[0]
+
+
+def as_the_page_shows_it(diary, xid):
+    from agent import corpus as fmt
+    log = diary.month()
+    return fmt.split_exchange(fmt.exchange_text(log, xid))[0], fmt.exchange_hash(log, xid)
+
+
+@pytest.mark.parametrize("where", ["the day's own page", "the page of another day"])
+@pytest.mark.parametrize("same", [True, False], ids=["with the same words", "with other words"])
+def test_of_an_entry_that_stands_twice_the_one_he_sees_is_edited(diary, server, same, where):
+    """He copied it, its hidden mark included, onto a page of his own. The page shows one of the two, and that one is meant."""
+    today = datetime.now().astimezone().date()
+    other = today.replace(day=today.day - 1 or 2)
+    a_month(diary, 2)
+    xid, _ = diary.words("the text")
+    page = own_page(today if where == "the day's own page" else other)
+    block = diary.file()[diary.file().index("### "):]
+    put(diary, page, "# page\n\n" + (block if same else block.replace("the text", "the text on my page")))
+    shown, seen = as_the_page_shows_it(diary, xid)
+    if where == "the day's own page":
+        assert shown == ("the text" if same else "the text on my page")
+    edit = {"xid": xid, "me": "corrected", "assistant": "", "month": today.strftime("%Y-%m"), "base_hash": seen}
+    assert diary.client.post("/api/entries/edit", json=edit).status_code == 200
+    texts = [diary.file(), diary.st.store.backend.get_text(page)[0]]
+    assert sum("corrected" in t for t in texts) == 1, "only one of them"
+    if where == "the day's own page":
+        assert as_the_page_shows_it(diary, xid)[0] == "corrected" and "corrected" in texts[1]
+    elif not same:
+        assert ("corrected" in texts[1]) == (shown == "the text on my page"), "the one whose text he had before him"
+    # Neither of them any more: somebody else was quicker, and that is said.
+    stale = diary.client.post("/api/entries/edit", json={**edit, "me": "too late", "base_hash": "0" * 64})
+    assert stale.status_code == 409 and "too late" not in diary.file() + diary.st.store.backend.get_text(page)[0]
+
+
+def test_the_summary_of_an_entry_on_his_own_page_goes_there(diary, server):
+    today = datetime.now().astimezone().date()
+    xid, _ = diary.words("the text")
+    put(diary, own_page(today), "# page\n\n" + diary.file()[diary.file().index("### "):].replace("the text", "the text on my page"))
+    assert diary.summary(xid).status_code == 200
+    assert NOTE in diary.st.store.backend.get_text(own_page(today))[0] and NOTE not in diary.file()
+
+
+@pytest.mark.parametrize("who", ["this process", "the Rust half, or a file put there directly"])
+def test_text_deleted_while_the_page_waits_for_its_vectors_leaves_the_index(diary, model, server, monkeypatch, who):
+    monkeypatch.setattr(appmod, "INDEX_LATER_S", (0.0, 0.1, 0.1, 0.1))
+    day = (datetime.now().astimezone() - timedelta(days=5)).date()
+    one = lambda n, words: f"### 0{n}:00\n\n**Me:** {words}\n\n**Assistant:** \n\n"  # noqa: E731
+    head = f"## {day.strftime('%A, %B')} {day.day}, {day.year}\n\n"
+    version = [None]
+
+    def save(text):
+        r = diary.client.put("/api/file", json={"path": own_page(day), "content": text, "version": version[0]})
+        assert r.status_code == 200, r.text
+        version[0] = r.json()["version"]
+    save(head + one(1, "red boat") + one(2, "green kite"))
+    until(lambda: not diary.st.words_waiting and diary.st.journal.dirty_documents() == [])
+    monkeypatch.setattr(appmod, "INDEX_LATER_S", (300.0,) * 4)
+    save(head + one(1, "blue boat") + one(2, "green kite"))
+    assert "red boat" not in indexed(diary) and "green kite" in indexed(diary)
+    if who == "this process":
+        save(head + one(1, "blue boat"))
+    else:  # it is marked already, so nothing but the text says that it was changed again
+        put(diary, own_page(day), head + one(1, "blue boat"))
+    xid, _ = diary.words("what about the kite?")
+    diary.answer("what about the kite?", xid)
+    assert "green kite" not in indexed(diary) and "green kite" not in str(model.asked[-1][1])
 
 
 def test_a_read_that_fails_is_asked_again_and_not_kept(diary, model, server, monkeypatch):

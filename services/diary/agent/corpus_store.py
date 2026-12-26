@@ -256,7 +256,7 @@ class CorpusStore:
         # D5: the tenant writer lock (shared with the Rust process for a writer tenant), then the
         # store's RLock. app.py sets .tenant on tenant states.
         self._write_lock = tenant_writer.TenantWriteLock()
-        self._seen_in: Dict[str, Tuple[str, date]] = {}  # entries, by the document they were last found in
+        self._seen_in: Dict[str, date] = {}  # entries, by the day they were last found on
         self._corpus_write_impl = native_write.implementation()
         self.closed = False
         self.cfg = cfg
@@ -965,6 +965,12 @@ class CorpusStore:
         found = self._find_with_text(xid, month)
         if found is None:
             raise CorpusError(f"no corpus document contains exchange {xid}")
+        document = None
+        if base_hash is not None and fmt.exchange_hash(found[2], xid) != base_hash.strip().lower():
+            # The entry stands in more than one document, and the one he has before him is another: that one is meant.
+            other = self._find_with_text(xid, month or found[1].strftime("%Y-%m"), fits=base_hash.strip().lower())
+            if other is not None:
+                found, document = other, other[0]
         original = found[2]
         if self._corpus_write_impl == "rust":
             inspected = native_write.transform("inspect_edit", current=original, xid=xid,
@@ -1009,6 +1015,8 @@ class CorpusStore:
         payload = {"xid": xid, "new_me": new_me, "new_claude": new_claude}
         if month:
             payload["month"] = month
+        if document:
+            payload["document"] = document
         jid = self.journal.enqueue("exchange_edit", payload)
         self.apply_pending()
         if self.journal.is_quarantined(jid):
@@ -1034,19 +1042,20 @@ class CorpusStore:
         return found and found[:2]
 
     def _find_with_text(
-        self, xid: str, month: Optional[str] = None, errors: Optional[list] = None
+        self, xid: str, month: Optional[str] = None, errors: Optional[list] = None, fits: Optional[str] = None
     ) -> Optional[Tuple[str, date, str]]:
         """The document containing an exchange marker, and its text as it was just read: where the entry was last,
-        else a newest-first scan.
+        else a newest-first scan. `fits`: only the copy with this hash, looked for in all of the month.
 
         Edits overwhelmingly target recent entries, so months are walked in
         reverse; without a month hint this remains O(months) GETs — acceptable
         for an explicit, human-initiated action. Returns (path, owning day, text).
         """
-        here = self._where_it_was(xid, month)
-        if here is not None:
-            return here
-        self._seen_in.pop(xid, None)
+        if fits is None:
+            here = self._where_it_was(xid, month)
+            if here is not None:
+                return here
+            self._seen_in.pop(xid, None)
         if month:
             candidates = self._documents_for_month(month, errors)
         else:
@@ -1063,36 +1072,44 @@ class CorpusStore:
                     errors.append(exc)
                 continue
             if text and fmt.has_marker(text, xid):
-                self._seen_in[xid] = (path, day)
+                if fits is not None and fmt.exchange_hash(text, xid) != fits:
+                    continue
+                self._seen_in[xid] = day
                 while len(self._seen_in) > 500:
                     self._seen_in.pop(next(iter(self._seen_in)))
                 return path, day, text
         return None
 
     def _where_it_was(self, xid: str, month: Optional[str]) -> Optional[Tuple[str, date, str]]:
-        """The entry in the document it was last seen in, or was written into: one read instead of a whole month. None
-        when it isn't there (moved, deleted) or that cannot be told; then the whole month says."""
-        places = [self._seen_in[xid]] if xid in self._seen_in else []
+        """The entry in the documents of the day it was written for, or was last seen on: two or three reads instead of a
+        whole month. In the order in which all of the Diary reads a day (his own page of it first), for an entry may stand
+        in two of them. None when it isn't there (moved, deleted) or that cannot be told; then the whole month says."""
         written = self.journal.exchange_day(xid)
-        if written:
-            day = date.fromisoformat(written)
-            places.append((self.document_path(day), day))
-        for path, day in dict.fromkeys(places):
+        days = [date.fromisoformat(written)] if written else []
+        if xid in self._seen_in:
+            days.append(self._seen_in[xid])
+        for day in dict.fromkeys(days):
             if month and day.strftime("%Y-%m") != month:
                 continue
-            try:
-                text, _ = self.backend.get_text(path)
-            except Exception:  # noqa: BLE001 - the scan reads it again and says what is wrong
-                return None
-            if text and fmt.has_marker(text, xid):
-                return path, day, text
+            for path in dict.fromkeys((self.editor_path(day), self.daily_path(day), self.month_path(day))):
+                try:
+                    text, _ = self.backend.get_text(path)
+                except Exception:  # noqa: BLE001 - the scan reads it again and says what is wrong
+                    return None
+                if text and fmt.has_marker(text, xid):
+                    return path, day, text
         return None
 
     def _apply_exchange_edit(self, entry: JournalEntry) -> None:
         p = entry.payload
         xid = p["xid"]
         scan_errors: list = []
-        found = self._find_document_with_xid(xid, p.get("month"), scan_errors)
+        if p.get("document"):  # one of several copies was meant, and no other is touched
+            if not fmt.has_marker(self.backend.get_text(p["document"])[0] or "", xid):
+                raise PermanentApplyError(f"the document no longer contains exchange {xid}")
+            found = p["document"], None
+        else:
+            found = self._find_document_with_xid(xid, p.get("month"), scan_errors)
         if found is None:
             if scan_errors:  # storage trouble during the scan: may succeed later
                 raise CorpusError(
