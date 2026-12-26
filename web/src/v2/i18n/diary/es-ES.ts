@@ -507,4 +507,9 @@ export const ES_ES_DIARY: Record<DiaryKey, string> = {
   "diary.talk.entryGone": "Esta entrada se eliminó, así que no se escribe nada más en ella.",
   "diary.talk.waitGone": "Se eliminó una entrada del {day}, así que no se escribe nada más en ella.",
   "diary.talk.why.reload": "Aún no se ha guardado. Primero hay que recargar esta página. Tus palabras se quedan en esta pestaña y saldrán después.",
+  "diary.talk.why.reloadCopy": "Aún no se ha guardado. Hay que recargar esta página y este navegador no conservará tus palabras. Cópialas antes.",
+  "diary.talk.why.signInAgain": "Aún no se ha guardado. Recargar la página no sirvió. Vuelve a entrar con la misma cuenta: tus palabras esperan en esta pestaña y saldrán después.",
+  "diary.talk.why.answerReload": "Primero hay que recargar esta página.",
+  "diary.talk.why.answerSignIn": "Recargar la página no sirvió. Vuelve a iniciar sesión primero.",
+  "diary.talk.signInAgain": "Volver a entrar",
 };

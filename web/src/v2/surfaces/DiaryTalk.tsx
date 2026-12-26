@@ -224,7 +224,7 @@ function Row({ turn, fresh, day, userId, talk, state, onPage, toBox, onGrow }: {
   const draftKey = `${talkDraftKey(userId, day)}:${turn.id}`;
   const [editing, setEditing] = useState(() => !!turn.block && stillFits(begun(draftKey), turn));
   const [, again] = useState(0);
-  if (editing) return <Edit turn={turn} draftKey={draftKey} talk={talk} onClose={() => setEditing(false)} />;
+  if (editing) return <Edit turn={turn} draftKey={draftKey} talk={talk} token={state.token} onClose={() => setEditing(false)} />;
   const wrote = turn.time ? new Date(`${turn.added ?? day}T${turn.time.padStart(5, '0')}:00`) : null;
   const clock = wrote && formatTime(wrote, t.locale);
   const time = [turn.added ? t('diary.talk.added', { when: [formatLongDay(at(turn.added), turn.added.slice(0, 4) !== day.slice(0, 4), t.locale), clock].filter(Boolean).join(', ') }) : clock, turn.topic].filter(Boolean).join(' · ');
@@ -252,23 +252,24 @@ function Row({ turn, fresh, day, userId, talk, state, onPage, toBox, onGrow }: {
           </DropdownMenu>
         </div>
         {aside && <SetAside draftKey={draftKey} gone={false} onAway={() => again((n) => n + 1)} />}
-        {turn.wordsState === 'unsaved' && <NotSaved day={day} onAway={turn.recorded ? undefined : () => talk.putAway(turn.id)} code={turn.wordsCode ?? 'lost'} onAgain={() => talk.retry(turn.id)} onBack={() => { const words = talk.takeBack(turn.id); if (words !== null) toBox(words); }} />}
+        {turn.wordsState === 'unsaved' && <NotSaved day={day} words={turn.words} keeps={state.keeps} token={state.token} onAway={turn.recorded ? undefined : () => talk.putAway(turn.id)} code={turn.wordsCode ?? 'lost'} onAgain={() => talk.retry(turn.id)} onBack={() => { const words = talk.takeBack(turn.id); if (words !== null) toBox(words); }} />}
       </div>
       {/* An answer that is there stays in view, also when the words turn out not to be saved. */}
       {turn.kind === 'talk' && !safe && turn.answer.trim() && turn.answerState === 'complete' && <div className="msg-a min-w-0" data-role="assistant"><ReplyProse text={turn.answer} live={false} /></div>}
-      {turn.kind === 'talk' && safe && <Answer turn={turn} mine={mine} busy={state.answering} unknown={state.answersMissing && !turn.recorded} onGrow={onGrow} onAgain={() => talk.retry(turn.id)} />}
+      {turn.kind === 'talk' && safe && <Answer turn={turn} mine={mine} busy={state.answering} token={state.token} unknown={state.answersMissing && !turn.recorded} onGrow={onGrow} onAgain={() => talk.retry(turn.id)} />}
     </>
   );
 }
 
-function NotSaved({ code, day, onAgain, onBack, onAway }: { code: string; day: string; /** Unset: the server has a record of it, and it would come back. */ onAway?: () => void; onAgain: () => void; onBack: () => void }) {
+function NotSaved({ code, day, words, keeps, token, onAgain, onBack, onAway }: { code: string; day: string; words: string; keeps: boolean; token: TalkState['token']; /** Unset: the server has a record of it, and it would come back. */ onAway?: () => void; onAgain: () => void; onBack: () => void }) {
   const t = useT();
   if (code === 'busy') return <p role="status" className="dt-quiet" data-not-saved={code}>{t('diary.talk.why.moment')}</p>;
   return (
     <div role="alert" className="dt-note" data-not-saved={code}>
-      <p>{t(WORDS_WHY[code] ?? (BY_ITSELF.has(code) ? 'diary.talk.notYet' : 'diary.talk.notSaved'))}</p>
+      <p>{t(code === 'reload' && token === 'signIn' ? 'diary.talk.why.signInAgain' : code === 'reload' && !keeps ? 'diary.talk.why.reloadCopy' : WORDS_WHY[code] ?? (BY_ITSELF.has(code) ? 'diary.talk.notYet' : 'diary.talk.notSaved'))}</p>
       <span className="flex flex-wrap gap-2">
-        {code === 'reload' ? <Button size="sm" variant="outline" onClick={() => window.location.reload()}><RotateCcw /> {t('diary.tr.reload')}</Button> : code !== 'tooLong' && <Button size="sm" variant="outline" onClick={onAgain}><RotateCcw /> {t('common.tryAgain')}</Button>}
+        {code === 'reload' && (token === 'signIn' || !keeps) && <CopyWords words={words} />}
+        {code === 'reload' ? <NewToken token={token} /> : code !== 'tooLong' && <Button size="sm" variant="outline" onClick={onAgain}><RotateCcw /> {t('common.tryAgain')}</Button>}
         {NEEDS_CHANGE.has(code) && <Button size="sm" variant="ghost" onClick={onBack}>{t('diary.talk.toBox')}</Button>}
         {/* Only where the server has said no: of the others it may have the words, and nothing here could take those back. */}
         {!BY_ITSELF.has(code) && code !== 'signedOut' && onAway && <Discard day={day} onYes={onAway} />}
@@ -277,12 +278,20 @@ function NotSaved({ code, day, onAgain, onBack, onAway }: { code: string; day: s
   );
 }
 
-function Answer({ turn, mine, busy, unknown, onGrow, onAgain }: { turn: Turn; mine: boolean; busy: boolean; unknown: boolean; onGrow: () => void; onAgain: () => void }) {
+/** The way to a token the server takes: a loaded page, or, when that didn't help, a new sign-in. His words wait in this tab for the same account meanwhile. */
+function NewToken({ token }: { token: TalkState['token'] }) {
+  const t = useT();
+  return token === 'signIn'
+    ? <Button size="sm" variant="outline" onClick={() => window.dispatchEvent(new Event('noevia:unauthorized'))}>{t('diary.talk.signInAgain')}</Button>
+    : <Button size="sm" variant="outline" onClick={() => window.location.reload()}><RotateCcw /> {t('diary.tr.reload')}</Button>;
+}
+
+function Answer({ turn, mine, busy, token, unknown, onGrow, onAgain }: { turn: Turn; mine: boolean; busy: boolean; token: TalkState['token']; unknown: boolean; onGrow: () => void; onAgain: () => void }) {
   const t = useT();
   const [open, setOpen] = useState(false);
   const id = useId();
   useLayoutEffect(() => { if (open) onGrow(); }, [open, onGrow]);
-  const again = <Button size="sm" variant="outline" disabled={busy} onClick={onAgain}><RotateCcw /> {t('common.tryAgain')}</Button>;
+  const again = token ? <><p>{t(token === 'signIn' ? 'diary.talk.why.answerSignIn' : 'diary.talk.why.answerReload')}</p><NewToken token={token} /></> : <Button size="sm" variant="outline" disabled={busy} onClick={onAgain}><RotateCcw /> {t('common.tryAgain')}</Button>;
   const { answerState: s } = turn;
   const running = s === 'running';
   const whole = !!turn.answer.trim() && s !== 'none' && s !== 'failed' && !(s === 'partial' && turn.summary.trim());
@@ -315,7 +324,7 @@ function Answer({ turn, mine, busy, unknown, onGrow, onAgain }: { turn: Turn; mi
 }
 
 /** One entry, changed in its place: his words and, if there is one, the summary under them. Nothing is written over a version he hasn't seen. */
-function Edit({ turn: now, draftKey: key, talk, onClose }: { turn: Turn; draftKey: string; talk: Talk; onClose: () => void }) {
+function Edit({ turn: now, draftKey: key, talk, token, onClose }: { turn: Turn; draftKey: string; talk: Talk; token: TalkState['token']; onClose: () => void }) {
   const t = useT();
   // What he began from, not what has come since.
   const [{ turn, draftKey }] = useState({ turn: now, draftKey: key });
@@ -335,7 +344,7 @@ function Edit({ turn: now, draftKey: key, talk, onClose }: { turn: Turn; draftKe
     <div className="ml-auto flex w-full max-w-4/5 max-md:max-w-full flex-col gap-3 rounded-lg bg-elevated p-3" data-turn-edit={turn.id}>
       <Textarea value={me.text} readOnly={busy || why === 'later'} onChange={(e) => me.setText(e.target.value)} aria-label={t('diary.talk.editWords')} autoFocus rows={3} />
       {turn.summary.trim() && <label className="flex flex-col gap-1 text-xs text-fg-subtle">{t('diary.talk.summary')}<Textarea value={summary.text} readOnly={busy || why === 'later'} onChange={(e) => summary.setText(e.target.value)} rows={2} /></label>}
-      {why && <p role="alert" className="text-sm text-danger">{t(why === 'conflict' ? 'diary.talk.editConflict' : why === 'unsure' ? 'diary.talk.editUnsure' : why === 'later' ? 'diary.talk.editLater' : 'diary.talk.editFailed')}</p>}
+      {why && <p role="alert" className="text-sm text-danger">{t(why === 'conflict' ? 'diary.talk.editConflict' : why === 'unsure' ? 'diary.talk.editUnsure' : why === 'later' ? 'diary.talk.editLater' : 'diary.talk.editFailed')}{why === 'failed' && token && <> {t(token === 'signIn' ? 'diary.talk.why.answerSignIn' : 'diary.talk.why.answerReload')}</>}</p>}
       <div className="flex flex-wrap justify-end gap-2">
         <Button size="sm" variant="ghost" disabled={busy} onClick={done}>{t(why === 'later' ? 'common.close' : 'common.cancel')}</Button>
         <Button size="sm" variant="brand" disabled={busy || why === 'later' || !me.text.trim() || (me.text === turn.words && summary.text === turn.summary)} onClick={() => void save()}>{busy ? t('common.saving') : t('common.save')}</Button>

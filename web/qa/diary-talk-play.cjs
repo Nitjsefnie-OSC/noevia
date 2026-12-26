@@ -118,7 +118,7 @@ function play({ first = true, why = 'serviceTooOld', wordsRoute = false, days = 
       if (step.refuse) return { status: step.refuse.status, json: { error: 'x', code: step.refuse.code } };
       const rec = st.records.get(b.exchangeId);
       if (rec && rec.message !== b.message) return { status: 409, json: { code: 'differentText' } };
-      if (rec?.summary.state === 'saved') return { events: (async function* () { yield { type: 'saved', part: 'words', xid: rec.id, queued: false }; yield { type: 'answer', text: rec.content }; yield { type: 'answered', by: 'companion', shortened: false }; yield { type: 'saved', part: 'summary', xid: rec.id, text: rec.summary.text }; yield { type: 'done' }; })() };
+      if (rec?.summary.state === 'saved' && rec.words.state !== 'failed') return { events: (async function* () { yield { type: 'saved', part: 'words', xid: rec.id, queued: false }; yield { type: 'answer', text: rec.content }; yield { type: 'answered', by: 'companion', shortened: false }; yield { type: 'saved', part: 'summary', xid: rec.id, text: rec.summary.text }; yield { type: 'done' }; })() };
       return { events: follow(start(b, step)) };
     }
     let m;

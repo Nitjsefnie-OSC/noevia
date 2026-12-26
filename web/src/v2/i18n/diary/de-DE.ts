@@ -507,4 +507,9 @@ export const DE_DE_DIARY: Record<DiaryKey, string> = {
   "diary.talk.entryGone": "Dieser Eintrag wurde gelöscht, deshalb wird nichts mehr dazu geschrieben.",
   "diary.talk.waitGone": "Ein Eintrag vom {day} wurde gelöscht, deshalb wird nichts mehr dazu geschrieben.",
   "diary.talk.why.reload": "Noch nicht gespeichert. Diese Seite muss zuerst neu geladen werden. Deine Worte bleiben in diesem Tab und gehen dann hinaus.",
+  "diary.talk.why.reloadCopy": "Noch nicht gespeichert. Diese Seite muss neu geladen werden, und dieser Browser behält deine Worte dabei nicht. Kopiere sie zuerst.",
+  "diary.talk.why.signInAgain": "Noch nicht gespeichert. Neu laden hat nicht geholfen. Melde dich mit demselben Konto neu an: Deine Worte warten in diesem Tab und gehen dann hinaus.",
+  "diary.talk.why.answerReload": "Diese Seite muss zuerst neu geladen werden.",
+  "diary.talk.why.answerSignIn": "Neu laden hat nicht geholfen. Melde dich zuerst neu an.",
+  "diary.talk.signInAgain": "Neu anmelden",
 };

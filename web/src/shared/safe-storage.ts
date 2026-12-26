@@ -17,6 +17,8 @@ export interface SafeStorage extends StorageLike {
   remove(key: string): boolean;
   /** False when the browser refuses storage altogether (reading the property or a call throws). Writes then live in memory only. */
   usable(): boolean;
+  /** True when the browser itself holds this key's newest value: it is still there after a reload. */
+  kept(key: string): boolean;
   /** Every key now stored (the in-memory ones too when the browser refuses). */
   keys(): string[];
 }
@@ -56,8 +58,12 @@ function createSafeStorage(kind: Kind): SafeStorage {
     try { const store = backing(kind); if (store) { store.removeItem(key); return true; } } catch { /* blocked */ }
     return false;
   };
+  const kept = (key: string): boolean => {
+    if (memory.has(key)) return false;
+    try { return backing(kind)?.getItem(key) != null; } catch { return false; }
+  };
   return {
-    get, set, remove, keys, usable,
+    get, set, remove, keys, usable, kept,
     getItem: get,
     setItem: (key, value) => { set(key, value); },
     removeItem: (key) => { remove(key); },

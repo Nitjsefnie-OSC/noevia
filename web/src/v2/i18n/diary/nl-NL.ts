@@ -507,4 +507,9 @@ export const NL_NL_DIARY: Record<DiaryKey, string> = {
   "diary.talk.entryGone": "Deze tekst is verwijderd, dus er wordt niets meer voor geschreven.",
   "diary.talk.waitGone": "Een tekst van {day} is verwijderd, dus er wordt niets meer voor geschreven.",
   "diary.talk.why.reload": "Nog niet opgeslagen. Deze pagina moet eerst opnieuw worden geladen. Je woorden blijven in dit tabblad en gaan daarna weg.",
+  "diary.talk.why.reloadCopy": "Nog niet opgeslagen. Deze pagina moet opnieuw worden geladen en deze browser bewaart je woorden niet. Kopieer ze eerst.",
+  "diary.talk.why.signInAgain": "Nog niet opgeslagen. Opnieuw laden hielp niet. Meld je opnieuw aan met hetzelfde account: je woorden wachten in dit tabblad en gaan daarna weg.",
+  "diary.talk.why.answerReload": "Deze pagina moet eerst opnieuw worden geladen.",
+  "diary.talk.why.answerSignIn": "Opnieuw laden hielp niet. Meld je eerst opnieuw aan.",
+  "diary.talk.signInAgain": "Opnieuw aanmelden",
 };

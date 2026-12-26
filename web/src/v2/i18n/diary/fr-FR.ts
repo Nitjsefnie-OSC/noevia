@@ -507,4 +507,9 @@ export const FR_FR_DIARY: Record<DiaryKey, string> = {
   "diary.talk.entryGone": "Ce texte a été supprimé, rien de plus n’est donc écrit pour lui.",
   "diary.talk.waitGone": "Un texte du {day} a été supprimé, rien de plus n’est donc écrit pour lui.",
   "diary.talk.why.reload": "Pas encore enregistré. Cette page doit d’abord être rechargée. Vos mots restent dans cet onglet et partiront ensuite.",
+  "diary.talk.why.reloadCopy": "Pas encore enregistré. Cette page doit être rechargée, et ce navigateur ne gardera pas vos mots. Copiez-les d’abord.",
+  "diary.talk.why.signInAgain": "Pas encore enregistré. Recharger la page n’a pas suffi. Reconnectez-vous avec le même compte : vos mots attendent dans cet onglet et partiront ensuite.",
+  "diary.talk.why.answerReload": "Cette page doit d’abord être rechargée.",
+  "diary.talk.why.answerSignIn": "Recharger la page n’a pas suffi. Reconnectez-vous d’abord.",
+  "diary.talk.signInAgain": "Se reconnecter",
 };

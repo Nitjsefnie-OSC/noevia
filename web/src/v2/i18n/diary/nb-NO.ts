@@ -507,4 +507,9 @@ export const NB_NO_DIARY: Record<DiaryKey, string> = {
   "diary.talk.entryGone": "Denne teksten er slettet, så det skrives ikke noe mer til den.",
   "diary.talk.waitGone": "En tekst fra {day} er slettet, så det skrives ikke noe mer til den.",
   "diary.talk.why.reload": "Ikke lagret ennå. Denne siden må lastes inn på nytt først. Ordene dine blir i denne fanen og sendes etterpå.",
+  "diary.talk.why.reloadCopy": "Ikke lagret ennå. Denne siden må lastes inn på nytt, og nettleseren tar ikke vare på ordene dine. Kopier dem først.",
+  "diary.talk.why.signInAgain": "Ikke lagret ennå. Det hjalp ikke å laste inn på nytt. Logg inn igjen med samme konto: Ordene dine venter i denne fanen og sendes etterpå.",
+  "diary.talk.why.answerReload": "Denne siden må lastes inn på nytt først.",
+  "diary.talk.why.answerSignIn": "Det hjalp ikke å laste inn på nytt. Logg inn igjen først.",
+  "diary.talk.signInAgain": "Logg inn igjen",
 };

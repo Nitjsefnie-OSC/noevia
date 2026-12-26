@@ -41,6 +41,10 @@ export interface TalkState {
   deleted: boolean;
   /** A message that waited in this tab was found in the file. Only this makes "saved" true of it: it can also have been deleted, put away or taken back. */
   arrived: boolean;
+  /** The browser holds his words over a reload; false: they are in this page's memory only. */
+  keeps: boolean;
+  /** The server refused this page's token. `reload`: a loaded page gets the new one. `signIn`: that has been tried and didn't help. */
+  token: 'reload' | 'signIn' | null;
 }
 
 interface Clock { now(): Date; later(run: () => void, ms: number): unknown; cancel(timer: unknown): void }
@@ -79,6 +83,8 @@ export class DiaryTalk {
   private readonly lines = new Map<string, { x: Exchange; open: boolean; since: number }>();
   private kept: Kept[];
   private readonly confirmed = new Map<string, number>();
+  /** During which read the server last said that a message is saved or waits for the storage. */
+  private readonly told = new Map<string, number>();
   private readonly fresh = new Set<string>();
   private reads = 0;
   private whole = false;
@@ -94,11 +100,11 @@ export class DiaryTalk {
   private readonly next = new Set<string>();
   private watched = 0;
 
-  constructor(private readonly user: string, readonly day: string, private readonly api: TalkApi = talkApi, private readonly store: StorageLike = safeSession, private readonly clock: Clock = realClock) {
+  constructor(private readonly user: string, readonly day: string, private readonly api: TalkApi = talkApi, private readonly store: StorageLike & { kept?: (key: string) => boolean } = safeSession, private readonly clock: Clock = realClock) {
     this.kept = readKept(store, user, day);
     this.stored = this.kept.length > 0;
     askBeforeLeaving(this, this.kept.some((k) => k.state === 'sending' || k.state === 'unsaved'));
-    this.state = { day, ready: false, readFailed: false, answersMissing: false, turns: [], live: null, answering: false, fresh: new Set(), stopFailed: false, deleted: false, arrived: false };
+    this.state = { day, ready: false, readFailed: false, answersMissing: false, turns: [], live: null, answering: false, fresh: new Set(), stopFailed: false, deleted: false, arrived: false, keeps: true, token: null };
     this.draw();
   }
 
@@ -141,6 +147,11 @@ export class DiaryTalk {
       if (records && text !== null) this.whole = true;
       const inFile = new Set(this.entries.map((e) => e.xid)), known = new Map(this.records.map((x) => [x.id, x]));
       // Let go of what the file has, and of what was confirmed before this read began: then the file is right about it.
+      // The record can take a "saved" or a "waits for the storage" back: the words never reached the file. Then this tab holds them as unsaved again, for every page that asks.
+      if (got) for (const k of [...this.kept]) {
+        const now = records?.find((x) => x.id === k.id)?.words;
+        if ((k.state === 'saved' || k.state === 'queued') && now?.state === 'failed' && !inFile.has(k.id) && !this.lines.get(k.id)?.open && (this.told.get(k.id) ?? -1) < started) this.fail(k.id, now.code ?? 'notSaved');
+      }
       if (text !== null && this.kept.some((k) => inFile.has(k.id))) this.state = { ...this.state, arrived: true };
       if (text !== null) this.keep(this.kept.filter((k) => !inFile.has(k.id) && !(records && (this.confirmed.get(k.id) ?? Infinity) < started)));
       if (records && text !== null) for (const [id, line] of this.lines) if (!line.open && line.since < started && (known.has(id) || inFile.has(id))) this.lines.delete(id);
@@ -239,6 +250,7 @@ export class DiaryTalk {
       await this.reading; await this.read();
       return done;
     } catch (error) {
+      if (error instanceof Refused && error.code === 'reload') this.set({ token: tokenRefused() });
       if (error instanceof Refused && error.status < 500) return 'failed';
       // The line broke, or the server had trouble: it may have been written all the same. The day itself says so.
       await this.reading; await this.read();
@@ -276,7 +288,7 @@ export class DiaryTalk {
         const said = await this.api.words({ id, text: words, entryDay: this.day, entryTime: this.sentAt(id) });
         if (said.kind === 'saved' || said.kind === 'queued') this.confirm(id, said.kind);
         else if (said.kind === 'taken') { this.rename(id); return; }
-        else { this.fail(id, said.code); return; }
+        else { if (said.code === 'reload') this.set({ token: tokenRefused() }); this.fail(id, said.code); return; }
       }
       await this.answer(id, words, join);
     } finally {
@@ -306,6 +318,7 @@ export class DiaryTalk {
     try {
       for await (const ev of this.api.answer({ exchangeId: id, entryDay: this.day, entryTime: this.sentAt(id), message: words, ...(join ? { follow: true as const } : {}) }, cut.signal)) {
         quiet();
+        if (this.state.token) { tokenWorks(); this.set({ token: null }); }
         if (ev.type === 'idle') { ended = true; this.lines.delete(id); return; } // nothing runs there any more: the day says how it ended
         if (ev.type === 'saved' && ev.part === 'words') { saved = true; quiet(); const state = ev.queued === true ? 'queued' : 'saved'; say({ words: { state, code: null } }); this.confirm(id, state); }
         else if (ev.type === 'words_failed') { this.lines.delete(id); this.fail(id, ev.code ?? 'lost'); ended = true; return; }
@@ -332,6 +345,7 @@ export class DiaryTalk {
         const code = e.status === 401 ? 'signedOut' : e.status === 403 ? (e.code === 'reload' ? e.code : 'locked') : e.status === 429 || e.status === 503 ? 'busy' : e.code ?? 'refused';
         if (e.code === 'serviceTooOld' || e.code === 'off') tellTalkSwitch(e.code === 'off' ? 'off' : 'old');
         if (e.status === 409 && e.code === 'differentText') { this.lines.delete(id); this.rename(id); return; }
+        if (code === 'reload') this.set({ token: tokenRefused() });
         if (saved) say({ answer: { ...line.x.answer, state: 'failed', code, reason: null } }); else { this.lines.delete(id); this.fail(id, code); }
       }
     } finally {
@@ -368,6 +382,7 @@ export class DiaryTalk {
   }
 
   private confirm(id: string, state: 'saved' | 'queued'): void {
+    this.told.set(id, this.reads);
     this.again.delete(id);
     if (state === 'saved' && !this.confirmed.has(id)) this.confirmed.set(id, this.reads);
     this.mark(id, state, null);
@@ -408,6 +423,7 @@ export class DiaryTalk {
       const key = outboxKey(this.user, this.day);
       if (kept.length) this.store.setItem(key, JSON.stringify(kept)); else this.store.removeItem(key);
       this.stored = kept.length > 0 && this.store.getItem(key) !== null;
+      this.state = { ...this.state, keeps: !kept.length || (this.store.kept?.(key) ?? true) };
     }
     this.draw();
   }
@@ -424,6 +440,13 @@ export class DiaryTalk {
   }
 }
 
+/** That this tab's token was refused, a mark without any words, so that the page knows after a reload that it has been tried. */
+const TOKEN_KEY = 'noevia.v2.diary-token-refused';
+let refusedBefore: boolean | null = null;
+const wasRefused = (): boolean => (refusedBefore ??= safeSession.get(TOKEN_KEY) !== null);
+function tokenRefused(): 'reload' | 'signIn' { const before = wasRefused(); safeSession.set(TOKEN_KEY, '1'); return before ? 'signIn' : 'reload'; }
+function tokenWorks(): void { refusedBefore = false; safeSession.remove(TOKEN_KEY); }
+
 const talks = new Map<string, DiaryTalk>();
 let whose = '';
 export function diaryTalkOf(user: string, day: string): DiaryTalk {
@@ -437,9 +460,9 @@ export function diaryTalkOf(user: string, day: string): DiaryTalk {
 }
 /** Nothing of a day stays in the page's memory when its account leaves. */
 export function dropTalks(): void { for (const talk of talks.values()) talk.close(); talks.clear(); }
-onDeviceCleared(dropTalks);
+onDeviceCleared(() => { dropTalks(); tokenWorks(); });
 /** For tests: as after a reload, only what the browser stores goes on. */
-export function forgetTalks(): void { dropTalks(); forgetTalkSwitch(); }
+export function forgetTalks(): void { dropTalks(); refusedBefore = null; forgetTalkSwitch(); }
 
 export function useDiaryTalk(user: string, day: string): { talk: DiaryTalk; state: TalkState } {
   // The page keeps the one it began with: when the session ends, his words stay in view until the page is left.

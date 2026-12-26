@@ -194,9 +194,7 @@ export function conversation(entries: readonly DayEntry[], exchanges: readonly E
     shown.add(k.id);
     // What the server's record knows for certain counts more than what this tab last heard.
     const x = byId.get(k.id), sure = x?.words?.state === 'saved' || x?.words?.state === 'queued' ? x.words.state : null;
-    // And it can take a "saved" back: the words never reached the file after all.
-    const lost = k.state === 'saved' && x?.words?.state === 'failed';
-    waiting.push({ at: k.at, turn: withExchange({ ...blank(k.id, 'talk', null, k.words), ...sent(k.entryTime, k.at, day), wordsState: lost ? 'unsaved' : sure ?? k.state, wordsCode: lost ? x.words!.code : sure ? null : k.code }, x) });
+    waiting.push({ at: k.at, turn: withExchange({ ...blank(k.id, 'talk', null, k.words), ...sent(k.entryTime, k.at, day), wordsState: sure ?? k.state, wordsCode: sure ? null : k.code }, x) });
   }
   for (const x of exchanges) {
     if (shown.has(x.id) || !x.message.trim()) continue;

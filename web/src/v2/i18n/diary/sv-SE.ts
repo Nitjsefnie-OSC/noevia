@@ -507,4 +507,9 @@ export const SV_SE_DIARY: Record<DiaryKey, string> = {
   "diary.talk.entryGone": "Den här texten är borttagen, så inget mer skrivs till den.",
   "diary.talk.waitGone": "En text från {day} är borttagen, så inget mer skrivs till den.",
   "diary.talk.why.reload": "Inte sparat än. Den här sidan måste läsas in på nytt först. Dina ord finns kvar i den här fliken och skickas sedan.",
+  "diary.talk.why.reloadCopy": "Inte sparat än. Den här sidan måste läsas in på nytt, och webbläsaren behåller inte dina ord. Kopiera dem först.",
+  "diary.talk.why.signInAgain": "Inte sparat än. Det hjälpte inte att läsa in sidan på nytt. Logga in igen med samma konto: dina ord väntar i den här fliken och skickas sedan.",
+  "diary.talk.why.answerReload": "Den här sidan måste läsas in på nytt först.",
+  "diary.talk.why.answerSignIn": "Det hjälpte inte att läsa in sidan på nytt. Logga in igen först.",
+  "diary.talk.signInAgain": "Logga in igen",
 };

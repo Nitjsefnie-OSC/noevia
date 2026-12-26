@@ -507,5 +507,10 @@ export const EN_GB_DIARY = {
   "diary.talk.entryGone": "This entry was deleted, so nothing more is written for it.",
   "diary.talk.waitGone": "An entry from {day} was deleted, so nothing more is written for it.",
   "diary.talk.why.reload": "Not saved yet. This page has to be loaded again first. Your words stay in this tab and go out then.",
+  "diary.talk.why.reloadCopy": "Not saved yet. This page has to be loaded again, and this browser won’t keep your words for it. Copy them first.",
+  "diary.talk.why.signInAgain": "Not saved yet. Loading the page again didn’t help. Sign in again with the same account: your words wait in this tab and go out then.",
+  "diary.talk.why.answerReload": "This page has to be loaded again first.",
+  "diary.talk.why.answerSignIn": "Loading the page again didn’t help. Sign in again first.",
+  "diary.talk.signInAgain": "Sign in again",
 };
 export type DiaryKey = keyof typeof EN_GB_DIARY;
