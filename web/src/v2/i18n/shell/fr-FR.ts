@@ -339,4 +339,5 @@ export const FR_FR_SHELL: Record<ShellKey, string> = {
   "rail.hers.notStopped.other": "Sa réponse n’a pas été arrêtée. {count} tâches précédentes interrompues.",
   "rail.hers.onlyHers": "Sa réponse a été arrêtée, mais pas les tâches précédentes. Réessayez.",
   "shell.notLoaded": "Cette page n’a pas pu être chargée. Noevia réessaie automatiquement.",
+  "settingsPage.mail": "E-mail",
 };

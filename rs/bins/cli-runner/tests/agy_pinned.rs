@@ -249,7 +249,15 @@ async fn run(script: Script) -> Ran {
     };
     let command = agy(&dirs.cli_home, &workspace, &base, &model);
     let mut turn = turn.listening(None).unwrap();
-    codex_turn::run(&mut out, command, &mut turn, &tokio::sync::Notify::new()).await;
+    let running = cli_runner::spawn::Running::default();
+    codex_turn::run(
+        &mut out,
+        command,
+        &running,
+        &mut turn,
+        &tokio::sync::Notify::new(),
+    )
+    .await;
     let models = turn.take_models();
     let events = String::from_utf8(out)
         .unwrap()

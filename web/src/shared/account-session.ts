@@ -26,7 +26,9 @@ import { LEGACY_TAB_ACCOUNT_KEYS } from './legacy-wire-names';
 const MARKER_KEY = 'noevia:session-account';
 /** Per-tab sessionStorage that belongs to one account and survives a reload: the pending Nextcloud
  *  sign-in flow and the "first visit" flag older builds set when an account was created. */
-const TAB_ACCOUNT_KEYS = LEGACY_TAB_ACCOUNT_KEYS;
+/** Who went to Google from this tab to connect a mailbox, and the word that came back (v2/lib/mail-return.ts). */
+export const MAIL_RETURN_KEY = 'noevia.v2.mail.return';
+const TAB_ACCOUNT_KEYS = [...LEGACY_TAB_ACCOUNT_KEYS, MAIL_RETURN_KEY];
 export const ACCOUNT_CHANGED_EVENT = 'noevia:account-changed';
 /** The reload did not happen (a beforeunload prompt, such as the Diary's unsaved text, was declined). */
 export const ACCOUNT_RELOAD_BLOCKED_EVENT = 'noevia:account-reload-blocked';

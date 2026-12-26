@@ -8,6 +8,18 @@ prior to this cleanup can still contain the earlier text.
 
 ## Unreleased
 
+Settings can connect a Gmail mailbox, as soon as the server offers it (`/api/mail/accounts`); until then nothing of it shows. The page says who reads the mail, what never happens with it and how to end it. "Connected", "disconnected" and "nothing was connected" stand there only when the server has said so, the result is taken out of the address first, and only the account that pressed Connect sees it (#4849).
+
+Novie's page, like the Code page, goes on following a talk when a font arrives late and the talk gets shorter (#4855).
+
+On a phone held sideways, with files and a long draft, a suggestion in focus on the start page uses the whole room there is (#4856).
+
+When a chat couldn't be checked, a tool that would send something out is still held back, but the app no longer says that it was because of the Diary. A chat that has become too long for Claude is no longer reported as a used-up plan; this part comes with the runner's update (#4858).
+
+With the runner's update: Gemini's model names are there as soon as its session names them. If Gemini gives no sign, the app stops waiting after three minutes, or after about 90 seconds when its tries keep failing. Stopping the runner now also ends the program of a running ChatGPT or Gemini turn (#4780).
+
+On the Code page, a task opens at its end and a running one is followed, also when a font arrives late: the talk then gets a line shorter, the browser moves the page, and that no longer counts as somebody's own scrolling (#4851).
+
 The Diary opens with today's writing box; the calendar stands below it (#4724). A half-made change to a note is offered again after a reload, a change of day or leaving the Diary: it stays in this browser tab only, is never saved by itself, and never replaces a note that has changed meanwhile. Sign-out clears it, and a sign-in keeps only the own account's (#4841).
 
 Novie can write first. What she begins herself stands in the talk on her page at once, with a dot until its end was really in view or an answer was written, and a dot at her name in the menu says that something is unread. This needs a door on her side that tells it; with an older one the page is as before. While the page is hidden, no time counts toward "seen", also on cards that ask for a yes (#4834).

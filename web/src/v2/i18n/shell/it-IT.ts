@@ -339,4 +339,5 @@ export const IT_IT_SHELL: Record<ShellKey, string> = {
   "rail.hers.notStopped.other": "La sua risposta non è stata fermata. {count} attività precedenti interrotte.",
   "rail.hers.onlyHers": "La sua risposta è stata fermata, le attività precedenti no. Riprova.",
   "shell.notLoaded": "Non è stato possibile caricare questa pagina. Noevia riprova automaticamente.",
+  "settingsPage.mail": "Posta",
 };

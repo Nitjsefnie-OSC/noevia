@@ -16,3 +16,4 @@ steady.cjs library: waits until a button has stood still, not a script
 v2-stub-server.cjs library for qa/v2-smoke.cjs and for click-testing by hand, not a script
 novie-screen-stub.cjs library for qa/v2-stub-server.cjs (her computer's screen), not a script
 v2-engine-heap.cjs opt-in 10-minute heap sample (QA_HEAP_MIN, QA_HEAP_BUSY); run by hand
+mail-stub.cjs library for qa/v2-stub-server.cjs (Settings > Mail), not a script
