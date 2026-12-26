@@ -16,7 +16,7 @@ On a phone held sideways, with files and a long draft, a suggestion in focus on 
 
 When a chat couldn't be checked, a tool that would send something out is still held back, but the app no longer says that it was because of the Diary. A chat that has become too long for Claude is no longer reported as a used-up plan; this part comes with the runner's update (#4858).
 
-With the runner's update: Gemini's model names are there as soon as its session names them. If Gemini gives no sign, the app stops waiting after three minutes, or after about 90 seconds when its tries keep failing. A stopped runner leaves no program behind (#4780).
+With the runner's update: Gemini's model names are there as soon as its session names them. If Gemini gives no sign, the app stops waiting after three minutes, or after about 90 seconds when its tries keep failing. Stopping the runner now also ends the program of a running ChatGPT or Gemini turn (#4780).
 
 On the Code page, a task opens at its end and a running one is followed, also when a font arrives late: the talk then gets a line shorter, the browser moves the page, and that no longer counts as somebody's own scrolling (#4851).
 
