@@ -1,4 +1,5 @@
 'use strict';
+const { because, reasonOf, knownCode } = require('./startup-fault.cjs');
 // sbstndalton/noevia#1264 (option 2 of the lead's 2026-10-16 decision): Node no longer writes
 // projects.json or free-chats.json itself and no longer takes their flock with a blocking
 // spawnSync(flock). Each save reads the file and its
@@ -182,8 +183,8 @@ function createClient({ port, token, fetchImpl = globalThis.fetch, timeoutMs = T
   // Dedicated bounded context exchange over the existing private store capability. Never
   // reuse the project-file 32 MiB reply cap or export the token back into process.env.
   async function featureContext(body, { timeoutMs = 2500 } = {}) {
-    // `why` is for the start's log line only (startup-fault.cjs): our own words, a status number or a system code.
-    const unavailable = (why) => Object.assign(new Error('Feature runtime context is unavailable.'), { status: 503, code: 'FEATURE_RUNTIME_CONTEXT_UNAVAILABLE', ...(why ? { why } : {}) });
+    // The reason is for the start's log line only (startup-fault.cjs).
+    const unavailable = (...why) => because(Object.assign(new Error('Feature runtime context is unavailable.'), { status: 503, code: 'FEATURE_RUNTIME_CONTEXT_UNAVAILABLE' }), ...why);
     if (typeof body !== 'string' || Buffer.byteLength(body, 'utf8') > 32768
       || !Number.isFinite(timeoutMs) || timeoutMs <= 0 || timeoutMs > 2500
       || !Number.isInteger(port) || port < 1 || port > 65535 || typeof token !== 'string' || token.length < 32) throw unavailable('front port or token missing');
@@ -214,12 +215,13 @@ function createClient({ port, token, fetchImpl = globalThis.fetch, timeoutMs = T
         if (size > 2048) throw unavailable();
         chunks.push(Buffer.from(value));
       }
-      if (response.status !== 200) throw unavailable(`status ${response.status}`);
+      if (response.status !== 200) throw unavailable('status', response.status);
       if (timedOut || require('node:perf_hooks').performance.now() >= deadline || response.headers.get('cache-control') !== 'no-store') throw unavailable();
       return Buffer.concat(chunks, size).toString('utf8');
     } catch (error) {
-      const code = error?.cause?.code;
-      throw unavailable(timedOut ? 'no answer in time' : error?.why || (/^E[A-Z]{2,20}$/.test(code) ? code : 'no answer'));
+      if (timedOut) throw unavailable('no answer in time');
+      const known = reasonOf(error);
+      throw known.length ? unavailable(...known) : unavailable(knownCode(error?.cause?.code) || 'no answer');
     }
     finally {
       clearTimeout(timer); abort.abort();
@@ -258,7 +260,7 @@ function createClient({ port, token, fetchImpl = globalThis.fetch, timeoutMs = T
     turnFence,
     async autoRolesReady() {
       const { status, body } = await call('auto-roles/proof', {});
-      if (status !== 200 || body?.capability !== 'rust-auto-roles-write') throw Object.assign(new Error('Native auto-roles write pairing is required'), { why: `proof status ${status}` });
+      if (status !== 200 || body?.capability !== 'rust-auto-roles-write') throw because(new Error('Native auto-roles write pairing is required'), 'proof status', status);
     },
     async clearAutoRoles(user, name) {
       const { status, body } = await call('auto-roles/clear', { user, name }, RESEAL_WAIT_MS);

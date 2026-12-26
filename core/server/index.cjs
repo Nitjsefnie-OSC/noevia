@@ -1511,7 +1511,8 @@ projectCatalogue.publish();
 let processReady = false;
 
 if (require.main === module) {
-  const steps = require('./startup-fault.cjs').createSteps('readiness');
+  const { createSteps, listening } = require('./startup-fault.cjs');
+  const steps = createSteps('readiness');
   (async () => {
   // Authenticated native readiness precedes listeners and scheduled runtime work (readyFeatures, each half by its name).
   await Promise.all([featureRuntime.ready().catch(steps.failing('feature runtime')), autoRolesReady().catch(steps.failing('auto-roles pairing'))]);
@@ -1617,6 +1618,7 @@ if (require.main === module) {
       internalServer.requestTimeout = 120000;
       internalServer.headersTimeout = 15000;
       shutdownHooks.add(closeServer(internalServer));
+      await listening(internalServer);
     }
   }
 
@@ -1642,7 +1644,9 @@ if (require.main === module) {
     // A GGUF that appears in the models folder becomes usable without anyone opening a page.
     folderSync?.start();
   });
-  })().catch((err) => { console.error(`[startup] readiness or initialisation failed: ${steps.fault(err)}`); process.exitCode = 1; });
+  await listening(server);
+  // By now timers and connections are at work, which would keep a server without a port alive.
+  })().catch((err) => { console.error(`[startup] readiness or initialisation failed: ${steps.fault(err)}`); process.exit(1); });
 }
 
 module.exports = { readyFeatures, handleRequest, chatListHolder, sanitizeChats, MCP_SERVERS, toolboxOffered, prefill, TOOL_PREFILL_TARGET_MS, isWriteTool, chatWideApproved, resolveTools, allToolboxes, mcpCredentialOriginAllowed, toolTokenBudgetFor, MCP_TOOLBOX_MANIFEST, estimateToolTokens, toolCapFor, sanitizeToolboxes, executeToolCall, TOOLBOXES, classifierVerdict, heuristicWantsSmart, heuristicWantsCode, CLASSIFIER_MAX_TOKENS, recordUsage, recordToolUse, readUsage, usageDayKey, USAGE_RETENTION_DAYS };

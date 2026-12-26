@@ -361,3 +361,78 @@ test('#2410: many requests during a lost renewal are all answered', async t => {
   for (let i = 0; i < 40; i++) { answers.push(f.runtime.ready().then(() => f.runtime.read(() => true))); if (i % 8 === 0) await new Promise(setImmediate); }
   assert.deepEqual([...new Set(await Promise.all(answers))], [true]);
 });
+
+test('#2410: settings that change while a renewal is on its way are renewed for everybody who asked', async t => {
+  const front = frontSequence(), arrived = deferred(), finish = deferred(); let first = true;
+  const f = fixture(t, async (p, api) => {
+    if (p.op === 'renew' && first) { first = false; arrived.resolve(); await finish.promise; }
+    front.answer(p, api.calls.at(-1).wire);
+  });
+  await f.runtime.ready(); f.setTime(5000); f.tick(); await arrived.promise;
+  f.rustDecision(JSON.stringify({ url: 'http://127.0.0.1:8040', timeoutMs: 1500 }));
+  const answers = Array.from({ length: 20 }, () => f.runtime.ready().then(() => f.runtime.read(() => true)));
+  finish.resolve();
+  assert.deepEqual([...new Set(await Promise.all(answers))], [true]);
+  assert.equal(f.calls.filter(c => c.payload.op === 'renew').length, 2, 'one more renewal, not one each');
+  assert.equal(f.calls.filter(c => c.payload.op === 'register').length, 1);
+});
+
+test('#2410: a lease that ends while its renewal is on its way is followed by a new session at once', async t => {
+  let held = null; const arrived = deferred(), finish = deferred();
+  const f = fixture(t, async p => {
+    // As the front: one current session, until it is released.
+    if (p.op === 'register') { if (held) throw Error('synthetic refusal'); held = p.session; }
+    if (p.op === 'release' && held === p.session) held = null;
+    if (p.op === 'renew') { arrived.resolve(); await finish.promise; }
+  });
+  await f.runtime.ready(); f.setTime(14900); f.tick(); await arrived.promise;
+  f.setTime(15000);
+  const answers = Array.from({ length: 5 }, () => f.runtime.ready().then(() => f.runtime.read(() => true)));
+  finish.resolve();
+  assert.deepEqual([...new Set(await Promise.all(answers))], [true]);
+  assert.deepEqual(f.calls.map(c => c.payload.op), ['hello', 'register', 'renew', 'hello', 'release', 'register']);
+});
+
+test('#2410: who waits for a renewal does not start a session again after the release', async t => {
+  const arrived = deferred(), finish = deferred();
+  const f = fixture(t, async p => { if (p.op === 'renew') { arrived.resolve(); await finish.promise; } });
+  await f.runtime.ready(); f.setTime(5000); f.tick(); await arrived.promise;
+  f.rustDecision(JSON.stringify({ url: 'http://127.0.0.1:8040', timeoutMs: 1500 }));
+  const waiting = f.runtime.ready(), released = f.runtime.release();
+  finish.resolve();
+  await assert.rejects(waiting, { status: 503 }); await released;
+  assert.equal(f.calls.filter(c => c.payload.op === 'register').length, 1);
+});
+
+test('#2892: a slow refusal leaves no time for the next sequence, and only eight unanswered ones are remembered', async t => {
+  let slow = true;
+  const f = fixture(t, (p, api) => { if (p.op === 'renew') { if (slow) api.setTime(api.calls.length * 1300 + 2400); throw Error('synthetic refusal'); } });
+  await f.runtime.ready();
+  await assert.rejects(f.runtime.renew(), { status: 503 });
+  const sent = () => f.calls.filter(c => c.payload.op === 'renew');
+  assert.deepEqual([...new Set(sent().map(c => c.payload.sequence))], [1]);
+  slow = false;
+  for (let i = 0; i < 12; i++) await assert.rejects(f.runtime.renew(), { status: 503 });
+  assert.equal(Math.max(...sent().map(c => c.payload.sequence)), 9, 'eight remembered, and the one after them');
+});
+
+test('#2275: a start without the front says why, in fixed words', async t => {
+  const { startupFault } = require('./startup-fault.cjs');
+  const http = require('node:http');
+  const line = async (port, token = 'x'.repeat(32)) => {
+    const client = createClient({ port, token });
+    const f = fixture(t, () => client.featureContext('{}', { timeoutMs: 200 }));
+    return startupFault('feature runtime', await f.runtime.ready().then(() => null, e => e));
+  };
+  let answer = res => { res.writeHead(409); res.end(); };
+  const server = http.createServer((_req, res) => answer(res)).listen(0, '127.0.0.1');
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  await new Promise(resolve => server.once('listening', resolve));
+  const { port } = server.address();
+  assert.match(await line(port), / why=hello status 409 /);
+  answer = () => {};
+  assert.match(await line(port), / why=hello no answer in time /);
+  server.closeAllConnections(); await new Promise(resolve => server.close(resolve));
+  assert.match(await line(port), / why=hello ECONNREFUSED /);
+  assert.match(await line(0), / why=hello front port or token missing /);
+});

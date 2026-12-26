@@ -31,3 +31,28 @@ for(const entry of ['main','ready','handler']) for(const paired of [false,true])
     else assert.equal(outcome,0,log);
   });
 }
+
+// noevia#2275: a port that is taken ends the start with its step and code, not with a bare dump of the error.
+for (const taken of ['UI_PORT', 'MCP_INTERNAL_PORT']) {
+  test(`real boot with ${taken} taken: the log names the step and the code`, { timeout: 30000, skip: skipBoot }, async t => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'port-boot-')), data = path.join(root, 'data'); fs.mkdirSync(data);
+    const store = await startProjectStore(data);
+    const other = require('node:net').createServer().listen(0, '127.0.0.1');
+    await new Promise(resolve => other.once('listening', resolve));
+    const port = String(other.address().port);
+    const ini = path.join(root, 'models.ini'); fs.writeFileSync(ini, 'version = 1\n');
+    const env = { PATH: process.env.PATH, NODE_ENV: 'test', UI_HOST: '127.0.0.1', UI_PORT: '0', UI_DATA_DIR: data, PUBLIC_ORIGIN: 'http://localhost',
+      NOEVIA_PROJECT_STORE_PORT: String(store.port), NOEVIA_PROJECT_STORE_TOKEN: store.token, NOEVIA_START_ID: 'ab'.repeat(16), NOEVIA_SERVER_BIN: syntheticFrontBin(root),
+      INFERENCE_BASE_URL: 'http://127.0.0.1:9', MODEL_MANAGER_KIND: 'llamacpp', MODEL_MANAGER_BASE_URL: 'http://127.0.0.1:9', LLAMACPP_PRESET_PATH: ini,
+      MODEL_LOADER_URL: '', DIARY_BASE_URL: 'http://127.0.0.1:9', DAV_PARSE_WASM: process.env.DAV_PARSE_WASM, DAV_PARSE_WASM_REQUIRED: process.env.DAV_PARSE_WASM_REQUIRED,
+      MCP_SERVERS: taken === 'MCP_INTERNAL_PORT' ? `noevia|http://127.0.0.1:${port}/mcp|internal` : '', [taken]: port };
+    const child = spawn(process.execPath, [SERVER], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+    let log = ''; child.stdout.on('data', b => { log += b; }); child.stderr.on('data', b => { log += b; });
+    t.after(async () => { if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL'); other.close(); await store.close(); fs.rmSync(root, { recursive: true, force: true }); });
+    const code = await new Promise((resolve, reject) => { const timer = setTimeout(() => reject(new Error(log)), 20000); child.once('close', c => { clearTimeout(timer); resolve(c); }); });
+    assert.equal(code, 1, log);
+    const step = taken === 'UI_PORT' ? 'listen' : 'own MCP server';
+    assert.match(log, new RegExp(`^\\[startup\\] readiness or initialisation failed: step=${step} cause=EADDRINUSE`, 'm'));
+    assert.doesNotMatch(log, /address already in use/);
+  });
+}
