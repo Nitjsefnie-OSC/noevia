@@ -1029,12 +1029,13 @@ mod api_origin_policy_tests {
             missing.is_empty(),
             "new /api route(s) missing origin-policy classification: {missing:?}"
         );
-        // Any future unlisted route defaults to OwnPageOnly and refuses same-site/cross-site/none.
+        // Any future unlisted route defaults to OwnPageOnly and refuses same-site/cross-site in A
+        // (and also refuses none in Release B).
         assert_eq!(
             api_read_policy("GET", "/api/future-unlisted-route"),
             ApiReadPolicy::OwnPageOnly
         );
-        for site in ["same-site", "cross-site", "none"] {
+        for site in ["same-site", "cross-site"] {
             let c = mk_creds(
                 "GET",
                 &[
@@ -1044,9 +1045,22 @@ mod api_origin_policy_tests {
             );
             assert!(
                 !api_origin_allowed(&c, "GET", ApiReadPolicy::OwnPageOnly, true, true, true),
-                "{site} must be refused"
+                "{site} must be refused in A"
+            );
+            assert!(
+                !api_origin_allowed(&c, "GET", ApiReadPolicy::OwnPageOnly, true, true, false),
+                "{site} must be refused in B"
             );
         }
+        let none_get = mk_creds(
+            "GET",
+            &[
+                ("sec-fetch-site", "none"),
+                ("cookie", "__Host-noevia_session=s"),
+            ],
+        );
+        assert!(api_origin_allowed(&none_get, "GET", ApiReadPolicy::OwnPageOnly, true, true, true));
+        assert!(!api_origin_allowed(&none_get, "GET", ApiReadPolicy::OwnPageOnly, true, true, false));
     }
 
     #[test]
