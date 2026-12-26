@@ -5,6 +5,7 @@ export const FR_FR: Catalogue = {
 
   // --- account/projects/diary i18n (issue #285) ---
   'account.changedElsewhere': "Le compte a changé dans un autre onglet. Rechargement.",
+  'api.reloadForCsrf': "Veuillez recharger la page pour continuer.",
   'account.signingInElsewhere': "Connexion en cours dans un autre onglet. Réessayez dans un instant.",
   'projects.modeCodeTask': "Tâche",
   'projects.view.saved': "Enregistré",

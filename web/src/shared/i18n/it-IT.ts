@@ -5,6 +5,7 @@ export const IT_IT: Catalogue = {
 
   // --- account/projects/diary i18n (issue #285) ---
   'account.changedElsewhere': "L'account è cambiato in un'altra scheda. Ricaricamento.",
+  'api.reloadForCsrf': "Ricarica la pagina per continuare.",
   'account.signingInElsewhere': "Accesso in corso in un'altra scheda. Riprova tra un momento.",
   'projects.modeCodeTask': "Attività",
   'projects.view.saved': "Salvato",

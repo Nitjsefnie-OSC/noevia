@@ -86,7 +86,10 @@ def phone_app(check, req, anon, admin, jar, base):
     """The Hermes phone app's way in (docs/hermes-phone-app.md), with a key of its own that is revoked afterwards. A Diary
     lock on another key must not stop it (Dec 24, 2026: it did). Hermes itself being down (502) is not this check's business."""
     status_path = "/app/hermes/api/status"
-    csrf = {"X-CSRF-Token": next((urllib.parse.unquote(c.value) for c in jar if c.name == "cowork_csrf"), "")}
+    csrf_tok = next((urllib.parse.unquote(c.value) for c in jar if c.name == "__Host-noevia_csrf"), "")
+    if not csrf_tok:
+        csrf_tok = next((urllib.parse.unquote(c.value) for c in jar if c.name == "cowork_csrf"), "")
+    csrf = {"X-CSRF-Token": csrf_tok}
     st, _, txt = req(admin, "POST", "/api/admin/service-tokens",
                      {"label": "qa-release-check", "scopes": ["workspace:hermes"]}, headers=csrf)
     if not check(st == 201, f"phone app: QA admin makes an app key -> {st}"):

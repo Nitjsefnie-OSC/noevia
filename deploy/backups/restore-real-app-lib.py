@@ -96,6 +96,19 @@ def run_mock_server(port, sink_log, ready_file):
         srv.server_close()
 
 
+def session_cookie_header(base_url, cookie_value):
+    """Adjust a single `name=raw` session cookie for http (legacy) or https (`__Host-`)."""
+    ck = cookie_value.strip()
+    if "=" not in ck or ";" in ck:
+        return ck
+    name, val = ck.split("=", 1)
+    if base_url.lower().startswith("https://") and name.strip() == "cowork_session":
+        return f"__Host-noevia_session={val}"
+    if base_url.lower().startswith("http://") and name.strip() == "__Host-noevia_session":
+        return f"cowork_session={val}"
+    return ck
+
+
 # ------------------------------------------------------------------ HTTP helper (never prints secrets)
 def http_req(base_url, method, path, token_file=None, cookie_file=None, body_file=None):
     url = base_url.rstrip("/") + path
@@ -104,7 +117,7 @@ def http_req(base_url, method, path, token_file=None, cookie_file=None, body_fil
         tok = open(token_file, "r", encoding="utf-8").read().strip()
         headers["Authorization"] = f"Bearer {tok}"
     if cookie_file and cookie_file != "-":
-        ck = open(cookie_file, "r", encoding="utf-8").read().strip()
+        ck = session_cookie_header(base_url, open(cookie_file, "r", encoding="utf-8").read())
         headers["Cookie"] = ck
     data = None
     if body_file and body_file != "-":

@@ -72,7 +72,7 @@ test('the legacy wire-name list holds only what still has to work during the ser
   const values = [...legacy.matchAll(/export const (\w+)(?::[^=]+)? = ([^;]+);/g)].map(([, name, value]) => [name, value.trim()]);
   assert.deepEqual(Object.fromEntries(values), {
     LEGACY_CSRF_COOKIE: "'cowork_csrf'",
-    CSRF_COOKIE: "'noevia_csrf'",
+    CSRF_COOKIE: "'__Host-noevia_csrf'",
     LEGACY_LAYOUT_KEY: "'cowork-layout-mode'",
     LEGACY_TAB_ACCOUNT_KEYS: "['cowork-nextcloud-flow', 'cowork-new-account']",
     WIRE_CODE_TASK_MODE: "'cowork' as const",

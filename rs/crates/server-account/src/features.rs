@@ -388,6 +388,7 @@ mod tests {
             trust_proxy: false,
             native_client_auth_env: Some(false),
             origin_from_settings: false,
+            old_cookie_names: true,
         }));
         let settings = Settings {
             public_origin: ORIGIN.into(),
@@ -483,6 +484,9 @@ mod tests {
                 origin: Some(ORIGIN.into()),
                 method: "PUT".into(),
                 authorization: None,
+                sec_fetch_mode: None,
+                sec_fetch_dest: None,
+                x_forwarded_proto: None,
             },
             user_agent: "Synthetic".into(),
             content_type: "application/json".into(),
