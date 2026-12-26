@@ -1,0 +1,100 @@
+// The requests of the Diary's conversation. His words go first, in a request of their own that asks no model; then the answer and its summary.
+import { apiFetch, fetchDiaryMonth } from '../../shared/api';
+import { splitDays } from '../../shared/diary-data';
+
+export type WordsAnswer =
+  | { kind: 'saved' } | { kind: 'queued' }
+  /** This id already holds other words: a new id is needed. */
+  | { kind: 'taken' }
+  /** Not saved, and the same words won't be: too long, or not valid. */
+  | { kind: 'refused'; code: string }
+  /** Nobody can say. The same id may be sent again at any time. */
+  | { kind: 'unsure'; code: string };
+
+export interface TalkEvent { type: string; text?: string; part?: string; code?: string; reason?: string; by?: string; queued?: boolean; shortened?: boolean; edited?: boolean }
+export interface AnswerRequest { exchangeId: string; entryDay: string; entryTime: string; message: string; history: { role: string; content: string }[]; sessionId: string }
+
+export interface TalkApi {
+  /** Whether this server can save his words before a model is asked, and whether it takes them alone. Null: it couldn't be asked. */
+  able(): Promise<{ first: boolean; alone: boolean } | null>;
+  words(m: { id: string; text: string; entryDay: string; entryTime: string }): Promise<WordsAnswer>;
+  /** Throws `Refused` when the server says no before the first word; any other end without `done` is a broken line. */
+  answer(m: AnswerRequest, signal: AbortSignal): AsyncGenerator<TalkEvent>;
+  stop(m: { exchangeId: string; entryDay: string }): Promise<boolean>;
+  records(day: string): Promise<unknown[]>;
+  text(day: string): Promise<string>;
+  /** Changes one entry, only while it still is what `block` says. `conflict`: it isn't, and nothing was written. */
+  edit(m: { xid: string; day: string; block: string; me: string; assistant: string }): Promise<'saved' | 'conflict'>;
+}
+
+export class Refused extends Error { constructor(public status: number, public code: string | null) { super(`refused ${status}`); this.name = 'Refused'; } }
+
+const post = (path: string, body: unknown, signal?: AbortSignal) => apiFetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal });
+const codeOf = async (r: Response): Promise<string | null> => { const v = await r.json().catch(() => null) as { code?: unknown } | null; return typeof v?.code === 'string' && /^[a-z0-9_]{1,40}$/i.test(v.code) ? v.code : null; };
+const WORDS = '/api/diary/entries/words';
+
+export const talkApi: TalkApi = {
+  async able() {
+    try {
+      const r = await post('/api/chat', { spaceId: 'diary', save: 'words-first', probe: true });
+      if (r.status === 429 || r.status === 503) return null;
+      const v = await r.json().catch(() => null) as { wordsFirst?: unknown; wordsRoute?: unknown } | null;
+      // Anything that isn't this answer comes from an app that doesn't know the question.
+      return { first: v?.wordsFirst === true, alone: v?.wordsFirst === true && v.wordsRoute === true };
+    } catch { return null; }
+  },
+  async words({ id, text, entryDay, entryTime }) {
+    let r: Response;
+    try { r = await post(WORDS, { id, text, entryDay, entryTime }); } catch { return { kind: 'unsure', code: typeof navigator !== 'undefined' && navigator.onLine === false ? 'offline' : 'lost' }; }
+    const code = r.ok ? null : await codeOf(r);
+    if (r.status === 202) return { kind: 'queued' };
+    if (r.ok) {
+      const v = await r.json().catch(() => null) as { ok?: unknown; queued?: unknown } | null;
+      return v?.ok === true ? { kind: v.queued === true ? 'queued' : 'saved' } : { kind: 'unsure', code: 'lost' };
+    }
+    if (r.status === 409 && code === 'differentText') return { kind: 'taken' };
+    if (r.status === 400 || r.status === 413) return { kind: 'refused', code: code ?? (r.status === 413 ? 'tooLong' : 'invalid') };
+    return { kind: 'unsure', code: r.status === 401 ? 'signedOut' : r.status === 403 ? 'locked' : code ?? 'lost' };
+  },
+  async *answer(m, signal) {
+    const r = await post('/api/chat', { spaceId: 'diary', save: 'words-first', stream: true, ...m }, signal);
+    if (!r.ok || !r.body) throw new Refused(r.status, await codeOf(r));
+    const reader = r.body.getReader(), decoder = new TextDecoder();
+    let buffer = '';
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) return;
+        buffer += decoder.decode(value, { stream: true });
+        for (let at = buffer.indexOf('\n\n'); at !== -1; at = buffer.indexOf('\n\n')) {
+          const line = buffer.slice(0, at).split('\n').find((l) => l.startsWith('data: '));
+          buffer = buffer.slice(at + 2);
+          if (!line) continue;
+          let event: unknown = null;
+          try { event = JSON.parse(line.slice(6)); } catch { /* not an event of ours */ }
+          if (event && typeof event === 'object' && typeof (event as TalkEvent).type === 'string') { yield event as TalkEvent; if ((event as TalkEvent).type === 'done') return; }
+        }
+      }
+    } finally { void reader.cancel().catch(() => undefined); }
+  },
+  async stop(m) {
+    const r = await post('/api/chat', { spaceId: 'diary', save: 'words-first', stop: true, ...m });
+    if (!r.ok) throw new Refused(r.status, await codeOf(r));
+    return (await r.json().catch(() => null) as { stopped?: unknown } | null)?.stopped === true;
+  },
+  async records(day) {
+    const r = await apiFetch(`/api/diary/exchanges?day=${encodeURIComponent(day)}`);
+    if (!r.ok) throw new Refused(r.status, await codeOf(r));
+    const v = await r.json() as { exchanges?: unknown };
+    return Array.isArray(v?.exchanges) ? v.exchanges : [];
+  },
+  async text(day) { return splitDays((await fetchDiaryMonth(day.slice(0, 7))).todayLog ?? '')[day] ?? ''; },
+  async edit({ xid, day, block, me, assistant }) {
+    const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(block));
+    const base_hash = Array.from(new Uint8Array(bytes), (b) => b.toString(16).padStart(2, '0')).join('');
+    const r = await post('/api/diary/entries/edit', { xid, me, assistant, month: day.slice(0, 7), base_hash });
+    if (r.status === 409) return 'conflict';
+    if (!r.ok) throw new Refused(r.status, await codeOf(r));
+    return 'saved';
+  },
+};

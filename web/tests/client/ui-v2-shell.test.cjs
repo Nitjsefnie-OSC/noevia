@@ -318,7 +318,7 @@ test('QA batch: replies render Markdown, the Thinking panel folds, sample-data p
   const read = (...p) => fs.readFileSync(path.join(V2, ...p), 'utf8');
   const chat = read('surfaces', 'Chat.tsx');
   assert.match(chat, /<ReplyProse text=\{m\.content\}/);
-  assert.match(chat, /function ReplyProse[\s\S]{0,400}MarkdownPreview text=\{text\} autolink/);
+  assert.match(fs.readFileSync(path.join(__dirname, '../../src/v2/components/ReplyProse.tsx'), 'utf8'), /function ReplyProse[\s\S]{0,400}MarkdownPreview text=\{text\} autolink/);
   assert.match(chat, /function ThinkingPanel[\s\S]*useEffect\(\(\) => \{ if \(!touched\.current\) setOpen\(noAnswer\)/);
   // Pages that still show sample data carry the Preview note; the rail badge counts real code tasks only.
   for (const f of ['Agents.tsx', 'Projects.tsx']) assert.doesNotMatch(read('surfaces', f), /data\/mock|preview=/, `${f} shows no sample data`);

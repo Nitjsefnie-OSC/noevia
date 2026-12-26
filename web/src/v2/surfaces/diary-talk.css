@@ -1,0 +1,31 @@
+/* The Diary as a conversation (DiaryTalk.tsx). The bubble, the answer, the column and the box are Chat's; here is only what a day adds. */
+.dt-day { display: block; width: 100%; min-width: 0; min-height: var(--tap); text-align: center; -webkit-tap-highlight-color: transparent }
+.dt-day b { display: block; font-size: 17px; font-weight: 600; line-height: 1.2 }
+.dt-day b svg { display: inline; width: 14px; height: 14px; color: var(--text-subtle) }
+.dt-day small { display: block; overflow: hidden; color: var(--text-muted); font-size: 13px; font-weight: 400; line-height: 1.3; letter-spacing: 0; text-overflow: ellipsis }
+.dt-day:focus-visible, .dt-fold:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; border-radius: var(--radius-md) }
+.phone-page .top[data-mobile] > .title:has(.dt-day) { flex: 1; padding-inline: 0 }
+.phone-page .top[data-mobile]:has(.dt-day) > .sp { display: none }
+.dt-head { position: relative; flex: none; padding: var(--sp-3) var(--sp-9) 0 }
+.dt-head .dt-day { width: auto; margin-inline: auto; padding-inline: var(--sp-4) }
+.dt-head > span { position: absolute; inset-inline-end: var(--sp-4); top: var(--sp-3) }
+.dt-steps { display: flex; justify-content: space-between; margin-inline: calc(-1 * var(--sp-2)); margin-bottom: calc(-1 * var(--sp-3)) }
+.dt-steps button { color: var(--text-muted) }
+.dt-hello { display: flex; flex-direction: column; gap: var(--sp-2); padding-block: var(--sp-6) }
+.dt-hello h2 { font-size: var(--fs-h1m); text-wrap: balance }
+.dt-hello p, .dt-quiet { color: var(--text-muted); font-size: 14px; line-height: 1.5 }
+.dt-midnight { display: flex; align-items: center; gap: var(--sp-3); color: var(--text-subtle); font-size: 12px; line-height: 16px }
+.dt-midnight::before, .dt-midnight::after { content: ''; flex: 1; height: 1px; background: var(--border) }
+.dt-under { display: flex; align-items: center; justify-content: flex-end; gap: var(--sp-1); min-height: 24px; color: var(--text-subtle); font-size: 12px; line-height: 16px }
+.dt-under > span { display: inline-flex; align-items: center; gap: 4px; text-align: end }
+.dt-under svg, .dt-fold svg { width: 14px; height: 14px; flex: none }
+.dt-summary { display: flex; flex-direction: column; gap: 2px; min-width: 0 }
+.dt-summary > small { color: var(--text-subtle); font-size: 12px; line-height: 16px }
+.dt-summary > div { color: var(--text-muted) }
+.dt-fold { display: inline-flex; align-items: center; align-self: flex-start; gap: 4px; min-height: 24px; color: var(--text-subtle); font-size: 12px; line-height: 16px }
+.dt-fold svg[data-open] { transform: rotate(90deg) }
+.dt-note { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2) var(--sp-3); color: var(--text-muted); font-size: 14px; line-height: 1.5 }
+[data-role="user"] .dt-note { justify-content: flex-end; text-align: end }
+.dt-who { margin-bottom: var(--sp-2); color: var(--text-subtle); font-size: 12px; line-height: 16px; text-align: center; text-wrap: balance }
+.dt-go-on { display: flex; width: 100%; min-height: 48px; border-radius: var(--radius-full) }
+@media (pointer: coarse) { .dt-fold { min-height: var(--tap) } .dt-under :is(button) { min-width: var(--tap); min-height: var(--tap) } }
