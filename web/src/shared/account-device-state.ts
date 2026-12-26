@@ -3,7 +3,7 @@
 // which names the previous account's chat, and the cached account preferences (#905:
 // user-preferences.ts), which are the account's language, Enter behaviour and notification choices. Appearance and the other `noevia:` preferences are
 // per device on purpose and are not touched here.
-import { accountChangedElsewhere, bindTabAccount, releaseTabAccount } from './account-session';
+import { MAIL_RETURN_KEY, accountChangedElsewhere, bindTabAccount, releaseTabAccount } from './account-session';
 import { safeLocal, safeSession } from './safe-storage';
 import { claimDrafts, clearAllDrafts, guardDraftWrites } from './chat-drafts';
 import { claimNewChatFiles, clearNewChatFiles, guardNewChatFiles } from './new-chat-files';
@@ -65,6 +65,18 @@ function claimFeatureFlags(userId: string): void {
   safeLocal.set(FEATURE_FLAGS_OWNER_KEY, userId);
 }
 
+/** The way back from Google (v2/lib/mail-return.ts). `by` is the account that pressed Connect in this tab: only that account keeps it. A window that never saw the
+ *  press (a phone's browser beside the installed app) can only bring back "not signed in here", which says nothing about a mailbox: it goes to the one who signs
+ *  in next, and is theirs from then on. Everything else without a name on it goes. */
+function claimMailReturn(userId: string): void {
+  const raw = safeSession.get(MAIL_RETURN_KEY);
+  if (raw === null) return;
+  const v = (() => { try { return JSON.parse(raw) as { by?: unknown; result?: unknown } | null; } catch { return null; } })(); // damaged: goes
+  if (v?.by === userId) return;
+  if (v && v.by === undefined && v.result === 'not_here') safeSession.set(MAIL_RETURN_KEY, JSON.stringify({ ...v, by: userId }));
+  else safeSession.remove(MAIL_RETURN_KEY);
+}
+
 /** Sign-in: called by AuthGate with the session's account before the app renders, so a different
  *  account's draft or last chat never shows, not even until the profile loads. */
 export function claimDeviceState(userId: string): void {
@@ -82,6 +94,7 @@ export function claimDeviceState(userId: string): void {
   claimDiaryDrafts(userId);
   claimNovieHints(userId);
   claimNewChatFiles(userId);
+  claimMailReturn(userId);
 }
 
 /** Sign-out: nothing typed or opened by this account stays behind on the device. */
@@ -95,6 +108,7 @@ export function clearDeviceState(): void {
   clearPreferences();
   clearFavoriteModels();
   clearNovieHints();
+  safeSession.remove(MAIL_RETURN_KEY);
   safeLocal.remove(CARD_TICKS_KEY);
   safeLocal.remove(CARD_TICKS_OWNER_KEY);
   safeLocal.remove(FEATURE_FLAGS_KEY);

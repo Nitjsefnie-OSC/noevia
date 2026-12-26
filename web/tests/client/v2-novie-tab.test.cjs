@@ -1640,6 +1640,23 @@ function layout(d, high = () => 100) {
 const many = (from, to, at = (i) => new Date(Date.UTC(2026, 11, 20, 12, 0, i)).toISOString()) => Array.from({ length: to - from }, (_, i) => ({ ...line(`m_${from + i}`, (from + i) % 2 ? 'novie' : 'him', `Line ${from + i}`), at: at(from + i) }));
 const pages = (m, more) => { for (const [mark, messages, older] of more) m.she.answer[`/history?limit=50&before=${mark}`] = () => new Response(JSON.stringify({ messages, older }), { status: 200 }); };
 
+// As recorded in Code (#4851) and seen here with a font that takes effect between two frames: the talk gets shorter, the browser moves the page back to its end, and her next words
+// are drawn before the page has heard of that.
+test('a late font makes the talk shorter, the browser moves the page, and her words come before anybody heard of it: the page goes on to its end; his own way up in that moment counts', async () => {
+  for (const heard of [false, true]) for (const up of [0, 90]) await withDom(server, {}, async (d) => {
+    const m = madeUp(); m.she.messages = many(0, 20); let px = 100;
+    const { tab } = await page(d, m), box = layout(d, (l) => (l.dataset.line === 'live' && /The last lines/.test(l.textContent) ? 5 * px : px));
+    const below = () => box.el.scrollHeight - box.el.scrollTop - box.el.clientHeight, told = () => d.act(async () => { box.el.dispatchEvent(new d.w.Event('scroll')); }), at = `${heard ? 'the scroll event right after' : 'no scroll event'}, ${up} px up`;
+    await d.act(async () => { tab.type('Hello'); void tab.send(); await tick(); m.say({ event: 'accepted', run: 'r_1' }); await tick(); m.say({ event: 'text', add: 'One ' }); await tick(); });
+    await told(); assert.equal(below(), 0, `${at}: at the end`);
+    px = 96; box.el.scrollTop -= up; /* also 0: the browser's move is for good */ assert.equal(below(), up, `${at}: where the browser, or he, put it`);
+    await d.act(async () => { m.say({ event: 'text', add: 'The last lines. ' }); await tick(); });
+    if (heard) await told();
+    // Further up his line keeps its place (held-place.ts), so only that he isn't taken to the end.
+    if (up) assert.ok(below() > 300, `${at}: ${below()}`); else assert.equal(below(), 0, at);
+  });
+});
+
 test('"Show earlier messages": what he reads stays exactly where it is, also when something above is ready late, and nothing is left over for later', async () => {
   const kept = global.ResizeObserver, watching = [];
   for (const start of [0, 20, 700]) await withDom(server, {}, async (d) => {

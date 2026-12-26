@@ -339,4 +339,5 @@ export const NB_NO_SHELL: Record<ShellKey, string> = {
   "rail.hers.notStopped.other": "Svaret hennes ble ikke stoppet. {count} tidligere oppgaver avsluttet.",
   "rail.hers.onlyHers": "Svaret hennes ble stoppet, men ikke de tidligere oppgavene. Prøv igjen.",
   "shell.notLoaded": "Denne siden kunne ikke lastes. Noevia prøver igjen av seg selv.",
+  "settingsPage.mail": "E-post",
 };

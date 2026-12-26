@@ -4,10 +4,12 @@
 
 /** Every Settings page, in the order the dialog lists them, and the ones only an administrator is offered (the panes also render nothing for anyone else). */
 export const SETTINGS_PAGE_LIST = ['Appearance', 'Layout', 'Mods', 'Account', 'Devices', 'Assistant', 'Memory', 'Integrations', 'Privacy', 'Constitution', 'Your data', 'Providers', 'Engine', 'Environments', 'Members', 'Backups', 'Web address', 'Service tokens', 'General', 'Keybindings', 'About', 'Archive', 'Agent'] as const;
+/** Pages there are only while the server offers them to this person; everything below leaves them out unless it is told that they are offered. */
+export const SETTINGS_OFFERED_PAGES = ['Mail'] as const;
 /** Wide screens: the six groups of the sidebar, in order, and the pages under each. The first three are the person's own, the rest are the workspace's. Every page is
  *  in exactly one group (a page the person is not offered is left out, and a group with none is not drawn). */
-export const SETTINGS_GROUPS: readonly { id: SettingsGroupId; pages: readonly (typeof SETTINGS_PAGE_LIST)[number][] }[] = [
-  { id: 'accounts-ai', pages: ['Providers', 'Engine', 'Account'] },
+export const SETTINGS_GROUPS: readonly { id: SettingsGroupId; pages: readonly SettingsPageName[] }[] = [
+  { id: 'accounts-ai', pages: ['Providers', 'Engine', 'Mail', 'Account'] },
   { id: 'chat-assistant', pages: ['General', 'Assistant', 'Memory', 'Keybindings'] },
   { id: 'appearance', pages: ['Appearance', 'Layout', 'Mods'] },
   { id: 'agents-automation', pages: ['Agent', 'Environments', 'Integrations'] },
@@ -62,6 +64,7 @@ export const SETTINGS_KEYWORDS: Record<string, string> = {
   Engine: 'model models roles automatic auto fast smart code creative vision thinking effort sampling mtp memory budget idle unload speed gpu download ai',
   Members: 'users people invite invitation recovery link add remove accounts disable',
   'Service tokens': 'service token tokens api key bearer n8n hermes gateway inference owner scope revoke mint',
+  Mail: 'mail gmail google inbox email',
   Backups: 'backup backups restore recovery key google drive copy offsite off-site',
   'Web address': 'domain url https public address passkeys origin',
 };
@@ -72,7 +75,7 @@ export function adminKeywords(words: (page: string) => readonly string[]): Recor
     [page, [own, ...(page === SETTINGS_MOVED.features ? ['features switches experimental'] : []), ...new Set(words(page))].join(' ')]));
 }
 
-export type SettingsPageName = (typeof SETTINGS_PAGE_LIST)[number];
+export type SettingsPageName = (typeof SETTINGS_PAGE_LIST)[number] | (typeof SETTINGS_OFFERED_PAGES)[number];
 
 /** What seven pages were called before Dec 22, 2026, in every language where the name changed (the English one is the page's id), so a person who knows the old name still finds the page. */
 export const SETTINGS_OLD_NAMES: Partial<Record<string, readonly string[]>> = {
@@ -107,6 +110,8 @@ export interface SettingsSectionDef {
   slug: string;
   /** True when only administrators may view this section. */
   adminOnly?: boolean;
+  /** True when the server decides whether this person has it (SETTINGS_OFFERED_PAGES). */
+  offeredOnly?: boolean;
 }
 
 export interface SettingsConsolidatedGroup {
@@ -117,10 +122,12 @@ export interface SettingsConsolidatedGroup {
 }
 
 const ADMIN_SET = new Set<string>(SETTINGS_ADMIN_ONLY);
+const OFFERED_SET = new Set<string>(SETTINGS_OFFERED_PAGES);
 const sec = (page: SettingsPageName): SettingsSectionDef => ({
   page,
   slug: page.toLowerCase().replace(/ /g, '-'),
   ...(ADMIN_SET.has(page) ? { adminOnly: true } : {}),
+  ...(OFFERED_SET.has(page) ? { offeredOnly: true } : {}),
 });
 
 /** Consolidated 6-group Settings map. Accounts & AI is first and the desktop default; Account is last inside Accounts & AI. */
@@ -128,7 +135,8 @@ export const SETTINGS_CONSOLIDATED_GROUPS: readonly SettingsConsolidatedGroup[] 
   {
     id: 'accounts-ai',
     keywords: 'accounts ai sign in login claude gemini chatgpt codex subscription providers local engine models api providers connectors storage agent providers account coding agents permissions always ask never',
-    sections: [sec('Providers'), sec('Engine'), sec('Integrations'), sec('Service tokens'), sec('Account')],
+    // Mail first: "google" is about it more than about the page that also has Gemini's sign-in.
+    sections: [sec('Mail'), sec('Providers'), sec('Engine'), sec('Integrations'), sec('Service tokens'), sec('Account')],
   },
   {
     id: 'chat-assistant',
@@ -241,7 +249,7 @@ export const DEFAULT_SETTINGS_PAGE: SettingsPageName = 'Providers';
 const ENGINE_PART = /^(models|live|get|downloads|roles|connections|machines|add-service|who|autotune|memory|usage|ai|ai-models|ai-who)$/;
 /** Pages that are gone (Dec 22, 2026): their content moved, and a saved address opens the page it moved to. */
 export const SETTINGS_MOVED: Readonly<Record<string, SettingsPageName>> = { chat: 'General', features: 'Assistant', advanced: 'Layout' };
-const PAGE_BY_SLUG = new Map<string, SettingsPageName>([...SETTINGS_PAGE_LIST.map((p) => [sec(p).slug, p] as const), ...Object.entries(SETTINGS_MOVED)]);
+const PAGE_BY_SLUG = new Map<string, SettingsPageName>([...[...SETTINGS_PAGE_LIST, ...SETTINGS_OFFERED_PAGES].map((p) => [sec(p).slug, p] as const), ...Object.entries(SETTINGS_MOVED)]);
 
 /** Where an old group address lands on a wide screen: the first of these pages the person may open. */
 const GROUP_LANDING: Record<SettingsGroupId, readonly SettingsPageName[]> = {
@@ -337,6 +345,8 @@ export function searchConsolidatedSettings(
   groupLabel: (id: SettingsGroupId) => string,
   pageLabel: (page: SettingsPageName) => string,
   keywords: Record<string, string> = SETTINGS_KEYWORDS,
+  /** The pages of SETTINGS_OFFERED_PAGES this person has. */
+  offered: readonly SettingsPageName[] = [],
 ): ConsolidatedSearchMatch[] {
   const q = query.trim().toLowerCase();
   if (!q) {
@@ -344,7 +354,7 @@ export function searchConsolidatedSettings(
   }
   const ranked: { score: number; match: ConsolidatedSearchMatch }[] = [];
   for (const g of SETTINGS_CONSOLIDATED_GROUPS) {
-    const visibleSections = g.sections.filter((s) => isAdmin || !s.adminOnly);
+    const visibleSections = g.sections.filter((s) => (isAdmin || !s.adminOnly) && (!s.offeredOnly || offered.includes(s.page)));
     const title = groupLabel(g.id);
     const titleHit = title.toLowerCase().includes(q) || g.id.includes(q);
 

@@ -1,4 +1,4 @@
-import { Component, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { SquarePen } from 'lucide-react';
 import { isUnreadableTask, type CodeState, type CodeTask, type UnreadableTask } from '../../shared/code/api';
 import type { Project } from '../../shared/types';
@@ -22,6 +22,7 @@ import { rememberStart, startAgain } from '../data/code-again';
 import { CODE_DRAFT } from '../data/code-draft';
 import { readDraft, writeDraft } from '../../shared/chat-drafts';
 import { actionLines, questionWords } from '../lib/question-model';
+import { JustBefore } from '../lib/just-before';
 import { useRunFoot } from '../lib/run-foot';
 import { goPath, useHashParts } from '../shell/routes';
 import { SurfaceLayout } from '../shell/SurfaceLayout';
@@ -138,13 +139,6 @@ function useBeside(): [React.RefObject<HTMLDivElement | null>, boolean] {
   return [ref, room && !isMobile];
 }
 
-/** Calls `look` right before React draws other work (`task`, `read`), and at no other time: only a class is told then. */
-class JustBefore extends Component<{ look: () => void; task: unknown; read: unknown }> {
-  shouldComponentUpdate(next: { task: unknown; read: unknown }) { return next.task !== this.props.task || next.read !== this.props.read; }
-  getSnapshotBeforeUpdate() { this.props.look(); return null; }
-  componentDidUpdate() { /* React wants it beside the one above. */ }
-  render() { return null; }
-}
 const nearEnd = (el: HTMLElement): boolean => el.scrollHeight - el.scrollTop - el.clientHeight < 8;
 /** He is at something in the talk without having moved it: the focus stands on it, or text is marked (by hand, or by a search). */
 function readsIn(el: HTMLElement): boolean {
@@ -204,8 +198,7 @@ function CodePage({ head, project, projects, code, canAct, taskId, found, task, 
     el.scrollTop = from - 12;
     follow(el, true);
   };
-  // A font or a smaller box makes the talk shorter, and the browser moves the page back to its end by itself. If more is drawn before that was heard of, the end is elsewhere, and
-  // it looks as if he had moved. So right before anything is drawn the page looks where it stands: still at the end is still its own place.
+  // Right before anything is drawn the page looks where it stands: still at the end is still its own place, also when the browser moved it (just-before.ts).
   const look = () => { const el = scroller.current; if (el && follows.current && put.current !== null && nearEnd(el)) put.current = el.scrollTop; };
   useEffect(() => { place.current(); }, [task, read]);
   const foot = useRunFoot(() => place.current()); // the box below grew: the same rule
@@ -228,7 +221,7 @@ function CodePage({ head, project, projects, code, canAct, taskId, found, task, 
     <div ref={page} className="code-page" data-code-page={taskId ? 'task' : 'new'} data-asks={approval ? '' : undefined} data-code-split={split ? '' : undefined} data-code-wide={head ? '' : undefined}>
       <div className="code-side">
         {head}
-        <JustBefore look={look} task={task} read={read} />
+        <JustBefore look={look} what={[task, read]} />
         <div ref={scroller} tabIndex={-1} className="code-scroll run-scroll" onPointerDownCapture={touch} onKeyDownCapture={touch} onScroll={scrolled}>
           <div className="code-column" data-task-id={found?.id} data-status={task?.status}>
             {!state && !missing && <p className="code-quiet">{t('common.loading')}</p>}

@@ -1,6 +1,18 @@
 //! `cli-runner`: see the library (`src/lib.rs`). `cli-runner __exec …` is the wrapper the runner
 //! starts each CLI through (spawn.rs); it is not for people.
 
+use tokio::signal::unix::{signal, Signal, SignalKind};
+
+/// Waits for the signal, for ever when it cannot be listened for.
+async fn told(signal: &mut std::io::Result<Signal>) {
+    match signal {
+        Ok(s) => {
+            s.recv().await;
+        }
+        Err(_) => std::future::pending().await,
+    }
+}
+
 fn main() {
     let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     if args
@@ -66,6 +78,10 @@ fn main() {
     };
     let privileged = cfg.privileged;
     let code = rt.block_on(async move {
+        // Both are listened for before the socket is there: whoever sees it may stop the runner at once, and a runner that dies of
+        // the signal leaves its socket and its CLIs behind.
+        let mut term = signal(SignalKind::terminate());
+        let mut interrupt = signal(SignalKind::interrupt());
         let handle = match cli_runner::start(cfg).await {
             Ok(h) => h,
             Err(e) => {
@@ -75,14 +91,6 @@ fn main() {
             }
         };
         eprintln!("cli-runner: listening");
-        let term = async {
-            match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
-                Ok(mut s) => {
-                    s.recv().await;
-                }
-                Err(_) => std::future::pending::<()>().await,
-            }
-        };
         // Unprivileged test mode only: a runner whose test went away (killed, timed out) stops,
         // and with it every CLI it started, instead of living on as an orphan.
         let orphaned = async {
@@ -99,9 +107,9 @@ fn main() {
             }
         };
         tokio::select! {
-            () = term => {},
+            () = told(&mut term) => {},
+            () = told(&mut interrupt) => {},
             () = orphaned => {},
-            _ = tokio::signal::ctrl_c() => {},
         }
         handle.shutdown();
         0

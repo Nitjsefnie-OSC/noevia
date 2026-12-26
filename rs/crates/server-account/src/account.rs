@@ -35,17 +35,15 @@ pub fn account(
     let legacy = matches!(authn.credential, Credential::Legacy);
     let reply = |r: Reply| Ok(Some(Outcome::Reply(r)));
     if p == "/api/auth/session" && m == "GET" {
-        let header = req.creds.cookie.clone().unwrap_or_default();
-        let csrf = header
-            .split(';')
-            .map(util::js_trim)
-            .find(|x| x.starts_with("cowork_csrf="))
-            .unwrap_or("");
+        let allow_old = acct.auth.config().old_cookie_names;
         let token = if legacy {
             JValue::Null
         } else {
-            let raw = csrf.get(12..).unwrap_or("");
-            JValue::from(server_auth::js::decode_uri_component(raw).ok_or(Fault::Internal)?)
+            match req.creds.csrf_cookie(allow_old) {
+                server_auth::request::AuthCookie::Value { value, .. } => JValue::from(value),
+                server_auth::request::AuthCookie::Absent
+                | server_auth::request::AuthCookie::Duplicate => JValue::from(""),
+            }
         };
         return reply(Reply::json(
             200,
@@ -53,19 +51,26 @@ pub fn account(
                 ("user", users::public_user(&authn.user)),
                 ("csrfToken", token),
                 ("legacy", JValue::from(legacy)),
+                ("oldCookieNames", JValue::from(allow_old)),
             ]),
         ));
     }
     if p == "/api/auth/logout" && m == "POST" {
-        if let Some(raw) = req.creds.cookie("cowork_session").filter(|v| !v.is_empty()) {
-            acct.writer.write(|tx| {
-                tx.execute(
-                    "DELETE FROM sessions WHERE id_hash=?1",
-                    [util::digest(&raw)],
-                )
-            })?;
+        let allow_old = acct.auth.config().old_cookie_names;
+        if let server_auth::request::AuthCookie::Value { value: raw, .. } =
+            req.creds.session_cookie(allow_old)
+        {
+            if !raw.is_empty() {
+                acct.writer.write(|tx| {
+                    tx.execute(
+                        "DELETE FROM sessions WHERE id_hash=?1",
+                        [util::digest(&raw)],
+                    )
+                })?;
+            }
         }
-        return reply(Reply::json(200, &ok_body()).with_cookies(util::cleared_cookies()));
+        let secure = acct.writer.read(|r| acct.auth.is_https(r, &req.creds))?;
+        return reply(Reply::json(200, &ok_body()).with_cookies(util::cleared_cookies(secure)));
     }
     if p == "/api/profile/appearance" {
         return match m {
