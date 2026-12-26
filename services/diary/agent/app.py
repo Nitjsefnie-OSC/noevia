@@ -48,7 +48,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 from starlette.datastructures import Headers
-from .streaming import MODEL_TIMEOUT_TEXT, CallerLeft, describe_failure, exchange_stream
+from .streaming import MODEL_TIMEOUT_TEXT, CallerLeft, EntryGone, describe_failure, exchange_stream
 from pydantic import BaseModel
 
 from . import corpus as fmt

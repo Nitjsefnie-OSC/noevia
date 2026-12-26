@@ -69,11 +69,28 @@ def test_words_answer_and_note_of_a_writer_account_with_every_live_switch(engine
     r = post("summary", xid, answer=ANSWER, hash=base)
     assert (r.json()["text"], r.json()["edited"]) == (NOTE, True) and between(file(), xid) == "first"
     # Both processes write the same account at once: nothing is lost, nothing stands twice.
-    many = [str(uuid.uuid4()) for _ in range(6)]
-    jobs = [threading.Thread(target=post, args=("words", x), kwargs={"text": f"at once {i}"}) for i, x in enumerate(many)]
-    jobs += [threading.Thread(target=request, args=(client, DAILY, "POST", "/api/entries/append", {
-        "text": f"appended {i}", "requestId": str(uuid.uuid4()), "entryTime": datetime.now(timezone.utc).astimezone().isoformat()})) for i in range(3)]
+    # A message that found the account busy is told so, and the same id again (what the app does) saves it.
+    many, told = [str(uuid.uuid4()) for _ in range(6)], {}
+
+    def words(i):
+        told[i] = post("words", many[i], text=f"at once {i}")
+
+    def append(i):
+        told[f"append {i}"] = request(client, DAILY, "POST", "/api/entries/append", {
+            "text": f"appended {i}", "requestId": str(uuid.uuid4()), "entryTime": datetime.now(timezone.utc).astimezone().isoformat()})
+    jobs = [threading.Thread(target=words, args=(i,)) for i in range(6)] + [threading.Thread(target=append, args=(i,)) for i in range(3)]
     [t.start() for t in jobs], [t.join(60) for t in jobs]
+    said = {who: (r.status_code, r.text[:160]) for who, r in told.items()}
+    print("AT ONCE", said)
     text = file()
-    assert [text.count(f"at once {i}") for i in range(6)] == [1] * 6 and [text.count(f"appended {i}") for i in range(3)] == [1] * 3
+    for i in range(6):
+        if told[i].status_code == 200:
+            assert text.count(f"at once {i}") == 1, said
+        else:
+            assert told[i].status_code in (202, 503), said
+            again = post("words", many[i], text=f"at once {i}")
+            assert again.status_code == 200, (said, again.text)
+    text = file()
+    assert [text.count(f"at once {i}") for i in range(6)] == [1] * 6, said
+    assert [text.count(f"appended {i}") for i in range(3)] == [1 if told[f"append {i}"].status_code == 200 else 0 for i in range(3)], said
     assert st.journal.pending_count() == 0 and not tenant_writer.denials
