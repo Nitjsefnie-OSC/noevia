@@ -78,7 +78,9 @@ async function view(browser, { w, h, phone = false, theme, lang = 'en-US' }) {
     check(nameless === 0, `${at}: every button and the box have a name (${nameless} without)`);
     // Keyboard: the menu of a message opens, closes and gives the focus back; the day's title opens the calendar.
     const menu = p.locator('[data-turn-menu]').last(); await menu.focus(); await p.keyboard.press('Enter'); await p.locator('[role=menuitem]').first().waitFor(); await shot('4b-menu'); await p.keyboard.press('Escape');
-    await p.locator('[role=menu]').waitFor({ state: 'detached' }); check(await menu.evaluate((e) => e === document.activeElement), `${at}: the menu gives the focus back`);
+    // The menu gives it back in a turn of its own after it has gone (Radix, setTimeout 0): looked at for up to a second.
+    await p.locator('[role=menu]').waitFor({ state: 'detached' }); let back1 = false; for (let i = 0; i < 20 && !back1; i += 1) { back1 = await menu.evaluate((e) => e === document.activeElement); if (!back1) await p.waitForTimeout(50); }
+    check(back1, `${at}: the menu gives the focus back`);
     if (!phone) { const seen = new Set(); await box.focus(); for (let i = 0; i < 40; i += 1) { await p.keyboard.press('Shift+Tab'); seen.add(await p.evaluate(() => { const e = document.activeElement; return ['data-turn-menu', 'data-summary-fold', 'data-day-before', 'data-diary-calendar', 'data-diary-day-title'].find((a) => e.hasAttribute(a)) ?? ''; })); }
       check(['data-turn-menu', 'data-summary-fold', 'data-day-before', 'data-diary-calendar', 'data-diary-day-title'].every((a) => seen.has(a)), `${at}: everything can be reached with Tab`); }
     // Text at twice its size.
