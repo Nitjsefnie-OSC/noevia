@@ -1293,5 +1293,26 @@ mod cookie_transition_tests {
         );
         let id = auth.authenticate(&store, &new_sess_old_csrf, NOW).unwrap().unwrap();
         assert!(!auth.csrf_valid(&new_sess_old_csrf, &id));
+
+        // Service token beside a legacy cookie is accepted when NOEVIA_OLD_COOKIE_NAMES=0.
+        let svc_db = Connection::open(server_store::db_path(_d.path())).unwrap();
+        svc_db.execute_batch(&format!(
+            "INSERT INTO device_grants(id,user_id,client_name,created_at,last_used_at,expires_at,ip,user_agent)
+             VALUES('sg1','u1','service:qa',{n},{n},{far},'127.0.0.1','qa');
+             INSERT INTO device_tokens(token_hash,grant_id,kind,created_at,expires_at,revoked_at,last_used_at)
+             VALUES('{th}','sg1','access',{n},{far},NULL,NULL);",
+            n = NOW - 1000,
+            far = NOW + 60_000,
+            th = js::digest("nvs_qa_token"),
+        )).unwrap();
+        let svc_with_old = Creds {
+            authorization: Some("Bearer nvs_qa_token".into()),
+            cookie: Some(format!("{LEGACY_SESSION_COOKIE}=old-sess")),
+            method: "GET".into(),
+            ..Creds::default()
+        };
+        assert!(auth.authenticate(&store, &svc_with_old, NOW).unwrap().is_some());
+        let auth_a = auth_cfg("https://noevia.example.test", true);
+        assert!(auth_a.authenticate(&store, &svc_with_old, NOW).unwrap().is_none());
     }
 }
