@@ -38,6 +38,15 @@ fn world_with(native: bool, dav: server_account::DavEnv) -> World {
 }
 
 fn world_with_origin(native: bool, dav: server_account::DavEnv, origin: &str) -> World {
+    world_with_origins(native, dav, origin, vec![])
+}
+
+fn world_with_origins(
+    native: bool,
+    dav: server_account::DavEnv,
+    origin: &str,
+    additional_origins: Vec<String>,
+) -> World {
     let dir = tempfile::tempdir().unwrap();
     let node = Connection::open(server_store::db_path(dir.path())).unwrap();
     node.execute_batch(SCHEMA).unwrap();
@@ -55,7 +64,7 @@ fn world_with_origin(native: bool, dav: server_account::DavEnv, origin: &str) ->
     let writer = Arc::new(Writer::open(dir.path(), switch).unwrap());
     let auth = Arc::new(Authenticator::new(AuthConfig {
         public_origin: origin.into(),
-        additional_origins: vec![],
+        additional_origins,
         legacy_token: String::new(),
         legacy_compat: false,
         trust_proxy: true,
@@ -320,42 +329,20 @@ fn plain_http_keeps_old_names_and_https_logout_clears_both() {
 
 #[test]
 fn multi_address_https_main_with_http_secondary_and_previous_origins() {
-    let dir = tempfile::tempdir().unwrap();
-    let node = Connection::open(server_store::db_path(dir.path())).unwrap();
-    node.execute_batch(SCHEMA).unwrap();
-    node.execute(
-        "INSERT INTO settings VALUES('setup_code_hash', ?1)",
-        [server_auth::js::digest(SETUP_CODE)],
-    )
-    .unwrap();
-    node.execute(
-        "INSERT INTO settings VALUES('public_origin', ?1)",
-        [ORIGIN],
-    )
-    .unwrap();
     let prev_http = "http://192.0.2.11:8021";
     let addl_http = "http://192.0.2.10:8021";
-    node.execute(
-        "INSERT INTO settings VALUES('previous_origins', ?1)",
-        [format!(r#"["{prev_http}"]"#)],
-    )
-    .unwrap();
-    let writer = Arc::new(Writer::open(dir.path(), RustAuth::Enforce).unwrap());
-    let auth = Arc::new(Authenticator::new(AuthConfig {
-        public_origin: ORIGIN.into(),
-        additional_origins: vec![addl_http.into()],
-        legacy_token: String::new(),
-        legacy_compat: false,
-        trust_proxy: false,
-        native_client_auth_env: None,
-        origin_from_settings: true,
-        old_cookie_names: true,
-    }));
-    let w = World {
-        dir,
-        node,
-        acct: Account::new(writer, auth, Settings::default()),
-    };
+    let w = world_with_origins(
+        false,
+        server_account::DavEnv::default(),
+        ORIGIN,
+        vec![addl_http.into()],
+    );
+    w.node
+        .execute(
+            "INSERT INTO settings VALUES('previous_origins', ?1)",
+            [format!(r#"["{prev_http}"]"#)],
+        )
+        .unwrap();
     let mut owner = Browser::new("192.0.2.1");
     let _uid = setup(&w, &mut owner);
 
