@@ -592,7 +592,7 @@ pub async fn run(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(turn.stderr());
-    let Ok((mut child, _running)) = running.spawn(command) else {
+    let Ok((mut child, mut entry)) = running.spawn(command) else {
         crate::write_line(out, &TurnLine::Turn { ev: failed }).await;
         return;
     };
@@ -610,7 +610,7 @@ pub async fn run(
     if let Some(pid) = pid {
         spawn::kill_group(pid);
     }
-    let _ = child.wait().await;
+    let _ = entry.reap(&mut child).await;
     if let Some(pid) = pid {
         spawn::kill_leftovers(pid);
     }

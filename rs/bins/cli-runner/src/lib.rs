@@ -185,7 +185,7 @@ impl Handle {
     pub fn shutdown(self) {
         if let Ok(logins) = self.inner.logins.lock() {
             for l in logins.values() {
-                spawn::kill_group(l.pid);
+                l.kill();
             }
         }
         for t in self.tasks {
@@ -1162,7 +1162,7 @@ impl Inner {
             .stdin(std::process::Stdio::null())
             .stdout(out)
             .stderr(err);
-        let (mut child, _running) = self
+        let (mut child, mut entry) = self
             .running
             .spawn(std_cmd)
             .map_err(|_| CaptureError::Spawn)?;
@@ -1171,7 +1171,6 @@ impl Inner {
             Stream::Stdout => Box::new(child.stdout.take().ok_or(CaptureError::Spawn)?),
             Stream::Stderr => Box::new(child.stderr.take().ok_or(CaptureError::Spawn)?),
         };
-        let waiting = &mut child;
         let run = async {
             let mut out = Vec::new();
             let mut buf = [0u8; 4096];
@@ -1185,7 +1184,7 @@ impl Inner {
                     }
                 }
             }
-            let status = waiting.wait().await.ok();
+            let status = entry.reap(&mut child).await.ok();
             (status.and_then(|s| s.code()), out)
         };
         let res = tokio::time::timeout(limit, run)
@@ -1197,7 +1196,7 @@ impl Inner {
             if let Some(pid) = pid {
                 spawn::kill_group(pid);
             }
-            let _ = child.wait().await;
+            let _ = entry.reap(&mut child).await;
         }
         // Whatever it left behind in its group.
         if let Some(pid) = pid {
@@ -1312,9 +1311,10 @@ impl Inner {
             }
         });
         let (exit_tx, exit_rx) = tokio::sync::oneshot::channel::<i32>();
+        let reaping = Arc::clone(&l);
         std::thread::spawn(move || {
             use std::os::unix::process::ExitStatusExt;
-            let code = match child.wait() {
+            let code = match reaping.reap(&mut child) {
                 Ok(s) => s.code().unwrap_or_else(|| 128 + s.signal().unwrap_or(0)),
                 Err(_) => -1,
             };
@@ -1414,7 +1414,6 @@ impl Inner {
                 },
                 c = &mut exit_rx, if code.is_none() => {
                     code = Some(c.unwrap_or(-1));
-                    l.reaped.store(true, std::sync::atomic::Ordering::SeqCst);
                     // Read what is still in the PTY, briefly; a leftover process holding it is killed.
                     drain_until = Some(tokio::time::Instant::now() + Duration::from_millis(300));
                 },
@@ -1424,12 +1423,12 @@ impl Inner {
                 },
                 () = tokio::time::sleep_until(expiry), if code.is_none() && !l.timed_out.load(std::sync::atomic::Ordering::SeqCst) => {
                     l.timed_out.store(true, std::sync::atomic::Ordering::SeqCst);
-                    spawn::kill_group(l.pid);
+                    l.kill();
                 },
                 _ = share.tick(), if code.is_none() && !l.timed_out.load(std::sync::atomic::Ordering::SeqCst) => {
                     if self.gives_way(&l) {
                         l.timed_out.store(true, std::sync::atomic::Ordering::SeqCst);
-                        spawn::kill_group(l.pid);
+                        l.kill();
                     }
                 },
                 () = tokio::time::sleep(Duration::from_millis(50)), if drain_until.is_some() => {},
@@ -1440,7 +1439,7 @@ impl Inner {
         if code.is_some() {
             spawn::kill_leftovers(l.pid);
         } else {
-            spawn::kill_group(l.pid);
+            l.kill();
         }
         let code = code.unwrap_or(-1);
         let reason = l.exited(code);
@@ -1925,7 +1924,7 @@ impl Inner {
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null());
-        let Ok((mut child, _running)) = self.running.spawn(std_cmd) else {
+        let Ok((mut child, mut entry)) = self.running.spawn(std_cmd) else {
             return Err(RevokeFailure::Unavailable);
         };
         let pid = child.id();
@@ -1962,7 +1961,7 @@ impl Inner {
         if let Some(pid) = pid {
             spawn::kill_group(pid);
         }
-        let _ = child.wait().await;
+        let _ = entry.reap(&mut child).await;
         if let Some(pid) = pid {
             spawn::kill_leftovers(pid);
         }

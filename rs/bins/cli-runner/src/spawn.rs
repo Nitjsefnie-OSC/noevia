@@ -15,9 +15,10 @@ use cli_runner_proto::Cli;
 use rustix::fd::OwnedFd;
 use std::collections::HashSet;
 use std::ffi::OsString;
+use std::future::Future;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 pub const EXEC_ARG: &str = "__exec";
@@ -319,6 +320,25 @@ impl Running {
     }
 }
 
+impl Entry<'_> {
+    /// Waits for the CLI to end. It is reaped and struck off under one lock, so [`Running::end`] never signals a number
+    /// that may be another process's by then.
+    pub async fn reap(&mut self, child: &mut tokio::process::Child) -> std::io::Result<ExitStatus> {
+        let mut waiting = std::pin::pin!(child.wait());
+        let ended = std::future::poll_fn(|cx| {
+            let mut groups = self.0.groups();
+            let ended = waiting.as_mut().poll(cx);
+            if ended.is_ready() {
+                if let Some(pid) = self.1.take() {
+                    groups.pids.remove(&pid);
+                }
+            }
+            ended
+        });
+        ended.await
+    }
+}
+
 impl Drop for Entry<'_> {
     fn drop(&mut self) {
         if let Some(pid) = self.1 {
@@ -348,6 +368,55 @@ pub fn kill_leftovers(pid: u32) {
         .and_then(rustix::process::Pid::from_raw)
     {
         let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
+    }
+}
+
+/// A test child's state in the system's own list (`Z`: ended, not reaped); `None` once it is reaped.
+#[cfg(test)]
+pub(crate) fn state(pid: u32) -> Option<char> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    stat.rsplit(')').next()?.trim_start().chars().next()
+}
+
+/// While `pid`'s lock is held by the caller, it ends and is not reaped.
+#[cfg(test)]
+pub(crate) fn stays_unreaped(pid: u32) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while state(pid).is_some_and(|s| s != 'Z') && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert_eq!(state(pid), Some('Z'), "reaped without the lock");
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod running_tests {
+    use super::*;
+
+    /// Between its reaping and the end of its turn, a CLI's number is no longer among those the runner would kill.
+    #[test]
+    fn a_reaped_number_is_never_among_the_running() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _in = rt.enter();
+        let running = Running::default();
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "exit 3"]).process_group(0);
+        let (mut child, mut entry) = running.spawn(command).unwrap();
+        let pid = child.id().unwrap();
+        std::thread::scope(|s| {
+            // As if the runner were ending just now.
+            let ending = running.groups();
+            assert!(ending.pids.contains(&pid));
+            let reaping = s.spawn(|| rt.block_on(entry.reap(&mut child)));
+            stays_unreaped(pid);
+            drop(ending);
+            assert_eq!(reaping.join().unwrap().unwrap().code(), Some(3));
+        });
+        // The turn still holds its entry here.
+        assert_eq!(state(pid), None);
+        assert!(running.groups().pids.is_empty(), "a reaped number is kept");
+        drop(entry);
     }
 }
 

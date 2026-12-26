@@ -672,7 +672,9 @@ impl Conversation for Turn {
 
     fn patience(&self, begun: Instant) -> Duration {
         self.refusals.refused_since().map_or(LONG_THOUGHT, |since| {
-            (since + FIRST_SIGN - begun).clamp(FIRST_SIGN, LONG_THOUGHT)
+            let end = since + FIRST_SIGN;
+            end.saturating_duration_since(begun)
+                .clamp(FIRST_SIGN, LONG_THOUGHT)
         })
     }
 
