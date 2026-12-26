@@ -342,7 +342,10 @@ pub fn api_origin_allowed(
     let has_origin = !origin.is_empty();
     let sign_in_null_origin =
         policy == ApiReadPolicy::SignInReturn && is_top_level_get_nav && origin == "null";
-    if has_origin && !sign_in_null_origin && (!origin_known || !origin_valid) {
+    if has_origin
+        && !sign_in_null_origin
+        && (!origin_valid || (!old_cookie_names && !origin_known))
+    {
         return false;
     }
     match creds.sec_fetch_site.as_deref() {
