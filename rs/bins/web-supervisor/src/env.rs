@@ -60,6 +60,29 @@ pub const RETIRED: &[&str] = &[
     "NOEVIA_RUST_PROJECT_WRITES",
 ];
 
+/// Every variable the supervisor itself reads.
+pub const READ: &[&str] = &[
+    "CODE_HARNESS_COMMAND",
+    "CODE_HARNESS_ENDPOINT",
+    "CODE_HARNESS_USER",
+    "COWORK_CODE_NET_ADDR",
+    "COWORK_DAV_PORT",
+    "NODE_OPTIONS",
+    "NOEVIA_ALLOW_UNSAFE_CODE_SPAWN",
+    "NOEVIA_CODE_WORKTREE_HELPER_SOCKET",
+    "NOEVIA_CODE_WORKTREE_HELPER_TOKEN_FILE",
+    "NOEVIA_FEATURE_CODE_HARNESS",
+    "NOEVIA_FRONT",
+    "NOEVIA_OWNER_LOOP",
+    "NOEVIA_OWNER_LOOP_STATE_DIR",
+    "NOEVIA_SERVER_BIN",
+    "OPENSSL_CONF",
+    "PATH",
+    "UI_DATA_DIR",
+    "UI_HOST",
+    "UI_PORT",
+];
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Env {
     vars: BTreeMap<OsString, OsString>,
@@ -88,7 +111,23 @@ impl Env {
         self.vars.contains_key(OsStr::new(name))
     }
 
-    /// `${NAME:-}`: the value, or empty when unset. Values that are not UTF-8 read as empty.
+    /// Refuses a value in [`READ`] that is not UTF-8: [`Env::get`] could only read it as empty.
+    pub fn readable(&self) -> Result<(), String> {
+        for name in READ {
+            if self
+                .vars
+                .get(OsStr::new(name))
+                .is_some_and(|v| v.to_str().is_none())
+            {
+                return Err(format!(
+                    "web-supervisor: {name} is not valid text (UTF-8); refusing to start"
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// `${NAME:-}`: the value, or empty when unset. Values that are not UTF-8 read as empty (see [`Env::readable`]).
     pub fn get(&self, name: &str) -> &str {
         self.vars
             .get(OsStr::new(name))
@@ -189,5 +228,56 @@ mod tests {
         assert!(!env.is_set("NOEVIA_FRONT_ONLY"));
         assert!(!env.is_set("NOEVIA_RUST_AUTH"));
         assert!(env.is_set("KEEP"));
+    }
+
+    #[test]
+    fn a_value_that_is_not_text_is_refused_by_name_and_others_pass() {
+        use std::os::unix::ffi::OsStringExt;
+        let raw = || OsString::from_vec(b"x\xff".to_vec());
+        for name in READ {
+            let env = Env::from_pairs([(OsString::from(name), raw())]);
+            assert!(env.readable().is_err_and(|m| m.contains(name)), "{name}");
+        }
+        let env = Env::from_pairs([
+            (OsString::from("QA_OTHER"), raw()),
+            (OsString::from("UI_HOST"), OsString::from("127.0.0.1")),
+        ]);
+        assert_eq!(env.readable(), Ok(()));
+    }
+
+    /// The list stays whole: every name the sources ask for is in it.
+    #[test]
+    fn every_variable_that_is_read_is_in_the_list() {
+        let sources = [
+            include_str!("lib.rs"),
+            include_str!("pairing.rs"),
+            include_str!("plan.rs"),
+            include_str!("profile.rs"),
+            include_str!("supervise.rs"),
+        ];
+        let mut found = 0;
+        for source in sources {
+            let code = source.split("#[cfg(test)]\nmod tests").next().unwrap();
+            let code = code
+                .split("#[cfg(test)]\n#[allow")
+                .next()
+                .unwrap();
+            for call in [".get(", ".get_or(", "_ENV: &str = "] {
+                for rest in code.split(call).skip(1) {
+                    let Some(name) = rest
+                        .trim_start()
+                        .strip_prefix('"')
+                        .and_then(|r| r.split('"').next())
+                    else {
+                        continue;
+                    };
+                    if name.chars().all(|c| c.is_ascii_uppercase() || c == '_') {
+                        found += 1;
+                        assert!(READ.contains(&name), "{name}");
+                    }
+                }
+            }
+        }
+        assert!(found >= READ.len(), "{found}");
     }
 }

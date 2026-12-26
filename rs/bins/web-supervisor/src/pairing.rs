@@ -57,6 +57,8 @@ pub enum End {
     Slow,
     /// The program could not be started.
     NotStarted,
+    /// It was ended by a signal (no memory left, say), whatever it had printed until then.
+    Crashed,
 }
 
 /// The result of one `node -e` probe: whether it exited 0, how it ended, and what it printed.
@@ -731,14 +733,16 @@ pub const ROUTE_PAIRS: &[(&str, &str, &str)] = &[
 
 const INDEX: &str = "server/index.cjs";
 
-// The Core probes, from the script (each runs in the Core directory). Only the evaluation limit differs: 15 s, not 2,
-// because it counts wall-clock time and a slow machine must not read as an invalid marker (noevia#2702).
+// The Core probes, from the script (each runs in the Core directory). The three that evaluate a file stop after 2 s, but
+// that counts the clock, not the work: stopped before it had 5 s of the processor, the machine was slow, and it is
+// evaluated again until the probe's own time limit ends it as slow (noevia#2702). An export that never returns uses
+// its 5 s up and is invalid.
 const MACHINES_PROBE: &str = "try { const m = require('./server/rust-inference-machines.cjs'); if (m.MACHINES_CLIENT_MARKER === 'noevia-inference-machines-client/1') process.stdout.write('rust'); } catch {}";
 const AUTO_ROLES_PROBE: &str = r#"
     const fs = require("node:fs"), vm = require("node:vm");
     const src = fs.readFileSync(process.argv[1], "utf8");
     let value;
-    try {
+    for (;;) try {
       // Invocation and export access both run inside the timed evaluation.
       value = vm.runInNewContext(
         "(function () {" +
@@ -747,8 +751,12 @@ const AUTO_ROLES_PROBE: &str = r#"
         "  (function (require, module, exports) {" + src + "\n})(() => stub, module, module.exports);" +
         "  const v = module.exports.RUST_AUTO_ROLES_WRITE_OWNED;" +
         "  return v === undefined ? undefined : typeof v === \"string\" ? v : null;" +
-        "})()", {}, { timeout: 15000 });
-    } catch { process.stdout.write("invalid"); process.exit(0); }
+        "})()", {}, { timeout: 2000 });
+      break;
+    } catch (e) {
+      if (e && e.code === "ERR_SCRIPT_EXECUTION_TIMEOUT" && process.cpuUsage().user < 5e6) continue;
+      process.stdout.write("invalid"); process.exit(0);
+    }
     if (value === undefined) { process.stdout.write("invalid"); process.exit(0); }
     const markers = src.match(/["\x27]rust-auto-roles-write[^"\x27\r\n]*["\x27]/g) || [];
     process.stdout.write(value === "rust-auto-roles-write" && markers.length === 1 ? "rust" : "invalid");
@@ -757,19 +765,27 @@ const EMBEDDING_PROBE: &str = "try { const m = require('./server/rust-embedding-
 const CHAT_MIRROR_PROBE: &str = "try { const m = require('./server/rust-chat-mirror.cjs'); if (m.RUST_CHAT_MIRROR_OWNED === 'rust-chat-mirror-v1') process.stdout.write('rust'); } catch {}";
 const SOURCE_STARTUP_PROBE: &str = r#"
     const fs=require("node:fs"),vm=require("node:vm");
-    try {
+    for (;;) try {
       const src=fs.readFileSync(process.argv[1],"utf8");
-      const value=vm.runInNewContext("const module={exports:{}};"+src+"\nmodule.exports.RUST_SOURCE_STARTUP_OWNED",{}, {timeout:15000});
+      const value=vm.runInNewContext("const module={exports:{}};"+src+"\nmodule.exports.RUST_SOURCE_STARTUP_OWNED",{}, {timeout:2000});
       process.stdout.write(value === "rust-source-startup-v1" ? "v1" : "invalid");
-    } catch { process.stdout.write("invalid"); }
+      break;
+    } catch (e) {
+      if (e && e.code === "ERR_SCRIPT_EXECUTION_TIMEOUT" && process.cpuUsage().user < 5e6) continue;
+      process.stdout.write("invalid"); break;
+    }
   "#;
 const DAV_LISTENER_PROBE: &str = r#"
     const fs=require("node:fs"),vm=require("node:vm");
-    try {
+    for (;;) try {
       const src=fs.readFileSync(process.argv[1],"utf8");
-      const value=vm.runInNewContext("const module={exports:{}};"+src+"\nmodule.exports.RUST_DAV_LISTENER_OWNED",{}, {timeout:15000});
+      const value=vm.runInNewContext("const module={exports:{}};"+src+"\nmodule.exports.RUST_DAV_LISTENER_OWNED",{}, {timeout:2000});
       process.stdout.write(value === "rust-dav-listener-v1" ? "v1" : "invalid");
-    } catch { process.stdout.write("invalid"); }
+      break;
+    } catch (e) {
+      if (e && e.code === "ERR_SCRIPT_EXECUTION_TIMEOUT" && process.cpuUsage().user < 5e6) continue;
+      process.stdout.write("invalid"); break;
+    }
   "#;
 const WEB_READ_PROBE: &str = "try { const m = require('./server/rust-web-address.cjs'); if (m.WEB_ADDRESS_READ_OWNER === 'noevia-web-address-read-rust/1') process.stdout.write('rust'); } catch {}";
 const WEB_WRITE_PROBE: &str = "try { const m = require('./server/rust-web-address.cjs'); if (m.WEB_ADDRESS_WRITE_OWNER === 'noevia-web-address-write-rust/1') process.stdout.write('rust'); } catch {}";
@@ -791,34 +807,43 @@ fn answered(out: &NodeOut, who: &str) -> Result<(), Refusal> {
         End::NotStarted => refuse(format!(
             "{who} could not be run for a start check: the program is missing or cannot be executed"
         )),
+        End::Crashed => crashed(who),
     }
 }
 
-/// The front's `--features` answer. One that ended with a failure and printed nothing is no answer either.
+fn crashed<T>(who: &str) -> Result<T, Refusal> {
+    refuse(format!(
+        "{who} crashed during a start check; this says nothing about the installed version. Look whether the machine has memory left, then start it again"
+    ))
+}
+
+/// The front's `--features` answer. One that ended with a failure is none: its list may be cut off.
 pub fn front_features(out: &NodeOut) -> Result<Features, Refusal> {
     answered(out, "noevia-server")?;
-    if !out.ok && out.stdout.trim().is_empty() {
-        return refuse("noevia-server failed on --features and gave no answer");
+    if !out.ok {
+        return crashed("noevia-server");
     }
     Ok(Features::parse(&out.stdout))
 }
 
-/// `$(node -e … 2>/dev/null || true)`: whatever it printed, success or not.
-fn probe(core: &dyn CoreView, script: &str) -> Result<String, Refusal> {
-    let out = core.node(script, &[]);
-    answered(&out, "node (noevia-core)")?;
+const CORE: &str = "node (noevia-core)";
+
+/// What a probe printed. Each one catches what the module it asks throws, so one that fails has crashed.
+fn probe_with(core: &dyn CoreView, script: &str, args: &[String]) -> Result<String, Refusal> {
+    let out = core.node(script, args);
+    answered(&out, CORE)?;
+    if !out.ok {
+        return crashed(CORE);
+    }
     Ok(out.stdout)
 }
 
-/// A probe guarded by `|| x=invalid`: a failed run reads as invalid.
+fn probe(core: &dyn CoreView, script: &str) -> Result<String, Refusal> {
+    probe_with(core, script, &[])
+}
+
 fn probe_file(core: &dyn CoreView, script: &str, rel: &str) -> Result<String, Refusal> {
-    let out = core.node(script, &[core.abs(rel)]);
-    answered(&out, "node (noevia-core)")?;
-    Ok(if out.ok {
-        out.stdout
-    } else {
-        "invalid".to_owned()
-    })
+    probe_with(core, script, &[core.abs(rel)])
 }
 
 /// What the checks hand to the launch.
@@ -1150,7 +1175,8 @@ fn check_source_jobs(features: &Features, core: &dyn CoreView) -> Result<(), Ref
     const CLIENT: &str = "server/project-store-client.cjs";
     const CANONICAL: &str = "noevia-source-jobs-client/1";
     let out = core.node(SOURCE_CLIENT_PROBE, &[core.abs(CLIENT)]);
-    answered(&out, "node (noevia-core)")?;
+    // This one lets a missing module throw: no marker then.
+    answered(&out, CORE)?;
     let marker = out.stdout;
     let declares = core
         .read(CLIENT)
@@ -1227,7 +1253,10 @@ mod tests {
                 .iter()
                 .find(|(m, _)| haystack.contains(m.as_str()))
                 .map(|(_, o)| o.clone())
-                .unwrap_or_default()
+                .unwrap_or(NodeOut {
+                    ok: true,
+                    ..NodeOut::default()
+                })
         }
         fn has_node(&self) -> bool {
             true
@@ -1557,7 +1586,15 @@ mod tests {
         assert!(slow.contains("did not answer a start check within 60 seconds"));
         let missing = refusal(&with(End::NotStarted), &front);
         assert!(missing.contains("could not be run for a start check"));
-        let wrong = refusal(&with(End::Ran), &front);
+        for end in [End::Crashed, End::Ran] {
+            let crashed = refusal(&with(end), &front);
+            assert!(crashed.contains("crashed during a start check"), "{crashed}");
+            assert!(!crashed.contains("mismatch"));
+        }
+        let old = Fake::default()
+            .file("server/rust-dav-listener.cjs", "x")
+            .probe("rust-dav-listener.cjs", "invalid");
+        let wrong = refusal(&old, &front);
         assert!(wrong.contains("DAV listener ownership mismatch"), "{wrong}");
         assert!(!slow.contains("mismatch") && !missing.contains("mismatch"));
 
@@ -1570,7 +1607,13 @@ mod tests {
         };
         assert!(answer(false, End::Slow, "rust-auth").is_err_and(|r| r.0.contains("60 seconds")));
         assert!(answer(false, End::NotStarted, "").is_err_and(|r| r.0.contains("could not be run")));
-        assert!(answer(false, End::Ran, "").is_err_and(|r| r.0.contains("gave no answer")));
+        for (end, printed) in [
+            (End::Ran, ""),
+            (End::Ran, "rust-auth"),
+            (End::Crashed, "rust-auth"),
+        ] {
+            assert!(answer(false, end, printed).is_err_and(|r| r.0.contains("crashed")));
+        }
         assert!(answer(true, End::Ran, "rust-auth\n").is_ok_and(|f| f.has("rust-auth")));
         assert!(
             answer(true, End::Ran, "").is_ok(),
@@ -1579,7 +1622,7 @@ mod tests {
     }
 
     #[test]
-    fn generations_compare_exactly_and_a_failed_probe_is_invalid() {
+    fn generations_compare_exactly_and_a_failed_probe_is_a_crash() {
         let core = Fake::default()
             .file("server/rust-dav-listener.cjs", "x")
             .probe("rust-dav-listener.cjs", "v1");
@@ -1596,7 +1639,73 @@ mod tests {
             },
         );
         assert!(refusal(&failed, &features("rust-source-startup-v1"))
-            .contains("source startup ownership mismatch"));
+            .contains("crashed during a start check"));
+    }
+
+    /// noevia#2702, with the real node: a file whose evaluation stands still for longer than its 2 s is asked again and
+    /// answers; one that never returns is still invalid, and so is a wrong marker.
+    #[test]
+    fn a_stalled_evaluation_is_asked_again_and_an_endless_one_is_invalid() {
+        if std::process::Command::new("node")
+            .arg("--version")
+            .output()
+            .is_err()
+        {
+            assert!(std::env::var_os("CI").is_none(), "this test needs node");
+            eprintln!("skip - needs node on PATH");
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let env = Env::from_process();
+        let core = crate::FsCore {
+            dir: dir.path().to_path_buf(),
+            env: &env,
+        };
+        let rel = "marker.cjs";
+        for (script, export, marker, good) in [
+            (
+                AUTO_ROLES_PROBE,
+                "RUST_AUTO_ROLES_WRITE_OWNED",
+                "rust-auto-roles-write",
+                "rust",
+            ),
+            (
+                SOURCE_STARTUP_PROBE,
+                "RUST_SOURCE_STARTUP_OWNED",
+                "rust-source-startup-v1",
+                "v1",
+            ),
+            (
+                DAV_LISTENER_PROBE,
+                "RUST_DAV_LISTENER_OWNED",
+                "rust-dav-listener-v1",
+                "v1",
+            ),
+        ] {
+            let until = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_millis()
+                + 3_000;
+            // Stands still without using the processor, as on a stalled machine.
+            let stall = format!("while (Date.now() < {until}) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);");
+            for (before, value, expected) in [
+                (stall.as_str(), marker, good),
+                ("for (;;) {}", marker, "invalid"),
+                ("", "rust-something-else", "invalid"),
+            ] {
+                std::fs::write(
+                    dir.path().join(rel),
+                    format!("{before}\nmodule.exports = {{ {export}: '{value}' }};\n"),
+                )
+                .unwrap();
+                assert_eq!(
+                    probe_file(&core, script, rel).unwrap(),
+                    expected,
+                    "{export}: {before}"
+                );
+            }
+        }
     }
 
     #[test]

@@ -19,6 +19,7 @@ pub mod supervise;
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -40,20 +41,29 @@ pub fn run_bounded(mut cmd: Command, env: &Env, cwd: &Path, limit: Duration) -> 
         .current_dir(cwd)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+        .stderr(Stdio::null())
+        // A group of its own, so what the probe started ends with it.
+        .process_group(0);
     let Ok(mut child) = cmd.spawn() else {
         return NodeOut {
             end: End::NotStarted,
             ..NodeOut::default()
         };
     };
-    let reader = child.stdout.take().map(|mut out| {
+    let group = i32::try_from(child.id()).map(nix::unistd::Pid::from_raw);
+    let signal_group = |signal| {
+        if let Ok(group) = group {
+            let _ = nix::sys::signal::killpg(group, signal);
+        }
+    };
+    let (send, printed) = std::sync::mpsc::channel();
+    if let Some(mut out) = child.stdout.take() {
         std::thread::spawn(move || {
             let mut buf = Vec::new();
             let _ = out.read_to_end(&mut buf);
-            buf
-        })
-    });
+            let _ = send.send(buf);
+        });
+    }
     let started = Instant::now();
     let mut termed = false;
     let status = loop {
@@ -64,7 +74,7 @@ pub fn run_bounded(mut cmd: Command, env: &Env, cwd: &Path, limit: Duration) -> 
         }
         let elapsed = started.elapsed();
         if !termed && elapsed >= limit {
-            supervise::signal(child.id(), nix::sys::signal::Signal::SIGTERM);
+            signal_group(nix::sys::signal::Signal::SIGTERM);
             termed = true;
         } else if elapsed >= limit + PROBE_KILL_AFTER {
             let _ = child.kill();
@@ -73,10 +83,19 @@ pub fn run_bounded(mut cmd: Command, env: &Env, cwd: &Path, limit: Duration) -> 
         }
         std::thread::sleep(Duration::from_millis(10));
     };
-    let stdout = reader.and_then(|r| r.join().ok()).unwrap_or_default();
+    signal_group(nix::sys::signal::Signal::SIGKILL);
+    // Whoever left the group and still holds the output cannot hold the start.
+    let printed = printed.recv_timeout(PROBE_KILL_AFTER);
+    let ended = status.is_some_and(|s| s.signal().is_none());
+    let end = match (termed || printed.is_err(), ended) {
+        (true, _) => End::Slow,
+        (false, true) => End::Ran,
+        (false, false) => End::Crashed,
+    };
+    let stdout = printed.unwrap_or_default();
     NodeOut {
-        ok: status.is_some_and(|s| s.success()) && !termed,
-        end: if termed { End::Slow } else { End::Ran },
+        ok: end == End::Ran && status.is_some_and(|s| s.success()),
+        end,
         stdout: String::from_utf8_lossy(&stdout).into_owned(),
     }
 }
@@ -625,6 +644,10 @@ pub fn run_with_pid_and_args(
         return 2;
     }
     let mut env = Env::from_process();
+    if let Err(msg) = env.readable() {
+        eprintln!("{msg}");
+        return 2;
+    }
     if let Some((reduced_root, mask_hex)) = require_hardened {
         let status_text = match std::fs::read_to_string("/proc/self/status") {
             Ok(text) => text,
@@ -701,6 +724,32 @@ mod tests {
         let done = run("sh", "echo rust-auth", 20_000);
         assert_eq!((done.ok, done.end), (true, End::Ran));
         assert_eq!(done.stdout, "rust-auth\n");
+        let crashed = run("sh", "echo rust-auth; kill -9 $$", 20_000);
+        assert_eq!((crashed.ok, crashed.end), (false, End::Crashed));
+        let failed = run("sh", "echo rust-auth; exit 3", 20_000);
+        assert_eq!((failed.ok, failed.end), (false, End::Ran));
+    }
+
+    /// What a probe started and left behind cannot hold the start by keeping the output open.
+    #[test]
+    fn a_program_left_behind_by_a_probe_does_not_hold_the_start() {
+        use super::{run_bounded, Duration, End, Env, Instant};
+        let env = Env::from_process();
+        let cwd = std::env::temp_dir();
+        for (script, limit, end) in [
+            ("sleep 30 & echo rust-auth", 20_000, End::Ran),
+            ("sleep 30 & exec sleep 30", 200, End::Slow),
+            // In a session of its own the group's end does not reach it.
+            #[cfg(target_os = "linux")]
+            ("setsid sleep 12 & sleep 0.3", 20_000, End::Slow),
+        ] {
+            let began = Instant::now();
+            let mut cmd = std::process::Command::new("sh");
+            cmd.arg("-c").arg(script);
+            let out = run_bounded(cmd, &env, &cwd, Duration::from_millis(limit));
+            assert_eq!(out.end, end, "{script}");
+            assert!(began.elapsed() < Duration::from_secs(10), "{script}");
+        }
     }
 
     #[test]
