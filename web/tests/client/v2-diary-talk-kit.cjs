@@ -37,6 +37,8 @@ async function diary(p, fn, { net = {}, language, start } = {}) {
     const { DiarySurface } = await dom.ssr('/src/v2/surfaces/Diary.tsx');
     const data = await dom.ssr('/src/v2/data/diary-talk.ts');
     (await dom.ssr('/src/shared/request-cache.ts')).clearRequestCache();
+    // What a test with a refused storage left in the page's memory would be the next one's waiting words.
+    { const { safeSession } = await dom.ssr('/src/shared/safe-storage.ts'); for (const key of safeSession.keys()) safeSession.remove(key); }
     data.forgetTalks();
     if (start) start(dom);
     let key = 0;
