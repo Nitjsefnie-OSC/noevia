@@ -17,6 +17,7 @@ import json
 import logging
 import sqlite3
 import threading
+from contextvars import ContextVar
 from functools import wraps
 
 def synchronized(fn):
@@ -42,6 +43,10 @@ from .llm import LLMClient
 from . import tenant_writer
 
 log = logging.getLogger(__name__)
+
+# The document a talk is held in (the Diary as a conversation): the model is given its text whole, so its waiting for the
+# index says nothing about whether older entries can be searched.
+OPEN_DOCUMENT: ContextVar[str] = ContextVar("open_document", default="")
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS dirty_documents (document TEXT PRIMARY KEY);
@@ -199,9 +204,10 @@ class Retriever:
             out[row["content_hash"]] = (row["id"], has_vector)
         return out
 
-    def prepare_reindex(self, file_name: str, month_text: Optional[str], embed: bool = True) -> Optional["ReindexPlan"]:
+    def prepare_reindex(self, file_name: str, month_text: Optional[str], embed=True) -> Optional["ReindexPlan"]:
         """Parse one document and embed its new/changed chunks — no write lock. With embed=False,
-        None when a chunk would need a new embedding (the caller embeds it in a later pass).
+        None when a chunk would need a new embedding (the caller embeds it in a later pass); with embed="later"
+        a plan that takes out what no longer stands in the text and leaves the new chunks pending.
 
         Embedding can take minutes against a slow or cold embed server. The
         index database is shared with the write-ahead journal, so nothing here
@@ -229,6 +235,9 @@ class Retriever:
                     continue
                 if not embed:
                     return None
+                if embed == "later":
+                    pending = True
+                    continue
                 emb = self._embed_one(chunk_text, target, "document")
                 if emb is not None and dim is None:
                     dim = len(emb)  # the first vector fixes a new slot's width
@@ -367,13 +376,18 @@ class Retriever:
         with self._lock:
             return self._search_vector(q, top_k, min_score, slot, with_ids, diag)
 
+    def indexed_once(self) -> bool:
+        """Whether there is a vector index of the active model to search."""
+        return self.vec_available and self._active_slot()[1] is not None
+
     def _no_index(self, diag: Optional[dict]) -> None:
         """No vector index to search. Only a diary with nothing indexed or waiting is not a failure."""
         if diag is None:
             return
         with self._lock:
             held = self._conn.execute(
-                "SELECT EXISTS(SELECT 1 FROM chunks) OR EXISTS(SELECT 1 FROM dirty_documents)").fetchone()[0]
+                "SELECT EXISTS(SELECT 1 FROM chunks WHERE file != ?1) OR EXISTS(SELECT 1 FROM dirty_documents WHERE document != ?1)",
+                (OPEN_DOCUMENT.get(),)).fetchone()[0]
         diag.update(status="index_unavailable", failed=bool(held))
 
     def _search_vector(self, q: Optional[List[float]], top_k: int, min_score: float, slot: Optional[dict] = None,

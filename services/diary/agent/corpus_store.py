@@ -714,6 +714,7 @@ class CorpusStore:
                 "month": self.month_filename(day),
                 "document": self.document_path(day),
                 "month_label": self.month_label(day),
+                **({"words_only": True} if words_only else {}),
             },
         )
         own = {exchange_jid}
@@ -734,7 +735,7 @@ class CorpusStore:
             )
         return xid
 
-    def _waiting(self, xid: str) -> bool:
+    def is_waiting(self, xid: str) -> bool:
         """Whether the exchange is still in the journal only."""
         return any(e.kind == "exchange" and e.payload.get("xid") == xid for e in self.journal.unapplied(limit=-1))
 
@@ -787,14 +788,14 @@ class CorpusStore:
                 added = "" if when.date() == day else f"Added {when.strftime('%B')} {when.day}, {when.year}"
                 self.log_exchange(day=day, sub_header=added, me_text=text, claude_text="", now=now, xid=xid, words_only=True)
             except native_write.NativeWriteUnavailable:
-                if not self._waiting(xid):
+                if not self.is_waiting(xid):
                     raise
-        if self._waiting(xid):
+        if self.is_waiting(xid):
             self.apply_pending(force=True)  # a person waits: not only when the pause after an outage is over
         here = seen()
         if here:
             return here
-        if self._waiting(xid):
+        if self.is_waiting(xid):
             return {"queued": True, "hash": None, "day": day.isoformat()}
         raise CorpusError("The entry could not be saved")
 
@@ -803,7 +804,7 @@ class CorpusStore:
         entry is certainly gone}. An xid that is missing here could not be told (it still waits, or the storage is
         away). Reads only, so nothing that writes, however long, is waited for."""
         out: Dict[str, Optional[str]] = {}
-        left = [x for x in dict.fromkeys(xids) if not self._waiting(x)]
+        left = [x for x in dict.fromkeys(xids) if not self.is_waiting(x)]
         for xid in list(left):
             edit = self.journal.unapplied_exchange_edit(xid)
             if edit is not None and not edit.payload.get("note_only"):
@@ -837,9 +838,9 @@ class CorpusStore:
     def summary_place(self, xid: str, month: str) -> Optional[dict]:
         """What stands in the entry now: {"me", "assistant", "hash"}, or None when the entry is gone. Raises when
         that cannot be told: the storage is away, or the words still wait in the journal."""
-        if self._waiting(xid) or self.journal.unapplied_exchange_edit(xid) is not None:
+        if self.is_waiting(xid) or self.journal.unapplied_exchange_edit(xid) is not None:
             self.apply_pending(force=True)
-            if self._waiting(xid) or self.journal.unapplied_exchange_edit(xid) is not None:
+            if self.is_waiting(xid) or self.journal.unapplied_exchange_edit(xid) is not None:
                 raise CorpusError("The entry still waits for the storage")
         errors: list = []
         found = self._find_document_with_xid(xid, month, errors)
@@ -1246,6 +1247,8 @@ class CorpusStore:
             return fmt.append_to_month_text(current, day, sub_header, body), True
 
         self._mark_replay(entry, path)
+        if p.get("words_only"):
+            self.journal.mark_dirty(path)  # no answer may ever come, so the words themselves ask for their index run
         self._guarded_write(path, mutate)
         if p.get("scaffold"):
             self._scaffold()

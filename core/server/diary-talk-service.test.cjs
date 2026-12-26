@@ -78,10 +78,9 @@ async function live(t, index, storage = { kind: 'local' }) {
   };
   const get = (at) => diary.diaryFetchJson(`${DIARY_BASE}${at}`);
 
-  // Up. Without an index file its Rust half answers for itself: the state in which it once hid that this can be done.
-  const up = () => by('GET', '/api/health') === 'rust' || (index && out.includes('ANSWERED GET /api/health'));
-  for (let i = 0; i < 300 && !up(); i++) { await get('/api/health').catch(() => {}); assert.equal(service.exitCode, null, out.slice(-2000)); await sleep(100); }
-  assert.ok(up(), out.slice(-2000));
+  // Up, and its Rust half answers: /api/health as the service's own check asks it, without an account.
+  for (let i = 0; i < 300 && by('GET', '/api/health') !== 'rust'; i++) { await fetch(`${DIARY_BASE}/api/health`, { headers: diary.serviceHeaders() }).then((r) => r.text(), () => {}); assert.equal(service.exitCode, null, out.slice(-2000)); await sleep(100); }
+  assert.equal(by('GET', '/api/health'), 'rust', [...new Set(out.split('\n'))].join('\n').slice(-2000));
   const now = () => { const d = new Date(), off = -d.getTimezoneOffset(), two = (n) => String(n).padStart(2, '0'); const time = new Date(d.getTime() + off * 60_000).toISOString().slice(0, 19); return { entryDay: time.slice(0, 10), entryTime: `${time}${off < 0 ? '-' : '+'}${two(Math.floor(Math.abs(off) / 60))}:${two(Math.abs(off) % 60)}` }; };
   return { dir, workspace, model, diary, ask, get, by, now, base: DIARY_BASE, out: () => out };
 }
@@ -100,8 +99,9 @@ for (const index of [true, false]) test(`the Diary talk, from the app to the fil
   const day = await get(`/api/day?month=${month}`);
   for (const [n, text] of texts.entries()) { assert.equal(day.body.log.split(`**Me:** ${text}\n\n**Assistant:** ${n < 2 ? NOTE : ''}\n\n<!-- xid:${ids[n]} -->`).length, 2, day.body.log); }
   assert.equal(day.body.log.includes(ANSWER), false);
-  const own = await diary.diaryFetchJson(`${DIARY_BASE}/api/file`, { method: 'POST', body: JSON.stringify({ path: (await get('/api/files')).body.files.map((f) => f.path || f).find((p) => String(p).includes(', ')) }) });
-  assert.ok(own.ok && day.body.log.includes((own.body.text ?? own.body.content).trim()), 'both halves read the same file');
+  const d = new Date(`${entryDay}T12:00:00Z`); const monthName = d.toLocaleString('en-US', { month: 'long', timeZone: 'UTC' });
+  const own = await diary.diaryFetchJson(`${DIARY_BASE}/api/file`, { method: 'POST', body: JSON.stringify({ path: `Entries/${d.getUTCFullYear()}/${monthName}/${monthName} ${d.getUTCDate()}, ${d.getUTCFullYear()}.md` }) });
+  assert.ok(own.ok && day.body.log.includes(own.body.content.trim()), `the page reads the file as it is\n${JSON.stringify(own.body)}\n${day.body.log}`);
 
   // An edit is the Rust half's write; the answer asked for again is given the words as they stand now.
   const hash = (await ask({ entryDay, read: true })).refused.body.exchanges.find((e) => e.id === ids[2]).words.hash;

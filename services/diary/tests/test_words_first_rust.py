@@ -2,6 +2,7 @@
 process, one writer per tenant), DIARY_RUST_INDEX=on and DIARY_RUST_ANSWER=on. Made-up accounts and days, a made-up model."""
 import json
 import threading
+import time
 import uuid
 from datetime import datetime, timezone
 
@@ -95,3 +96,49 @@ def test_words_answer_and_note_of_a_writer_account_with_every_live_switch(engine
     assert [text.count(f"at once {i}") for i in range(6)] == [1] * 6, said
     assert [text.count(f"appended {i}") for i in range(3)] == [1 if told[f"append {i}"].status_code == 200 else 0 for i in range(3)], said
     assert st.journal.pending_count() == 0 and not tenant_writer.denials
+
+
+@needs_server
+@needs_cw
+def test_a_message_during_index_work_is_saved_at_once_with_every_live_switch(engine, model, writers, monkeypatch):  # noqa: F811
+    """A slow engine makes the vectors: after a message, and after an edit that the Rust process wrote (the account
+    recovers then, and its index run is due). The next message never waits behind it."""
+    client, start, _ = writers
+    monkeypatch.setenv("DIARY_RUST_ANSWER", "on")
+    monkeypatch.setenv("DIARY_RUST_INDEX", "on")
+    monkeypatch.setattr(appmod, "_reindex_dirty", REAL_REINDEX_DIRTY)
+    monkeypatch.setattr(appmod, "INDEX_LATER_S", (0.0, 0.2, 0.2, 0.2))
+    start()
+    assert request(client, DAILY, "GET", "/api/entries/words", b"").json() == {"words_first": 1}
+    day = datetime.now().astimezone().date()
+
+    def words(text):
+        xid, began = str(uuid.uuid4()), time.monotonic()
+        r = request(client, DAILY, "POST", "/api/entries/words", {
+            "id": xid, "text": text, "entryTime": datetime.now(timezone.utc).astimezone().isoformat(), "entryDay": day.isoformat()})
+        assert r.status_code == 200 and r.json()["queued"] is False, r.text
+        return xid, r.json()["hash"], time.monotonic() - began
+
+    def until(done, seconds=30):
+        end = time.monotonic() + seconds
+        while not done():
+            assert time.monotonic() < end, "waited too long"
+            time.sleep(0.02)
+
+    def state():
+        return next(s for s in appmod._tenant_states.values() if getattr(s, "tenant_id", None) == DAILY)
+    model.slow = 5.0
+    xid, base, _ = words("the first of them")
+    until(lambda: model.embedded)
+    assert words("sent while the engine works")[2] < 3
+    model.embedded.clear()
+    r = request(client, DAILY, "POST", "/api/entries/edit", {"xid": xid, "me": "the first, corrected", "assistant": "", "month": day.isoformat()[:7], "base_hash": base})
+    assert r.status_code == 200, r.text
+    assert request(client, DAILY, "GET", "/api/day", b"").status_code == 200
+    until(lambda: model.embedded)
+    assert words("sent while the account recovers")[2] < 3
+    model.slow = 0.0
+    until(lambda: not getattr(state(), "words_waiting", False) and not getattr(state(), "reindex_running", False) and state().journal.dirty_documents() == [])
+    bodies = [r[0] for r in state().retrieval._conn.execute("SELECT body FROM chunks")]
+    for text, times in (("the first, corrected", 1), ("the first of them", 0), ("sent while the engine works", 1), ("sent while the account recovers", 1)):
+        assert sum(text in b for b in bodies) == times, (text, bodies)

@@ -32,6 +32,7 @@ class Model:
     def __init__(self):
         self.answer, self.note = ANSWER, NOTE
         self.asked, self.gone, self.pause = [], threading.Event(), None
+        self.embedded, self.slow = [], 0.0  # texts sent for vectors; how long each request takes
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -53,6 +54,8 @@ class Model:
                 body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)))
                 if self.path.endswith("/embeddings"):
                     texts = body["input"] if isinstance(body["input"], list) else [body["input"]]
+                    outer.embedded.extend(texts)
+                    time.sleep(outer.slow)
                     return self._json({"data": [{"index": i, "embedding": [b / 255 for b in hashlib.sha256(t.encode()).digest()] * 2}
                                                 for i, t in enumerate(texts)]})
                 summary = body["messages"][-1]["content"].startswith("A person wrote in their diary, and")
@@ -681,6 +684,157 @@ def test_the_evening_before_is_held_against_its_own_file(diary, model):
     assert "answer to" not in diary.file() and "kept words" not in diary.file()
 
 
+def indexed(diary):
+    """What the search has of the Diary."""
+    return "\n".join(r[0] for r in diary.st.retrieval._conn.execute("SELECT body FROM chunks"))
+
+
+@pytest.mark.parametrize("how", ["stopped", "failed", "never asked", "no note"])
+def test_words_that_get_no_answer_or_note_are_found_by_the_search(diary, model, monkeypatch, how):
+    """Stop as the last message of the day: nothing else comes, and the words are indexed all the same."""
+    monkeypatch.setattr(appmod, "INDEX_LATER_S", (0.3, 0.1, 0.1, 0.1))
+    text = "The synthetic lamp by the door is lit."
+    xid, r = diary.words(text)
+    assert r.status_code == 200
+    assert diary.path() in diary.st.journal.dirty_documents() or text in indexed(diary), "noted down, or done already"
+    if how == "stopped":
+        model.pause = 0.05
+        with diary.client.stream("POST", "/api/entries/answer", json=diary.body("text", text, xid)) as r:
+            next(r.iter_raw())
+    elif how == "failed":
+        model.answer = 500
+        diary.answer(text, xid)
+    elif how == "no note":
+        model.note = 500
+        diary.answer(text, xid)
+        assert diary.summary(xid).status_code == 502
+    until(lambda: diary.st.journal.dirty_documents() == [] and not diary.st.words_waiting)
+    assert indexed(diary).count(text) == 1
+
+
+def test_the_first_message_of_a_new_diary_is_answered_while_its_index_waits(diary, model, monkeypatch):
+    """Nothing older is there to be searched, and the message itself goes to the model whole. An older entry that waits
+    is another matter: then an answer without it would be a wrong one."""
+    monkeypatch.setattr(appmod, "_reindex_dirty", lambda st, **k: None)
+    xid, _ = diary.words("the very first words")
+    until(lambda: diary.st.journal.dirty_documents() == [diary.path()])
+    assert [e["reply"] for e in diary.answer("the very first words", xid) if e["type"] == "diary"] == [ANSWER]
+    diary.st.journal.mark_dirty("Entries/2030/May/May 4, 2030.md")
+    assert [e["code"] for e in diary.answer("the very first words", xid) if e["type"] == "error"] == ["contextUnavailable"]
+
+
+def test_words_are_indexed_after_a_restart_and_when_the_engine_is_back(diary, model, monkeypatch):
+    monkeypatch.setattr(appmod, "INDEX_LATER_S", (0.05, 0.05, 0.05, 0.05))
+    real, tries = appmod._reindex_dirty, []
+
+    def away(st, **k):
+        tries.append(1)
+        if len(tries) < 3:
+            raise RuntimeError("no engine")
+        real(st)
+    with monkeypatch.context() as m:
+        m.setattr(appmod, "_reindex_dirty", away)
+        diary.words("found at the third try")
+        until(lambda: len(tries) == 3 and not diary.st.words_waiting)
+    assert "found at the third try" in indexed(diary)
+    # Killed before any of it: the note that it is to be done is in the journal, and the next start reads it.
+    with monkeypatch.context() as m:
+        m.setattr(appmod, "_index_later", lambda st: None)
+        diary.words("before the restart")
+    assert "before the restart" not in indexed(diary) and diary.st.journal.dirty_documents() == [diary.path()]
+    diary.st.recovered = False
+    diary.st.__dict__.setdefault("reindex_lock", threading.Lock())
+    assert diary.month().count("before the restart") == 1
+    until(lambda: "before the restart" in indexed(diary))
+
+
+def test_words_are_saved_at_once_while_the_engine_makes_vectors(diary, model, monkeypatch):
+    monkeypatch.setattr(appmod, "INDEX_LATER_S", (0.0, 0.1, 0.1, 0.1))
+    model.slow = 4.0
+    diary.words("the first")
+    until(lambda: model.embedded)  # the index run is waiting for the engine now
+    began = time.monotonic()
+    _, r = diary.words("the second")
+    assert r.status_code == 200 and time.monotonic() - began < 1.5
+    model.slow = 0.0
+    until(lambda: not diary.st.words_waiting, 15)
+    assert "the first" in indexed(diary) and "the second" in indexed(diary)
+
+
+def test_the_first_word_does_not_wait_for_the_index_and_all_is_found_afterwards(diary, model, monkeypatch):
+    monkeypatch.setattr(appmod, "INDEX_LATER_S", (0.2, 0.1, 0.1, 0.1))
+    kept, _ = diary.words("the lamp by the door")
+    gone, _ = diary.words("nobody shall find this")
+    until(lambda: not diary.st.words_waiting)
+    assert "nobody shall find this" in indexed(diary)
+    rewrite(diary, without(gone))
+    diary.st.journal.mark_dirty(diary.path())
+    xid, _ = diary.words("the words of now")
+    model.embedded.clear()
+    seen = {}
+
+    def answer(body):
+        seen["embedded"], seen["index"] = list(model.embedded), indexed(diary)
+        time.sleep(0.8)  # the index run is due now, and waits for the answer
+        seen["meanwhile"] = list(model.embedded)
+        return ANSWER
+    model.answer = answer
+    assert [e["reply"] for e in diary.answer("the words of now", xid) if e["type"] == "diary"] == [ANSWER]
+    question = [t for t in seen["embedded"] if "the words of now" in t]
+    assert len(seen["embedded"]) == len(question) <= 1 and seen["meanwhile"] == seen["embedded"], "only the question itself is looked for"
+    assert "nobody shall find this" not in seen["index"] and "the lamp by the door" in seen["index"]
+    assert diary.summary(xid).status_code == 200
+    until(lambda: not diary.st.words_waiting and diary.st.journal.dirty_documents() == [])
+    until(lambda: NOTE in indexed(diary))
+    rows = diary.st.retrieval._conn.execute("SELECT body FROM chunks").fetchall()
+    assert [sum(t in r[0] for r in rows) for t in ("the lamp by the door", "the words of now", "nobody shall find this")] == [1, 1, 0]
+    assert len(model.embedded) == len(set(model.embedded)), "no text was sent twice"
+
+
+def test_a_diary_that_was_never_indexed_is_indexed_before_its_first_answer(diary, model, monkeypatch):
+    """An old Diary just brought in: an answer that could not search it would be refused."""
+    monkeypatch.setattr(appmod, "_index_later", lambda st: None)
+    evening = datetime.now().astimezone() - timedelta(days=3)
+    assert diary.client.post("/api/entries/words", json={"id": str(uuid.uuid4()), "text": "three days ago", "entryTime": evening.isoformat(),
+                                                         "entryDay": evening.date().isoformat()}).status_code == 200
+    xid, _ = diary.words("today")
+    assert [e["reply"] for e in diary.answer("today", xid) if e["type"] == "diary"] == [ANSWER]
+    assert "three days ago" in indexed(diary)
+
+
+def test_an_index_run_after_a_restart_is_kept_aside_too(diary, monkeypatch):
+    """Whoever wrote words lately, or whose Diary recovers, never meets an index run that holds the lock."""
+    asked = []
+    monkeypatch.setattr(appmod.rust_index, "reindex_dirty", lambda st, uid: asked.append(uid) or True)
+    monkeypatch.setattr(appmod, "_talking", set())
+    diary.client.get("/api/day")
+    st = diary.st
+    assert not appmod._index_aside(st)
+    diary.words("hello")
+    assert diary.st is st
+    monkeypatch.setattr(appmod, "_talking", set())  # the service was started again
+    assert appmod._index_aside(st) and asked == []
+    st.journal._conn.execute("UPDATE journal SET created_at = '2001-01-01T00:00:00'")
+    st.journal._conn.commit()
+    monkeypatch.setattr(appmod, "_talking", set())
+    assert not appmod._index_aside(st), "a week after the last words the old way is back"
+
+
+def test_asking_for_words_writes_nothing(diary, monkeypatch):
+    def ask(xid):
+        r = diary.client.post("/api/entries/words", json={"ask": True, "id": xid, "entryTime": datetime.now(timezone.utc).astimezone().isoformat()})
+        return r.status_code, r.json().get("code") or r.json().get("queued")
+    assert ask(str(uuid.uuid4())) == (410, "entryGone") and diary.st.journal.pending_count() == 0
+    xid, _ = diary.words("here")
+    kept = diary.file()
+    assert ask(xid) == (200, False)
+    with monkeypatch.context() as m:
+        m.setattr(diary.st.store.backend, "get_text", lambda *a: (_ for _ in ()).throw(OSError("away")))
+        assert ask(xid) == (503, "storageAway")
+    rewrite(diary, without(xid))
+    assert ask(xid) == (410, "entryGone") and "here" not in diary.file() and "here" in kept
+
+
 @pytest.mark.parametrize("said", ["skip", "SKIP", "[LOG: skip] ok", "None.", "ok", "No.", "**Skip**", "n/a", "(nothing)", "[LOG: skip]\nIt was a good day for him, and a long one."])
 def test_a_word_that_is_no_note_is_refused_however_short_the_answer(diary, model, said):
     xid, _ = diary.words("the words")
@@ -775,6 +929,7 @@ def test_a_caller_that_leaves_ends_the_model_call(diary, model):
         seen.append(event)
         if len([e for e in seen if e["type"] == "delta"]) > 3:
             raise CallerLeft()
+    appmod._reindex_dirty(diary.st)
     with pytest.raises(CallerLeft):
         appmod._companion_answer(diary.st, "stop me", [], "legacy", datetime.now().date(), "", emit, None, talk=True)
     assert model.gone.wait(5), "the model server's connection was closed"

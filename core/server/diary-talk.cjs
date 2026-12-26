@@ -27,6 +27,7 @@ const HISTORY_TURNS = 8;
 // new day is filled up with that evening's, to HISTORY_TURNS in all. Fixed here; nothing in a request changes either.
 const EVENING_MS = 3 * 60 * 60_000;
 const RECENT_DAYS = 7;
+const ASK_MS = 3000;
 // After the last gap a note is tried once a day at most, and only when something opens its day.
 const NOTE_LATER_MS = 24 * 60 * 60_000;
 // The account is busy (another write, for as long as the service waits): the words are tried again here, with the same id.
@@ -309,6 +310,21 @@ function createDiaryTalk({ now = Date.now, setTimer = setTimeout, gaps = NOTE_GA
       else if (again && gaps[row.summary.tries - 1] !== undefined) wait(dir, file, call, ms);
     }
   }
+  /** Words that waited for the storage: do they stand in the Diary by now, or has he deleted them since? Asked only, nothing
+   *  is written there. No answer in a moment: the record stays as it is. */
+  async function askWaiting(dir, row, call) {
+    const file = fileOf(dir, row.day, row.id);
+    let status = 0;
+    try { const r = await call('/api/entries/words', { ask: true, id: row.id, entryDay: row.day, entryTime: row.entryTime }, { signal: AbortSignal.timeout(ASK_MS) }); status = r.status; await r.body?.cancel?.(); } catch { /* not known */ }
+    if (live.has(file) || ![200, 410].includes(status)) return row;
+    const now = readRow(file);
+    if (now?.words?.state !== 'queued') return now || row;
+    now.words = { state: 'saved', ...(status === 410 ? { code: 'entryGone' } : {}) };
+    if (status === 410 && now.answer.state === 'complete') now.summary = { state: 'gone', code: 'entryGone' };
+    atomicJson(file, now);
+    return now;
+  }
+
   /** A day was opened: its missing notes, behind the answer to the page. */
   async function opened(dir, among, call) {
     if (making.has(dir)) return;
@@ -346,7 +362,7 @@ function createDiaryTalk({ now = Date.now, setTimer = setTimeout, gaps = NOTE_GA
       if (!on) throw refusal(409, 'off', 'The Diary talk is switched off; nothing was saved.');
       if (body.read === true) {
         if (!validDay(body.entryDay)) throw refusal(400, 'invalid', 'entryDay must be a day.');
-        const dayOf = recordsOf(dir, body.entryDay);
+        const dayOf = await Promise.all(recordsOf(dir, body.entryDay).map((row) => (row.save === SAVE && ID.test(row.id) && row.day === body.entryDay && row.words?.state === 'queued' && !live.has(fileOf(dir, row.day, row.id)) ? askWaiting(dir, row, call) : row)));
         json(res, 200, { exchanges: dayOf.map((row) => (row.state === 'running' && !live.has(fileOf(dir, body.entryDay, row.id)) && !runs(dir, `${body.entryDay}/${row.id}.json`) ? { ...row, state: 'uncertain' } : row)) });
         void opened(dir, dayOf.filter((row) => row.save === SAVE && ID.test(row.id) && row.day === body.entryDay), call).catch((e) => log(`[diary] missing summaries could not be made (${e?.code || e?.name || 'error'})`));
         return undefined;

@@ -34,6 +34,7 @@ import shutil
 import secrets
 import sqlite3
 import threading
+from contextvars import ContextVar
 import time
 from collections import OrderedDict
 from contextlib import asynccontextmanager
@@ -70,7 +71,7 @@ from . import journal as journal_mod
 from .llm import (DEFAULT_MAX_ANSWER_TOKENS, DEFAULT_MAX_REASONING_TOKENS, EMPTY_ANSWER_TEXT, LENGTH_CAP_TEXT, EmptyAnswerError, EngineUnreachable, LengthCapError, LLMClient, LLMError, ModelNotServed, one_listing_per_check,
                   strip_reasoning, with_shortened_note)
 from .pipeline import LoggingPipeline
-from .retrieval import Retriever, SEARCH_UNAVAILABLE_TEXT, SearchUnavailable
+from .retrieval import OPEN_DOCUMENT, Retriever, SEARCH_UNAVAILABLE_TEXT, SearchUnavailable
 from . import retrieval as retrieval_mod
 from .retrieval_trace import RetrievalTrace, attach as attach_trace, trace_requested
 from . import embedding as embedding_mod
@@ -609,6 +610,7 @@ def _reindex_recovered(st: "AppState") -> None:
             if _store_gone(st):
                 return
             try:
+                _INDEX_ASIDE.set(True)  # this thread's own: a person's words must not wait behind it
                 _reindex_dirty(st)
             except Exception as exc:  # noqa: BLE001: the documents stay dirty for the next pass
                 log.warning("recovery reindex pending: %s", exc)
@@ -1319,14 +1321,15 @@ def _run_exchange(st: AppState, message: str, session_id: str, tenant_id: str = 
     return attach_trace(result, trace)
 
 
-def _reindex_dirty(st: AppState) -> None:
+def _reindex_dirty(st: AppState, engine: bool = True) -> None:
     """Re-index the dirty documents. Each one is embedded WITHOUT the store write lock (the embedding
     model may be busy for minutes) and applied under it only if the document still holds the text
     that was embedded, as _reindex_today does (noevia-services#256). A document that changed
     meanwhile stays dirty: the write that changed it marked it, and its own re-index applies it.
     A first pass applies the documents that need no new embedding (their chunks are all indexed
     already), so one document waiting on the engine does not keep the others out of search. A pass
-    stops when the state is closed or its tenant deleted."""
+    stops when the state is closed or its tenant deleted. Without `engine` nothing is embedded: what no longer stands
+    in the documents leaves the index, what is new stays marked for a later pass."""
     with st.store._write_lock:
         from .workspace_import import drain_index_outbox
         drain_index_outbox(st.store.backend, st.journal)
@@ -1334,14 +1337,14 @@ def _reindex_dirty(st: AppState) -> None:
         # process under these same locks; anything short of its complete reply re-indexes here.
         # Not for an account that talks with its Diary: there the lock would be held while the engine makes the
         # vectors, and the person's next words would wait behind it. The loop below embeds without the lock.
-        if (getattr(st, "tenant_id", None) or "").lower() not in _talking and rust_index.reindex_dirty(st, getattr(st, "tenant_id", None)):
+        if engine and not _index_aside(st) and rust_index.reindex_dirty(st, getattr(st, "tenant_id", None)):
             return
         documents = st.journal.dirty_documents()
         # R9 (DIARY_RUST_INDEX=shadow; off by default: None): the Rust process's plans for these
         # documents, compared with the plan Python applies.
         shadow = rust_index.shadow(st, getattr(st, "tenant_id", None), documents)
     needs_engine = []
-    for embed, batch in ((False, documents), (True, needs_engine)):
+    for embed, batch in ((False, documents), (True, needs_engine)) if engine else (("later", documents),):
         for document in batch:
             if _store_gone(st):
                 return
@@ -1566,11 +1569,71 @@ def _talk_fields(body, text_key: str):
 # Accounts that talk with their Diary (this process). Their index work never holds the writer lock while it waits for
 # the model engine: the person's words go first (_reindex_dirty).
 _talking: set = set()
+_INDEX_ASIDE: ContextVar[bool] = ContextVar("index_aside", default=False)
+
+
+def _index_aside(st: AppState) -> bool:
+    """Whether this index run is Python's own, which holds the writer lock only while it writes."""
+    uid = (getattr(st, "tenant_id", None) or "").lower()
+    if uid not in _talking and not _INDEX_ASIDE.get():
+        recent = getattr(st.journal, "has_recent_words", None)
+        if recent is None or recent() is not True:
+            return False
+        _talking.add(uid)
+    return True
+
+
+def _talks(request: Request) -> None:
+    _talking.add((request.headers.get("X-Cowork-User-ID", "") or os.environ.get("DIARY_LEGACY_USER_ID", "")).lower())
 
 
 def _talk_state(request: Request, **kw) -> AppState:
-    _talking.add((request.headers.get("X-Cowork-User-ID", "") or os.environ.get("DIARY_LEGACY_USER_ID", "")).lower())
+    _talks(request)
     return _tenant_state(request, **kw)
+
+
+# When the index is brought up to date after words were saved: never before or during an answer, whose first word would
+# wait for the engine; also when no answer comes (it failed, Stop), and again while the engine makes no vectors.
+INDEX_LATER_S = (20.0, 60.0, 600.0, 3600.0)
+_later_lock = threading.Lock()
+
+
+def _index_later(st: AppState) -> None:
+    with _later_lock:
+        st.words_again = True
+        if getattr(st, "words_waiting", False):
+            return
+        st.words_waiting = True
+    threading.Thread(target=_index_words, args=(st,), name="words-index", daemon=True).start()
+
+
+def _index_words(st: AppState) -> None:
+    """The dirty documents of an account, aside from any request; one thread per account. What is still dirty when it
+    gives up is done with the next message, or after a restart (_recover_state)."""
+    tries = 0
+    while True:
+        time.sleep(INDEX_LATER_S[tries])
+        while getattr(st, "talk_answers", 0) > 0 and not _store_gone(st):
+            time.sleep(0.2)
+        tries += 1
+        with _later_lock:
+            if st.words_again:
+                st.words_again, tries = False, 1  # newer words: their tries begin anew
+        gone, left = False, False
+        try:
+            gone = _store_gone(st)
+            if not gone and st.journal.dirty_documents():
+                _reindex_dirty(st)
+                left = bool(st.journal.dirty_documents())
+        except Exception as exc:  # noqa: BLE001 - they stay dirty for the next pass
+            log.warning("index run after saved words pending: %s", type(exc).__name__)
+            left = True
+        with _later_lock:
+            if st.words_again and not gone:
+                tries = 0
+            elif gone or not left or tries >= len(INDEX_LATER_S):
+                st.words_waiting = False
+                return
 
 
 def _talk_busy() -> JSONResponse:
@@ -1584,20 +1647,32 @@ def api_entries_words_known(request: Request) -> JSONResponse:
     /api/health, which the Rust process may answer; an older service has no such address (404 or 405)."""
     if not check_auth(request):
         return JSONResponse({"error": "unauthorized"}, status_code=401)
+    _talks(request)
     return JSONResponse({"words_first": 1})
 
 
 @app.post("/api/entries/words")
 def api_entries_words(body: dict, request: Request) -> JSONResponse:
-    """The person's message into the day's file, exactly as written, with no answer yet."""
+    """The person's message into the day's file, exactly as written, with no answer yet. With `ask` nothing is written:
+    does the entry stand in the Diary (200), wait for the storage (202), or is it gone (410)?"""
     if not check_auth(request):
         return JSONResponse({"error": "unauthorized"}, status_code=401)
-    fields = _talk_fields(body, "text")
+    ask = body.get("ask") is True
+    fields = _talk_fields({**body, "text": "?"} if ask else body, "text")
     if isinstance(fields, JSONResponse):
         return fields
     xid, text, now, day = fields
     try:
         st = _talk_state(request)
+        if ask:
+            if st.store.is_waiting(xid):
+                return JSONResponse({"ok": True, "xid": xid, "queued": True, "day": day.isoformat()}, status_code=202)
+            standing = st.store.words_now([xid], day)
+            if xid not in standing:
+                return _talk_refusal(503, "storageAway", "The Diary's storage cannot be read.")
+            if standing[xid] is None:
+                return _talk_refusal(410, "entryGone", "The entry is no longer in the Diary.")
+            return JSONResponse({"ok": True, "xid": xid, "queued": False, "day": day.isoformat()})
         saved = st.store.save_words(xid, day, text, now=now)
     except tenant_writer.WriterBusy:
         return _talk_busy()
@@ -1606,6 +1681,7 @@ def api_entries_words(body: dict, request: Request) -> JSONResponse:
         return _talk_refusal(503, "storageAway", "The Diary's storage did not take the words; nothing was saved.")
     if saved is None:
         return _talk_refusal(410, "entryGone", "The entry was written before and is no longer in the Diary.")
+    _index_later(st)
     return JSONResponse({"ok": True, "xid": xid, **saved},
                         status_code=202 if saved["queued"] else 200)
 
@@ -1636,6 +1712,15 @@ async def api_entries_answer(request: Request):
     left = threading.Event()
 
     def work(emit):
+        with _later_lock:
+            st.talk_answers = getattr(st, "talk_answers", 0) + 1
+        try:
+            return answer(emit)
+        finally:
+            with _later_lock:
+                st.talk_answers -= 1
+
+    def answer(emit):
         def told(event):
             if left.is_set():
                 raise CallerLeft()
@@ -1644,7 +1729,13 @@ async def api_entries_answer(request: Request):
         told({"type": "status", "text": "Reading diary entries and memory…"})
         try:
             _recover_state(st)
-            _reindex_dirty(st)
+            # The model first: what is new is indexed afterwards (_index_later), and today's text goes along whole. What
+            # was deleted or changed must not be found any more, and that takes no engine. Only a Diary with older
+            # entries that was never indexed at all has to wait: without a search there would be no answer.
+            today = st.store.document_path(day)
+            _reindex_dirty(st, engine=not st.retrieval.indexed_once() and any(d != today for d in st.journal.dirty_documents()))
+            if st.journal.dirty_documents():
+                _index_later(st)
         except tenant_writer.WriterBusy:
             if getattr(st, "recovered", True) is not True:
                 raise
@@ -1668,10 +1759,12 @@ async def api_entries_answer(request: Request):
                                        for m in ({"role": "user", "content": now.get(t["id"]) or t["user"]},
                                                  {"role": "assistant", "content": t["assistant"]})])
         own = OWN_SYSTEM_PROMPT.set(st.talk_prompt)
+        held = OPEN_DOCUMENT.set(st.store.document_path(day))
         try:
             visible, truncated, _, _ = _companion_answer(st, (corrected or text).strip(), history, tenant_id, day, extra, told, None, talk=True)
         finally:
             OWN_SYSTEM_PROMPT.reset(own)
+            OPEN_DOCUMENT.reset(held)
         return {"reply": visible, "truncated": truncated, **({"words": corrected} if corrected else {})}
 
     return exchange_stream(work, on_closed=left.set)
@@ -1707,7 +1800,7 @@ def api_entries_summary(body: dict, request: Request) -> JSONResponse:
     except Exception as exc:  # noqa: BLE001 - the model, its deadline, or an unusable note
         log.error("summary not made: %s", describe_failure(exc))
         return _talk_refusal(502, "summaryFailed", "No summary could be made.")
-    threading.Thread(target=_reindex_today, args=(st, day), daemon=True).start()
+    _index_later(st)
     return JSONResponse({"ok": True, "xid": xid, "day": day.isoformat(), "text": place["assistant"],
                          "hash": place["hash"], "edited": base_hash is not None and place["before"] != base_hash})
 
@@ -1746,6 +1839,7 @@ def api_entries_edit(req: EditEntryRequest, request: Request) -> JSONResponse:
     except Exception as exc:  # noqa: BLE001 — persistent write conflict etc.
         log.exception("entry edit failed")
         return JSONResponse({"error": "edit failed"}, status_code=502)
+    _INDEX_ASIDE.set(True)
     _reindex_dirty(st)
     return JSONResponse({"ok": True, "document": path, "day": day_iso, "hash": new_hash})
 
@@ -2494,9 +2588,9 @@ WRITE_ENTRY_POINTS = {
     ("POST", "/api/entries/append"): "forwarded; store (log_exchange), _reindex_today thread",
     ("POST", "/api/entries/edit"): "forwarded; store (edit_exchange, _reindex_dirty)",
     ("POST", "/v1/chat/completions"): "store (log_exchange, maintain_index), _reindex_today thread",
-    ("POST", "/api/entries/words"): "store (save_words)",
-    ("POST", "/api/entries/answer"): "store (_reindex_dirty only; the answer writes nothing)",
-    ("POST", "/api/entries/summary"): "store (add_summary), _reindex_today thread",
+    ("POST", "/api/entries/words"): "store (save_words), _index_words thread",
+    ("POST", "/api/entries/answer"): "store (_reindex_dirty without the engine; the answer writes nothing), _index_words thread",
+    ("POST", "/api/entries/summary"): "store (add_summary), _index_words thread",
     ("POST", "/api/workspace-ops"): "store + migration",
     ("POST", "/api/workspace-trash"): "store + migration",
     ("POST", "/api/workspace-import"): "store + migration; outbox drain under store",
@@ -2518,6 +2612,7 @@ READ_ENTRY_POINTS = {
 # "module:target" of every threading.Thread / threading.Timer in agent/*.py.
 BACKGROUND_ENTRY_POINTS = {
     "app:_reindex_today": "store",
+    "app:_index_words": "store (_reindex_dirty: drain and apply under it, embedding without it)",
     "app:_reindex_recovered": "store (_reindex_dirty: drain and apply under it, embedding without it)",
     "app:_model_startup_check": "no tenant writes (model listing)",
     "app:_start_embedding": "starts EmbeddingMigration: hold per index file",

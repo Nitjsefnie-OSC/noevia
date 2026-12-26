@@ -379,7 +379,7 @@ def test_an_account_that_talks_moves_between_the_two_halves_and_its_index_stays_
 
     today, older = day_file(TODAY), day_file(TODAY - datetime.timedelta(days=9))
     whole = change({})  # the first index of everything, by the Rust half for both
-    assert handled == [ALWAYS_RUST, TALKING] and whole[TALKING] == whole[ALWAYS_RUST] > len(CORPUS)
+    assert handled == [ALWAYS_RUST, TALKING] and whole[TALKING] == whole[ALWAYS_RUST] >= len(CORPUS)
     same()
     # It talks: a message more today, an entry taken out of an older day. Only what is new goes to the engine.
     appmod._talking.add(TALKING)

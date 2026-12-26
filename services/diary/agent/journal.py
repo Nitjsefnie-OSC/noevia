@@ -30,7 +30,7 @@ def synchronized(fn):
     return call
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import List, Optional
 
@@ -185,6 +185,13 @@ class Journal:
             if payload.get("xid") == xid:
                 return payload.get("day")
         return None
+
+    @synchronized
+    def has_recent_words(self, days: int = 7) -> bool:
+        """Whether messages were saved words first here lately (the account talks with its Diary)."""
+        since = (datetime.now() - timedelta(days=days)).isoformat(timespec="seconds")
+        return self._conn.execute("SELECT 1 FROM journal WHERE kind='exchange' AND created_at > ? AND payload LIKE '%\"words_only\": true%' LIMIT 1",
+                                  (since,)).fetchone() is not None
 
     @synchronized
     def exchange_state(self, xid: str) -> Optional[str]:

@@ -432,6 +432,7 @@ test('an evening goes on after midnight: its last messages, at most eight in all
   // On an older day on purpose: that day's own talk and nothing else.
   assert.deepEqual(ids(await say(13, DAY, `${NEXT}T00:22:00`)), [2, 3, 4, 5, 6, 7, 8, 9]);
   assert.deepEqual(ids(await say(14, '2030-05-03', `${NEXT}T00:23:00`)), []);
+  await say(20, '2030-04-30', '2030-04-30T23:50:00'); assert.ok(!ids(await say(21, '2030-05-01', `${NEXT}T00:23:30`)).includes(20), 'nor the evening before that day');
   // Nothing in the request stretches it, and nothing of the evening is written down for the new day.
   const wide = await say(15, NEXT, `${NEXT}T00:24:00`, { history: [{ role: 'user', content: 'x' }], talk: [{ id: uuid(1), user: 'x', assistant: 'y' }], turns: 99, evening: 1e9 });
   assert.equal(wide.length, 8);
@@ -457,7 +458,20 @@ test('follow looks only: it joins what runs, gives back what is finished, and ne
   const calls = a.svc.calls.length; assert.deepEqual([shape(await follow()), a.svc.calls.length, a.rows()[0].answer.state], [idle, calls, 'stopped'], 'he stopped it: nobody makes it again by listening');
   a.svc.summary = () => json({}, 502); await a.done({}); const more = a.svc.calls.length;
   assert.deepEqual([shape(await follow()), a.svc.calls.length], [['saved:words', 'answer', 'answered', 'done'], more], 'the missing summary is not made by it either');
+  const n = a.svc.asked('answer'); await a.done({}); assert.deepEqual([a.svc.asked('answer') - n, a.svc.asked('summary')], [0, 2], 'sent again by him: only what is missing');
   a.svc.answer = () => json({}, 500); await a.done({ exchangeId: ID(2), message: 'fails' }); const last = a.svc.calls.length;
   assert.deepEqual([shape(await follow(2)), a.svc.calls.length], [idle, last]);
   assert.equal((await a.done({ follow: true, exchangeId: '../x' })).status, 400);
+});
+
+test('words that waited for the storage: the day says what became of them, and nothing is written for it', async (t) => {
+  const a = mk(t); a.svc.answer = () => json({}, 502); let state = null; const asked = [];
+  a.svc.words = (b) => { if (!b.ask) return json({ ok: true, xid: b.id, queued: true }, 202); asked.push(b); return state(); };
+  for (const n of [1, 2]) await a.done({ exchangeId: ID(n), message: `message ${n}` });
+  const read = async () => (await a.done({ read: true })).body.exchanges.map((e) => [e.words.state, e.words.code]);
+  for (const say of [() => json({ ok: true, queued: true }, 202), () => json({ code: 'storageAway' }, 503), () => { throw new Error('away'); }]) { state = say; assert.deepEqual(await read(), [['queued', undefined], ['queued', undefined]]); }
+  let n = 0; state = () => (n++ ? json({ code: 'entryGone' }, 410) : json({ ok: true, queued: false }));
+  assert.deepEqual(await read(), [['saved', undefined], ['saved', 'entryGone']]); const before = asked.length;
+  assert.deepEqual([await read(), asked.length, asked.some((b) => 'text' in b)], [[['saved', undefined], ['saved', 'entryGone']], before, false]);
+  assert.deepEqual(shape(await a.done({ exchangeId: ID(2), message: 'message 2' })), ['words_failed:entryGone', 'done']);
 });
