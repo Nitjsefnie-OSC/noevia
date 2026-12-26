@@ -331,14 +331,26 @@ impl Authenticator {
         }
     }
 
-    /// True when the server knows this request is served over HTTPS: from its own configured
-    /// origin, or from `X-Forwarded-Proto: https` when `TRUST_PROXY=true`. Never reads the
-    /// client-sent `Origin` header.
+    /// True when the server knows this request is served over HTTPS:
+    /// - If the request carries a non-empty `Origin` that matches one of the app's own trusted
+    ///   addresses (`current_origin`, `ADDITIONAL_TRUSTED_ORIGINS`, or stored `previous_origins`),
+    ///   that trusted address's scheme decides.
+    /// - Otherwise (absent or foreign `Origin`), the server's main configured origin decides, or
+    ///   `X-Forwarded-Proto: https` when `TRUST_PROXY=true`. A foreign `Origin` never decides.
     pub fn is_https(&self, r: &Reader<'_>, creds: &Creds) -> Result<bool, StoreError> {
         let configured = match self.current_origin(r)? {
             CurrentOrigin::Exact(o) => o,
             CurrentOrigin::Unset | CurrentOrigin::Ambiguous => String::new(),
         };
+        let supplied = creds.origin.as_deref().unwrap_or("");
+        if !supplied.is_empty() {
+            let is_trusted_own = (!configured.is_empty() && configured == supplied)
+                || self.config.additional_origins.iter().any(|o| o == supplied)
+                || previous_origins(r)?.iter().any(|o| o == supplied);
+            if is_trusted_own {
+                return Ok(supplied.to_ascii_lowercase().starts_with("https://"));
+            }
+        }
         if configured.to_ascii_lowercase().starts_with("https://") {
             return Ok(true);
         }
@@ -356,6 +368,21 @@ impl Authenticator {
             }
         }
         Ok(false)
+    }
+
+    /// Returns a description of any `http://` address among the app's own stored addresses
+    /// (`current_origin` or `previous_origins`), used to refuse `NOEVIA_OLD_COOKIE_NAMES=0`.
+    pub fn has_http_own_address(&self, r: &Reader<'_>) -> Result<Option<&'static str>, StoreError> {
+        let is_http = |s: &str| s.trim().to_ascii_lowercase().starts_with("http://");
+        if let CurrentOrigin::Exact(o) = self.current_origin(r)? {
+            if is_http(&o) {
+                return Ok(Some("public_origin"));
+            }
+        }
+        if previous_origins(r)?.iter().any(|o| is_http(o)) {
+            return Ok(Some("previous_origins"));
+        }
+        Ok(None)
     }
 
     /// Returns `Set-Cookie` headers to issue missing `__Host-` cookies for an active legacy
@@ -1203,7 +1230,7 @@ mod cookie_transition_tests {
             "GET",
             &format!("{LEGACY_SESSION_COOKIE}=old-sess; {LEGACY_CSRF_COOKIE}=old-csrf"),
             None,
-            Some("https://spoofed.example.test"),
+            Some("https://other.example.test"),
         );
         let h_set = http_store
             .read(|r| http_auth.transition_cookies(r, &hc, Some(&id), NOW))
@@ -1225,6 +1252,37 @@ mod cookie_transition_tests {
             .read(|r| proxy_auth.transition_cookies(r, &pc, Some(&id), NOW))
             .unwrap();
         assert_eq!(p_set.len(), 2, "{p_set:?}");
+
+        // Main address https:// with a second http:// address in ADDITIONAL_TRUSTED_ORIGINS and
+        // a third http:// address in stored previous_origins: trusted http Origin -> not Secure;
+        // foreign http Origin -> ignored (main https scheme wins).
+        let (_d4, multi_store) = make_store("https://noevia.example.test");
+        let mdb = Connection::open(server_store::db_path(_d4.path())).unwrap();
+        mdb.execute(
+            "INSERT INTO settings(key,value) VALUES('previous_origins','[\"http://192.0.2.11:8021\"]')",
+            [],
+        )
+        .unwrap();
+        let multi_auth = Authenticator::new(AuthConfig {
+            public_origin: "https://noevia.example.test".into(),
+            additional_origins: vec!["http://192.0.2.10:8021".into()],
+            legacy_token: String::new(),
+            legacy_compat: false,
+            trust_proxy: true,
+            native_client_auth_env: None,
+            origin_from_settings: true,
+            old_cookie_names: true,
+        });
+        let legacy_pair = format!("{LEGACY_SESSION_COOKIE}=old-sess; {LEGACY_CSRF_COOKIE}=old-csrf");
+        for http_own in ["http://192.0.2.10:8021", "http://192.0.2.11:8021"] {
+            let c = req("GET", &legacy_pair, None, Some(http_own));
+            assert!(!multi_store.read(|r| multi_auth.is_https(r, &c)).unwrap(), "{http_own}");
+            assert!(multi_store.read(|r| multi_auth.transition_cookies(r, &c, Some(&id), NOW)).unwrap().is_empty());
+        }
+        let foreign_http = req("GET", &legacy_pair, None, Some("http://other.example.test"));
+        assert!(multi_store.read(|r| multi_auth.is_https(r, &foreign_http)).unwrap());
+        assert_eq!(multi_store.read(|r| multi_auth.transition_cookies(r, &foreign_http, Some(&id), NOW)).unwrap().len(), 2);
+        assert_eq!(multi_store.read(|r| multi_auth.has_http_own_address(r)).unwrap(), Some("previous_origins"));
     }
 
     #[test]

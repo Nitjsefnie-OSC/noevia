@@ -5,6 +5,7 @@ export const NB_NO: Catalogue = {
 
   // --- account/projects/diary i18n (issue #285) ---
   'account.changedElsewhere': "Kontoen ble endret i en annen fane. Laster på nytt.",
+  'api.reloadForCsrf': "Last inn siden på nytt for å fortsette.",
   'account.signingInElsewhere': "Pålogging pågår i en annen fane. Prøv igjen om litt.",
   'projects.modeCodeTask': "Oppgave",
   'projects.view.saved': "Lagret",

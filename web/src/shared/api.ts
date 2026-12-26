@@ -35,14 +35,29 @@ import { API_MAJOR, hasApiMajorMismatch, hasApiMajorMismatchHeader, type SkillPi
 import { withPartialTurn } from './interrupted-reply';
 import { createProjectFileTextSearch, type ProjectFileTextSearch } from './sidebar-search';
 
+const CSRF_TOKEN_RE = /^[A-Za-z0-9_-]{43}$/;
+
 function readCookie(name: string): { present: boolean; value: string } {
-  const item = document.cookie.split(';').map((x) => x.trim()).find((x) => x.startsWith(`${name}=`));
-  if (!item) return { present: false, value: '' };
+  let found: string | null = null;
+  let count = 0;
+  for (const part of document.cookie.split(';')) {
+    const trimmed = part.trim();
+    if (!trimmed.startsWith(`${name}=`)) continue;
+    count += 1;
+    if (count > 1) return { present: true, value: '' };
+    found = trimmed.slice(name.length + 1);
+  }
+  if (count === 0 || found === null) return { present: false, value: '' };
+  let decoded: string;
   try {
-    return { present: true, value: decodeURIComponent(item.slice(name.length + 1)) };
+    decoded = decodeURIComponent(found);
   } catch {
     return { present: true, value: '' };
   }
+  if (decoded.length !== 43 || !CSRF_TOKEN_RE.test(decoded)) {
+    return { present: true, value: '' };
+  }
+  return { present: true, value: decoded };
 }
 
 export { setLegacyCsrfCookieAllowed };
@@ -55,7 +70,18 @@ export function csrfToken(): string {
   return readCookie(LEGACY_CSRF_COOKIE).value;
 }
 
-const RELOAD_FOR_CSRF_MESSAGE = 'Please reload the page to continue.';
+function isSignedOutWritePath(pathname: string): boolean {
+  return pathname.startsWith('/api/auth/login/')
+    || pathname.startsWith('/api/setup/')
+    || pathname === '/api/auth/invitations/accept'
+    || pathname === '/api/auth/recovery/complete'
+    || pathname === '/api/auth/device/code'
+    || pathname === '/api/auth/device/token';
+}
+
+function reloadForCsrfMessage(): string {
+  return t('api.reloadForCsrf');
+}
 function isInvalidCsrfError(status: number, message: unknown): boolean {
   return status === 403 && typeof message === 'string' && /invalid csrf token/i.test(message);
 }
@@ -85,7 +111,7 @@ export async function readApiJson<T>(response: Response): Promise<T> {
   try { body = await response.json(); } catch { /* empty */ }
   if (!response.ok) {
     const raw = (body as { error?: string } | null)?.error;
-    const message = isInvalidCsrfError(response.status, raw) ? RELOAD_FOR_CSRF_MESSAGE : (raw || `Request failed (${response.status})`);
+    const message = isInvalidCsrfError(response.status, raw) ? reloadForCsrfMessage() : (raw || `Request failed (${response.status})`);
     throw Object.assign(new Error(message), { status: response.status, ...(typeof (body as { code?: unknown } | null)?.code === 'string' ? { code: (body as { code: string }).code } : {}) });
   }
   return body as T;
@@ -99,11 +125,12 @@ export const postApiJson = (url: string, body?: unknown) =>
 async function settleWrite(r: Response, failure: string): Promise<void> {
   if (!r.ok && r.status === 403) {
     const raw = await r.text().catch(() => '');
+    const msg = reloadForCsrfMessage();
     try {
       const parsed = JSON.parse(raw) as { error?: unknown };
-      if (isInvalidCsrfError(r.status, parsed?.error)) throw new Error(RELOAD_FOR_CSRF_MESSAGE);
+      if (isInvalidCsrfError(r.status, parsed?.error)) throw new Error(msg);
     } catch (e) {
-      if (e instanceof Error && e.message === RELOAD_FOR_CSRF_MESSAGE) throw e;
+      if (e instanceof Error && e.message === msg) throw e;
     }
     throw new Error(failure);
   }
@@ -119,8 +146,12 @@ export async function apiFetch(input: RequestInfo | URL, init: RequestInit = {})
   if (accountChangedElsewhere()) throw new AccountChangedError();
   const headers = new Headers(init.headers);
   const method = (init.method || 'GET').toUpperCase();
-  const csrf = csrfToken();
-  if (csrf && !['GET', 'HEAD', 'OPTIONS'].includes(method)) headers.set('X-CSRF-Token', csrf);
+  const rawUrl = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+  const reqPath = new URL(rawUrl, 'http://noevia.invalid').pathname;
+  if (!['GET', 'HEAD', 'OPTIONS'].includes(method) && !isSignedOutWritePath(reqPath)) {
+    const csrf = csrfToken();
+    if (csrf) headers.set('X-CSRF-Token', csrf);
+  }
   const response = await fetch(input, { ...init, headers, credentials: 'same-origin' });
   if (hasApiMajorMismatch(response)) {
     window.dispatchEvent(new Event('noevia:api-mismatch'));
@@ -410,7 +441,7 @@ export const RETRY_AFTER_CAP_SECONDS = 86400;
 async function failureFromResponse(res: Response, fallback: string): Promise<Error & { code?: string; retryAfter?: number; status?: number }> {
   const payload = await res.clone().json().catch(() => null) as { error?: unknown; code?: unknown; retryAfter?: unknown } | null;
   const message = isInvalidCsrfError(res.status, payload?.error)
-    ? RELOAD_FOR_CSRF_MESSAGE
+    ? reloadForCsrfMessage()
     : (typeof payload?.error === 'string' && payload.error ? payload.error : `${fallback}: ${res.status}`);
   const err: Error & { code?: string; retryAfter?: number; status?: number } = failureWithCode(message, payload?.code);
   err.status = res.status;
@@ -427,7 +458,7 @@ async function describeFailure(res: Response, fallback: string): Promise<string>
   try {
     const body = await res.clone().json();
     if (typeof body?.error === 'string' && body.error) {
-      return isInvalidCsrfError(res.status, body.error) ? RELOAD_FOR_CSRF_MESSAGE : body.error;
+      return isInvalidCsrfError(res.status, body.error) ? reloadForCsrfMessage() : body.error;
     }
   } catch {
     // non-JSON body; fall through to the generic message

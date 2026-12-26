@@ -319,6 +319,148 @@ fn plain_http_keeps_old_names_and_https_logout_clears_both() {
 }
 
 #[test]
+fn multi_address_https_main_with_http_secondary_and_previous_origins() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = Connection::open(server_store::db_path(dir.path())).unwrap();
+    node.execute_batch(SCHEMA).unwrap();
+    node.execute(
+        "INSERT INTO settings VALUES('setup_code_hash', ?1)",
+        [server_auth::js::digest(SETUP_CODE)],
+    )
+    .unwrap();
+    node.execute(
+        "INSERT INTO settings VALUES('public_origin', ?1)",
+        [ORIGIN],
+    )
+    .unwrap();
+    let prev_http = "http://192.0.2.11:8021";
+    let addl_http = "http://192.0.2.10:8021";
+    node.execute(
+        "INSERT INTO settings VALUES('previous_origins', ?1)",
+        [format!(r#"["{prev_http}"]"#)],
+    )
+    .unwrap();
+    let writer = Arc::new(Writer::open(dir.path(), RustAuth::Enforce).unwrap());
+    let auth = Arc::new(Authenticator::new(AuthConfig {
+        public_origin: ORIGIN.into(),
+        additional_origins: vec![addl_http.into()],
+        legacy_token: String::new(),
+        legacy_compat: false,
+        trust_proxy: false,
+        native_client_auth_env: None,
+        origin_from_settings: true,
+        old_cookie_names: true,
+    }));
+    let w = World {
+        dir,
+        node,
+        acct: Account::new(writer, auth, Settings::default()),
+    };
+    let mut owner = Browser::new("192.0.2.1");
+    let _uid = setup(&w, &mut owner);
+
+    // Helper: sign in, load, write, sign out against a given trusted origin.
+    let call_origin = |origin: &str,
+                       session: Option<&str>,
+                       csrf: Option<&str>,
+                       method: &str,
+                       path: &str,
+                       body: &str,
+                       want_secure: bool| {
+        let mut cookie_parts = Vec::new();
+        if let Some(s) = session {
+            if want_secure {
+                cookie_parts.push(format!("__Host-noevia_session={s}"));
+            }
+            cookie_parts.push(format!("cowork_session={s}"));
+        }
+        if let Some(c) = csrf {
+            if want_secure {
+                cookie_parts.push(format!("__Host-noevia_csrf={c}"));
+            }
+            cookie_parts.push(format!("cowork_csrf={c}"));
+        }
+        let req = Request {
+            method: method.into(),
+            path: path.into(),
+            creds: Creds {
+                method: method.into(),
+                origin: Some(origin.into()),
+                sec_fetch_site: Some("same-origin".into()),
+                cookie: (!cookie_parts.is_empty()).then(|| cookie_parts.join("; ")),
+                csrf: csrf.map(str::to_owned),
+                authorization: None,
+                sec_fetch_mode: None,
+                sec_fetch_dest: None,
+                x_forwarded_proto: None,
+            },
+            user_agent: "synthetic-test".into(),
+            content_type: "application/json".into(),
+            client_ip: "192.0.2.1".into(),
+            body: Body {
+                bytes: body.as_bytes().to_vec(),
+                over: false,
+            },
+        };
+        let Outcome::Reply(reply) = w.acct.handle(&req, T0 + 10) else {
+            panic!("expected reply for {origin} {method} {path}");
+        };
+        reply
+    };
+
+    for (addr, want_secure) in [(ORIGIN, true), (addl_http, false), (prev_http, false)] {
+        let login = call_origin(
+            addr,
+            None,
+            None,
+            "POST",
+            "/api/auth/login/password",
+            &format!(r#"{{"username":"Owner","password":"{PASSWORD}"}}"#),
+            want_secure,
+        );
+        assert_eq!(login.status, 200, "{addr}: {}", login.body);
+        if want_secure {
+            assert_eq!(login.cookies.len(), 4, "{addr}: {:?}", login.cookies);
+            assert!(login.cookies.iter().all(|c| c.ends_with("; Secure")));
+        } else {
+            assert_eq!(login.cookies.len(), 2, "{addr}: {:?}", login.cookies);
+            assert!(login.cookies.iter().all(|c| !c.starts_with("__Host-") && !c.contains("Secure")));
+        }
+        let mut sess = None;
+        let mut csrf = None;
+        for c in &login.cookies {
+            let (k, v) = c.split(';').next().unwrap().split_once('=').unwrap();
+            if k == "cowork_session" {
+                sess = Some(v.to_string());
+            } else if k == "cowork_csrf" {
+                csrf = Some(v.to_string());
+            }
+        }
+        let load = call_origin(addr, sess.as_deref(), csrf.as_deref(), "GET", "/api/auth/session", "", want_secure);
+        assert_eq!(load.status, 200, "{addr} load");
+        let write = call_origin(
+            addr,
+            sess.as_deref(),
+            csrf.as_deref(),
+            "PATCH",
+            "/api/profile",
+            r#"{"displayName":"QA Updated"}"#,
+            want_secure,
+        );
+        assert_eq!(write.status, 200, "{addr} write: {}", write.body);
+        let logout = call_origin(addr, sess.as_deref(), csrf.as_deref(), "POST", "/api/auth/logout", "", want_secure);
+        assert_eq!(logout.status, 200, "{addr} logout");
+        if want_secure {
+            assert_eq!(logout.cookies.len(), 4, "{addr} logout: {:?}", logout.cookies);
+            assert!(logout.cookies.iter().all(|c| c.ends_with("; Secure")));
+        } else {
+            assert_eq!(logout.cookies.len(), 2, "{addr} logout: {:?}", logout.cookies);
+            assert!(logout.cookies.iter().all(|c| !c.starts_with("__Host-") && !c.contains("Secure")));
+        }
+    }
+}
+
+#[test]
 fn first_run_setup_signs_the_owner_in_once() {
     let w = world(false);
     let mut owner = Browser::new("10.0.0.1");

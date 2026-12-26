@@ -86,21 +86,10 @@ impl IdentityLayer {
         match self.store() {
             Ok(store) => {
                 if !auth.config().old_cookie_names {
-                    let http_origin = store
-                        .read(|r| auth.current_origin(r))
-                        .ok()
-                        .and_then(|o| match o {
-                            server_auth::CurrentOrigin::Exact(s)
-                                if s.trim().to_ascii_lowercase().starts_with("http://") =>
-                            {
-                                Some(s)
-                            }
-                            _ => None,
-                        });
-                    if http_origin.is_some() {
-                        return Status::Refused(
-                            "NOEVIA_OLD_COOKIE_NAMES=0 requires https:// addresses only".into(),
-                        );
+                    if let Ok(Some(where_found)) = store.read(|r| auth.has_http_own_address(r)) {
+                        return Status::Refused(format!(
+                            "NOEVIA_OLD_COOKIE_NAMES=0 requires https:// addresses only (found http:// in {where_found})"
+                        ));
                     }
                 }
                 Status::Ready
@@ -330,9 +319,11 @@ pub fn api_read_policy(method: &str, path: &str) -> ApiReadPolicy {
 
 /// Pure header verdict for [`IdentityLayer::api_origin_allowed_blocking`].
 /// In Release A (`old_cookie_names == true`), a request with neither `Origin` nor
-/// `Sec-Fetch-Site` stays allowed so plain-HTTP browsers and existing non-browser clients keep
-/// working. In Release B (`old_cookie_names == false`), a session-cookie request without either
-/// header is refused.
+/// `Sec-Fetch-Site` stays allowed, and `Sec-Fetch-Site: none` on `GET` stays allowed on every
+/// `/api/` address. Refused in Release A are `same-site` / `cross-site` (outside `SIGN_IN_RETURNS`)
+/// and foreign `Origin` headers. In Release B (`old_cookie_names == false`), the stricter rules
+/// apply. On a `SignInReturn` top-level `GET` navigation (`navigate`/`document`), `Origin: null`
+/// is allowed because a cross-site form redirect can send it; the route's one-use `state` decides.
 pub fn api_origin_allowed(
     creds: &Creds,
     method: &str,
@@ -344,17 +335,21 @@ pub fn api_origin_allowed(
     if policy == ApiReadPolicy::AllowWithout {
         return true;
     }
-    let has_origin = creds.origin.as_deref().is_some_and(|o| !o.is_empty());
-    if has_origin && (!origin_known || !origin_valid) {
-        return false;
-    }
     let is_top_level_get_nav = method.eq_ignore_ascii_case("GET")
         && creds.sec_fetch_mode.as_deref() == Some("navigate")
         && creds.sec_fetch_dest.as_deref() == Some("document");
+    let origin = creds.origin.as_deref().unwrap_or("");
+    let has_origin = !origin.is_empty();
+    let sign_in_null_origin =
+        policy == ApiReadPolicy::SignInReturn && is_top_level_get_nav && origin == "null";
+    if has_origin && !sign_in_null_origin && (!origin_known || !origin_valid) {
+        return false;
+    }
     match creds.sec_fetch_site.as_deref() {
         Some("same-origin") => true,
         Some("none") => {
-            policy == ApiReadPolicy::LinkDownload
+            (old_cookie_names && method.eq_ignore_ascii_case("GET"))
+                || policy == ApiReadPolicy::LinkDownload
                 || (policy == ApiReadPolicy::SignInReturn && is_top_level_get_nav)
         }
         Some("cross-site") | Some("same-site") => {
@@ -1074,7 +1069,7 @@ mod api_origin_policy_tests {
         ] {
             let pol = api_read_policy("GET", path);
             assert_eq!(pol, ApiReadPolicy::OwnPageOnly, "{path}");
-            for site in ["same-site", "cross-site", "none", "same-origin, cross-site", ""] {
+            for site in ["same-site", "cross-site", "same-origin, cross-site", ""] {
                 let c = mk_creds(
                     "GET",
                     &[
@@ -1084,6 +1079,37 @@ mod api_origin_policy_tests {
                 );
                 assert!(!api_origin_allowed(&c, "GET", pol, true, true, true), "{path} {site}");
             }
+            // Sec-Fetch-Site: none on GET stays allowed in Release A, refused in Release B.
+            // On POST it is refused even in Release A.
+            let none_get = mk_creds(
+                "GET",
+                &[
+                    ("sec-fetch-site", "none"),
+                    ("cookie", "__Host-noevia_session=s"),
+                ],
+            );
+            assert!(api_origin_allowed(&none_get, "GET", pol, true, true, true), "{path} none GET A");
+            assert!(!api_origin_allowed(&none_get, "GET", pol, true, true, false), "{path} none GET B");
+            let none_post = mk_creds(
+                "POST",
+                &[
+                    ("sec-fetch-site", "none"),
+                    ("cookie", "__Host-noevia_session=s"),
+                ],
+            );
+            assert!(!api_origin_allowed(&none_post, "POST", pol, true, true, true), "{path} none POST A");
+            // Origin: null is refused on non-callback routes even for GET navigate/document.
+            let null_origin = mk_creds(
+                "GET",
+                &[
+                    ("origin", "null"),
+                    ("sec-fetch-site", "cross-site"),
+                    ("sec-fetch-mode", "navigate"),
+                    ("sec-fetch-dest", "document"),
+                    ("cookie", "__Host-noevia_session=s"),
+                ],
+            );
+            assert!(!api_origin_allowed(&null_origin, "GET", pol, false, true, true), "{path} null origin");
             // Same-origin passes.
             let ok = mk_creds(
                 "GET",
@@ -1140,6 +1166,30 @@ mod api_origin_policy_tests {
                 ],
             );
             assert!(api_origin_allowed(&nav, "GET", pol, true, true, true), "{path} nav");
+            // Top-level browser return with Origin: null (form POST redirect) also passes.
+            let nav_null = mk_creds(
+                "GET",
+                &[
+                    ("origin", "null"),
+                    ("sec-fetch-site", "cross-site"),
+                    ("sec-fetch-mode", "navigate"),
+                    ("sec-fetch-dest", "document"),
+                    ("cookie", "__Host-noevia_session=s"),
+                ],
+            );
+            assert!(api_origin_allowed(&nav_null, "GET", pol, false, true, true), "{path} nav null origin");
+            // Embedded image with Origin: null is still refused.
+            let img_null = mk_creds(
+                "GET",
+                &[
+                    ("origin", "null"),
+                    ("sec-fetch-site", "cross-site"),
+                    ("sec-fetch-mode", "no-cors"),
+                    ("sec-fetch-dest", "image"),
+                    ("cookie", "__Host-noevia_session=s"),
+                ],
+            );
+            assert!(!api_origin_allowed(&img_null, "GET", pol, false, true, true), "{path} img null origin");
             // Embedded image, frame, fetch, or non-GET method are all refused.
             for (method, mode, dest) in [
                 ("GET", "no-cors", "image"),

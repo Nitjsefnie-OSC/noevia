@@ -2862,6 +2862,57 @@ mod api_origin_answer_tests {
         .unwrap_err();
         assert!(cfg_err.contains("NOEVIA_OLD_COOKIE_NAMES=0"), "{cfg_err}");
 
+        // Node-forwarded route (/api/chats) is refused 403 by the real handler before proxying.
+        let node_refused = send(
+            Arc::clone(&app),
+            "GET",
+            "/api/chats",
+            &[
+                ("cookie", "cowork_session=legacy-sess; cowork_csrf=legacy-csrf"),
+                ("sec-fetch-site", "same-site"),
+            ],
+        )
+        .await;
+        assert_eq!(node_refused.status(), StatusCode::FORBIDDEN);
+        assert!(node_refused.headers().get_all(header::SET_COOKIE).iter().next().is_none());
+        assert_eq!(
+            node_refused.headers().get("cross-origin-resource-policy").and_then(|v| v.to_str().ok()),
+            Some("same-origin")
+        );
+
+        // Sec-Fetch-Site: none on a regular GET is allowed in Release A, refused in Release B.
+        let none_a = send(
+            Arc::clone(&app),
+            "GET",
+            "/api/auth/session",
+            &[
+                ("cookie", "cowork_session=legacy-sess; cowork_csrf=legacy-csrf"),
+                ("sec-fetch-site", "none"),
+            ],
+        )
+        .await;
+        assert_eq!(none_a.status(), StatusCode::OK);
+
+        // Cross-site callback with Origin: null passes origin gate for top-level navigate/document.
+        let cb_null = send(
+            Arc::clone(&app),
+            "GET",
+            "/api/mcp-oauth/callback?code=x&state=y",
+            &[
+                ("origin", "null"),
+                ("cookie", "cowork_session=legacy-sess"),
+                ("sec-fetch-site", "cross-site"),
+                ("sec-fetch-mode", "navigate"),
+                ("sec-fetch-dest", "document"),
+            ],
+        )
+        .await;
+        let cb_null_body = axum::body::to_bytes(cb_null.into_body(), 4096).await.unwrap();
+        assert!(
+            !String::from_utf8_lossy(&cb_null_body).contains("origin not allowed"),
+            "Origin: null top-level navigation must pass origin gate"
+        );
+
         // Release B (NOEVIA_OLD_COOKIE_NAMES=0) refuses an http:// DB public_origin at startup status().
         let (_db, b_http_app) = test_app_with_env("http://127.0.0.1:8021", None, false);
         match b_http_app.identity.status() {
@@ -2871,8 +2922,37 @@ mod api_origin_answer_tests {
             other => panic!("expected Refused for http with NOEVIA_OLD_COOKIE_NAMES=0, got {other:?}"),
         }
 
-        // Release B (NOEVIA_OLD_COOKIE_NAMES=0) over HTTPS refuses legacy-only cookie and emits clears.
+        // Release B (NOEVIA_OLD_COOKIE_NAMES=0) refuses an http:// entry in stored previous_origins.
+        let (_dbp, b_prev_app) = test_app("https://noevia.example.test", false);
+        {
+            let pdb = server_store::rusqlite::Connection::open(server_store::db_path(_dbp.path())).unwrap();
+            pdb.execute(
+                "INSERT INTO settings(key,value) VALUES('previous_origins','[\"http://192.0.2.11:8021\"]')",
+                [],
+            )
+            .unwrap();
+        }
+        match b_prev_app.identity.status() {
+            identity::Status::Refused(msg) => {
+                assert!(msg.contains("NOEVIA_OLD_COOKIE_NAMES=0") && msg.contains("previous_origins"), "{msg}");
+            }
+            other => panic!("expected Refused for http previous_origins, got {other:?}"),
+        }
+
+        // Release B (NOEVIA_OLD_COOKIE_NAMES=0) over HTTPS refuses legacy-only cookie, emits clears,
+        // and refuses Sec-Fetch-Site: none on /api/auth/session.
         let (_db2, b_https_app) = test_app("https://noevia.example.test", false);
+        let none_b = send(
+            Arc::clone(&b_https_app),
+            "GET",
+            "/api/auth/session",
+            &[
+                ("cookie", "cowork_session=legacy-sess; cowork_csrf=legacy-csrf"),
+                ("sec-fetch-site", "none"),
+            ],
+        )
+        .await;
+        assert_eq!(none_b.status(), StatusCode::FORBIDDEN);
         let b_res = send(
             b_https_app,
             "GET",
