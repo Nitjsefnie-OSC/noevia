@@ -36,6 +36,10 @@ class CallerLeft(Exception):
     """The one who asked has gone (or pressed Stop): the work ends, and with it the model call."""
 
 
+class EngineAway(Exception):
+    """Nobody can answer: the model engine, or the one for vectors, gives no sign of life. Asked before any work."""
+
+
 class EntryGone(Exception):
     """The entry an answer was asked for is not in the Diary: deleted, or (`written` false) never written there."""
 
@@ -70,6 +74,9 @@ def exchange_stream(work, on_closed=None):
         except EntryGone as exc:
             emit({"type": "error", "code": "entryGone" if exc.written else "notSaved", "saved": False,
                   "text": "The entry is no longer in the Diary." if exc.written else "The words were never written into the Diary."})
+        except EngineAway as exc:
+            log.error("Diary exchange failed: %s", describe_failure(exc))
+            emit({"type": "error", "code": "modelNotServed", "saved": False, "text": "The model engine is not there."})
         except WriterBusy:
             emit({"type": "error", "code": "busy", "saved": False, "text": "The Diary is busy with this account."})
         except TemporalUnavailable:

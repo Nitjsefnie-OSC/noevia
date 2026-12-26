@@ -6,7 +6,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
 const { EventEmitter } = require('node:events');
 const { createChatHandler } = require('./chat.cjs');
-const { createDiaryTalk } = require('./diary-talk.cjs');
+const { createDiaryTalk, talkFor, talkCount } = require('./diary-talk.cjs');
 const { diaryUse } = require('./diary-scope.cjs');
 const { rows, published } = require('../tests/server/diary-records.cjs');
 
@@ -59,13 +59,13 @@ function service() {
   return s;
 }
 
-function app(t, { svc = service(), dir, authn = { user: { id: 'user-a', role: 'member' }, session: { id: 's' }, legacy: false }, diaryOn = true } = {}) {
+function app(t, { svc = service(), dir, user = 'user-a', authn = { user: { id: user, role: 'member' }, session: { id: 's' }, legacy: false }, diaryOn = true } = {}) {
   const own = dir || fs.mkdtempSync(path.join(os.tmpdir(), 'diary-talk-'));
   if (!dir) t.after(() => fs.rmSync(own, { recursive: true, force: true }));
   const never = (name) => () => { throw new Error(`${name} must not be used for the Diary`); };
-  const { handleChat } = createChatHandler({
+  const { handleChat, resumeDiaryNotes } = createChatHandler({
     fetch: svc.fetch, fs, path, crypto: require('node:crypto'), DIARY_BASE: 'http://diary.invalid', diaryHeaders: () => ({}), diaryStorageRetry: (send) => send(false),
-    currentWorkspace: () => ({ userId: 'user-a', dir: own }), requestScope: { getStore: () => ({ authn }) }, authService: { diaryEnabled: () => diaryOn, audit() {} },
+    currentWorkspace: () => ({ userId: user, dir: own }), requestScope: { getStore: () => ({ authn }) }, authService: { diaryEnabled: () => diaryOn, audit() {} },
     modelManager: { listModels: async () => ({ ok: true, body: { data: [{ id: 'made-up' }] } }) }, diaryExtras: require('./diary-extras.cjs'),
     json: (res, status, body) => { res.refused = { status, body }; res.end(); },
     getProvider: never('getProvider'), getProject: never('getProject'), autoRoles: never('autoRoles'), resolveTools: never('resolveTools'), classifyFastOrSmart: never('classifyFastOrSmart'),
@@ -79,7 +79,7 @@ function app(t, { svc = service(), dir, authn = { user: { id: 'user-a', role: 'm
     res.leave = () => { res.destroyed = true; res.emit('close'); };
     return res;
   };
-  return { svc, dir: own, send, ask: (body, req) => send(body, req).over, row: (n = 1) => rows({ dir: own }, DAY).find((r) => r.id === ID(n)) };
+  return { svc, dir: own, send, resume: resumeDiaryNotes, ask: (body, req) => send(body, req).over, row: (n = 1) => rows({ dir: own }, DAY).find((r) => r.id === ID(n)) };
 }
 const shape = (res) => res.events.filter((e) => !['status', 'delta'].includes(e.type)).map((e) => [e.type, e.part || e.code].filter(Boolean).join(':'));
 
@@ -122,6 +122,7 @@ test('no answer: words stay, the reason is told, and only the answer is asked fo
     [say(asking, { type: 'error', code: 'modelFailed', reason: 'empty_answer' }), 'modelFailed', 'empty_answer'],
     [say(asking, { type: 'error', text: 'x', reason: 'no <token>' }), 'modelFailed', undefined],
     [say({ type: 'error', code: 'contextUnavailable', text: 'x' }), 'contextFailed', undefined],
+    [say({ type: 'error', code: 'modelNotServed', text: 'x' }), 'modelNotServed', undefined],
     [say(asking, { type: 'delta', text: 'half an ans' }), 'companionAway', undefined],
     [() => json({}, 502), 'companionAway', undefined], [() => { throw new Error('gone'); }, 'companionAway', undefined],
   ]) {
@@ -490,4 +491,51 @@ test('words the Diary never got are shown as not saved, and sending them again s
   assert.deepEqual([b.rows()[0].words.state, b.rows()[0].content, b.timers.length], ['failed', ANSWER, 0]); b.svc.words = null; b.svc.summary = null; await back(b);
   const c = mk(t); wait(c); c.svc.answer = () => { c.svc.file = []; return new Response('data: {"type":"error","code":"notSaved"}\n\n', { headers: { 'Content-Type': 'text/event-stream' } }); };
   assert.deepEqual([shape(await c.done({ message: 'message 1' })).slice(-2), c.rows()[0].words.state], [['answer_failed:notSaved', 'done'], 'failed']); c.svc.words = null; c.svc.answer = ANSWER; await back(c);
+});
+
+test('what the model thinks reaches neither the page nor the record nor a log', async (t) => {
+  const a = mk(t); const said = []; for (const name of ['log', 'warn', 'error', 'info']) t.mock.method(console, name, (...x) => said.push(x.join(' ')));
+  const thought = 'Weighing whether the lantern keeper lied'; const say = (...events) => () => new Response(events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join(''), { headers: { 'Content-Type': 'text/event-stream' } });
+  const written = []; const write = fs.writeFileSync; t.mock.method(fs, 'writeFileSync', (file, data, ...o) => { written.push(String(data)); return write(file, data, ...o); });
+  a.svc.answer = say({ type: 'status', text: 'Generating companion response…' }, { type: 'reasoning', text: thought }, { type: 'delta', text: ANSWER, reasoning: thought }, { type: 'diary', reply: ANSWER, reasoning: thought, truncated: false }, { type: 'done' });
+  const one = await a.done({}); assert.equal(a.rows()[0].content, ANSWER);
+  a.svc.answer = say({ type: 'reasoning', text: thought }, { type: 'error', code: 'modelFailed', reason: 'length_cap', text: thought }); const two = await a.done({ exchangeId: ID(2), message: 'two' });
+  assert.equal(JSON.stringify([one.events, two.events, a.rows(), written, said]).includes('lantern'), false);
+  // Words that turn out to have been thought are taken back at once, on the page and in the record.
+  a.svc.answer = say({ type: 'delta', text: thought }, { type: 'answer', text: '' }, { type: 'delta', text: ANSWER }, { type: 'diary', reply: ANSWER, truncated: false }, { type: 'done' });
+  const three = await a.done({ exchangeId: ID(3), message: 'three' }); const back = three.events.findIndex((e) => e.type === 'answer' && e.text === '');
+  assert.ok(back > 0); assert.equal(JSON.stringify([three.events.slice(back), a.rows()]).includes('lantern'), false);
+});
+
+const HIM = '11111111-1111-4111-8111-111111111111', HER = '22222222-2222-4222-8222-222222222222', THIRD = '33333333-3333-4333-8333-333333333333';
+test('the switch takes every account, some accounts, or nobody; a slip is nobody', () => {
+  for (const id of [HIM, HER]) assert.equal(talkFor('1', id), true);
+  assert.deepEqual([HIM, HER, THIRD].map((id) => talkFor(`${HIM},${HER}`, id)), [true, true, false]); assert.equal(talkFor(HIM, HIM), true);
+  for (const value of [undefined, null, '', '0', 'on', 'true', '*', 'all', ',', `${HIM},`, `,${HIM}`, `${HIM},,${HER}`, `${HIM}, ${HER}`, ` ${HIM}`, `${HIM}\n`, `${HIM};${HER}`, `1,${HIM}`, `${HIM},1`, `${HIM},x`, `${HIM.slice(0, -1)}`, `${HIM}0`, 'A'.repeat(8) + HIM.slice(8), `${HIM},${HER.slice(1)}`]) assert.equal(talkFor(value, HIM), false, JSON.stringify(value));
+  for (const id of [undefined, null, '', '1', HIM.slice(0, 8), `${HIM},${HER}`, {}]) assert.equal(talkFor(`${HIM},${HER}`, id), false);
+  // The start says how many, never who.
+  const said = [undefined, '', '1', HIM, `${HIM},${HER}`, `${HIM},${HIM}`, `${HIM},x`, 'on'].map(talkCount);
+  assert.deepEqual(said, ['0 accounts', '0 accounts', 'everybody', '1 account', '2 accounts', '1 account', '0 accounts (NOEVIA_DIARY_TALK is not understood)', '0 accounts (NOEVIA_DIARY_TALK is not understood)']);
+  // The release kit allows exactly the same values.
+  const row = fs.readFileSync(['../..', '../../..'].map((up) => path.resolve(__dirname, up, 'deploy/release-kit/web-switches.txt')).find((f) => fs.existsSync(f)), 'utf8').split('\n').find((l) => l.startsWith('NOEVIA_DIARY_TALK ')).split(' '); const kit = new RegExp(row[1]);
+  assert.equal(row.length, 3); for (const [value, ok] of [['1', true], [HIM, true], [`${HIM},${HER}`, true], ['', false], ['0', false], ['11', false], [`${HIM},`, false], [`1,${HIM}`, false], [`${HIM}, ${HER}`, false]]) assert.equal(kit.test(value), ok, value);
+});
+
+test('two accounts in one process, one of them on the list; and after a restart with another list', async (t) => {
+  t.after(() => { process.env.NOEVIA_DIARY_TALK = '1'; }); process.env.NOEVIA_DIARY_TALK = HIM;
+  const as = (id, more = {}) => app(t, { user: id, ...more }); const him = as(HIM), her = as(HER);
+  const [mine, hers] = await Promise.all([him.ask({ exchangeId: ID(1) }), her.ask({ exchangeId: ID(1) })]);
+  assert.deepEqual([shape(mine).at(-1), hers.refused.status, hers.refused.body.code], ['done', 409, 'off']);
+  assert.deepEqual([(await him.ask({ probe: true })).refused.body.wordsFirst, (await her.ask({ probe: true })).refused.body], [true, { wordsFirst: false, wordsRoute: false, why: 'off' }]);
+  for (const body of [{ read: true }, { stop: true }, { follow: true }]) assert.deepEqual([(await her.ask(body)).refused.body.code], ['off']);
+  assert.deepEqual([her.svc.calls.length, fs.readdirSync(her.dir)], [0, []], 'her Diary was not touched'); assert.equal(him.svc.file.length, 1);
+  // The list names her now. What he wrote stays: the entry in the file, the record with the whole answer.
+  him.svc.summary = () => json({}, 502); await him.ask({ exchangeId: ID(2), message: 'no summary yet' }); const kept = JSON.stringify(rows({ dir: him.dir }, DAY)); const file = JSON.stringify(him.svc.file); const calls = him.svc.calls.length;
+  process.env.NOEVIA_DIARY_TALK = HER; const later = as(HIM, { svc: him.svc, dir: him.dir }); him.svc.summary = null;
+  assert.equal((await later.ask({ exchangeId: ID(3), message: 'x' })).refused.body.code, 'off'); await later.resume();
+  assert.deepEqual([JSON.stringify(rows({ dir: him.dir }, DAY)), JSON.stringify(him.svc.file), him.svc.calls.length], [kept, file, calls]);
+  assert.equal(shape(await as(HER, { svc: her.svc, dir: her.dir }).ask({})).at(-1), 'done');
+  // And on it again: he goes on where he was, and the missing summary is made.
+  process.env.NOEVIA_DIARY_TALK = `${HER},${HIM}`; const again = as(HIM, { svc: him.svc, dir: him.dir }); assert.equal((await again.ask({ read: true })).refused.body.exchanges.length, 2);
+  await again.ask({ exchangeId: ID(2), message: 'no summary yet' }); assert.equal(rows({ dir: him.dir }, DAY).find((r) => r.id === ID(2)).summary.state, 'saved');
 });

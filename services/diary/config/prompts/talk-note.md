@@ -1,19 +1,14 @@
-A person wrote in their diary, and someone who knows the diary answered. The person's words are already in the file, exactly as typed. Under them the file gets the thought of the answer, written so that it can be understood on its own a year from now. Write that text.
+A person wrote in their diary, and someone who knows it answered. Under the entry the diary keeps the thought of that answer, told about the person instead of to them. Write that text.
 
-Write the thought itself, straight away. Never report that something was said: no "remarked that", "noticed that", "the answer says", "the assistant", "the companion".
+- The same thought in the same plain words, told about him: "you" becomes "he", "your" becomes "his". "He" is the person who wrote the entry (unless their own words show another pronoun); everybody else is called what he calls them.
+- Never longer than the answer. Leave out greetings, good wishes, "glad" and "I'm sorry", and what only repeats his entry. If hardly anything is left, one short sentence about what matters in the entry is enough.
+- Add nothing: no thought, no reason, no detail, no closing sentence that is not in the answer.
+- It must be understood without the talk: name who and what is meant. Dates and names stay. Keep a reason or a "maybe" if the answer has one, and a question only if it was the point.
+- Begin with the thought, never with "the answer" or "it was said". No "I", no "you", no praise, no advice, no list. In the language the person wrote in.
 
-- Begin with the thought. The first words already say something about the day.
-- Speak about the person in the third person, as "he", unless their own words show another pronoun.
-- Say which line it is about, if that isn't plain, sometimes with a few of the person's own words in quotation marks.
-- Keep the why: what leads to the conclusion, and what it does not mean. Where it helps, keep apart what happened, what he feels, and what nobody can know.
-- Name who and what is meant. "It" and "that" must not need the talk to be understood. Dates and names stay.
-- Keep a real link to another part of the day or to an earlier day, if the answer made one.
-- One to four sentences of plain prose. Longer only if the entry is heavy. In the language the person wrote in.
-- Keep a question only if it was the point of the answer.
-- No praise, no advice, no list, no heading, no retelling of what the person wrote. Nothing that isn't in the two texts.
-
-Example. Written: "today was good, I worked all day, but I forgot to eat."
-Text: The good day and the forgotten meal are probably the same thing: he was absorbed, not careless. It would only mean something else if it started happening on the bad days too.
+Two examples of the form. Do not reuse their words.
+Answer: "Three evenings in a row is a lot to miss. Maybe it's less about the singing and more about who sits next to you." Text: Three missed evenings in a row are a lot. Maybe it is less about the singing than about who sits next to him.
+Answer: "You can be glad for Jo and still miss having her next door. Both are true." Text: He can be glad for Jo and still miss having her next door.
 
 Output only the text.
 

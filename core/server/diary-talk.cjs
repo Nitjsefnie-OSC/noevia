@@ -226,8 +226,9 @@ function createDiaryTalk({ now = Date.now, setTimer = setTimeout, gaps = NOTE_GA
       else for await (const event of events(r.body)) {
         if (event.type === 'status') { if (event.text === 'Generating companion response…') stage = 'model'; emit(job, { type: 'status', text: String(event.text || '').slice(0, 1000) }); }
         else if (event.type === 'delta' && typeof event.text === 'string') { row.content += event.text; emit(job, { type: 'delta', text: event.text }); if (now() - job.savedAt >= 500) save(job); }
+        else if (event.type === 'answer' && typeof event.text === 'string' && event.text !== row.content) { row.content = event.text; save(job); emit(job, { type: 'answer', text: event.text }); } // replaces all so far
         else if (event.type === 'diary' && typeof event.reply === 'string') whole = event;
-        else if (event.type === 'error') error = { code: ['entryGone', 'notSaved', 'busy'].includes(event.code) ? event.code : event.code === 'contextUnavailable' || stage === 'context' ? 'contextFailed' : 'modelFailed', reason: relayableToken(event.reason) ? event.reason : undefined };
+        else if (event.type === 'error') error = { code: ['entryGone', 'notSaved', 'busy', 'modelNotServed'].includes(event.code) ? event.code : event.code === 'contextUnavailable' || stage === 'context' ? 'contextFailed' : 'modelFailed', reason: relayableToken(event.reason) ? event.reason : undefined };
         else if (event.type === 'done') break;
       }
     } catch { error ??= { code: 'companionAway' }; } finally { clearTimeout(limit); }
@@ -451,4 +452,20 @@ async function* events(body) {
   if (buffer.trim()) throw new Error('Incomplete diary stream');
 }
 
-module.exports = { createDiaryTalk, SAVE, TEXT_MAX };
+const ACCOUNT = '[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}';
+const FOR = new RegExp(`^${ACCOUNT}(?:,${ACCOUNT})*$`);
+/** NOEVIA_DIARY_TALK: `1` = every account with a Diary, a comma list of account ids = only these, missing = nobody.
+ *  Anything else (a slip, an empty part, an id of the wrong form) = nobody, never everybody. */
+function talkFor(value, userId) {
+  if (value === '1') return true;
+  return typeof value === 'string' && typeof userId === 'string' && FOR.test(value) && value.split(',').includes(userId);
+}
+
+/** For the log at the start: for how many accounts it is on, never which. */
+function talkCount(value) {
+  if (value === '1') return 'everybody';
+  if (value === undefined || value === '') return '0 accounts';
+  return FOR.test(String(value)) ? `${new Set(value.split(',')).size} account${new Set(value.split(',')).size === 1 ? '' : 's'}` : '0 accounts (NOEVIA_DIARY_TALK is not understood)';
+}
+
+module.exports = { createDiaryTalk, talkFor, talkCount, SAVE, TEXT_MAX };

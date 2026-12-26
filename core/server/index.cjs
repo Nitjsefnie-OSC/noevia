@@ -1666,6 +1666,7 @@ if (require.main === module) {
     // #2516: so is an auto-tune run when the front owns the runner (no Node auto-tuner is built then).
     // A GGUF that appears in the models folder becomes usable without anyone opening a page.
     folderSync?.start();
+    console.log(`[diary] talk is on for ${require('./diary-talk.cjs').talkCount(process.env.NOEVIA_DIARY_TALK)}`);
     // The Diary as a conversation: the notes a restart left missing, a minute after the start, one account after the other.
     setTimeout(async () => {
       for (const { id } of authService.listUsers()) {

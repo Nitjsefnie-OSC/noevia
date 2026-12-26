@@ -13,6 +13,9 @@ const { fetchJson } = require('./http.cjs');
 
 const PYTHON = process.env.DIARY_SERVICE_PYTHON;
 const USER = '99999999-9999-4999-8999-999999999999';
+const OTHER = '88888888-8888-4888-8888-888888888888'; // the account whose writes the Rust half has, when it isn't this one
+/** With and without an index file (without one the Rust half really answers itself), for an account of the Rust half and for one that isn't. */
+const WAYS = [true, false].flatMap((rust) => [true, false].map((index) => ({ index, rust, name: `index file ${index ? 'on' : 'off'}, ${rust ? 'writes through the Rust half' : 'writes through Python'}` })));
 const RUST_ROUTES = ['/api/health', '/api/files', '/api/storage-status', '/api/workspace-export', '/api/external-sources'];
 const ANSWER = 'You forgot to eat because the work had you. That is one thing, not two, and it belongs to the good day.';
 const NOTE = 'The good day and the forgotten meal are probably the same thing: he was absorbed, not careless.';
@@ -42,7 +45,7 @@ const SKIP = { skip: PYTHON ? false : 'DIARY_SERVICE_PYTHON is not set', timeout
 const shape = (r) => r.events.filter((e) => !['status', 'delta', 'answer'].includes(e.type)).map((e) => e.part || e.type);
 
 /** The app's half and the service with the switches as they are live, for one made-up account on `storage`. */
-async function live(t, index, storage = { kind: 'local' }) {
+async function live(t, { index, rust }, storage = { kind: 'local' }) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'diary-live-')); const model = await madeUpModel(t); const port = await freePort();
   fs.mkdirSync(path.join(dir, 'state')); fs.mkdirSync(path.join(dir, 'app'));
   const key = 'made-up-tenant-key-0123456789abcdef0123456789'; const token = 'made-up-token';
@@ -53,7 +56,7 @@ async function live(t, index, storage = { kind: 'local' }) {
   }));
   const service = spawn(PYTHON, ['-m', 'tests.serve_live'], { cwd: path.resolve(__dirname, '../../services/diary'), stdio: ['ignore', 'pipe', 'pipe'],
     env: { ...process.env, DIARY_CONFIG: path.join(dir, 'config.yaml'), DIARY_PORT: String(port), DIARY_TENANT_KEY: key, DIARY_AUTH_TOKEN: token,
-      DIARY_RUST_ANSWER: 'on', DIARY_RUST_INDEX: 'on', DIARY_RUST_WRITES: USER, DIARY_RUST_ROUTES: RUST_ROUTES.join(',') } });
+      DIARY_RUST_ANSWER: 'on', DIARY_RUST_INDEX: 'on', DIARY_RUST_WRITES: rust ? USER : OTHER, DIARY_RUST_ROUTES: RUST_ROUTES.join(',') } });
   let out = ''; service.stdout.on('data', (d) => { out += d; }); service.stderr.on('data', (d) => { out += d; });
   t.after(async () => { if (service.exitCode === null) { service.kill('SIGTERM'); await Promise.race([once(service, 'exit'), sleep(8000)]); if (service.exitCode === null) service.kill('SIGKILL'); } fs.rmSync(dir, { recursive: true, force: true }); });
   /** Which half answered the last request to an address; Python when the Rust half was not asked. */
@@ -85,8 +88,8 @@ async function live(t, index, storage = { kind: 'local' }) {
   return { dir, workspace, model, diary, ask, get, by, now, base: DIARY_BASE, out: () => out };
 }
 
-for (const index of [true, false]) test(`the Diary talk, from the app to the file and back, with the service as it is live, index file ${index ? 'on' : 'off'}`, SKIP, async (t) => {
-  const { dir, workspace, model, diary, ask, get, by, now, base: DIARY_BASE, out: said } = await live(t, index);
+for (const way of WAYS) test(`the Diary talk, from the app to the file and back, with the service as it is live, ${way.name}`, SKIP, async (t) => {
+  const { dir, workspace, model, diary, ask, get, by, now, base: DIARY_BASE, out: said } = await live(t, way);
   assert.equal((await get('/api/health')).body.words_first, undefined);
   assert.deepEqual((await ask({ probe: true })).refused, { status: 200, body: { wordsFirst: true, wordsRoute: false } });
 
@@ -118,6 +121,11 @@ for (const index of [true, false]) test(`the Diary talk, from the app to the fil
   const many = await Promise.all([1, 2, 3, 4, 5, 6].map(async (n) => { const id = crypto.randomUUID(); return [n, id, await ask({ exchangeId: id, entryDay, entryTime, message: `at once ${n}` })]; }));
   assert.deepEqual(many.map(([, , r]) => shape(r)), many.map(() => ['words', 'answered', 'summary', 'done']), JSON.stringify(many.map(([, , r]) => r.events.at(-2))));
   const after = (await get(`/api/day?month=${month}`)).body.log; assert.deepEqual(many.map(([n]) => after.split(`at once ${n}\n`).length), many.map(() => 2));
+  // Taken off the list: the page of before reads his words and the summaries from the file, and the old way of writing goes on.
+  process.env.NOEVIA_DIARY_TALK = OTHER; assert.equal((await ask({ entryDay, read: true })).refused.body.code, 'off');
+  const old = (await get(`/api/day?month=${month}`)).body.log; assert.equal(old, after); assert.ok(old.includes(`**Me:** ${texts[0]}\n\n**Assistant:** ${NOTE}`));
+  const more = await diary.diaryFetchJson(`${DIARY_BASE}/api/entries/append`, { method: 'POST', body: JSON.stringify({ text: 'written the old way', requestId: crypto.randomUUID(), entryTime: now().entryTime }) }); assert.equal(more.ok, true, JSON.stringify(more.body));
+  const both = (await get(`/api/day?month=${month}`)).body.log; assert.ok(both.includes('written the old way') && both.includes(`**Me:** ${texts[0]}`)); process.env.NOEVIA_DIARY_TALK = USER;
   for (const at of ['/api/months', '/api/files', '/api/storage-status']) assert.equal((await get(at)).ok, true, at);
   t.diagnostic(`answered by: ${JSON.stringify({ health: by('GET', '/api/health'), 'words/answer/summary': by('POST', '/api/entries/words'), known: by('GET', '/api/entries/words'), day: by('GET', '/api/day'), months: by('GET', '/api/months'), files: by('GET', '/api/files'), file: by('POST', '/api/file'), status: by('GET', '/api/storage-status'), edit: editedBy })}`);
 });
@@ -147,8 +155,8 @@ async function madeUpStorage(t) {
   return { files, url: `http://127.0.0.1:${server.address().port}`, text: () => [...files].filter(([p]) => p.endsWith('.md')).map(([, f]) => f.data.toString()).join('\n') };
 }
 
-for (const index of [true, false]) test(`three messages in a row on a storage of the person's own, with the service as it is live, index file ${index ? 'on' : 'off'}`, SKIP, async (t) => {
-  const dav = await madeUpStorage(t); const a = await live(t, index, { kind: 'nextcloud', baseUrl: dav.url, username: 'made-up', secret: 'made-up', corpusRoot: '' });
+for (const way of WAYS) test(`three messages in a row on a storage of the person's own, with the service as it is live, ${way.name}`, SKIP, async (t) => {
+  const dav = await madeUpStorage(t); const a = await live(t, way, { kind: 'nextcloud', baseUrl: dav.url, username: 'made-up', secret: 'made-up', corpusRoot: '' });
   assert.deepEqual((await a.ask({ probe: true })).refused.body, { wordsFirst: true, wordsRoute: false });
   const texts = ['first', 'second\n\nwith a gap', 'third'];
   for (const message of texts) { const r = await a.ask({ exchangeId: crypto.randomUUID(), ...a.now(), message }); assert.deepEqual(shape(r), ['words', 'answered', 'summary', 'done'], JSON.stringify(r.events.slice(-3)) + JSON.stringify(r.refused || '') + a.out().slice(-1500)); }
@@ -156,8 +164,8 @@ for (const index of [true, false]) test(`three messages in a row on a storage of
   assert.equal(kept.includes(ANSWER), false);
 });
 
-for (const index of [true, false]) test(`a day with a page of its own is read whole, right after a message and once the index is quiet, index file ${index ? 'on' : 'off'}`, SKIP, async (t) => {
-  const a = await live(t, index); const { entryDay, entryTime } = a.now(); const month = entryDay.slice(0, 7); const PAGE = 'What he wrote on the page of the day.';
+for (const way of WAYS) test(`a day with a page of its own is read whole, right after a message and once the index is quiet, ${way.name}`, SKIP, async (t) => {
+  const a = await live(t, way); const { entryDay, entryTime } = a.now(); const month = entryDay.slice(0, 7); const PAGE = 'What he wrote on the page of the day.';
   await a.get('/api/storage-status');
   const put = await a.diary.diaryFetchJson(`${a.base}/api/file`, { method: 'PUT', body: JSON.stringify({ path: `Entries/${entryDay}.md`, content: `# ${entryDay}\n\n${PAGE}\n`, version: null }) }); assert.equal(put.ok, true, JSON.stringify(put));
   assert.equal(shape(await a.ask({ exchangeId: crypto.randomUUID(), entryDay, entryTime, message: 'and in the talk' })).at(-1), 'done');

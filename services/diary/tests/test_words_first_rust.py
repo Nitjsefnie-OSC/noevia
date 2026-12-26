@@ -4,18 +4,20 @@ import json
 import threading
 import time
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
 import agent.app as appmod
 from agent import rust_answer, rust_index, tenant_writer
+from agent.llm import LLMClient
 from tests import test_rust_forward
 from tests.test_rust_forward import needs_server, world  # noqa: F401
 from tests.test_rust_forward_d5 import DAILY, Recorder, _writer_registry, needs_cw, request, writers  # noqa: F401
 from tests.test_words_first import ANSWER, NOTE, between, model, typed  # noqa: F401
 
 REAL_REINDEX_DIRTY = appmod._reindex_dirty
+REAL_AWAY = LLMClient.away
 
 
 @pytest.fixture
@@ -96,6 +98,63 @@ def test_words_answer_and_note_of_a_writer_account_with_every_live_switch(engine
     assert [text.count(f"at once {i}") for i in range(6)] == [1] * 6, said
     assert [text.count(f"appended {i}") for i in range(3)] == [1 if told[f"append {i}"].status_code == 200 else 0 for i in range(3)], said
     assert st.journal.pending_count() == 0 and not tenant_writer.denials
+
+
+@needs_server
+@needs_cw
+@pytest.mark.parametrize("how", ["refuses", "hangs"])
+def test_with_the_engine_away_and_45_days_waiting_nothing_waits_with_every_live_switch(engine, model, writers, monkeypatch, how):  # noqa: F811
+    client, start, _ = writers
+    monkeypatch.setenv("DIARY_RUST_ANSWER", "on")
+    monkeypatch.setenv("DIARY_RUST_INDEX", "on")
+    monkeypatch.setattr(appmod, "_reindex_dirty", REAL_REINDEX_DIRTY)
+    # The index run is due at once, so it stands at the engine while he edits and saves: it must not hold the account's
+    # lock there (the page save after an edit was refused after 30 seconds, "saving another change").
+    monkeypatch.setattr(appmod, "INDEX_LATER_S", (0.0, 0.0, 0.0, 0.0))
+    monkeypatch.setattr(LLMClient, "away", lambda self, vectors=False: False if threading.current_thread().name == "words-index" else REAL_AWAY(self, vectors))
+    start()
+    now = datetime.now().astimezone()
+    month = now.strftime("%Y-%m")
+
+    def ask(method, path, body=b""):
+        began = time.monotonic()
+        r = request(client, DAILY, method, path, body)
+        return r, time.monotonic() - began
+
+    def words(text, day):
+        xid = str(uuid.uuid4())
+        r, took = ask("POST", "/api/entries/words", {"id": xid, "text": text, "entryTime": day.isoformat(), "entryDay": day.date().isoformat()})
+        assert r.status_code == 200 and r.json()["queued"] is False, r.text
+        return xid, r.json()["hash"], took
+    words("the first of all", now)
+    model.go_away(how)
+    for back in range(1, 46):
+        words(f"day {back}", now - timedelta(days=back))
+    # The first request after a lost state recovers the account, as after a restart; then everything once more.
+    for round_ in ("as it runs", "after a restart"):
+        if round_ == "after a restart":  # and the first thing he does is an edit
+            appmod._tenant_states.clear()
+            before = {"xid": xid, "me": "corrected first of all", "assistant": "", "month": month, "base_hash": r_hash}
+            r, took = ask("POST", "/api/entries/edit", before)
+            assert r.status_code == 200 and took < 3, (round_, took, r.text)
+        xid, base, took = words(f"saved {round_}", now)
+        assert took < 3, (round_, took)
+        r, took = ask("POST", "/api/entries/answer", {"id": xid, "text": f"saved {round_}", "talk": [], "entryTime": now.isoformat(), "entryDay": now.date().isoformat()})
+        assert took < 5 and '"modelNotServed"' in r.text, (round_, took, r.text[-300:])
+        r, took = ask("POST", "/api/entries/edit", {"xid": xid, "me": f"corrected {round_}", "assistant": "", "month": month, "base_hash": base})
+        assert r.status_code == 200 and took < 3, (round_, took, r.text)
+        r_hash = r.json()["hash"]
+        page = {"path": f"Entries/{now.date().isoformat()}.md", "content": f"his page {round_}", "version": None}
+        if round_ == "after a restart":
+            page["version"] = ask("POST", "/api/file", {"path": page["path"]})[0].json()["version"]
+        r, took = ask("PUT", "/api/file", page)
+        assert r.status_code == 200 and took < 3, (round_, took, r.text)
+        r, took = ask("GET", "/api/day")
+        assert r.status_code == 200 and took < 3, (round_, took)
+        # Saved, not only quick.
+        assert ask("POST", "/api/file", {"path": page["path"]})[0].json()["content"] == f"his page {round_}"
+        entries = f"Entries/{now.year}/{now:%B}/{now:%B} {now.day}, {now.year}.md"
+        assert f"corrected {round_}" in ask("POST", "/api/file", {"path": entries})[0].json()["content"]
 
 
 @needs_server

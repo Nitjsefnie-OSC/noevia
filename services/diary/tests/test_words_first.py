@@ -23,7 +23,7 @@ from agent.corpus_parse import parse
 from agent.workspace_export import archive
 
 ANSWER = "Working all day and forgetting to eat: the work seems to have carried you past yourself."
-NOTE = "The companion noticed that the work carried you past your own hunger."
+NOTE = "The companion noticed that the work carried him past his own hunger."
 
 
 class Model:
@@ -32,6 +32,8 @@ class Model:
     def __init__(self):
         self.answer, self.note = ANSWER, NOTE
         self.asked, self.gone, self.pause = [], threading.Event(), None
+        self.hangs, self.let_go = False, threading.Event()
+        self.field, self.size = "reasoning_content", 12  # where thoughts of their own come; how many characters at once
         self.embedded, self.slow = [], 0.0  # texts sent for vectors; how long each request takes
         outer = self
 
@@ -48,9 +50,11 @@ class Model:
                 self.wfile.write(raw)
 
             def do_GET(self):
+                outer.hold()
                 self._json({"data": [{"id": "made-up", "status": {"value": "loaded"}}]})
 
             def do_POST(self):
+                outer.hold()
                 body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)))
                 if self.path.endswith("/embeddings"):
                     texts = body["input"] if isinstance(body["input"], list) else [body["input"]]
@@ -68,13 +72,18 @@ class Model:
                 if isinstance(said, dict):
                     return self._json(said)
                 text, finish = said if isinstance(said, tuple) else (said, "stop")
+                thought = ""
+                if isinstance(text, list):  # [thought in a field of its own, text]
+                    thought, text = text
                 if not body.get("stream"):
-                    return self._json({"choices": [{"message": {"content": text}, "finish_reason": finish}]})
+                    return self._json({"choices": [{"message": {"content": text or None, "reasoning_content": thought}, "finish_reason": finish}]})
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
                 self.end_headers()
                 try:
-                    for piece in re.findall(r".{1,12}", text, re.S):
+                    for piece in re.findall(r".{1,12}", thought, re.S):
+                        self.wfile.write(("data: " + json.dumps({"choices": [{"delta": {outer.field: piece}}]}) + "\n\n").encode())
+                    for piece in re.findall(r".{1,%d}" % outer.size, text, re.S):
                         self.wfile.write(("data: " + json.dumps({"choices": [{"delta": {"content": piece}}]}) + "\n\n").encode())
                         self.wfile.flush()
                         if outer.pause:
@@ -88,6 +97,18 @@ class Model:
         self.url = "http://127.0.0.1:%d/v1" % self.server.server_address[1]
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 
+    def hold(self):
+        """An engine that takes the connection and never says a word (`hangs`)."""
+        if self.hangs:
+            self.let_go.wait(120)
+
+    def go_away(self, how):
+        if how == "hangs":
+            self.hangs = True
+        else:  # refuses at once: nobody listens there any more
+            self.server.shutdown()
+            self.server.server_close()
+
     def kinds(self):
         return [kind for kind, _ in self.asked]
 
@@ -96,6 +117,12 @@ class Model:
 def model():
     m = Model()
     yield m
+    # Whoever still waits for a silent engine gets its reply before the server goes.
+    waited, m.hangs = m.hangs, False
+    m.let_go.set()
+    end = time.monotonic() + (20 if waited else 0)
+    while time.monotonic() < end and [t for t in threading.enumerate() if t.name in ("diary-recovery-reindex", "words-index") and t.is_alive()]:
+        time.sleep(0.05)
     m.server.shutdown()
     m.server.server_close()
 
@@ -316,7 +343,7 @@ def test_a_short_answer_always_ends_with_a_note_also_when_the_model_only_repeats
     for answer in (ANSWER, ANSWER * 6):
         xid, _ = diary.words("the words")
         model.asked.clear()
-        model.note = answer[:-1] + ", he thinks."
+        model.note = answer[:-1].replace("you past yourself", "him past himself") + "!"
         assert (diary.summary(xid, answer=answer).status_code, model.kinds()) == (200, ["note"])
     # The hint helps: the second text is the note.
     xid, _ = diary.words("the words")
@@ -389,6 +416,65 @@ def test_the_model_is_asked_with_the_words_as_they_stand_now(diary, model):
     asked += 1
     assert [e["code"] for e in diary.answer("never saved", str(uuid.uuid4())) if e["type"] == "error"] == ["notSaved"]
     assert len(model.asked) == asked
+
+
+THOUGHT = "Weighing whether the lantern keeper lied about the ferry."
+SPOKEN = "The ferry is gone, and you waited all the same."
+THINKING = {
+    "a field of its own": ([THOUGHT, SPOKEN], "stop", SPOKEN),
+    "a field, nothing said": ([THOUGHT, ""], "stop", None),
+    "a field, cut off": ([THOUGHT, ""], "length", None),
+    "a field, the answer cut": ([THOUGHT, SPOKEN[:20]], "length", SPOKEN[:20]),
+    "tags first": (f"<think>{THOUGHT}</think>\n\n{SPOKEN}", "stop", SPOKEN),
+    "other tags": (f"<Thinking>\n{THOUGHT}\n</Thinking>{SPOKEN}", "stop", SPOKEN),
+    "tags twice": (f"<think>{THOUGHT}</think><think>{THOUGHT}</think>{SPOKEN}", "stop", SPOKEN),
+    "tags in the middle": (f"{SPOKEN[:20]}<think>{THOUGHT}</think>{SPOKEN[20:]}", "stop", SPOKEN),
+    "tags at the end": (f"{SPOKEN}<think>{THOUGHT}</think>", "stop", SPOKEN),
+    "never closed": (f"<think>{THOUGHT}", "stop", None),
+    "cut off in the thought": (f"<think>{THOUGHT[:30]}", "length", None),
+    "cut off in a thought after words": (f"{SPOKEN}<think>{THOUGHT}", "length", SPOKEN),
+    "both ways": ([THOUGHT, f"<think>{THOUGHT}</think>{SPOKEN}"], "stop", SPOKEN),
+    "no thought": (SPOKEN, "stop", SPOKEN),
+}
+
+
+@pytest.mark.parametrize("size", [1, 5, 400])
+@pytest.mark.parametrize("said, finish, answer", THINKING.values(), ids=THINKING.keys())
+def test_what_the_model_thinks_goes_nowhere(diary, model, tmp_path, caplog, capfd, monkeypatch, said, finish, answer, size):
+    """Not to the page, not into the answer that is kept, the note, the file, the index or a log; for answers and notes."""
+    monkeypatch.setattr(appmod, "INDEX_LATER_S", (0.0, 0.05, 0.05, 0.05))
+    caplog.set_level(0)
+    model.size, model.field = size, ("reasoning" if size == 5 else "reasoning_content")
+    model.answer = model.note = (said, finish)
+    xid, _ = diary.words("made up")
+    events = diary.answer("made up", xid)
+    kept = [e["reply"] for e in events if e["type"] == "diary"]
+    assert kept == ([answer] if answer else []) if finish == "stop" or not answer else kept[0].startswith(answer), events
+    shown = "".join(e["text"] for e in events if e["type"] == "delta")
+    assert (kept[0] if kept else "").startswith(shown), "every word that was sent stands in the answer"
+    note = diary.summary(xid, answer="An answer of the usual length, which says something else about the ferry and the evening.")
+    assert (note.json().get("text"), note.status_code) == ((answer, 200) if answer and finish == "stop" else (None, 502))
+    until(lambda: not diary.st.words_waiting)
+    out = capfd.readouterr()
+    places = {"events": json.dumps(events), "note": note.text, "file": diary.file(), "index": indexed(diary), "log": caplog.text + out.out + out.err}
+    places.update({str(p): p.read_bytes().decode("latin-1") for p in tmp_path.rglob("*") if p.is_file()})
+    for bit in ("lantern keeper", "Weighing", "think>", "thinking>"):
+        assert [name for name, text in places.items() if bit.lower() in text.lower()] == [], bit
+
+
+def test_a_closing_tag_that_was_never_opened_takes_back_what_was_shown(diary, model):
+    """The one form that cannot be known beforehand. The engine gives thoughts in a field of their own, so it should never come."""
+    model.answer = f"{THOUGHT}</think>{SPOKEN}"
+    events = diary.answer("made up", diary.words("made up")[0])
+    back = max(i for i, e in enumerate(events) if e["type"] == "answer" and e["text"] == "")
+    assert "Weighing" not in json.dumps(events[back:]) and [e["reply"] for e in events if e["type"] == "diary"] == [SPOKEN]
+
+
+def test_a_reply_of_the_wrong_shape_is_not_written_into_the_log(diary, model, caplog):
+    model.answer = ([THOUGHT, ""], "stop")
+    with pytest.raises(Exception) as failed:
+        diary.st.llm_main.chat([{"role": "user", "content": "x"}])
+    assert "lantern" not in caplog.text + str(failed.value)
 
 
 def test_the_same_id_again_never_writes_twice_also_side_by_side(diary):
@@ -584,13 +670,14 @@ def test_the_talk_has_its_own_voice_and_the_old_way_keeps_its_own(diary, model):
     diary.answer("hello", xid, talk=[{"id": earlier, "user": "earlier", "assistant": "an earlier answer"}, {"id": earlier, "user": "no answer came"}, "x"])
     sent = model.asked[-1][1]
     assert sent[0]["content"].startswith("# Diary Companion: the conversation") and "[LOG:" not in sent[0]["content"]
-    assert sent[-1]["content"] == "hello"
+    assert sent[-1]["content"] == "hello" and sent[-2]["content"].startswith("A note from the app, not from the person.")
     said = json.dumps(sent)
     assert "an earlier answer" in said and "no answer came" not in said
     model.answer = "Old way.\n[LOG: ok]"
     r = diary.client.post("/v1/chat/completions", json={"messages": [{"role": "user", "content": "the old way"}]})
     assert r.status_code == 200 and r.json()["diary"]["decision"] == "logged"
     old = [m for kind, m in model.asked if kind == "answer" and m[-1]["content"] == "the old way"][0]
+    assert "A note from the app" not in json.dumps(old)
     assert "[LOG: skip]" in old[0]["content"] and "an earlier answer" not in json.dumps(old), "nothing of the talk went into its session"
 
 
@@ -647,7 +734,7 @@ def test_deleted_or_not_cannot_be_told_while_the_storage_is_away(diary, monkeypa
 
 def so_far(model):
     """The part of what the model was last sent that is the talk before this message."""
-    return model.asked[-1][1][-2]["content"].split("Conversation so far (may be empty):\n")[1]
+    return next(m["content"] for m in model.asked[-1][1] if "Conversation so far" in m["content"]).split("Conversation so far (may be empty):\n")[1]
 
 
 def test_the_talk_so_far_is_what_stands_in_the_diary(diary, model):
@@ -715,7 +802,7 @@ def test_words_that_get_no_answer_or_note_are_found_by_the_search(diary, model, 
 def test_the_first_message_of_a_new_diary_is_answered_while_its_index_waits(diary, model, monkeypatch):
     """Nothing older is there to be searched, and the message itself goes to the model whole. An older entry that waits
     is another matter: then an answer without it would be a wrong one."""
-    monkeypatch.setattr(appmod, "_reindex_dirty", lambda st, **k: None)
+    monkeypatch.setattr(appmod, "_reindex_documents", lambda st, engine: None)
     xid, _ = diary.words("the very first words")
     until(lambda: diary.st.journal.dirty_documents() == [diary.path()])
     assert [e["reply"] for e in diary.answer("the very first words", xid) if e["type"] == "diary"] == [ANSWER]
@@ -759,6 +846,66 @@ def test_words_are_saved_at_once_while_the_engine_makes_vectors(diary, model, mo
     model.slow = 0.0
     until(lambda: not diary.st.words_waiting, 15)
     assert "the first" in indexed(diary) and "the second" in indexed(diary)
+
+
+def timed(call, seconds):
+    began = time.monotonic()
+    out = call()
+    took = time.monotonic() - began
+    assert took < seconds, f"{took:.1f} s"
+    return out
+
+
+def test_an_edit_and_a_page_save_right_after_it_with_a_silent_engine(diary, model, monkeypatch):
+    """The index run stands at the engine the whole time; neither of the two waits for it, and neither is refused."""
+    monkeypatch.setattr(appmod, "INDEX_LATER_S", (0.0, 0.0, 0.0, 0.0))
+    now = datetime.now().astimezone()
+    xid, r = diary.words("before")
+    until(lambda: not diary.st.words_waiting)
+    monkeypatch.setattr(diary.st.llm_main, "away", lambda vectors=False: False)  # it goes silent just after it was asked
+    model.go_away("hangs")
+    for n in range(3):
+        _, r = timed(lambda: diary.words(f"more {n}"), 3)
+        base = fmt.exchange_hash(diary.file(), xid)
+        edit = {"xid": xid, "me": f"edited {n}", "assistant": "", "month": now.strftime("%Y-%m"), "base_hash": base}
+        assert timed(lambda: diary.client.post("/api/entries/edit", json=edit), 3).status_code == 200
+        path = f"Entries/{(now - timedelta(days=n)).date().isoformat()}.md"
+        assert timed(lambda: diary.client.put("/api/file", json={"path": path, "content": f"page {n}", "version": None}), 3).status_code == 200
+        assert diary.st.words_waiting, "the index run is still at the engine"
+    assert "edited 2" in diary.file()
+
+
+@pytest.mark.parametrize("known", [True, False], ids=["indexed before", "never indexed"])
+@pytest.mark.parametrize("how", ["refuses", "hangs"])
+def test_with_the_engine_away_and_thirty_days_waiting_nothing_waits(diary, model, monkeypatch, how, known):
+    """Words, an edit, a day's page and the day itself in under three seconds; and he is told soon that nobody answers."""
+    monkeypatch.setattr(appmod, "INDEX_LATER_S", (0.0, 0.1, 0.1, 0.1) if known else (300.0,) * 4)
+    if known:
+        diary.words("the first of all")
+        until(lambda: not diary.st.words_waiting)
+        assert diary.st.retrieval.indexed_once()
+    model.go_away(how)
+    now = datetime.now().astimezone()
+    for back in range(1, 31):
+        day = now - timedelta(days=back)
+        r = diary.client.post("/api/entries/words", json={"id": str(uuid.uuid4()), "text": f"day {back}", "entryTime": day.isoformat(), "entryDay": day.date().isoformat()})
+        assert r.status_code == 200
+    xid, r = timed(lambda: diary.words("saved all the same"), 3)
+    assert r.status_code == 200 and r.json()["queued"] is False
+    assert len(diary.st.journal.dirty_documents()) >= 30
+    events = timed(lambda: diary.answer("saved all the same", xid), 5)
+    assert [e["code"] for e in events if e["type"] == "error"] == ["modelNotServed"], events
+    assert timed(lambda: diary.summary(xid), 5).json()["code"] == "summaryFailed"
+    month = now.strftime("%Y-%m")
+    edit = {"xid": xid, "me": "corrected all the same", "assistant": "", "month": month, "base_hash": r.json()["hash"]}
+    assert timed(lambda: diary.client.post("/api/entries/edit", json=edit), 3).status_code == 200
+    page = {"path": f"Entries/{now.date().isoformat()}.md", "content": "his own page", "version": None}
+    assert timed(lambda: diary.client.put("/api/file", json=page), 3).status_code == 200
+    log = timed(diary.month, 3)
+    assert "corrected all the same" in log and "his own page" in log
+    if known:  # the index run gives up at once instead of asking for each of the thirty days
+        until(lambda: not diary.st.words_waiting, 25)
+        assert len(diary.st.journal.dirty_documents()) >= 30, "and all of it is still noted down"
 
 
 def test_the_first_word_does_not_wait_for_the_index_and_all_is_found_afterwards(diary, model, monkeypatch):
@@ -870,6 +1017,32 @@ def test_a_word_that_is_no_note_is_refused_however_short_the_answer(diary, model
     assert diary.summary(xid, answer="That was a good day, all in all.").json()["text"] == "It was a good day for him."
 
 
+@pytest.mark.parametrize("said, again", [("I'm sorry about the scan, and it is a lot for one day.", True), ("Clean the car and it carries you there tomorrow.", True),
+                                         ('He says "I\'m fine" and "you know me", and is annoyed at being seen.', False), ("Three weeks for one joint, and it holds.", False)])
+def test_a_note_speaks_about_him_and_not_to_him(diary, model, said, again):
+    xid, _ = diary.words("the words")
+    better = "The scan is a lot for him to carry in one day."
+    model.note = lambda body: better if "word for word" in body["messages"][-1]["content"] else said
+    assert (diary.summary(xid).json()["text"], len(model.asked)) == ((better, 2) if again else (said, 1))
+    # A model that can't do better: the entry gets its note all the same.
+    xid, _ = diary.words("more words")
+    model.note = said
+    assert diary.summary(xid).json()["text"] == said
+    xid, _ = diary.words("still more")
+    model.note = lambda body: "skip" if "word for word" in body["messages"][-1]["content"] else said
+    assert diary.summary(xid).json()["text"] == said
+
+
+def test_a_note_longer_than_the_answer_is_asked_for_once_more_and_the_shorter_one_is_taken(diary, model):
+    answer = "Three weeks for one joint is long, and now it holds. That was worth the wait for him and for Ben."
+    long = " ".join(["The joint took three weeks, which is long for a joint, and it holds."] * 3)
+    for first, second, kept, asked in ((long, "Three weeks, and it holds.", "Three weeks, and it holds.", 2), (long, long + " So there.", long, 2), ("It holds after three weeks.", None, "It holds after three weeks.", 1)):
+        xid, _ = diary.words("the words")
+        model.asked.clear()
+        model.note = lambda body, f=first, s=second: s if "word for word" in body["messages"][-1]["content"] else f
+        assert (diary.summary(xid, answer=answer).json()["text"], len(model.asked)) == (kept, asked)
+
+
 def test_a_note_that_begins_like_a_refusal_is_one(diary, model):
     xid, _ = diary.words("the words")
     model.note = "No meal, and still a good day: the work had him."
@@ -913,7 +1086,7 @@ def test_a_busy_account_is_called_busy_and_an_answer_goes_on(diary, model, monke
         for r in (diary.words("more")[1], diary.summary(xid)):
             assert (r.status_code, r.json()["code"]) == (503, "busy")
     with monkeypatch.context() as m:
-        m.setattr(appmod, "_reindex_dirty", busy)
+        m.setattr(appmod, "_reindex_documents", busy)
         assert [e["reply"] for e in diary.answer("the words", xid) if e["type"] == "diary"] == [ANSWER]
         m.setattr(diary.st, "recovered", False)
         m.setattr(appmod, "_recover_state", busy)

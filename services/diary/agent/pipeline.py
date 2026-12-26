@@ -18,7 +18,7 @@ from . import deadline as _deadline
 from . import corpus_write_native as native_write
 from .corpus_store import CorpusStore
 from .deadline import ExchangeBudget
-from .llm import LLMClient, strip_reasoning
+from .llm import LLMClient, strip_reasoning, without_thoughts
 
 log = logging.getLogger(__name__)
 
@@ -40,10 +40,13 @@ class LogOutcome:
 MARKER_RE = re.compile(r"\[\s*log\b", re.I)
 NO_NOTE_RE = re.compile(r"^\W*(?:(?:log|skip(?:ped)?|ok(?:ay)?|none|null|nil|nothing|n/?a|no|yes|done|empty|undefined|"
                         r"no (?:note|summary|text|output)|not applicable|nichts|keine?r?|ja|nein)\W*)+$", re.I)
+# talk_summary: a note speaks about the person. "I" and "you" outside of quoted words mean that the answer was only said again.
+_QUOTED_RE = re.compile(r'"[^"]*"|\u201c[^\u201d]*\u201d')
+_SPOKEN_TO_RE = re.compile(r"\bI(?:['\u2019]m|['\u2019]d|['\u2019]ll|['\u2019]ve)?\b|\b(?:[Yy]ou(?:rs?|rself)?|[Mm]y)\b")
 # talk_summary: up to this many characters an answer is so short that a note may be the same words.
 SHORT_ANSWER = 300
-NOTE_HINT = ("\n\nYour last text could not be used: it was empty, too long, or the answer word for word. Say the thought of the "
-             "answer in your own words, in one or two sentences that can be understood without it. Output only the text.")
+NOTE_HINT = ("\n\nYour last text could not be used: it was empty, longer than the answer, the answer word for word, or it spoke to him (\"you\", \"I\") instead of about him. Say the thought of the "
+             "answer about him, shorter than the answer and so that it can be understood without it. Output only the text.")
 
 
 class LoggingPipeline:
@@ -123,13 +126,13 @@ class LoggingPipeline:
         once more, with a hint. The whole answer is kept with the exchange and nowhere else, so its text said again
         is no note either, except for an answer of one or two sentences (SHORT_ANSWER) at the second try: there
         is little left to shorten, and such an entry would never get one."""
-        budget, repeated = budget or ExchangeBudget(), False
+        budget, repeated, spoken, spoke = budget or ExchangeBudget(), False, None, False
         for hint in ("", NOTE_HINT):
             out = self._aux_call("talk_summary", THINKING_MODEL_HINT, budget=budget, hint=hint,
                                  user_message=user_message, assistant_message=assistant_message)
             if getattr(out, "truncated", False):
                 raise RuntimeError("the note reached its length cap")
-            note, _ = LLMClient.strip_log_marker(strip_reasoning(out))
+            note, _ = LLMClient.strip_log_marker(without_thoughts(strip_reasoning(out)))
             if note.startswith('"') and note.endswith('"') and len(note) >= 2:
                 note = note[1:-1].strip()
             # What the model says decides nothing but this text, so a word like "skip" or something longer than what
@@ -138,8 +141,17 @@ class LoggingPipeline:
                 continue
             said, whole = (" ".join(x.split()).casefold() for x in (note, assistant_message))
             repeated = said == whole or (len(whole) >= 60 and whole in said)
+            to_him = bool(_SPOKEN_TO_RE.search(_QUOTED_RE.sub("", note)))
+            longer = len(note.split()) > max(12, len(assistant_message.split()))
+            if not hint and not repeated and (to_him or longer):
+                spoken, spoke = note, to_him  # asked for once more; this alone never leaves an entry without a note
+                continue
+            if spoken and not spoke and longer and len(spoken) <= len(note):
+                return spoken
             if not repeated or (hint and len(assistant_message.strip()) <= SHORT_ANSWER):
                 return note
+        if spoken:
+            return spoken
         raise RuntimeError("the note is the answer itself" if repeated else "the note is not usable")
 
     def maintain_index(self, user_message: str, assistant_summary: str, today: str, budget: Optional[ExchangeBudget] = None) -> bool:

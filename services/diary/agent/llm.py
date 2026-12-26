@@ -45,6 +45,27 @@ def strip_reasoning(text: str, final: bool = True) -> str:
     return text
 
 
+# The talk (the Diary as a conversation) is stricter: whatever stands between thinking tags is thought, wherever it is.
+_THINK_ANY_BLOCK_RE = re.compile(r"<(think|thinking)>.*?</\1>", re.DOTALL | re.IGNORECASE)
+_THINK_ANY_OPEN_RE = re.compile(r"<(?:think|thinking)>", re.IGNORECASE)
+_THINK_LONE_CLOSE_RE = re.compile(r".*</(?:think|thinking)>", re.DOTALL | re.IGNORECASE)
+_THINK_TAG_START_RE = re.compile(r"</?(?:t(?:h(?:i(?:n(?:k(?:i(?:n(?:g)?)?)?)?)?)?)?)?\Z", re.IGNORECASE)
+
+
+def without_thoughts(text: str, final: bool = True) -> str:
+    """The text of a talk without any of the model's thinking: whole blocks, one that never ended (nothing after it is an
+    answer), and everything before a closing tag that was never opened. With final=False (while streaming) the start
+    of a tag is held back too, so that nothing shown has to be taken away again."""
+    text = _THINK_ANY_BLOCK_RE.sub("", text)
+    opened = _THINK_ANY_OPEN_RE.search(text)
+    if opened:
+        text = text[:opened.start()]
+    text = _THINK_LONE_CLOSE_RE.sub("", text)
+    if not final:
+        text = text[:m.start()] if (m := _THINK_TAG_START_RE.search(text)) else text
+    return text.lstrip()
+
+
 # The end of a growing text that may still turn out to be the log marker, or space before it.
 _MARKER_START_RE = re.compile(r"\s*(?:\[(?:L(?:O(?:G[^\]\n]{0,24}\]?\s*)?)?)?)?\Z", re.IGNORECASE)
 
@@ -421,6 +442,17 @@ class LLMClient:
             memo[key] = entries
         return entries
 
+    def away(self, vectors: bool = False) -> bool:
+        """Whether the engine for chat (or, with `vectors`, the one for embeddings) cannot be reached or gives no sign
+        of life within _LIST_TIMEOUT_S. Any reply, a refusal too, means that it is there. Asked before work that
+        would otherwise wait for its own long timeouts, one after the other."""
+        client = (self._embed_client or self._client) if vectors else self._client
+        try:
+            client.get("/models", timeout=_LIST_TIMEOUT_S)
+            return False
+        except httpx.TransportError:
+            return True
+
     def _fetch_served(self) -> List[Dict[str, Any]]:
         try:
             resp = self._client.get("/models", timeout=_LIST_TIMEOUT_S)
@@ -588,7 +620,7 @@ class LLMClient:
         def parse_chat(data: Any) -> str:
             content = data["choices"][0]["message"]["content"]
             if not isinstance(content, str):
-                raise LLMError(f"unexpected chat response shape: {data!r}")
+                raise LLMError("unexpected chat response shape: no text")  # never the reply itself: this reaches the log
             message = data["choices"][0]["message"]
             reasoning = message.get("reasoning_content") or message.get("reasoning") or ""
             content, cut = cap_visible(content, max_tokens)  # #164/#166: the same visible cap as the stream
@@ -773,8 +805,14 @@ class LLMClient:
                                 continue
                             # One visible-text computation per delta, shared by the cap and the deltas sent.
                             # services#166: lstrip, as the saved answer is stripped: joined deltas must be a prefix of it.
-                            start = answer.find(content, text)
-                            shown = "" if start is None else content[start:]
+                            if flowing:
+                                shown = without_thoughts(content, final=False)
+                                if len(shown) < sent:  # a closing tag that was never opened: what was shown was thought
+                                    sent = 0
+                                    emit({"type": "answer", "text": ""})
+                            else:
+                                start = answer.find(content, text)
+                                shown = "" if start is None else content[start:]
                             if limit is not None and len(shown.strip()) > limit + MARKER_SLACK_CHARS:
                                 completed, capped = True, True
                                 break  # leaving the block closes the stream; the cut is made below
@@ -792,6 +830,8 @@ class LLMClient:
                 unregister()
         if not completed:
             raise LLMError("provider stream ended before completion")
+        if flowing:
+            content = without_thoughts(content)
         content, cut = cap_visible(content, max_tokens)  # #164: exact, whatever the chunking
         if cut:
             finish = "length"

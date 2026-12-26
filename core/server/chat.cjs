@@ -454,8 +454,8 @@ function createChatHandler({
     return names.size && !names.has(model) ? { code: 'modelNotServed', model } : null;
   }
   const diaryTalk = require('./diary-talk.cjs').createDiaryTalk({ background: () => modelManager?.enterInferenceBackground?.(), enter: () => modelManager?.enterInference?.() });
-  /** The switch of the Diary talk; missing means off, and then the Diary is what it was. */
-  const diaryTalkOn = () => process.env.NOEVIA_DIARY_TALK === '1';
+  /** The switch of the Diary talk for one account; off means that its Diary is what it was. */
+  const diaryTalkOn = (userId) => require('./diary-talk.cjs').talkFor(process.env.NOEVIA_DIARY_TALK, userId);
   /** A POST to the Diary service as the account in scope; the storage secret goes along only when it asks for it (428). */
   function diaryTalkCall(route, payload, { signal } = {}) {
     const url = `${DIARY_BASE}${route}`;
@@ -468,7 +468,7 @@ function createChatHandler({
     // A person's own signed-in browser session only: no device, service or shared token, whoever holds it.
     if (!authn?.user || !authn.session || authn.legacy || require('./rust-chat-turn.cjs').relayedService(req)) return jsonOut(res, 403, { error: 'The Diary talk is for a signed-in person.' });
     if (!authService.diaryEnabled(authn.user.id)) return jsonOut(res, 404, { error: 'Diary add-on is disabled' });
-    return diaryTalk.handle({ res, body, on: diaryTalkOn(), dir: currentWorkspace().dir, json: jsonOut, call: diaryTalkCall, diagnose: diagnoseDiaryModel,
+    return diaryTalk.handle({ res, body, on: diaryTalkOn(authn.user.id), dir: currentWorkspace().dir, json: jsonOut, call: diaryTalkCall, diagnose: diagnoseDiaryModel,
       wire: require('./rust-chat-wire.cjs').createWire(res, require('./rust-chat-turn.cjs').relayedWire(req)),
       probe: async () => {
         // Not /api/health: that one may be answered by the Rust half of the service, which knows nothing of this.
@@ -3538,7 +3538,7 @@ function createChatHandler({
     res.end();
   }
 
-  return { handleChat, handleChatInner, resumeDiaryNotes: async () => { if (diaryTalkOn()) await diaryTalk.resumeNotes(currentWorkspace().dir, diaryTalkCall); } };
+  return { handleChat, handleChatInner, resumeDiaryNotes: async () => { if (diaryTalkOn(currentWorkspace().userId)) await diaryTalk.resumeNotes(currentWorkspace().dir, diaryTalkCall); } };
 }
 
 module.exports = { CHAT_MOVE_ENFORCEMENT_MARKER, createChatHandler, normalizeReplayHistory, withIdleLimit, CODE_ROUTE_NOTE, FAILED_REPLY_TOOLS_NOTE };
