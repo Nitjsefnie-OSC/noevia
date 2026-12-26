@@ -59,7 +59,7 @@ from .context import OWN_SYSTEM_PROMPT, SEARCH_PART, ContextAssembler, completed
 from .temporal_native import TemporalUnavailable, UNAVAILABLE_TEXT as TEMPORAL_UNAVAILABLE_TEXT
 from .deadline import ExchangeBudget, ExchangeTimeout
 from . import corpus_store
-from .corpus_store import MONTH_ID_RE, CorpusError, CorpusStore, EditConflict
+from .corpus_store import MONTH_ID_RE, CorpusError, CorpusStore, EditConflict, StorageUnread
 from .external_sources import (
     external_source_paths,
     infer_date,
@@ -85,7 +85,7 @@ from . import tenant_assertion
 from . import rust_answer
 from . import rust_index
 from . import rust_forward, rust_parent
-from . import tenant_writer
+from . import read_again, tenant_writer
 
 log = logging.getLogger("diary")
 
@@ -466,6 +466,7 @@ def _tenant_state(request: Request, *, recover=True) -> AppState:
     before proxying. NEVER expose this service directly to a browser or the
     public internet. See services/diary/README.md.
     """
+    read_again.begin()
     user_id = request.headers.get("X-Cowork-User-ID", "") or os.environ.get("DIARY_LEGACY_USER_ID", "")
     if not re.fullmatch(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}", user_id):
         raise HTTPException(status_code=400, detail="missing or invalid X-Cowork-User-ID")
@@ -1418,7 +1419,7 @@ def _reindex_documents(st: AppState, engine: bool, only: Optional[str] = None) -
                     log.warning("edit reindex pending: the engine for vectors went away")
                     return
             except Exception as exc:
-                log.warning("edit reindex pending: %s", exc)
+                log.warning("edit reindex pending: %s", describe_failure(exc))
 
 
 def _reindex_today(st: AppState, day) -> None:
@@ -1455,7 +1456,7 @@ def _reindex_today(st: AppState, day) -> None:
                     continue
                 st.retrieval.apply_reindex(plan)
     except Exception as exc:  # noqa: BLE001
-        log.warning("background reindex failed: %s", exc)
+        log.warning("background reindex failed: %s", describe_failure(exc))
 
 
 # ---------------- API ----------------
@@ -1497,6 +1498,16 @@ def _resolve_today_zone(tz: Optional[str]):
     return None
 
 
+def _day_unread(exc: StorageUnread) -> JSONResponse:
+    """What stands there is not known: said as a failure, so that nobody takes entries for deleted. A refused login and a
+    storage that wants to be left alone are said as everywhere (_storage_failure_response)."""
+    log.warning("a day or month could not be read: %s", describe_failure(exc))
+    mapped = as_response_error(exc.__cause__, StorageLoginRejected)
+    if isinstance(mapped, (StorageLoginRejected, StorageThrottled)):
+        raise mapped
+    return _talk_refusal(503, "storageAway", "The Diary's storage cannot be read right now.")
+
+
 @app.get("/api/day")
 def api_day(request: Request, month: Optional[str] = None, tz: Optional[str] = None) -> JSONResponse:
     """Today's log (no params — unchanged behavior for existing callers; optional ?tz=<zone>
@@ -1512,18 +1523,21 @@ def api_day(request: Request, month: Optional[str] = None, tz: Optional[str] = N
         year, mon = int(m.group(1)), int(m.group(2))
         if not 1 <= mon <= 12:
             return JSONResponse({"error": "month out of range"}, status_code=400)
-        return JSONResponse({
-            "month": month,
-            "log": st.store.read_month_text(year, mon, include_xids=True),
-            "standing": "",
-        })
+        try:
+            text = st.store.read_month_text(year, mon, include_xids=True)
+        except StorageUnread as exc:
+            return _day_unread(exc)
+        return JSONResponse({"month": month, "log": text, "standing": ""})
     zone = _resolve_today_zone(tz)
     day = datetime.now(zone).date() if zone is not None else datetime.now().date()
-    return JSONResponse({
-        "day": day.isoformat(),
-        "today_log": st.store.get_day_text(day, max_chars=12000, include_markers=True),
-        "standing": st.store.get_standing_sections_text(max_chars=4000),
-    })
+    try:
+        return JSONResponse({
+            "day": day.isoformat(),
+            "today_log": st.store.get_day_text(day, max_chars=12000, include_markers=True),
+            "standing": st.store.get_standing_sections_text(max_chars=4000),
+        })
+    except StorageUnread as exc:
+        return _day_unread(exc)
 
 
 @app.get("/api/months")
@@ -1783,6 +1797,7 @@ async def api_entries_answer(request: Request):
 
     def work(emit):
         tenant_writer.PATIENCE_S.set(TALK_PATIENCE_S)  # this thread's own context
+        read_again.begin()
         with _later_lock:
             st.talk_answers = getattr(st, "talk_answers", 0) + 1
         try:
@@ -1919,6 +1934,9 @@ def api_entries_edit(req: EditEntryRequest, request: Request) -> JSONResponse:
     st = _tenant_state(request)
     try:
         path, day_iso, new_hash = st.store.edit_exchange(xid, req.me, req.assistant, req.month, req.base_hash)
+    except StorageUnread as exc:
+        log.warning("entry edit: the entry could not be looked for: %s", describe_failure(exc))
+        return _talk_refusal(503, "storageAway", "The Diary's storage cannot be read right now; nothing was changed.")
     except EditConflict as exc:
         return JSONResponse({"error": str(exc), "conflict": True, "current_hash": exc.current_hash, "current_text": exc.current_text}, status_code=409)
     except NativeWriteUnavailable as exc:

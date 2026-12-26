@@ -20,9 +20,10 @@ import re
 from typing import Callable, List, Optional
 
 from . import entity_focus, follow_up, score_gap, temporal_native
-from .corpus_store import CorpusStore
+from .corpus_store import CorpusStore, StorageUnread
 from .retrieval import OPEN_DOCUMENT, Retriever, SearchUnavailable
 from .retrieval_trace import RetrievalTrace, SafeTrace
+from .streaming import describe_failure
 from .util import estimate_tokens
 
 log = logging.getLogger(__name__)
@@ -73,11 +74,24 @@ SEARCH_PART_NOTE = ("(Some older entries cannot be searched yet, so something ma
                     "is not below, say that you cannot look everywhere right now; never say that something is not recorded.)")
 
 
+UNREAD_NOTE = ("(This could not be read just now. If it matters for the answer, say that you cannot look there right now; never say "
+               "that nothing is recorded.)")
+
+
 class ContextAssembler:
     def __init__(self, store: CorpusStore, retriever: Optional[Retriever], cfg):
         self.store = store
         self.retriever = retriever
         self.cfg = cfg
+
+    @staticmethod
+    def _told(read):
+        """(text, False), or ("", True) when the storage could not be read: an answer goes on, and the model is told so."""
+        try:
+            return read(), False
+        except StorageUnread as exc:
+            log.warning("a part of the Diary could not be read for an answer: %s", describe_failure(exc))
+            return "", True
 
     def build(
         self,
@@ -99,21 +113,21 @@ class ContextAssembler:
 
         # 1. Today's log (budget enforced here too — a store may ignore max_chars)
         today_budget_chars = int(float(self.cfg.get("context.max_today_tokens", 4500)) * 3.6)
-        today_text = self.store.get_day_text(day, max_chars=today_budget_chars)
+        today_text, unread = self._told(lambda: self.store.get_day_text(day, max_chars=today_budget_chars))
         if len(today_text) > today_budget_chars:
             today_text = "(earlier exchanges today truncated)\n…" + today_text[-today_budget_chars:]
         blocks.append(f"=== TODAY'S LOG — {today_header or day.isoformat()} ===")
         if resolved is not None and follow_up.mentions(today_text, resolved.earlier_name):
             blocks.append(follow_up.today_note(resolved))  # #173: the logged earlier exchange is about them
-        blocks.append(today_text if today_text else "(nothing logged yet today)")
+        blocks.append(UNREAD_NOTE if unread else today_text if today_text else "(nothing logged yet today)")
         blocks.append("=== END TODAY'S LOG ===")
         blocks.append("")
 
         # 2. Standing sections
         standing_budget_chars = int(float(self.cfg.get("context.max_standing_tokens", 2200)) * 3.6)
-        standing_text = self.store.get_standing_sections_text(max_chars=standing_budget_chars)
+        standing_text, unread = self._told(lambda: self.store.get_standing_sections_text(max_chars=standing_budget_chars))
         blocks.append("=== STANDING SECTIONS (open questions, timeline of key events) ===")
-        blocks.append(standing_text if standing_text.strip() else "(no standing sections yet)")
+        blocks.append(UNREAD_NOTE if unread else standing_text if standing_text.strip() else "(no standing sections yet)")
         blocks.append("=== END STANDING SECTIONS ===")
         blocks.append("")
 
@@ -348,6 +362,9 @@ class ContextAssembler:
             limit = min(2400, remaining)
             try:
                 text = self.store.get_day_text(candidate, max_chars=limit)
+            except StorageUnread:
+                parts.append(header + UNREAD_NOTE)
+                continue
             except Exception:
                 log.warning("Direct past-entry read unavailable; continuing with available context")
                 continue
