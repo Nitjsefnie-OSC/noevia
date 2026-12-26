@@ -66,4 +66,13 @@ export const FR_FR_AUTH: Record<AuthKey, string> = {
   "auth.linkSignedIn.signingOut": "Déconnexion…",
   "auth.linkSignedIn.stay": "Rester connecté",
   "auth.linkSignedIn.signOutFailed": "Vous êtes toujours connecté. Vérifiez votre connexion et réessayez.",
+  "auth.wordsLeft.title": "Vous êtes déconnecté",
+  "auth.wordsLeft.body": "Ce que vous venez d’écrire dans votre journal n’est pas encore enregistré. Cela n’existe que sur cette page. Copiez-le avant de partir.",
+  "auth.wordsLeft.copy": "Copier mes mots",
+  "auth.wordsLeft.copied": "Copié. Collez-les dans votre journal après la connexion.",
+  "auth.wordsLeft.copyFailed": "La copie n’a pas fonctionné. Vos mots sont ci-dessous : sélectionnez-les et copiez-les.",
+  "auth.wordsLeft.show": "Afficher mes mots",
+  "auth.wordsLeft.hide": "Masquer mes mots",
+  "auth.wordsLeft.leave": "Aller à la connexion",
+  "auth.wordsLeft.leaveWithout": "Aller à la connexion sans eux",
 };

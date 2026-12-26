@@ -73,13 +73,24 @@ async function view(browser, { w, h, phone = false, theme, lang = 'en-US' }) {
     }
     await p.waitForTimeout(300); await shot('3-answered'); await whole('answered'); await atEnd('answered');
     check(await p.locator('[data-saved]').count() === 2 && await p.locator('[data-turn-time]').count() === 2, `${at}: "Saved" and the time under each`);
-    await p.locator('[data-summary-fold]').last().click(); check((await p.locator('.dt-summary').textContent()).includes('The walk shows it'), `${at}: a tap shows the saved summary`); await shot('4-summary');
+    await p.locator('[data-summary-fold]').last().click(); check((await p.locator('.dt-summary').textContent()).includes('The walk shows it'), `${at}: a tap shows the saved summary`); await p.waitForTimeout(150); await shot('4-summary'); await atEnd('the opened summary');
+    const nameless = await p.evaluate(() => [...document.querySelectorAll('[data-diary-talk] :is(button, textarea), .top button')].filter((e) => !(e.getAttribute('aria-label') || e.textContent.trim() || e.getAttribute('placeholder'))).length);
+    check(nameless === 0, `${at}: every button and the box have a name (${nameless} without)`);
+    // Keyboard: the menu of a message opens, closes and gives the focus back; the day's title opens the calendar.
+    const menu = p.locator('[data-turn-menu]').last(); await menu.focus(); await p.keyboard.press('Enter'); await p.locator('[role=menuitem]').first().waitFor(); await shot('4b-menu'); await p.keyboard.press('Escape');
+    await p.locator('[role=menu]').waitFor({ state: 'detached' }); check(await menu.evaluate((e) => e === document.activeElement), `${at}: the menu gives the focus back`);
+    if (!phone) { const seen = new Set(); await box.focus(); for (let i = 0; i < 40; i += 1) { await p.keyboard.press('Shift+Tab'); seen.add(await p.evaluate(() => { const e = document.activeElement; return ['data-turn-menu', 'data-summary-fold', 'data-day-before', 'data-diary-calendar', 'data-diary-day-title'].find((a) => e.hasAttribute(a)) ?? ''; })); }
+      check(['data-turn-menu', 'data-summary-fold', 'data-day-before', 'data-diary-calendar', 'data-diary-day-title'].every((a) => seen.has(a)), `${at}: everything can be reached with Tab`); }
+    // Text at twice its size.
+    await p.evaluate(() => { document.documentElement.style.fontSize = '200%'; }); await p.waitForTimeout(250); await shot('4c-large'); await whole('large text');
+    await p.evaluate(() => { document.documentElement.style.fontSize = ''; }); await p.waitForTimeout(150);
     await p.reload(); await p.locator('.msg-u').nth(1).waitFor(); await p.waitForTimeout(400);
     check((await p.locator('[data-role=assistant]').allTextContents()).every((x, i) => x.includes([A1, A2][i].slice(0, 60))), `${at}: whole answers after a reload`); await shot('5-reloaded'); await atEnd('reloaded');
     // A missing summary, and words that were refused: both said, his words there, never "Saved" for what is not.
     await ctx.request.post(`${base}/api/qa-diary`, { data: { talk: { next: [{ answer: A1, summary: null }, { refuse: { status: 403, code: 'diaryLocked' } }] } } });
     await box.fill(H1); await p.locator('.composer [data-control=send]').click(); await p.locator('[data-summary-failed]').waitFor({ timeout: 20000 }); await p.waitForTimeout(300); await shot('5b-missing-summary'); await whole('a missing summary');
     await box.fill(H2); await p.locator('.composer [data-control=send]').click(); await p.locator('[data-not-saved=locked]').waitFor(); await p.waitForTimeout(300); await shot('5c-not-saved'); await whole('not saved yet'); await atEnd('not saved yet');
+    check(await p.getByText(/^(Try again|Erneut versuchen)$/).count() === 1, `${at}: one Try again, for the unsaved words`);
     check(await p.locator('[data-turn]').last().locator('[data-saved]').count() === 0 && await p.locator('.msg-u').last().textContent() === H2, `${at}: refused: his words stand there, without "Saved"`);
     await p.locator('.run-talk').evaluate((e) => { const v = e.querySelector('[data-radix-scroll-area-viewport]') ?? e; v.scrollTop = 0; }); await p.waitForTimeout(150);
     await p.locator('[data-day-before]').click(); await p.locator('[data-diary-go-on]').waitFor(); await p.waitForTimeout(300); await shot('6-yesterday'); await whole('yesterday');

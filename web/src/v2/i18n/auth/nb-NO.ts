@@ -66,4 +66,13 @@ export const NB_NO_AUTH: Record<AuthKey, string> = {
   "auth.linkSignedIn.signingOut": "Logger av…",
   "auth.linkSignedIn.stay": "Forbli pålogget",
   "auth.linkSignedIn.signOutFailed": "Du er fortsatt logget på. Sjekk tilkoblingen og prøv igjen.",
+  "auth.wordsLeft.title": "Du er logget ut",
+  "auth.wordsLeft.body": "Det siste du skrev i dagboken, er ikke lagret ennå. Det står bare på denne siden. Kopier det før du går.",
+  "auth.wordsLeft.copy": "Kopier ordene mine",
+  "auth.wordsLeft.copied": "Kopiert. Lim dem inn i dagboken når du har logget inn.",
+  "auth.wordsLeft.copyFailed": "Det kunne ikke kopieres. Ordene dine står under: Merk og kopier dem.",
+  "auth.wordsLeft.show": "Vis ordene mine",
+  "auth.wordsLeft.hide": "Skjul ordene mine",
+  "auth.wordsLeft.leave": "Gå til pålogging",
+  "auth.wordsLeft.leaveWithout": "Gå til pålogging uten dem",
 };

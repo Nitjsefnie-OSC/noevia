@@ -15,13 +15,11 @@ const pad = (n) => String(n).padStart(2, '0');
 const localDay = (d = new Date()) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 const shift = (day, n) => { const d = new Date(`${day}T12:00:00Z`); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
 const gate = () => { let open; const wait = new Promise((r) => { open = r; }); return { wait, open }; };
-const flags = { diaryTalk: true };
 
 function answerOf(p, net) {
   return async (url, method, body) => {
     if (net.down) throw new TypeError('Failed to fetch');
     if (net.status && url === '/api/chat' && !body.probe) return json({ error: 'x', code: net.code }, net.status);
-    if (url === '/api/features') return { flags: net.flags ?? flags };
     const out = p.handle(url, method, body);
     if (!out) return net.rest(url, method, body);
     if (!out.events) return json(out.json, out.status);
@@ -42,7 +40,7 @@ async function diary(p, fn, { net = {}, language, start } = {}) {
     let key = 0;
     const show = async () => { await dom.mount(dom.React.createElement(DiarySurface, { key: ++key })); };
     const box = () => dom.q('.composer textarea');
-    const sent = () => dom.requests.filter((r) => r.url === '/api/chat' && !r.body.probe && !r.body.stop).map((r) => r.body);
+    const sent = () => dom.requests.filter((r) => r.url === '/api/chat' && !r.body.probe && !r.body.stop && !r.body.read).map((r) => r.body);
     const t = { ...dom, data, net, box, sent, show,
       bubbles: () => dom.qa('[data-turn] .msg-u').map((n) => n.textContent),
       answers: () => dom.qa('[data-role=assistant]').map((n) => n.textContent),
@@ -99,7 +97,7 @@ test('word for word: typos, line breaks, blank lines, an emoji, a ### line and s
     p.st.records.clear();
     await t.device();
     await t.waitFor(() => t.bubbles().length === 1);
-    assert.deepEqual(t.bubbles(), [words.trim()], 'from the file alone: only the blank space around it is gone');
+    assert.deepEqual(t.bubbles(), [words], 'from the file alone, to the last space');
   });
 });
 
@@ -111,7 +109,7 @@ test('the line breaks before anything is saved: the words stay, go out again by 
     await t.waitFor(() => t.q('[data-not-saved]'), { what: '"Not saved yet"' });
     assert.deepEqual(t.bubbles(), ['A line that breaks.']);
     assert.ok(!saved(t));
-    await t.waitFor(() => saved(t), { what: 'the second try' });
+    await t.waitFor(() => p.st.writes.length === 1 && t.q('[data-words=saved]'), { what: 'the second try' });
     const [a, b] = t.sent();
     assert.equal(a.exchangeId, b.exchangeId);
     assert.equal(a.entryTime, b.entryTime);
@@ -195,20 +193,29 @@ test('refused while the account is locked (403): not saved yet, no trying by its
   }, { net });
 });
 
-test('signed out in the middle: the words stay in the tab and go out after signing in again; for another account there is nothing, and nothing is sent', async () => {
-  const p = play(), net = { status: 401 };
+test('the session ends in the middle, in the real order: nothing is said to be kept that is not, and after signing in without a reload everything is saved again', async () => {
+  const p = play(), net = {};
   await diary(p, async (t) => {
-    await t.write('Signed out meanwhile.');
-    await t.waitFor(() => t.q('[data-not-saved=signedOut]'));
-    assert.deepEqual(t.bubbles(), ['Signed out meanwhile.']);
-    net.status = 0;
     const device = await t.ssr('/src/shared/account-device-state.ts');
     device.claimDeviceState('u1');
-    await t.reload();
-    await t.waitFor(() => p.st.writes.length === 1, { what: 'the words after signing in again' });
+    t.w.addEventListener('noevia:unauthorized', () => device.clearDeviceState(), { once: true });
+    net.status = 401;
+    await t.write('Signed out meanwhile.');
+    const note = await t.waitFor(() => t.q('[data-not-saved=signedOut]'));
+    assert.match(note.textContent, /only on this page\. Copy them/);
     assert.deepEqual(t.bubbles(), ['Signed out meanwhile.']);
+    assert.ok(!Object.keys(t.w.sessionStorage).some((k) => /diary\.(talk|outbox)/.test(k)));
+    await t.write('Not taken.');
+    assert.equal(t.box().value, 'Not taken.', 'a talk whose session is over takes no words');
+    net.status = 0; await t.mount(null); device.claimDeviceState('u1'); await t.show(); await t.ready();
+    await t.write('After signing in.');
+    await t.waitFor(() => p.st.writes.length === 1);
+    await t.reload(); await t.waitFor(() => t.bubbles().length === 1);
+    assert.deepEqual(t.bubbles(), ['After signing in.']);
   }, { net });
+});
 
+test('for another account there is nothing, and nothing is sent', async () => {
   const q = play(), broken = {};
   q.st.next.push({ cut: 'words' });
   await diary(q, async (t) => {
@@ -259,12 +266,13 @@ test('sending twice: one press is one message, and the next one does not wait fo
     await t.setValue(t.box(), 'Pressed twice.');
     const press = () => t.box().dispatchEvent(new t.w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
     await t.act(async () => { press(); press(); });
-    await t.waitFor(() => t.answers()[0]?.includes('made-up answer'));
+    await t.waitFor(() => t.answers()[0]?.includes('It has two parts.') && !t.q('.composer .stop'));
     assert.equal(t.sent().length, 1);
     await t.write('And another.');
     await t.waitFor(() => p.st.writes.length === 2, { what: 'the second one while the first summary is still made' });
     assert.deepEqual(t.bubbles(), ['Pressed twice.', 'And another.']);
-    assert.deepEqual(t.sent()[1].history.map((h) => h.role), ['user', 'assistant']);
+    assert.ok(t.sent().every((b) => !('history' in b) && !('sessionId' in b)), 'the talk before is the server\'s to add');
+    assert.deepEqual(p.st.asked[1].history, ['Pressed twice.']);
     summary.open();
     await t.waitFor(() => t.qa('[data-summary-fold]').length === 2);
   });
@@ -429,24 +437,21 @@ test('changing his words: in the file, and nothing is replaced that he has not s
   });
 });
 
-test('an old Diary service: said plainly, no box, nothing sent', async () => {
-  const p = play({ first: false });
-  await withOld(p);
-});
-async function withOld(p) {
-  const net = { rest: world({ files: {} }).handler };
+for (const why of ['serviceTooOld', 'off']) test(`the server says no (${why}): the Diary as it was, nothing sent; only a service that is too old is mentioned`, async () => {
+  const p = play({ first: false, why }), net = { rest: world({ files: {} }).handler };
   await withDom(server, { hash: '#/diary', handler: answerOf(p, net) }, async (t) => {
     (await t.ssr('/src/v2/data/diary-talk.ts')).forgetTalks();
     (await t.ssr('/src/shared/request-cache.ts')).clearRequestCache();
     const { DiarySurface } = await t.ssr('/src/v2/surfaces/Diary.tsx');
     await t.mount(t.React.createElement(DiarySurface));
-    await t.waitFor(() => t.q('[data-diary-old]'));
-    assert.ok(!t.q('.composer'));
+    await t.waitFor(() => t.q('[data-diary-writing]'));
+    assert.ok(!t.q('[data-diary-talk]') && !t.q('[data-back-talk]'));
+    assert.equal(!!t.q('[data-diary-old]'), why === 'serviceTooOld');
     assert.ok(!t.requests.some((r) => r.url === '/api/chat' && !r.body.probe));
   });
-}
+});
 
-test('over midnight: the words belong to the day of the press, the evening stays above them and goes along to the model', async () => {
+test('over midnight: the words belong to the day of the press, the evening stays above them', async () => {
   const RealDate = Date, today = localDay();
   let shiftMs = new RealDate(`${today}T23:50:00`).getTime() - RealDate.now();
   global.Date = class extends RealDate { constructor(...a) { if (a.length) super(...a); else super(RealDate.now() + shiftMs); } static now() { return RealDate.now() + shiftMs; } };
@@ -461,7 +466,6 @@ test('over midnight: the words belong to the day of the press, the evening stays
       assert.deepEqual(p.st.writes.map((w) => w.day), [today, shift(today, 1)]);
       assert.deepEqual(t.bubbles(), ['Before midnight.', 'After midnight.']);
       assert.equal(t.qa('[data-midnight]').length, 1);
-      assert.deepEqual(t.sent()[1].history.map((h) => h.content)[0], 'Before midnight.');
       await t.reload();
       await t.waitFor(() => t.bubbles().length === 1);
       assert.deepEqual(t.bubbles(), ['After midnight.'], 'after a reload the day shows its own');
@@ -469,14 +473,185 @@ test('over midnight: the words belong to the day of the press, the evening stays
   } finally { global.Date = RealDate; }
 });
 
-test('without the switch the Diary is what it was, and the server is not asked', async () => {
-  const p = play(), net = { flags: {}, rest: world({ files: {} }).handler };
-  await withDom(server, { hash: '#/diary', handler: answerOf(p, net) }, async (t) => {
-    (await t.ssr('/src/shared/request-cache.ts')).clearRequestCache();
+test('nobody can say: the last answer holds, over a reload too, and it is asked again', async () => {
+  for (const last of ['on', 'off']) {
+    const p = play({ first: last === 'on', why: 'off' }), net = { rest: world({ files: {} }).handler }, base = answerOf(p, net);
+    let down = false, asked = 0;
+    await withDom(server, { hash: '#/diary', handler: (u, m, b) => { if (u === '/api/chat' && b?.probe) { asked += 1; if (down) return json({ error: 'x' }, 403); } return base(u, m, b); } }, async (t) => {
+      const data = await t.ssr('/src/v2/data/diary-talk.ts');
+      data.forgetTalks(); (await t.ssr('/src/shared/request-cache.ts')).clearRequestCache();
+      const { DiarySurface } = await t.ssr('/src/v2/surfaces/Diary.tsx');
+      const here = () => (last === 'on' ? t.q('[data-diary-talk]') : t.q('[data-diary-writing]'));
+      await t.mount(t.React.createElement(DiarySurface, { key: 1 })); await t.waitFor(here);
+      down = true; await t.mount(null); data.forgetTalks();
+      await t.mount(t.React.createElement(DiarySurface, { key: 2 }));
+      assert.ok(here(), 'at once'); await t.settle(200); assert.ok(here(), 'and after a 403');
+      const n = asked; await t.act(async () => { t.w.dispatchEvent(new t.w.Event('focus')); }); await t.settle(50);
+      assert.equal(asked, n + 1);
+    });
+  }
+});
+
+test('the answers cannot be loaded, the file can: his words and the summaries, and that sentence; no "No answer came"', async () => {
+  const y = yest(), p = play({ days: { [y]: [{ xid: ID1, time: '09:12', me: 'In the file.', assistant: 'S.' }, { xid: ID1.replace(/1$/, '2'), time: '09:13', me: 'No note.', assistant: '' }] } });
+  p.st.refuseRecords = 500;
+  await diary(p, async (t) => {
+    await t.click(t.q('[data-day-before]')); await t.waitFor(() => t.bubbles().length === 2);
+    assert.ok(t.q('[data-answers-missing]'));
+    assert.ok(t.q('[data-summary]'));
+    assert.ok(!t.q('[data-no-answer]'));
+  });
+});
+
+test('a day of more than a hundred messages has every whole answer', async () => {
+  const y = yest(), p = play(), id = (n) => `00000000-0000-4000-8000-${pad(n).padStart(12, '0')}`;
+  p.st.days[y] = Array.from({ length: 120 }, (_, i) => ({ xid: id(i), time: '09:12', me: `Words ${i}.`, assistant: 'Note.' }));
+  for (let i = 0; i < 120; i += 1) p.st.records.set(id(i), { id: id(i), day: y, kind: 'capture', save: 'words-first', state: 'complete', message: `Words ${i}.`, entryTime: `${y}T09:12:00+00:00`, startedAt: i, words: { state: 'saved' }, answer: { state: 'complete', by: 'companion' }, summary: { state: 'saved', text: 'Note.' }, content: `Whole ${i}.` });
+  await diary(p, async (t) => {
+    await t.click(t.q('[data-day-before]')); await t.waitFor(() => t.bubbles().length === 120);
+    assert.equal(t.qa('[data-summary]').length, 0);
+    assert.ok(t.answers()[0].includes('Whole 0.'));
+  });
+});
+
+test('words of another day go out on opening, and the day is named until they are safe; what was only typed is named too', async () => {
+  const p = play(), y = yest(), z = shift(localDay(), -2), words = gate();
+  p.st.next.push({ hold: { words: words.wait } });
+  await diary(p, async (t) => {
+    await t.waitFor(() => t.q(`[data-waiting="${y}"]`));
+    assert.match(t.q(`[data-waiting="${y}"]`).textContent, /are not saved yet/);
+    assert.match(t.q(`[data-waiting="${z}"]`).textContent, /unsaved words/);
+    words.open();
+    await t.waitFor(() => t.q(`[data-waited="${y}"]`), { what: 'that they are saved' });
+    assert.equal(p.st.writes[0].day, y);
+    assert.equal(t.sent()[0].entryTime, `${y}T21:00:00+00:00`, 'the time of the press');
+    await t.click(t.q(`[data-waiting="${z}"] button`));
+    await t.waitFor(() => t.box()?.value === 'Half a page.');
+  }, { start: (dom) => { dom.w.sessionStorage.setItem(`noevia.v2.diary.outbox:u1:${y}`, JSON.stringify([{ id: '11111111-1111-4111-8111-111111111111', day: y, words: 'Said yesterday.', at: 1, entryTime: `${y}T21:00:00+00:00`, state: 'unsaved', code: 'offline' }])); dom.w.sessionStorage.setItem(`noevia.v2.diary.talk:u1:${z}`, 'Half a page.'); } });
+});
+
+test('Try again after he corrected his words: the message as it was sent, asked with the words as they stand now', async () => {
+  const p = play(); p.st.next.push({ answer: '' });
+  await diary(p, async (t) => {
+    await t.write('Frist.'); await t.waitFor(() => t.q('[data-no-answer]')); await t.settle(200);
+    const talk = t.data.diaryTalkOf('u1', localDay());
+    assert.equal(await talk.edit(talk.get().turns[0], 'First.', ''), 'saved'); await t.settle(200);
+    await t.click(t.byText('[data-no-answer] button', 'Try again'));
+    await t.waitFor(() => p.st.asked.length === 2);
+    assert.equal(t.sent()[1].message, 'Frist.'); assert.equal(p.st.asked[1].words, 'First.');
+    assert.deepEqual(t.bubbles(), ['First.']);
+  });
+});
+
+test('Edit is not offered where it would fail or rewrite an old entry', async () => {
+  const y = yest(), p = play({ days: { [y]: [{ raw: '### Morning\n\n**Me:** No id.\n\n**Assistant:** A thought.\n' }, { raw: `### Evening\n\n**Me:** Old.\n\n**Claude:** A thought.\n\n<!-- xid:${ID1} -->\n` }, { xid: ID1.replace(/1$/, '2'), time: '21:00', me: 'New.', assistant: 'S.' }] } });
+  await diary(p, async (t) => {
+    await t.click(t.q('[data-day-before]')); await t.waitFor(() => t.bubbles().length === 3);
+    const offered = [];
+    for (const b of t.qa('[data-turn-menu]')) {
+      await t.act(async () => { b.dispatchEvent(new t.w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); });
+      await t.waitFor(() => t.byText('[role=menuitem]', 'Copy')); offered.push(!!t.byText('[role=menuitem]', 'Edit'));
+      await t.act(async () => { t.w.document.activeElement.dispatchEvent(new t.w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); }); await t.settle(20);
+    }
+    assert.deepEqual(offered, [false, false, true]);
+  });
+});
+
+// The independent review's probes (Dec 26).
+const say = (t) => t.text().replace(/\s+/g, ' ');
+const yest = () => shift(localDay(), -1);
+const ID1 = '00000000-0000-4000-8000-000000000001';
+for (const status of [403, 500, 502]) test(`A1 the question "can you?" answered with ${status}`, async () => {
+  const p = play(), net = { rest: world({ files: {} }).handler }, base = answerOf(p, net);
+  await withDom(server, { hash: '#/diary', handler: (u, m, b) => (u === '/api/chat' && b?.probe ? json({ error: 'locked' }, status) : base(u, m, b)) }, async (t) => {
+    (await t.ssr('/src/v2/data/diary-talk.ts')).forgetTalks(); (await t.ssr('/src/shared/request-cache.ts')).clearRequestCache();
     const { DiarySurface } = await t.ssr('/src/v2/surfaces/Diary.tsx');
-    await t.mount(t.React.createElement(DiarySurface));
-    await t.waitFor(() => t.q('[data-diary-writing]'));
-    assert.ok(!t.q('[data-diary-talk]') && !t.q('[data-back-talk]'));
-    assert.ok(!t.requests.some((r) => r.url === '/api/chat'));
+    await t.mount(t.React.createElement(DiarySurface)); await t.waitFor(() => t.q('[data-diary-talk]')); await t.settle(300);
+    assert.ok(!t.q('[data-diary-old]'), 'SAYS: ' + t.q('[data-diary-old]')?.textContent);
+  });
+});
+test('A2 session ends (as SessionGate does it), same account signs in, no reload: his words', async () => {
+  const p = play(), net = {};
+  await diary(p, async (t) => {
+    const log = [];
+    const dev = await t.ssr('/src/shared/account-device-state.ts');
+    dev.claimDeviceState('u1');
+    t.w.addEventListener('noevia:unauthorized', () => dev.clearDeviceState());
+    net.status = 401;
+    await t.write('Words at the end of the session.'); await t.settle(200);
+    log.push(['after 401', t.q('[data-not-saved]')?.textContent, 'outboxes in tab', Object.keys(t.w.sessionStorage).filter((k) => /outbox/.test(k)).length]);
+    net.status = 0; await t.mount(null); dev.claimDeviceState('u1'); await t.show(); await t.ready(); await t.settle(400);
+    log.push(['signed in again', t.bubbles(), t.qa('[data-words]').map((n) => n.dataset.words), 'writes', p.st.writes.length]);
+    await t.write('A new message after signing in.'); await t.settle(4500);
+    log.push(['new message', t.bubbles(), t.qa('[data-words]').map((n) => n.dataset.words), 'box', t.box().value, 'writes', p.st.writes.length, 'kept in tab', Object.values({ ...t.w.sessionStorage }).some((v) => v.includes('A new message'))]);
+    await t.reload(); await t.ready(); await t.settle(400);
+    log.push(['after a reload', t.bubbles(), 'writes', p.st.writes.length]);
+    assert.ok(p.st.writes.some((w) => w.me === 'A new message after signing in.'), 'NEW MESSAGE LOST ' + JSON.stringify(log));
+  }, { net });
+});
+test('A3 words not yet saved on yesterday, then a reload on today', async () => {
+  const p = play(), y = yest();
+  await diary(p, async (t) => {
+    await t.settle(1500);
+    assert.ok(p.st.writes.length === 1 || /Said yesterday|not saved/i.test(t.text()), 'NOT SENT, NOT MENTIONED: ' + say(t).slice(0, 250));
+  }, { start: (dom) => { dom.w.sessionStorage.setItem(`noevia.v2.diary.outbox:u1:${y}`, JSON.stringify([{ id: '11111111-1111-4111-8111-111111111111', day: y, words: 'Said yesterday.', at: Date.now() - 6e7, entryTime: `${y}T21:00:00+00:00`, state: 'unsaved', code: 'offline' }])); } });
+});
+test('A3b typed and not sent yesterday, then a reload on today', async () => {
+  const p = play(), y = yest();
+  await diary(p, async (t) => { await t.settle(300); assert.ok(/nsaved/.test(t.text()) || t.box().value, 'NOT MENTIONED'); }, { start: (dom) => { dom.w.sessionStorage.setItem(`noevia.v2.diary.talk:u1:${y}`, 'Half a page typed yesterday.'); } });
+});
+test('A4 closing the tab with unsaved words asks first', async () => {
+  const p = play(), net = {};
+  await diary(p, async (t) => {
+    net.down = true; await t.write('Only in this tab.'); await t.waitFor(() => t.q('[data-not-saved]'));
+    const ev = new t.w.Event('beforeunload', { cancelable: true }); t.w.dispatchEvent(ev);
+    assert.ok(ev.defaultPrevented, 'NO QUESTION: the only copy goes with the tab');
+  }, { net });
+});
+test('A6 an old record that was interrupted', async () => {
+  const y = yest(), p = play({ days: { [y]: [{ xid: ID1, time: '09:12', me: 'An old one.', assistant: 'The saved summary.' }] } });
+  p.st.records.set(ID1, { id: ID1, day: y, kind: 'capture', state: 'uncertain', message: 'An old one.', startedAt: 1, content: 'The whole old answer.' });
+  await diary(p, async (t) => { await t.click(t.q('[data-day-before]')); await t.waitFor(() => t.bubbles().length === 1); await t.settle(200); assert.ok(!/You stopped/.test(t.text()), 'SAYS: ' + t.answers()[0]); });
+});
+test('A8 his words changed, then Try again for the missing answer', async () => {
+  const p = play(); p.st.next.push({ answer: '' }, { answer: 'Now.' });
+  await diary(p, async (t) => {
+    await t.write('Frist.'); await t.waitFor(() => t.q('[data-no-answer]')); await t.settle(200);
+    const talk = t.data.diaryTalkOf('u1', localDay());
+    assert.equal(await talk.edit(talk.get().turns[0], 'First.', ''), 'saved'); await t.settle(200);
+    await t.click(t.byText('[data-no-answer] button', 'Try again')); await t.settle(1200);
+    assert.ok(t.answers()[0].includes('Now.'), 'TRY AGAIN DOES NOTHING: asked ' + p.st.asked.length + ', says ' + t.answers()[0]);
+  });
+});
+test('A9 a line of his that begins with **Novie:**', async () => {
+  const p = play(), words = 'I dreamt of her.\n**Novie:** come here, she said.\nThen I woke.';
+  await diary(p, async (t) => { await t.write(words); await t.waitFor(() => t.q('[data-summary-fold]')); await t.settle(300); assert.equal(JSON.stringify(t.bubbles()), JSON.stringify([words])); });
+});
+test('A10 an entry without an id offers Edit', async () => {
+  const y = yest(), p = play({ days: { [y]: [{ raw: '### Morning\n\n**Me:** No id here.\n\n**Claude:** A thought.\n' }] } });
+  await diary(p, async (t) => { await t.click(t.q('[data-day-before]')); await t.waitFor(() => t.bubbles().length === 1); const talk = t.data.diaryTalkOf('u1', y), turn = talk.get().turns[0]; assert.ok(!turn.block || await talk.edit(turn, 'Changed.', turn.summary) === 'saved', 'EDIT IS OFFERED AND ALWAYS FAILS'); });
+});
+test('A12 the records cannot be read, the file can', async () => {
+  const y = yest(), p = play({ days: { [y]: [{ xid: ID1, time: '09:12', me: 'In the file.', assistant: 'S.' }] } });
+  const h = p.handle; p.handle = (u, m, b) => (/exchanges/.test(u) ? { status: 500, json: { error: 'x' } } : h(u, m, b));
+  await diary(p, async (t) => { await t.click(t.q('[data-day-before]')); await t.settle(500); assert.equal(JSON.stringify(t.bubbles()), '["In the file."]', 'SAYS ' + say(t).slice(0, 200)); });
+});
+test('A13 the list of a day he talked on', async () => {
+  const p = play();
+  await diary(p, async (t) => {
+    await t.write('Talked today.'); await t.waitFor(() => t.q('[data-summary-fold]'));
+    await t.click(t.q('[data-diary-calendar]')); await t.settle(200); await t.click(t.q('[data-journal-list]')); await t.settle(500);
+    assert.ok(!t.q('[data-diary-phase=elsewhere]'), 'THE NOTICE STANDS THERE: ' + t.q('[data-diary-writing]')?.textContent);
+  });
+});
+test('A14 a half-made change whose words were changed elsewhere, after a reload', async () => {
+  const p = play();
+  await diary(p, async (t) => {
+    await t.write('First.'); await t.waitFor(() => t.q('[data-summary-fold]')); await t.settle(200);
+    const id = t.sent()[0].exchangeId, b = t.q('[data-turn-menu]');
+    await t.act(async () => { b.dispatchEvent(new t.w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); });
+    await t.click(await t.waitFor(() => t.byText('[role=menuitem]', 'Edit'))); await t.setValue(t.q('[data-turn-edit] textarea'), 'A long half-made change.');
+    p.entry(id).me = 'Changed on the phone.'; await t.reload(); await t.waitFor(() => t.bubbles().length === 1); await t.settle(200);
+    assert.ok(t.text().includes('A long half-made change.') || t.q('[data-turn-edit] textarea')?.value === 'A long half-made change.', 'HIS CHANGE IS GONE WITHOUT A WORD');
   });
 });

@@ -66,4 +66,13 @@ export const NL_NL_AUTH: Record<AuthKey, string> = {
   "auth.linkSignedIn.signingOut": "Uitloggen…",
   "auth.linkSignedIn.stay": "Ingelogd blijven",
   "auth.linkSignedIn.signOutFailed": "Je bent nog ingelogd. Controleer je verbinding en probeer het opnieuw.",
+  "auth.wordsLeft.title": "Je bent afgemeld",
+  "auth.wordsLeft.body": "Wat je het laatst in je dagboek schreef, is nog niet opgeslagen. Het staat alleen op deze pagina. Kopieer het voordat je weggaat.",
+  "auth.wordsLeft.copy": "Mijn woorden kopiëren",
+  "auth.wordsLeft.copied": "Gekopieerd. Plak ze na het aanmelden in je dagboek.",
+  "auth.wordsLeft.copyFailed": "Kopiëren lukte niet. Je woorden staan hieronder: selecteer en kopieer ze.",
+  "auth.wordsLeft.show": "Mijn woorden tonen",
+  "auth.wordsLeft.hide": "Mijn woorden verbergen",
+  "auth.wordsLeft.leave": "Naar aanmelden",
+  "auth.wordsLeft.leaveWithout": "Naar aanmelden zonder ze",
 };

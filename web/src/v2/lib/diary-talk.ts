@@ -10,14 +10,15 @@ export interface DayEntry { kind: 'talk' | 'page'; xid: string | null; time: str
   /** The day it was really written, when that is another one (`### 09:41 — Added December 27, 2026`). */
   added: string | null;
   words: string; summary: string;
-  /** Exactly what stands in the file from his label to the marker: the server compares its hash before an edit. */
+  /** Exactly what stands in the file from his label to the marker: the server compares its hash before an edit. Empty where an edit isn't offered: without an id
+   *  the server can't find the entry, and one from the old days would get another label by it. */
   block: string }
 
 const MARKER = /^\s*<!--\s*xid:([0-9a-fA-F-]+)\s*-->\s*$/;
 const TIME = /^#{2,3} (\d{1,2}:\d{2})(?:\s*[—–-]\s*(.*?))?\s*$/;
 const ADDED = /^Added [A-Z][a-z]+ \d{1,2}, \d{4}$/;
 const ME = '**Me:**';
-const HIS = ['**Assistant:**', '**Novie:**', '**Claude:**'];
+const HIS = ['**Assistant:**', '**Claude:**'];
 /** Old days have a part of the day where new ones have the time. It is shown as it stands; no time is made up for it. */
 const PART = /^### (?:Morning|Noon|Afternoon|Evening|Night)(?:\s*[—–-].*)?\s*$/i;
 
@@ -31,13 +32,14 @@ export function readDay(text: string): DayEntry[] {
   const out: DayEntry[] = [];
   let time: string | null = null, topic = '', added: string | null = null;
   let part: 'page' | 'me' | 'his' = 'page';
-  let page: string[] = [], me: string[] = [], his: string[] = [], block: string[] = [];
+  let page: string[] = [], me: string[] = [], his: string[] = [], block: string[] = [], old = false;
   const flush = (xid: string | null) => {
     const free = page.join('\n').trim();
     if (free) out.push({ kind: 'page', xid: null, time, topic, added, words: free, summary: '', block: '' });
-    const words = me.join('\n').trim(), summary = his.join('\n').trim();
-    if (part !== 'page' && (words || summary || xid)) out.push({ kind: 'talk', xid, time, topic, added, words: plainEntryText(words), summary: plainEntryText(summary), block: block.join('\n').trim() });
-    page = []; me = []; his = []; block = []; part = 'page';
+    // One space after the label and the empty line under his words are the file's; every other blank is his.
+    const words = me.join('\n').replace(/\n$/, ''), summary = his.join('\n').trim();
+    if (part !== 'page' && (words.trim() || summary || xid)) out.push({ kind: 'talk', xid, time, topic, added, words: plainEntryText(words), summary: plainEntryText(summary), block: xid && !old ? block.join('\n').trim() : '' });
+    page = []; me = []; his = []; block = []; part = 'page'; old = false;
   };
   const lines = text.split('\n');
   /** Any heading with his label right under it is one of the file's own (his own headings are escaped in there). */
@@ -50,10 +52,10 @@ export function readDay(text: string): DayEntry[] {
     if (head) { flush(null); time = head[1]!; topic = head[2] ?? ''; added = ADDED.test(topic) ? dateInText(topic) : null; if (added) topic = ''; continue; }
     if (PART.test(line) || (/^### \S/.test(line) && heads(i))) { flush(null); time = null; added = null; topic = line.slice(4).trim(); continue; }
     if (/^#{1,2} /.test(line) && dateInText(line)) { flush(null); time = null; topic = ''; added = null; continue; }
-    if (line.startsWith(ME)) { flush(null); part = 'me'; me.push(line.slice(ME.length).trimStart()); block.push(raw); continue; }
+    if (line.startsWith(ME)) { flush(null); part = 'me'; me.push(line.slice(ME.length).replace(/^[ \t]/, '')); block.push(raw); continue; }
     if (part !== 'page') block.push(raw);
     const label = part === 'me' ? HIS.find((l) => line.startsWith(l)) : undefined;
-    if (label) { part = 'his'; his.push(line.slice(label.length).trimStart()); continue; }
+    if (label) { part = 'his'; old = label === '**Claude:**'; his.push(line.slice(label.length).trimStart()); continue; }
     (part === 'me' ? me : part === 'his' ? his : page).push(line);
   }
   flush(null);
@@ -61,7 +63,8 @@ export function readDay(text: string): DayEntry[] {
 }
 
 export type WordsState = 'sending' | 'saved' | 'queued' | 'unsaved';
-export type AnswerState = 'none' | 'running' | 'complete' | 'failed' | 'stopped';
+/** `partial`: what is left of an answer from before his words were saved first; nobody can say how it ended, and it can't be asked again. */
+export type AnswerState = 'none' | 'running' | 'complete' | 'failed' | 'stopped' | 'partial';
 export type SummaryState = 'none' | 'running' | 'saved' | 'failed' | 'gone';
 
 /** One message of his and what came of it. */
@@ -86,6 +89,8 @@ export interface Turn {
   summary: string;
   summaryState: SummaryState;
   edited: boolean;
+  /** Its record is from before: the server takes no request for it. */
+  old: boolean;
   /** The entry as it stands in the file; empty while it isn't there, and then it can't be changed. */
   block: string;
 }
@@ -123,7 +128,7 @@ export function readExchange(raw: unknown): Exchange | null {
   const running = r.state === 'running', content = text(r.content);
   const base = { id, message: text(r.message), entryTime: text(r.entryTime), startedAt: typeof r.startedAt === 'number' ? r.startedAt : 0, running, content };
   if (r.save !== 'words-first') {
-    return { ...base, words: null, answer: { state: running ? 'running' : content.trim() && r.state === 'complete' ? 'complete' : content.trim() ? 'stopped' : 'none', by: null, shortened: false, code: null, reason: null },
+    return { ...base, words: null, answer: { state: running ? 'running' : content.trim() && r.state === 'complete' ? 'complete' : content.trim() ? 'partial' : 'none', by: null, shortened: false, code: null, reason: null },
       summary: { state: 'none', text: '', edited: false, code: null } };
   }
   const w = obj(r.words), a = obj(r.answer), s = obj(r.summary);
@@ -145,12 +150,12 @@ export function readExchange(raw: unknown): Exchange | null {
 }
 
 const blank = (id: string, kind: Turn['kind'], time: string | null, words: string): Turn => ({ id, kind, time, topic: '', added: null, words, wordsState: 'saved', wordsCode: null, answer: '', answerState: 'none', answerCode: null, answerReason: null,
-  shortened: false, by: null, summary: '', summaryState: 'none', edited: false, block: '' });
+  shortened: false, by: null, summary: '', summaryState: 'none', edited: false, old: false, block: '' });
 
 function withExchange(turn: Turn, x: Exchange | undefined): Turn {
   if (!x) return turn;
   const answered = x.answer.state;
-  return { ...turn, answer: x.content, answerState: answered === 'none' && x.running ? 'running' : answered, answerCode: x.answer.code, answerReason: x.answer.reason, shortened: x.answer.shortened, by: x.answer.by,
+  return { ...turn, old: x.words === null, answer: x.content, answerState: answered === 'none' && x.running ? 'running' : answered, answerCode: x.answer.code, answerReason: x.answer.reason, shortened: x.answer.shortened, by: x.answer.by,
     summary: turn.summary || x.summary.text, summaryState: turn.summary ? 'saved' : x.summary.state === 'saved' ? 'none' : x.summary.state, edited: x.summary.edited };
 }
 
@@ -196,11 +201,4 @@ export function conversation(entries: readonly DayEntry[], exchanges: readonly E
     waiting.push({ at: x.startedAt, turn: withExchange({ ...blank(x.id, 'talk', null, x.message), ...sent(x.entryTime, x.startedAt, day), wordsState: state, wordsCode: x.words.code }, x) });
   }
   return [...turns, ...waiting.sort((a, b) => a.at - b.at).map((w) => w.turn)];
-}
-
-/** What the model is told of the day so far: whole pairs before this message, the newest eight. A pair without an answer is left out, so nothing is answered twice. */
-export function historyOf(turns: readonly Turn[], id: string): { role: 'user' | 'assistant'; content: string }[] {
-  const at = turns.findIndex((t) => t.id === id);
-  return (at < 0 ? turns : turns.slice(0, at)).filter((t) => t.kind === 'talk' && t.words.trim() && t.wordsState !== 'unsaved' && ((t.answerState === 'complete' && t.answer.trim()) || t.summary.trim())).slice(-8)
-    .flatMap((t) => [{ role: 'user' as const, content: t.words }, { role: 'assistant' as const, content: t.answerState === 'complete' && t.answer.trim() ? t.answer : t.summary }]);
 }

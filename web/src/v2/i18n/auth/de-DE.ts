@@ -66,4 +66,13 @@ export const DE_DE_AUTH: Record<AuthKey, string> = {
   "auth.linkSignedIn.signingOut": "Abmelden…",
   "auth.linkSignedIn.stay": "Angemeldet bleiben",
   "auth.linkSignedIn.signOutFailed": "Du bist noch angemeldet. Prüfe deine Verbindung und versuche es erneut.",
+  "auth.wordsLeft.title": "Du bist abgemeldet",
+  "auth.wordsLeft.body": "Was du zuletzt in dein Tagebuch geschrieben hast, ist noch nicht gespeichert. Es steht nur auf dieser Seite. Kopiere es, bevor du sie verlässt.",
+  "auth.wordsLeft.copy": "Meine Worte kopieren",
+  "auth.wordsLeft.copied": "Kopiert. Füge sie nach dem Anmelden in dein Tagebuch ein.",
+  "auth.wordsLeft.copyFailed": "Das konnte nicht kopiert werden. Deine Worte stehen unten: Markiere und kopiere sie.",
+  "auth.wordsLeft.show": "Meine Worte anzeigen",
+  "auth.wordsLeft.hide": "Meine Worte ausblenden",
+  "auth.wordsLeft.leave": "Zur Anmeldung",
+  "auth.wordsLeft.leaveWithout": "Ohne sie zur Anmeldung",
 };

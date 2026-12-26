@@ -12,11 +12,11 @@ export type WordsAnswer =
   | { kind: 'unsure'; code: string };
 
 export interface TalkEvent { type: string; text?: string; part?: string; code?: string; reason?: string; by?: string; queued?: boolean; shortened?: boolean; edited?: boolean }
-export interface AnswerRequest { exchangeId: string; entryDay: string; entryTime: string; message: string; history: { role: string; content: string }[]; sessionId: string }
+export interface AnswerRequest { exchangeId: string; entryDay: string; entryTime: string; message: string; }
 
 export interface TalkApi {
-  /** Whether this server can save his words before a model is asked, and whether it takes them alone. Null: it couldn't be asked. */
-  able(): Promise<{ first: boolean; alone: boolean } | null>;
+  /** Whether this server saves his words before a model is asked, and whether it takes them alone. Null: not known, whatever the reason. */
+  able(): Promise<{ first: boolean; alone: boolean; off: boolean } | null>;
   words(m: { id: string; text: string; entryDay: string; entryTime: string }): Promise<WordsAnswer>;
   /** Throws `Refused` when the server says no before the first word; any other end without `done` is a broken line. */
   answer(m: AnswerRequest, signal: AbortSignal): AsyncGenerator<TalkEvent>;
@@ -37,10 +37,13 @@ export const talkApi: TalkApi = {
   async able() {
     try {
       const r = await post('/api/chat', { spaceId: 'diary', save: 'words-first', probe: true });
-      if (r.status === 429 || r.status === 503) return null;
-      const v = await r.json().catch(() => null) as { wordsFirst?: unknown; wordsRoute?: unknown } | null;
-      // Anything that isn't this answer comes from an app that doesn't know the question.
-      return { first: v?.wordsFirst === true, alone: v?.wordsFirst === true && v.wordsRoute === true };
+      // An app that doesn't know the question answers like this; it can't do it.
+      if (r.status === 400 || r.status === 404) return { first: false, alone: false, off: true };
+      // A locked account or a server in trouble says nothing about what it can do.
+      if (!r.ok) return null;
+      const v = await r.json().catch(() => null) as { wordsFirst?: unknown; wordsRoute?: unknown; why?: unknown } | null;
+      if (typeof v?.wordsFirst !== 'boolean') return { first: false, alone: false, off: true };
+      return { first: v.wordsFirst, alone: v.wordsFirst && v.wordsRoute === true, off: v.why === 'off' };
     } catch { return null; }
   },
   async words({ id, text, entryDay, entryTime }) {
@@ -60,6 +63,7 @@ export const talkApi: TalkApi = {
     const r = await post('/api/chat', { spaceId: 'diary', save: 'words-first', stream: true, ...m }, signal);
     if (!r.ok || !r.body) throw new Refused(r.status, await codeOf(r));
     const reader = r.body.getReader(), decoder = new TextDecoder();
+    signal.addEventListener('abort', () => { void reader.cancel().catch(() => undefined); }, { once: true });
     let buffer = '';
     try {
       for (;;) {
@@ -83,10 +87,11 @@ export const talkApi: TalkApi = {
     return (await r.json().catch(() => null) as { stopped?: unknown } | null)?.stopped === true;
   },
   async records(day) {
-    const r = await apiFetch(`/api/diary/exchanges?day=${encodeURIComponent(day)}`);
+    const r = await post('/api/chat', { spaceId: 'diary', save: 'words-first', entryDay: day, read: true });
     if (!r.ok) throw new Refused(r.status, await codeOf(r));
     const v = await r.json() as { exchanges?: unknown };
-    return Array.isArray(v?.exchanges) ? v.exchanges : [];
+    if (!Array.isArray(v?.exchanges)) throw new Refused(r.status, null);
+    return v.exchanges;
   },
   async text(day) { return splitDays((await fetchDiaryMonth(day.slice(0, 7))).todayLog ?? '')[day] ?? ''; },
   async edit({ xid, day, block, me, assistant }) {

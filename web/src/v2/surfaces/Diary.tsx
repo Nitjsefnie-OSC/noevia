@@ -27,7 +27,9 @@ import { MarkdownPreview } from '../../shared/markdown-preview';
 import { DiaryCalendar } from './DiaryCalendar';
 import { DiaryEditor } from './DiaryEditor';
 import { DiaryTalk } from './DiaryTalk';
-import { useFeature } from '../data/features';
+import { DiaryWaiting } from './DiaryWaiting';
+import { useTalkSwitch } from '../data/diary-talk-switch';
+import { unsentDiaryWords } from '../../shared/diary-unsent';
 import { DiaryOnThisDay } from './DiaryOnThisDay';
 import { safeSession, type SafeStorage } from '../../shared/safe-storage';
 import { useT } from '../i18n';
@@ -52,13 +54,13 @@ export function DiarySurface() {
   const [today, setToday] = useState(() => localDay());
   const [editing, setEditing] = useState(today);
   const [editorOpen, setEditorOpen] = useState(false);
-  // The Diary is a conversation once the server can save his words before anything else (`diaryTalk`); calendar, list and the day's page are one step behind it.
-  // Without that, or when nobody could be asked, it is what it was.
-  const flag = useFeature('diaryTalk');
-  // Nothing changes under his hands: a read of the switch that failed says nothing, and a box he has already opened on the old page stays.
-  const lastTalk = useRef(false);
-  if (flag.known && !flag.failed && !(flag.on && editorOpen)) lastTalk.current = flag.on;
-  const talkOn = lastTalk.current;
+  // The Diary is a conversation when the server says so; calendar, list and the day's page are one step behind it. While nobody knows, the box stays: his words wait in it.
+  const sw = useTalkSwitch();
+  const says = sw.says ? sw.says === 'on' : sw.asked ? true : null;
+  // Nothing changes under his hands: not while he writes on the old page, and not while words of his wait in the conversation.
+  const shownAs = useRef<boolean | null>(null);
+  if (says !== null && (shownAs.current === null || (says ? !editorOpen : unsentDiaryWords(userId).length === 0))) shownAs.current = says;
+  const talkOn = shownAs.current === true;
   const [chosen, setView] = useState<'talk' | 'calendar' | 'list' | 'day'>('talk');
   const view = chosen === 'talk' && !talkOn ? 'calendar' : chosen;
   const [talkDay, setDay] = useState(today);
@@ -181,6 +183,7 @@ export function DiarySurface() {
   // What he came for stands first: the box for today, or for the day he opened. One place in every view, so a change of view never tears it down.
   const offers = (
     <>
+        {!talkOn && sw.says === 'old' && <p role="status" data-diary-old="" className="text-sm text-fg-muted">{t('diary.talk.old')}</p>}
         {notice && <p role="status" className="text-sm text-fg-muted">{notice}</p>}
         {drafts.map((d) => (
           <div key={d} role="note" className="flex flex-wrap items-center gap-2 rounded-md bg-surface px-3 py-2 text-sm text-fg-muted">
@@ -195,8 +198,9 @@ export function DiarySurface() {
   const writing = (
     <div data-diary-writing="" className={cn('journal-write', view !== 'day' && 'journal-write-first')}>
         {offers}
+        <DiaryWaiting userId={userId} shown={[]} today={today} onOpen={talkOn ? selectDay : undefined} />
         {/* With the conversation there is one place to write; the day's page is opened from there. */}
-        {(!talkOn || view !== 'calendar') && <DiaryEditor
+        {(!talkOn || view === 'day') && <DiaryEditor
           key={editing}
           userId={userId}
           day={editing}
@@ -204,6 +208,7 @@ export function DiarySurface() {
           onSaved={saved}
           onOpen={setEditorOpen}
           layout={view === 'day' ? 'notes' : 'page'}
+          onTalk={talkOn ? () => { setTalkDay(editing); setView('talk'); } : undefined}
           onClose={editing === today ? undefined : () => {
             setEditing(today);
             if (view === 'day') changeMonth(today.slice(0, 7));
@@ -238,7 +243,7 @@ export function DiarySurface() {
   );
 
   // Until the server has said which of the two it is, neither is shown: no page that is gone a moment later.
-  if (!flag.known && tab === 'journal') return <SurfaceLayout title={t('diary.title')}><p role="status" data-diary-wait="" className="text-sm text-fg-muted">{t('common.loading')}</p></SurfaceLayout>;
+  if (shownAs.current === null && tab === 'journal') return <SurfaceLayout title={t('diary.title')}><p role="status" data-diary-wait="" className="text-sm text-fg-muted">{t('common.loading')}</p></SurfaceLayout>;
   if (view === 'talk' && tab === 'journal') {
     return <>
       <DiaryTalk userId={userId} day={talkDay} today={today} evening={evening} onDay={setTalkDay}
@@ -257,7 +262,7 @@ export function DiarySurface() {
         <div className="diary-head"><div className="diary-head-t">
           <span className="mb-2 flex items-center gap-2 text-xs text-fg-subtle"><NoeviaMark className="size-4" />{tab === 'journal' ? t('diary.privateJournal') : t('diary.title')}</span>
           <h1 className="display h1" data-diary-heading={tab}>{heading}</h1>
-          {tab === 'journal' && <p className="diary-priv-line">{t('diary.intro')}</p>}
+          {tab === 'journal' && !talkOn && <p className="diary-priv-line">{t('diary.intro')}</p>}
         </div></div>
 
         <StorageBanner storage={storage} />
@@ -342,7 +347,7 @@ export function DiarySurface() {
             <article key={day} className="flex flex-col gap-1.5 border-t border-border pt-4">
               <div className="flex items-center justify-between gap-2">
                 <h3 className="text-sm font-medium text-fg-muted">{dayTitle(day, today)}</h3>
-                <Button size="sm" variant="ghost" aria-label={t('diary.editDay', { day: dayTitle(day, today) })} onClick={() => setEditing(day)}>{t('common.edit')}</Button>
+                <Button size="sm" variant="ghost" aria-label={t('diary.editDay', { day: dayTitle(day, today) })} onClick={() => (talkOn ? selectDay(day) : setEditing(day))}>{t(talkOn ? 'diary.openDay' : 'common.edit')}</Button>
               </div>
               <div className="break-words text-prose text-fg"><MarkdownPreview text={dayBody(text, day)} /></div>
             </article>

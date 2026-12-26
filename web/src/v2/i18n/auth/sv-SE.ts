@@ -66,4 +66,13 @@ export const SV_SE_AUTH: Record<AuthKey, string> = {
   "auth.linkSignedIn.signingOut": "Loggar ut…",
   "auth.linkSignedIn.stay": "Förbli inloggad",
   "auth.linkSignedIn.signOutFailed": "Du är fortfarande inloggad. Kontrollera anslutningen och försök igen.",
+  "auth.wordsLeft.title": "Du är utloggad",
+  "auth.wordsLeft.body": "Det du senast skrev i din dagbok är inte sparat än. Det finns bara på den här sidan. Kopiera det innan du går.",
+  "auth.wordsLeft.copy": "Kopiera mina ord",
+  "auth.wordsLeft.copied": "Kopierat. Klistra in dem i din dagbok när du har loggat in.",
+  "auth.wordsLeft.copyFailed": "Det gick inte att kopiera. Dina ord finns nedan: markera och kopiera dem.",
+  "auth.wordsLeft.show": "Visa mina ord",
+  "auth.wordsLeft.hide": "Dölj mina ord",
+  "auth.wordsLeft.leave": "Gå till inloggningen",
+  "auth.wordsLeft.leaveWithout": "Gå till inloggningen utan dem",
 };

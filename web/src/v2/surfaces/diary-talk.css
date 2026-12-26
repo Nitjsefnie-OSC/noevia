@@ -26,6 +26,8 @@
 .dt-fold svg[data-open] { transform: rotate(90deg) }
 .dt-note { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2) var(--sp-3); color: var(--text-muted); font-size: 14px; line-height: 1.5 }
 [data-role="user"] .dt-note { justify-content: flex-end; text-align: end }
+.dt-aside { display: flex; flex-direction: column; gap: var(--sp-2); width: 100%; padding: var(--sp-3); border: 1px solid var(--border); border-radius: var(--radius-md); font-size: 14px; line-height: 1.5; text-align: start }
+.dt-aside > p { color: var(--text-muted) }
 .dt-who { margin-bottom: var(--sp-2); color: var(--text-subtle); font-size: 12px; line-height: 16px; text-align: center; text-wrap: balance }
 .dt-go-on { display: flex; width: 100%; min-height: 48px; border-radius: var(--radius-full) }
-@media (pointer: coarse) { .dt-fold { min-height: var(--tap) } .dt-under :is(button) { min-width: var(--tap); min-height: var(--tap) } }
+@media (pointer: coarse) { .dt-fold { min-height: var(--tap) } :is([data-diary-talk], .top:has(.dt-day)) button { min-width: var(--tap); min-height: var(--tap) } }

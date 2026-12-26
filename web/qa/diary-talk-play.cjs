@@ -8,7 +8,8 @@ const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 
 const longDate = (day) => { const [y, m, d] = day.split('-').map(Number); return `${MONTHS[m - 1]} ${d}, ${y}`; };
 /** services/diary/agent/corpus.py escape_entry_text */
 const escapeText = (text) => text.replace(/<!--(?=\s*xid:)/g, '<\\!--').split('\n').map((line, i) => (i && /^#{1,6}(?:[ \t]|$)/.test(line) ? `\\${line}` : line.replace(/^\*\*(?=(?:Me|Assistant|Claude):\*\*)/, '\\*\\*'))).join('\n');
-const block = (e) => `**Me:** ${escapeText(e.me.trim())}\n\n**Assistant:** ${escapeText(e.assistant.trim())}`.trim();
+/** As it stands in the file: not a blank of his is trimmed (corpus.py render_words). The hash is of the stripped block. */
+const block = (e) => `**Me:** ${escapeText(e.me)}\n\n**Assistant:** ${escapeText(e.assistant.trim())}`;
 const pause = (ms) => new Promise((r) => { setTimeout(r, ms); });
 
 /**
@@ -17,8 +18,8 @@ const pause = (ms) => new Promise((r) => { setTimeout(r, ms); });
  *   {summary:'…'|null} null: it fails; {cut:'words'|'saved'|'answer'} the line breaks before the words are saved (and they are lost with it), right after them, or in the middle of the answer;
  *   {hold:{words,answer,summary}} promises to wait for.
  */
-function play({ first = true, wordsRoute = false, days = {}, slow = 0 } = {}) {
-  const st = { first, wordsRoute, days, records: new Map(), next: [], asked: [], writes: [], refuseReads: null, slow };
+function play({ first = true, why = 'serviceTooOld', wordsRoute = false, days = {}, slow = 0 } = {}) {
+  const st = { first, why, wordsRoute, days, records: new Map(), next: [], asked: [], writes: [], refuseReads: null, slow };
   const runs = new Map();
   const entry = (id) => { for (const day of Object.keys(st.days)) { const e = st.days[day].find((x) => x.xid === id); if (e) return e; } return null; };
   const fileOf = (day) => {
@@ -27,6 +28,8 @@ function play({ first = true, wordsRoute = false, days = {}, slow = 0 } = {}) {
     return `## ${DAYS[new Date(`${day}T12:00:00Z`).getUTCDay()]}, ${longDate(day)}\n\n${list.map((e) => e.raw ?? `### ${e.time}${e.added ? ` — Added ${longDate(e.added)}` : ''}\n\n${block(e)}\n\n<!-- xid:${e.xid} -->\n`).join('\n')}`;
   };
   const month = (m) => Object.keys(st.days).filter((d) => d.startsWith(m)).sort().map(fileOf).join('\n');
+
+  const rows = (day) => structuredClone([...st.records.values()].filter((r) => r.day === day));
 
   function start(b, step) {
     const run = { events: [], done: false, cut: null, wake: [], stop: false, stopped: null };
@@ -53,7 +56,8 @@ function play({ first = true, wordsRoute = false, days = {}, slow = 0 } = {}) {
       if (step.cut === 'saved') run.cut = run.events.length;
       if (rec.answer.state !== 'complete') {
         rec.answer = { state: 'running' }; rec.content = '';
-        st.asked.push({ id: rec.id, history: b.history });
+        // The words as they stand in the file now, and the talk before them from the records.
+        st.asked.push({ id: rec.id, words: entry(rec.id)?.me ?? rec.message, history: [...st.records.values()].filter((r) => r.id !== rec.id && r.day === rec.day && r.answer.state === 'complete').slice(-8).map((r) => r.message) });
         if (hold.answer) await Promise.race([hold.answer, run.stopped]);
         if (step.fail) { rec.answer = { state: 'failed', ...step.fail }; say({ type: 'answer_failed', text: 'x', ...step.fail }); return; }
         const answer = step.answer ?? 'That is a made-up answer.\n\nIt has two parts.';
@@ -98,9 +102,10 @@ function play({ first = true, wordsRoute = false, days = {}, slow = 0 } = {}) {
   /** `{status, json}` or `{events}`; null: not a request of the conversation. */
   function handle(url, method, b) {
     if (url === '/api/chat' && b?.spaceId === 'diary' && b.save === 'words-first') {
-      if (b.probe) return { status: 200, json: { wordsFirst: st.first, wordsRoute: st.wordsRoute } };
+      if (b.probe) return { status: 200, json: { wordsFirst: st.first, wordsRoute: st.first && st.wordsRoute, ...(st.first ? {} : { why: st.why }) } };
+      if (b.read) return st.refuseReads || st.refuseRecords ? { status: st.refuseReads || st.refuseRecords, json: { error: 'x' } } : { status: 200, json: { exchanges: rows(b.entryDay) } };
       if (b.stop) { const run = runs.get(b.exchangeId); const on = !!run && !run.done; if (on) run.end(); return { status: 200, json: { stopped: on } }; }
-      if (!st.first) return { status: 409, json: { code: 'serviceTooOld' } };
+      if (!st.first) return { status: 409, json: { code: st.why } };
       const on = runs.get(b.exchangeId);
       if (on && !on.done) return { events: follow(on) };
       const step = st.next.shift() ?? {};
@@ -112,12 +117,12 @@ function play({ first = true, wordsRoute = false, days = {}, slow = 0 } = {}) {
     }
     let m;
     if (st.refuseReads && method === 'GET' && /^\/api\/diary\/(today|exchanges)/.test(url)) return { status: st.refuseReads, json: { error: 'x' } };
-    if ((m = /^\/api\/diary\/exchanges\?day=(.+)$/.exec(url)) && method === 'GET') return { status: 200, json: { exchanges: structuredClone([...st.records.values()].filter((r) => r.day === m[1])) } };
+    if ((m = /^\/api\/diary\/exchanges\?day=(.+)$/.exec(url)) && method === 'GET') return { status: 200, json: { exchanges: rows(m[1]).slice(-100) } };
     if ((m = /^\/api\/diary\/today\?month=(.+)$/.exec(url)) && method === 'GET') return { status: 200, json: { todayLog: month(m[1]), standing: '' } };
     if (url === '/api/diary/entries/edit' && method === 'POST') {
       const e = entry(b.xid);
-      if (!e || crypto.createHash('sha256').update(block(e)).digest('hex') !== b.base_hash) return { status: 409, json: { code: 'conflict' } };
-      e.me = b.me; e.assistant = b.assistant;
+      if (!e || crypto.createHash('sha256').update(block(e).trim()).digest('hex') !== b.base_hash) return { status: 409, json: { code: 'conflict' } };
+      e.me = b.me.trim(); e.assistant = b.assistant;
       return { status: 200, json: { ok: true } };
     }
     return null;

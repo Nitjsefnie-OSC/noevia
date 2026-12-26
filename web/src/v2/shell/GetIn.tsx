@@ -1,4 +1,4 @@
-import { useId, useState, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useId, useState, type FormEvent, type ReactNode } from 'react';
 import { Eye, EyeOff } from 'lucide-react';
 import { NoeviaMark } from '../components/NoeviaMark';
 import { Button } from '../components/ui/button';
@@ -31,6 +31,30 @@ export function AccountChangedScreen() {
     <GetInCard title={t('auth.accountChanged.title')} onSubmit={(e) => { e.preventDefault(); window.location.reload(); }}>
       <p role="alert" className="text-sm text-fg-muted">{t('auth.accountChanged.body')}</p>
       <Button type="submit">{t('auth.accountChanged.reload')}</Button>
+    </GetInCard>
+  );
+}
+
+/** The session is over and words he wrote in the Diary were not saved. They are hidden until he asks for them: whoever sits here now may be somebody else. */
+export function WordsLeftScreen({ words, onLeave }: { words: string[]; onLeave: () => void }) {
+  const t = useT();
+  const [open, setOpen] = useState(false);
+  const [did, setDid] = useState<'yes' | 'no' | null>(null);
+  useEffect(() => {
+    if (did === 'yes') return;
+    const warn = (e: BeforeUnloadEvent) => { e.preventDefault(); };
+    window.addEventListener('beforeunload', warn);
+    return () => { window.removeEventListener('beforeunload', warn); };
+  }, [did]);
+  const copy = async () => { try { await navigator.clipboard.writeText(words.join('\n\n')); setDid('yes'); } catch { setDid('no'); setOpen(true); } };
+  return (
+    <GetInCard title={t('auth.wordsLeft.title')} onSubmit={(e) => { e.preventDefault(); void copy(); }}>
+      <p role="alert" className="text-sm text-fg-muted">{t('auth.wordsLeft.body')}</p>
+      <Button type="submit" data-words-copy="">{t('auth.wordsLeft.copy')}</Button>
+      {did && <p role="status" className="text-sm text-fg-muted">{t(did === 'yes' ? 'auth.wordsLeft.copied' : 'auth.wordsLeft.copyFailed')}</p>}
+      <Button type="button" variant="outline" aria-expanded={open} data-words-show="" onClick={() => setOpen(!open)}>{t(open ? 'auth.wordsLeft.hide' : 'auth.wordsLeft.show')}</Button>
+      {open && <div data-words-left="" className="flex max-h-80 flex-col gap-3 overflow-y-auto text-left text-sm text-fg">{words.map((w, i) => <p key={i} className="whitespace-pre-wrap break-words">{w}</p>)}</div>}
+      <Button type="button" variant="ghost" data-words-leave="" onClick={onLeave}>{t(did === 'yes' ? 'auth.wordsLeft.leave' : 'auth.wordsLeft.leaveWithout')}</Button>
     </GetInCard>
   );
 }

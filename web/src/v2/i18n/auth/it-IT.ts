@@ -66,4 +66,13 @@ export const IT_IT_AUTH: Record<AuthKey, string> = {
   "auth.linkSignedIn.signingOut": "Uscita in corso…",
   "auth.linkSignedIn.stay": "Resta connesso",
   "auth.linkSignedIn.signOutFailed": "Sei ancora connesso. Controlla la connessione e riprova.",
+  "auth.wordsLeft.title": "La sessione è terminata",
+  "auth.wordsLeft.body": "Quello che hai scritto per ultimo nel diario non è ancora salvato. È solo in questa pagina. Copialo prima di uscire.",
+  "auth.wordsLeft.copy": "Copia le mie parole",
+  "auth.wordsLeft.copied": "Copiato. Incollale nel diario dopo l’accesso.",
+  "auth.wordsLeft.copyFailed": "Non è stato possibile copiare. Le tue parole sono qui sotto: selezionale e copiale.",
+  "auth.wordsLeft.show": "Mostra le mie parole",
+  "auth.wordsLeft.hide": "Nascondi le mie parole",
+  "auth.wordsLeft.leave": "Vai all’accesso",
+  "auth.wordsLeft.leaveWithout": "Vai all’accesso senza",
 };

@@ -98,7 +98,12 @@ export function claimDeviceState(userId: string): void {
 }
 
 /** Sign-out: nothing typed or opened by this account stays behind on the device. */
+const whenCleared = new Set<() => void>();
+/** What a module keeps of an account in the page's own memory goes with it: `run` is called at every sign-out and at the end of a session. */
+export function onDeviceCleared(run: () => void): void { whenCleared.add(run); }
+
 export function clearDeviceState(): void {
+  for (const run of whenCleared) run();
   releaseTabAccount();
   clearAllDrafts();
   clearNewChatFiles();
