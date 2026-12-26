@@ -9,7 +9,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 import agent.app as appmod
-from agent import rust_answer, rust_index, tenant_writer
+from agent import rust_answer, rust_forward, rust_index, tenant_writer
 from agent.llm import LLMClient
 from tests import test_rust_forward
 from tests.test_rust_forward import needs_server, world  # noqa: F401
@@ -201,3 +201,68 @@ def test_a_message_during_index_work_is_saved_at_once_with_every_live_switch(eng
     bodies = [r[0] for r in state().retrieval._conn.execute("SELECT body FROM chunks")]
     for text, times in (("the first, corrected", 1), ("the first of them", 0), ("sent while the engine works", 1), ("sent while the account recovers", 1)):
         assert sum(text in b for b in bodies) == times, (text, bodies)
+
+
+@needs_server
+@needs_cw
+def test_the_rust_half_frozen_killed_started_again_or_without_its_port(engine, model, writers, monkeypatch):  # noqa: F811
+    """While the Rust process holds the account's lock and says nothing, a message is told within three seconds that the
+    account is busy, and the same id saves it as soon as that is over. A lost one never keeps his words waiting."""
+    import signal
+    from tests.test_rust_forward import BIN
+    client, start, _ = writers
+    monkeypatch.setenv("DIARY_RUST_ANSWER", "on")
+    monkeypatch.setenv("DIARY_RUST_INDEX", "on")
+    monkeypatch.setattr(appmod, "_reindex_dirty", REAL_REINDEX_DIRTY)
+    monkeypatch.setattr(rust_forward, "FORWARD_TIMEOUT_S", 8.0)
+    monkeypatch.setattr(rust_forward, "FORWARD_DEADLINE_S", 8.0)
+    server = start().server
+    now = datetime.now().astimezone()
+    stamp = {"entryTime": now.isoformat(), "entryDay": now.date().isoformat()}
+
+    def words(text, xid=None):
+        xid, began = xid or str(uuid.uuid4()), time.monotonic()
+        r = request(client, DAILY, "POST", "/api/entries/words", {"id": xid, "text": text, **stamp})
+        return xid, r, time.monotonic() - began
+
+    def file():
+        return request(client, DAILY, "POST", "/api/file", {"path": f"Entries/{now.year}/{now:%B}/{now:%B} {now.day}, {now.year}.md"}).json()["content"]
+    first, r, _ = words("before all of it")
+    edit = {"xid": first, "me": "edited", "assistant": "", "month": f"{now:%Y-%m}", "base_hash": r.json()["hash"]}
+    child = server._proc
+    child.send_signal(signal.SIGSTOP)
+    hanging = threading.Thread(target=request, args=(client, DAILY, "POST", "/api/entries/edit", edit))
+    hanging.start()
+    time.sleep(0.5)
+    xid, r, took = words("while it is frozen")
+    assert (r.status_code, r.json()["code"]) == (503, "busy") and took < 3, (took, r.text)
+    hanging.join(30)  # given up: the frozen process is ended, and Python has every route
+    _, r, took = words("while it is frozen", xid)
+    assert r.status_code == 200 and took < 3, (took, r.text)
+    r = request(client, DAILY, "POST", "/api/entries/answer", {"id": xid, "text": "while it is frozen", "talk": [], **stamp})
+    assert ANSWER in r.text
+    assert request(client, DAILY, "POST", "/api/entries/summary", {"id": xid, "answer": ANSWER, **stamp}).json()["text"] == NOTE
+    # Started again, then killed between two messages.
+    server = start().server
+    _, r, took = words("after the new start")
+    assert r.status_code == 200 and took < 3
+    server._proc.kill()
+    _, r, took = words("just after it was killed")
+    assert r.status_code == 200 and took < 3, (took, r.text)
+    # Another instance has the port: its own process ends, and it never takes the other's for its own.
+    holder = start().server
+    other = rust_forward.RustServer(lambda p, t, f: rust_forward.server_config(appmod._base_cfg, appmod.get_state(), p, t, f),
+                                    port=holder.port, binary=BIN, restart_delays=())
+    other.start()
+    try:
+        monkeypatch.setattr(rust_forward, "_server", other)
+        for n in range(4):
+            _, r, took = words(f"without a port {n}")
+            assert r.status_code == 200 and took < 3, (took, r.text)
+            time.sleep(0.3)
+        assert other.ready is False and holder.ready is True
+    finally:
+        other.stop()
+    text = file()
+    for said in ("while it is frozen", "after the new start", "just after it was killed", *(f"without a port {n}" for n in range(4))):
+        assert text.count(said) == 1, said

@@ -42,6 +42,7 @@ const WORDS = {
   serviceTooOld: 'The Diary service is too old for this; nothing was saved.',
   storageLogin: 'The Diary storage refused the saved login. The words are not saved yet.',
   modelFailed: 'No answer came. The words are saved.',
+  busyModel: 'The model was busy the whole time, so no answer came. The words are saved.',
   modelNotServed: 'The model the Diary is set to is not there. The words are saved.',
   contextFailed: 'The Diary could not be read for an answer. The words are saved.',
   companionAway: 'The Diary companion did not answer. The words are saved.',
@@ -224,11 +225,11 @@ function createDiaryTalk({ now = Date.now, setTimer = setTimeout, gaps = NOTE_GA
       const r = await signed(job, '/api/entries/answer', { id: row.id, text: row.message, talk: soFar(job.dir, row), entryDay: row.day, entryTime: row.entryTime }, { signal: job.stop.signal });
       if (!r.ok || !r.body) { try { await r.body?.cancel?.(); } catch { /* gone */ } error = { code: r.status === 424 || r.status === 428 ? 'contextFailed' : r.status === 401 || r.status === 503 ? 'busy' : 'companionAway' }; }
       else for await (const event of events(r.body)) {
-        if (event.type === 'status') { if (event.text === 'Generating companion response…') stage = 'model'; emit(job, { type: 'status', text: String(event.text || '').slice(0, 1000) }); }
+        if (event.type === 'status') { if (event.text === 'Generating companion response…') stage = 'model'; emit(job, { type: 'status', text: String(event.text || '').slice(0, 1000), ...(event.code === 'busyModel' ? { code: event.code } : {}) }); }
         else if (event.type === 'delta' && typeof event.text === 'string') { row.content += event.text; emit(job, { type: 'delta', text: event.text }); if (now() - job.savedAt >= 500) save(job); }
         else if (event.type === 'answer' && typeof event.text === 'string' && event.text !== row.content) { row.content = event.text; save(job); emit(job, { type: 'answer', text: event.text }); } // replaces all so far
         else if (event.type === 'diary' && typeof event.reply === 'string') whole = event;
-        else if (event.type === 'error') error = { code: ['entryGone', 'notSaved', 'busy', 'modelNotServed'].includes(event.code) ? event.code : event.code === 'contextUnavailable' || stage === 'context' ? 'contextFailed' : 'modelFailed', reason: relayableToken(event.reason) ? event.reason : undefined };
+        else if (event.type === 'error') error = { code: ['entryGone', 'notSaved', 'busy', 'busyModel', 'modelNotServed'].includes(event.code) ? event.code : event.code === 'contextUnavailable' || stage === 'context' ? 'contextFailed' : 'modelFailed', reason: relayableToken(event.reason) ? event.reason : undefined };
         else if (event.type === 'done') break;
       }
     } catch { error ??= { code: 'companionAway' }; } finally { clearTimeout(limit); }

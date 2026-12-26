@@ -12,6 +12,7 @@ import zipfile
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
@@ -32,6 +33,7 @@ class Model:
     def __init__(self):
         self.answer, self.note = ANSWER, NOTE
         self.asked, self.gone, self.pause = [], threading.Event(), None
+        self.busy, self.busy_until, self.refused = "refuses", 0.0, 0
         self.hangs, self.let_go = False, threading.Event()
         self.field, self.size = "reasoning_content", 12  # where thoughts of their own come; how many characters at once
         self.embedded, self.slow = [], 0.0  # texts sent for vectors; how long each request takes
@@ -56,6 +58,13 @@ class Model:
             def do_POST(self):
                 outer.hold()
                 body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)))
+                left = outer.busy_until - time.monotonic()
+                if left > 0 and not self.path.endswith("/embeddings"):
+                    if outer.busy == "queues":  # a caller with a person's credential waits in silence
+                        time.sleep(left)
+                    else:  # any other is refused at once, as the inference gate does it
+                        outer.refused += 1
+                        return self._json({"error": {"code": "engine_busy", "message": "busy", "retryable": True, "type": "gate_error"}}, 409)
                 if self.path.endswith("/embeddings"):
                     texts = body["input"] if isinstance(body["input"], list) else [body["input"]]
                     outer.embedded.extend(texts)
@@ -283,14 +292,14 @@ def test_no_answer_leaves_the_words_alone(diary, model, said, reason):
 
 
 def test_a_model_that_never_speaks_is_given_up_and_the_words_stay(diary, model, monkeypatch):
-    monkeypatch.setattr(deadline, "FIRST_TOKEN_DEADLINE_S", 0.3)
-    xid, _ = diary.words("still here")
-    held = threading.Event()
-    model.answer = lambda body: (held.wait(3), ANSWER)[1]
-    events = diary.answer("still here", xid)
-    held.set()
-    assert [e.get("reason") for e in events if e["type"] == "error"] == ["chat_timeout"]
-    assert "still here" in diary.file()
+    """The engine is there and gives no word: he is told that it is busy, and after its time no longer waited for."""
+    monkeypatch.setattr(appmod, "BUSY_WAIT_S", 0.5)
+    monkeypatch.setattr(appmod, "TALK_SILENCE_S", 0.2)
+    model.answer = lambda body: time.sleep(2) or "too late"
+    xid, _ = diary.words("the words stay")
+    events = diary.answer("the words stay", xid)
+    assert [e.get("code") for e in events if e.get("code")] == ["busyModel", "busyModel"] and events[-1]["type"] == "error", events
+    assert "the words stay" in diary.file()
 
 
 def test_an_answer_cut_at_the_cap_is_kept_and_says_so(diary, model):
@@ -806,8 +815,9 @@ def test_the_first_message_of_a_new_diary_is_answered_while_its_index_waits(diar
     xid, _ = diary.words("the very first words")
     until(lambda: diary.st.journal.dirty_documents() == [diary.path()])
     assert [e["reply"] for e in diary.answer("the very first words", xid) if e["type"] == "diary"] == [ANSWER]
+    assert not told_search_is_away(model)
     diary.st.journal.mark_dirty("Entries/2030/May/May 4, 2030.md")
-    assert [e["code"] for e in diary.answer("the very first words", xid) if e["type"] == "error"] == ["contextUnavailable"]
+    assert [e["reply"] for e in diary.answer("the very first words", xid) if e["type"] == "diary"] == [ANSWER] and told_search_is_away(model)
 
 
 def test_words_are_indexed_after_a_restart_and_when_the_engine_is_back(diary, model, monkeypatch):
@@ -883,7 +893,7 @@ def test_with_the_engine_away_and_thirty_days_waiting_nothing_waits(diary, model
     if known:
         diary.words("the first of all")
         until(lambda: not diary.st.words_waiting)
-        assert diary.st.retrieval.indexed_once()
+        assert diary.st.retrieval._active_slot()[1] is not None
     model.go_away(how)
     now = datetime.now().astimezone()
     for back in range(1, 31):
@@ -938,15 +948,86 @@ def test_the_first_word_does_not_wait_for_the_index_and_all_is_found_afterwards(
     assert len(model.embedded) == len(set(model.embedded)), "no text was sent twice"
 
 
-def test_a_diary_that_was_never_indexed_is_indexed_before_its_first_answer(diary, model, monkeypatch):
-    """An old Diary just brought in: an answer that could not search it would be refused."""
-    monkeypatch.setattr(appmod, "_index_later", lambda st: None)
+def told_search_is_away(model):
+    return "The older entries could not be searched" in json.dumps(model.asked[-1][1])
+
+
+@pytest.mark.parametrize("why", ["never indexed", "vectors are slow", "vectors hang", "the engine for vectors refuses"])
+def test_an_answer_comes_without_the_search_and_the_model_knows_it(diary, model, monkeypatch, why):
+    """An old Diary just brought in, or an engine that makes no vectors: the talk goes on, and nothing is called unrecorded."""
+    monkeypatch.setattr(appmod, "TALK_QUERY_PATIENCE_S", 0.6)
+    monkeypatch.setattr(appmod, "INDEX_LATER_S", (0.0, 0.1, 0.1, 0.1))
+    if why == "never indexed":
+        monkeypatch.setattr(appmod, "_index_later", lambda st: None)
     evening = datetime.now().astimezone() - timedelta(days=3)
     assert diary.client.post("/api/entries/words", json={"id": str(uuid.uuid4()), "text": "three days ago", "entryTime": evening.isoformat(),
                                                          "entryDay": evening.date().isoformat()}).status_code == 200
+    if why != "never indexed":
+        until(lambda: not diary.st.words_waiting)
+        xid, _ = diary.words("with the search")
+        diary.answer("with the search", xid)
+        assert not told_search_is_away(model) and "three days ago" in json.dumps(model.asked[-1][1])
+    if why == "vectors are slow":
+        model.slow = 3.0
+    elif why == "vectors hang":
+        monkeypatch.setattr(diary.st.retrieval, "_embed_one", lambda *a: time.sleep(4))
+    elif why == "the engine for vectors refuses":
+        monkeypatch.setattr(diary.st.llm_main, "away", lambda vectors=False: vectors)
     xid, _ = diary.words("today")
-    assert [e["reply"] for e in diary.answer("today", xid) if e["type"] == "diary"] == [ANSWER]
-    assert "three days ago" in indexed(diary)
+    events = timed(lambda: diary.answer("today", xid), 2.5)
+    assert [e["reply"] for e in events if e["type"] == "diary"] == [ANSWER], events
+    assert told_search_is_away(model) and "(no older entries matched this message)" not in json.dumps(model.asked[-1][1])
+
+
+@pytest.mark.parametrize("how", ["refuses", "queues"])
+def test_an_engine_busy_for_forty_seconds_is_waited_for_and_never_called_away(diary, model, monkeypatch, how):
+    """Novie, a chat or Code has the one slot. His words are saved at once, he is told that the model is busy, and the answer comes."""
+    model.busy, model.busy_until = how, time.monotonic() + 40
+    xid, r = timed(lambda: diary.words("while she works"), 1.5)
+    assert r.status_code == 200 and r.json()["queued"] is False
+    began = time.monotonic()
+    events = diary.answer("while she works", xid)
+    took = time.monotonic() - began
+    assert 35 < took < 50, took
+    assert [e["reply"] for e in events if e["type"] == "diary"] == [ANSWER] and not [e for e in events if e["type"] == "error"]
+    first = next(e for e in events if e.get("code") == "busyModel")
+    assert first["type"] == "status" and events.index(first) < next(i for i, e in enumerate(events) if e["type"] == "delta")
+    assert (model.refused > 5) == (how == "refuses") and model.kinds() == ["answer"]
+
+
+def test_an_engine_that_stays_busy_is_called_busy_and_one_that_is_gone_behind_the_gate_away(diary, model, monkeypatch):
+    from agent import llm
+    monkeypatch.setattr(llm, "BUSY_WAIT_S", 1.0)
+    monkeypatch.setattr(llm, "BUSY_GAP_S", 0.2)
+    model.busy_until = time.monotonic() + 600
+    xid, _ = diary.words("the words")
+    assert [e["code"] for e in diary.answer("the words", xid) if e["type"] == "error"] == ["busyModel"]
+    model.busy = "queues"
+    monkeypatch.setattr(appmod, "BUSY_WAIT_S", 1.0)
+    monkeypatch.setattr(appmod, "TALK_SILENCE_S", 0.2)
+    model.busy_until = time.monotonic() + 3
+    events = diary.answer("the words", xid)
+    assert [e.get("code") for e in events if e.get("code")] == ["busyModel", "busyModel"], events
+    assert "the words" in diary.file()
+    # The gate's other refusals, and what they are not.
+    def refusal(status, body):
+        response = httpx.Response(status, json=body, request=httpx.Request("POST", "http://engine.invalid"))
+        return llm.refused_as(httpx.HTTPStatusError("x", request=response.request, response=response))
+    gate = lambda code, retryable=True: {"error": {"code": code, "retryable": retryable, "type": "gate_error"}}  # noqa: E731
+    assert [refusal(409, gate("engine_busy")), refusal(409, gate("automated_load_denied")), refusal(503, gate("maintenance_held")), refusal(503, {"error": {"code": 503, "message": "Loading model"}}), refusal(429, {})] == ["busy"] * 5
+    assert refusal(502, gate("engine_unavailable")) == "away"
+    assert [refusal(400, gate("invalid_model", False)), refusal(404, {}), refusal(409, gate("lease_model_mismatch", False)), refusal(500, {"error": "x"})] == [None] * 4
+
+
+def test_stop_while_the_engine_is_busy_ends_the_waiting(diary, model):
+    model.busy_until = time.monotonic() + 600
+    xid, _ = diary.words("never mind")
+    with diary.client.stream("POST", "/api/entries/answer", json=diary.body("text", "never mind", xid)) as r:
+        next(r.iter_raw())
+    asked = model.refused
+    until(lambda: getattr(diary.st, "talk_answers", 0) == 0, 8)
+    time.sleep(2.5)
+    assert model.refused <= asked + 3 and model.asked == []
 
 
 def test_an_index_run_after_a_restart_is_kept_aside_too(diary, monkeypatch):

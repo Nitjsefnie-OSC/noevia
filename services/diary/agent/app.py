@@ -68,10 +68,10 @@ from .external_sources import (
 )
 from .journal import Journal
 from . import journal as journal_mod
-from .llm import (DEFAULT_MAX_ANSWER_TOKENS, DEFAULT_MAX_REASONING_TOKENS, EMPTY_ANSWER_TEXT, LENGTH_CAP_TEXT, EmptyAnswerError, EngineUnreachable, LengthCapError, LLMClient, LLMError, ModelNotServed, one_listing_per_check,
+from .llm import (BUSY_STATUS, BUSY_WAIT_S, DEFAULT_MAX_ANSWER_TOKENS, DEFAULT_MAX_REASONING_TOKENS, EMPTY_ANSWER_TEXT, LENGTH_CAP_TEXT, EmptyAnswerError, EngineBusy, EngineUnreachable, LengthCapError, LLMClient, LLMError, ModelNotServed, one_listing_per_check, refused_as,
                   strip_reasoning, with_shortened_note)
 from .pipeline import LoggingPipeline
-from .retrieval import OPEN_DOCUMENT, Retriever, SEARCH_UNAVAILABLE_TEXT, SearchUnavailable
+from .retrieval import OPEN_DOCUMENT, QUERY_PATIENCE_S, Retriever, SEARCH_UNAVAILABLE_TEXT, SearchUnavailable
 from . import retrieval as retrieval_mod
 from .retrieval_trace import RetrievalTrace, attach as attach_trace, trace_requested
 from . import embedding as embedding_mod
@@ -1249,7 +1249,7 @@ def _companion_answer(st: AppState, message: str, history: list, tenant_id, day,
             messages.insert(-1, {"role": "user", "content": st.talk_now})
         # #1505: the companion's answer and the steps before the save share one deadline. Past it the
         # exchange fails before any save began (the stream says so), instead of hanging for minutes.
-        budget = ExchangeBudget()
+        budget = ExchangeBudget(TALK_ANSWER_S, BUSY_WAIT_S) if talk else ExchangeBudget()
         # R9: the Rust answer half builds the same context beside the model call; only the comparison's
         # outcome is logged. It is closed on every path, and finished before the save.
         shadow = None if talk else rust_answer.begin(st, str(tenant_id or "legacy").lower(), message, snap, day,
@@ -1261,7 +1261,8 @@ def _companion_answer(st: AppState, message: str, history: list, tenant_id, day,
                 if emit:
                     reply = budget.run(lambda gate, alive: st.llm_main.chat_stream(messages, gate, temperature=0.7, alive=alive,
                                                                                     max_tokens=cap, **({"flowing": True} if talk else {})),
-                                       emit=emit, first_token=True)
+                                       emit=emit, first_token=True,
+                                       **({"silence": (TALK_SILENCE_S, lambda: emit(BUSY_STATUS))} if talk else {}))
                 else:
                     reply = budget.run(lambda gate, alive: st.llm_main.chat(messages, temperature=0.7, max_tokens=cap, alive=alive))
             except ExchangeTimeout as exc:
@@ -1600,8 +1601,18 @@ def _talks(request: Request) -> None:
     _talking.add((request.headers.get("X-Cowork-User-ID", "") or os.environ.get("DIARY_LEGACY_USER_ID", "")).lower())
 
 
+# Another write of the account (an edit the Rust half does not answer, say) may hold its lock for half a minute.
+TALK_PATIENCE_S = 2.5
+# The vector for his question; then the talk goes on without the search.
+TALK_QUERY_PATIENCE_S = 15.0
+# One answer in all, a busy engine's other work included, and how long it may give no sign before the page is told.
+TALK_ANSWER_S = 600.0
+TALK_SILENCE_S = 10.0
+
+
 def _talk_state(request: Request, **kw) -> AppState:
     _talks(request)
+    tenant_writer.PATIENCE_S.set(TALK_PATIENCE_S)  # this request's own context
     return _tenant_state(request, **kw)
 
 
@@ -1735,6 +1746,7 @@ async def api_entries_answer(request: Request):
     left = threading.Event()
 
     def work(emit):
+        tenant_writer.PATIENCE_S.set(TALK_PATIENCE_S)  # this thread's own context
         with _later_lock:
             st.talk_answers = getattr(st, "talk_answers", 0) + 1
         try:
@@ -1750,16 +1762,15 @@ async def api_entries_answer(request: Request):
             emit(event)
 
         told({"type": "status", "text": "Reading diary entries and memory…"})
-        # Told within seconds, and before the search for his question waits for vectors that nobody makes.
-        if st.llm_main.away() or st.llm_main.away(vectors=True):
+        # Told within seconds: nobody listens, or not even the engine's list of models answers. A busy engine does answer it.
+        if st.llm_main.away():
             raise EngineAway()
+        QUERY_PATIENCE_S.set(0.0 if st.llm_main.away(vectors=True) else TALK_QUERY_PATIENCE_S)  # this thread's own context
         try:
             _recover_state(st)
             # The model first: what is new is indexed afterwards (_index_later), and today's text goes along whole. What
-            # was deleted or changed must not be found any more, and that takes no engine. Only a Diary with older
-            # entries that was never indexed at all has to wait: without a search there would be no answer.
-            today = st.store.document_path(day)
-            _reindex_documents(st, not st.retrieval.indexed_once() and any(d != today for d in st.journal.dirty_documents()))
+            # was deleted or changed must not be found any more, and that takes no engine.
+            _reindex_documents(st, False)
             if st.journal.dirty_documents():
                 _index_later(st)
         except tenant_writer.WriterBusy:
@@ -1788,6 +1799,14 @@ async def api_entries_answer(request: Request):
         held = OPEN_DOCUMENT.set(st.store.document_path(day))
         try:
             visible, truncated, _, _ = _companion_answer(st, (corrected or text).strip(), history, tenant_id, day, extra, told, None, talk=True)
+        except httpx.HTTPStatusError as exc:
+            if refused_as(exc) == "away":  # the gate is there, but no engine behind it
+                raise EngineAway() from exc
+            raise
+        except ExchangeTimeout as exc:
+            if "no first token" in str(exc) and not st.llm_main.away():
+                raise EngineBusy("no sign of the answer") from exc
+            raise
         finally:
             OWN_SYSTEM_PROMPT.reset(own)
             OPEN_DOCUMENT.reset(held)
@@ -2649,6 +2668,7 @@ BACKGROUND_ENTRY_POINTS = {
     "embedding_migration:self._retry": "kicks self._run",
     "embedding_migration:self._recheck": "kicks self._run",
     "embedding:fn": "no tenant writes (embeddings address re-check)",
+    "retrieval:ask": "no tenant writes (the vector of a question)",
     "deadline:target": "the model call; its caller writes under store",
     "streaming:run": "the exchange; store (log_exchange)",
     "score_gap_native:write": "subprocess pipe", "score_gap_native:read": "subprocess pipe",

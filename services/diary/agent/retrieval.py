@@ -47,6 +47,9 @@ log = logging.getLogger(__name__)
 # The document a talk is held in (the Diary as a conversation): the model is given its text whole, so its waiting for the
 # index says nothing about whether older entries can be searched.
 OPEN_DOCUMENT: ContextVar[str] = ContextVar("open_document", default="")
+# How long a talk waits for the vector of its question before it goes on without the search; 0: not asked for. None: as long
+# as the engine's own timeouts take.
+QUERY_PATIENCE_S: ContextVar[Optional[float]] = ContextVar("query_patience", default=None)
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS dirty_documents (document TEXT PRIMARY KEY);
@@ -372,13 +375,23 @@ class Retriever:
             return []
         # Embed outside the lock: apply_reindex runs under the store write
         # lock and must not wait behind a slow query embedding.
-        q = self._embed_one(query, target, "query")
+        q = self._embed_query(query, target)
         with self._lock:
             return self._search_vector(q, top_k, min_score, slot, with_ids, diag)
 
-    def indexed_once(self) -> bool:
-        """Whether there is a vector index of the active model to search."""
-        return self.vec_available and self._active_slot()[1] is not None
+    def _embed_query(self, query: str, target: Target) -> Optional[List[float]]:
+        patience = QUERY_PATIENCE_S.get()
+        if patience is None:
+            return self._embed_one(query, target, "query")
+        got: list = []
+
+        def ask():
+            got.append(self._embed_one(query, target, "query"))
+        if patience > 0:
+            waiting = threading.Thread(target=ask, name="talk-query", daemon=True)
+            waiting.start()
+            waiting.join(patience)
+        return got[0] if got else None
 
     def _no_index(self, diag: Optional[dict]) -> None:
         """No vector index to search. Only a diary with nothing indexed or waiting is not a failure."""

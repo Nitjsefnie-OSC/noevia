@@ -60,6 +60,9 @@ from typing import Callable, Optional
 log = logging.getLogger("diary.writer")
 
 DEADLINE_S = 30.0
+# How long this context (one request, one thread) waits instead: a person who sends a message is told soon that the
+# account is busy, and the message is sent again with the same id.
+PATIENCE_S: contextvars.ContextVar = contextvars.ContextVar("writer_patience", default=None)
 ALL = "*"
 _UUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 _GUARDED_FILES = ("managed-diary.db", "managed-index.db")
@@ -354,7 +357,7 @@ def _enter(uid: str) -> Optional[Hold]:
 
 def acquire(uid: Optional[str], deadline_s: Optional[float] = None) -> Hold:
     uid = (uid or "").lower()
-    deadline_s = DEADLINE_S if deadline_s is None else deadline_s
+    deadline_s = (PATIENCE_S.get() or DEADLINE_S) if deadline_s is None else deadline_s
     hold_ = _enter(uid)
     if hold_ is not None:
         return hold_

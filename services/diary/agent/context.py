@@ -21,7 +21,7 @@ from typing import List, Optional
 
 from . import entity_focus, follow_up, score_gap, temporal_native
 from .corpus_store import CorpusStore
-from .retrieval import Retriever, SearchUnavailable
+from .retrieval import OPEN_DOCUMENT, Retriever, SearchUnavailable
 from .retrieval_trace import RetrievalTrace, SafeTrace
 from .util import estimate_tokens
 
@@ -61,6 +61,12 @@ def _enabled(value) -> bool:
     if isinstance(value, str):
         return value.strip().lower() not in ("0", "false", "no", "off")
     return bool(value)
+
+
+# noevia#2979 refuses an answer that could not search the Diary, because it would say that something isn't recorded. A talk goes
+# on without the search, and the model is told so.
+SEARCH_AWAY_NOTE = ("(The older entries could not be searched for this message. If it asks about the past, say that you cannot look "
+                    "there right now; never say that something is not recorded.)")
 
 
 class ContextAssembler:
@@ -128,7 +134,7 @@ class ContextAssembler:
             # #145: when the only candidates were near spellings of an asked person nobody names, the note
             # telling the answer to abstain must survive an empty list.
             blocks.extend(line for line in notes if entity_focus.ABSENT_NOTE in line)
-            blocks.append("(no older entries matched this message)")
+            blocks.append(SEARCH_AWAY_NOTE if SEARCH_AWAY_NOTE in notes else "(no older entries matched this message)")
         blocks.append("=== END RETRIEVED PAST ENTRIES ===")
         # #179: whether an entry naming the asked name exactly was loaded decides the conversation note's form.
         exact_loaded = resolved is not None and any(
@@ -226,11 +232,17 @@ class ContextAssembler:
                                             with_ids=trace is not None, diag=diag)
         except Exception as exc:  # noqa: BLE001
             # noevia#2979: never answer without Diary context. The type only: messages may carry diary text.
+            if OPEN_DOCUMENT.get():
+                log.warning("Diary search failed (%s); the talk goes on without it", type(exc).__name__)
+                return [], [], [SEARCH_AWAY_NOTE]
             log.warning("Diary search failed (%s); the exchange is refused", type(exc).__name__)
             if trace is not None:
                 trace.set_status("search_failed")
             raise SearchUnavailable() from exc
         if diag.get("failed"):
+            if OPEN_DOCUMENT.get():
+                log.warning("Diary search failed (%s); the talk goes on without it", diag.get("status"))
+                return [], [], [SEARCH_AWAY_NOTE]
             log.warning("Diary search failed (%s); the exchange is refused", diag.get("status"))
             if trace is not None:
                 trace.set_status(diag.get("status"))

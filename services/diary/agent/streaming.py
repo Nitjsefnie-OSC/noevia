@@ -7,7 +7,7 @@ import threading
 from fastapi.responses import StreamingResponse
 
 from .deadline import ExchangeTimeout
-from .llm import EMPTY_ANSWER_TEXT, LENGTH_CAP_TEXT, EmptyAnswerError, LengthCapError
+from .llm import EMPTY_ANSWER_TEXT, LENGTH_CAP_TEXT, EmptyAnswerError, EngineBusy, LengthCapError
 from .retrieval import SEARCH_UNAVAILABLE_TEXT, SearchUnavailable
 from .tenant_writer import WriterBusy
 from .temporal_native import TemporalUnavailable, UNAVAILABLE_TEXT as TEMPORAL_UNAVAILABLE_TEXT
@@ -77,6 +77,9 @@ def exchange_stream(work, on_closed=None):
         except EngineAway as exc:
             log.error("Diary exchange failed: %s", describe_failure(exc))
             emit({"type": "error", "code": "modelNotServed", "saved": False, "text": "The model engine is not there."})
+        except EngineBusy as exc:
+            log.error("Diary exchange failed: %s", describe_failure(exc))
+            emit({"type": "error", "code": "busyModel", "saved": False, "text": "The model was busy the whole time."})
         except WriterBusy:
             emit({"type": "error", "code": "busy", "saved": False, "text": "The Diary is busy with this account."})
         except TemporalUnavailable:

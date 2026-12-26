@@ -122,7 +122,7 @@ test('no answer: words stay, the reason is told, and only the answer is asked fo
     [say(asking, { type: 'error', code: 'modelFailed', reason: 'empty_answer' }), 'modelFailed', 'empty_answer'],
     [say(asking, { type: 'error', text: 'x', reason: 'no <token>' }), 'modelFailed', undefined],
     [say({ type: 'error', code: 'contextUnavailable', text: 'x' }), 'contextFailed', undefined],
-    [say({ type: 'error', code: 'modelNotServed', text: 'x' }), 'modelNotServed', undefined],
+    [say({ type: 'error', code: 'modelNotServed', text: 'x' }), 'modelNotServed', undefined], [say({ type: 'error', code: 'busyModel', text: 'x' }), 'busyModel', undefined],
     [say(asking, { type: 'delta', text: 'half an ans' }), 'companionAway', undefined],
     [() => json({}, 502), 'companionAway', undefined], [() => { throw new Error('gone'); }, 'companionAway', undefined],
   ]) {
@@ -538,4 +538,11 @@ test('two accounts in one process, one of them on the list; and after a restart 
   // And on it again: he goes on where he was, and the missing summary is made.
   process.env.NOEVIA_DIARY_TALK = `${HER},${HIM}`; const again = as(HIM, { svc: him.svc, dir: him.dir }); assert.equal((await again.ask({ read: true })).refused.body.exchanges.length, 2);
   await again.ask({ exchangeId: ID(2), message: 'no summary yet' }); assert.equal(rows({ dir: him.dir }, DAY).find((r) => r.id === ID(2)).summary.state, 'saved');
+});
+
+test('a busy model is said to be busy while he waits, and the answer comes', async (t) => {
+  const a = mk(t); const say = (...events) => () => new Response(events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join(''), { headers: { 'Content-Type': 'text/event-stream' } });
+  a.svc.answer = say({ type: 'status', text: 'Generating companion response…' }, { type: 'status', code: 'busyModel', text: 'Just a moment, the model is busy.' }, { type: 'status', code: 'x y', text: 'z' }, { type: 'delta', text: ANSWER }, { type: 'diary', reply: ANSWER, truncated: false }, { type: 'done' });
+  const r = await a.done({}); assert.deepEqual(r.events.filter((e) => e.type === 'status').map((e) => e.code), [undefined, 'busyModel', undefined]);
+  assert.deepEqual([shape(r).at(-1), a.rows()[0].answer.state], ['done', 'complete']);
 });

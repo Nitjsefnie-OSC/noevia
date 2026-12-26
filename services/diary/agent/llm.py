@@ -266,6 +266,33 @@ def one_listing_per_check() -> Iterator[None]:
         _listing_scope.memo = None
 
 
+class EngineBusy(LLMError):
+    """The engine is there and works for somebody else (or loads a model) for longer than anybody should wait."""
+
+
+BUSY_STATUS = {"type": "status", "code": "busyModel", "text": "Just a moment, the model is busy."}
+# The talk waits for a busy engine this long, asking again every few seconds. The inference gate does not queue a caller
+# without a person's credential: it refuses at once (409 engine_busy) while somebody else has the slot.
+BUSY_WAIT_S = 300.0
+BUSY_GAP_S = 2.0
+
+
+def refused_as(exc) -> Optional[str]:
+    """What an engine's refusal means, told by its status and the gate's error code: "busy" (the same request may succeed in a
+    moment), "away" (the gate has no engine behind it), or None (something else)."""
+    response = getattr(exc, "response", None)
+    if response is None:
+        return None
+    try:
+        error = response.json().get("error")
+    except Exception:  # noqa: BLE001 - no JSON, or a body that was not read
+        error = None
+    error = error if isinstance(error, dict) else {}
+    if error.get("code") == "engine_unavailable":
+        return "away"
+    return "busy" if response.status_code in (429, 503) or (response.status_code == 409 and error.get("retryable") is True) else None
+
+
 class EngineUnreachable(LLMError):
     """The model engine could not be contacted at all (transport failure)."""
 
@@ -697,6 +724,21 @@ class LLMClient:
         Nothing reached `emit` before such a failure, so a retry never repeats an event. A 4xx, a failure
         after the answer began, or a call the exchange deadline gave up is not retried; when every
         attempt fails the last failure is raised unchanged."""
+        since = time.monotonic()
+        while flowing:
+            try:
+                return self._stream_completion(messages, None, temperature, max_tokens, None, alive, emit, flowing)
+            except httpx.HTTPStatusError as exc:
+                if refused_as(exc) != "busy":
+                    break  # as below
+                if time.monotonic() - since > BUSY_WAIT_S:
+                    raise EngineBusy("the engine stayed busy") from exc
+                if alive is not None:
+                    alive()  # a sign of life, and the end of it when the caller has gone
+                emit(BUSY_STATUS)
+                self._sleep(BUSY_GAP_S)
+            except (httpx.ConnectError, httpx.ConnectTimeout, EngineUnreachable):
+                break
         for attempt in range(max(1, self.max_retries)):
             try:
                 return self._stream_completion(messages, None, temperature, max_tokens, None, alive, emit, flowing)
@@ -758,6 +800,8 @@ class LLMClient:
         try:
             with self._client.stream("POST", "/chat/completions", json=payload, extensions={"trace": trace}) as response:
                 holder["response"] = response
+                if flowing and response.status_code >= 400:
+                    response.read()  # why it was refused: refused_as
                 response.raise_for_status()
                 if "text/event-stream" not in response.headers.get("content-type", ""):
                     data = json.loads(response.read())
