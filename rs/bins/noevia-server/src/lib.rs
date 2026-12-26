@@ -1233,7 +1233,10 @@ impl App {
             )),
             mtp_artifact: Arc::new(model_pull_routes::State::new(config.model_pull_hub.clone())),
             inference_queue: Arc::new(inference_queue::LocalQueue::default()),
-            proxy: legacy_proxy::LegacyProxy::new(config.upstream.clone(), config.trust_proxy),
+            proxy: legacy_proxy::LegacyProxy::new(config.upstream.clone(), config.trust_proxy)
+                .with_old_cookie_names(
+                    config.auth.as_ref().is_ok_and(|a| a.old_cookie_names),
+                ),
             statics: static_files::StaticFiles::new(config.dist.clone())
                 .with_v2_default(config.ui_v2_default),
             version,

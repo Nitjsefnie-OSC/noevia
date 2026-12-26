@@ -456,6 +456,7 @@ pub type NativeExecutor = Arc<
 pub struct LegacyProxy {
     upstream: Upstream,
     trust_proxy: bool,
+    old_cookie_names: bool,
     native: Option<NativeExecutor>,
 }
 
@@ -464,8 +465,14 @@ impl LegacyProxy {
         LegacyProxy {
             upstream,
             trust_proxy,
+            old_cookie_names: true,
             native: None,
         }
+    }
+
+    pub fn with_old_cookie_names(mut self, old_cookie_names: bool) -> Self {
+        self.old_cookie_names = old_cookie_names;
+        self
     }
 
     /// Replaces every legacy delegation site with the same owned native executor.
@@ -474,6 +481,7 @@ impl LegacyProxy {
         Self {
             upstream,
             trust_proxy,
+            old_cookie_names: true,
             native: Some(native),
         }
     }
@@ -505,11 +513,7 @@ impl LegacyProxy {
                     .iter()
                     .map(|(k, v)| (k.as_str(), v.as_bytes())),
             );
-            let allow_old = app
-                .identity
-                .authenticator()
-                .is_none_or(|a| a.config().old_cookie_names);
-            if server_auth::identity::forwarded_write_refused_with(&creds, allow_old) {
+            if server_auth::identity::forwarded_write_refused_with(&creds, self.old_cookie_names) {
                 return axum::response::IntoResponse::into_response(
                     crate::identity::Rejection::Refused(server_auth::Refusal::Csrf),
                 );
