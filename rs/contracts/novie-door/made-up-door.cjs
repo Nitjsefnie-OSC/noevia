@@ -42,6 +42,7 @@ const SHAPES = {
     [{ step: is('answer'), choice: is('once'), challenge_id: anId, credential, ...which }, pass]],
   history: [[{ limit: whole(1, 100) }, { before: anId, ...pass }]],
   status: [[{}, pass]],
+  seen: [[{ mark: (v) => typeof v === 'string' && /^\d{13}$/.test(v) }, { chat: anId, ...pass }]],
 };
 
 /** A passkey that exists only while this door runs. */
@@ -67,12 +68,13 @@ const FOREIGN = '<img src=x onerror="window.__bad=1"><script>window.__bad=1</scr
 
 function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], challengeMs = 120000, approvalMs = 300000, stepMs = 40, aliveMs = 15000 } = {}) {
   const key = makePasskey();
-  const door = { key, rpId, origins, novie: 'awake', wakes: null, heard: [], history: [], kept: [], passes: new Map(), away: false, touches: 0, left: 0 };
+  const door = { key, rpId, origins, novie: 'awake', wakes: null, heard: [], history: [], kept: [], passes: new Map(), away: false, touches: 0, left: 0, chat: id('t'), begun: null, seenTo: '0000000000000' };
   const challenges = new Map(), runs = new Map(), messages = new Map(), pages = new Map();
   let refused = 0;
+  let news = 0;
   /** `older`: true is a door from before steps and reasons, 'days' the one that was installed first (novie 8c27f1d6), 'waiting' one that lists what waits
-   *  and can't be told anything in the middle of an answer. */
-  const lacks = (what) => door.older === true || (door.older === 'waiting' && what === 'steer') || (door.older === 'days' && what !== 'steps' && what !== 'days');
+   *  and can't be told anything in the middle of an answer, 'silent' the last one before she could write first. */
+  const lacks = (what) => door.older === true || (what === 'began' && !!door.older) || (door.older === 'waiting' && what === 'steer') || (door.older === 'days' && what !== 'steps' && what !== 'days');
   const waits = (r, why) => ({ run: r.id, message_id: r.message_id, since: r.since, why, text: r.his.slice(0, 4096), cut: r.his.length > 4096 });
   /** She reads one message after the other, in the order they came. */
   let turn = Promise.resolve();
@@ -152,6 +154,7 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
     }
     run.begun = !has('asleep');
     door.history.push({ message: id('m'), at: stamp(Date.now()), who: 'him', text: his, cut: false, pictures: 0 });
+    door.seenTo = String(Date.now()); // his own message says that he has seen what she began before it
     if (has('asleep')) { say('asleep', { until: stamp(door.wakes ?? Date.now() + 3600000) }); await wait(stepMs * 20); while (has('night') && !run.stopped && door.novie === 'asleep') await wait(stepMs); run.begun = true; }
     if (has('cut')) run.hangUp();
     if (has('silent')) { run.listening = false; run.quiet = true; await wait(3600000); }
@@ -219,13 +222,20 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
       const end = body.before ? pages.get(body.before) : door.history.length, start = Math.max(0, end - body.limit);
       let older = null;
       if (start > 0) { older = id('m'); pages.set(older, start); }
-      return [...door.history.slice(start, end).map((m) => ({ event: 'message', ...m })), { event: 'page', older }];
+      return [...door.history.slice(start, end).map(({ began, ...m }) => ({ event: 'message', ...m, ...(began && !lacks('began') ? { began } : {}) })), { event: 'page', older }];
+    },
+    seen(body) {
+      needPass(body);
+      if (body.chat && body.chat !== door.chat) throw new Problem('not_found');
+      const now = String(Math.max(Date.now(), news)), upTo = body.mark > now ? now : body.mark;
+      if (upTo > door.seenTo) door.seenTo = upTo;
+      return [{ event: 'seen', mark: door.seenTo }];
     },
     status(body) {
       const at = until(body);
       if (!at) return [{ event: 'state', unlocked: false }];
       const open = [...runs.values()];
-      return [{ event: 'state', unlocked: true, until: stamp(at), novie: door.away ? 'away' : open.length && door.novie === 'awake' ? 'answering' : door.novie, wakes: door.novie === 'asleep' ? stamp(door.wakes ?? Date.now() + 3600000) : null, runs: open.map((r) => r.id), ...(lacks('steer') ? {} : { steer: true, added: open.flatMap((r) => r.hints.map((h) => ({ run: r.id, message_id: h.message_id, since: h.since, at: r.at, text: h.text.slice(0, 4096), cut: h.text.length > 4096 }))) }), ...(lacks('doing') ? {} : { doing: door.doing ?? (open.length ? { kind: 'here', words: null, done: null, of: null, since: open[0].since } : null) }), ...(lacks('waiting') ? {} : { waiting: [...door.kept, ...open.filter((r) => !r.begun).map((r) => waits(r, door.novie === 'asleep' ? 'asleep' : 'behind'))] }), approval: open.map(card).find(Boolean) ?? null }];
+      return [{ event: 'state', unlocked: true, until: stamp(at), novie: door.away ? 'away' : open.length && door.novie === 'awake' ? 'answering' : door.novie, wakes: door.novie === 'asleep' ? stamp(door.wakes ?? Date.now() + 3600000) : null, runs: open.map((r) => r.id), ...(lacks('steer') ? {} : { steer: true, added: open.flatMap((r) => r.hints.map((h) => ({ run: r.id, message_id: h.message_id, since: h.since, at: r.at, text: h.text.slice(0, 4096), cut: h.text.length > 4096 }))) }), ...(lacks('doing') ? {} : { doing: door.doing ?? (open.length ? { kind: 'here', words: null, done: null, of: null, since: open[0].since } : null) }), ...(lacks('waiting') ? {} : { waiting: [...door.kept, ...open.filter((r) => !r.begun).map((r) => waits(r, door.novie === 'asleep' ? 'asleep' : 'behind'))] }), ...(lacks('began') ? {} : { chat: door.chat, ...(door.mute ? {} : { began: door.begun && { ...door.begun, seen: door.begun.mark <= door.seenTo } }) }), approval: open.map(card).find(Boolean) ?? null }];
     },
   };
 
@@ -248,7 +258,7 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
       name = body.id;
       door.heard.push(body);
       const { v, id: _, do: what, ...rest } = body;
-      if (v !== 1 || !(SHAPES[what] || []).some(([must, may]) => fits(rest, must, may))) throw new Problem('bad_request');
+      if (v !== 1 || (what === 'seen' && lacks('began')) || !(SHAPES[what] || []).some(([must, may]) => fits(rest, must, may))) throw new Problem('bad_request');
       if (what === 'send' && ('while' in rest || 'run' in rest) && (lacks('steer') || !('while' in rest && 'run' in rest))) throw new Problem('bad_request');
       if (door.fail) throw new Problem(door.fail);
       if (what !== 'send') { for (const a of answers[what](rest)) out(a); out({ event: 'end' }); done(); return; }
@@ -288,7 +298,14 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
     } catch (e) { fail(e); }
     return undefined;
   };
-  door.set = (what) => { for (const k of ['novie', 'wakes', 'away', 'fail', 'version', 'history', 'falsely', 'older', 'doing']) if (k in what) door[k] = what[k]; if (what.forget) door.passes.clear(); if (what.forgetPages) pages.clear(); if (what.forgetHints) for (const r of runs.values()) for (const h of r.hints.splice(0)) h.done(); if (what.approvalMs) approvalMs = what.approvalMs; if (what.challengeMs) challengeMs = what.challengeMs; };
+  /** She writes first: a message that answers nothing. The mark says which is newer; two in the same millisecond still differ. */
+  door.begin = (said) => {
+    news = Math.max(Date.now(), news + 1);
+    const m = { message: id('m'), at: stamp(news), who: 'novie', text: said, cut: false, pictures: 0, began: true };
+    door.history.push(m);
+    door.begun = { message: m.message, at: m.at, mark: String(news) };
+  };
+  door.set = (what) => { if (what.begins) for (const said of [what.begins].flat()) door.begin(said); if (what.seenTo) door.seenTo = what.seenTo; for (const k of ['novie', 'wakes', 'away', 'fail', 'version', 'history', 'falsely', 'older', 'doing', 'mute', 'chat', 'begun']) if (k in what) door[k] = what[k]; if (what.forget) door.passes.clear(); if (what.forgetPages) pages.clear(); if (what.forgetHints) for (const r of runs.values()) for (const h of r.hints.splice(0)) h.done(); if (what.approvalMs) approvalMs = what.approvalMs; if (what.challengeMs) challengeMs = what.challengeMs; };
   return door;
 }
 

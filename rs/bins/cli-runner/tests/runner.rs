@@ -1305,6 +1305,25 @@ fn sign_out_during_a_running_claude_turn_ends_it_and_then_removes_the_home() {
     );
 }
 
+/// The socket's file is there before the sidecar listens on it: a turn that comes in between waits for it.
+#[test]
+fn a_turn_waits_until_its_new_sidecar_listens() {
+    let t = tempfile::tempdir().unwrap();
+    let account = t.path().join("homes/20001");
+    std::fs::create_dir_all(&account).unwrap();
+    std::fs::set_permissions(
+        &account,
+        std::os::unix::fs::PermissionsExt::from_mode(0o700),
+    )
+    .unwrap();
+    std::fs::write(account.join("slow-listen"), b"").unwrap();
+    let r = start_with_sidecar(t.path());
+    let (a, evs, ended) = turn(&r, A, Cli::Claude, prompt("hello"));
+    assert!(a.ok, "{a:?} {}", r.log_text());
+    assert!(ended, "the stream ends with End");
+    assert_eq!(evs[1]["text"], "echo:hello");
+}
+
 /// Sign-out while the account's sidecar is still starting: the turn gives up on it at once, and sign-out is not "busy".
 #[test]
 fn sign_out_while_the_sidecar_is_still_starting_does_not_wait_for_it() {

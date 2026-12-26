@@ -20,7 +20,7 @@ const DiaryShare = lazyNamed(() => import('./DiaryShare'), 'DiaryShare');
 const DiaryExtras = lazyNamed(() => import('./DiaryExtras'), 'DiaryExtras');
 import { NoeviaMark } from '../components/NoeviaMark';
 import { useSession } from '../data/session';
-import { dayBody, dayMatches, dayTitle, isDayId, listDraftDays, searchWords, writeDraft } from '../lib/diary-model';
+import { dayBody, dayMatches, dayTitle, isDayId, forgetDay, hasNoteWords, listUnsavedDays, searchWords } from '../lib/diary-model';
 import { fetchDiaryMonth, fetchDiarySource } from '../../shared/api';
 import { dayLabel, localDay, monthLabel, shiftDay, splitDays } from '../../shared/diary-data';
 import { MarkdownPreview } from '../../shared/markdown-preview';
@@ -54,6 +54,12 @@ export function DiarySurface() {
   const back = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => { if (view === 'day') back.current?.focus(); }, [view]);
   const [editorOpen, setEditorOpen] = useState(false);
+  // Back in the month the focus is on the day he came from, while the box above it is still being read. When it has grown, that day is kept in view
+  // (Safari does not hold the place by itself).
+  useLayoutEffect(() => {
+    const at = document.activeElement;
+    if (editorOpen && at?.closest('.journal-days')) at.scrollIntoView?.({ block: 'nearest' });
+  }, [editorOpen]);
   const [drafts, setDrafts] = useState<string[]>([]);
   const [discardDay, setDiscardDay] = useState<string | null>(null);
   const [pick, setPick] = useState('');
@@ -92,11 +98,12 @@ export function DiarySurface() {
   const [filesSeen, setFilesSeen] = useState(false);
   useEffect(() => { if (tab === 'files') setFilesSeen(true); }, [tab]);
 
-  // Unsaved writing kept in this tab for days other than the one open: offered back after a reload.
+  // Unsaved writing kept in this tab for days other than the one open: offered back after a reload. For the open day itself only what the box of the month
+  // does not show: a note half changed or not added yet.
   useEffect(() => {
     const store = draftStore();
-    setDrafts(store ? listDraftDays(store, userId).filter((d) => d !== editing) : []);
-  }, [userId, editing, discardDay]);
+    setDrafts(store ? listUnsavedDays(store, userId).filter((d) => d !== editing || (view !== 'day' && hasNoteWords(store, userId, d))) : []);
+  }, [userId, editing, discardDay, view]);
 
   useEffect(() => {
     let live = true;
@@ -148,22 +155,23 @@ export function DiarySurface() {
   };
   const forget = (day: string) => {
     const store = draftStore();
-    if (store) writeDraft(store, userId, day, null);
+    if (store) forgetDay(store, userId, day);
     setDiscardDay(null);
   };
 
-  const journalBody = (
-    <>
+  // What he came for stands first: the box for today, or for the day he opened. One place in every view, so a change of view never tears it down.
+  const writing = (
+    <div data-diary-writing="" className={cn('journal-write', view !== 'day' && 'journal-write-first')}>
         {notice && <p role="status" className="text-sm text-fg-muted">{notice}</p>}
         {drafts.map((d) => (
           <div key={d} role="note" className="flex flex-wrap items-center gap-2 rounded-md bg-surface px-3 py-2 text-sm text-fg-muted">
             <span className="flex-1">{t('diary.unsavedFor', { day: dayTitle(d, today) })}</span>
             <Button size="sm" variant="outline" onClick={() => selectDay(d)}>{t('diary.continueIt')}</Button>
-            <Button size="sm" variant="ghost" onClick={() => setDiscardDay(d)}>{t('diary.discard')}</Button>
+            {/* The open day's words are still in its editor: there he discards exactly what he sees. */}
+            {d !== editing && <Button size="sm" variant="ghost" onClick={() => setDiscardDay(d)}>{t('diary.discard')}</Button>}
           </div>
         ))}
 
-        {view === 'day' && <span className="journal-filename">{editing}.md</span>}
         <DiaryEditor
           key={editing}
           userId={userId}
@@ -177,7 +185,9 @@ export function DiarySurface() {
             if (view === 'day') changeMonth(today.slice(0, 7));
           }}
         />
-
+    </div>
+  );
+  const otherDay = (
         <form
           className="flex flex-wrap items-center gap-2 text-sm text-fg-muted"
           onSubmit={(e) => { e.preventDefault(); if (isDayId(pick) && pick <= today) { selectDay(pick); setPick(''); } }}
@@ -186,8 +196,6 @@ export function DiarySurface() {
           <Input id="diary-other-day" type="date" value={pick} max={today} onChange={(e) => setPick(e.target.value)} className="w-auto" />
           <Button type="submit" size="sm" variant="outline" disabled={!isDayId(pick) || pick > today}>{t('diary.openDay')}</Button>
         </form>
-
-    </>
   );
 
   const heading = tab === 'journal' ? t('diary.title') : t(`diary.tab.${tab}`);
@@ -213,8 +221,7 @@ export function DiarySurface() {
         {tab === 'extras' && <div data-diary-section="extras"><Later><DiaryExtras /></Later></div>}
         {/* The journal stays mounted while another section is open, so a half-written entry is never torn down. */}
         <div data-diary-section="journal" hidden={tab !== 'journal'} className="flex flex-col gap-6">
-        <DiaryOnThisDay today={today} refresh={revision} onOpen={selectDay} />
-        {view === 'day' ? (
+        {view === 'day' && (
           <div className="journal-day-nav">
             <button ref={back} type="button" className="journal-back" data-back-month onClick={() => {
               setRestore(editing);
@@ -227,7 +234,9 @@ export function DiarySurface() {
             <button type="button" disabled={editing <= '0001-01-01'} aria-label={dayLabel(previous, t.locale)} onClick={() => selectDay(previous)}><ChevronLeft /></button>
             <button type="button" disabled={editing >= today} aria-label={dayLabel(next, t.locale)} onClick={() => selectDay(next)}><ChevronRight /></button>
           </div>
-        ) : (
+        )}
+        {writing}
+        {view !== 'day' && (
           <div className="journal-view" role="group" aria-label={t('diary.entries')}>
             <button type="button" aria-pressed={view === 'calendar'} onClick={() => {
               setRestore(null);
@@ -241,8 +250,8 @@ export function DiarySurface() {
         )}
         {view === 'calendar' && <DiaryCalendar month={open ?? today.slice(0, 7)} today={today} days={days}
           months={months} error={error || monthError} change={changeMonth} select={selectDay} restore={restore}
-          retry={() => { setMonthError(''); setError(''); setTick(n => n + 1); }}>{journalBody}</DiaryCalendar>}
-        {view !== 'calendar' && journalBody}
+          retry={() => { setMonthError(''); setError(''); setTick(n => n + 1); }} />}
+        {otherDay}
 
         {(view === 'list' || (view === 'day' && !editorOpen && days?.some(([day]) => day === editing))) && <div className="flex flex-col gap-4 border-t border-border pt-6">
           <h2 className="text-sm font-medium text-fg">{t('diary.entries')}</h2>
@@ -287,6 +296,7 @@ export function DiarySurface() {
             </article>
           ))}
         </div>}
+        <DiaryOnThisDay today={today} refresh={revision} onOpen={selectDay} />
         </div>
 
         <AlertDialog open={discardDay !== null} onOpenChange={(o) => { if (!o) setDiscardDay(null); }}>

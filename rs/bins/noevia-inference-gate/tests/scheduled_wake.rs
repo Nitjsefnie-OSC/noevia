@@ -8,7 +8,7 @@
 
 mod support;
 
-use noevia_inference_gate::scheduled_wake::ScheduledWake;
+use noevia_inference_gate::scheduled_wake::{LastRound, ScheduledWake};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -74,6 +74,7 @@ async fn setup_for(
         model: model.to_owned(),
         claims_file: claims(name, text),
         timeout: Duration::from_secs(5),
+        last_round: LastRound::default(),
     });
     let gate = start_gate(cfg).await;
     assert!(eventually(2_000, || router.listings() > 0).await);
@@ -312,4 +313,66 @@ async fn a_caller_that_leaves_leaves_no_hold() {
         assert!(std::time::Instant::now() < until, "the hold stayed");
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
+}
+
+const ROUND: &str = r#"{"purpose":"round"}"#;
+
+/// A round of her own wakes the model like the sleep hour does, but not again within five minutes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_round_wakes_the_model_once_in_five_minutes() {
+    let s = setup("round", St::Sleeping, St::Unloaded, Some("none NOW"), true).await;
+    let (status, body) = ask(&s.gate, Some(TOKEN), ROUND).await;
+    assert_eq!(
+        (status, body),
+        (200, json!({"state": "awake", "model": HERS}))
+    );
+    assert_eq!(s.router.status(HERS), St::Loaded);
+    // Awake is awake: no wake, no limit.
+    for _ in 0..3 {
+        assert_eq!(ask(&s.gate, Some(TOKEN), ROUND).await.0, 200);
+    }
+    s.router.set_status(HERS, St::Sleeping);
+    let response = client()
+        .post(s.gate.url("/gate/v1/scheduled-wake"))
+        .header("x-noevia-wake-token", TOKEN)
+        .body(ROUND)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 429);
+    let after = response.headers()["retry-after"].to_str().unwrap();
+    assert!(
+        (1..=300).contains(&after.parse::<u64>().unwrap()),
+        "{after}"
+    );
+    assert_eq!(json_of(response).await["error"]["code"], "too_soon");
+    assert_eq!(s.router.status(HERS), St::Sleeping);
+    assert!(!held(&s.gate).await);
+    // The planned sleep hour is not held up by it.
+    assert_eq!(wake(&s.gate).await.0, 200);
+    assert_eq!(s.router.status(HERS), St::Loaded);
+}
+
+/// What was refused did not wake anything, so the next try may come at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_refused_round_does_not_count() {
+    let s = setup(
+        "round-no",
+        St::Sleeping,
+        St::Unloaded,
+        Some("open NOW"),
+        false,
+    )
+    .await;
+    for _ in 0..2 {
+        let (status, body) = ask(&s.gate, Some(TOKEN), ROUND).await;
+        assert_eq!(
+            (status, &body["error"]["code"]),
+            (409, &json!("gpu_claimed"))
+        );
+    }
+    assert!(quiet(&s.router));
+    drop(claims("round-no", Some("none NOW")));
+    assert_eq!(ask(&s.gate, Some(TOKEN), ROUND).await.0, 200);
+    assert_eq!(s.router.status(HERS), St::Loaded);
 }

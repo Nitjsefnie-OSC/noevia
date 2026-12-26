@@ -317,7 +317,8 @@ async fn call(
     raw(addr, method, path, cookie, body, true).await
 }
 
-/// An SSE read: everything that arrives until `until` is in it (or the stream ends, or `secs`).
+/// An SSE read: everything that arrives until `until` is in it, with the event it is in complete (or the
+/// stream ends, or `secs`).
 async fn sse(
     addr: std::net::SocketAddr,
     path: &str,
@@ -338,7 +339,11 @@ async fn sse(
             Ok(Ok(0)) => break,
             Ok(Ok(n)) => {
                 got.extend_from_slice(&buf[..n]);
-                if String::from_utf8_lossy(&got).contains(until) {
+                let text = String::from_utf8_lossy(&got);
+                if text
+                    .rfind("\n\n")
+                    .is_some_and(|end| text[..end].contains(until))
+                {
                     break;
                 }
             }
@@ -585,6 +590,8 @@ async fn the_sign_in_terminal_streams_resumes_and_reattaches_with_the_url_first(
     );
 
     // Wait for the prompt, then attach fresh: the url first, then the whole buffer as a replay.
+    // noevia#4580: on a busy machine this failed by chance, and the cause is not known. Neither a late reader nor 120
+    // rounds on three cores brought it back, so nothing here waits longer for it; a failure says what had arrived.
     let ev = events_path("claude", &login);
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {
@@ -593,7 +600,7 @@ async fn the_sign_in_terminal_streams_resumes_and_reattaches_with_the_url_first(
         if text.contains("code here if prompted > ") {
             break;
         }
-        assert!(Instant::now() < deadline);
+        assert!(Instant::now() < deadline, "no prompt: {text}");
     }
     // That attach may have started before any output; attach afresh now that the url is out.
     let (_, first) = sse(addr, &ev, MEMBER, "", "code here if prompted > ", 5).await;

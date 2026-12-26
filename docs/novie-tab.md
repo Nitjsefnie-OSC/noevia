@@ -51,6 +51,7 @@ Browser → Noevia's web server → `ssh` → her door → Novie, over the home 
 | `POST /unlock` | `begin`, `answer`, `lock` |
 | `POST /send` | His message; the answer is an event stream like the ordinary chat's |
 | `POST /stop`, `POST /approval` | Stop; `deny`, or `begin` and `answer` for `once` |
+| `POST /seen` | He has seen what she wrote first, up to this `mark` |
 
 A field that is not in the format is refused before the door is asked. Refusals carry a code and
 nothing else: `{"event":"error","code":"away","retry_after":null}`. `lost` means that the line broke
@@ -62,6 +63,20 @@ or never came up, `update` that the door speaks a newer version.
 her Diary, `thread` is the name of his chat with her. The app passes on only what belongs to the kind, whatever the door says:
 place and thread only for `elsewhere`, for `own` nothing but her words, the time and a step she allows, for `here` and `night`
 nothing. An older door leaves fields out; then the page says less. It draws all of it as plain text.
+
+## She writes first
+
+She can put a message into the open chat that answers nothing he wrote. In the history it is an ordinary message with `"began":true`.
+`status` names the newest one in `began`: its id, its time, a `mark` that says which is newer, and whether he has seen it. Never its
+words. `null` means that there is none; a door that is older, or can't say just now, leaves the field out, and the page keeps what it knew.
+
+The page fetches it with the next look at her (on her own page within seconds; on another page of the app every minute while it is in view, and
+at once when he comes back to it) and shows a dot beside it and on her sign in the menus. The dot goes when the message was
+really in view, from its beginning to its end, by the rule of every question (`web/src/v2/components/use-seen.ts`): never on a hidden page,
+never while it is locked, never under a box or a menu. Then `POST /seen` tells her door, which keeps it for all his devices. With several,
+it goes up to the last one before the first that he hasn't seen. What doesn't arrive is told with the next look. Her door names only the
+newest one, so when there are more the page asks how far he has seen, by telling the very first moment (`0000000000001`), which changes nothing. A message of his counts as
+well. Nothing of it is stored in the browser.
 
 ## When the browser leaves
 
@@ -143,9 +158,18 @@ them yet.
 Nothing of what is said: no database, chat list, title, search index, notification or export. Every
 answer is `no-store`. A log line is `[novie-tab]`, the kind of request, one word for how it went, and
 milliseconds. In the browser the chat lives in the page's memory; what is stored is that the note about
-the passkey was read, when unlocking last came to nothing, and one thing he says: a hint in the middle of an answer
-(`noevia.v2.novieTab.hints`), because her door holds that in its memory only. It is there for this account alone and goes
-as soon as she has read it, it has become a message of its own, or it is back in the box, and with a sign-out. A sign-out, a session that is gone or another account in the browser
+the passkey was read, when unlocking last came to nothing, and his own words that she doesn't have, for this account alone:
+
+- a hint in the middle of an answer (`noevia.v2.novieTab.hints`), because her door holds that in its memory only. It goes as
+  soon as she has read it, it has become a message of its own, or it is back in the box;
+- his draft (`noevia.v2.novieTab.draft:` and the tab's name): what stands in her box, and a message that may not have arrived
+  yet, with its number, so that it can't be said twice. A message that came back keeps its number for as long as it stands in the
+  box. The draft goes as soon as she has it and a day after he last wrote. A locked page says nothing about it. When the browser
+  has no room, or the draft is longer than 400,000 letters, nothing is written down, and no older draft stays in its place.
+  Each of his tabs has a draft of its own and never touches another's. When a tab is gone, the next new one takes over what it
+  left, into an empty box only; which tabs are still there, the browser's locks say. Without them, one tab is assumed.
+
+Both go with a sign-out. A sign-out, a session that is gone or another account in the browser
 empties it, and an answer that still runs is no longer read by that page.
 
 The text travels to the browser the same way as the rest of the app, so through your proxy or tunnel

@@ -3,6 +3,7 @@ import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 import { resolve } from 'node:path';
 import pkg from './package.json' with { type: 'json' };
+import { pageCode } from './scripts/page-code';
 
 // The web client (src/v2). The classic client and its vite.config.ts were removed; this is the only config.
 //   npm run dev     -> http://localhost:5174/  (and /ui-v2.html)
@@ -20,7 +21,7 @@ function rootIsV2Page(): Plugin {
 }
 
 export default defineConfig({
-  plugins: [react(), tailwindcss(), rootIsV2Page()],
+  plugins: [react(), tailwindcss(), rootIsV2Page(), pageCode()],
   // Baked into the bundle so the running page can tell whether it is the build the server would serve now (src/shared/stale-shell-guard.ts, #311).
   // Same value as scripts/stamp-icons.cjs (which writes version.json): STAMP_VERSION, else the package version.
   define: { __NOEVIA_BUILD__: JSON.stringify(process.env.STAMP_VERSION || pkg.version) },

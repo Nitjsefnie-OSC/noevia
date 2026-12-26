@@ -200,6 +200,8 @@ export function useSeen(id: string, end: RefObject<HTMLElement | null>, moved = 
       const now = shapeOf(el, from);
       if (changed(shape, now)) { anew(); shape = now; } else if (now.box > shape.box) shape = { ...shape, box: now.box };
       if (at === 'seen') return;
+      // A page that nobody sees shows nothing: back again, both must stand there for as long as ever. What he has had before him stays.
+      if (document.visibilityState === 'hidden') { for (const m of marks) m.anew(false); return; }
       const down = last.look(), up = first?.look() ?? 'had';
       if (down === 'had' && up === 'had') say('seen');
       else if (down === 'out') say('below');
@@ -223,12 +225,13 @@ export function useSeen(id: string, end: RefObject<HTMLElement | null>, moved = 
     if (box) written?.observe(box, { subtree: true, childList: true, characterData: true });
     const timer = window.setInterval(look, LOOK);
     window.addEventListener('resize', look);
+    document.addEventListener('visibilitychange', look); // also gone and back between two looks
     window.visualViewport?.addEventListener('resize', look);
     return () => {
       for (const o of observers) o.disconnect();
       for (const m of marks) m.stop();
       written?.disconnect(); window.clearInterval(timer); document.removeEventListener('scroll', scrolled, true);
-      window.removeEventListener('resize', look); window.visualViewport?.removeEventListener('resize', look);
+      window.removeEventListener('resize', look); document.removeEventListener('visibilitychange', look); window.visualViewport?.removeEventListener('resize', look);
     };
   }, [id, end, moved, start]);
   // Whatever is drawn anew may be longer: looked at before he sees it.

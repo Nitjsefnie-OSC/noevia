@@ -98,6 +98,25 @@ impl Time {
     }
 }
 
+/// Which message of hers is newer: 13 digits, and a later one is always larger.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct Mark(String);
+
+impl TryFrom<String> for Mark {
+    type Error = &'static str;
+    fn try_from(v: String) -> Result<Self, Self::Error> {
+        let good = v.len() == 13 && v.bytes().all(|b| b.is_ascii_digit());
+        good.then_some(Mark(v)).ok_or("not a mark")
+    }
+}
+
+impl From<Mark> for String {
+    fn from(v: Mark) -> String {
+        v.0
+    }
+}
+
 /// What a touch is for.
 #[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -243,6 +262,25 @@ where
     T: serde::de::DeserializeOwned,
 {
     Ok(serde_json::from_value(Value::deserialize(d)?).ok())
+}
+
+/// The same, where "there is none" (null) is something else than "nobody says" (not there, or not readable).
+fn if_said<'de, D, T>(d: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    Ok(serde_json::from_value(Value::deserialize(d)?).ok())
+}
+
+/// The newest message she began herself, so one that answers nothing he wrote. Its words are in the history only.
+#[derive(Serialize, Deserialize)]
+pub struct Began {
+    message: Id,
+    at: Time,
+    mark: Mark,
+    /// He has seen it, on whatever device.
+    seen: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -573,6 +611,9 @@ pub enum Event {
         text: String,
         cut: bool,
         pictures: u32,
+        /// She began it herself. No other message has the field.
+        #[serde(default, deserialize_with = "if_good")]
+        began: Option<bool>,
     },
     Page {
         older: Option<Id>,
@@ -594,7 +635,17 @@ pub enum Event {
         steer: Option<bool>,
         #[serde(default, deserialize_with = "if_good")]
         added: Option<Vec<Hint>>,
+        /// Not there with an older door, or when nobody can say just now: then the page keeps what it had.
+        #[serde(default, deserialize_with = "if_said")]
+        began: Option<Option<Box<Began>>>,
+        /// The open chat, for `seen`. Not there with an older door.
+        #[serde(default, deserialize_with = "if_good")]
+        chat: Option<Id>,
         approval: Option<Card>,
+    },
+    /// He has seen what she began, up to here. It only goes forward, so it can be more than was asked for.
+    Seen {
+        mark: Mark,
     },
     Error {
         code: Code,
@@ -674,6 +725,7 @@ impl Event {
             | Event::Message { .. }
             | Event::Page { .. }
             | Event::State { .. }
+            | Event::Seen { .. }
             | Event::Unknown => return None,
         })
     }

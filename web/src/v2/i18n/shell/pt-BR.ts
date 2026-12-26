@@ -332,6 +332,7 @@ export const PT_BR_SHELL: Record<ShellKey, string> = {
   "rail.hers.stopAllBody": "A Novie para a resposta que está dando agora. Todas as tarefas anteriores em andamento terminam agora, e nenhuma começa até você retomá-las. Código continua.",
   "rail.hers.awake": "acordada",
   "rail.hers.asleep": "dormindo",
+  "rail.hers.wrote": "escreveu para você",
   "rail.hers.stopLockedBody": "Todas as tarefas anteriores em andamento terminam agora, e nenhuma começa até você retomá-las. Código continua. Para parar a Novie, desbloqueie-a primeiro.",
   "rail.hers.stopAsleepBody": "A Novie está dormindo. Quando acordar, ela não vai continuar com a sua mensagem. Todas as tarefas anteriores em andamento terminam agora, e nenhuma começa até você retomá-las. Código continua.",
   "rail.hers.notStopped.one": "A resposta dela não foi interrompida. 1 tarefa anterior encerrada.",

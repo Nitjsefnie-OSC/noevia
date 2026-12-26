@@ -332,6 +332,7 @@ export const IT_IT_SHELL: Record<ShellKey, string> = {
   "rail.hers.stopAllBody": "Novie interrompe la risposta che sta dando. Tutte le attività precedenti in corso terminano ora e nessuna parte finché non le riprendi. Codice continua.",
   "rail.hers.awake": "sveglia",
   "rail.hers.asleep": "dorme",
+  "rail.hers.wrote": "ti ha scritto",
   "rail.hers.stopLockedBody": "Tutte le attività precedenti in corso terminano ora e nessuna parte finché non le riprendi. Codice continua. Per fermare Novie, sbloccala prima.",
   "rail.hers.stopAsleepBody": "Novie dorme. Quando si sveglia, non riprenderà il tuo messaggio. Tutte le attività precedenti in corso terminano ora e nessuna parte finché non le riprendi. Codice continua.",
   "rail.hers.notStopped.one": "La sua risposta non è stata fermata. 1 attività precedente interrotta.",

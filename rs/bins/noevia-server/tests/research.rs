@@ -1060,7 +1060,7 @@ async fn a_bridge_that_refuses_the_front_is_unreachable_not_unconfigured() {
 }
 
 /// A POST whose client leaves while the job store is busy (review M1). The store call is held on the owner lock; the
-/// client goes away; the lock is let go. The job either was never made or is running to its end: it is never a
+/// client goes away; the lock is let go. The start goes on without the client and the job runs to its end: it is never a
 /// `running` row with nothing behind it.
 #[tokio::test]
 async fn a_client_that_leaves_while_the_store_is_busy_cannot_strand_the_job() {
@@ -1081,36 +1081,68 @@ async fn a_client_that_leaves_while_the_store_is_busy_cannot_strand_the_job() {
         .truncate(false)
         .open(&lock)
         .unwrap();
-    held.lock().unwrap();
+    // Descriptors of this process (the front runs in it) on the lock's file.
+    let on_lock = || {
+        let path = lock.canonicalize().unwrap();
+        std::fs::read_dir("/proc/self/fd")
+            .unwrap()
+            .flatten()
+            .filter(|fd| std::fs::read_link(fd.path()).is_ok_and(|to| to == path))
+            .count()
+    };
+    let mut started = false;
+    for _ in 0..10 {
+        held.lock().unwrap();
+        let before = on_lock();
+        let sent = std::time::Instant::now();
+        let mut client = TcpStream::connect(f.addr).await.unwrap();
+        let body = r#"{"question":"How tall is the tower?"}"#;
+        let req = format!(
+            "POST /api/projects/p1/research HTTP/1.1\r\nhost: front.test\r\ncookie: {}\r\nx-csrf-token: {}\r\norigin: {ORIGIN}\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
+            f.jar, f.csrf, body.len()
+        );
+        client.write_all(req.as_bytes()).await.unwrap();
+        // The client leaves once the store call waits on the lock (it has its file open), and the server notices.
+        while on_lock() <= before {
+            assert!(
+                sent.elapsed() < Duration::from_secs(60),
+                "the start never came to the store"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        drop(client);
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        held.unlock().unwrap();
+        // The store call gives up after 3 s: only a start that got the lock in time has to go through. After a
+        // longer hold (a busy machine) there may be no job; it is asked for again.
+        let in_time = sent.elapsed() < Duration::from_millis(2800);
 
-    let mut client = TcpStream::connect(f.addr).await.unwrap();
-    let body = r#"{"question":"How tall is the tower?"}"#;
-    let req = format!(
-        "POST /api/projects/p1/research HTTP/1.1\r\nhost: front.test\r\ncookie: {}\r\nx-csrf-token: {}\r\norigin: {ORIGIN}\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
-        f.jar, f.csrf, body.len()
-    );
-    client.write_all(req.as_bytes()).await.unwrap();
-    // The store call is waiting on the lock (it gives up after 3 s). The client leaves, and the server notices.
-    tokio::time::sleep(Duration::from_millis(600)).await;
-    drop(client);
-    tokio::time::sleep(Duration::from_millis(600)).await;
-    drop(held);
-
-    // The start goes through (or was never made). A job that exists must be run, to its end.
-    let mut job = None;
-    for _ in 0..120 {
-        let (_, v) = f.call("GET", "/api/projects/p1/research", "").await;
-        if let Some(j) = v["jobs"].as_array().and_then(|a| a.first()) {
-            job = j["id"].as_str().map(str::to_owned);
+        // A job that exists must be run, to its end.
+        let mut job = None;
+        for _ in 0..if in_time { 1200 } else { 120 } {
+            let (_, v) = f.call("GET", "/api/projects/p1/research", "").await;
+            if let Some(j) = v["jobs"].as_array().and_then(|a| a.first()) {
+                job = j["id"].as_str().map(str::to_owned);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert!(
+            job.is_some() || !in_time,
+            "the start ended with its client: there is no job"
+        );
+        if let Some(id) = job {
+            let done = f.job_until(&id, |j| j["status"] != "running").await;
+            assert_eq!(done["status"], "completed", "{done}");
+            assert!(
+                settle(|| f.app.config.research.running() == 0).await,
+                "the job left the live set"
+            );
+            started = true;
             break;
         }
-        tokio::time::sleep(Duration::from_millis(25)).await;
     }
-    if let Some(id) = job {
-        let done = f.job_until(&id, |j| j["status"] != "running").await;
-        assert_eq!(done["status"], "completed", "{done}");
-        assert_eq!(f.app.config.research.running(), 0);
-    }
+    assert!(started, "ten starts in a row held the lock for too long");
     // And the project's one slot is free either way.
     let (s, v) = f
         .call(

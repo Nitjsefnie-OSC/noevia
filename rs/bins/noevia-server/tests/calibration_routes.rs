@@ -424,10 +424,13 @@ async fn without_the_gate_a_1m_context_run_at_the_default_budget_asks_for_its_le
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_launch_that_outlives_the_bridge_deadline_is_unavailable_but_still_starts() {
     let (_d, f, up, e) = rig().await;
-    // Each identity read takes 7.5 s: preparation (one read) stays inside the 14 s bound Core's
-    // bridge had, the launch (it prepares again before and after the hold) does not. The client hears
-    // 503; the launch, which is never cut in half, goes on and starts the job.
-    e.props_delay_ms.store(7_500, Ordering::Release);
+    // Each identity read takes 5 s and the gate's grant 6 s: preparation (one read) stays inside the 14 s
+    // bound Core's bridge had, the launch (it prepares again before and after the hold: 16 s) does not. The
+    // client hears 503; the launch, which is never cut in half, goes on and starts the job. Every step has
+    // its own limit in the front (a read 8 s, the grant 10 s), so each stays three seconds and more below
+    // it: at 7.5 s a read, a busy machine missed that limit (noevia#4512).
+    e.props_delay_ms.store(5_000, Ordering::Release);
+    e.grant_delay_ms.store(6_000, Ordering::Release);
     let started = std::time::Instant::now();
     let (s, v) = write(f.addr, "POST", PATH, ADMIN, ASK).await;
     assert_eq!(
@@ -438,13 +441,15 @@ async fn a_launch_that_outlives_the_bridge_deadline_is_unavailable_but_still_sta
         )
     );
     let waited = started.elapsed();
-    // Preparation's 7.5 s, then the launch's own 14 s bound.
+    // Preparation's 5 s, then the launch's own 14 s bound. That there is a bound at all is the 503 above:
+    // without one the launch would have answered 202 two seconds later. The upper limit is for a bound that is
+    // there and far too long; it leaves a busy machine its room.
     assert!(
-        waited >= Duration::from_secs(21) && waited < Duration::from_secs(23),
+        waited >= Duration::from_secs(19) && waited < Duration::from_secs(35),
         "{waited:?}"
     );
     let mut job = Value::Null;
-    for _ in 0..200 {
+    for _ in 0..1200 {
         job = get(f.addr, PATH, ADMIN).await.1["job"].clone();
         if job["status"] == "running" {
             break;

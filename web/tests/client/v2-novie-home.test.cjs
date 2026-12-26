@@ -252,7 +252,7 @@ test('what stops says exactly what it stops, and her sign forgets what is too ol
 
 // Points of the review of #4624 (its probes A to F).
 const ok = (v) => new Response(JSON.stringify(v), { status: 200 });
-const herDeps = (door) => ({ fetch: async (url, init) => door(url.replace('/api/novie-tab', ''), init), touch: async () => ({}), uuid: () => 'id1', now: () => Date.now(), later: () => () => {}, visible: () => true, opening: { take: () => false, still: () => false } });
+const herDeps = (door) => ({ fetch: async (url, init) => door(url.replace('/api/novie-tab', ''), init), touch: async () => ({}), uuid: () => 'id1', tab: () => 't1', now: () => Date.now(), later: () => () => {}, visible: () => true, opening: { take: () => false, still: () => false } });
 /** Catches the three minutes after which her sign forgets. */
 async function forgetting(fn) {
   const real = global.setTimeout, armed = [];
@@ -414,7 +414,7 @@ async function lockedTab(d, over = {}) {
       return refuse('not_found', 409);
     },
     touch: async () => { w.touches += 1; w.order.push(tab.snapshot().unlocking); return w.touch(); },
-    uuid: () => 'id', now: () => w.now, later: () => () => {}, visible: () => true,
+    uuid: () => 'id', tab: () => 't1', now: () => w.now, later: () => () => {}, visible: () => true,
     opening: { take: () => { const was = w.opening; w.opening = false; return was; }, still: () => w.still },
   };
   const tab = new NovieTab('u1', deps, null, over.asks ?? UNLOCK_ASKS);

@@ -332,6 +332,7 @@ export const NL_NL_SHELL: Record<ShellKey, string> = {
   "rail.hers.stopAllBody": "Novie stopt met het antwoord dat ze nu geeft. Elke lopende eerdere taak stopt nu en er start er geen tot je ze hervat. Code gaat door.",
   "rail.hers.awake": "wakker",
   "rail.hers.asleep": "slaapt",
+  "rail.hers.wrote": "heeft je geschreven",
   "rail.hers.stopLockedBody": "Elke lopende eerdere taak stopt nu en er start er geen tot je ze hervat. Code gaat door. Om Novie zelf te stoppen, ontgrendel haar eerst.",
   "rail.hers.stopAsleepBody": "Novie slaapt. Als ze wakker wordt, gaat ze niet verder met je bericht. Elke lopende eerdere taak stopt nu en er start er geen tot je ze hervat. Code gaat door.",
   "rail.hers.notStopped.one": "Haar antwoord is niet gestopt. 1 eerdere taak beëindigd.",

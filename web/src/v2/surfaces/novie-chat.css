@@ -29,7 +29,14 @@ header.nt-bar { flex: none; padding: var(--sp-4) var(--sp-5) 0 }
 .nt-hello { font-size: 32px; line-height: 1.2; text-wrap: balance }
 .nt-aside, .nt-over { color: var(--text-muted); font-size: 14px }
 .nt-over { margin-top: calc(var(--sp-3) * -1) }
-.nt-her > .nt-over { margin-top: 0 }
+.nt-her > .nt-over, .nt-began > .nt-over { margin-top: 0 }
+/* What she wrote first: where it begins and ends, and the dot while he hasn't seen it. Nothing of it takes room. */
+.nt-began { position: relative; min-width: 0 }
+.nt-mark { position: absolute; inset-inline: 0; height: 1px; pointer-events: none }
+.nt-mark:first-child { top: 0 }
+.nt-mark:last-child { bottom: 0 }
+.nt-new { position: absolute; top: 10px; inset-inline-start: -12px; width: 7px; height: 7px; border-radius: 50%; background: var(--accent) }
+@media (forced-colors: active) { .nt-new { background: Highlight; forced-color-adjust: none } }
 .nt-doing { display: flex; align-items: center; gap: var(--sp-2); min-height: 24px; color: var(--text-muted); font-size: 14px }
 .nt-doing i { width: 8px; height: 8px; border-radius: 50%; background: var(--text-muted); animation: nt-breathe calc(var(--dur-lg) * 5) var(--ease-in-out) infinite alternate }
 @keyframes nt-breathe { from { opacity: .25 } to { opacity: 1 } }
@@ -118,4 +125,23 @@ header.nt-bar { flex: none; padding: var(--sp-4) var(--sp-5) 0 }
   .nt-ask { gap: var(--sp-2); padding-block-start: var(--sp-2) }
   .nt-ask > .nt-end { margin-top: calc(var(--sp-2) * -1) }
   .nt-ask > [data-request-start] { margin-bottom: calc(var(--sp-2) * -1) } }
+/* A low view, also what a phone's keyboard leaves of an upright one: the list, the box and its buttons would leave nothing of the talk. One line in the box stands for the
+   list, beside his words where it costs no height, and opens it. */
+.nt-waits { display: none }
+:root[data-short-viewport] .nt-waits { display: flex; flex: none; align-items: center; gap: var(--sp-1); min-height: 44px; padding-inline: var(--sp-1); color: var(--text); font-size: 14px; font-weight: 500; white-space: nowrap }
+:root[data-short-viewport] .nt-box .composer[data-novie-composer="waits"]:has(> .nt-waits) > textarea { flex: 1 1 100px }
+.nt-waits-brief { display: none }
+@media (max-width: 380px) { .nt-waits-brief { display: inline } .nt-waits-full { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) } }
+/* The box and its buttons come first: long words scroll inside it, and the list gets what is left (NovieChat.tsx measures it). While he has that open, one line of his words is enough. */
+:root[data-short-viewport] .nt-box .composer > textarea { max-height: 96px }
+:root[data-short-viewport] .nt-queue[data-open] ~ .nt-box .composer > textarea { max-height: 44px }
+:root[data-short-viewport] .nt-queue { max-height: var(--list-h, 64px); padding-block: var(--sp-1) }
+/* She answers while something waits, so nothing stands in the quiet place. */
+:root[data-short-viewport] .nt:has(.nt-waits) > .nt-sky { display: none }
+/* The open list lies where the way to what is new would be. */
+:root[data-short-viewport] .nt-foot-run:has(.nt-queue[data-open]) .nt-below { display: none }
+/* His message first, what Stop does with it after that. */
+:root[data-short-viewport] .nt-queue > [data-novie-after-stop] { order: 1 }
+:root[data-short-viewport] .nt-queue:not([data-open], [data-told]), :root[data-short-viewport] .nt-queue:not([data-open]) > :not([data-novie-took-back]) { display: none }
+:root[data-short-viewport] .nt-col { padding-bottom: var(--sp-2) }
 @media (prefers-reduced-motion: reduce) { :is(.nt-doing, .nt-hear) i { animation: none; opacity: 1 } }

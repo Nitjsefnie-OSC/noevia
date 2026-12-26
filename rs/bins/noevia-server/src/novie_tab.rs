@@ -22,7 +22,7 @@ use crate::{egress, identity, reply, web_address_routes, App};
 use axum::body::Body;
 use axum::http::{header, HeaderMap, HeaderValue, Method, Request, Response, StatusCode};
 use bytes::Bytes;
-use door::{Ask, Choice, Code, Event, Id, Pass, Purpose, Refusal};
+use door::{Ask, Choice, Code, Event, Id, Mark, Pass, Purpose, Refusal};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use server_auth::{Credential, Creds, Role};
@@ -392,6 +392,13 @@ struct Stop {
     run: Id,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Seen {
+    mark: Mark,
+    chat: Option<Id>,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Step {
@@ -473,6 +480,7 @@ pub async fn serve(app: &Arc<App>, him: Him, creds: Creds, req: Request<Body>) -
         ),
         ("POST", "/unlock") => ("unlock", unlock(app, &settings, &him, pass, body).await),
         ("POST", "/stop") => ("stop", stop(&settings, body).await),
+        ("POST", "/seen") => ("seen", seen(&settings, pass, body).await),
         ("POST", "/approval") => ("approval", approval(app, &settings, pass, body).await),
         ("POST", "/hear") if settings.hears() => {
             let answer = hear::serve(app, &settings, pass, &creds, &parts.headers, body).await;
@@ -614,6 +622,8 @@ async fn status(settings: &Settings, pass: Option<Pass>) -> Reply {
         doing,
         steer,
         added,
+        began,
+        chat,
         approval,
     } = only(door::once(settings, Ask::new("status", fields)).await?)?
     else {
@@ -622,10 +632,28 @@ async fn status(settings: &Settings, pass: Option<Pass>) -> Reply {
     if !unlocked {
         return ok(json!({"unlocked": false}));
     }
-    ok(
-        json!({"unlocked": true, "until": until, "novie": novie, "wakes": wakes, "runs": runs, "waiting": waiting, "doing": doing.map(|d| d.told()),
-            "steer": steer.unwrap_or(false), "added": added.unwrap_or_default(), "approval": approval}),
-    )
+    let mut state = json!({"unlocked": true, "until": until, "novie": novie, "wakes": wakes, "runs": runs, "waiting": waiting, "doing": doing.map(|d| d.told()),
+        "steer": steer.unwrap_or(false), "added": added.unwrap_or_default(), "chat": chat, "approval": approval});
+    // Null says that there is none. Without the field nobody knows.
+    if let (Some(began), Some(state)) = (began, state.as_object_mut()) {
+        state.insert("began".into(), json!(began));
+    }
+    ok(state)
+}
+
+/// He has seen what she began, up to `mark`. Kept by the door, for all his devices.
+async fn seen(settings: &Settings, pass: Option<Pass>, body: Body) -> Reply {
+    let pass = need(pass)?;
+    let Seen { mark, chat } = body_of(body).await?;
+    let _place = place(&settings.shorts).await?;
+    let fields = match chat {
+        Some(chat) => json!({"pass": pass.secret(), "mark": mark, "chat": chat}),
+        None => json!({"pass": pass.secret(), "mark": mark}),
+    };
+    match only(door::once(settings, Ask::new("seen", fields)).await?)? {
+        Event::Seen { mark } => ok(json!({"mark": mark})),
+        _ => Err(Refusal::Odd),
+    }
 }
 
 async fn history(settings: &Settings, pass: Option<Pass>, query: &str) -> Reply {
@@ -656,9 +684,14 @@ async fn history(settings: &Settings, pass: Option<Pass>, query: &str) -> Reply 
                 text,
                 cut,
                 pictures,
-            } if end.is_none() => messages.push(
-                json!({"message": message, "at": at, "who": who, "text": text, "cut": cut, "pictures": pictures}),
-            ),
+                began,
+            } if end.is_none() => {
+                let mut m = json!({"message": message, "at": at, "who": who, "text": text, "cut": cut, "pictures": pictures});
+                if let (Some(true), Some(m)) = (began, m.as_object_mut()) {
+                    m.insert("began".into(), json!(true));
+                }
+                messages.push(m);
+            }
             Event::Page { older } if end.is_none() => end = Some(older),
             _ => return Err(Refusal::Odd),
         }

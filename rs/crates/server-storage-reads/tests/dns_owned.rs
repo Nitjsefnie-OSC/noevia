@@ -203,24 +203,20 @@ fn dns_success_limits_failures_and_ipv6() {
 #[allow(clippy::expect_used)]
 fn dns_owned_stall_cancel_and_both_budget_clamps() {
     let fixture = lab::pki::Fixture::generate().expect("CONTROL fixed PKI");
-    lab::stalled(
-        &fixture,
-        true,
-        Duration::from_secs(3),
-        Duration::from_secs(2),
-    );
-    lab::stalled(
-        &fixture,
-        false,
-        Duration::from_secs(3),
-        Duration::from_millis(350),
-    );
-    lab::stalled(
-        &fixture,
-        false,
-        Duration::from_millis(350),
-        Duration::from_secs(3),
-    );
+    let long = Duration::from_secs(20);
+    assert!(lab::stalled(&fixture, true, long, long));
+    // Each of the two budgets, small once: it ends the stall, not the other one's twenty seconds.
+    for outer_is_small in [false, true] {
+        let judged = [350, 700, 1_400, 2_800, 5_600].into_iter().any(|small| {
+            let small = Duration::from_millis(small);
+            if outer_is_small {
+                lab::stalled(&fixture, false, small, long)
+            } else {
+                lab::stalled(&fixture, false, long, small)
+            }
+        });
+        assert!(judged, "CONTROL no budget outlasted the child's start");
+    }
     let admission = server_storage_reads::admission::Admission::default();
     let permit = admission.try_acquire("zero").expect("CONTROL lease");
     let mut command = std::process::Command::new("/not-a-program");

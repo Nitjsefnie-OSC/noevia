@@ -443,6 +443,21 @@ mod tests {
         assert!(started.elapsed() < std::time::Duration::from_secs(5));
     }
 
+    /// The processor time this thread has used. A bound on the work itself: the wall clock also counts the time a
+    /// busy machine gives to others (noevia#3168: 23 s on one that ran other jobs).
+    fn worked() -> std::time::Duration {
+        let ran = std::fs::read_to_string("/proc/thread-self/schedstat")
+            .ok()
+            .and_then(|s| s.split_whitespace().next()?.parse().ok());
+        match ran {
+            Some(ns) => std::time::Duration::from_nanos(ns),
+            // No such file (not Linux): the wall clock.
+            None => std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default(),
+        }
+    }
+
     #[test]
     fn same_person_is_linear_on_hostile_key_sets() -> TestResult {
         // 4000 words of 128 hyphen-joined keys each, per side: over half a million keys. The values
@@ -452,14 +467,14 @@ mod tests {
         let earlier = format!("{} ?", format!("{} ", word("c")).repeat(4000));
         assert_eq!((asked.len(), earlier.len()), (1_028_016, 1_028_002));
         let turns = [json!({"role": "user", "content": earlier})];
-        let started = std::time::Instant::now();
+        let started = worked();
         let res = resolve(&asked, &turns)?.ok_or("resolves")?;
         // Entity focus reads both 1 MiB texts (about a second each in a debug build); the bound only
         // guards against the quadratic key-set comparison, which would take minutes.
         assert!(
-            started.elapsed() < std::time::Duration::from_secs(15),
+            worked() - started < std::time::Duration::from_secs(15),
             "{:?}",
-            started.elapsed()
+            worked() - started
         );
         assert!(!res.near);
         assert_eq!(res.standalone.len(), 1_028_002);
@@ -479,7 +494,7 @@ mod tests {
             name: "N".to_owned(),
             keys: many.iter().rev().cloned().collect(),
         };
-        let started = std::time::Instant::now();
+        let started = worked();
         assert!(same_person(&big, &other));
         assert!(same_person(
             &entity(&["a", "a", "b"]),
@@ -488,7 +503,7 @@ mod tests {
         assert!(same_person(&entity(&["a"]), &entity(&["a", "b"])));
         assert!(!same_person(&entity(&["a", "c"]), &entity(&["a", "b"])));
         assert!(same_person(&entity(&[]), &entity(&["a"])));
-        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+        assert!(worked() - started < std::time::Duration::from_secs(2));
         Ok(())
     }
 

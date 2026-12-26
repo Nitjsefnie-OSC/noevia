@@ -331,6 +331,7 @@ export const EN_GB_SHELL = {
   "rail.hers.stopAllBody": "Novie stops the answer she is giving now. Every earlier task that is running ends now, and none starts until you resume them. Code goes on.",
   "rail.hers.awake": "awake",
   "rail.hers.asleep": "asleep",
+  "rail.hers.wrote": "has written to you",
   "rail.hers.stopLockedBody": "Every earlier task that is running ends now, and none starts until you resume them. Code goes on. To stop Novie herself, unlock her first.",
   "rail.hers.stopAsleepBody": "Novie is asleep. When she wakes, she won’t go on with your message. Every earlier task that is running ends now, and none starts until you resume them. Code goes on.",
   "rail.hers.notStopped.one": "Her answer was not stopped. 1 earlier task ended.",

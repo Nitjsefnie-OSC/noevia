@@ -73,6 +73,18 @@ pub async fn wait_until(mut condition: impl FnMut() -> bool) {
     .await
     .unwrap();
 }
+/// [`wait_until`] that says what `told` answers when the bound runs out.
+pub async fn wait_until_or(told: &impl Fn() -> String, mut condition: impl FnMut() -> bool) {
+    let started = std::time::Instant::now();
+    while !condition() {
+        assert!(
+            started.elapsed() < Duration::from_secs(30),
+            "waited 30 s: {}",
+            told()
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
 pub struct Server {
     pub base: String,
     task: tokio::task::JoinHandle<()>,

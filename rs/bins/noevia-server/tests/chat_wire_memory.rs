@@ -27,10 +27,12 @@ fn status(field: &str) -> usize {
     kib * 1024
 }
 
-/// Resets the peak to what is resident now, and answers that.
+/// Resets the peak to what is resident now, and answers what this process has now: resident or swapped out.
+/// A host short of memory swaps out parts of the test's own large buffers; read again, they come back and
+/// raise the peak, and nothing was allocated (noevia#3061).
 fn reset_peak() -> usize {
     std::fs::write("/proc/self/clear_refs", "5").unwrap();
-    status("VmRSS:")
+    status("VmRSS:") + status("VmSwap:")
 }
 
 /// What a stream sends until it has nothing more for a while (or ends).

@@ -39,7 +39,7 @@ function fresh() {
   const pageDrafts = load('page-drafts.ts', {});
   const favoriteModels = load('favorite-models.ts', {});
   const newChatFiles = load('new-chat-files.ts', {});
-  const device = load('account-device-state.ts', { './account-session': session(), './chat-drafts': drafts, './last-view': lastView, './user-preferences': preferences(), './page-drafts': pageDrafts, './favorite-models': favoriteModels, './novie-hints': load('novie-hints.ts', {}), './new-chat-files': newChatFiles }, { sessionStorage: session_ });
+  const device = load('account-device-state.ts', { './account-session': session(), './chat-drafts': drafts, './last-view': lastView, './user-preferences': preferences(), './page-drafts': pageDrafts, './favorite-models': favoriteModels, './novie-hints': load('novie-hints.ts', {}), './diary-draft-keys': load('diary-draft-keys.ts', {}), './new-chat-files': newChatFiles }, { sessionStorage: session_ });
   return { drafts, lastView, device, pageDrafts, newChatFiles, storage: global.localStorage, session: session_ };
 }
 const place = (user, chatId = 'chat-of-a') => ({ user, view: { kind: 'chat', chatId, projectId: null }, settings: null });
@@ -109,7 +109,7 @@ test('drafts saved before owners were recorded are kept only for the account the
 test('storage being unavailable never throws out of sign-in or sign-out', () => {
   global.localStorage = { getItem: () => { throw Error('blocked'); }, setItem: () => { throw Error('blocked'); }, removeItem: () => { throw Error('blocked'); } };
   const drafts = load('chat-drafts.ts', {}), lastView = load('last-view.ts', {});
-  const device = load('account-device-state.ts', { './account-session': session(), './chat-drafts': drafts, './last-view': lastView, './user-preferences': preferences(), './page-drafts': load('page-drafts.ts', {}), './favorite-models': load('favorite-models.ts', {}), './novie-hints': load('novie-hints.ts', {}), './new-chat-files': load('new-chat-files.ts', {}) });
+  const device = load('account-device-state.ts', { './account-session': session(), './chat-drafts': drafts, './last-view': lastView, './user-preferences': preferences(), './page-drafts': load('page-drafts.ts', {}), './favorite-models': load('favorite-models.ts', {}), './novie-hints': load('novie-hints.ts', {}), './diary-draft-keys': load('diary-draft-keys.ts', {}), './new-chat-files': load('new-chat-files.ts', {}) });
   assert.doesNotThrow(() => device.claimDeviceState('user-a'));
   assert.doesNotThrow(() => device.clearDeviceState());
 });
@@ -137,8 +137,10 @@ test('sign-out also removes a half-written Diary note left in the compose box (v
 
 test('another account signing in (no sign-out) drops the previous account\'s Diary drafts, and the same account keeps its own', () => {
   const { device, session } = fresh();
-  const diaryKeys = (u) => [`noevia.v2.diary.draft:${u}:2026-12-25`, `noevia.v2.diary.filedraft:${u}:some.md`, `noevia.v2.diary.compose:${u}:2026-12-25`];
-  // A signs in and leaves all three kinds of unsaved Diary text in this tab.
+  // Every kind the code knows, from the code: a new one is in this test by itself.
+  const diaryKeys = (u) => Object.values(load('diary-draft-keys.ts', {}).DIARY_DRAFT_PREFIXES).map((p) => `${p}${u}:2026-12-25`);
+  assert.ok(diaryKeys('user-a').length >= 4);
+  // A signs in and leaves every kind of unsaved Diary text in this tab.
   device.claimDeviceState('user-a');
   for (const k of diaryKeys('user-a')) session.setItem(k, 'synthetic A diary text');
   // Session expired (no sign-out click); B signs in on the same browser and this tab reloads as B.

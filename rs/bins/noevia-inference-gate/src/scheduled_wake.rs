@@ -1,5 +1,6 @@
 //! `POST /gate/v1/scheduled-wake` `{"purpose": "sleep-hour"}`: wakes or loads one fixed chat model for
-//! a planned task, when nothing else needs the engine.
+//! a planned task, when nothing else needs the engine. `{"purpose": "round"}` does the same for an
+//! agent that starts a round of its own, at most once every five minutes.
 //!
 //! Only its own token opens it (`x-noevia-wake-token`), the model is a setting and never part of the
 //! request, and it never takes the place of anything: a chat model that is awake, asleep or in use, a
@@ -19,13 +20,16 @@ use http_body_util::BodyExt;
 use inference_admission::{HoldKey, Refusal, RowStatus};
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub(crate) const PATH: &str = "/gate/v1/scheduled-wake";
 const TOKEN_HEADER: &str = "x-noevia-wake-token";
 /// What a wake may be for.
-const PURPOSES: [&str; 1] = ["sleep-hour"];
+const PURPOSES: [&str; 2] = ["sleep-hour", ROUND];
+const ROUND: &str = "round";
+/// The least time between two wakes for a round. Finding the model awake is no wake.
+const ROUND_EVERY: Duration = Duration::from_secs(300);
 const BODY_LIMIT: usize = 1024;
 /// A claims file older than this says nothing.
 const CLAIMS_MAX_AGE: Duration = Duration::from_secs(300);
@@ -43,6 +47,28 @@ pub struct ScheduledWake {
     pub claims_file: PathBuf,
     /// Longest it waits for the model.
     pub timeout: Duration,
+    /// When the last wake for a round began.
+    pub last_round: LastRound,
+}
+
+/// Shared by all copies of the settings, so there is one clock per gate.
+#[derive(Clone, Default)]
+pub struct LastRound(Arc<Mutex<Option<Instant>>>);
+
+impl LastRound {
+    /// Begins a wake for a round now, or says how long to wait for the next one.
+    fn begin(&self, now: Instant) -> Result<(), Duration> {
+        let mut last = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let left = last.map_or(Duration::ZERO, |at| {
+            ROUND_EVERY.saturating_sub(now.saturating_duration_since(at))
+        });
+        if left.is_zero() {
+            *last = Some(now);
+            Ok(())
+        } else {
+            Err(left)
+        }
+    }
 }
 
 /// Whether the GPU is claimed. `None`: the file is missing, damaged or too old to tell.
@@ -206,6 +232,17 @@ pub(crate) async fn serve(gate: Arc<Gate>, request: Request) -> Response {
         Seen::No(status, code) => return answer(&gate, purpose, status, code),
         Seen::Go => {}
     }
+    // Last of all, so that only a wake that really starts counts.
+    if purpose == ROUND {
+        if let Err(left) = cfg.last_round.begin(Instant::now()) {
+            let mut response = answer(&gate, purpose, 429, "too_soon");
+            let seconds = left.as_secs().saturating_add(1);
+            response
+                .headers_mut()
+                .insert("retry-after", HeaderValue::from(seconds));
+            return response;
+        }
+    }
     let woke = tokio::time::timeout(cfg.timeout, wake(&gate, &cfg.model, &hold.token)).await;
     drop(hold);
     match woke {
@@ -223,8 +260,8 @@ enum Woke {
     Failed,
 }
 
-/// One tiny request on the model, as the holder of the hold `token`. It writes nothing and touches no
-/// chat's memory; the engine loads or wakes the model before it answers.
+/// One tiny request on the model, as the holder of the hold `token`. It writes no text and uses no
+/// chat; the engine loads or wakes the model before it answers.
 ///
 /// On an idle engine it gets the slot at once. It does not wait for it: what it would wait for is
 /// another model, and that one would be unloaded for it.
@@ -286,17 +323,32 @@ mod tests {
     }
 
     #[test]
+    fn a_round_wakes_at_most_every_five_minutes() {
+        let (clock, start) = (LastRound::default(), Instant::now());
+        let at = |s: u64| start + Duration::from_secs(s);
+        assert_eq!(clock.begin(at(0)), Ok(()));
+        // A copy of the settings has the same clock, and a refusal does not move it.
+        assert_eq!(clock.clone().begin(at(1)), Err(Duration::from_secs(299)));
+        assert_eq!(clock.begin(at(299)), Err(Duration::from_secs(1)));
+        assert_eq!(clock.begin(at(300)), Ok(()));
+        assert_eq!(clock.begin(at(301)), Err(Duration::from_secs(299)));
+    }
+
+    #[test]
     fn a_body_names_one_known_purpose_and_nothing_else() {
         assert_eq!(
             purpose_of(br#"{"purpose":"sleep-hour"}"#),
             Some("sleep-hour")
         );
+        assert_eq!(purpose_of(br#"{"purpose":"round"}"#), Some("round"));
         for bad in [
             "",
             "{}",
             "[]",
             r#""sleep-hour""#,
             r#"{"purpose":"other"}"#,
+            r#"{"purpose":"Round"}"#,
+            r#"{"purpose":"round","model":"x"}"#,
             r#"{"purpose":1}"#,
             r#"{"purpose":"sleep-hour","model":"x"}"#,
         ] {

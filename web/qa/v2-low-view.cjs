@@ -104,19 +104,23 @@ async function waitsWithHer(browser, servers, [width, height], locale, scheme) {
     await p.locator('[data-novie-stop]:not([disabled])').waitFor({ timeout: 8000 });
     await box.fill(locale === 'de-DE' ? 'Schau bitte auch im linken Ordner nach, dort liegen die Rechnungen vom letzten Sommer und die Briefe' : 'Please look in the folder on the left as well, the bills of last summer and the letters are in there');
     await p.locator('[data-novie-send="later"]').tap();
-    await p.locator('[data-novie-waits="there"]').waitFor({ timeout: 8000 });
+    // On a low view one line in the box stands for the list.
+    await p.locator('[data-novie-waits="there"]').waitFor({ state: 'attached', timeout: 8000 }); await p.locator('[data-novie-waits-line]').waitFor({ timeout: 8000 });
     await box.fill(locale === 'de-DE' ? 'Und dann noch das hier' : 'And then this one');
     await p.locator('[data-novie-send="later"]').waitFor({ state: 'visible', timeout: 8000 }); await p.locator('[data-waiting-line]').waitFor({ timeout: 8000 }); await p.waitForTimeout(400);
     const m = await p.evaluate(() => {
       const main = document.querySelector('main').getBoundingClientRect(); const h = (s) => Math.round(document.querySelector(s)?.getBoundingClientRect().height ?? 0);
       const all = [...document.querySelectorAll('.nt-box textarea, .nt-box button')].filter((e) => e.getClientRects().length);
       const lost = all.filter((e) => { const r = e.getBoundingClientRect(); const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return r.top < main.top - 1 || r.bottom > main.bottom + 1 || r.right > main.right + 1 || !(hit && (e.contains(hit) || hit.contains(e))); }).map((e) => `${(e.getAttribute('aria-label') || e.textContent).trim().slice(0, 34)} ${Math.round(e.getBoundingClientRect().top)}-${Math.round(e.getBoundingClientRect().bottom)}`);
-      return { page: Math.round(main.height), talk: h('.nt-scroll'), waits: h('.nt-queue'), box: h('.nt-box'), buttons: all.length, lost, side: document.documentElement.scrollWidth - innerWidth };
+      return { page: Math.round(main.height), talk: Math.round((document.querySelector('.nt .run-foot') ?? document.querySelector('.nt-queue')).getBoundingClientRect().top - document.querySelector('.nt-scroll').getBoundingClientRect().top), waits: h('.nt-queue'), box: h('.nt-box'), buttons: all.length, lost, side: document.documentElement.scrollWidth - innerWidth };
     });
     if (SHOTS) { fs.mkdirSync(SHOTS, { recursive: true }); await p.screenshot({ path: path.join(SHOTS, `${width}-novie-waits-${locale.slice(0, 2)}-${scheme}.png`) }); }
     check(m.lost.length === 0 && m.buttons >= 3 && m.side <= 0, `${at}: every button of the box can be pressed (${JSON.stringify(m)})`);
-    // Her page's own matter, only said here: how much of the talk is left beside the list and the box.
-    console.log(`SEEN: ${at}: ${m.talk} px of the talk are left`);
+    check(m.talk >= 84 && m.waits === 0, `${at}: three lines of the talk are in view, ${m.talk} px`);
+    await p.locator('[data-novie-waits-line]').tap(); await p.waitForTimeout(300);
+    const open = await p.evaluate(() => { const main = document.querySelector('main').getBoundingClientRect(), bar = document.querySelector('.tabbar'), low = bar?.getClientRects().length ? bar.getBoundingClientRect().top : main.bottom, box = document.querySelector('.nt-box').getBoundingClientRect(), list = document.querySelector('.nt-queue').getBoundingClientRect(), his = document.querySelector('[data-novie-waits]').getBoundingClientRect(); return { box: Math.round(box.bottom), low: Math.round(low), his: Math.round(Math.min(his.bottom, list.bottom) - Math.max(his.top, list.top)) }; });
+    check(open.box <= open.low + 1 && open.his >= 28, `${at}: the list open: his message is there, and the whole box stands above the tab bar`, open);
+    await p.locator('[data-novie-waits-line]').tap();
     await p.locator('[data-novie-send="later"]').tap();
     const two = await p.waitForFunction(() => document.querySelectorAll('[data-novie-waits="there"]').length === 2, null, { timeout: 8000 }).then(() => true, () => false);
     check(two, `${at}: pressed, and the second one waits too`);

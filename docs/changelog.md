@@ -8,6 +8,18 @@ prior to this cleanup can still contain the earlier text.
 
 ## Unreleased
 
+The Diary opens with today's writing box; the calendar stands below it (#4724). A half-made change to a note is offered again after a reload, a change of day or leaving the Diary: it stays in this browser tab only, is never saved by itself, and never replaces a note that has changed meanwhile. Sign-out clears it, and a sign-in keeps only the own account's (#4841).
+
+Novie can write first. What she begins herself stands in the talk on her page at once, with a dot until its end was really in view or an answer was written, and a dot at her name in the menu says that something is unread. This needs a door on her side that tells it; with an older one the page is as before. While the page is hidden, no time counts toward "seen", also on cards that ask for a yes (#4834).
+
+Text typed to Novie and not sent yet survives a reload: on this device, for this account, for a day, and only shown while her page is unlocked. It is never sent by itself, and is removed once she has it, at sign-out, and when another account signs in (#4707).
+
+On a low view, a phone on its side or with the keyboard open, one line stands for the messages that wait for Novie and opens the list; the message box stays whole. The talk no longer stops following her when the box or the keyboard changes while it scrolls (#4811).
+
+The start page's own code comes along with the app, so Novie's page and Code open a little faster the first time after an update (#4833).
+
+An answer that was cut off on its way through the Hermes gateway or the sandbox's model proxy ends with the error, also when the reader is slow, and no longer looks complete (#4784).
+
 There is one logo, the planet. The choice in Settings, Appearance is gone; whoever had chosen the other one sees the planet in the app, on the sign-in page, in the tab and in notices. An icon already on a home screen can keep the old picture until Noevia is added again.
 
 Signed-in devices: "Signed out that device." stands there only once the server has said yes and the device is gone from the list; otherwise the page says what is so. While one is being signed out, the other buttons wait.

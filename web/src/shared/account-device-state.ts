@@ -11,6 +11,7 @@ import { clearLastPlace, guardLastPlaceWrites, readLastPlace } from './last-view
 import { claimPreferences, clearPreferences } from './user-preferences';
 import { clearAllPageDrafts, guardPageDraftWrites } from './page-drafts';
 import { claimNovieHints, clearNovieHints, guardNovieHintWrites } from './novie-hints';
+import { DIARY_DRAFT_PREFIXES } from './diary-draft-keys';
 import { claimFavoriteModels, clearFavoriteModels, guardFavoriteWrites } from './favorite-models';
 
 // #1643: a tab whose account another tab replaced must not write that account's drafts or place
@@ -22,9 +23,8 @@ guardPageDraftWrites(accountChangedElsewhere);
 guardFavoriteWrites(accountChangedElsewhere);
 guardNovieHintWrites(accountChangedElsewhere);
 
-// The v2 Diary keeps unsent text per account in this tab's sessionStorage: the day's draft (v2/lib/diary-model.ts draftKey),
-// a file draft (diary-files-model.ts fileDraftKey) and the half-written note not yet added to the day (v2/surfaces/DiaryEditor.tsx composeKey).
-const V2_DIARY_DRAFT_PREFIXES = ['noevia.v2.diary.draft:', 'noevia.v2.diary.filedraft:', 'noevia.v2.diary.compose:'];
+// The v2 Diary keeps unsent text per account in this tab's sessionStorage; every kind of it stands in diary-draft-keys.ts.
+const V2_DIARY_DRAFT_PREFIXES: readonly string[] = Object.values(DIARY_DRAFT_PREFIXES);
 // web#369: queued chat messages are typed text too (v2/data/streaming-state.ts QUEUE_STORE_PREFIX).
 const V2_QUEUE_PREFIX = 'noevia:steer-queue:';
 /** Whose queued messages this tab's sessionStorage holds. */

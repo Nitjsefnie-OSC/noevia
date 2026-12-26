@@ -332,6 +332,7 @@ export const NB_NO_SHELL: Record<ShellKey, string> = {
   "rail.hers.stopAllBody": "Novie stopper svaret hun er i gang med. Alle tidligere oppgaver som kjører, avsluttes nå, og ingen starter før du gjenopptar dem. Kode fortsetter.",
   "rail.hers.awake": "våken",
   "rail.hers.asleep": "sover",
+  "rail.hers.wrote": "har skrevet til deg",
   "rail.hers.stopLockedBody": "Alle tidligere oppgaver som kjører, avsluttes nå, og ingen starter før du gjenopptar dem. Kode fortsetter. For å stoppe Novie selv, lås henne opp først.",
   "rail.hers.stopAsleepBody": "Novie sover. Når hun våkner, går hun ikke videre med meldingen din. Alle tidligere oppgaver som kjører, avsluttes nå, og ingen starter før du gjenopptar dem. Kode fortsetter.",
   "rail.hers.notStopped.one": "Svaret hennes ble ikke stoppet. 1 tidligere oppgave avsluttet.",
