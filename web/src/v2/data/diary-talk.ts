@@ -316,6 +316,8 @@ export class DiaryTalk {
           say({ answer: { state: none ? 'failed' : 'complete', by: ev.by ?? null, shortened: ev.shortened === true, code: none ? 'modelFailed' : null, reason: none ? 'empty_answer' : null }, summary: { state: none ? 'none' : 'running', text: '', edited: false, code: null } });
         }
         else if (ev.type === 'answer_failed' && ev.code === 'entryGone') { ended = true; this.lines.delete(id); this.letGo(id); return; }
+        // The words never got into the file, found out only now: not saved, whatever was said before. The server keeps their text and the answer for the next try.
+        else if (ev.type === 'answer_failed' && ev.code === 'notSaved') { ended = true; this.lines.delete(id); this.fail(id, ev.code); return; }
         else if (ev.type === 'answer_failed') say({ answer: { ...line.x.answer, state: ev.code === 'stopped' ? 'stopped' : 'failed', code: ev.code ?? null, reason: ev.reason ?? null } });
         else if (ev.type === 'saved' && ev.part === 'summary') say({ summary: { state: 'saved', text: ev.text ?? '', edited: ev.edited === true, code: null } });
         else if (ev.type === 'summary_failed') say({ summary: { state: ev.code === 'entryGone' ? 'gone' : 'failed', text: '', edited: false, code: ev.code ?? null } });
@@ -373,6 +375,7 @@ export class DiaryTalk {
 
   private fail(id: string, code: string): void {
     if (code === 'entryGone') { this.letGo(id); return; }
+    this.confirmed.delete(id);
     // A moment has its end: after a few tries it is said plainly, with a button.
     if (code === 'busy' && (this.again.get(id)?.tries ?? 0) >= 3) code = 'stillBusy';
     this.mark(id, 'unsaved', code);

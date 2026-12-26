@@ -922,3 +922,33 @@ test('the page has an old token (403 "Invalid CSRF token"): said truly, with Rel
     assert.equal(new Set(t.sent().map((b) => b.exchangeId + b.entryTime)).size, 1); assert.deepEqual(t.bubbles(), ['Old token.']);
   });
 });
+
+for (const at of ['answer', 'summary']) test(`the words never reached the file, found out at the ${at}: "Not saved yet" with Try again, here, after a reload and on another device; never deleted, never hidden`, async () => {
+  const p = play(); p.st.next.push({ notSaved: at });
+  await diary(p, async (t) => {
+    const says = async (where) => {
+      const note = await t.waitFor(() => t.q('[data-not-saved=notSaved]'), { what: where });
+      assert.match(note.textContent, /Not saved yet/, where); assert.ok(t.byText('[data-not-saved] button', 'Try again'), where);
+      assert.deepEqual(t.bubbles(), ['Never written.'], where); assert.ok(!saved(t) && !t.q('[data-entry-gone]') && !t.q('[data-summary-failed]'), where);
+      if (at === 'summary') await t.waitFor(() => t.answers()[0]?.includes('That is a made-up answer.'), { what: `the answer, ${where}` });
+    };
+    await t.write('Never written.'); await says('here'); await t.act(async () => { t.w.dispatchEvent(new t.w.Event('focus')); }); await t.settle(300); await says('after the day was read again');
+    const first = t.sent()[0], n = t.sent().length; await t.settle(3500); assert.equal(t.sent().length, n, 'not by itself');
+    await t.reload(); await says('after a reload'); await t.device(); await says('on another device');
+    assert.equal(p.st.writes.length, 0);
+    await t.click(t.byText('[data-not-saved] button', 'Try again'));
+    await t.waitFor(() => t.q('[data-summary-fold]')); assert.equal(p.st.writes.length, 1); assert.deepEqual(t.bubbles(), ['Never written.']);
+    const last = t.sent().at(-1); assert.deepEqual([last.exchangeId, last.entryTime, last.message], [first.exchangeId, first.entryTime, first.message]);
+    assert.equal(p.st.asked.length, 1 + (at === 'answer' ? 1 : 0), 'an answer that is there is not made again');
+  });
+});
+
+test('the words never reached the file: said from the line itself when the day cannot be read, and a refused second try does not call them saved', async () => {
+  const p = play(), g = gate(); p.st.next.push({ notSaved: 'answer', hold: { words: g.wait } }, { refuse: { status: 500 } });
+  await diary(p, async (t) => {
+    await t.write('Never written.'); await t.waitFor(() => t.sent().length === 1); p.st.refuseReads = 503; g.open();
+    await t.waitFor(() => t.q('[data-not-saved=notSaved]'), { timeout: 3000, what: 'it, without a read' }); assert.ok(!t.q('[data-no-answer]'));
+    await t.click(t.byText('[data-not-saved] button', 'Try again')); await t.waitFor(() => t.sent().length === 2); await t.settle(300);
+    assert.ok(t.q('[data-not-saved]')); assert.ok(!t.q('[data-no-answer]') && !saved(t)); assert.ok(!/Your words are saved/.test(t.text())); assert.deepEqual(t.bubbles(), ['Never written.']);
+  });
+});

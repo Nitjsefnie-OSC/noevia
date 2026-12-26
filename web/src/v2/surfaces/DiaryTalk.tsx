@@ -23,7 +23,7 @@ import './diary-talk.css';
 
 /** Said by the server and worth another word than "Not saved yet". */
 const WORDS_WHY: Record<string, V2Key> = {
-  offline: 'diary.talk.why.offline', signedOut: 'diary.talk.why.signedOut', locked: 'diary.talk.why.locked', reload: 'diary.talk.why.reload', tooLong: 'diary.talk.why.tooLong', storageLogin: 'diary.talk.why.storageLogin', storageAway: 'diary.talk.why.storageAway',
+  notSaved: 'diary.talk.why.locked', offline: 'diary.talk.why.offline', signedOut: 'diary.talk.why.signedOut', locked: 'diary.talk.why.locked', reload: 'diary.talk.why.reload', tooLong: 'diary.talk.why.tooLong', storageLogin: 'diary.talk.why.storageLogin', storageAway: 'diary.talk.why.storageAway',
 };
 /** These are sent again by themselves (data/diary-talk.ts). */
 const BY_ITSELF = new Set(['lost', 'offline', 'busy', 'stillBusy', 'storageAway', 'interrupted', 'companionAway']);
@@ -254,6 +254,8 @@ function Row({ turn, fresh, day, userId, talk, state, onPage, toBox, onGrow }: {
         {aside && <SetAside draftKey={draftKey} gone={false} onAway={() => again((n) => n + 1)} />}
         {turn.wordsState === 'unsaved' && <NotSaved day={day} onAway={turn.recorded ? undefined : () => talk.putAway(turn.id)} code={turn.wordsCode ?? 'lost'} onAgain={() => talk.retry(turn.id)} onBack={() => { const words = talk.takeBack(turn.id); if (words !== null) toBox(words); }} />}
       </div>
+      {/* An answer that is there stays in view, also when the words turn out not to be saved. */}
+      {turn.kind === 'talk' && !safe && turn.answer.trim() && turn.answerState === 'complete' && <div className="msg-a min-w-0" data-role="assistant"><ReplyProse text={turn.answer} live={false} /></div>}
       {turn.kind === 'talk' && safe && <Answer turn={turn} mine={mine} busy={state.answering} unknown={state.answersMissing && !turn.recorded} onGrow={onGrow} onAgain={() => talk.retry(turn.id)} />}
     </>
   );

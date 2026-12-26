@@ -37,6 +37,8 @@ function play({ first = true, why = 'serviceTooOld', wordsRoute = false, days = 
     const say = (ev) => { run.events.push(ev); for (const w of run.wake.splice(0)) w(); };
     const rec = st.records.get(b.exchangeId) ?? { id: b.exchangeId, day: b.entryDay, kind: 'capture', save: 'words-first', message: b.message, entryTime: b.entryTime, startedAt: Date.now(), words: { state: 'pending' }, answer: { state: 'none' }, summary: { state: 'none' }, content: '' };
     runs.set(b.exchangeId, run);
+    /** The words never got into the file: the server finds out at a later step. */
+    const never = () => { st.days[rec.day] = (st.days[rec.day] ?? []).filter((e) => e.xid !== rec.id); st.writes = st.writes.filter((w) => w.id !== rec.id); rec.words = { state: 'failed', code: 'notSaved' }; if (rec.answer.state === 'running') rec.answer = { state: 'failed', code: 'notSaved' }; };
     (async () => {
       const hold = step.hold ?? {};
       if (hold.words) await hold.words;
@@ -58,6 +60,7 @@ function play({ first = true, why = 'serviceTooOld', wordsRoute = false, days = 
         rec.answer = { state: 'running' }; rec.content = '';
         // The words as they stand in the file now, and the talk before them from the records.
         st.asked.push({ id: rec.id, words: entry(rec.id)?.me ?? rec.message, history: [...st.records.values()].filter((r) => r.id !== rec.id && r.day === rec.day && r.answer.state === 'complete').slice(-8).map((r) => r.message) });
+        if (step.notSaved === 'answer') { never(); say({ type: 'answer_failed', code: 'notSaved', text: 'x' }); return; }
         if (hold.answer) await Promise.race([hold.answer, run.stopped]);
         if (step.fail) { rec.answer = { state: 'failed', ...step.fail }; say({ type: 'answer_failed', text: 'x', ...step.fail }); return; }
         const answer = step.answer ?? 'That is a made-up answer.\n\nIt has two parts.';
@@ -75,6 +78,7 @@ function play({ first = true, why = 'serviceTooOld', wordsRoute = false, days = 
       say({ type: 'answered', by: 'companion', shortened: rec.answer.shortened });
       rec.summary = { state: 'running' };
       if (hold.summary) await hold.summary;
+      if (step.notSaved === 'summary') { never(); rec.summary = { state: 'none' }; say({ type: 'words_failed', xid: rec.id, code: 'notSaved', text: 'x' }); return; }
       if (step.summary === null) { rec.summary = { state: 'failed', code: 'summaryFailed' }; say({ type: 'summary_failed', code: 'summaryFailed', text: 'x' }); return; }
       finish(rec.id, step.summary ?? 'The hour keeps him up, not the year: by nine, half of what looked due at three no longer mattered, and nothing had been done in between.');
       say({ type: 'saved', part: 'summary', xid: rec.id, text: rec.summary.text, edited: false });
