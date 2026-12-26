@@ -68,7 +68,7 @@ export const NL_NL_AUTH: Record<AuthKey, string> = {
   "auth.linkSignedIn.signOutFailed": "Je bent nog ingelogd. Controleer je verbinding en probeer het opnieuw.",
   "auth.session.wordsWaiting": "Niet-opgeslagen woorden uit je dagboek wachten in dit tabblad. Ze komen terug als je je met hetzelfde account aanmeldt.",
   "auth.unsaved.title": "Je dagboek heeft niet-opgeslagen woorden",
-  "auth.unsaved.body": "Als je je nu afmeldt, zijn ze weg van dit apparaat. Blijf om ze op te slaan, of kopieer ze eerst.",
+  "auth.unsaved.body": "Als je je nu afmeldt, zijn ze weg. Blijf om ze op te slaan, of kopieer ze eerst.",
   "auth.unsaved.savedTitle": "Je dagboekwoorden zijn nu opgeslagen",
   "auth.unsaved.savedBody": "Je kunt je afmelden.",
   "auth.unsaved.stay": "Blijven",

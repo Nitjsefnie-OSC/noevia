@@ -504,4 +504,5 @@ export const FR_FR_DIARY: Record<DiaryKey, string> = {
   "diary.talk.why.moment": "Un instant. Pas encore enregistré, cela continue tout seul.",
   "diary.talk.waitQueued": "Vos mots du {day} sont conservés sur le serveur. Ils seront ajoutés à votre journal dès que le stockage sera de retour.",
   "diary.talk.editLater": "Le stockage est injoignable. Votre modification est conservée sur le serveur et sera écrite plus tard. Vous pouvez fermer.",
+  "diary.talk.entryGone": "Ce texte a été supprimé, rien de plus n’est donc écrit pour lui.",
 };

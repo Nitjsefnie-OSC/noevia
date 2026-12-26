@@ -135,3 +135,15 @@ test('nothing unsaved: signed out without a question', async (t) => {
   fx.w.sessionStorage.setItem(DIARY.outbox[0], JSON.stringify([{ id: 'y', words: 'Safe already.', state: 'queued' }]));
   await fx.signOut(); assert.equal(fx.logouts.length, 1); assert.ok(fx.w.document.querySelector('#signin'));
 });
+
+// The third reading's probe.
+test('S1 he is being asked, walks away, and the session ends by itself: his words cannot be copied from the sign-in page', async (t) => {
+  const fx = await asked(t); let copied = ''; Object.defineProperty(fx.w.navigator, 'clipboard', { value: { writeText: async (x) => { copied = x; } }, configurable: true });
+  fx.w.dispatchEvent(new fx.w.Event('noevia:unauthorized')); await later(400); assert.ok(fx.q('#signin'), 'the sign-in page');
+  fx.button('Copy')?.click(); await later(); assert.equal(copied, '', 'ONE TAP ON THE SIGN-IN PAGE COPIES HIS WORDS');
+});
+test('another tab signs in as somebody else while he is asked: the question goes with the page', async (t) => {
+  const fx = await asked(t);
+  fx.w.localStorage.setItem(MARKER, 'synthetic-user-b'); fx.w.dispatchEvent(new fx.w.StorageEvent('storage', { key: MARKER })); await later(300);
+  assert.equal(fx.q('[role=alertdialog]'), null); assert.equal(await fx.going, null); assert.equal(fx.logouts.length, 0, 'and nobody is signed out by it');
+});

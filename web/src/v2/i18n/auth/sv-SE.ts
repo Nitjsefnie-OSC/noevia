@@ -68,7 +68,7 @@ export const SV_SE_AUTH: Record<AuthKey, string> = {
   "auth.linkSignedIn.signOutFailed": "Du är fortfarande inloggad. Kontrollera anslutningen och försök igen.",
   "auth.session.wordsWaiting": "Osparade ord från din dagbok väntar i den här fliken. De kommer tillbaka när du loggar in med samma konto.",
   "auth.unsaved.title": "Din dagbok har osparade ord",
-  "auth.unsaved.body": "Om du loggar ut nu är de borta från den här enheten. Stanna för att spara dem, eller kopiera dem först.",
+  "auth.unsaved.body": "Om du loggar ut nu är de borta. Stanna för att spara dem, eller kopiera dem först.",
   "auth.unsaved.savedTitle": "Orden i din dagbok är sparade nu",
   "auth.unsaved.savedBody": "Du kan logga ut.",
   "auth.unsaved.stay": "Stanna",

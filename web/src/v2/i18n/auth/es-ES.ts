@@ -68,7 +68,7 @@ export const ES_ES_AUTH: Record<AuthKey, string> = {
   "auth.linkSignedIn.signOutFailed": "Sigues con la sesión iniciada. Comprueba tu conexión y vuelve a intentarlo.",
   "auth.session.wordsWaiting": "Hay palabras sin guardar de tu diario esperando en esta pestaña. Volverán cuando entres con la misma cuenta.",
   "auth.unsaved.title": "Tu diario tiene palabras sin guardar",
-  "auth.unsaved.body": "Si cierras sesión ahora, desaparecen de este dispositivo. Quédate para guardarlas o cópialas antes.",
+  "auth.unsaved.body": "Si cierras sesión ahora, se pierden. Quédate para guardarlas o cópialas antes.",
   "auth.unsaved.savedTitle": "Las palabras de tu diario ya están guardadas",
   "auth.unsaved.savedBody": "Puedes cerrar sesión.",
   "auth.unsaved.stay": "Quedarme",

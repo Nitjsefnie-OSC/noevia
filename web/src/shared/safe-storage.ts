@@ -37,10 +37,11 @@ function createSafeStorage(kind: Kind): SafeStorage {
     return found;
   };
   const get = (key: string): string | null => {
-    // Held in memory only when the browser refused the last write: then it is newer than whatever is stored.
-    if (memory.has(key)) return memory.get(key)!;
-    try { const store = backing(kind); if (store) return store.getItem(key); } catch { /* blocked */ }
-    return null;
+    // The tab's own storage: in memory only when the browser refused the last write, and then newer than whatever is stored. The storage all tabs share is
+    // always asked itself: another tab may have written since (which account is signed in, for one).
+    if (kind === 'sessionStorage' && memory.has(key)) return memory.get(key)!;
+    try { const store = backing(kind); if (store) return store.getItem(key); } catch { /* blocked: the in-memory copy answers */ }
+    return memory.get(key) ?? null;
   };
   const set = (key: string, value: string): boolean => {
     try { const store = backing(kind); if (store) { store.setItem(key, value); memory.delete(key); return true; } } catch { /* blocked or full */ }

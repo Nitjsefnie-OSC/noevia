@@ -68,7 +68,7 @@ export const FR_FR_AUTH: Record<AuthKey, string> = {
   "auth.linkSignedIn.signOutFailed": "Vous êtes toujours connecté. Vérifiez votre connexion et réessayez.",
   "auth.session.wordsWaiting": "Des mots non enregistrés de votre journal attendent dans cet onglet. Ils reviendront quand vous vous connecterez avec le même compte.",
   "auth.unsaved.title": "Votre journal contient des mots non enregistrés",
-  "auth.unsaved.body": "Si vous vous déconnectez maintenant, ils disparaissent de cet appareil. Restez pour les enregistrer, ou copiez-les d’abord.",
+  "auth.unsaved.body": "Si vous vous déconnectez maintenant, ils sont perdus. Restez pour les enregistrer, ou copiez-les d’abord.",
   "auth.unsaved.savedTitle": "Les mots de votre journal sont maintenant enregistrés",
   "auth.unsaved.savedBody": "Vous pouvez vous déconnecter.",
   "auth.unsaved.stay": "Rester",

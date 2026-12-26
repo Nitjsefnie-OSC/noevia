@@ -68,7 +68,7 @@ export const DE_DE_AUTH: Record<AuthKey, string> = {
   "auth.linkSignedIn.signOutFailed": "Du bist noch angemeldet. Prüfe deine Verbindung und versuche es erneut.",
   "auth.session.wordsWaiting": "Ungespeicherte Worte aus deinem Tagebuch warten in diesem Tab. Sie sind wieder da, wenn du dich mit demselben Konto anmeldest.",
   "auth.unsaved.title": "Dein Tagebuch hat ungespeicherte Worte",
-  "auth.unsaved.body": "Wenn du dich jetzt abmeldest, sind sie von diesem Gerät verschwunden. Bleib, um sie zu speichern, oder kopiere sie zuerst.",
+  "auth.unsaved.body": "Wenn du dich jetzt abmeldest, sind sie weg. Bleib, um sie zu speichern, oder kopiere sie zuerst.",
   "auth.unsaved.savedTitle": "Deine Tagebuchworte sind jetzt gespeichert",
   "auth.unsaved.savedBody": "Du kannst dich abmelden.",
   "auth.unsaved.stay": "Bleiben",

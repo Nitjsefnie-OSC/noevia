@@ -6,9 +6,9 @@ import '../i18n/mfa';
 import { t } from '../i18n';
 import { addressWithoutEntryParams, currentPasskeySupport, entryLinkErrorMessage, hasEntryParams, readEntryLink, type EntryLink, type PasskeySupport } from '../lib/get-in-model';
 import { passkeyStepDeferred } from '../../shared/passkey-later';
-import { claimDeviceState, clearDeviceState } from '../../shared/account-device-state';
+import { announceSignIn, claimDeviceState, clearDeviceState } from '../../shared/account-device-state';
 import { unsavedDiaryWords } from '../../shared/diary-unsent';
-import { ACCOUNT_CHANGED_EVENT, ACCOUNT_RELOAD_BLOCKED_EVENT, beginSignIn, watchAccountSession } from '../../shared/account-session';
+import { ACCOUNT_CHANGED_EVENT, ACCOUNT_RELOAD_BLOCKED_EVENT, watchAccountSession } from '../../shared/account-session';
 import { AccountChangedScreen, LinkWhileSignedInScreen } from '../shell/GetIn';
 import { SignOutAsk } from '../shell/SignOutAsk';
 import { StartupMark } from '../shell/StartupMark';
@@ -117,6 +117,8 @@ export function SessionGate({ signIn, guided, onSignedIn, children }: { signIn: 
   // Read by the effect that runs once: the link the page was opened with, which the session check must not throw away.
   const openedWithLink = useRef(link);
   const [passkeys] = useState<PasskeySupport>(currentPasskeySupport);
+  /** The open question before a sign-out. */
+  const asked = useRef<((go: boolean) => void) | null>(null);
 
   useEffect(() => {
     if (hasEntryParams(window.location.search)) window.history.replaceState(window.history.state, '', addressWithoutEntryParams(window.location));
@@ -134,10 +136,13 @@ export function SessionGate({ signIn, guided, onSignedIn, children }: { signIn: 
         const user = await session;
         if (!live) return;
         if (phaseKind.current === 'account-changed') return;
-        if (user && openedWithLink.current) { setPhase({ kind: 'link-signed-in', user, link: openedWithLink.current.kind }); return; }
+        // Also before the question about the link: the tab is this account's from here on, and whatever waited in it for another one goes.
+        if (user && openedWithLink.current) { claimDeviceState(user.id); setPhase({ kind: 'link-signed-in', user, link: openedWithLink.current.kind }); return; }
         setPhase(user ? nextPhase(user, hasGuided.current) : { kind: 'signed-out' });
       } catch { if (live && phaseKind.current !== 'account-changed') setPhase({ kind: 'signed-out', error: t('auth.session.unreachable') }); }
     })();
+    // A question that is still open belongs to the account that is leaving: it closes, answered with "stay".
+    const stay = () => { asked.current?.(false); };
     // apiFetch raises this on any 401: the session ended (signed out elsewhere, expired). The first-run wizard has no session
     // to lose before its account exists, and a refused setup code must not throw the person out of it.
     const dropped = () => {
@@ -145,6 +150,7 @@ export function SessionGate({ signIn, guided, onSignedIn, children }: { signIn: 
       // On the sign-in screen there is no session to lose: a refused credential is a 401 too, and wiping the tab's marker here
       // would undo the restore the sign-in itself does (the tab's previous account must stay named for the other tabs).
       if (phaseKind.current === 'signed-out' || phaseKind.current === 'mfa') return;
+      stay();
       // The one exception: Diary words that aren't saved wait in this tab for the same account; anybody else's sign-in takes them away.
       clearDeviceState({ keepDiary: true });
       clearChatStreams('ran-out');
@@ -152,7 +158,7 @@ export function SessionGate({ signIn, guided, onSignedIn, children }: { signIn: 
     };
     // #1643: another tab signed in as someone else. Nothing of this tab's account stays on screen while the page reloads; if the
     // reload is declined, the screen says why this tab is empty.
-    const changed = () => { clearChatStreams(); setPhase({ kind: 'account-changed', blocked: false }); };
+    const changed = () => { stay(); clearChatStreams(); setPhase({ kind: 'account-changed', blocked: false }); };
     const reloadBlocked = () => { clearChatStreams(); setPhase({ kind: 'account-changed', blocked: true }); };
     window.addEventListener('noevia:unauthorized', dropped);
     window.addEventListener(ACCOUNT_CHANGED_EVENT, changed);
@@ -171,7 +177,7 @@ export function SessionGate({ signIn, guided, onSignedIn, children }: { signIn: 
 
   const onSubmit = useCallback(async (username: string, password: string) => {
     // #1643: from the credential request on, other tabs of this browser send nothing; a refused credential puts the old marker back.
-    const restore = beginSignIn();
+    const restore = announceSignIn();
     try {
       const result = await passwordLogin(username, password);
       if ('mfaRequired' in result) {
@@ -191,7 +197,7 @@ export function SessionGate({ signIn, guided, onSignedIn, children }: { signIn: 
   // is gone (five minutes passed, or it was used) sends the person back to the password.
   const onMfa = useCallback(async (code: string) => {
     if (phaseKind.current !== 'mfa') return;
-    const restore = beginSignIn();
+    const restore = announceSignIn();
     try {
       const token = mfaToken.current;
       const { user } = await mfaLogin(token, code);
@@ -205,7 +211,7 @@ export function SessionGate({ signIn, guided, onSignedIn, children }: { signIn: 
   const onMfaCancel = useCallback(() => setPhase({ kind: 'signed-out' }), []);
 
   const onPasskey = useCallback(async (username: string) => {
-    const restore = beginSignIn();
+    const restore = announceSignIn();
     try { setPhase(nextPhase(await signInWithPasskey(username), hasGuided.current)); }
     catch (e) { restore(); failed(e instanceof Error ? e.message : t('auth.session.passkeyFailed')); }
   }, []);
@@ -213,7 +219,7 @@ export function SessionGate({ signIn, guided, onSignedIn, children }: { signIn: 
   // Same call and fields as classic's invitation form; a successful accept leaves the new account signed in.
   const onAcceptInvite = useCallback(async (form: InviteForm) => {
     if (link?.kind !== 'invite') return;
-    const restore = beginSignIn();
+    const restore = announceSignIn();
     try {
       const { user } = await acceptInvitation({ token: link.token, username: form.username, displayName: form.displayName || form.username, password: form.password, diaryEnabled: form.diaryEnabled });
       setLink(null);
@@ -224,7 +230,7 @@ export function SessionGate({ signIn, guided, onSignedIn, children }: { signIn: 
   // After a reset every session ends, so the person signs in again with the new password.
   const onResetPassword = useCallback(async (password: string) => {
     if (link?.kind !== 'recovery') return;
-    const restore = beginSignIn();
+    const restore = announceSignIn();
     try {
       await completeRecovery(link.token, password);
       restore(); // every session ended: no account is signed in, so the previous marker stands until the next sign-in
@@ -246,15 +252,17 @@ export function SessionGate({ signIn, guided, onSignedIn, children }: { signIn: 
     setPhase({ kind: 'signed-out' });
   }, []);
   // Unsaved Diary words go with a sign-out by hand, so he is asked before it, while he is still the one who is signed in. Staying is no failure.
-  const [asking, setAsking] = useState<((go: boolean) => void) | null>(null);
+  const [asking, setAsking] = useState<{ user: string; answer: (go: boolean) => void } | null>(null);
+  const who = 'user' in phase ? phase.user.id : '';
   const signOut = useCallback(async () => {
-    if (unsavedDiaryWords().length > 0) {
-      const go = await new Promise<boolean>((resolve) => { setAsking(() => resolve); });
+    if (who && unsavedDiaryWords(who).length > 0) {
+      const go = await new Promise<boolean>((answer) => { asked.current = answer; setAsking({ user: who, answer }); });
+      asked.current = null;
       setAsking(null);
       if (!go) return;
     }
     await signOutNow();
-  }, [signOutNow]);
+  }, [signOutNow, who]);
 
   // Words that wait behind the sign-in page: he is told that there are some, never which, and closing the tab asks first.
   const waiting = (phase.kind === 'signed-out' || phase.kind === 'mfa') && unsavedDiaryWords().length > 0;
@@ -292,7 +300,7 @@ export function SessionGate({ signIn, guided, onSignedIn, children }: { signIn: 
   }
   return <SessionContext.Provider value={{ user: phase.user, signOut, setDiaryEnabled }}><CodeActor admin={phase.user.role === 'admin'} userId={phase.user.id} />{children}</SessionContext.Provider>;
   };
-  return <>{view()}{asking && <SignOutAsk onAnswer={asking} />}</>;
+  return <>{view()}{asking && asking.user === who && <SignOutAsk userId={who} onAnswer={asking.answer} />}</>;
 }
 
 /** Tells the Code request helpers whether this account may start or answer tasks (they refuse to send those for anyone else),

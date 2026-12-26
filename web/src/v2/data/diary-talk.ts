@@ -37,6 +37,8 @@ export interface TalkState {
   /** Said in this tab since it was opened: these show "Saved", the others their time. */
   fresh: ReadonlySet<string>;
   stopFailed: boolean;
+  /** A message was let go because its entry was deleted meanwhile; said until he writes again. */
+  deleted: boolean;
 }
 
 interface Clock { now(): Date; later(run: () => void, ms: number): unknown; cancel(timer: unknown): void }
@@ -94,7 +96,7 @@ export class DiaryTalk {
     this.kept = readKept(store, user, day);
     this.stored = this.kept.length > 0;
     askBeforeLeaving(this, this.kept.some((k) => k.state === 'sending' || k.state === 'unsaved'));
-    this.state = { day, ready: false, readFailed: false, answersMissing: false, turns: [], live: null, answering: false, fresh: new Set(), stopFailed: false };
+    this.state = { day, ready: false, readFailed: false, answersMissing: false, turns: [], live: null, answering: false, fresh: new Set(), stopFailed: false, deleted: false };
     this.draw();
   }
 
@@ -178,6 +180,7 @@ export class DiaryTalk {
     if (!words.trim() || this.state.answering || this.gone()) return false;
     const id = randomSessionId().toLowerCase();
     this.fresh.add(id);
+    if (this.state.deleted) this.set({ deleted: false });
     const now = this.clock.now();
     this.keep([...this.kept, { id, day: this.day, words, at: now.getTime(), entryTime: localTimestamp(now), state: 'sending', code: null }]);
     void this.deliver(id);
@@ -309,6 +312,7 @@ export class DiaryTalk {
           const none = !line.x.content.trim();
           say({ answer: { state: none ? 'failed' : 'complete', by: ev.by ?? null, shortened: ev.shortened === true, code: none ? 'modelFailed' : null, reason: none ? 'empty_answer' : null }, summary: { state: none ? 'none' : 'running', text: '', edited: false, code: null } });
         }
+        else if (ev.type === 'answer_failed' && ev.code === 'entryGone') { ended = true; this.lines.delete(id); this.letGo(id); return; }
         else if (ev.type === 'answer_failed') say({ answer: { ...line.x.answer, state: ev.code === 'stopped' ? 'stopped' : 'failed', code: ev.code ?? null, reason: ev.reason ?? null } });
         else if (ev.type === 'saved' && ev.part === 'summary') say({ summary: { state: 'saved', text: ev.text ?? '', edited: ev.edited === true, code: null } });
         else if (ev.type === 'summary_failed') say({ summary: { state: ev.code === 'entryGone' ? 'gone' : 'failed', text: '', edited: false, code: ev.code ?? null } });
@@ -365,10 +369,19 @@ export class DiaryTalk {
   }
 
   private fail(id: string, code: string): void {
+    if (code === 'entryGone') { this.letGo(id); return; }
     // A moment has its end: after a few tries it is said plainly, with a button.
     if (code === 'busy' && (this.again.get(id)?.tries ?? 0) >= 3) code = 'stillBusy';
     this.mark(id, 'unsaved', code);
     if (PASSING.has(code) && this.kept.some((k) => k.id === id)) this.later(id);
+  }
+
+  /** He deleted this entry: the server never writes it again, so nothing here keeps it, sends it or asks for it. */
+  private letGo(id: string): void {
+    this.again.delete(id);
+    this.next.delete(id);
+    this.set({ deleted: true });
+    this.keep(this.kept.filter((k) => k.id !== id));
   }
 
   /** This id holds other words on the server: his get an id of their own. */

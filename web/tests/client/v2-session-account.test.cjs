@@ -18,7 +18,7 @@ const B = { ...A, id: 'synthetic-user-b', username: 'synthetic-b', displayName: 
 const CACHED_PREFS = JSON.stringify({ notifications: { replyFinished: false, approvalNeeded: false }, sendKey: 'mod-enter', locale: 'de-DE' });
 
 let bundle;
-async function mount(t, { probe = 401, login = null } = {}) {
+async function mount(t, { probe = 401, login = null, search = '', more = {} } = {}) {
   bundle ??= build({
     stdin: {
       contents: `import {act} from 'react'; import {createRoot} from 'react-dom/client'; import {SessionGate} from './src/v2/data/session';
@@ -26,6 +26,8 @@ async function mount(t, { probe = 401, login = null } = {}) {
         let props=null;
         export async function render(){await act(async()=>{root.render(<SessionGate signIn={(p)=>{props=p; return <div id="signin">{p.error ?? ''}</div>;}}><div id="app">app</div></SessionGate>);await new Promise(r=>setTimeout(r,0));});}
         export async function submit(u,p){await act(async()=>{await props.onSubmit(u,p);});}
+        export async function mfa(code){await act(async()=>{await props.mfa.onSubmit(code);});}
+        export async function invite(){await act(async()=>{await props.onAcceptInvite({username:'b',displayName:'b',password:'made-up-password',diaryEnabled:false});});}
         export const notice=()=>props?.notice;
         export async function settle(){await act(async()=>{await new Promise(r=>setTimeout(r,10));});}
         export async function close(){await act(async()=>root.unmount());}`,
@@ -35,7 +37,7 @@ async function mount(t, { probe = 401, login = null } = {}) {
     loader: { '.css': 'empty' }, define: { 'process.env.NODE_ENV': '"test"', 'import.meta.glob': 'Object' /* vite's; the logo's drawings are not needed here */ }, logLevel: 'silent',
   });
   const code = (await bundle).outputFiles[0].text;
-  const dom = new JSDOM('<!doctype html><div id="root"></div>', { url: 'http://localhost/', runScripts: 'outside-only', pretendToBeVisual: true, virtualConsole: new VirtualConsole() });
+  const dom = new JSDOM('<!doctype html><div id="root"></div>', { url: `http://localhost/${search}`, runScripts: 'outside-only', pretendToBeVisual: true, virtualConsole: new VirtualConsole() });
   const w = dom.window;
   w.IS_REACT_ACT_ENVIRONMENT = true;
   w.MessageChannel = class { constructor() { this.port1 = { onmessage: null }; this.port2 = { postMessage: () => w.setTimeout(() => this.port1.onmessage?.(), 0) }; } };
@@ -46,6 +48,7 @@ async function mount(t, { probe = 401, login = null } = {}) {
   const answer = (method, url) => {
     if (method === 'GET' && url === '/api/auth/session') return probe === 401 ? { status: 401, body: { error: 'Not signed in.' } } : { status: 200, body: { user: probe } };
     if (method === 'POST' && url === '/api/auth/login/password') return login ?? { status: 401, body: { error: 'Invalid username or password.' } };
+    if (more[url]) return more[url];
     throw Error(`unexpected synthetic ${method} ${url}`);
   };
   w.fetch = async (input, init = {}) => {
@@ -141,4 +144,39 @@ test('a reload behind the sign-in page: the session itself comes back as another
   await w.SessionFixture.render(); await w.SessionFixture.settle();
   assert.ok(w.document.getElementById('app'));
   assert.deepEqual(seen.slice(0, 2), [KEPT, null], 'only the words of the account that is there');
+});
+
+// The third reading's probe, and every other way in.
+test('S2 words of A wait; the tab is opened again with a link while B is signed in: B is offered nothing of A', async (t) => {
+  const fx = await mount(t, { probe: B, search: '?invite=made-up' }); const { w } = fx; w.sessionStorage.setItem(WAITS, KEPT); w.sessionStorage.setItem(TYPED, 'Half typed.');
+  let copied = ''; Object.defineProperty(w.navigator, 'clipboard', { value: { writeText: async (x) => { copied = x; } }, configurable: true });
+  await w.SessionFixture.render(); await w.SessionFixture.settle(); const b = [...w.document.querySelectorAll('button')]; assert.ok(b.length >= 2, w.document.body.textContent);
+  b.find((x) => /sign out/i.test(x.textContent)).click(); await new Promise((r) => setTimeout(r, 400));
+  [...w.document.querySelectorAll('[role=alertdialog] button')].find((x) => x.textContent === 'Copy')?.click(); await new Promise((r) => setTimeout(r, 50));
+  assert.equal(copied, '', "B GETS A'S WORDS");
+});
+for (const way of ['?invite=made-up', '?recovery=made-up', '']) test(`words of A wait and the tab opens as B (${way || 'no link'}): gone before anything is drawn`, async (t) => {
+  const fx = await mount(t, { probe: B, search: way }); const { w } = fx, seen = [];
+  w.sessionStorage.setItem(WAITS, KEPT); w.sessionStorage.setItem(TYPED, 'Half typed.');
+  // The first thing drawn after "checking" that knows who is signed in.
+  new w.MutationObserver(() => { if (w.document.getElementById('app') || /Synthetic B/.test(w.document.body.textContent)) seen.push(w.sessionStorage.getItem(WAITS), w.sessionStorage.getItem(TYPED)); }).observe(w.document.body, { childList: true, subtree: true, characterData: true });
+  await w.SessionFixture.render(); await w.SessionFixture.settle();
+  assert.ok(seen.length >= 2, w.document.body.textContent.slice(0, 200)); assert.deepEqual([...new Set(seen)], [null]);
+});
+for (const [way, act] of [['the code step', async (w) => { await w.SessionFixture.submit('x', 'y'); await w.SessionFixture.mfa('123456'); }], ['an invitation', async (w) => { await w.SessionFixture.invite(); }]]) test(`words of A wait behind the sign-in page and B comes in by ${way}: gone before anything is drawn`, async (t) => {
+  const fx = await mount(t, { probe: 401, search: way === 'an invitation' ? '?invite=made-up' : '', login: way === 'the code step' ? { status: 200, body: { mfaRequired: true, mfaToken: 'made-up' } } : null, more: { '/api/auth/login/mfa': { status: 200, body: { user: B } }, '/api/auth/mfa/login': { status: 200, body: { user: B } }, '/api/auth/invitations/accept': { status: 200, body: { user: B } } } }); const { w } = fx, seen = [];
+  w.sessionStorage.setItem(WAITS, KEPT); w.sessionStorage.setItem(TYPED, 'Half typed.');
+  new w.MutationObserver(() => { if (w.document.getElementById('app')) seen.push(w.sessionStorage.getItem(WAITS), w.sessionStorage.getItem(TYPED)); }).observe(w.document.body, { childList: true, subtree: true });
+  await w.SessionFixture.render(); await w.SessionFixture.settle(); await act(w); await w.SessionFixture.settle();
+  assert.ok(w.document.getElementById('app'), fx.requests.map((r) => r.url).join()); assert.deepEqual([...new Set(seen)], [null]);
+});
+test('signed out by hand in another tab: this one goes to the sign-in page, says only that words wait, and the same account finds them', async (t) => {
+  const first = await mount(t, { probe: A }); await first.w.SessionFixture.render(); const { w } = first;
+  w.sessionStorage.setItem(WAITS, KEPT); w.localStorage.removeItem(MARKER); w.dispatchEvent(new w.StorageEvent('storage', { key: MARKER })); await w.SessionFixture.settle();
+  assert.equal(w.document.getElementById('app'), null); assert.ok(!w.document.body.textContent.includes('secret')); assert.equal(w.sessionStorage.getItem(WAITS), KEPT);
+  // jsdom doesn't reload: what the reloaded page finds is the tab's storage and no session.
+  const second = await mount(t, { probe: 401, login: { status: 200, body: { user: A } } }); second.w.sessionStorage.setItem(WAITS, KEPT);
+  await second.w.SessionFixture.render(); await second.w.SessionFixture.settle();
+  assert.match(second.w.SessionFixture.notice() ?? '', /waiting in this tab/); assert.ok(!second.w.document.body.textContent.includes('secret'));
+  await second.w.SessionFixture.submit('x', 'y'); assert.equal(second.w.sessionStorage.getItem(WAITS), KEPT);
 });

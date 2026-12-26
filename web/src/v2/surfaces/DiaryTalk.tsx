@@ -146,6 +146,7 @@ export function DiaryTalk({ userId, day, today, evening, offers, onDay, onNewDay
                 : <p className="dt-quiet">{t('diary.talk.nothing')}</p>)}
               {evening && <Evening day={evening} next={day} userId={userId} onPage={onPage} toBox={toBox} onGrow={pin} />}
               {state.turns.map((turn) => <Row key={turn.id} turn={turn} fresh={state.fresh.has(turn.id)} day={day} userId={userId} talk={talk} state={state} onPage={onPage} toBox={toBox} onGrow={pin} />)}
+              {state.deleted && <p role="status" className="dt-quiet" data-entry-gone="">{t('diary.talk.entryGone')}</p>}
               {state.ready && <Lost userId={userId} day={day} ids={state.turns.map((x) => x.id)} />}
             </div>
           </ScrollArea>

@@ -6,12 +6,12 @@ import '../i18n/auth';
 import { useT } from '../i18n';
 
 /** Before a sign-out by hand, while words of the Diary aren't saved: afterwards nothing of them is left on this device. Words that get saved meanwhile are no longer called unsaved. */
-export function SignOutAsk({ onAnswer }: { onAnswer: (go: boolean) => void }) {
+export function SignOutAsk({ userId, onAnswer }: { userId: string; onAnswer: (go: boolean) => void }) {
   const t = useT();
-  const [words, setWords] = useState(() => unsavedDiaryWords());
+  const [words, setWords] = useState(() => unsavedDiaryWords(userId));
   const [did, setDid] = useState<'yes' | 'no' | null>(null);
-  useEffect(() => { const timer = setInterval(() => setWords(unsavedDiaryWords()), 500); return () => clearInterval(timer); }, []);
-  const copy = async () => { try { await navigator.clipboard.writeText(unsavedDiaryWords().map((w) => w.words).join('\n\n')); setDid('yes'); } catch { setDid('no'); } };
+  useEffect(() => { const timer = setInterval(() => setWords(unsavedDiaryWords(userId)), 500); return () => clearInterval(timer); }, [userId]);
+  const copy = async () => { try { await navigator.clipboard.writeText(unsavedDiaryWords(userId).map((w) => w.words).join('\n\n')); setDid('yes'); } catch { setDid('no'); } };
   const none = words.length === 0;
   return (
     <AlertDialog open onOpenChange={(open) => { if (!open) onAnswer(false); }}>

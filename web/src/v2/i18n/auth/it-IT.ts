@@ -68,7 +68,7 @@ export const IT_IT_AUTH: Record<AuthKey, string> = {
   "auth.linkSignedIn.signOutFailed": "Sei ancora connesso. Controlla la connessione e riprova.",
   "auth.session.wordsWaiting": "Parole non salvate del tuo diario aspettano in questa scheda. Torneranno quando accederai con lo stesso account.",
   "auth.unsaved.title": "Il tuo diario ha parole non salvate",
-  "auth.unsaved.body": "Se esci ora, spariscono da questo dispositivo. Resta per salvarle, oppure copiale prima.",
+  "auth.unsaved.body": "Se esci ora, vanno perse. Resta per salvarle, oppure copiale prima.",
   "auth.unsaved.savedTitle": "Le parole del tuo diario ora sono salvate",
   "auth.unsaved.savedBody": "Puoi uscire.",
   "auth.unsaved.stay": "Resta",

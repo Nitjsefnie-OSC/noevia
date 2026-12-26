@@ -3,7 +3,7 @@
 // which names the previous account's chat, and the cached account preferences (#905:
 // user-preferences.ts), which are the account's language, Enter behaviour and notification choices. Appearance and the other `noevia:` preferences are
 // per device on purpose and are not touched here.
-import { MAIL_RETURN_KEY, accountChangedElsewhere, bindTabAccount, releaseTabAccount } from './account-session';
+import { MAIL_RETURN_KEY, accountChangedElsewhere, beginSignIn, bindTabAccount, releaseTabAccount } from './account-session';
 import { safeLocal, safeSession } from './safe-storage';
 import { claimDrafts, clearAllDrafts, guardDraftWrites } from './chat-drafts';
 import { claimNewChatFiles, clearNewChatFiles, guardNewChatFiles } from './new-chat-files';
@@ -78,12 +78,32 @@ function claimMailReturn(userId: string): void {
   else safeSession.remove(MAIL_RETURN_KEY);
 }
 
+/** The mark every tab of the browser reads (account-session.ts, MARKER_KEY). */
+const ACCOUNT_MARK = 'noevia:session-account';
+/** `beginSignIn`, also when the browser's storage is full: the other tabs must hear of it before this one has another account's cookie. First a cache makes room;
+ *  if that isn't enough, the old name goes, and every other tab asks the server who is signed in. */
+export function announceSignIn(): () => void {
+  const told = () => !!safeLocal.get(ACCOUNT_MARK)?.startsWith('signing-in:');
+  const restore = beginSignIn();
+  if (told() || !safeLocal.usable()) return restore;
+  safeLocal.remove(FEATURE_FLAGS_KEY);
+  const again = beginSignIn();
+  if (told()) return again;
+  safeLocal.remove(ACCOUNT_MARK);
+  return () => undefined;
+}
+
 /** Sign-in: called by AuthGate with the session's account before the app renders, so a different
  *  account's draft or last chat never shows, not even until the profile loads. */
 export function claimDeviceState(userId: string): void {
   if (!userId) return;
   // #1643: this tab now shows `userId`'s data; a tab showing anyone else's finds out through this.
   bindTabAccount(userId);
+  if (safeLocal.usable() && safeLocal.get(ACCOUNT_MARK) !== userId) {
+    // The storage is full and still names whoever was there before: their tabs would go on sending, with this account's cookie. The old name makes room for the new one.
+    safeLocal.remove(ACCOUNT_MARK);
+    bindTabAccount(userId);
+  }
   const place = readLastPlace();
   claimDrafts(userId, place?.user ?? null);
   claimFavoriteModels(userId, place?.user ?? null);

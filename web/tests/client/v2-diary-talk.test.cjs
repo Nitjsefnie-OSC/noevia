@@ -123,7 +123,7 @@ for (const cut of ['saved', 'answer']) test(`the line breaks after the words wer
   p.st.next.push({ cut, answer: 'The whole made-up answer.', hold: { rest: rest.wait } });
   let cried = 0;
   await diary(p, async (t) => {
-    new t.w.MutationObserver(() => { if (t.q('[data-not-saved]')) cried += 1; }).observe(t.w.document.body, { childList: true, subtree: true });
+    const eye = new t.w.MutationObserver(() => { if (t.q('[data-not-saved]')) cried += 1; }); eye.observe(t.w.document.body, { childList: true, subtree: true });
     await t.write('Still here.');
     await t.waitFor(() => saved(t));
     await t.settle(200);
@@ -131,7 +131,7 @@ for (const cut of ['saved', 'answer']) test(`the line breaks after the words wer
     assert.ok(!t.q('[data-no-answer]'), 'nothing is called failed while the server goes on');
     rest.open();
     await t.waitFor(() => t.answers()[0]?.includes('The whole made-up answer.'), { what: 'the rest of the answer' });
-    assert.equal(cried, 0, 'never, not even for a moment, called not saved');
+    eye.disconnect(); assert.equal(cried, 0, 'never, not even for a moment, called not saved');
     assert.equal(p.st.writes.length, 1); assert.equal(p.st.asked.length, 1);
     assert.equal(new Set(t.sent().map((b) => b.exchangeId + b.entryTime)).size, 1);
   });
@@ -835,8 +835,13 @@ test('the browser refuses its storage: the words stay in the page, go out by the
     const device = await t.ssr('/src/shared/account-device-state.ts');
     await t.act(async () => { device.clearDeviceState({ keepDiary: true }); });
     assert.ok(safeSession.keys().some((k) => /outbox:u1/.test(k)), 'they wait for the same account');
+    await t.mount(null); device.claimDeviceState('u1'); await t.show();
+    await t.waitFor(() => p.st.writes.length === 2, { what: 'the words, once the same account is back' });
+    assert.ok(t.bubbles().includes('For nobody else.'));
+    p.st.next.push({ cut: 'words' }); await t.waitFor(() => !t.q('.composer .stop')); await t.write('For nobody else, again.'); await t.waitFor(() => t.q('[data-not-saved]'));
+    await t.act(async () => { device.clearDeviceState({ keepDiary: true }); });
     device.claimDeviceState('u2'); assert.ok(!safeSession.keys().some((k) => /outbox/.test(k)));
-    await t.settle(3500); assert.equal(p.st.writes.length, 1);
+    await t.settle(3500); assert.equal(p.st.writes.length, 2);
   }, { start: (dom) => { dom.w.Storage.prototype.setItem = () => { throw new Error('refused'); }; } });
 });
 
@@ -847,5 +852,42 @@ test('what the file escapes is taken away again, exactly that, at every kind of 
     assert.equal(plainEntryText('\\# first line'), '\\# first line');
     for (const br of ['\n', '\r', '\u2028', '\u2029', '\u0085', '\v', '\f', '\x1c']) assert.equal(plainEntryText(`a${br}\\# b${br}\\*\\*Me:** c`), `a${br}# b${br}**Me:** c`);
     assert.equal(plainEntryText('\\*\\*Claude:** x <\\!-- xid:1 --> <\\!-- other'), '**Claude:** x <!-- xid:1 --> <\\!-- other');
+  });
+});
+
+for (const step of [{ wordsFail: 'entryGone' }, { fail: { code: 'entryGone' } }]) test(`he deleted the entry meanwhile (${Object.keys(step)[0]}): let go with a quiet sentence, no Try again, no question on closing, not sent again`, async () => {
+  const p = play(), today = localDay();
+  p.st.next.push({ cut: 'words' }, step); const h = p.handle;
+  // What the server's record says of a deleted entry.
+  p.handle = (u, m, b) => { const out = h(u, m, b); if (b?.read) for (const r of out.json.exchanges ?? []) if (r.answer.code === 'entryGone' || r.words.code === 'entryGone') r.words = { state: 'saved', code: 'entryGone' }; return out; };
+  await diary(p, async (t) => {
+    await t.write('Deleted on the phone.'); await t.waitFor(() => t.q('[data-not-saved]'));
+    const gone = t.waitFor(() => t.q('[data-entry-gone]'), { what: 'the sentence' });
+    const note = await gone; p.st.days[today] = [];
+    assert.match(note.textContent, /was deleted/);
+    await t.act(async () => { await t.data.diaryTalkOf('u1', today).read(); });
+    assert.deepEqual(t.bubbles(), []); assert.equal(t.byText('[data-diary-talk] button', 'Try again'), undefined);
+    assert.ok(!Object.keys(t.w.sessionStorage).some((k) => /outbox/.test(k)));
+    const ev = new t.w.Event('beforeunload', { cancelable: true }); t.w.dispatchEvent(ev); assert.ok(!ev.defaultPrevented);
+    const n = t.sent().length; await t.settle(3500); assert.equal(t.sent().length, n);
+    await t.write('Something else.'); await t.waitFor(() => p.st.writes.some((w) => w.me === 'Something else.')); assert.equal(t.q('[data-entry-gone]'), null);
+  });
+});
+
+// The third reading's probes.
+test('S4 the server says the entry was deleted: the message is let go of, and closing the tab does not ask for ever', async () => {
+  const p = play(), y = localDay(); p.st.next.push({ wordsFail: 'entryGone' }); const h = p.handle; p.handle = (u, m, b) => { const out = h(u, m, b); const r = p.st.records.get(OID); if (r && r.words.code === 'entryGone') r.words = { state: 'saved', code: 'entryGone' }; return out; };
+  await diary(p, async (t) => {
+    await t.waitFor(() => t.sent().length === 1); await t.settle(600); await t.act(async () => { t.w.dispatchEvent(new t.w.Event('focus')); }); await t.settle(400);
+    const ev = new t.w.Event('beforeunload', { cancelable: true }); t.w.dispatchEvent(ev);
+    assert.deepEqual([ev.defaultPrevented, t.w.sessionStorage.getItem(`noevia.v2.diary.outbox:u1:${y}`), t.bubbles().length], [false, null, 0], 'STILL THERE AS: ' + t.qa('[data-words]').map((n) => n.dataset.words + ' ' + n.textContent).join());
+  }, { start: (dom) => dom.w.sessionStorage.setItem(`noevia.v2.diary.outbox:u1:${y}`, box1(y, 'Deleted elsewhere.')) });
+});
+test('S5 the account changes in the tab while words wait and the storage is off: nothing of them for the other one', async () => {
+  const p = play(), net = {};
+  await withDom(server, { hash: '#/chat', handler: () => undefined }, async (t) => {
+    const s = await t.ssr('/src/shared/safe-storage.ts'), dev = await t.ssr('/src/shared/account-device-state.ts'), un = await t.ssr('/src/shared/diary-unsent.ts');
+    t.w.Storage.prototype.setItem = () => { throw new Error('off'); }; s.safeSession.set('noevia.v2.diary.talk:u1:2026-12-26', 'made up'); s.safeSession.set('noevia.v2.diary.noteedit:u1:2026-12-26', JSON.stringify({ edit: { text: 'note' }, aside: '' }));
+    dev.clearDeviceState({ keepDiary: true }); assert.equal(un.unsavedDiaryWords('u1').length, 2); assert.equal(un.unsavedDiaryWords('u2').length, 0); dev.claimDeviceState('u2'); assert.equal(un.unsavedDiaryWords().length, 0);
   });
 });

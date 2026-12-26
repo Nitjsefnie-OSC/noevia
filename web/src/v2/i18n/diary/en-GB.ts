@@ -504,5 +504,6 @@ export const EN_GB_DIARY = {
   "diary.talk.why.moment": "Just a moment. Not saved yet, it goes on by itself.",
   "diary.talk.waitQueued": "Your words from {day} are kept on the server. They go into your Diary when the storage is back.",
   "diary.talk.editLater": "The storage can’t be reached. Your change is kept on the server and will be written later. You can close this.",
+  "diary.talk.entryGone": "This entry was deleted, so nothing more is written for it.",
 };
 export type DiaryKey = keyof typeof EN_GB_DIARY;

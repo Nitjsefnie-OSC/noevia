@@ -68,7 +68,7 @@ export const NB_NO_AUTH: Record<AuthKey, string> = {
   "auth.linkSignedIn.signOutFailed": "Du er fortsatt logget på. Sjekk tilkoblingen og prøv igjen.",
   "auth.session.wordsWaiting": "Ulagrede ord fra dagboken din venter i denne fanen. De kommer tilbake når du logger inn med samme konto.",
   "auth.unsaved.title": "Dagboken din har ulagrede ord",
-  "auth.unsaved.body": "Hvis du logger ut nå, er de borte fra denne enheten. Bli for å lagre dem, eller kopier dem først.",
+  "auth.unsaved.body": "Hvis du logger ut nå, er de borte. Bli for å lagre dem, eller kopier dem først.",
   "auth.unsaved.savedTitle": "Ordene i dagboken er lagret nå",
   "auth.unsaved.savedBody": "Du kan logge ut.",
   "auth.unsaved.stay": "Bli",
