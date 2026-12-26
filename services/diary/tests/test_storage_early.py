@@ -1,6 +1,7 @@
 """A storage that still works on an upload answers 425 for a moment, or a gateway fails for one. That is waited out for a short
 while, and what still cannot be read then is said as a failure: never an empty or a shorter day. Made-up days only."""
 import re
+import threading
 import time
 import uuid
 from datetime import date, datetime, timedelta
@@ -13,7 +14,7 @@ from agent import read_again, webdav
 from agent.context import UNREAD_NOTE
 from agent.storage_backoff import StorageGate
 from tests.test_webdav_dialects import SPACE_HOME
-from tests.test_words_first import ANSWER, diary, model  # noqa: F401
+from tests.test_words_first import ANSWER, diary, model, until  # noqa: F401
 from tests.test_words_first_own_storage import Server, storage  # noqa: F401
 
 EVER = 10 ** 9
@@ -59,12 +60,32 @@ NAMES = {"today": r" %d, \d{4}\.md$" % TODAY.day, "another day": r" %d, \d{4}\.m
 LISTINGS = {"the month's folder": f"/{TODAY.strftime('%B')}/$", "the entries' folder": "/Entries/$", "the root": "/$"}
 
 
+def nobody_else():
+    until(lambda: not [t for t in threading.enumerate() if t.name in ("diary-recovery-reindex", "words-index", "diary-read-ahead")], 30)
+
+
+@pytest.fixture(autouse=True)
+def quiet(monkeypatch):
+    """No index work beside a test, and none that runs on into the next one."""
+    nobody_else()
+    monkeypatch.setattr(appmod, "_index_later", lambda st: None)
+    monkeypatch.setattr(appmod, "_reindex_recovered", lambda st: setattr(st, "reindex_running", False))
+    yield
+    nobody_else()
+
+
+def logged(caplog):
+    """What the reading itself says; the index names its documents in a log of its own."""
+    return "\n".join(x.getMessage() for x in caplog.records if x.name in ("agent.corpus_store", "agent.context", "agent.webdav", "diary", "diary.app", appmod.log.name))
+
+
 @pytest.fixture
 def days(diary, server):  # noqa: F811
-    """Two days with an entry each, and nothing left to do."""
+    """Two days with an entry each, and nobody else who reads."""
     diary.words("the lamp by the door")
     st = diary.st
     st.store.log_exchange(OTHER, "", "the boat at noon", "")
+    nobody_else()
     server.seen.clear()
     return diary
 
@@ -106,7 +127,7 @@ def test_for_ever_is_a_failure_and_never_a_shorter_text(days, server, where, cap
     if where != "another day":  # today's own reading needs neither his other days nor their files
         now = days.client.get("/api/day")
         assert (now.status_code, now.json()["code"]) == (503, "storageAway") and "today_log" not in now.json()
-    text = "\n".join(x.getMessage() for x in caplog.records if x.name.startswith(("agent", "diary")))
+    text = logged(caplog)
     assert "status=425" in text and ".md" not in text and "the lamp" not in text and "qa-cloud" not in text
     server.busy.clear()
     assert "the lamp" in month(days).json()["log"]
@@ -138,6 +159,22 @@ def test_a_refused_login_is_never_tried_again(days, server, status):
     r = month(days)
     assert r.status_code == 424 and r.json()["code"] == "storageLoginRejected"
     assert len([1 for m, p in server.seen if m == "GET" and re.search(NAMES["today"], p)]) == 1
+
+
+def test_a_login_cool_down_is_not_waited_out(days, server):
+    server.gate._kind, server.gate._until = "login", time.monotonic() + 0.6
+    began = time.monotonic()
+    r = month(days)
+    assert r.status_code == 424 and time.monotonic() - began < 0.5 and server.seen == []
+
+
+def test_an_index_that_cannot_be_read_is_not_an_empty_one(days, server, model):  # noqa: F811
+    server.busy[("GET", r"/INDEX\.md$")] = [EVER, 425]
+    r = days.client.get("/api/day")
+    assert (r.status_code, r.json()["code"]) == (503, "storageAway")
+    xid = days.words("what is open?")[0]
+    assert [e["reply"] for e in days.answer("what is open?", xid) if e["type"] == "diary"] == [ANSWER]
+    assert "no standing sections yet" not in str(model.asked[-1])
 
 
 def test_a_storage_that_wants_a_pause_gets_it(days, server):
@@ -181,7 +218,7 @@ def test_the_next_message_while_the_storage_still_works_on_the_last(diary, serve
     assert [log.count(text) for _, text in sent] == [1, 1, 1, 1]
 
 
-def test_a_message_that_waits_long_is_never_set_aside(diary, server):  # noqa: F811
+def test_a_message_that_waits_long_is_never_set_aside(diary, server, caplog):  # noqa: F811
     diary.words("before it")
     rule(server, "today", EVER)
     read_again.SECONDS, kept = 0.0, read_again.SECONDS
@@ -190,6 +227,8 @@ def test_a_message_that_waits_long_is_never_set_aside(diary, server):  # noqa: F
         assert {diary.words("the lamp", xid)[1].status_code for _ in range(25)} == {202}
     finally:
         read_again.SECONDS = kept
+    text = logged(caplog)
+    assert "status=425" in text and "Entries" not in text and "the lamp" not in text
     server.busy.clear()
     assert diary.words("the lamp", xid)[1].status_code == 200 and month(diary).json()["log"].count("the lamp") == 1
 
