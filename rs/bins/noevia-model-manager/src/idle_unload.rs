@@ -24,8 +24,11 @@ use std::path::{Path, PathBuf};
 
 /// The deployment seed. Empty or unset means [`DEFAULT_SECONDS`]; `0` disables idle unload.
 pub const ENV: &str = "CHAT_MODEL_IDLE_UNLOAD_SECONDS";
-/// Optional comma-separated list of model section names that must carry `sleep-idle-seconds = 0`
-/// so they never inherit a global idle-sleep timeout (A97 M1). Empty/unset = no per-model changes.
+/// Optional comma-separated list of model section names that must carry `sleep-idle-seconds = -1`
+/// so they never inherit a global idle-sleep timeout (A97 M1; llama.cpp rejects `0` and uses `-1`
+/// to disable idle sleep per section). Empty/unset = no per-model changes.
+/// Note: removing a model from `CHAT_MODEL_PINNED_IDS` intentionally leaves any existing
+/// per-section `sleep-idle-seconds` line intact rather than clobbering manual overrides.
 pub const PINNED_ENV: &str = "CHAT_MODEL_PINNED_IDS";
 /// noevia#1863: 30 minutes (was 15, #1747).
 pub const DEFAULT_SECONDS: u32 = 1800;
@@ -37,7 +40,8 @@ pub const STORE_FILE: &str = "chat-idle-unload.json";
 const STORE_CAP: u64 = 4096;
 /// One week. llama.cpp takes an `int`; anything longer is a typo, not a policy.
 pub const MAX_SECONDS: u32 = 7 * 24 * 60 * 60;
-/// llama.cpp's own preset key for `--sleep-idle-seconds` (it rejects 0, so 0 removes the key).
+/// llama.cpp's own preset key for `--sleep-idle-seconds` (it rejects 0 and values < -1;
+/// 0 removes the global key, while -1 disables idle sleep per section).
 pub const KEY: &str = "sleep-idle-seconds";
 const GLOBAL_SECTION: &str = "[*]";
 const GLOBAL_NAME: &str = "*";
@@ -113,9 +117,12 @@ pub fn apply(text: &str, setting: Option<u32>) -> Option<String> {
 }
 
 /// Like [`apply`], and for every existing model section whose exact name appears in `pinned`,
-/// ensures that section carries `sleep-idle-seconds = 0` (overriding any global `[*]` idle sleep)
-/// while preserving all other lines, comments, formatting, and non-pinned sections.
+/// ensures that section carries `sleep-idle-seconds = -1` (llama.cpp's valid disable value, since
+/// llama.cpp rejects `0`, overriding any global `[*]` idle sleep) while preserving all other
+/// lines, comments, formatting, and non-pinned sections.
 /// When `pinned` is empty, behavior is byte-for-byte identical to [`apply`].
+/// Note: removing a model from `CHAT_MODEL_PINNED_IDS` intentionally leaves any existing
+/// per-section `sleep-idle-seconds` line intact rather than clobbering manual overrides.
 pub fn apply_with_pinned(
     text: &str,
     setting: Option<u32>,
@@ -123,7 +130,7 @@ pub fn apply_with_pinned(
 ) -> Option<String> {
     let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
     let wanted = setting.map(|n| format!("{KEY} = {n}"));
-    let pinned_line = format!("{KEY} = 0");
+    let pinned_line = format!("{KEY} = -1");
     let mut lines: Vec<String> = Vec::new();
     let mut in_global = false;
     let mut global_at: Option<usize> = None;
@@ -418,7 +425,7 @@ impl Reconciler {
             lock: std::sync::Arc::new(tokio::sync::Mutex::new(())),
         }
     }
-    /// Sets the optional pinned model IDs whose sections receive `sleep-idle-seconds = 0`.
+    /// Sets the optional pinned model IDs whose sections receive `sleep-idle-seconds = -1`.
     pub fn with_pinned(mut self, pinned: BTreeSet<String>) -> Self {
         self.pinned = pinned;
         self
@@ -1354,7 +1361,7 @@ sleep-idle-seconds = 1800
     }
 
     #[test]
-    fn pinned_models_get_zero_idle_sleep_while_non_pinned_keep_global() {
+    fn pinned_models_get_minus_one_idle_sleep_while_non_pinned_keep_global() {
         let pinned = parse_pinned_ids(Some("  Brain-35B , , Side-Pinned  , * "));
         assert_eq!(
             pinned.iter().map(String::as_str).collect::<Vec<_>>(),
@@ -1373,7 +1380,7 @@ sleep-idle-seconds = 1800
             "model = helper.gguf\n",
             "\n",
             "[Side-Pinned]\n",
-            "sleep-idle-seconds = 600\n",
+            "sleep-idle-seconds = 0\n",
             "sleep-idle-seconds = 900\n",
             "model = side.gguf\n",
         );
@@ -1384,7 +1391,7 @@ sleep-idle-seconds = 1800
             "parallel = 2\n",
             "\n",
             "[Brain-35B] ; primary brain\n",
-            "sleep-idle-seconds = 0\n",
+            "sleep-idle-seconds = -1\n",
             "; keep comment\n",
             "model = brain.gguf\n",
             "\n",
@@ -1392,13 +1399,21 @@ sleep-idle-seconds = 1800
             "model = helper.gguf\n",
             "\n",
             "[Side-Pinned]\n",
-            "sleep-idle-seconds = 0\n",
+            "sleep-idle-seconds = -1\n",
             "model = side.gguf\n",
         );
         let once = apply_with_pinned(text, Some(1800), &pinned).unwrap();
         assert_eq!(once, expected);
+        assert!(
+            !once.contains("sleep-idle-seconds = 0"),
+            "llama.cpp rejects 0; must write -1"
+        );
         // Idempotent: second apply returns None.
         assert_eq!(apply_with_pinned(&once, Some(1800), &pinned), None);
+        // Removing a model from CHAT_MODEL_PINNED_IDS intentionally preserves its existing
+        // per-section sleep-idle-seconds line rather than clobbering manual overrides.
+        let unpinned = parse_pinned_ids(Some("Brain-35B"));
+        assert_eq!(apply_with_pinned(&once, Some(1800), &unpinned), None);
     }
 
     #[test]
@@ -1414,7 +1429,7 @@ sleep-idle-seconds = 1800
         );
         let expected = concat!(
             "[Brain-35B]\r\n",
-            "sleep-idle-seconds = 0\r\n",
+            "sleep-idle-seconds = -1\r\n",
             "model = brain.gguf\r\n",
             "[brain-35b]\r\n",
             "model = lower.gguf\r\n",
@@ -1424,6 +1439,7 @@ sleep-idle-seconds = 1800
         );
         let once = apply_with_pinned(text, Some(1800), &pinned).unwrap();
         assert_eq!(once, expected);
+        assert!(!once.contains("sleep-idle-seconds = 0"));
         assert_eq!(apply_with_pinned(&once, Some(1800), &pinned), None);
         // Non-existent pinned model ID does not invent a section.
         let missing = parse_pinned_ids(Some("NoSuchModel"));
@@ -1432,7 +1448,7 @@ sleep-idle-seconds = 1800
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn reconciler_with_pinned_preserves_zero_idle_sleep_on_reconcile_and_update() {
+    async fn reconciler_with_pinned_preserves_minus_one_idle_sleep_on_reconcile_and_update() {
         let dir = tempfile::tempdir().unwrap();
         let preset = dir.path().join("models.ini");
         let store = dir.path().join(STORE_FILE);
@@ -1451,16 +1467,18 @@ sleep-idle-seconds = 1800
         let text = std::fs::read_to_string(&preset).unwrap();
         assert_eq!(
             text,
-            "[*]\nsleep-idle-seconds = 1800\n\n[Brain-35B]\nsleep-idle-seconds = 0\nmodel = brain.gguf\n\n[Other]\nmodel = other.gguf\n"
+            "[*]\nsleep-idle-seconds = 1800\n\n[Brain-35B]\nsleep-idle-seconds = -1\nmodel = brain.gguf\n\n[Other]\nmodel = other.gguf\n"
         );
+        assert!(!text.contains("sleep-idle-seconds = 0"));
         // Second reconcile is a no-op (idempotent).
         assert_eq!(reconciler.reconcile().await.unwrap(), None);
-        // Updating global timeout keeps Brain-35B pinned at 0.
+        // Updating global timeout keeps Brain-35B pinned at -1.
         reconciler.update(Some(Some(3600))).await.unwrap();
         let updated = std::fs::read_to_string(&preset).unwrap();
         assert_eq!(
             updated,
-            "[*]\nsleep-idle-seconds = 3600\n\n[Brain-35B]\nsleep-idle-seconds = 0\nmodel = brain.gguf\n\n[Other]\nmodel = other.gguf\n"
+            "[*]\nsleep-idle-seconds = 3600\n\n[Brain-35B]\nsleep-idle-seconds = -1\nmodel = brain.gguf\n\n[Other]\nmodel = other.gguf\n"
         );
+        assert!(!updated.contains("sleep-idle-seconds = 0"));
     }
 }

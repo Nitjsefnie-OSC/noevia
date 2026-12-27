@@ -645,21 +645,17 @@ impl Scheduler {
             .is_some_and(|p| self.canon(p) == self.canon(model))
     }
 
-    /// Whether `model` is a non-chat / exempt model (`GATE_EXEMPT_MODELS`, router
-    /// `--embedding`/`--rerank`, or `INFERENCE_GATE_NON_CHAT_MODELS`).
-    pub fn is_not_chat(&self, model: &str) -> bool {
-        let id = self.canon(model);
-        self.not_chat(&id)
-    }
-
-    /// True when `pinned_model` is enabled and `model` names a DIFFERENT chat model (neither the
-    /// pinned brain nor a non-chat/exempt model).
+    /// True when `pinned_model` is enabled and `model` names a DIFFERENT non-exempt model
+    /// (neither the pinned brain nor an exempt model via `GATE_EXEMPT_MODELS` / router
+    /// `--embedding`/`--rerank`). Non-exempt `INFERENCE_GATE_NON_CHAT_MODELS` are intentionally
+    /// NOT bypassed here because on a `--models-max 1` router they still consume the chat slot
+    /// and would cause `llama-server` LRU eviction of the pinned brain.
     pub fn blocks_model_for_pinned(&self, model: &str) -> bool {
         let Some(pinned) = self.cfg.pinned_model.as_deref() else {
             return false;
         };
         let id = self.canon(model);
-        if self.canon(pinned) == id || self.not_chat(&id) {
+        if self.canon(pinned) == id || self.exempt(&id) {
             return false;
         }
         true
@@ -1321,11 +1317,9 @@ impl Scheduler {
         if self.router_down() {
             return self.refuse(Refusal::EngineUnavailable);
         }
-        let non_slot =
-            self.exempt(model) || (self.cfg.pinned_model.is_some() && self.not_chat(model));
         // A maintenance hold: chat work of other clients gets no slot until it ends (the caller
         // waits it out). Exempt work never takes the slot and runs as before.
-        if self.hold.is_some() && !non_slot {
+        if self.hold.is_some() && !self.exempt(model) {
             if !by_hold {
                 // Not counted: the caller waits and asks again; it counts a final refusal itself.
                 return Arrival::Refused(Refusal::MaintenanceHeld);
@@ -1334,10 +1328,10 @@ impl Scheduler {
         }
         // A preset reload may restart any model: chat work queues behind it (below); exempt work,
         // which never queues, is refused until it ends.
-        if self.in_maintenance() && non_slot {
+        if self.in_maintenance() && self.exempt(model) {
             return self.refuse(Refusal::EngineBusy);
         }
-        if non_slot {
+        if self.exempt(model) {
             return match kind {
                 WaitKind::Request => {
                     self.admit_request(now, model, None, meta.class, ticket.clone(), false)
@@ -3222,7 +3216,8 @@ mod arrive_lease_check_tests {
 
         let cfg = Config {
             pinned_model: Some("brain".into()),
-            not_chat: ["embed-side".into()].into_iter().collect(),
+            exempt: ["embed-side".into()].into_iter().collect(),
+            not_chat: ["non-chat-only".into()].into_iter().collect(),
             ..Config::default()
         };
         let mut s = Scheduler::new(cfg);
@@ -3230,6 +3225,7 @@ mod arrive_lease_check_tests {
             ("brain", crate::RowStatus::Loaded),
             ("other", crate::RowStatus::Unloaded),
             ("embed-side", crate::RowStatus::Loaded),
+            ("non-chat-only", crate::RowStatus::Unloaded),
         ]));
 
         // Requests and leases for another chat model are refused before queueing or emitting Action::Unload.
@@ -3241,7 +3237,17 @@ mod arrive_lease_check_tests {
             s.arrive(11, "other", WaitKind::Lease, None, 1000),
             Arrival::Refused(Refusal::PinnedModelProtected)
         );
-        assert!(s.poll(12).is_empty());
+        // Non-exempt `not_chat` models are ALSO refused so they cannot slip past `--models-max 1`
+        // and LRU-evict the pinned brain or fail lease residency checks.
+        assert_eq!(
+            s.arrive(12, "non-chat-only", WaitKind::Request, None, 1000),
+            Arrival::Refused(Refusal::PinnedModelProtected)
+        );
+        assert_eq!(
+            s.arrive(13, "non-chat-only", WaitKind::Lease, None, 1000),
+            Arrival::Refused(Refusal::PinnedModelProtected)
+        );
+        assert!(s.poll(14).is_empty());
 
         // Requests for the pinned brain succeed unimpeded.
         let Arrival::Admitted(Admission::Request(t)) =
@@ -3251,15 +3257,27 @@ mod arrive_lease_check_tests {
         };
         s.finish(20, &t);
 
-        // Non-chat models listed in not_chat pass cleanly without evicting the pinned brain.
+        // Truly exempt models pass cleanly (requests AND leases) without evicting the pinned brain.
         let Arrival::Admitted(Admission::Request(et)) =
             s.arrive(25, "embed-side", WaitKind::Request, None, 1000)
         else {
-            panic!("non-chat model request must admit");
+            panic!("exempt model request must admit");
         };
         s.finish(26, &et);
+        let Arrival::Admitted(Admission::Lease(el)) =
+            s.arrive(27, "embed-side", WaitKind::Lease, None, 1000)
+        else {
+            panic!("exempt model lease must admit");
+        };
+        let Arrival::Admitted(Admission::Request(elt)) =
+            s.arrive(28, "embed-side", WaitKind::Request, Some(el), 1000)
+        else {
+            panic!("exempt model leased request must admit without lease_unknown");
+        };
+        s.finish(29, &elt);
+        s.release_lease(el);
         assert_eq!(s.holder(), Some("brain"));
-        assert!(s.poll(27).is_empty());
+        assert!(s.poll(29).is_empty());
 
         // Admin unload without break-glass is refused even with force=true.
         assert_eq!(

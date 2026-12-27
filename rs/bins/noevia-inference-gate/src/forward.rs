@@ -590,6 +590,17 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
                 );
                 return refuse(&gate, &parts, Refusal::PinnedModelProtected);
             }
+            if is_pinned && allow_pinned_unload && !clear_kept_internal && !admin {
+                log(
+                    "gate.unload_refused",
+                    &[
+                        ("model", canonical.as_str().into()),
+                        ("code", Refusal::AdminRequired.code().into()),
+                        ("client", crate::client_label(&parts.headers).into()),
+                    ],
+                );
+                return refuse(&gate, &parts, Refusal::AdminRequired);
+            }
             let outgoing = if gate.cfg.lane_slot_affinity {
                 match sanitize_outgoing_json(outgoing) {
                     Ok(o) => o,
@@ -598,13 +609,9 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
             } else {
                 outgoing
             };
-            let outgoing = if allow_pinned_unload {
-                match strip_allow_pinned_unload(outgoing) {
-                    Ok(o) => o,
-                    Err(_) => return refuse(&gate, &parts, Refusal::InvalidJson),
-                }
-            } else {
-                outgoing
+            let outgoing = match strip_allow_pinned_unload(outgoing) {
+                Ok(o) => o,
+                Err(_) => return refuse(&gate, &parts, Refusal::InvalidJson),
             };
             let allowed = gate.with(|inner, now| {
                 inner
@@ -2147,14 +2154,18 @@ fn rewrite_body_model(outgoing: Outgoing, target_model: &str) -> Result<Outgoing
 }
 
 /// Strips the gate-only break-glass field `allow_pinned_unload` from `POST /models/unload`
-/// bodies before forwarding to the upstream router.
+/// bodies before forwarding to the upstream router (for both `true` and `false`, on pinned and
+/// non-pinned unloads alike, so the gate-only key never leaks upstream).
 fn strip_allow_pinned_unload(outgoing: Outgoing) -> Result<Outgoing, ()> {
     let Outgoing::Buffered(raw) = outgoing else {
         return Ok(outgoing);
     };
     let mut val: serde_json::Value = serde_json::from_slice(&raw).map_err(|_| ())?;
-    if let Some(obj) = val.as_object_mut() {
-        obj.remove("allow_pinned_unload");
+    let removed = val
+        .as_object_mut()
+        .is_some_and(|obj| obj.remove("allow_pinned_unload").is_some());
+    if !removed {
+        return Ok(Outgoing::Buffered(raw));
     }
     let encoded = crate::body_json::encode(&raw, &val).map_err(|_| ())?;
     Ok(Outgoing::Buffered(Bytes::from(encoded)))
@@ -3105,6 +3116,28 @@ mod body_order_tests {
             sent.unwrap_or_default(),
             br#"{"tools":[{"b":1,"a":2}],"prompt":"x"}"#.as_slice()
         );
+    }
+
+    #[test]
+    fn strip_allow_pinned_unload_removes_key_for_true_and_false_and_preserves_absent() {
+        for raw in [
+            &br#"{"model":"other","allow_pinned_unload":true,"force":false}"#[..],
+            &br#"{"model":"other","allow_pinned_unload":false,"force":false}"#[..],
+        ] {
+            let Ok(Outgoing::Buffered(sent)) =
+                strip_allow_pinned_unload(Outgoing::Buffered(Bytes::copy_from_slice(raw)))
+            else {
+                unreachable!("buffered unload body");
+            };
+            assert_eq!(sent, br#"{"model":"other","force":false}"#.as_slice());
+        }
+        let untouched = Bytes::from_static(br#"{"model":"other","force":false}"#);
+        let Ok(Outgoing::Buffered(sent)) =
+            strip_allow_pinned_unload(Outgoing::Buffered(untouched.clone()))
+        else {
+            unreachable!("buffered unload body");
+        };
+        assert_eq!(sent, untouched);
     }
 
     #[test]

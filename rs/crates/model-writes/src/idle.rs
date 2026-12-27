@@ -234,7 +234,8 @@ fn section_header(raw: &str) -> Option<&str> {
 }
 
 /// Effective `sleep-idle-seconds` for a specific model section `model`: returns that section's own
-/// `sleep-idle-seconds` override if present (e.g. `0` for a pinned brain model), otherwise falls
+/// `sleep-idle-seconds` override if present (`-1` disables idle sleep and maps to `Some(0.0)`
+/// because llama.cpp rejects `0` and uses `-1` to disable per-section sleep), otherwise falls
 /// back to [`global_idle_seconds`].
 pub fn model_idle_seconds(text: &str, model: &str) -> Option<f64> {
     if model.is_empty() || model == "*" {
@@ -260,14 +261,17 @@ pub fn model_idle_seconds(text: &str, model: &str) -> Option<f64> {
             continue;
         }
         let value = chat_turn::js::trim(raw.get(at + 1..).unwrap_or(""));
+        if value == "-1" {
+            return Some(0.0);
+        }
         return (!value.is_empty() && value.bytes().all(|b| b.is_ascii_digit()))
             .then(|| value.parse().unwrap_or(f64::NAN));
     }
     global_idle_seconds(text)
 }
 
-/// Whether `model` is effectively exempt from idle sleep (`sleep-idle-seconds = 0` on its section
-/// or globally disabled).
+/// Whether `model` is effectively exempt from idle sleep (`sleep-idle-seconds = -1` on its
+/// section or globally disabled).
 pub fn is_model_idle_exempt(text: &str, model: &str) -> bool {
     model_idle_seconds(text, model) == Some(0.0)
 }
@@ -474,26 +478,41 @@ mod tests {
     use super::*;
 
     #[test]
-    fn model_idle_seconds_respects_pinned_override_without_changing_global() {
+    fn model_idle_seconds_respects_pinned_minus_one_override_without_changing_global() {
         let ini = concat!(
             "[*]\n",
             "sleep-idle-seconds = 1800\n",
             "\n",
             "[Brain-35B] ; pinned\n",
-            "sleep-idle-seconds = 0\n",
+            "sleep-idle-seconds = -1\n",
             "model = brain.gguf\n",
             "\n",
             "[Helper-4B]\n",
             "model = helper.gguf\n",
+            "\n",
+            "[Custom-600]\n",
+            "sleep-idle-seconds = 600\n",
+            "model = custom.gguf\n",
+            "\n",
+            "[Bad-Neg]\n",
+            "sleep-idle-seconds = -2\n",
+            "model = bad.gguf\n",
         );
         assert_eq!(global_idle_seconds(ini), Some(1800.0));
         assert_eq!(model_idle_seconds(ini, "Brain-35B"), Some(0.0));
         assert!(is_model_idle_exempt(ini, "Brain-35B"));
         assert_eq!(model_idle_seconds(ini, "Helper-4B"), Some(1800.0));
         assert!(!is_model_idle_exempt(ini, "Helper-4B"));
+        assert_eq!(model_idle_seconds(ini, "Custom-600"), Some(600.0));
+        assert!(!is_model_idle_exempt(ini, "Custom-600"));
+        // Values < -1 remain rejected (matching llama.cpp).
+        assert_eq!(model_idle_seconds(ini, "Bad-Neg"), None);
+        assert!(!is_model_idle_exempt(ini, "Bad-Neg"));
         // Case-sensitive section name matching:
         assert_eq!(model_idle_seconds(ini, "brain-35b"), Some(1800.0));
         assert!(!is_model_idle_exempt(ini, "brain-35b"));
+        // global_idle_seconds remains 100% unchanged for Node parity (does not accept "-1").
+        assert_eq!(global_idle_seconds("[*]\nsleep-idle-seconds = -1\n"), None);
     }
 
     #[test]

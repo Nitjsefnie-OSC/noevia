@@ -7,12 +7,16 @@
 //!     sanitized `gate.refused` structured log emitted, and ZERO `POST /models/unload` sent upstream.
 //!   - Requests for the pinned model itself succeed (`200 OK`) for both `Lane::User` and
 //!     `Lane::HermesAgent` without restriction or slowdown.
-//!   - Non-chat models (`INFERENCE_GATE_NON_CHAT_MODELS` and `--embedding` / exempt models) still
-//!     pass cleanly alongside the pinned brain with zero unloads.
+//!   - Truly exempt models (`GATE_EXEMPT_MODELS` and `--embedding` / small models) still pass
+//!     cleanly alongside the pinned brain with zero unloads, while non-exempt
+//!     `INFERENCE_GATE_NON_CHAT_MODELS` are blocked cleanly with `409 pinned_model_protected` so
+//!     they cannot LRU-evict the pinned brain on a `--models-max 1` router.
 //!   - `POST /models/unload` targeting the pinned model (even with `X-Noevia-Gate-Admin` +
 //!     `force: true`, or via router alias) is refused with `409 pinned_model_protected` unless
-//!     `"allow_pinned_unload": true` is explicitly included in the JSON body; with it, the unload
-//!     succeeds and emits `gate.pinned_unload_break_glass` without leaking secrets.
+//!     `"allow_pinned_unload": true` is explicitly included in the JSON body; external
+//!     `"allow_pinned_unload": true` ALWAYS requires `X-Noevia-Gate-Admin` (`403 admin_required`
+//!     even when `force: false`), strips `"allow_pinned_unload"` on all unload bodies before
+//!     forwarding upstream, and emits `gate.pinned_unload_break_glass` without leaking secrets.
 //!   - `/gate/v1/clear-kept` (#4875) continues working 100% cleanly when `pinned_model` is enabled.
 #![allow(
     clippy::unwrap_used,
@@ -34,6 +38,7 @@ use support::*;
 const BRAIN: &str = "synthetic-brain-35b";
 const OTHER: &str = "synthetic-other-26b";
 const EMBED_EXEMPT: &str = "synthetic-embed-exempt";
+const EXEMPT_CFG: &str = "synthetic-exempt-cfg";
 const NON_CHAT: &str = "synthetic-non-chat-side";
 const USER_SECRET: &str = "synthetic-user-secret-a97";
 const AGENT_SECRET: &str = "synthetic-agent-secret-a97";
@@ -63,6 +68,7 @@ fn base_cfg(
     cfg.hermes_agent_token = Some(HERMES_SECRET.into());
     cfg.admin_token = Some(ADMIN_SECRET.into());
     cfg.admission.pinned_model = pinned.map(str::to_owned);
+    cfg.admission.exempt.insert(EXEMPT_CFG.into());
     cfg.admission.not_chat.insert(NON_CHAT.into());
     cfg.log_sink = Some(Arc::new(move |entry: &Value| {
         logs.lock().unwrap().push(entry.clone());
@@ -247,22 +253,155 @@ async fn pinned_model_blocks_other_chat_models_from_user_agent_and_hermes_with_z
         let _ = resp.text().await.unwrap();
     }
 
-    // 5. Non-chat models (both --embedding exempt and INFERENCE_GATE_NON_CHAT_MODELS) pass cleanly!
-    for model in [EMBED_EXEMPT, NON_CHAT] {
+    // 5. Truly exempt models (--embedding) pass cleanly, while non-exempt
+    //    INFERENCE_GATE_NON_CHAT_MODELS are blocked with 409 pinned_model_protected.
+    let embed_resp = client()
+        .post(gate.url("/v1/embeddings"))
+        .header("content-type", "application/json")
+        .header("x-noevia-class", "agent")
+        .header("x-noevia-class-token", AGENT_SECRET)
+        .body(json!({ "model": EMBED_EXEMPT, "input": "hello" }).to_string())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(embed_resp.status(), 200, "exempt model should pass cleanly");
+    let _ = embed_resp.text().await.unwrap();
+
+    let non_chat_resp = client()
+        .post(gate.url("/v1/embeddings"))
+        .header("content-type", "application/json")
+        .header("x-noevia-class", "agent")
+        .header("x-noevia-class-token", AGENT_SECRET)
+        .body(json!({ "model": NON_CHAT, "input": "hello" }).to_string())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(non_chat_resp.status(), 409);
+    assert_eq!(
+        json_of(non_chat_resp).await["error"]["code"],
+        "pinned_model_protected"
+    );
+    assert!(unloads_of(&router).is_empty());
+    assert_eq!(router.status(BRAIN), St::Loaded);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn pinned_model_models_max_one_allows_exempt_and_blocks_non_exempt_not_chat() {
+    // Real `--models-max 1` router: if an unloaded non-exempt `not_chat` model slipped past the
+    // pinned guard, llama-server's LRU would immediately evict BRAIN!
+    let router = FakeRouter::start(
+        &[
+            (BRAIN, St::Loaded, false),
+            (EMBED_EXEMPT, St::Loaded, true),
+            (EXEMPT_CFG, St::Loaded, false),
+            (NON_CHAT, St::Unloaded, false),
+        ],
+        FakeConfig {
+            models_max: 1,
+            ..FakeConfig::default()
+        },
+    )
+    .await;
+    let logs = Arc::new(Mutex::new(Vec::new()));
+    let gate = start_gate(base_cfg(router.url(), Some(BRAIN), Arc::clone(&logs))).await;
+    assert!(eventually(2_000, || router.listings() > 0).await);
+
+    // (a) Truly exempt models (router `--embedding` and `GATE_EXEMPT_MODELS`) pass cleanly
+    //     for both direct requests and leased requests without evicting BRAIN.
+    for exempt_model in [EMBED_EXEMPT, EXEMPT_CFG] {
         let resp = client()
             .post(gate.url("/v1/embeddings"))
             .header("content-type", "application/json")
             .header("x-noevia-class", "agent")
             .header("x-noevia-class-token", AGENT_SECRET)
-            .body(json!({ "model": model, "input": "hello" }).to_string())
+            .body(json!({ "model": exempt_model, "input": "hello" }).to_string())
             .send()
             .await
             .unwrap();
-        assert_eq!(resp.status(), 200, "{model} should pass cleanly");
+        assert_eq!(resp.status(), 200, "{exempt_model} direct request");
         let _ = resp.text().await.unwrap();
+
+        let lease_id = acquire_lease(&gate, exempt_model)
+            .await
+            .unwrap_or_else(|e| panic!("{exempt_model} lease acquire failed: {e}"));
+
+        let leased_req = client()
+            .post(gate.url("/v1/embeddings"))
+            .header("content-type", "application/json")
+            .header("x-noevia-class", "agent")
+            .header("x-noevia-class-token", AGENT_SECRET)
+            .header("x-noevia-lease", &lease_id)
+            .body(json!({ "model": exempt_model, "input": "leased" }).to_string())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(leased_req.status(), 200, "{exempt_model} leased request");
+        let _ = leased_req.text().await.unwrap();
+
+        assert_eq!(release_lease(&gate, &lease_id).await, 204);
     }
-    assert!(unloads_of(&router).is_empty());
+
+    // (b) Non-exempt `not_chat` model is blocked cleanly with 409 `pinned_model_protected`
+    //     across chat, embeddings, explicit load, and lease endpoints rather than LRU-evicting BRAIN.
+    for (path, body, label) in [
+        (
+            "/v1/embeddings",
+            json!({ "model": NON_CHAT, "input": "hi" }),
+            "not-chat-embeddings",
+        ),
+        (
+            "/v1/chat/completions",
+            json!({ "model": NON_CHAT, "messages": [{ "role": "user", "content": "hi" }] }),
+            "not-chat-chat",
+        ),
+        (
+            "/models/load",
+            json!({ "model": NON_CHAT }),
+            "not-chat-load",
+        ),
+        (
+            "/gate/v1/leases",
+            json!({ "model": NON_CHAT }),
+            "not-chat-lease",
+        ),
+    ] {
+        let resp = client()
+            .post(gate.url(path))
+            .header("content-type", "application/json")
+            .header("x-noevia-class", "agent")
+            .header("x-noevia-class-token", AGENT_SECRET)
+            .body(body.to_string())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 409, "{label}");
+        assert_eq!(
+            json_of(resp).await["error"]["code"],
+            "pinned_model_protected",
+            "{label}"
+        );
+    }
+
+    // BRAIN was never evicted or unloaded and still serves requests cleanly.
+    assert!(
+        unloads_of(&router).is_empty(),
+        "no eviction or unload may occur: {:?}",
+        unloads_of(&router)
+    );
     assert_eq!(router.status(BRAIN), St::Loaded);
+    assert_eq!(router.status(NON_CHAT), St::Unloaded);
+
+    let brain_resp = client()
+        .post(gate.url("/v1/chat/completions"))
+        .header("content-type", "application/json")
+        .header("x-noevia-class", "user")
+        .header("x-noevia-class-token", USER_SECRET)
+        .body(chat_body(BRAIN, 1, 10))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(brain_resp.status(), 200);
+    let _ = brain_resp.text().await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -317,17 +456,72 @@ async fn pinned_model_unload_requires_allow_pinned_unload_break_glass() {
     assert!(unloads_of(&router).is_empty());
     assert_eq!(router.status(BRAIN), St::Loaded);
 
-    // 2. Unloading a NON-pinned model still works without allow_pinned_unload.
+    // 1b. External `"allow_pinned_unload": true` with `force: false` WITHOUT valid admin header
+    //     (unauthenticated, agent token, wrong admin token, or via router alias) MUST return
+    //     403 `admin_required` and never unload BRAIN!
+    for (body, extra_header, label) in [
+        (
+            json!({ "model": BRAIN, "allow_pinned_unload": true }),
+            None,
+            "unauth-break-glass-no-force",
+        ),
+        (
+            json!({ "model": BRAIN, "force": false, "allow_pinned_unload": true }),
+            Some(("x-noevia-class-token", AGENT_SECRET)),
+            "agent-break-glass-force-false",
+        ),
+        (
+            json!({ "model": "brain-alias", "force": false, "allow_pinned_unload": true }),
+            Some(("x-noevia-gate-admin", "wrong-admin-secret")),
+            "alias-bad-admin-break-glass",
+        ),
+    ] {
+        let mut req = client()
+            .post(gate.url("/models/unload"))
+            .header("content-type", "application/json")
+            .body(body.to_string());
+        if let Some((k, v)) = extra_header {
+            req = req.header(k, v);
+        }
+        let resp = req.send().await.unwrap();
+        assert_eq!(resp.status(), 403, "{label}");
+        assert_eq!(
+            resp.headers()
+                .get("x-noevia-gate-refusal")
+                .and_then(|v| v.to_str().ok()),
+            Some("admin_required"),
+            "{label}"
+        );
+        assert_eq!(
+            json_of(resp).await["error"]["code"],
+            "admin_required",
+            "{label}"
+        );
+    }
+    assert!(unloads_of(&router).is_empty());
+    assert_eq!(router.status(BRAIN), St::Loaded);
+
+    // 2. Unloading a NON-pinned model still works without allow_pinned_unload, AND even if the
+    //    caller sends `"allow_pinned_unload": false`, the gate strips the key before forwarding.
     let other_unload = client()
         .post(gate.url("/models/unload"))
         .header("content-type", "application/json")
         .header("x-noevia-gate-admin", ADMIN_SECRET)
-        .body(json!({ "model": OTHER }).to_string())
+        .body(json!({ "model": OTHER, "allow_pinned_unload": false }).to_string())
         .send()
         .await
         .unwrap();
     assert_eq!(other_unload.status(), 200);
     assert!(eventually(2_000, || router.status(OTHER) == St::Unloaded).await);
+    {
+        let bodies = router.state.lock().unwrap().unload_bodies.clone();
+        assert_eq!(bodies.len(), 1);
+        assert!(
+            !bodies[0].contains("allow_pinned_unload"),
+            "gate-only allow_pinned_unload must be stripped on non-pinned unloads too: {}",
+            bodies[0]
+        );
+    }
     // Wait for the gate's listing poll to observe OTHER gone so the scheduler returns to idle.
     let until = std::time::Instant::now() + Duration::from_secs(3);
     while status(&gate).await["scheduler"]["switch"] != "idle" {
@@ -339,18 +533,28 @@ async fn pinned_model_unload_requires_allow_pinned_unload_break_glass() {
     }
     assert_eq!(router.status(BRAIN), St::Loaded);
 
-    // 3. Explicit break-glass `"allow_pinned_unload": true` unloads BRAIN and logs clearly without secrets.
+    // 3. Explicit break-glass with admin header + `"allow_pinned_unload": true` (even with
+    //    `force: false`) succeeds, strips `"allow_pinned_unload"`, and logs cleanly without secrets.
     let bg_unload = client()
         .post(gate.url("/models/unload"))
         .header("content-type", "application/json")
         .header("x-noevia-gate-admin", ADMIN_SECRET)
         .header("x-noevia-client", "ops-break-glass")
-        .body(json!({ "model": BRAIN, "force": true, "allow_pinned_unload": true }).to_string())
+        .body(json!({ "model": BRAIN, "force": false, "allow_pinned_unload": true }).to_string())
         .send()
         .await
         .unwrap();
     assert_eq!(bg_unload.status(), 200);
     assert!(eventually(2_000, || router.status(BRAIN) == St::Unloaded).await);
+    {
+        let bodies = router.state.lock().unwrap().unload_bodies.clone();
+        assert_eq!(bodies.len(), 2);
+        assert!(
+            !bodies[1].contains("allow_pinned_unload"),
+            "gate-only allow_pinned_unload must be stripped on pinned break-glass unloads: {}",
+            bodies[1]
+        );
+    }
 
     let bg_logs: Vec<Value> = logs
         .lock()
@@ -361,7 +565,7 @@ async fn pinned_model_unload_requires_allow_pinned_unload_break_glass() {
         .collect();
     assert_eq!(bg_logs.len(), 1);
     assert_eq!(bg_logs[0]["model"], BRAIN);
-    assert_eq!(bg_logs[0]["force"], true);
+    assert_eq!(bg_logs[0]["force"], false);
     assert_eq!(bg_logs[0]["admin"], true);
     assert_eq!(bg_logs[0]["client"], "ops-break-glass");
     let dumped = serde_json::to_string(&bg_logs).unwrap();

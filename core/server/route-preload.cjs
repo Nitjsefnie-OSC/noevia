@@ -88,12 +88,12 @@ async function startPreload({ manager, model, signal, busy = () => false, log = 
     const releaseIfUnused = async ({ idle = () => false, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), settleMs = 1000, waitMs = 120000 } = {}) => {
       if (used || released) return false;
       released = true;
+      cancel();
       const pinned = pinnedBrainModel();
       if (pinned && model === pinned) {
         log(`[preload] ${model}: pinned brain, skipping unused unload`);
         return false;
       }
-      cancel();
       try {
         await settled;
         // The router goes on loading after a cancel: wait (bounded) until it is loaded or gone.

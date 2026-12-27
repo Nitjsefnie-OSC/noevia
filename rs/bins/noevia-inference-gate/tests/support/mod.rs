@@ -175,6 +175,7 @@ pub struct State {
     pub cfg: FakeConfig,
     pub seen_headers: Vec<(String, hyper::HeaderMap)>,
     pub download_bodies: Vec<String>,
+    pub unload_bodies: Vec<String>,
     /// Conversation id to (model, instance, chunks still to send) of a session generation.
     pub sessions: BTreeMap<String, (String, u64, u64)>,
     /// Conversation ids whose session generation reached its end.
@@ -228,6 +229,7 @@ impl FakeRouter {
             cfg,
             seen_headers: Vec::new(),
             download_bodies: Vec::new(),
+            unload_bodies: Vec::new(),
             sessions: BTreeMap::new(),
             done_sessions: Default::default(),
             lookups: 0,
@@ -829,7 +831,9 @@ async fn route(
         }
         ("POST", "/models/unload") => {
             let (answer_ms, unload_error) = {
-                let s = state.lock().unwrap();
+                let mut s = state.lock().unwrap();
+                s.unload_bodies
+                    .push(String::from_utf8_lossy(&body).into_owned());
                 (s.cfg.unload_answer_ms, s.cfg.unload_error)
             };
             if answer_ms > 0 {
