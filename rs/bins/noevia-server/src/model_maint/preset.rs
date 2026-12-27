@@ -660,10 +660,10 @@ impl Maint {
             let live: Vec<(String, String)> = rows
                 .iter()
                 .filter_map(|m| {
-                    let id = m.get("id")?.as_str()?.to_owned();
-                    if self.is_pinned_brain(&id) {
+                    if self.is_pinned_brain_row(m) {
                         return None;
                     }
+                    let id = m.get("id")?.as_str()?.to_owned();
                     let status = m.get("status")?.get("value")?.as_str()?.to_owned();
                     matches!(
                         status.as_str(),

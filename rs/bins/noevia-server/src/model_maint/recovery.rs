@@ -375,10 +375,7 @@ impl Env for FrontEnv {
                     matches!(
                         status(r),
                         Some("loaded" | "loading" | "sleeping" | "unloading")
-                    ) && !r
-                        .get("id")
-                        .and_then(serde_json::Value::as_str)
-                        .is_some_and(|id| self.maint.is_pinned_brain(id))
+                    ) && !self.maint.is_pinned_brain_row(r)
                 })
                 .collect();
             if live.is_empty() {

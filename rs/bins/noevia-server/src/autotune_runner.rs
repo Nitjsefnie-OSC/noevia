@@ -197,6 +197,9 @@ impl Native {
             return false;
         };
         for row in rows(&first) {
+            if self.maint.is_pinned_brain_row(&row) {
+                continue;
+            }
             if matches!(
                 state(&row).as_deref(),
                 Some("loaded" | "loading" | "sleeping")
@@ -210,9 +213,10 @@ impl Native {
         while tokio::time::Instant::now() < deadline {
             if let Ok(r) = router.models(token.as_deref()).await {
                 if r.ok
-                    && rows(&r)
-                        .iter()
-                        .all(|row| state(row).as_deref() == Some("unloaded"))
+                    && rows(&r).iter().all(|row| {
+                        self.maint.is_pinned_brain_row(row)
+                            || state(row).as_deref() == Some("unloaded")
+                    })
                 {
                     return true;
                 }
@@ -512,5 +516,158 @@ async fn core_call(
                 JValue::from(e.public_message.unwrap_or_else(|| "The model server has not re-read the restored settings yet. Try again shortly.".to_owned())),
             )]),
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    #[allow(clippy::unwrap_used, clippy::expect_used)]
+    async fn settle_skips_pinned_brain_and_unloads_non_pinned() {
+        use axum::{body::Body, http::Request, http::Response};
+        use std::sync::{Arc, Mutex};
+
+        let states: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(vec![
+            ("synthetic-brain".into(), "loaded".into()),
+            ("side-model".into(), "loaded".into()),
+        ]));
+        let unloaded: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let states_srv = Arc::clone(&states);
+        let unloaded_srv = Arc::clone(&unloaded);
+
+        let router_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let router_base = format!("http://{}", router_listener.local_addr().unwrap());
+        let router_app = axum::Router::new().fallback(move |req: Request<Body>| {
+            let states = Arc::clone(&states_srv);
+            let unloaded = Arc::clone(&unloaded_srv);
+            async move {
+                let path = req.uri().path().to_owned();
+                if path == "/models/unload" {
+                    let bytes = axum::body::to_bytes(req.into_body(), 4096).await.unwrap();
+                    let parsed: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+                    if let Some(id) = parsed.get("model").and_then(Value::as_str) {
+                        unloaded.lock().unwrap().push(id.to_owned());
+                        for (m, st) in states.lock().unwrap().iter_mut() {
+                            if m == id {
+                                *st = "unloaded".into();
+                            }
+                        }
+                    }
+                    return Response::builder()
+                        .status(200)
+                        .header("content-type", "application/json")
+                        .body(Body::from(r#"{"success":true}"#))
+                        .unwrap();
+                }
+                let data: Vec<Value> = states
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .map(|(id, st)| serde_json::json!({ "id": id, "status": { "value": st } }))
+                    .collect();
+                Response::builder()
+                    .status(200)
+                    .header("content-type", "application/json")
+                    .body(Body::from(serde_json::json!({ "data": data }).to_string()))
+                    .unwrap()
+            }
+        });
+        let router_srv = crate::egress::spawn_in_context(async move {
+            axum::serve(router_listener, router_app).await.unwrap();
+        });
+
+        let node_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let node_base = format!("http://{}", node_listener.local_addr().unwrap());
+        let node_app = axum::Router::new().fallback(move |r: Request<Body>| async move {
+            let path = r.uri().path().to_owned();
+            let (status, body) = if path.contains("/recovery/") || r.method() == "DELETE" {
+                (204, String::new())
+            } else if path == "/internal/model-maintenance/lease" {
+                (201, r#"{"lease":"0123456789abcdef0123456789abcdef","generation":1,"ttlMs":120000,"renewMs":30000,"hardMs":3600000}"#.into())
+            } else {
+                (200, "{}".into())
+            };
+            Response::builder()
+                .status(status)
+                .body(Body::from(body))
+                .unwrap()
+        });
+        let node_srv = crate::egress::spawn_in_context(async move {
+            axum::serve(node_listener, node_app).await.unwrap();
+        });
+
+        let make_native = |pinned: Option<&str>| {
+            let dir = tempfile::tempdir().unwrap();
+            let ini = dir.path().join("models.ini");
+            std::fs::write(
+                &ini,
+                "version = 1\n[synthetic-brain]\nmodel = /models/b.gguf\n",
+            )
+            .unwrap();
+            let data = dir.path().to_string_lossy().into_owned();
+            let cfg = crate::config::Config::from_lookup(|k| match k {
+                "NOEVIA_LEGACY_UPSTREAM" => Some(node_base.clone()),
+                "NOEVIA_PROJECT_STORE_TOKEN" => {
+                    Some("synthetic-store-token-0123456789abcdef".into())
+                }
+                "UI_DATA_DIR" => Some(data.clone()),
+                "MODEL_MANAGER_KIND" => Some("llamacpp".into()),
+                "MODEL_MANAGER_BASE_URL" => Some(router_base.clone()),
+                "LLAMACPP_PRESET_PATH" => Some(ini.display().to_string()),
+                "AUTOTUNE_RUNNER_IMPL" => Some("rust".into()),
+                "NOEVIA_PINNED_BRAIN_MODEL" => pinned.map(str::to_owned),
+                _ => None,
+            })
+            .unwrap();
+            let native = cfg.autotune.clone().expect("native autotune runner built");
+            (dir, native)
+        };
+
+        // 1. Pinned brain configured: settle unloads ONLY side-model and returns true immediately
+        //    even while synthetic-brain stays loaded (no deadlock!).
+        let (_d1, native_pinned) = make_native(Some(" synthetic-brain "));
+        native_pinned.maint.authority.require_recovery();
+        let hold = native_pinned
+            .maint
+            .acquire_recovery("qa autotune settle", Duration::from_secs(60))
+            .await
+            .unwrap();
+        let ok = tokio::time::timeout(Duration::from_secs(5), native_pinned.settle(&hold))
+            .await
+            .expect("autotune settle must not deadlock on pinned brain");
+        assert!(ok);
+        hold.release().await;
+        assert_eq!(*unloaded.lock().unwrap(), vec!["side-model".to_owned()]);
+        assert_eq!(
+            *states.lock().unwrap(),
+            vec![
+                ("synthetic-brain".into(), "loaded".into()),
+                ("side-model".into(), "unloaded".into()),
+            ]
+        );
+
+        // 2. Unset NOEVIA_PINNED_BRAIN_MODEL: exact baseline behavior unloads synthetic-brain too.
+        unloaded.lock().unwrap().clear();
+        let (_d2, native_unset) = make_native(None);
+        native_unset.maint.authority.require_recovery();
+        let hold2 = native_unset
+            .maint
+            .acquire_recovery("qa autotune settle unset", Duration::from_secs(60))
+            .await
+            .unwrap();
+        let ok2 = tokio::time::timeout(Duration::from_secs(5), native_unset.settle(&hold2))
+            .await
+            .expect("unset autotune settle must complete");
+        assert!(ok2);
+        hold2.release().await;
+        assert_eq!(
+            *unloaded.lock().unwrap(),
+            vec!["synthetic-brain".to_owned()]
+        );
+
+        router_srv.abort();
+        node_srv.abort();
     }
 }

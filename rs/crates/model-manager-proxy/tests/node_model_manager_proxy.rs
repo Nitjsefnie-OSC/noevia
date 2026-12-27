@@ -350,6 +350,7 @@ fn config(c: &JValue, defaults: &JValue) -> Config {
             unload: has("unload"),
             sweep_guard: has("holdMaintenance"),
         },
+        pinned_brain_model: None,
     }
 }
 
@@ -498,6 +499,7 @@ fn the_token_stays_out_of_debug() {
         loader_url: Some("http://qa-loader.invalid".into()),
         loader_token: Some("qa-secret-token".into()),
         caps: Caps::default(),
+        pinned_brain_model: None,
     };
     assert!(!format!("{cfg:?}").contains("qa-secret"));
     let fetch = Fetch {
@@ -581,6 +583,7 @@ fn benchmark_start_respects_chat_capable_over_name() {
             loader_url: Some("http://qa-loader.invalid:8090".into()),
             loader_token: Some("qa-loader-token".into()),
             caps: Caps::default(),
+            pinned_brain_model: None,
         };
         let body = format!("{{\"aliases\":{aliases}}}");
         let req = Request {
@@ -675,4 +678,261 @@ fn benchmark_start_respects_chat_capable_over_name() {
         false,
     );
     assert_eq!(sys.status, 400, "system role should refuse: {:?}", sys.body);
+}
+
+#[test]
+fn pinned_brain_guards_block_delete_section_delete_and_rename_even_on_cold_cache() {
+    struct StubHost {
+        scan_cache: JValue,
+        fresh_scan: Option<Reply>,
+        fetches: Vec<Fetch>,
+    }
+    impl Host for StubHost {
+        fn reranker_settings(&mut self) -> Result<(), Thrown> {
+            Ok(())
+        }
+        fn invalidate_model_reads(&mut self) {}
+        fn embedding_protection_unknown(&mut self) -> bool {
+            false
+        }
+        fn is_system_model(&mut self, _: &str) -> bool {
+            false
+        }
+        fn is_sidecar_model(&mut self, _: &str) -> Result<bool, Thrown> {
+            Ok(false)
+        }
+        fn is_reranker_model(&mut self, _: &str) -> Result<bool, Thrown> {
+            Ok(false)
+        }
+        fn served_catalogue(&mut self) -> Result<JValue, Thrown> {
+            Ok(JValue::Null)
+        }
+        fn load_refusal(&mut self, _: &str) -> JValue {
+            JValue::Null
+        }
+        fn sweep_hold(&mut self, _: &str) -> Result<(), HoldError> {
+            Ok(())
+        }
+        fn sweep_release(&mut self) {}
+        fn sweep_watch(&mut self, _: usize) {}
+        fn scan_cache_get(&mut self) -> JValue {
+            self.scan_cache.clone()
+        }
+        fn scan_cache_set(&mut self, body: &JValue) {
+            self.scan_cache = body.clone();
+        }
+        fn scan_cache_clear(&mut self) {
+            self.scan_cache = JValue::Undefined;
+        }
+        fn preset_refusal(&mut self, _: &str, _: &JValue) -> Result<JValue, Thrown> {
+            Ok(JValue::Null)
+        }
+        fn sizing_budget_gib(&mut self) -> JValue {
+            JValue::Null
+        }
+        fn fetch(&mut self, request: &Fetch) -> Option<Reply> {
+            self.fetches.push(request.clone());
+            if request.method == "GET" && request.url.ends_with("/api/v1/models") {
+                return self.fresh_scan.clone();
+            }
+            Some(Reply {
+                ok: true,
+                status: 200,
+                body: JValue::obj([("ok", JValue::Bool(true))]),
+            })
+        }
+        fn preset_hold(&mut self) -> Result<(), PresetHoldError> {
+            Ok(())
+        }
+        fn preset_reload(&mut self) -> Result<(), Thrown> {
+            Ok(())
+        }
+        fn preset_release(&mut self) {}
+        fn reload_presets(&mut self) {}
+        fn now_ms(&mut self) -> f64 {
+            1_700_000_000_000.0
+        }
+        fn record_evidence(&mut self, _: &JValue, _: &JValue) {}
+        fn unload(&mut self, _: &JValue) -> bool {
+            false
+        }
+        fn clear_role_references(&mut self, _: &JValue) -> Result<JValue, Thrown> {
+            Ok(JValue::Arr(Vec::new()))
+        }
+        fn forget_model_state(&mut self, _: &JValue) -> Result<(), Thrown> {
+            Ok(())
+        }
+    }
+
+    let scan_body = JValue::obj([(
+        "models",
+        JValue::Arr(vec![
+            JValue::obj([
+                ("key", JValue::from("k-brain")),
+                ("modelId", JValue::from("synthetic-brain")),
+                (
+                    "sections",
+                    JValue::Arr(vec![
+                        JValue::from("synthetic-brain"),
+                        JValue::from("alt-profile"),
+                    ]),
+                ),
+            ]),
+            JValue::obj([
+                ("key", JValue::from("k-other")),
+                ("modelId", JValue::from("synthetic-other")),
+                (
+                    "sections",
+                    JValue::Arr(vec![JValue::from("synthetic-other")]),
+                ),
+            ]),
+        ]),
+    )]);
+    let fresh_ok = Some(Reply {
+        ok: true,
+        status: 200,
+        body: scan_body.clone(),
+    });
+    let cfg_pinned = Config {
+        loader_url: Some("http://qa-loader.invalid:8090".into()),
+        loader_token: None,
+        caps: Caps::default(),
+        pinned_brain_model: Some("  synthetic-brain  ".into()),
+    };
+
+    // 1. POST models/delete on pinned brain (both warm and cold cache) -> 409 pinned_model_protected.
+    for cache in [scan_body.clone(), JValue::Undefined] {
+        let mut host = StubHost {
+            scan_cache: cache,
+            fresh_scan: fresh_ok.clone(),
+            fetches: Vec::new(),
+        };
+        let body = br#"{"models":["k-brain"]}"#;
+        let req = Request {
+            method: "POST",
+            path: "/api/model-manager/models/delete",
+            search: "",
+            role: "admin",
+            body: Some(body),
+        };
+        let Outcome::Answer(a) = handle(&req, &cfg_pinned, &mut host) else {
+            panic!("expected Answer");
+        };
+        assert_eq!(a.status, 409);
+        assert_eq!(a.body.get("code").as_str(), Some("pinned_model_protected"));
+        assert_eq!(a.body.get("retryable"), &JValue::Bool(false));
+        assert!(
+            host.fetches.iter().all(|f| f.method == "GET"),
+            "must never forward delete: {:?}",
+            host.fetches
+        );
+    }
+
+    // 2. DELETE sections/:name and POST sections/:name/rename on direct name AND shared-GGUF section on cold cache -> 409.
+    for (method, path, body) in [
+        (
+            "DELETE",
+            "/api/model-manager/sections/synthetic-brain",
+            None,
+        ),
+        ("DELETE", "/api/model-manager/sections/alt-profile", None),
+        (
+            "POST",
+            "/api/model-manager/sections/synthetic-brain/rename",
+            Some(br#"{"newName":"temp"}"#.as_slice()),
+        ),
+        (
+            "POST",
+            "/api/model-manager/sections/alt-profile/rename",
+            Some(br#"{"newName":"temp"}"#.as_slice()),
+        ),
+    ] {
+        let mut host = StubHost {
+            scan_cache: JValue::Undefined,
+            fresh_scan: fresh_ok.clone(),
+            fetches: Vec::new(),
+        };
+        let req = Request {
+            method,
+            path,
+            search: "",
+            role: "admin",
+            body,
+        };
+        let Outcome::Answer(a) = handle(&req, &cfg_pinned, &mut host) else {
+            panic!("expected Answer");
+        };
+        assert_eq!(a.status, 409, "{method} {path}: {:?}", a.body);
+        assert_eq!(a.body.get("code").as_str(), Some("pinned_model_protected"));
+        assert_eq!(a.body.get("retryable"), &JValue::Bool(false));
+        assert!(
+            host.fetches.iter().all(|f| f.method == "GET"),
+            "{method} {path} must not forward mutating request"
+        );
+    }
+
+    // 3. Cold cache + unreachable model loader fails closed with 409 (never bypasses).
+    let mut host = StubHost {
+        scan_cache: JValue::Undefined,
+        fresh_scan: None,
+        fetches: Vec::new(),
+    };
+    let req = Request {
+        method: "DELETE",
+        path: "/api/model-manager/sections/alt-profile",
+        search: "",
+        role: "admin",
+        body: None,
+    };
+    let Outcome::Answer(a) = handle(&req, &cfg_pinned, &mut host) else {
+        panic!("expected Answer");
+    };
+    assert_eq!(a.status, 409);
+    assert_eq!(a.body.get("code").as_str(), Some("pinned_model_protected"));
+    assert_eq!(a.body.get("retryable"), &JValue::Bool(true));
+
+    // 4. Non-pinned section delete & rename still proceed cleanly (on cold cache after fresh scan).
+    let mut host = StubHost {
+        scan_cache: JValue::Undefined,
+        fresh_scan: fresh_ok.clone(),
+        fetches: Vec::new(),
+    };
+    let req = Request {
+        method: "POST",
+        path: "/api/model-manager/sections/synthetic-other/rename",
+        search: "",
+        role: "admin",
+        body: Some(br#"{"newName":"renamed-other"}"#),
+    };
+    let Outcome::Answer(a) = handle(&req, &cfg_pinned, &mut host) else {
+        panic!("expected Answer");
+    };
+    assert_eq!(a.status, 200);
+    assert!(host.fetches.iter().any(|f| f.method == "POST"));
+
+    // 5. Unset pinned_brain_model: exact baseline behavior (no extra scan, delete/rename allowed).
+    let cfg_unset = Config {
+        loader_url: Some("http://qa-loader.invalid:8090".into()),
+        loader_token: None,
+        caps: Caps::default(),
+        pinned_brain_model: None,
+    };
+    let mut host = StubHost {
+        scan_cache: JValue::Undefined,
+        fresh_scan: None,
+        fetches: Vec::new(),
+    };
+    let req = Request {
+        method: "DELETE",
+        path: "/api/model-manager/sections/synthetic-brain",
+        search: "",
+        role: "admin",
+        body: None,
+    };
+    let Outcome::Answer(a) = handle(&req, &cfg_unset, &mut host) else {
+        panic!("expected Answer");
+    };
+    assert_eq!(a.status, 200);
+    assert_eq!(host.fetches.len(), 1);
+    assert_eq!(host.fetches[0].method, "DELETE");
 }

@@ -115,7 +115,21 @@ async fn run_with(app: &Arc<App>, verb: Verb, raw: &str, only_if_free: bool) -> 
     if crate::model_kind::is_system_model(&roles, name) {
         return refuse(409, SYSTEM_MODEL_LOAD_REASON);
     }
-    let is_pinned_unload = verb == Verb::Unload && maint.is_pinned_brain(name);
+    let mut is_pinned_unload = verb == Verb::Unload && maint.is_pinned_brain(name);
+    if verb == Verb::Unload && !is_pinned_unload && maint.pinned_brain_model.is_some() {
+        if let Ok(listing) = router.models(None).await {
+            if listing.ok {
+                if let Some(rows) = router::rows(&listing.body) {
+                    if rows.iter().any(|r| {
+                        crate::model_maint::Maint::row_matches_name(r, name)
+                            && maint.is_pinned_brain_row(r)
+                    }) {
+                        is_pinned_unload = true;
+                    }
+                }
+            }
+        }
+    }
     let allow_pinned_unload = body.get("allowPinnedUnload") == Some(&Value::Bool(true));
     if is_pinned_unload && !allow_pinned_unload {
         return answer(
@@ -488,12 +502,25 @@ mod tests {
         type SeenUnloads = Arc<Mutex<Vec<(Option<String>, Value)>>>;
         let seen: SeenUnloads = Arc::new(Mutex::new(Vec::new()));
         let seen_srv = Arc::clone(&seen);
+        let listing_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let listing_calls_srv = Arc::clone(&listing_calls);
         let engine_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let engine_base = format!("http://{}", engine_listener.local_addr().unwrap());
         let engine_router = axum::Router::new().fallback(move |req: Request<Body>| {
             let seen = Arc::clone(&seen_srv);
+            let listing_calls = Arc::clone(&listing_calls_srv);
             async move {
                 let (parts, body) = req.into_parts();
+                if parts.method == "GET" && parts.uri.path() == "/models" {
+                    listing_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    return Response::builder()
+                        .status(200)
+                        .header("content-type", "application/json")
+                        .body(Body::from(
+                            r#"{"data":[{"id":"synthetic-brain","aliases":["brain-alias"],"status":{"value":"loaded"}},{"id":"synthetic-other","status":{"value":"loaded"}}]}"#,
+                        ))
+                        .unwrap();
+                }
                 let admin = parts
                     .headers
                     .get("x-noevia-gate-admin")
@@ -608,10 +635,40 @@ mod tests {
             )
         );
 
-        // 5. Unset NOEVIA_PINNED_BRAIN_MODEL: exact baseline unload behavior (no allow_pinned_unload forwarded).
+        // 4b. Router alias for pinned brain enforces 409 without allowPinnedUnload, and forwards
+        //     allow_pinned_unload:true + X-Noevia-Gate-Admin when allowPinnedUnload:true is set.
+        let reply = run(&app_pinned, Verb::Unload, r#"{"name":"brain-alias"}"#).await;
+        assert_eq!(reply.status, 409);
+        let parsed: Value = serde_json::from_str(&reply.body).unwrap();
+        assert_eq!(parsed["code"], "pinned_model_protected");
+        assert_eq!(parsed["retryable"], false);
+        assert!(seen.lock().unwrap().is_empty());
+
+        let reply = run(
+            &app_pinned,
+            Verb::Unload,
+            r#"{"name":"brain-alias","allowPinnedUnload":true}"#,
+        )
+        .await;
+        assert_eq!(reply.status, 200);
+        assert_eq!(
+            seen.lock().unwrap().pop().unwrap(),
+            (
+                Some("synthetic-admin-0001".into()),
+                json!({ "model": "brain-alias", "allow_pinned_unload": true })
+            )
+        );
+
+        // 5. Unset NOEVIA_PINNED_BRAIN_MODEL: exact baseline unload behavior (no /models lookup, no allow_pinned_unload).
+        let before_unset_listings = listing_calls.load(std::sync::atomic::Ordering::SeqCst);
         let (_d2, app_unset) = make_app(None, Some("synthetic-admin-0001"));
         let reply = run(&app_unset, Verb::Unload, r#"{"name":"synthetic-brain"}"#).await;
         assert_eq!(reply.status, 200);
+        assert_eq!(
+            listing_calls.load(std::sync::atomic::Ordering::SeqCst),
+            before_unset_listings,
+            "unset pinned brain must not call GET /models on unload"
+        );
         assert_eq!(
             seen.lock().unwrap().pop().unwrap(),
             (None, json!({ "model": "synthetic-brain" }))

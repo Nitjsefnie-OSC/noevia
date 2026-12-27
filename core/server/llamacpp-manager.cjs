@@ -151,7 +151,8 @@ function createLlamaCppManager({ budgetWatchDir = null, baseUrl, apiKey, fetchJs
       const listing=await rawModels();
       if(!listing.ok||!Array.isArray(listing.body?.data))throw Error('The model server did not answer.');
       const pinned=pinnedBrainModel();
-      const live=listing.body.data.filter(m=>['loaded','loading','sleeping','unloading'].includes(m.status?.value)&&!(pinned&&String(m.id||'').trim()===pinned));
+      const isPinnedRow=m=>!!pinned&&(String(m.id||'').trim()===pinned||(Array.isArray(m.aliases)&&m.aliases.some(a=>typeof a==='string'&&a.trim()===pinned)));
+      const live=listing.body.data.filter(m=>['loaded','loading','sleeping','unloading'].includes(m.status?.value)&&!isPinnedRow(m));
       if(!live.length)return;
       for(const m of live)if(['loaded','sleeping'].includes(m.status.value))await forcedUnload(m.id,60000).catch(e=>{if(e?.coverageLost)throw e;});
       if(Date.now()>=deadline)throw Error('The model server did not confirm every model stopped.');

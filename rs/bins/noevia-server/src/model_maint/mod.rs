@@ -512,6 +512,36 @@ impl Maint {
             .is_some_and(|pinned| model.trim() == pinned)
     }
 
+    /// Whether a router `/models` row matches `name` by canonical `id` or any entry in `aliases`.
+    pub fn row_matches_name(row: &Value, name: &str) -> bool {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        if row
+            .get("id")
+            .and_then(Value::as_str)
+            .is_some_and(|id| id.trim() == trimmed)
+        {
+            return true;
+        }
+        row.get("aliases")
+            .and_then(Value::as_array)
+            .is_some_and(|aliases| {
+                aliases
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .any(|alias| alias.trim() == trimmed)
+            })
+    }
+
+    /// Whether a router `/models` row matches `NOEVIA_PINNED_BRAIN_MODEL` by `id` or any `aliases`.
+    pub fn is_pinned_brain_row(&self, row: &Value) -> bool {
+        self.pinned_brain_model
+            .as_deref()
+            .is_some_and(|pinned| Self::row_matches_name(row, pinned))
+    }
+
     /// A maintenance hold for work of up to `max`. The gate's when it grants one. Otherwise (no admin
     /// token, or nothing at the engine address knows the hold) a lease on Node's own maintenance gate:
     /// the normal production case, exclusive with Node's chat, tune, calibration, sweep, idle-unload,

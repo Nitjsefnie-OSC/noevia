@@ -482,11 +482,36 @@ enum FileStage {
     Reply(Answer),
 }
 
+fn scan_entry_matches_pinned(
+    maint: &crate::model_maint::Maint,
+    pinned_aliases: &[String],
+    entry: &JValue,
+) -> bool {
+    if maint.pinned_brain_model.is_none() {
+        return false;
+    }
+    let matches = |s: &str| {
+        let t = s.trim();
+        !t.is_empty() && (maint.is_pinned_brain(t) || pinned_aliases.iter().any(|a| a == t))
+    };
+    if entry.get("modelId").as_str().is_some_and(matches) {
+        return true;
+    }
+    if let JValue::Arr(sections) = entry.get("sections") {
+        if sections.iter().filter_map(JValue::as_str).any(matches) {
+            return true;
+        }
+    }
+    false
+}
+
 async fn delete_preset_file(
+    maint: &crate::model_maint::Maint,
     router: &crate::model_maint::router::Router,
     loader: &crate::model_manager_scan::Loader,
     name: &str,
     preset_path: PresetPath,
+    pinned_aliases: &[String],
 ) -> FileStage {
     let expected_rel = match preset_path {
         PresetPath::Outside => {
@@ -541,6 +566,9 @@ async fn delete_preset_file(
             reason: REASON_FILE_NOT_FOUND,
         };
     };
+    if scan_entry_matches_pinned(maint, pinned_aliases, scan_entry) {
+        return FileStage::Reply(pinned_refusal());
+    }
     let Some(key) = scan_entry
         .get("key")
         .as_str()
@@ -674,6 +702,47 @@ pub async fn run(app: &Arc<App>, user: &str, raw: &str) -> Answer {
         .iter()
         .find(|m| m.get("id").and_then(Value::as_str) == Some(name));
     let row_path = row.and_then(crate::model_state_routes::listing_row_path);
+    let mut pinned_aliases: Vec<String> = Vec::new();
+    if maint.pinned_brain_model.is_some() {
+        let matched_rows: Vec<&Value> = rows
+            .iter()
+            .filter(|m| crate::model_maint::Maint::row_matches_name(m, name))
+            .collect();
+        if matched_rows.iter().any(|m| maint.is_pinned_brain_row(m)) {
+            return pinned_refusal();
+        }
+        let norm_path = |p: &str| models_relative_path(p).unwrap_or_else(|| p.trim().to_owned());
+        let mut pinned_paths: Vec<String> = Vec::new();
+        for r in rows {
+            if maint.is_pinned_brain_row(r) {
+                if let Some(id) = r.get("id").and_then(Value::as_str) {
+                    let t = id.trim();
+                    if !t.is_empty() {
+                        pinned_aliases.push(t.to_owned());
+                    }
+                }
+                if let Some(aliases) = r.get("aliases").and_then(Value::as_array) {
+                    for a in aliases.iter().filter_map(Value::as_str) {
+                        let t = a.trim();
+                        if !t.is_empty() {
+                            pinned_aliases.push(t.to_owned());
+                        }
+                    }
+                }
+                if let Some(p) = crate::model_state_routes::listing_row_path(r) {
+                    pinned_paths.push(norm_path(&p));
+                }
+            }
+        }
+        for r in &matched_rows {
+            if let Some(p) = crate::model_state_routes::listing_row_path(r) {
+                let np = norm_path(&p);
+                if pinned_paths.iter().any(|pp| pp == &np) {
+                    return pinned_refusal();
+                }
+            }
+        }
+    }
     if row.is_some()
         && !confirm_system
         && crate::model_kind::is_system_model_at(&roles, name, row_path.as_deref())
@@ -695,7 +764,7 @@ pub async fn run(app: &Arc<App>, user: &str, raw: &str) -> Answer {
 
     let stage = if is_preset {
         let preset_path = resolve_preset_path(app, name, row_path.as_deref()).await;
-        delete_preset_file(router, loader, name, preset_path).await
+        delete_preset_file(&maint, router, loader, name, preset_path, &pinned_aliases).await
     } else {
         let removed = remove_model(router, name).await;
         if removed.ok {
@@ -989,6 +1058,140 @@ mod tests {
         assert!(engine_calls.load(Ordering::SeqCst) > 0);
 
         engine_srv.abort();
+        core_srv.abort();
+    }
+
+    #[tokio::test]
+    #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+    async fn delete_model_refuses_router_alias_and_shared_gguf_preset() {
+        use axum::{body::Body, http::Request, http::Response};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let mutating_calls = Arc::new(AtomicUsize::new(0));
+        let mutating_engine = Arc::clone(&mutating_calls);
+        let engine_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let engine_base = format!("http://{}", engine_listener.local_addr().unwrap());
+        let engine_router = axum::Router::new().fallback(move |req: Request<Body>| {
+            let mutating = Arc::clone(&mutating_engine);
+            async move {
+                let path = req.uri().path().to_owned();
+                if path == "/models" && req.method() == "GET" {
+                    return Response::builder()
+                        .status(200)
+                        .header("content-type", "application/json")
+                        .body(Body::from(
+                            r#"{"data":[
+                                {"id":"synthetic-brain","source":"preset","aliases":["brain-alias"],"status":{"value":"loaded","args":["--model","/models/shared-brain.gguf"]}},
+                                {"id":"alt-shared","source":"preset","status":{"value":"unloaded","args":["--model","/models/shared-brain.gguf"]}},
+                                {"id":"alt-scan-only","source":"preset","status":{"value":"unloaded","args":["--model","/models/scan-brain.gguf"]}}
+                            ]}"#,
+                        ))
+                        .unwrap();
+                }
+                mutating.fetch_add(1, Ordering::SeqCst);
+                Response::builder()
+                    .status(200)
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"success":true}"#))
+                    .unwrap()
+            }
+        });
+        let engine_srv = crate::egress::spawn_in_context(async move {
+            axum::serve(engine_listener, engine_router).await.unwrap();
+        });
+
+        let mutating_loader = Arc::clone(&mutating_calls);
+        let loader_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let loader_base = format!("http://{}", loader_listener.local_addr().unwrap());
+        let loader_router = axum::Router::new().fallback(move |req: Request<Body>| {
+            let mutating = Arc::clone(&mutating_loader);
+            async move {
+                if req.method() == "GET" && req.uri().path() == "/api/v1/models" {
+                    return Response::builder()
+                        .status(200)
+                        .header("content-type", "application/json")
+                        .body(Body::from(
+                            r#"{"models":[{"key":"scan-brain.gguf","file":"scan-brain.gguf","modelId":"synthetic-brain","sections":["synthetic-brain","alt-scan-only"]}]}"#,
+                        ))
+                        .unwrap();
+                }
+                mutating.fetch_add(1, Ordering::SeqCst);
+                Response::builder()
+                    .status(200)
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"results":[{"ok":true}]}"#))
+                    .unwrap()
+            }
+        });
+        let loader_srv = crate::egress::spawn_in_context(async move {
+            axum::serve(loader_listener, loader_router).await.unwrap();
+        });
+
+        let core_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let core_base = format!("http://{}", core_listener.local_addr().unwrap());
+        let core_router = axum::Router::new().fallback(move |req: Request<Body>| async move {
+            let body = if req.uri().path() == "/internal/models/facts" {
+                r#"{"sidecarNames":[]}"#
+            } else {
+                r#"{"ok":true}"#
+            };
+            Response::builder()
+                .status(200)
+                .header("content-type", "application/json")
+                .body(Body::from(body))
+                .unwrap()
+        });
+        let core_srv = crate::egress::spawn_in_context(async move {
+            axum::serve(core_listener, core_router).await.unwrap();
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let ini = dir.path().join("models.ini");
+        std::fs::write(
+            &ini,
+            "version = 1\n[synthetic-brain]\nmodel = /models/shared-brain.gguf\n[alt-shared]\nmodel = /models/shared-brain.gguf\n[alt-scan-only]\nmodel = /models/scan-brain.gguf\n",
+        )
+        .unwrap();
+        let db =
+            server_store::rusqlite::Connection::open(server_store::db_path(dir.path())).unwrap();
+        db.execute_batch(include_str!(
+            "../../../crates/server-store/tests/fixtures/node-schema.sql"
+        ))
+        .unwrap();
+        drop(db);
+        let data = dir.path().to_string_lossy().into_owned();
+        let cfg = crate::config::Config::from_lookup(|k| match k {
+            "NOEVIA_LEGACY_UPSTREAM" => Some(core_base.clone()),
+            "NOEVIA_PROJECT_STORE_TOKEN" => Some("synthetic-store-token-0123456789abcdef".into()),
+            "UI_DATA_DIR" => Some(data.clone()),
+            "MODEL_MANAGER_KIND" => Some("llamacpp".into()),
+            "MODEL_MANAGER_BASE_URL" => Some(engine_base.clone()),
+            "MODEL_LOADER_URL" => Some(loader_base.clone()),
+            "LLAMACPP_PRESET_PATH" => Some(ini.display().to_string()),
+            "NOEVIA_PINNED_BRAIN_MODEL" => Some("synthetic-brain".into()),
+            _ => None,
+        })
+        .unwrap();
+        let app = App::new(cfg);
+
+        // 1. Deleting via router alias -> 409 pinned_model_protected.
+        // 2. Deleting alternate preset sharing the same router --model path -> 409 pinned_model_protected.
+        // 3. Deleting alternate preset whose scan entry lists synthetic-brain in sections/modelId -> 409 pinned_model_protected.
+        for target in ["brain-alias", "alt-shared", "alt-scan-only"] {
+            let reply = run(&app, "admin-1", &format!(r#"{{"name":"{target}"}}"#)).await;
+            assert_eq!(reply.status, 409, "target {target}: {}", reply.body);
+            let parsed: Value = serde_json::from_str(&reply.body).unwrap();
+            assert_eq!(parsed["code"], "pinned_model_protected");
+            assert_eq!(parsed["retryable"], false);
+        }
+        assert_eq!(
+            mutating_calls.load(Ordering::SeqCst),
+            0,
+            "neither router unload/delete nor model-loader file delete may fire"
+        );
+
+        engine_srv.abort();
+        loader_srv.abort();
         core_srv.abort();
     }
 }

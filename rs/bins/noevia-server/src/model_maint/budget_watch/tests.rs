@@ -742,7 +742,7 @@ fn idle_baseline_and_pinned_brain_settings_are_strictly_opt_in_and_fail_closed()
         Some(0.0)
     );
 
-    // Empty/whitespace or invalid values (NaN, Inf, -Inf, negative, -0, garbage) fail closed to None.
+    // Empty/whitespace or invalid values (NaN, Inf, -Inf, negative, -0, huge floats overflowing round2, garbage) fail closed to None.
     for bad in [
         "",
         "   ",
@@ -755,6 +755,10 @@ fn idle_baseline_and_pinned_brain_settings_are_strictly_opt_in_and_fail_closed()
         "-1",
         "-0.5",
         "-0",
+        "1e308",
+        "1e307",
+        "1.8e306",
+        "1e400",
         "abc",
         "0x10",
     ] {

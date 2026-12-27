@@ -169,7 +169,7 @@ pub struct Settings {
 }
 
 /// Parse optional `INFERENCE_BUDGET_IDLE_BASELINE_GIB` (finite non-negative `f64`).
-/// Unset/blank silently returns `None`; malformed/NaN/Inf/negative values fail closed with a warning.
+/// Unset/blank silently returns `None`; malformed/NaN/Inf/negative/overflowing values fail closed with a warning.
 fn parse_idle_baseline_gib(raw: Option<&str>) -> Option<f64> {
     let raw = raw?;
     let trimmed = js_trim(raw);
@@ -177,7 +177,9 @@ fn parse_idle_baseline_gib(raw: Option<&str>) -> Option<f64> {
         return None;
     }
     match trimmed.parse::<f64>() {
-        Ok(n) if n.is_finite() && n >= 0.0 && !n.is_sign_negative() => Some(n),
+        Ok(n) if n.is_finite() && (n * 100.0).is_finite() && n >= 0.0 && !n.is_sign_negative() => {
+            Some(n)
+        }
         _ => {
             eprintln!(
                 "{LOG_PREFIX}ignoring invalid {IDLE_BASELINE_GIB_ENV} (expected finite non-negative number)"
