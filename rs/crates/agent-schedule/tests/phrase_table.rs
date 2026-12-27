@@ -320,6 +320,142 @@ const OK: &[(&str, &str, Kind, Option<&str>)] = &[
         Kind::Brief,
         None,
     ),
+    // Review regression cases (NEON review of #4897).
+    (
+        "every 2 hours check if pills were taken twice a day",
+        "0 */2 * * *",
+        Kind::Task,
+        Some("check if pills were taken twice a day"),
+    ),
+    (
+        "every day at 8am check if pills were taken twice daily",
+        "0 8 * * *",
+        Kind::Task,
+        Some("check if pills were taken twice daily"),
+    ),
+    (
+        "monthly on the 1st, 10th, and 20th at 8",
+        "0 8 1,10,20 * *",
+        Kind::Task,
+        None,
+    ),
+    (
+        "on the 1st, 10th, and 20th of every month at 8",
+        "0 8 1,10,20 * *",
+        Kind::Task,
+        None,
+    ),
+    ("every  other  hour", "0 */2 * * *", Kind::Task, None),
+    (
+        "every day at 8am look at two reports",
+        "0 8 * * *",
+        Kind::Task,
+        Some("look at two reports"),
+    ),
+    (
+        "hourly look at one chart",
+        "0 */1 * * *",
+        Kind::Task,
+        Some("look at one chart"),
+    ),
+    (
+        "every day at 8am look at 2026 roadmap",
+        "0 8 * * *",
+        Kind::Task,
+        Some("look at 2026 roadmap"),
+    ),
+    (
+        "hourly look at 2026 metrics",
+        "0 */1 * * *",
+        Kind::Task,
+        Some("look at 2026 metrics"),
+    ),
+    ("every day at 2026 hrs", "26 20 * * *", Kind::Task, None),
+    (
+        "every day at 0830 hrtest",
+        "30 8 * * *",
+        Kind::Task,
+        Some("hrtest"),
+    ),
+    (
+        "every day at 8am send half to one person",
+        "0 8 * * *",
+        Kind::Task,
+        Some("send half to one person"),
+    ),
+    (
+        "every Friday at 5pm summarize what I worked on all week",
+        "0 17 * * 5",
+        Kind::Task,
+        Some("summarize what I worked on all week"),
+    ),
+    (
+        "every weekday at 9am check the nightly build",
+        "0 9 * * 1-5",
+        Kind::Task,
+        Some("check the nightly build"),
+    ),
+    (
+        "every day at 8am check the nightly build",
+        "0 8 * * *",
+        Kind::Task,
+        Some("check the nightly build"),
+    ),
+    (
+        "every Friday at 5pm export Mon to Thu logs",
+        "0 17 * * 5",
+        Kind::Task,
+        Some("export Mon to Thu logs"),
+    ),
+    ("weekly on mon-fri at 8", "0 8 * * 1-5", Kind::Task, None),
+    (
+        "once a week on mon-fri at 8",
+        "0 8 * * 1-5",
+        Kind::Task,
+        None,
+    ),
+    (
+        "on mon-fri at 8 check mail",
+        "0 8 * * 1-5",
+        Kind::Task,
+        Some("check mail"),
+    ),
+    (
+        "every week on mon-thu at 9 check logs",
+        "0 9 * * 1,2,3,4",
+        Kind::Task,
+        Some("check logs"),
+    ),
+    (
+        "every day at half past 7 a.m.",
+        "30 7 * * *",
+        Kind::Task,
+        None,
+    ),
+    (
+        "every day at half past 7 a.m. check mail",
+        "30 7 * * *",
+        Kind::Task,
+        Some("check mail"),
+    ),
+    (
+        "every hour on the hourglass",
+        "0 */1 * * *",
+        Kind::Task,
+        Some("on the hourglass"),
+    ),
+    (
+        "hourly at :150",
+        "0 */1 * * *",
+        Kind::Task,
+        Some("at :150"),
+    ),
+    (
+        "every month review the 2nd floor cameras on the 15th at 9am",
+        "0 9 15 * *",
+        Kind::Task,
+        Some("review the 2nd floor cameras"),
+    ),
     // A bare rule passes through.
     ("0 8 * * 1-5", "0 8 * * 1-5", Kind::Task, None),
     ("0 9-17 * * mon-fri", "0 9-17 * * mon-fri", Kind::Task, None),
@@ -414,6 +550,9 @@ fn unsupported_phrases_are_refused_and_say_so() {
         "every other hour at 8",
         "every month on the 32nd at 9am",
         "hourly at :75",
+        "twice daily at 8am",
+        "three times daily at 9am",
+        "every other day check every other hour",
         "every day except Sunday at 8",
         "every first monday at 9am",
         "every day at 8 and 17:00",
@@ -438,6 +577,7 @@ fn too_frequent_is_refused() {
         "half-hourly",
         "twice an hour",
         "every quarter hour",
+        "every other hour and every 5 minutes",
     ] {
         let e = refusal(phrase);
         assert_eq!(e.code(), "too_frequent", "{phrase:?}");
@@ -471,6 +611,16 @@ fn task_words_are_left_alone() {
     assert_eq!(p.rule.as_str(), "0 8 * * *");
     assert_eq!(p.task.as_deref(), Some("review the first report"));
     let p = parse_phrase("every month at 9 check the first report").unwrap_err();
+    assert_eq!(p.code(), "ambiguous");
+    let p = parse_phrase("every month at 9am check on the first server").unwrap_err();
+    assert_eq!(p.code(), "ambiguous");
+    let p = parse_phrase("monthly at 9am review day 14 metrics").unwrap_err();
+    assert_eq!(p.code(), "ambiguous");
+    let p = parse_phrase("every day look at two reports").unwrap_err();
+    assert_eq!(p.code(), "ambiguous");
+    let p = parse_phrase("every day at 1945").unwrap_err();
+    assert_eq!(p.code(), "ambiguous");
+    let p = parse_phrase("suntomon at 9").unwrap_err();
     assert_eq!(p.code(), "ambiguous");
     let p = parse_phrase("every day at 8 summarise quiet evenings").unwrap();
     assert_eq!(p.rule.as_str(), "0 8 * * *");
