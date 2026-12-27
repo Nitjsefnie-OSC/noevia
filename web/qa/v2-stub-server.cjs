@@ -1584,6 +1584,47 @@ http.createServer(async (req, res) => {
       return json(state.webAddress);
     }
     if (p === '/api/admin/web-address/remove' && req.method === 'POST') { state.webAddress.previous = state.webAddress.previous.filter((x) => x !== b.origin); return json(state.webAddress); }
+    if (p === '/api/admin/decision-settings' || p === '/api/admin/decision-settings/test') {
+      if (!state.a83cDecision) {
+        state.a83cDecision = { url: 'http://127.0.0.1:8040', timeoutMs: 1500, source: 'deployment' };
+      }
+      const validateDecision = (input) => {
+        const rawUrl = typeof input.url === 'string' ? input.url.trim() : '';
+        const timeoutMs = Number(input.timeoutMs);
+        if (!rawUrl || !Number.isInteger(timeoutMs) || timeoutMs < 100 || timeoutMs > 2000) {
+          return { err: { status: 400, body: { error: 'Invalid input.', errorId: 'invalidInput' } } };
+        }
+        let parsed;
+        try { parsed = new URL(rawUrl); } catch { return { err: { status: 400, body: { error: 'Invalid URL.', errorId: 'invalidUrl' } } }; }
+        if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password || (parsed.pathname && parsed.pathname !== '/') || parsed.search || parsed.hash) {
+          return { err: { status: 400, body: { error: 'Invalid URL.', errorId: 'invalidUrl' } } };
+        }
+        const model = typeof input.model === 'string' ? input.model.trim().toLowerCase() : '';
+        if (model && !['laya', 'kev-0.8b'].includes(model)) {
+          return { err: { status: 400, body: { error: 'Invalid model.', errorId: 'invalidModel' } } };
+        }
+        return { ok: { url: parsed.origin, timeoutMs, model } };
+      };
+      if (p === '/api/admin/decision-settings/test' && req.method === 'POST') {
+        const v = validateDecision(b);
+        if (v.err) return json(v.err.body, v.err.status);
+        if (v.ok.url.includes('unreachable') || v.ok.url.includes(':9999')) {
+          return json({ error: 'Not ready.', errorId: 'notReady' }, 502);
+        }
+        return json({ ok: true, message: 'Decision service is ready. No inference was run.', messageId: 'ready' });
+      }
+      if (req.method === 'GET') return json(state.a83cDecision);
+      if (req.method === 'DELETE' || (req.method === 'PUT' && b.reset === true)) {
+        state.a83cDecision = { url: 'http://127.0.0.1:8040', timeoutMs: 1500, source: 'deployment' };
+        return json(state.a83cDecision);
+      }
+      if (req.method === 'PUT') {
+        const v = validateDecision(b);
+        if (v.err) return json(v.err.body, v.err.status);
+        state.a83cDecision = { url: v.ok.url, timeoutMs: v.ok.timeoutMs, ...(v.ok.model ? { model: v.ok.model } : {}), source: 'admin' };
+        return json(state.a83cDecision);
+      }
+    }
     if (p === '/api/admin/service-tokens' && req.method === 'GET') {
       const now = Date.now();
       state.serviceTokens = state.serviceTokens.filter((t) => t.never || (typeof t.expiresAt === 'number' && t.expiresAt > now));
@@ -2567,48 +2608,6 @@ http.createServer(async (req, res) => {
     if (req.method === 'DELETE') {
       state.a83cReranker = { ...state.a83cReranker, enabled: false, choice: 'tei', source: 'deployment' };
       return json(state.a83cReranker);
-    }
-  }
-  if (p === '/api/admin/decision-settings' || p === '/api/admin/decision-settings/test') {
-    if (USER.role !== 'admin') return json({ error: 'Administrator required' }, 403);
-    if (!state.a83cDecision) {
-      state.a83cDecision = { url: 'http://127.0.0.1:8040', timeoutMs: 1500, source: 'deployment' };
-    }
-    const validateDecision = (input) => {
-      const rawUrl = typeof input.url === 'string' ? input.url.trim() : '';
-      const timeoutMs = Number(input.timeoutMs);
-      if (!rawUrl || !Number.isInteger(timeoutMs) || timeoutMs < 100 || timeoutMs > 2000) {
-        return { err: { status: 400, body: { error: 'Invalid input.', errorId: 'invalidInput' } } };
-      }
-      let parsed;
-      try { parsed = new URL(rawUrl); } catch { return { err: { status: 400, body: { error: 'Invalid URL.', errorId: 'invalidUrl' } } }; }
-      if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password || (parsed.pathname && parsed.pathname !== '/') || parsed.search || parsed.hash) {
-        return { err: { status: 400, body: { error: 'Invalid URL.', errorId: 'invalidUrl' } } };
-      }
-      const model = typeof input.model === 'string' ? input.model.trim().toLowerCase() : '';
-      if (model && !['laya', 'kev-0.8b'].includes(model)) {
-        return { err: { status: 400, body: { error: 'Invalid model.', errorId: 'invalidModel' } } };
-      }
-      return { ok: { url: parsed.origin, timeoutMs, model } };
-    };
-    if (p === '/api/admin/decision-settings/test' && req.method === 'POST') {
-      const v = validateDecision(b);
-      if (v.err) return json(v.err.body, v.err.status);
-      if (v.ok.url.includes('unreachable') || v.ok.url.includes(':9999')) {
-        return json({ error: 'Not ready.', errorId: 'notReady' }, 502);
-      }
-      return json({ ok: true, message: 'Decision service is ready. No inference was run.', messageId: 'ready' });
-    }
-    if (req.method === 'GET') return json(state.a83cDecision);
-    if (req.method === 'DELETE' || (req.method === 'PUT' && b.reset === true)) {
-      state.a83cDecision = { url: 'http://127.0.0.1:8040', timeoutMs: 1500, source: 'deployment' };
-      return json(state.a83cDecision);
-    }
-    if (req.method === 'PUT') {
-      const v = validateDecision(b);
-      if (v.err) return json(v.err.body, v.err.status);
-      state.a83cDecision = { url: v.ok.url, timeoutMs: v.ok.timeoutMs, ...(v.ok.model ? { model: v.ok.model } : {}), source: 'admin' };
-      return json(state.a83cDecision);
     }
   }
   if (p === '/api/qa-a83c' && req.method === 'POST') {
