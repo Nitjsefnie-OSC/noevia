@@ -23,7 +23,7 @@ const WEB_ROOT = path.resolve(__dirname, '..');
 const ROOM_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const PASS_RE = /^\s*(PASS|ok)\b/;
 const FAIL_RE = /^\s*(FAIL|not ok)\b/;
-const DIAG_RE = /^\s*FAIL|Error/;
+const DIAG_RE = /^\s*(FAIL\b|not ok\b)|Error/;
 
 // Heaviest rooms start first when running side by side so the longest room does not stick out at the tail.
 const HEAVY_ORDER = [
@@ -71,8 +71,18 @@ function parseArgs(argv, env = process.env) {
     if (!restOnly && a.startsWith('--jobs=')) { jobs = parsePositiveInt(a.slice(7), '--jobs', 1, 12); continue; }
     if (!restOnly && a === '--timeout') { timeoutS = parsePositiveInt(argv[++i], '--timeout', 5, 3600); continue; }
     if (!restOnly && a.startsWith('--timeout=')) { timeoutS = parsePositiveInt(a.slice(10), '--timeout', 5, 3600); continue; }
-    if (!restOnly && a === '--qa-dir') { qaDir = path.resolve(argv[++i] || ''); continue; }
-    if (!restOnly && a.startsWith('--qa-dir=')) { qaDir = path.resolve(a.slice(9)); continue; }
+    if (!restOnly && a === '--qa-dir') {
+      const val = argv[++i];
+      if (!val || val.startsWith('-')) throw new Error('--qa-dir requires a directory path');
+      qaDir = path.resolve(val);
+      continue;
+    }
+    if (!restOnly && a.startsWith('--qa-dir=')) {
+      const val = a.slice(9);
+      if (!val) throw new Error('--qa-dir requires a directory path');
+      qaDir = path.resolve(val);
+      continue;
+    }
     if (!restOnly && a === '--keep-shots') { keepShots = true; continue; }
     if (!restOnly && (a === '-h' || a === '--help')) {
       return { help: true, jobs, timeoutS, qaDir, keepShots, rooms: [] };
@@ -129,7 +139,7 @@ async function runRooms(opts) {
     for (const b of heldBlocks) { try { b.release(); } catch { /* ignore */ } }
     heldBlocks.clear();
     if (!keepShots) {
-      try { fs.rmSync(workRoot, { recursive: true, force: true }); } catch { /* ignore */ }
+      try { fs.rmSync(workRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch { /* ignore */ }
     }
   };
 
@@ -172,20 +182,40 @@ async function runRooms(opts) {
         QA_SHOTS: shotsDir,
         QA_SCREENSHOTS: shotsDir,
         QA_SCREENSHOT: shotsDir,
+        QA_OUT: shotsDir,
         TMPDIR: tmpDir,
       },
     });
     if (child.pid) livePids.add(child.pid);
 
-    let output = '';
-    const append = (chunk) => {
-      output += String(chunk);
-      if (output.length > 500000) {
-        output = `${output.slice(0, 150000)}\n[...truncated...]\n${output.slice(-250000)}`;
-      }
+    // Count PASS/FAIL and diagnostics incrementally as chunks stream in so noisy output can never
+    // drop a FAIL / not ok line via buffer truncation.
+    let passCount = 0;
+    let failCount = 0;
+    const diags = [];
+    const processLine = (line) => {
+      if (PASS_RE.test(line)) passCount++;
+      if (FAIL_RE.test(line)) failCount++;
+      if (diags.length < 8 && DIAG_RE.test(line)) diags.push(line.slice(0, 240));
     };
-    child.stdout.on('data', append);
-    child.stderr.on('data', append);
+    const makeLineAccumulator = () => {
+      let partial = '';
+      return {
+        push(chunk) {
+          const text = partial + String(chunk);
+          const parts = text.split('\n');
+          partial = parts.pop();
+          for (const line of parts) processLine(line);
+        },
+        flush() {
+          if (partial) { processLine(partial); partial = ''; }
+        },
+      };
+    };
+    const outAcc = makeLineAccumulator();
+    const errAcc = makeLineAccumulator();
+    child.stdout.on('data', (c) => outAcc.push(c));
+    child.stderr.on('data', (c) => errAcc.push(c));
 
     let timedOut = false;
     let settled = false;
@@ -199,12 +229,15 @@ async function runRooms(opts) {
       settled = true;
       clearTimeout(timer);
       reapGroup(child.pid);
+      outAcc.flush();
+      errAcc.flush();
       if (child.pid) livePids.delete(child.pid);
       try { block.release(); } catch { /* ignore */ }
       heldBlocks.delete(block);
 
       const durationS = (Date.now() - t0) / 1000;
-      const { pass, fail, diags } = countOutput(output);
+      const pass = passCount;
+      const fail = failCount;
       let rc;
       if (timedOut) rc = 124;
       else if (signal) rc = 128;
@@ -218,13 +251,13 @@ async function runRooms(opts) {
       if (!ok && rc === 0) rc = 1;
 
       if (ok && !keepShots) {
-        try { fs.rmSync(roomDir, { recursive: true, force: true }); } catch { /* ignore */ }
+        try { fs.rmSync(roomDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch { /* ignore */ }
       }
       resolve({ room, rc, pass, fail, ok, timedOut, durationS, diags });
     };
 
     child.on('error', (err) => {
-      append(`\nError: spawn failed: ${err.message}\n`);
+      errAcc.push(`\nError: spawn failed: ${err.message}\n`);
       finish(1, null);
     });
     child.on('close', finish);
@@ -260,6 +293,7 @@ async function runRooms(opts) {
   const failedRooms = results.filter((r) => !r.ok);
   const allAccounted = results.length === rooms.length;
 
+  if (keepShots) log(`PAGE_ROOMS_SHOTS dir=${workRoot}`);
   log(`rooms ${results.length}`);
   log(
     `PAGE_ROOMS_TOTAL rooms=${results.length}/${rooms.length} pass=${totalPass} fail=${totalFail} ` +

@@ -24,6 +24,7 @@ test('parseArgs validates flags, defaults, and room names', () => {
   assert.equal(p.timeoutS, 120);
   assert.deepEqual(p.rooms, ['v2-code-tab', 'v2-waiting']);
   assert.throws(() => parseArgs(['--jobs=0', 'v2-a'], {}), /PAGE_ROOMS_JOBS|--jobs/);
+  assert.throws(() => parseArgs(['--qa-dir'], {}), /--qa-dir requires/);
   assert.throws(() => parseArgs(['../escape'], {}), /invalid room name/);
 });
 
@@ -36,7 +37,7 @@ test('countOutput counts PASS/ok and FAIL/not ok lines like release checks', () 
   const c = countOutput('PASS: one\n  ok 2 - two\nFAIL: bad\n  not ok 3 - worse\nplain\n');
   assert.equal(c.pass, 2);
   assert.equal(c.fail, 2);
-  assert.equal(c.diags.length, 1);
+  assert.equal(c.diags.length, 2);
 });
 
 test('runs rooms side by side with distinct QA_PORT values and faster than serial', async () => {
@@ -63,7 +64,6 @@ setTimeout(() => {
     assert.equal(parallel.ok, true);
     assert.equal(parallel.totalPass, 8);
     assert.equal(parallel.totalFail, 0);
-    assert.ok(parallel.totalDurationS < 0.85, `expected parallel <0.85s, got ${parallel.totalDurationS}s`);
 
     const ports = fs.readFileSync(portFile, 'utf8').trim().split('\n');
     assert.equal(ports.length, 4);
@@ -86,6 +86,10 @@ setTimeout(() => {
     assert.equal(serial.ok, true);
     assert.equal(serial.totalPass, 8);
     assert.ok(serial.totalDurationS >= 0.9, `expected serial >=0.9s, got ${serial.totalDurationS}s`);
+    assert.ok(
+      parallel.totalDurationS < serial.totalDurationS * 0.75,
+      `expected parallel (${parallel.totalDurationS.toFixed(2)}s) < 75% of serial (${serial.totalDurationS.toFixed(2)}s)`
+    );
   } finally {
     fs.rmSync(qaDir, { recursive: true, force: true });
     fs.rmSync(portFile, { force: true });
@@ -107,6 +111,27 @@ test('catches planted FAIL line even if script exits 0, and catches 0-PASS scrip
     const rEmpty = spawnSync(process.execPath, [RUNNER, '--jobs=2', '--qa-dir', qaDir, 'v2-good', 'v2-empty'], { encoding: 'utf8' });
     assert.equal(rEmpty.status, 1, `expected exit 1 on 0-pass room, stdout=${rEmpty.stdout}`);
     assert.match(rEmpty.stdout, /v2-empty rc=1 pass 0 fail 0/);
+  } finally {
+    fs.rmSync(qaDir, { recursive: true, force: true });
+  }
+});
+
+test('catches FAIL line buried in >600 KB of noisy output on exit 0', () => {
+  const qaDir = makeTempQa({
+    'v2-noisy': `
+const pad = 'x'.repeat(200) + '\\n';
+for (let i = 0; i < 1500; i++) process.stdout.write(pad);
+console.log('PASS: before');
+console.log('FAIL: buried middle failure');
+for (let i = 0; i < 1600; i++) process.stdout.write(pad);
+process.exitCode = 0;
+`,
+  });
+  try {
+    const r = spawnSync(process.execPath, [RUNNER, '--jobs=1', '--qa-dir', qaDir, 'v2-noisy'], { encoding: 'utf8' });
+    assert.equal(r.status, 1, `expected exit 1 on buried FAIL, stdout=${r.stdout}`);
+    assert.match(r.stdout, /v2-noisy rc=1 pass 1 fail 1/);
+    assert.match(r.stdout, /FAIL: buried middle failure/);
   } finally {
     fs.rmSync(qaDir, { recursive: true, force: true });
   }
