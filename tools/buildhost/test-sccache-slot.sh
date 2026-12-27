@@ -109,8 +109,19 @@ out2=$(bash "$WRAP" --cache-dir "$TMP/cache" --max-size 2M --target-root "$TMP/t
 ')
 rc2=$?
 set -e
-check "preserves planted failure exit code 101 and still wipes target" \
-  bash -c '[ "$1" = "101" ] && [[ "$2" == *"target_wiped=1 rc=101"* ]] && [ ! -e "$3/targets/slot-1" ]' _ "$rc2" "$out2" "$TMP"
+check "preserves planted failure exit code 101, reuses slot-1 (daemon did not leak lock), and still wipes target" \
+  bash -c '[ "$1" = "101" ] && [[ "$2" == *"slot=slot-1"* ]] && [[ "$2" == *"target_wiped=1 rc=101"* ]] && [ ! -e "$3/targets/slot-1" ]' _ "$rc2" "$out2" "$TMP"
+
+# 2b. A background child process spawned inside "$@" does NOT inherit flock fd 8 (slot-1 stays reusable immediately).
+BG_PID_FILE="$TMP/bg-child.pid"
+out2b=$(bash "$WRAP" --cache-dir "$TMP/cache" --max-size 2M --target-root "$TMP/targets" --lock-dir "$TMP/locks" --slots 1 -- bash -c '
+  sleep 20 >/dev/null 2>&1 </dev/null &
+  echo $! > "'"$BG_PID_FILE"'"
+')
+out2c=$(bash "$WRAP" --cache-dir "$TMP/cache" --max-size 2M --target-root "$TMP/targets" --lock-dir "$TMP/locks" --slots 1 -- true)
+[ -f "$BG_PID_FILE" ] && kill "$(cat "$BG_PID_FILE")" 2>/dev/null || true
+check "background subprocess inside command does not hold slot flock fd 8" \
+  bash -c '[[ "$1" == *"slot=slot-1"* ]] && [[ "$2" == *"slot=slot-1"* ]]' _ "$out2b" "$out2c"
 
 # 3. Size cap enforcement: oversized cache is pruned oldest-first down below cap, keeping newest file.
 python3 - "$TMP/cache" <<'PY'

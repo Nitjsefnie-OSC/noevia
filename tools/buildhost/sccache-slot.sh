@@ -50,13 +50,13 @@ done
 parse_bytes() {
   local raw=$1
   if [[ "$raw" =~ ^([0-9]+)[Gg][Ii]?[Bb]?$ ]]; then
-    echo $(( ${BASH_REMATCH[1]} * 1024 * 1024 * 1024 ))
+    echo $(( 10#${BASH_REMATCH[1]} * 1024 * 1024 * 1024 ))
   elif [[ "$raw" =~ ^([0-9]+)[Mm][Ii]?[Bb]?$ ]]; then
-    echo $(( ${BASH_REMATCH[1]} * 1024 * 1024 ))
+    echo $(( 10#${BASH_REMATCH[1]} * 1024 * 1024 ))
   elif [[ "$raw" =~ ^([0-9]+)[Kk][Ii]?[Bb]?$ ]]; then
-    echo $(( ${BASH_REMATCH[1]} * 1024 ))
+    echo $(( 10#${BASH_REMATCH[1]} * 1024 ))
   elif [[ "$raw" =~ ^([0-9]+)[Bb]?$ ]]; then
-    echo "${BASH_REMATCH[1]}"
+    echo $(( 10#${BASH_REMATCH[1]} ))
   else
     return 1
   fi
@@ -96,7 +96,7 @@ enforce_cache_cap() {
   local target_bytes=$(( cap * 85 / 100 ))
   local pruned
   pruned=$(python3 - "$d" "$target_bytes" <<'PY'
-import os, sys
+import os, stat, sys
 root = os.path.realpath(sys.argv[1])
 target = int(sys.argv[2])
 entries = []
@@ -106,7 +106,7 @@ for base, _, files in os.walk(root):
         p = os.path.join(base, f)
         try:
             st = os.lstat(p)
-            if not os.path.isfile(p) or os.path.islink(p):
+            if not stat.S_ISREG(st.st_mode):
                 continue
             total += st.st_size
             entries.append((st.st_mtime, st.st_size, p))
@@ -132,15 +132,17 @@ PY
   echo "sccache-slot: pruned cache $d (cap=${MAX_SIZE}): removed_files=${pruned%% *} remaining_bytes=${pruned#* }" >&2
 }
 
+SCCACHE_CMD="${SCCACHE_BIN:-sccache}"
+
 read_rust_stats() {
   local out hits misses
-  out=$(sccache --show-stats 2>/dev/null || true)
+  out=$("$SCCACHE_CMD" --show-stats 2>/dev/null || true)
   hits=$(awk '/^Cache hits \(Rust\)/ {print $NF; found=1} END{if(!found) print 0}' <<<"$out")
   misses=$(awk '/^Cache misses \(Rust\)/ {print $NF; found=1} END{if(!found) print 0}' <<<"$out")
   echo "${hits:-0} ${misses:-0}"
 }
 
-mkdir -p "$TARGET_ROOT" "$LOCK_DIR"
+mkdir -p "$TARGET_ROOT" "$LOCK_DIR" || die "failed to create $TARGET_ROOT or $LOCK_DIR"
 
 # Way back: disable sccache and use a unique, freshly wiped target dir cleaned on exit.
 if [ "$DISABLE" = "1" ]; then
@@ -154,11 +156,12 @@ if [ "$DISABLE" = "1" ]; then
   rc=$?
   cleanup_noscc
   trap - EXIT
-  echo "SCCACHE_SLOT_SUMMARY slot=disabled cache_dir=$CACHE_DIR size_mb=0 limit_mb=$MAX_MB rust_hits_delta=0 rust_misses_delta=0 hit_rate=n/a target_wiped=1 rc=$rc"
+  wiped=1; [ -e "$uniq_tgt" ] && wiped=0
+  echo "SCCACHE_SLOT_SUMMARY slot=disabled cache_dir=$CACHE_DIR size_mb=0 limit_mb=$MAX_MB rust_hits_delta=0 rust_misses_delta=0 hit_rate=n/a target_wiped=$wiped rc=$rc"
   exit "$rc"
 fi
 
-mkdir -p "$CACHE_DIR"
+mkdir -p "$CACHE_DIR" || die "failed to create cache dir $CACHE_DIR"
 export SCCACHE_DIR="$CACHE_DIR"
 export SCCACHE_CACHE_SIZE="$MAX_SIZE"
 export CARGO_INCREMENTAL=0
@@ -166,7 +169,7 @@ export CARGO_INCREMENTAL=0
 # Enforce cap under a dedicated prune lock before starting sccache, and start the shared daemon
 # BEFORE acquiring slot flock fd 8 so the daemon never inherits fd 8.
 have_sccache=0
-if command -v sccache >/dev/null 2>&1; then
+if command -v "$SCCACHE_CMD" >/dev/null 2>&1; then
   have_sccache=1
   if command -v flock >/dev/null 2>&1; then
     (
@@ -176,10 +179,10 @@ if command -v sccache >/dev/null 2>&1; then
   else
     enforce_cache_cap "$CACHE_DIR" "$MAX_BYTES"
   fi
-  sccache --start-server >/dev/null 2>&1 || true
-  export RUSTC_WRAPPER="${SCCACHE_BIN:-sccache}"
+  "$SCCACHE_CMD" --start-server >/dev/null 2>&1 || true
+  export RUSTC_WRAPPER="$SCCACHE_CMD"
 else
-  echo "sccache-slot: warning: sccache not found in PATH, running without compiler cache" >&2
+  echo "sccache-slot: warning: $SCCACHE_CMD not found in PATH, running without compiler cache" >&2
   unset RUSTC_WRAPPER || true
 fi
 
@@ -203,12 +206,15 @@ if [ -z "$tgt" ]; then
   tgt=$(mktemp -d "$TARGET_ROOT/scc-fallback-XXXXXX") || die "failed to create fallback target dir"
 fi
 
-# NEVER reuse a Cargo target directory: wipe before start AND on exit.
+# NEVER reuse a Cargo target directory: wipe before start AND on exit, failing closed if wipe fails.
 rm -rf -- "$tgt"
-mkdir -p "$tgt"
+[ ! -e "$tgt" ] || die "failed to wipe target dir $tgt before start"
+mkdir -p "$tgt" || die "failed to create clean target dir $tgt"
 
+wiped=0
 cleanup_slot() {
   rm -rf -- "$tgt"
+  if [ ! -e "$tgt" ]; then wiped=1; else wiped=0; fi
   if [ "$lock_fd_open" = "1" ]; then
     exec 8>&- 2>/dev/null || true
     lock_fd_open=0
@@ -220,10 +226,11 @@ export CARGO_TARGET_DIR="$tgt"
 
 before_hits=0; before_misses=0
 if [ "$have_sccache" = "1" ]; then
-  read -r before_hits before_misses <<<"$(read_rust_stats)"
+  read -r before_hits before_misses <<<"$(read_rust_stats 8>&-)"
 fi
 
-"$@"
+# Close flock fd 8 in the child so neither a restarted sccache daemon nor any test subprocess can hold the slot lock.
+"$@" 8>&-
 rc=$?
 
 # Enforce cap after build as well so cache stays within limit on disk.
@@ -232,15 +239,15 @@ if [ "$have_sccache" = "1" ]; then
     (
       exec 9>"$LOCK_DIR/sccache-cap.lock"
       flock -w 30 9 && enforce_cache_cap "$CACHE_DIR" "$MAX_BYTES"
-    )
+    ) 8>&-
   else
-    enforce_cache_cap "$CACHE_DIR" "$MAX_BYTES"
+    enforce_cache_cap "$CACHE_DIR" "$MAX_BYTES" 8>&-
   fi
 fi
 
 after_hits=0; after_misses=0
 if [ "$have_sccache" = "1" ]; then
-  read -r after_hits after_misses <<<"$(read_rust_stats)"
+  read -r after_hits after_misses <<<"$(read_rust_stats 8>&-)"
 fi
 
 dh=$(( after_hits - before_hits ))
@@ -257,8 +264,6 @@ size_mb=$(( $(dir_bytes "$CACHE_DIR") / 1048576 ))
 
 cleanup_slot
 trap - EXIT
-wiped=1
-[ -e "$tgt" ] && wiped=0
 
 echo "SCCACHE_SLOT_SUMMARY slot=$slot_name cache_dir=$CACHE_DIR size_mb=$size_mb limit_mb=$MAX_MB rust_hits_delta=$dh rust_misses_delta=$dm hit_rate=${hit_rate}% target_wiped=$wiped rc=$rc"
 exit "$rc"
