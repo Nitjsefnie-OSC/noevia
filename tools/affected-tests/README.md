@@ -64,7 +64,7 @@ node tools/affected-tests/select.cjs --base origin/main --mode release
 To bypass narrowing at any time, pass `--mode release` or run the normal full commands directly:
 
 ```bash
-cd web && npm run typecheck && npm run test:client && npm run build && node scripts/run-page-rooms.cjs -- v2-code-tab v2-approval-card v2-novie-home v2-appearance-page
+cd web && npm run typecheck && npm run test:client && npm run build && node qa/run.cjs
 cd core && node --require ./tests/hermetic-network.cjs --test --test-concurrency=1 --test-timeout=120000 server/*.test.cjs server/routes/*.test.cjs server/decision/*.test.cjs tests/server/*.test.cjs
 cd rs && cargo nextest run --workspace --locked
 ```

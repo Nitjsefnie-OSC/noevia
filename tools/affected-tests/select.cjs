@@ -446,10 +446,15 @@ function expandRustReverseDeps(seedPackages, reverseDeps) {
 
 function extractWebSpecifiers(source) {
   const specs = new Set();
-  // ES import/export ... from '...'
-  const fromRe = /\b(?:import|export)\s+(?:type\s+)?(?:[\s\S]*?\s+from\s+)?['"]([^'"]+)['"]/g;
+  // ES import/export ... from '...' (avoid crossing ';' so side-effect imports stay separate)
+  const fromRe = /\b(?:import|export)\s+(?:type\s+)?[^;]*?\s+from\s+['"]([^'"]+)['"]/g;
   let m;
   while ((m = fromRe.exec(source)) !== null) {
+    specs.add(m[1]);
+  }
+  // Side-effect imports: import './foo.css';
+  const sideEffectRe = /\bimport\s+['"]([^'"]+)['"]/g;
+  while ((m = sideEffectRe.exec(source)) !== null) {
     specs.add(m[1]);
   }
   // Dynamic import('...') and require('...')
@@ -609,54 +614,51 @@ function analyzeWeb(repoRoot, webChangedFiles) {
       }
     }
 
-    // BFS transitive reverse imports across web/src/**, stopping at app-wide shell/lazy barriers
-    // so editing one leaf component does not pull in unrelated tests via AppShell/main.tsx.
-    const impactedSrc = new Set();
-    const queue = [];
-    for (const rel of changedSrcFiles) {
-      impactedSrc.add(rel);
-      if (reverseSrc.has(rel)) queue.push(rel);
-    }
-    while (queue.length > 0) {
-      const curr = queue.shift();
-      const importers = reverseSrc.get(curr);
-      if (!importers) continue;
-      for (const imp of importers) {
-        if (WEB_PROPAGATION_BARRIERS.has(imp) && !changedSrcFiles.has(imp)) continue;
-        if (!impactedSrc.has(imp)) {
-          impactedSrc.add(imp);
-          queue.push(imp);
+    // Per-file BFS transitive reverse imports across web/src/**, stopping at app-wide shell/lazy
+    // barriers so editing one leaf component does not pull in unrelated tests via AppShell/main.tsx.
+    const computeImpactedNoExt = (startRel) => {
+      const impacted = new Set([startRel]);
+      const q = reverseSrc.has(startRel) ? [startRel] : [];
+      while (q.length > 0) {
+        const curr = q.shift();
+        const importers = reverseSrc.get(curr);
+        if (!importers) continue;
+        for (const imp of importers) {
+          if (WEB_PROPAGATION_BARRIERS.has(imp) && !changedSrcFiles.has(imp)) continue;
+          if (!impacted.has(imp)) {
+            impacted.add(imp);
+            q.push(imp);
+          }
         }
       }
-    }
-
-    // Collect normalized match tokens for direct changed files + impacted modules
-    const impactedNoExt = new Set();
-    for (const rel of impactedSrc) {
-      impactedNoExt.add(rel);
-      impactedNoExt.add(rel.replace(/\.[^.]+$/, ''));
-      if (/\/index\.[^.]+$/.test(rel)) {
-        impactedNoExt.add(rel.replace(/\/index\.[^.]+$/, ''));
+      const noExt = new Set();
+      for (const rel of impacted) {
+        noExt.add(rel);
+        noExt.add(rel.replace(/\.[^.]+$/, ''));
+        if (/\/index\.[^.]+$/.test(rel)) {
+          noExt.add(rel.replace(/\/index\.[^.]+$/, ''));
+        }
       }
-    }
+      return noExt;
+    };
 
-    const tokenRegexes = [];
-    const seenTokens = new Set();
-    for (const rel of changedSrcFiles) {
+    const buildTokenRegexes = (rel) => {
+      const regexes = [];
+      const seen = new Set();
       const base = path.posix.basename(rel);
       const stem = base.replace(/\.[^.]+$/, '');
-      if (stem.length >= 4 && !seenTokens.has(base)) {
-        // Always match explicit filenames with extension like "flow.ts" or "model-tiers.ts"
-        seenTokens.add(base);
-        tokenRegexes.push(new RegExp(`['"/]${escapeRegExp(base)}['"]`));
+      if (stem.length >= 4 && !seen.has(base)) {
+        seen.add(base);
+        regexes.push(new RegExp(`['"/]${escapeRegExp(base)}['"]`));
       }
-      if (stem.length >= 4 && !GENERIC_TOKENS.has(stem.toLowerCase()) && !seenTokens.has(stem)) {
-        seenTokens.add(stem);
-        tokenRegexes.push(new RegExp(`\\b${escapeRegExp(stem)}\\b`));
+      if (stem.length >= 4 && !GENERIC_TOKENS.has(stem.toLowerCase()) && !seen.has(stem)) {
+        seen.add(stem);
+        regexes.push(new RegExp(`\\b${escapeRegExp(stem)}\\b`));
       }
-    }
+      return regexes;
+    };
 
-    // Also inspect client test helpers for transitive helper -> test mapping (comments stripped)
+    // Inspect client test helpers for transitive helper -> test mapping (comments stripped)
     const clientAbsFiles = walkFiles(clientTestDir, (f) => f.endsWith('.cjs'));
     const helperImporters = new Map(); // helperRel -> Set<fileRel>
     const clientContentMap = new Map();
@@ -683,111 +685,135 @@ function analyzeWeb(repoRoot, webChangedFiles) {
       }
     }
 
-    const matchedHelpers = new Set(changedHelpers);
-    for (const [rel, content] of clientContentMap.entries()) {
-      if (rel.endsWith('.test.cjs')) continue;
-      const refs = extractWebSrcPathRefs(content);
-      let hits = false;
-      for (const r of refs) {
-        const noExt = r.replace(/\.[^.]+$/, '');
-        if (impactedNoExt.has(r) || impactedNoExt.has(noExt)) {
-          hits = true;
-          break;
-        }
-      }
-      if (!hits && changedSrcFiles.size > 0) {
-        for (const rx of tokenRegexes) {
-          if (rx.test(content)) {
-            hits = true;
-            break;
+    const helperTestsCache = new Map();
+    const testsForHelper = (helperRel) => {
+      if (helperTestsCache.has(helperRel)) return helperTestsCache.get(helperRel);
+      const found = new Set();
+      const seenH = new Set([helperRel]);
+      const hq = [helperRel];
+      while (hq.length > 0) {
+        const h = hq.shift();
+        const imps = helperImporters.get(h);
+        if (!imps) continue;
+        for (const imp of imps) {
+          if (imp.endsWith('.test.cjs')) {
+            found.add(imp);
+          } else if (!seenH.has(imp)) {
+            seenH.add(imp);
+            hq.push(imp);
           }
         }
       }
-      if (hits) matchedHelpers.add(rel);
-    }
+      helperTestsCache.set(helperRel, found);
+      return found;
+    };
 
-    // Propagate matched helpers transitively
-    const helperQueue = Array.from(matchedHelpers);
-    const expandedHelpers = new Set(matchedHelpers);
-    while (helperQueue.length > 0) {
-      const h = helperQueue.shift();
-      const imps = helperImporters.get(h);
-      if (!imps) continue;
-      for (const imp of imps) {
-        if (imp.endsWith('.test.cjs')) {
-          directTests.add(imp);
-        } else if (!expandedHelpers.has(imp)) {
-          expandedHelpers.add(imp);
-          helperQueue.push(imp);
-        }
-      }
-    }
-
-    // Match client tests directly by src path ref or non-generic basename token
+    // Pre-parse client file src refs once so per-file matching stays fast
+    const clientRefsMap = new Map();
     for (const [rel, content] of clientContentMap.entries()) {
-      if (!rel.endsWith('.test.cjs')) continue;
-      let matched = false;
-      for (const r of extractWebSrcPathRefs(content)) {
-        const noExt = r.replace(/\.[^.]+$/, '');
-        if (impactedNoExt.has(r) || impactedNoExt.has(noExt)) {
-          matched = true;
-          break;
-        }
-      }
-      if (!matched) {
-        for (const rx of tokenRegexes) {
-          if (rx.test(content)) {
-            matched = true;
-            break;
-          }
-        }
-      }
-      if (matched) directTests.add(rel);
+      clientRefsMap.set(rel, extractWebSrcPathRefs(content));
     }
 
-    // Scan web/qa/v2-*.cjs for changed module tokens / component names / kebab feature tokens
+    // Trace each changed helper independently so an unmatched helper never hides behind a matched one
+    const unmatchedHelpers = [];
+    for (const h of changedHelpers) {
+      const tests = testsForHelper(h);
+      if (tests.size === 0) {
+        unmatchedHelpers.push(h);
+      } else {
+        for (const t of tests) directTests.add(t);
+      }
+    }
+
+    // Pre-read runnable QA rooms once
+    const qaRoomEntries = [];
     if (changedSrcFiles.size > 0) {
-      const qaTokenRes = [];
-      const seenQa = new Set();
-      for (const rel of changedSrcFiles) {
-        const stem = path.posix.basename(rel).replace(/\.[^.]+$/, '');
-        const kebab = stem.replace(/([a-z0-9])([A-Z])/g, '$1-$2').toLowerCase();
-        for (const tok of [stem, kebab]) {
-          if (tok.length >= 4 && !GENERIC_TOKENS.has(tok.toLowerCase()) && !seenQa.has(tok)) {
-            seenQa.add(tok);
-            qaTokenRes.push(new RegExp(`\\b${escapeRegExp(tok)}\\b`, 'i'));
-          }
-        }
-      }
       const qaFiles = walkFiles(qaDir, (f) => /^v2-.+\.cjs$/.test(path.basename(f)));
       for (const abs of qaFiles) {
         const base = path.basename(abs, '.cjs');
         if (skippedQaRooms.has(base)) continue;
-        const content = readTextSafe(abs);
-        const target = `${base}\n${content}`;
-        for (const rx of qaTokenRes) {
-          if (rx.test(target)) {
-            changedPageRooms.add(base);
-            break;
-          }
-        }
+        qaRoomEntries.push({ base, target: `${base}\n${readTextSafe(abs)}` });
       }
     }
 
-    // Escalate if a changed helper or production source file matched nothing at all (fail-safe)
-    if (changedHelpers.size > 0 && directTests.size === 0) {
+    // Trace each changed web source file independently so an unmatched file never hides behind a matched one
+    const unmatchedSrcFiles = [];
+    for (const srcRel of changedSrcFiles) {
+      const impactedNoExt = computeImpactedNoExt(srcRel);
+      const tokenRegexes = buildTokenRegexes(srcRel);
+      let fileMatches = 0;
+
+      for (const [rel, content] of clientContentMap.entries()) {
+        let hits = false;
+        for (const r of clientRefsMap.get(rel)) {
+          const noExt = r.replace(/\.[^.]+$/, '');
+          if (impactedNoExt.has(r) || impactedNoExt.has(noExt)) {
+            hits = true;
+            break;
+          }
+        }
+        if (!hits) {
+          for (const rx of tokenRegexes) {
+            if (rx.test(content)) {
+              hits = true;
+              break;
+            }
+          }
+        }
+        if (!hits) continue;
+        if (rel.endsWith('.test.cjs')) {
+          directTests.add(rel);
+          fileMatches++;
+        } else {
+          const tests = testsForHelper(rel);
+          for (const t of tests) {
+            directTests.add(t);
+            fileMatches++;
+          }
+        }
+      }
+
+      const stem = path.posix.basename(srcRel).replace(/\.[^.]+$/, '');
+      const kebab = stem.replace(/([a-z0-9])([A-Z])/g, '$1-$2').toLowerCase();
+      const qaTokenRes = [];
+      const seenQa = new Set();
+      for (const tok of [stem, kebab]) {
+        if (tok.length >= 4 && !GENERIC_TOKENS.has(tok.toLowerCase()) && !seenQa.has(tok)) {
+          seenQa.add(tok);
+          qaTokenRes.push(new RegExp(`\\b${escapeRegExp(tok)}\\b`, 'i'));
+        }
+      }
+      if (qaTokenRes.length > 0) {
+        for (const entry of qaRoomEntries) {
+          for (const rx of qaTokenRes) {
+            if (rx.test(entry.target)) {
+              changedPageRooms.add(entry.base);
+              fileMatches++;
+              break;
+            }
+          }
+        }
+      }
+
+      if (fileMatches === 0) {
+        unmatchedSrcFiles.push(srcRel);
+      }
+    }
+
+    // Escalate if ANY individual changed helper or production source file matched nothing (fail-safe)
+    if (unmatchedHelpers.length > 0) {
       needClientFull = true;
       result.escalationReasons.push({
         code: 'web_helper_unmatched',
-        detail: `Changed web test helper had no traced test importers: ${Array.from(changedHelpers).join(', ')}`,
+        detail: `Changed web test helper had no traced test importers: ${unmatchedHelpers.join(', ')}`,
       });
     }
-    if (changedSrcFiles.size > 0 && directTests.size === 0 && changedPageRooms.size === 0) {
+    if (unmatchedSrcFiles.length > 0) {
       needClientFull = true;
       needBaseRooms = true;
       result.escalationReasons.push({
         code: 'web_source_unmatched',
-        detail: `Changed web source had no traced tests/rooms; escalating to full web suite: ${Array.from(changedSrcFiles).join(', ')}`,
+        detail: `Changed web source had no traced tests/rooms; escalating to full web suite: ${unmatchedSrcFiles.join(', ')}`,
       });
     }
   }
@@ -924,43 +950,50 @@ function analyzeCore(repoRoot, coreChangedFiles) {
       }
     }
 
-    // BFS transitive reverse require importers, stopping at core app entry barriers
-    // so editing one module does not pull in unrelated tests via index.cjs.
-    const impacted = new Set();
-    const queue = [];
-    for (const rel of changedSources) {
-      impacted.add(rel);
-      if (reverse.has(rel)) queue.push(rel);
-      // Sibling <module>.test.cjs convention
-      const sibling = rel.replace(/\.cjs$/, '.test.cjs');
-      if (allRelSet.has(sibling)) selectedTests.add(sibling);
-    }
-    while (queue.length > 0) {
-      const curr = queue.shift();
-      const imps = reverse.get(curr);
-      if (!imps) continue;
-      for (const imp of imps) {
-        if (isCoreServerTest(imp)) {
-          selectedTests.add(imp);
-          continue;
-        }
-        if (CORE_PROPAGATION_BARRIERS.has(imp) && !changedSources.has(imp)) continue;
-        if (!impacted.has(imp)) {
-          impacted.add(imp);
-          queue.push(imp);
-          const sibling = imp.replace(/\.cjs$/, '.test.cjs');
-          if (allRelSet.has(sibling)) selectedTests.add(sibling);
+    // Per-file BFS transitive reverse require importers, stopping at core app entry barriers
+    // so editing one module does not pull in unrelated tests via index.cjs, while ensuring an
+    // unmatched module never hides behind a matched one in a multi-file diff.
+    const unmatchedSources = [];
+    for (const srcRel of changedSources) {
+      const impacted = new Set([srcRel]);
+      const queue = reverse.has(srcRel) ? [srcRel] : [];
+      const fileTests = new Set();
+      const directSibling = srcRel.replace(/\.cjs$/, '.test.cjs');
+      if (allRelSet.has(directSibling)) fileTests.add(directSibling);
+
+      while (queue.length > 0) {
+        const curr = queue.shift();
+        const imps = reverse.get(curr);
+        if (!imps) continue;
+        for (const imp of imps) {
+          if (isCoreServerTest(imp)) {
+            fileTests.add(imp);
+            continue;
+          }
+          if (CORE_PROPAGATION_BARRIERS.has(imp) && !changedSources.has(imp)) continue;
+          if (!impacted.has(imp)) {
+            impacted.add(imp);
+            queue.push(imp);
+            const sibling = imp.replace(/\.cjs$/, '.test.cjs');
+            if (allRelSet.has(sibling)) fileTests.add(sibling);
+          }
         }
       }
-    }
-  }
 
-  if (!needServerFull && changedSources.size > 0 && selectedTests.size === 0) {
-    needServerFull = true;
-    result.escalationReasons.push({
-      code: 'core_source_unmatched',
-      detail: `Changed core source had no traced tests; escalating to full core:server: ${Array.from(changedSources).join(', ')}`,
-    });
+      if (fileTests.size === 0) {
+        unmatchedSources.push(srcRel);
+      } else {
+        for (const t of fileTests) selectedTests.add(t);
+      }
+    }
+
+    if (unmatchedSources.length > 0) {
+      needServerFull = true;
+      result.escalationReasons.push({
+        code: 'core_source_unmatched',
+        detail: `Changed core source had no traced tests; escalating to full core:server: ${unmatchedSources.join(', ')}`,
+      });
+    }
   }
 
   if (selectedTests.size > SERVER_TEST_ESCALATION_THRESHOLD) {
@@ -988,7 +1021,7 @@ function buildCommands(selection) {
   if (selection.fullRun) {
     cmds.push('cd web && npm run typecheck');
     cmds.push('cd web && npm run test:client');
-    cmds.push(`cd web && npm run build && node scripts/run-page-rooms.cjs -- ${BASE_PAGE_ROOMS.join(' ')}`);
+    cmds.push('cd web && npm run build && node qa/run.cjs');
     cmds.push('cd core && node --require ./tests/hermetic-network.cjs --test --test-concurrency=1 --test-timeout=120000 server/*.test.cjs server/routes/*.test.cjs server/decision/*.test.cjs tests/server/*.test.cjs');
     cmds.push('cd rs && cargo nextest run --workspace --locked');
     for (const svc of selection.services) {
@@ -1007,7 +1040,7 @@ function buildCommands(selection) {
     cmds.push(`cd web && node --require ./tests/hermetic-network.cjs --test --test-timeout=120000 ${rel.join(' ')}`);
   }
   if (selection.web.pageRooms.length > 0) {
-    cmds.push(`cd web && npm run build && node scripts/run-page-rooms.cjs -- ${selection.web.pageRooms.join(' ')}`);
+    cmds.push(`cd web && npm run build && node qa/run.cjs ${selection.web.pageRooms.join(' ')}`);
   }
 
   if (selection.core.serverFull) {

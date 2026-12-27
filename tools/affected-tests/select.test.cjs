@@ -431,3 +431,51 @@ test('skip.txt non-room QA helpers (v2-stub-server) are never emitted as runnabl
 test('CLI rejects missing option values with exit code 2', () => {
   assert.throws(() => execFileSync(process.execPath, [SELECT_CLI, '--base'], { stdio: 'pipe' }), (err) => err.status === 2);
 });
+
+test('generated QA commands use node qa/run.cjs (full suite on fullRun, targeted rooms otherwise)', () => {
+  const full = selectAffectedTests({ repoRoot: REPO_ROOT, mode: 'release', files: ['web/src/v2/components/QrCode.tsx'] });
+  assert.equal(full.fullRun, true);
+  assert.ok(full.commands.includes('cd web && npm run build && node qa/run.cjs'), `expected full qa/run.cjs in ${JSON.stringify(full.commands)}`);
+
+  const targeted = selectAffectedTests({ repoRoot: REPO_ROOT, mode: 'working', files: ['web/qa/v2-code-tab.cjs'] });
+  assert.equal(targeted.fullRun, false);
+  assert.ok(targeted.commands.includes('cd web && npm run build && node qa/run.cjs v2-code-tab'), `expected targeted qa/run.cjs in ${JSON.stringify(targeted.commands)}`);
+});
+
+test('multi-file diff still escalates when an unmatched source file is paired with a matched one', () => {
+  const corePair = selectAffectedTests({
+    repoRoot: REPO_ROOT,
+    mode: 'working',
+    files: ['core/server/chat-export.cjs', 'core/server/dav-settings.cjs'],
+  });
+  assert.equal(corePair.core.serverFull, true, 'unmatched core source must escalate even alongside a matched module');
+
+  const dir = makeTempFixture({
+    'web/src/v2/surfaces/matched.ts': 'export const ok = 1;\n',
+    'web/src/v2/surfaces/orphan-style.css': '.x { color: red; }\n',
+    'web/src/v2/surfaces/orphan.tsx': "import './orphan-style.css';\nimport { ok } from './matched';\nexport const X = () => ok;\n",
+    'web/tests/client/matched.test.cjs': "const ref = 'src/v2/surfaces/matched.ts';\n",
+  });
+  try {
+    // orphan-style.css side-effect import must be traced to orphan.tsx even when followed by a `from '...'` import,
+    // and because orphan.tsx has no test, pairing orphan-style.css with matched.ts must escalate to clientFull.
+    const webPair = selectAffectedTests({
+      repoRoot: dir,
+      mode: 'working',
+      files: ['web/src/v2/surfaces/matched.ts', 'web/src/v2/surfaces/orphan-style.css'],
+    });
+    assert.equal(webPair.web.clientFull, true, 'unmatched web source must escalate even alongside a matched file');
+
+    // Now add a test referencing orphan.tsx and verify side-effect CSS import traces directly to that test!
+    fs.writeFileSync(path.join(dir, 'web/tests/client/orphan.test.cjs'), "const ref = 'src/v2/surfaces/orphan.tsx';\n");
+    const cssTrace = selectAffectedTests({
+      repoRoot: dir,
+      mode: 'working',
+      files: ['web/src/v2/surfaces/orphan-style.css'],
+    });
+    assert.equal(cssTrace.web.clientFull, false);
+    assert.deepEqual(cssTrace.web.clientTests, ['web/tests/client/orphan.test.cjs']);
+  } finally {
+    cleanup(dir);
+  }
+});
