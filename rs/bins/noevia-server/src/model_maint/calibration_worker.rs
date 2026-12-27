@@ -7221,10 +7221,10 @@ mod tests {
             );
         }
         let job = w.job();
-        let load_step = job
-            .get("steps")
-            .as_arr()
-            .unwrap()
+        let JValue::Arr(steps) = job.get("steps") else {
+            panic!("steps")
+        };
+        let load_step = steps
             .iter()
             .find(|s| s.get("kind").as_str() == Some("load"))
             .expect("load step recorded");
