@@ -1353,4 +1353,6 @@ export const NB_NO_ENGINE: Record<EngineKey, string> = {
   "engine.get.partsIncomplete": "{name} ble ikke satt opp fordi en av delene ikke ble ferdig.",
   "engine.get.helperDownloaded": "{name} er ferdig nedlastet. Det er en hjelpefil, ikke en frittstående chatmodell.",
   "ai.dl.pollStopped": "Kunne ikke lese nedlastinger. Logg inn som administrator og last siden på nytt for å sjekke igjen.",
+  "engine.get.downloadedOnly": "{name} er ferdig nedlastet.",
+  "engine.get.setUpCheckFailed": "{name} er ferdig nedlastet, men serveren kunne ikke sjekkes akkurat nå. Det sjekkes på nytt ved neste oppdatering.",
 };

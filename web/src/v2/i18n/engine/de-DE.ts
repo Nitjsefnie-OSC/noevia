@@ -1353,4 +1353,6 @@ export const DE_DE_ENGINE: Record<EngineKey, string> = {
   "engine.get.partsIncomplete": "{name} wurde nicht eingerichtet, weil ein Teil davon nicht fertig geworden ist.",
   "engine.get.helperDownloaded": "{name} ist heruntergeladen. Es ist eine Hilfsdatei, kein eigenständiges Chat-Modell.",
   "ai.dl.pollStopped": "Downloads konnten nicht gelesen werden. Melde dich als Administrator an und lade die Seite neu.",
+  "engine.get.downloadedOnly": "{name} wurde fertig heruntergeladen.",
+  "engine.get.setUpCheckFailed": "{name} wurde heruntergeladen, aber der Server konnte gerade nicht geprüft werden. Bei der nächsten Aktualisierung wird erneut geprüft.",
 };

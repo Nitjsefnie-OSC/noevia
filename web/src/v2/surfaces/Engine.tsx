@@ -35,9 +35,9 @@ import { AiSurface } from './Ai';
 import { useNavFacts } from '../shell/nav-facts';
 import { surfaceVisible } from '../lib/unfinished-model';
 import { SessionContext } from '../data/session';
-import { cancelDownloadJob, HandTunedError, fetchDownloadJobs, fetchUnregistered, type DownloadJob } from '../data/engine-api';
+import { cancelDownloadJob, HandTunedError, fetchDownloadJobs, type DownloadJob } from '../data/engine-api';
 import { downloadErrorKey } from '../data/download-errors';
-import { createWatchTracker, planDownloadActions, setUpMessageKey, setUpOnceForJobs } from '../data/download-setup';
+import { createDownloadWatcher, reconcileDownloads } from '../data/download-setup';
 import { DOWNLOADS_CHANGED, fetchTuneQueue, notifyDownloadsChanged, startQueuedTune } from '../data/model-catalog';
 import { useMayTune } from '../data/tune-guard';
 import { compactCount, usageGrid } from '../data/usage-grid';
@@ -344,38 +344,14 @@ function RealDownloads({ onFinished, refreshKey = 0 }: { onFinished?: () => void
     window.addEventListener(DOWNLOADS_CHANGED, reload);
     return () => window.removeEventListener(DOWNLOADS_CHANGED, reload);
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
-  // Shared setup planner/cache (download-setup.ts): once per finished download group (all parts done, never for helper files),
-  // sharing the settled result with DownloadsTray so both always agree.
-  const tracker = useRef(createWatchTracker());
+  // Shared server-driven reconciler (download-setup.ts), identical to DownloadsTray.
+  const watcher = useRef(createDownloadWatcher());
   useEffect(() => {
     if (!jobs) return;
-    const runSetUp = (jobIds: string[], primaryFilename: string, watched: boolean) => {
-      const name = primaryFilename.split('/').pop() ?? primaryFilename;
-      void setUpOnceForJobs(jobIds, primaryFilename).then((r) => {
-        if (!watched && (r === 'existsReady' || r === 'exists')) return;
-        const msg = setUpMessageKey(r);
-        setSetUp({ ok: msg.ok, text: t(msg.key, { name }) });
-        notifyDownloadsChanged(); notifyModelsChanged(); onFinished?.();
-      });
-    };
-    const plan = planDownloadActions(jobs, tracker.current);
-    for (const action of plan.actions) {
-      if (action.kind === 'setup') {
-        runSetUp(action.jobIds, action.primaryFilename, action.watched);
-      } else if (action.kind === 'incompleteParts') {
-        setSetUp({ ok: false, text: t('engine.get.partsIncomplete', { name: action.displayName }) });
-      } else if (action.kind === 'helper') {
-        setSetUp({ ok: true, text: t('engine.get.helperDownloaded', { name: action.displayName }) });
-        notifyDownloadsChanged(); notifyModelsChanged(); onFinished?.();
-      }
-    }
-    if (plan.unwatchedModels.length) {
-      void fetchUnregistered().then((names) => {
-        for (const u of plan.unwatchedModels) {
-          if (names.includes(u.section)) runSetUp(u.jobIds, u.primaryFilename, false);
-        }
-      }).catch(() => undefined);
-    }
+    reconcileDownloads(jobs, watcher.current, {
+      onNotice: (n) => setSetUp({ ok: n.ok, text: t(n.key, { name: n.name }) }),
+      onChanged: () => { notifyDownloadsChanged(); notifyModelsChanged(); onFinished?.(); },
+    });
   }, [jobs]); // eslint-disable-line react-hooks/exhaustive-deps
   if (error && !jobs) return <p role="alert" className="rounded-lg bg-surface px-3 py-4 text-sm text-fg-muted">{error}</p>;
   if (!jobs) return <p className="px-1 py-4 text-sm text-fg-subtle">{t('engine.dl.reading')}</p>;

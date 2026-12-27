@@ -797,6 +797,7 @@ test('Downloads: queueing a new download re-reads the list without remounting it
     const list = d.qa('h2').find((h) => h.textContent === 'Downloads').parentElement;
     assert.match(list.textContent, /Watched-Q4_K_M\.gguf[\s\S]*40%/);
     st.jobs[0] = { ...st.jobs[0], status: 'done', pct: 100 };
+    st.unregistered.push('Watched-Q4_K_M');
     await paste(d, 'owner/model-8B-GGUF:Q8_0');
     await approve(d, 'Q8_0');
     await confirmDownload(d);

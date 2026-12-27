@@ -1353,4 +1353,6 @@ export const FR_FR_ENGINE: Record<EngineKey, string> = {
   "engine.get.partsIncomplete": "{name} n’a pas été configuré car une de ses parties ne s’est pas terminée.",
   "engine.get.helperDownloaded": "{name} est téléchargé. C’est un fichier auxiliaire, pas un modèle de discussion autonome.",
   "ai.dl.pollStopped": "Impossible de lire les téléchargements. Connectez-vous en administrateur puis rechargez pour réessayer.",
+  "engine.get.downloadedOnly": "{name} a fini de se télécharger.",
+  "engine.get.setUpCheckFailed": "{name} a fini de se télécharger, mais le serveur n’a pas pu être vérifié pour le moment. Une nouvelle vérification aura lieu à la prochaine mise à jour.",
 };

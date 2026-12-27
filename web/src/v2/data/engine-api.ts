@@ -46,10 +46,14 @@ async function callEngineRoute(path: string, init?: RequestInit): Promise<Record
   return v;
 }
 
-/** `bytes` is the job's total size and `done` what is on disk so far, both as the model service counts them (null: it did not say).
- *  `kind` is an optional server-reported file kind (e.g. 'chat', 'drafter', 'projector', 'control', 'imatrix'). */
-export interface DownloadJob { id: string; repo: string; filename: string; status: string; error: string | null; pct: number; speedH: string; etaH: string; bytes: number | null; done: number | null; kind?: string | null }
+/** `bytes` is the job's total size and `done` what is on disk so far, both as the model service counts them (null: it did not say). */
+export interface DownloadJob {
+  id: string; repo: string; filename: string; status: string; error: string | null;
+  pct: number; speedH: string; etaH: string; bytes: number | null; done: number | null;
+  startedAt?: number | null; completedAt?: number | null;
+}
 const byteCount = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : null);
+const tsCount = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : null);
 
 export async function fetchDownloadJobs(): Promise<DownloadJob[]> {
   const v = await readJson('/api/model-manager/downloads');
@@ -59,7 +63,7 @@ export async function fetchDownloadJobs(): Promise<DownloadJob[]> {
     error: typeof j.error === 'string' ? j.error : null, pct: typeof j.pct === 'number' ? j.pct : 0,
     speedH: typeof j.speedH === 'string' ? j.speedH : '', etaH: typeof j.etaH === 'string' ? j.etaH : '',
     bytes: byteCount(j.bytes) || null, done: byteCount(j.downloaded),
-    kind: typeof j.kind === 'string' && j.kind.trim() ? j.kind.trim() : null,
+    startedAt: tsCount(j.startedAt), completedAt: tsCount(j.completedAt),
   })).filter((j) => j.id);
 }
 

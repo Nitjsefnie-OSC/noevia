@@ -96,6 +96,7 @@ function makeFixture({
   jobsError = false,
   queue = [],
   unregistered = [],
+  sectionsHandler,
   safeDefaultsHandler,
   reloadStatus = 200,
   installed = [{ name: 'synth-chat-8b', sizeGB: 5, loaded: false, servable: true, chatCapable: true, kind: 'chat', labels: [], maxContext: 8192, suggested: false }],
@@ -110,6 +111,7 @@ function makeFixture({
     if (p === '/api/providers/status') return { providers: [] };
     if (p === '/api/models/machines') return { machines: [{ id: 'modelhost', engineHost: true, roles: ['engine'], name: 'MODELHOST', address: 'http://198.51.100.10:18000', services: [] }], services: [], health: { machines: { modelhost: 'up' } } };
     if (p === '/api/models/installed') return installed;
+    if (p === '/api/models/delete' && method === 'POST') return { rolesCleared: [], fileDeleted: true };
     if (p === '/api/models/auto-roles' || p === '/api/auto-roles') return { roles: { fast: 'synth-chat-8b', smart: 'synth-chat-8b' } };
     if (p === '/api/models/inference-budget') return budget ?? json({ error: 'no' }, 404);
     if (p === '/api/models/hardware') return hardware ?? json({ error: 'no' }, 404);
@@ -122,7 +124,7 @@ function makeFixture({
     if (p === '/api/model-manager/downloads' && method === 'GET') return jobsError ? json({ error: 'down' }, 502) : { jobs };
     if (p === '/api/model-manager/downloads' && method === 'POST') return { queued: [body?.path ?? body?.filename ?? 'x'] };
     if (/^\/api\/model-manager\/downloads\/[^/]+\/cancel$/.test(p)) return { ok: true };
-    if (p === '/api/model-manager/sections' && method === 'GET') return { revision: 'r0', unregistered };
+    if (p === '/api/model-manager/sections' && method === 'GET') return sectionsHandler ? sectionsHandler() : { revision: 'r0', unregistered };
     let m;
     if ((m = /^\/api\/model-manager\/sections\/([^/]+)\/safe-defaults$/.exec(p)) && method === 'POST') {
       const name = decodeURIComponent(m[1]);
@@ -346,6 +348,7 @@ test('req 4 (tray): finished download runs safe-defaults even with autotune queu
   let jobs = [{ id: 'j1', repo: 'community-lab/Whisper-Tiny-GGUF', filename: 'Whisper-Tiny-Q4_K_M.gguf', status: 'downloading', pct: 40, bytes: 0.45e9, downloaded: 0.18e9, error: null }];
   let jobsError = false;
   let reloadStatus = 409;
+  const unregistered = [];
   const setups = [];
   let modelEvents = 0;
 
@@ -356,6 +359,7 @@ test('req 4 (tray): finished download runs safe-defaults even with autotune queu
       jobs,
       jobsError,
       queue: [], // Real server has /api/models/autotune/queue (array, NOT 404 null!).
+      unregistered,
       reloadStatus,
       onSafeDefaults: (name) => setups.push(name),
     })(rel, method, body),
@@ -375,8 +379,9 @@ test('req 4 (tray): finished download runs safe-defaults even with autotune queu
     assert.match(textOf(d.q('[data-tray-poll-error]')), /Connection lost/);
     assert.ok(d.q('[data-tray-job="j1"] [data-tray-cancel]'), 'Cancel stays available while connection is lost');
 
-    // Connection returns and download finishes; presets/reload returns 409 (a model is loaded).
+    // Connection returns and download finishes; server lists it in unregistered; presets/reload returns 409 (a model is loaded).
     jobsError = false;
+    unregistered.push('Whisper-Tiny-Q4_K_M');
     jobs = [{ id: 'j1', repo: 'community-lab/Whisper-Tiny-GGUF', filename: 'Whisper-Tiny-Q4_K_M.gguf', status: 'done', pct: 100, bytes: 0.45e9, downloaded: 0.45e9, error: null }];
     await d.act(async () => { notifyDownloadsChanged(); });
     await d.waitFor(() => setups.includes('Whisper-Tiny-Q4_K_M') && d.q('[data-tray-setup]'), { what: 'safe-defaults ran and surfaced 409 afterUnload notice' });
@@ -451,14 +456,16 @@ test('req 4 (pickers): newly finished model immediately appears in useChatModels
 
 test('fix 1 (probe 1): Tray + Engine RealDownloads watching the same finished download POST safe-defaults ONCE and never show contradictory ready/afterUnload banners', async () => {
   let jobs = [{ id: 'j-dual', repo: 'bartowski/Llama-4-8B-GGUF', filename: 'Llama-4-8B-Q4_K_M.gguf', status: 'downloading', pct: 50, bytes: 5e9, downloaded: 2.5e9, error: null }];
+  const unregistered = [];
+  let sectionsCalls = 0;
   let safeDefaultsCalls = 0;
   let reloadCalls = 0;
   const handler = (rel, method, body) => {
     const p = rel.split('?')[0];
     if (p === '/api/model-manager/downloads' && method === 'GET') return { jobs };
+    if (p === '/api/model-manager/sections' && method === 'GET') { sectionsCalls += 1; return { revision: 'r0', unregistered }; }
     if (/^\/api\/model-manager\/sections\/[^/]+\/safe-defaults$/.test(p) && method === 'POST') {
       safeDefaultsCalls += 1;
-      // Second call would return 409 on a real server, which previously triggered a bogus "is ready to use".
       return safeDefaultsCalls === 1 ? { ok: true, section: 'Llama-4-8B-Q4_K_M' } : json({ error: 'already exists' }, 409);
     }
     if (p === '/api/models/presets/reload' && method === 'POST') {
@@ -477,16 +484,21 @@ test('fix 1 (probe 1): Tray + Engine RealDownloads watching the same finished do
       d.React.createElement(DownloadsTray)));
     await d.waitFor(() => d.q('[data-downloads-tray]') && d.text().includes('Llama-4-8B-Q4_K_M.gguf'), { what: 'both watchers mounted and watching j-dual' });
 
-    // Download finishes; wake DownloadsTray first, let setupInFlight settle completely, then wake RealDownloads sequentially.
+    // Download finishes; server lists it in unregistered; both watchers reconcile on the same window.
+    unregistered.push('Llama-4-8B-Q4_K_M');
     jobs = [{ id: 'j-dual', repo: 'bartowski/Llama-4-8B-GGUF', filename: 'Llama-4-8B-Q4_K_M.gguf', status: 'done', pct: 100, bytes: 5e9, downloaded: 5e9, error: null }];
     await d.act(async () => { notifyDownloadsChanged(); });
     await d.waitFor(() => d.q('[data-tray-setup]'), { what: 'tray setup notice' });
     await d.settle(200);
-    // Second watcher calls setUpOnceForJobs AFTER the first promise already settled (setupInFlight is empty).
-    const { setUpOnceForJobs } = await d.ssr('/src/v2/data/download-setup.ts');
-    const secondResult = await setUpOnceForJobs(['j-dual'], 'Llama-4-8B-Q4_K_M.gguf');
-    assert.equal(secondResult, 'afterUnload', 'second watcher receives the cached afterUnload result, never exists');
+    // A second late watcher reconciling AFTER the first settled gets the cached afterUnload notice with ZERO extra requests.
+    const { createDownloadWatcher, reconcileDownloads } = await d.ssr('/src/v2/data/download-setup.ts');
+    const lateNotices = [];
+    reconcileDownloads(jobs, createDownloadWatcher(), { onNotice: (n) => lateNotices.push(n), onChanged: () => {} });
+    await d.settle(60);
+    assert.equal(lateNotices.length, 1);
+    assert.equal(lateNotices[0].key, 'engine.get.setUpLater', 'late watcher gets cached afterUnload notice, never exists');
 
+    assert.equal(sectionsCalls, 1, 'GET sections must run once across both watchers');
     assert.equal(safeDefaultsCalls, 1, 'safe-defaults must be POSTed exactly once across both watchers');
     assert.equal(reloadCalls, 1, 'presets/reload must be POSTed exactly once');
     assert.match(textOf(d.q('[data-tray-setup]')), /shows in the list after the loaded models are unloaded/);
@@ -516,11 +528,12 @@ test('fix 2 (probe 2): multi-part sharded model waits until ALL parts are done, 
     { id: 'sh1', repo: 'bartowski/Big-70B-GGUF', filename: 'Big-70B-Q4_K_M-00001-of-00002.gguf', status: 'downloading', pct: 80, bytes: 20e9, downloaded: 16e9, error: null },
     { id: 'sh2', repo: 'bartowski/Big-70B-GGUF', filename: 'Big-70B-Q4_K_M-00002-of-00002.gguf', status: 'downloading', pct: 30, bytes: 20e9, downloaded: 6e9, error: null },
   ];
+  const unregistered = [];
   const setups = [];
   await withDom(server, {
     role: 'admin',
     hash: '#/chat',
-    handler: (rel, method, body) => makeFixture({ jobs, onSafeDefaults: (n) => setups.push(n) })(rel, method, body),
+    handler: (rel, method, body) => makeFixture({ jobs, unregistered, onSafeDefaults: (n) => setups.push(n) })(rel, method, body),
   }, async (d) => {
     const { DownloadsTray } = await d.ssr('/src/v2/components/DownloadsTray.tsx');
     const { notifyDownloadsChanged } = await d.ssr('/src/v2/data/model-catalog.ts');
@@ -537,7 +550,8 @@ test('fix 2 (probe 2): multi-part sharded model waits until ALL parts are done, 
     await d.settle(150);
     assert.deepEqual(setups, [], 'no setup while part 2 is still downloading');
 
-    // Part 2 finishes -> sets up ONCE under Big-70B-Q4_K_M, notice names part 1.
+    // Part 2 finishes and server lists Big-70B-Q4_K_M in unregistered -> sets up ONCE, notice names part 1.
+    unregistered.push('Big-70B-Q4_K_M');
     jobs = [
       jobs[0],
       { ...jobs[1], status: 'done', pct: 100, downloaded: 20e9 },
@@ -580,8 +594,8 @@ test('fix 2 (probe 2): multi-part sharded model waits until ALL parts are done, 
   });
 });
 
-test('fix 3 (probe 3): helper files (drafters, projectors, steering/control vectors, imatrix) never trigger setup; server kind beats filename; plain helper notice shown', async () => {
-  const { classifyDownloadFile, isModelFile } = await server.ssrLoadModule('/src/v2/data/hf-paste.ts');
+test('fix 3 (probe 3 + round-2 probe 4): server-aligned helper name rule (no-mtp/no-draft negated, 2 GiB cap on draft/mtp/eagle, mmproj always companion); non-unregistered helper never sets up', async () => {
+  const { isAlwaysCompanion, isHelperDownloadName, isModelFile } = await server.ssrLoadModule('/src/v2/data/hf-paste.ts');
   for (const helper of [
     'mmproj-F16.gguf',
     'Qwen4-35B-A3B-DFlash2-tap1-Q8_0.gguf',
@@ -592,21 +606,26 @@ test('fix 3 (probe 3): helper files (drafters, projectors, steering/control vect
     'honest-steering-vector-Q8_0.gguf',
     'model-imatrix.gguf',
   ]) {
-    assert.equal(classifyDownloadFile(helper), 'helper', `${helper} must classify as helper`);
-    assert.equal(isModelFile(helper), false, `${helper} must not trigger model setup`);
+    assert.equal(isHelperDownloadName(helper, 1e9), true, `${helper} must match helper name rule`);
+    assert.equal(isModelFile(helper, 1e9), false, `${helper} is not a standalone model`);
   }
-  // Server `kind` takes precedence over filename in both directions.
-  assert.equal(classifyDownloadFile('Plain-Name-Q8_0.gguf', 'drafter'), 'helper', 'server kind=drafter beats plain name');
-  assert.equal(classifyDownloadFile('Eagle-Chat-7B-Q4_K_M.gguf', 'chat'), 'model', 'server kind=chat beats name containing eagle');
-  assert.equal(isModelFile('Qwen3-8B-Q4_K_M.gguf'), true);
+  assert.equal(isAlwaysCompanion('mmproj-BF16.gguf'), true);
+  assert.equal(isAlwaysCompanion('model-imatrix.gguf'), true);
+  // Real chat models negated (no-mtp / no-draft) or > 2 GiB (Eagle / MTP / Draft) MUST NOT be misclassified as helpers.
+  assert.equal(isHelperDownloadName('Qwen3.5-35B-A3B-no-mtp-Q4_K_M.gguf', null), false);
+  assert.equal(isHelperDownloadName('GLM-4.7-no_draft-Q4_K_M.gguf', null), false);
+  assert.equal(isHelperDownloadName('RWKV-5-Eagle-7B-Q4_K_M.gguf', 4.5e9), false);
+  assert.equal(isHelperDownloadName('Qwen3-80B-A3B-MTP-Q4_K_M.gguf', 45e9), false);
+  assert.equal(isHelperDownloadName('Draft-Writer-7B-Q4_K_M.gguf', 4.5e9), false);
+  assert.equal(isModelFile('Qwen3-8B-Q4_K_M.gguf', 5e9), true);
 
-  // DOM check: finishing a DFlash2 drafter sends ZERO safe-defaults and shows plain helper notice (never "ready to use").
+  // DOM check: finishing a DFlash2 drafter (server omits from unregistered) sends ZERO safe-defaults and shows plain helper notice.
   const setups = [];
   let jobs = [{ id: 'h1', repo: 'owner/drafter', filename: 'Qwen4-35B-A3B-DFlash2-tap1-Q8_0.gguf', status: 'downloading', pct: 50, bytes: 1e9, downloaded: 0.5e9, error: null }];
   await withDom(server, {
     role: 'admin',
     hash: '#/chat',
-    handler: (rel, method, body) => makeFixture({ jobs, onSafeDefaults: (n) => setups.push(n) })(rel, method, body),
+    handler: (rel, method, body) => makeFixture({ jobs, unregistered: [], onSafeDefaults: (n) => setups.push(n) })(rel, method, body),
   }, async (d) => {
     const { DownloadsTray } = await d.ssr('/src/v2/components/DownloadsTray.tsx');
     const { notifyDownloadsChanged } = await d.ssr('/src/v2/data/model-catalog.ts');
@@ -728,3 +747,272 @@ test('fix 7: 401/403 stops polling without saying "Still checking downloads…",
   });
 });
 
+
+// ---------- Fix round 2: server-driven unregistered setup + all 6 Round-2 probes turned round ----------
+
+test('round 2 (probe 1): single-file old failure/cancel never blocks a good retry or says "one of its parts did not finish"; old done + new cancel stays quiet', async () => {
+  const setups = [];
+  const unregistered = [];
+  let jobs = [
+    { id: 'old-fail', repo: 'bartowski/Llama-4-8B-GGUF', filename: 'Llama-4-8B-Q4_K_M.gguf', status: 'error', pct: 20, bytes: 5e9, downloaded: 1e9, error: 'ReadTimeout', startedAt: 100, completedAt: 105 },
+    { id: 'retry-ok', repo: 'bartowski/Llama-4-8B-GGUF', filename: 'Llama-4-8B-Q4_K_M.gguf', status: 'downloading', pct: 60, bytes: 5e9, downloaded: 3e9, error: null, startedAt: 200, completedAt: null },
+  ];
+  await withDom(server, {
+    role: 'admin',
+    hash: '#/chat',
+    handler: (rel, method, body) => makeFixture({ jobs, unregistered, onSafeDefaults: (n) => setups.push(n) })(rel, method, body),
+  }, async (d) => {
+    const { DownloadsTray } = await d.ssr('/src/v2/components/DownloadsTray.tsx');
+    const { notifyDownloadsChanged } = await d.ssr('/src/v2/data/model-catalog.ts');
+    await d.mount(d.React.createElement(DownloadsTray));
+    await d.waitFor(() => d.q('[data-downloads-tray]'), { what: 'tray' });
+    await d.click(d.q('[data-tray-toggle]'));
+
+    unregistered.push('Llama-4-8B-Q4_K_M');
+    jobs = [
+      jobs[0],
+      { ...jobs[1], status: 'done', pct: 100, downloaded: 5e9, completedAt: 210 },
+    ];
+    await d.act(async () => { notifyDownloadsChanged(); });
+    await d.waitFor(() => setups.length === 1 && d.q('[data-tray-setup]'), { what: 'retry sets up cleanly' });
+    assert.deepEqual(setups, ['Llama-4-8B-Q4_K_M']);
+    assert.match(textOf(d.q('[data-tray-setup]')), /Llama-4-8B-Q4_K_M\.gguf finished downloading and is ready to use/);
+    assert.doesNotMatch(d.text(), /one of its parts did not finish/);
+  });
+
+  // Also works without timestamps, even when old-fail is placed AFTER retry-ok in the array, AND old-done + new-cancel never claims incomplete parts.
+  const setupsNoTs = [];
+  await withDom(server, {
+    role: 'admin',
+    hash: '#/chat',
+    handler: makeFixture({ unregistered: ['NoTs-Q4_K_M'], onSafeDefaults: (n) => setupsNoTs.push(n) }),
+  }, async (d) => {
+    const { createDownloadWatcher, reconcileDownloads } = await d.ssr('/src/v2/data/download-setup.ts');
+    const w = createDownloadWatcher();
+    const notices = [];
+    reconcileDownloads([
+      { id: 'r-ok', repo: 'a/b', filename: 'NoTs-Q4_K_M.gguf', status: 'done', pct: 100, speedH: '', etaH: '', bytes: 4e9, done: 4e9, error: null },
+      { id: 'r-old', repo: 'a/b', filename: 'NoTs-Q4_K_M.gguf', status: 'error', pct: 10, speedH: '', etaH: '', bytes: 4e9, done: 0.4e9, error: 'err' },
+    ], w, { onNotice: (n) => notices.push(n), onChanged: () => {} });
+    await d.waitFor(() => setupsNoTs.length === 1 && notices.length === 1, { what: 'done beats error even without timestamps' });
+    assert.equal(notices[0].key, 'engine.get.setUpReady');
+
+    // Old done + watched new cancel on a single-file model -> 0 setup, NO "parts did not finish".
+    const notices2 = [];
+    reconcileDownloads([
+      { id: 's-old', repo: 'a/b', filename: 'Single-Q4_K_M.gguf', status: 'done', pct: 100, speedH: '', etaH: '', bytes: 4e9, done: 4e9, error: null, completedAt: 100 },
+      { id: 's-new', repo: 'a/b', filename: 'Single-Q4_K_M.gguf', status: 'downloading', pct: 20, speedH: '', etaH: '', bytes: 4e9, done: 0.8e9, error: null, startedAt: 200 },
+    ], w, { onNotice: (n) => notices2.push(n), onChanged: () => {} });
+    reconcileDownloads([
+      { id: 's-old', repo: 'a/b', filename: 'Single-Q4_K_M.gguf', status: 'done', pct: 100, speedH: '', etaH: '', bytes: 4e9, done: 4e9, error: null, completedAt: 100 },
+      { id: 's-new', repo: 'a/b', filename: 'Single-Q4_K_M.gguf', status: 'canceled', pct: 20, speedH: '', etaH: '', bytes: 4e9, done: 0.8e9, error: null, startedAt: 200, completedAt: 205 },
+    ], w, { onNotice: (n) => notices2.push(n), onChanged: () => {} });
+    await d.settle(80);
+    assert.deepEqual(notices2, [], 'single-file cancel after old done must never claim incomplete parts');
+  });
+});
+
+test('round 2 (probe 2): multi-part shard 2 fails, then shard 2 retry succeeds -> sets up ONCE under part 1', async () => {
+  const setups = [];
+  const unregistered = [];
+  let jobs = [
+    { id: 'sh-1', repo: 'bartowski/Big-70B-GGUF', filename: 'Big-70B-Q4_K_M-00001-of-00002.gguf', status: 'done', pct: 100, bytes: 20e9, downloaded: 20e9, error: null, completedAt: 100 },
+    { id: 'sh-2-fail', repo: 'bartowski/Big-70B-GGUF', filename: 'Big-70B-Q4_K_M-00002-of-00002.gguf', status: 'downloading', pct: 20, bytes: 20e9, downloaded: 4e9, error: null, startedAt: 105 },
+  ];
+  await withDom(server, {
+    role: 'admin',
+    hash: '#/chat',
+    handler: (rel, method, body) => makeFixture({ jobs, unregistered, onSafeDefaults: (n) => setups.push(n) })(rel, method, body),
+  }, async (d) => {
+    const { DownloadsTray } = await d.ssr('/src/v2/components/DownloadsTray.tsx');
+    const { notifyDownloadsChanged } = await d.ssr('/src/v2/data/model-catalog.ts');
+    await d.mount(d.React.createElement(DownloadsTray));
+    await d.waitFor(() => d.q('[data-downloads-tray]'), { what: 'tray' });
+    await d.click(d.q('[data-tray-toggle]'));
+
+    // Shard 2 fails -> no setup, shows incomplete parts notice.
+    jobs = [
+      jobs[0],
+      { ...jobs[1], status: 'error', error: 'RemoteProtocolError', completedAt: 110 },
+    ];
+    await d.act(async () => { notifyDownloadsChanged(); });
+    await d.waitFor(() => d.q('[data-tray-setup]'), { what: 'incomplete parts notice' });
+    assert.deepEqual(setups, []);
+    assert.match(textOf(d.q('[data-tray-setup]')), /one of its parts did not finish/);
+
+    // User retries shard 2 -> downloading, then done; old sh-2-fail stays in /downloads!
+    jobs = [
+      ...jobs,
+      { id: 'sh-2-ok', repo: 'bartowski/Big-70B-GGUF', filename: 'Big-70B-Q4_K_M-00002-of-00002.gguf', status: 'downloading', pct: 50, bytes: 20e9, downloaded: 10e9, error: null, startedAt: 200 },
+    ];
+    await d.act(async () => { notifyDownloadsChanged(); });
+    await d.settle(80);
+    unregistered.push('Big-70B-Q4_K_M');
+    jobs = [
+      jobs[0],
+      jobs[1],
+      { ...jobs[2], status: 'done', pct: 100, downloaded: 20e9, completedAt: 220 },
+    ];
+    await d.act(async () => { notifyDownloadsChanged(); });
+    await d.waitFor(() => setups.length === 1, { what: 'shard 2 retry unblocks setup' });
+    assert.deepEqual(setups, ['Big-70B-Q4_K_M']);
+    assert.match(textOf(d.q('[data-tray-setup]')), /Big-70B-Q4_K_M-00001-of-00002\.gguf finished downloading and is ready to use/);
+  });
+});
+
+test('round 2 (probe 3): remove model + re-download (even reusing job id) forgets dealt-with entry and sets up again', async () => {
+  const setups = [];
+  let unregistered = [];
+  let jobs = [{ id: 'j-reuse', repo: 'bartowski/Llama-4-8B-GGUF', filename: 'Llama-4-8B-Q4_K_M.gguf', status: 'downloading', pct: 50, bytes: 5e9, downloaded: 2.5e9, error: null }];
+  await withDom(server, {
+    role: 'admin',
+    hash: '#/chat',
+    handler: (rel, method, body) => makeFixture({ jobs, unregistered, onSafeDefaults: (n) => setups.push(n) })(rel, method, body),
+  }, async (d) => {
+    const { DownloadsTray } = await d.ssr('/src/v2/components/DownloadsTray.tsx');
+    const { notifyDownloadsChanged } = await d.ssr('/src/v2/data/model-catalog.ts');
+    const { deleteModel } = await d.ssr('/src/v2/data/engine-admin.ts');
+    await d.mount(d.React.createElement(DownloadsTray));
+    await d.waitFor(() => d.q('[data-downloads-tray]'), { what: 'tray' });
+    await d.click(d.q('[data-tray-toggle]'));
+
+    // First download finishes -> sets up once.
+    unregistered = ['Llama-4-8B-Q4_K_M'];
+    jobs = [{ ...jobs[0], status: 'done', pct: 100, downloaded: 5e9 }];
+    await d.act(async () => { notifyDownloadsChanged(); });
+    await d.waitFor(() => setups.length === 1, { what: 'first setup' });
+
+    // Remove the model via deleteModel -> forgets dealt-with attempt for Llama-4-8B-Q4_K_M.
+    await deleteModel({ name: 'Llama-4-8B-Q4_K_M', sizeGB: 5, loaded: false, servable: true, chatCapable: true, kind: 'chat', labels: [], maxContext: 8192, suggested: false }, 'normal', undefined, true);
+
+    // Re-download with the SAME job id -> sets up a second time!
+    jobs = [{ ...jobs[0], status: 'downloading', pct: 30, downloaded: 1.5e9 }];
+    await d.act(async () => { notifyDownloadsChanged(); });
+    await d.settle(60);
+    jobs = [{ ...jobs[0], status: 'done', pct: 100, downloaded: 5e9 }];
+    await d.act(async () => { notifyDownloadsChanged(); });
+    await d.waitFor(() => setups.length === 2, { what: 're-download with reused id sets up again' });
+    assert.deepEqual(setups, ['Llama-4-8B-Q4_K_M', 'Llama-4-8B-Q4_K_M']);
+
+    // Also: deleteModel alone allows a fast re-download that is already done on next poll to set up again!
+    await deleteModel({ name: 'Llama-4-8B-Q4_K_M', sizeGB: 5, loaded: false, servable: true, chatCapable: true, kind: 'chat', labels: [], maxContext: 8192, suggested: false }, 'normal', undefined, true);
+    jobs = [{ ...jobs[0], status: 'done', pct: 100, downloaded: 5e9 }];
+    await d.act(async () => { notifyDownloadsChanged(); });
+    await d.waitFor(() => setups.length === 3, { what: 'deleteModel alone clears handled memory' });
+  });
+});
+
+test('round 2 (probe 4): server unregistered sets up real models named no-mtp/Eagle/MTP/Draft; non-unregistered never guesses ready unless installed', async () => {
+  const setups = [];
+  const unregistered = ['Qwen3.5-35B-A3B-no-mtp-Q4_K_M', 'RWKV-5-Eagle-7B-Q4_K_M', 'mmproj-BF16'];
+  const installed = [
+    { name: 'Already-Installed-Q4_K_M', sizeGB: 5, loaded: false, servable: true, chatCapable: true, kind: 'chat', labels: [], maxContext: 8192, suggested: false },
+  ];
+  await withDom(server, {
+    role: 'admin',
+    hash: '#/chat',
+    handler: makeFixture({ unregistered, installed, onSafeDefaults: (n) => setups.push(n) }),
+  }, async (d) => {
+    const { createDownloadWatcher, reconcileDownloads } = await d.ssr('/src/v2/data/download-setup.ts');
+    const w = createDownloadWatcher();
+    const notices = [];
+    const job = (id, filename, status, bytes) => ({ id, repo: 'org/repo', filename, status, pct: status === 'done' ? 100 : 50, speedH: '', etaH: '', bytes, done: bytes, error: null });
+
+    // Start watching 5 files: 2 real chat models (in unregistered), 1 mmproj (must stay companion), 1 already-installed, 1 plain non-unregistered non-installed.
+    const running = [
+      job('m1', 'Qwen3.5-35B-A3B-no-mtp-Q4_K_M.gguf', 'downloading', 20e9),
+      job('m2', 'RWKV-5-Eagle-7B-Q4_K_M.gguf', 'downloading', 4.5e9),
+      job('m3', 'mmproj-BF16.gguf', 'downloading', 0.8e9),
+      job('m4', 'Already-Installed-Q4_K_M.gguf', 'downloading', 5e9),
+      job('m5', 'Unknown-Not-Listed-Q4_K_M.gguf', 'downloading', 5e9),
+    ];
+    reconcileDownloads(running, w, { onNotice: (n) => notices.push(n), onChanged: () => {} });
+    reconcileDownloads(running.map((j) => ({ ...j, status: 'done', pct: 100 })), w, { onNotice: (n) => notices.push(n), onChanged: () => {} });
+
+    await d.waitFor(() => notices.length === 5, { what: 'all 5 notices delivered' });
+    assert.deepEqual(setups.sort(), ['Qwen3.5-35B-A3B-no-mtp-Q4_K_M', 'RWKV-5-Eagle-7B-Q4_K_M'], 'real models in unregistered set up; mmproj & non-unregistered never set up');
+    const byName = Object.fromEntries(notices.map((n) => [n.name, n.key]));
+    assert.equal(byName['Qwen3.5-35B-A3B-no-mtp-Q4_K_M.gguf'], 'engine.get.setUpReady');
+    assert.equal(byName['RWKV-5-Eagle-7B-Q4_K_M.gguf'], 'engine.get.setUpReady');
+    assert.equal(byName['mmproj-BF16.gguf'], 'engine.get.helperDownloaded', 'mmproj always stays a helper');
+    assert.equal(byName['Already-Installed-Q4_K_M.gguf'], 'engine.get.setUpReady', 'confirmed in installed list -> ready to use');
+    assert.equal(byName['Unknown-Not-Listed-Q4_K_M.gguf'], 'engine.get.downloadedOnly', 'not in unregistered and not in installed -> plain downloaded, NEVER ready on a guess');
+  });
+});
+
+test('round 2 (probe 5): reload with part 1 aged out of /downloads uses server unregistered to decide setup', async () => {
+  // Case A: part 1 is on disk so server lists section in unregistered -> sets up once when part 2 finishes.
+  const setupsA = [];
+  let jobsA = [{ id: 'sh-2', repo: 'bartowski/Big-70B-GGUF', filename: 'Big-70B-Q4_K_M-00002-of-00002.gguf', status: 'downloading', pct: 80, bytes: 20e9, downloaded: 16e9, error: null }];
+  await withDom(server, {
+    role: 'admin',
+    hash: '#/chat',
+    handler: (rel, method, body) => makeFixture({ jobs: jobsA, unregistered: ['Big-70B-Q4_K_M'], onSafeDefaults: (n) => setupsA.push(n) })(rel, method, body),
+  }, async (d) => {
+    const { DownloadsTray } = await d.ssr('/src/v2/components/DownloadsTray.tsx');
+    const { notifyDownloadsChanged } = await d.ssr('/src/v2/data/model-catalog.ts');
+    await d.mount(d.React.createElement(DownloadsTray));
+    await d.waitFor(() => d.q('[data-downloads-tray]'), { what: 'tray' });
+    await d.click(d.q('[data-tray-toggle]'));
+
+    jobsA = [{ ...jobsA[0], status: 'done', pct: 100, downloaded: 20e9 }];
+    await d.act(async () => { notifyDownloadsChanged(); });
+    await d.waitFor(() => setupsA.length === 1 && d.q('[data-tray-setup]'), { what: 'part 2 finishes and sets up via unregistered' });
+    assert.deepEqual(setupsA, ['Big-70B-Q4_K_M']);
+    assert.match(textOf(d.q('[data-tray-setup]')), /finished downloading and is ready to use/);
+  });
+
+  // Case B: part 1 is NOT on disk so server omits section from unregistered -> 0 setup, plain downloaded notice (never ready).
+  const setupsB = [];
+  let jobsB = [{ id: 'sh-2', repo: 'bartowski/Big-70B-GGUF', filename: 'Big-70B-Q4_K_M-00002-of-00002.gguf', status: 'downloading', pct: 80, bytes: 20e9, downloaded: 16e9, error: null }];
+  await withDom(server, {
+    role: 'admin',
+    hash: '#/chat',
+    handler: (rel, method, body) => makeFixture({ jobs: jobsB, unregistered: [], onSafeDefaults: (n) => setupsB.push(n) })(rel, method, body),
+  }, async (d) => {
+    const { DownloadsTray } = await d.ssr('/src/v2/components/DownloadsTray.tsx');
+    const { notifyDownloadsChanged } = await d.ssr('/src/v2/data/model-catalog.ts');
+    await d.mount(d.React.createElement(DownloadsTray));
+    await d.waitFor(() => d.q('[data-downloads-tray]'), { what: 'tray' });
+    await d.click(d.q('[data-tray-toggle]'));
+
+    jobsB = [{ ...jobsB[0], status: 'done', pct: 100, downloaded: 20e9 }];
+    await d.act(async () => { notifyDownloadsChanged(); });
+    await d.waitFor(() => d.q('[data-tray-setup]'), { what: 'plain downloaded notice' });
+    assert.deepEqual(setupsB, []);
+    assert.equal(textOf(d.q('[data-tray-setup]')), 'Big-70B-Q4_K_M-00002-of-00002.gguf finished downloading.');
+  });
+});
+
+test('round 2: when GET sections (unregistered) fails once, says it could not be checked, does not mark dealt with, and retries on next change', async () => {
+  const setups = [];
+  let failSections = true;
+  let jobs = [{ id: 'j-unreg', repo: 'bartowski/Retry-Check-GGUF', filename: 'Retry-Check-Q4_K_M.gguf', status: 'downloading', pct: 70, bytes: 4e9, downloaded: 2.8e9, error: null }];
+  await withDom(server, {
+    role: 'admin',
+    hash: '#/chat',
+    handler: (rel, method, body) => makeFixture({
+      jobs,
+      sectionsHandler: () => (failSections ? json({ error: 'busy' }, 503) : { revision: 'r1', unregistered: ['Retry-Check-Q4_K_M'] }),
+      onSafeDefaults: (n) => setups.push(n),
+    })(rel, method, body),
+  }, async (d) => {
+    const { DownloadsTray } = await d.ssr('/src/v2/components/DownloadsTray.tsx');
+    const { notifyDownloadsChanged } = await d.ssr('/src/v2/data/model-catalog.ts');
+    await d.mount(d.React.createElement(DownloadsTray));
+    await d.waitFor(() => d.q('[data-downloads-tray]'), { what: 'tray' });
+    await d.click(d.q('[data-tray-toggle]'));
+
+    // Download finishes while GET /sections fails -> says could not be checked, 0 setup, NOT dealt with.
+    jobs = [{ ...jobs[0], status: 'done', pct: 100, downloaded: 4e9 }];
+    await d.act(async () => { notifyDownloadsChanged(); });
+    await d.waitFor(() => d.q('[data-tray-setup]') && /could not be checked right now/.test(textOf(d.q('[data-tray-setup]'))), { what: 'check failed notice' });
+    assert.deepEqual(setups, []);
+
+    // Next update: GET /sections recovers -> retries automatically and sets up ONCE!
+    failSections = false;
+    await d.act(async () => { notifyDownloadsChanged(); });
+    await d.waitFor(() => setups.length === 1 && /ready to use/.test(textOf(d.q('[data-tray-setup]'))), { what: 'recovered check sets up model' });
+    assert.deepEqual(setups, ['Retry-Check-Q4_K_M']);
+  });
+});

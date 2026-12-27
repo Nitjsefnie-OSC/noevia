@@ -1353,4 +1353,6 @@ export const SV_SE_ENGINE: Record<EngineKey, string> = {
   "engine.get.partsIncomplete": "{name} ställdes inte in eftersom en av delarna inte blev klar.",
   "engine.get.helperDownloaded": "{name} har hämtats klart. Det är en hjälpfil, inte en fristående chattmodell.",
   "ai.dl.pollStopped": "Kunde inte läsa hämtningar. Logga in som administratör och ladda om sidan för att kontrollera igen.",
+  "engine.get.downloadedOnly": "{name} har hämtats klart.",
+  "engine.get.setUpCheckFailed": "{name} har hämtats klart, men servern kunde inte kontrolleras just nu. En ny kontroll görs vid nästa uppdatering.",
 };

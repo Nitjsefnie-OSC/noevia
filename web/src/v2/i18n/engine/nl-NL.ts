@@ -1353,4 +1353,6 @@ export const NL_NL_ENGINE: Record<EngineKey, string> = {
   "engine.get.partsIncomplete": "{name} is niet ingesteld omdat een van de delen niet is afgerond.",
   "engine.get.helperDownloaded": "{name} is gedownload. Het is een hulpbestand, geen zelfstandig chatmodel.",
   "ai.dl.pollStopped": "Kon downloads niet lezen. Meld je aan als beheerder en herlaad de pagina om opnieuw te kijken.",
+  "engine.get.downloadedOnly": "{name} is klaar met downloaden.",
+  "engine.get.setUpCheckFailed": "{name} is klaar met downloaden, maar de server kon nu niet worden gecontroleerd. Bij de volgende update wordt opnieuw gekeken.",
 };

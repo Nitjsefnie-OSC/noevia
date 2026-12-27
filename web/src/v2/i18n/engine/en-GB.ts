@@ -1352,5 +1352,7 @@ export const EN_GB_ENGINE = {
   "engine.get.partsIncomplete": "{name} was not set up because one of its parts did not finish.",
   "engine.get.helperDownloaded": "{name} finished downloading. It is a helper file, not a standalone chat model.",
   "ai.dl.pollStopped": "Could not read downloads. Sign in as an administrator and reload to check again.",
+  "engine.get.downloadedOnly": "{name} finished downloading.",
+  "engine.get.setUpCheckFailed": "{name} finished downloading, but the server could not be checked right now. It will check again on the next update.",
 };
 export type EngineKey = keyof typeof EN_GB_ENGINE;

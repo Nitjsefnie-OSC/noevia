@@ -160,34 +160,40 @@ export function downloadBody(repo: string, c: RepoChoice): Record<string, unknow
   return c.shards ? { repo, shardBase: c.shardBase } : { repo, path: c.path };
 }
 
-/** Server-reported kinds that are auxiliary/helper files and never set up as a standalone chat model. */
-const NON_CHAT_KINDS = new Set([
-  'drafter', 'projector', 'control', 'control-vector', 'control_vector',
-  'imatrix', 'helper', 'mmproj', 'embedding', 'reranker', 'decision', 'system',
-]);
-/** Server-reported kinds that are main models eligible for setup (beats filename heuristics). */
-const MODEL_KINDS = new Set(['chat', 'vision', 'text', 'llm', 'model']);
-/** Token-boundary fallback for helper GGUF names (aligned with shared/model-kind.ts + imatrix & steering vectors). */
-const HELPER_TOKEN = /(?:^|[-_./])(?:mmproj|projector|dflash\d*|dspark\d*|draft|drafter|mtp\d*|eagle\d*|control[-_]?vector|controlvector|steering[-_]?vector|steering|imatrix)(?:$|[-_./])/i;
+/** Size ceiling for drafter/MTP head name matching, matching the server (`HEAD_MAX_BYTES = 2 GiB`). */
+const HEAD_MAX_BYTES = 2 * 1024 * 1024 * 1024;
+const ALWAYS_COMPANION = /mmproj|imatrix/i;
+const VECTOR_OR_PROJECTOR = /(?:^|[-_./])(?:projector|control[-_]?vector|controlvector|steering[-_]?vector|steering)(?:$|[-_./])/i;
+const NEGATED_DRAFT_OR_MTP = /(?:nomtp|no[-_]mtp|nodraft|no[-_]draft)/;
+const DRAFT_OR_MTP_HINT = /-draft[-.]|_draft_|\.draft\.|-mtp[-.]|_mtp_|\.mtp\.|draft[-_]head|mtp[-_]head/;
 
-export type DownloadFileRole = 'model' | 'helper' | 'other';
-
-/** Classify a downloaded file in ONE place used by both DownloadsTray and Engine Downloads:
- *  prefers the server-reported `kind` when present and recognized; falls back to filename patterns only when `kind` is absent. */
-export function classifyDownloadFile(filename: string, kind?: string | null): DownloadFileRole {
-  const name = (filename.split('/').pop() ?? filename).trim();
-  if (!/\.gguf$/i.test(name)) return 'other';
-  const k = typeof kind === 'string' ? kind.trim().toLowerCase() : '';
-  if (k) {
-    if (MODEL_KINDS.has(k)) return 'model';
-    if (NON_CHAT_KINDS.has(k)) return 'helper';
-  }
-  if (/mmproj|imatrix/i.test(name) || HELPER_TOKEN.test(name)) return 'helper';
-  return 'model';
+/** Vision projectors and imatrix files are always companions regardless of size or repository card metadata. */
+export function isAlwaysCompanion(filename: string): boolean {
+  const base = (filename.split('/').pop() ?? filename).trim();
+  return isGguf(base) && ALWAYS_COMPANION.test(base);
 }
 
-/** A finished file that becomes a model (a GGUF that is not a helper/projector/drafter/steering/imatrix file), and the settings section it gets. */
-export const isModelFile = (filename: string, kind?: string | null): boolean => classifyDownloadFile(filename, kind) === 'model';
+/** Server-aligned display rule (mirrors rs/bins/noevia-model-manager/src/sections/mod.rs & model-autoconfig/src/files.rs):
+ *  used ONLY to word a finished non-unregistered file as a helper vs plain download, never to decide setup. */
+export function isHelperDownloadName(filename: string, bytes?: number | null): boolean {
+  const base = (filename.split('/').pop() ?? filename).trim();
+  if (!isGguf(base)) return false;
+  if (ALWAYS_COMPANION.test(base) || VECTOR_OR_PROJECTOR.test(base)) return true;
+  const low = base.toLowerCase();
+  const stem = low.replace(/\.gguf$/i, '');
+  const tokens = stem.split(/[-_./\s]+/).filter(Boolean);
+  if (tokens.some((tok) => /^dflash\d*$/.test(tok)) && tokens.some((tok) => /^tap\d+$/.test(tok))) return true;
+  if (NEGATED_DRAFT_OR_MTP.test(low)) return false;
+  if (bytes != null && bytes > HEAD_MAX_BYTES) return false;
+  if (DRAFT_OR_MTP_HINT.test(low)) return true;
+  const dashParts = stem.replace(/_/g, '-').split('-').filter(Boolean);
+  const first = dashParts[0], last = dashParts[dashParts.length - 1];
+  if (first === 'draft' || last === 'draft' || first === 'mtp' || last === 'mtp') return true;
+  return tokens.some((tok) => tok === 'medusa' || tok === 'drafter' || /^(?:dflash|dspark|eagle)\d*$/.test(tok));
+}
+
+/** A GGUF file that does not look like a helper file, and the settings section it gets. */
+export const isModelFile = (filename: string, bytes?: number | null): boolean => isGguf(filename) && !isHelperDownloadName(filename, bytes);
 export const sectionFor = (filename: string) => (filename.split('/').pop() ?? '').replace(/\.gguf$/i, '').replace(/-\d{5}-of-\d{5}$/, '');
 
 /** Parse `-00001-of-00002.gguf` shard suffix (1-indexed part and total). Null for single-file models. */

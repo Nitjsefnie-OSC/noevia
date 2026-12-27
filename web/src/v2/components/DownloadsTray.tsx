@@ -5,13 +5,12 @@ import { safeLocal } from '../../shared/safe-storage';
 import { Button } from './ui/button';
 import { CornerPanel } from './ui/corner-panel';
 import { Progress } from './ui/progress';
-import { cancelDownloadJob, fetchDownloadJobs, fetchUnregistered, HandTunedError, type DownloadJob } from '../data/engine-api';
+import { cancelDownloadJob, fetchDownloadJobs, HandTunedError, type DownloadJob } from '../data/engine-api';
 import { downloadErrorKey } from '../data/download-errors';
-import { createWatchTracker, planDownloadActions, setUpMessageKey, setUpOnceForJobs } from '../data/download-setup';
+import { createDownloadWatcher, reconcileDownloads } from '../data/download-setup';
 import { useFeature } from '../data/features';
 import { DOWNLOADS_CHANGED, fetchTuneQueue, startQueuedTune, type QueuedTune } from '../data/model-catalog';
 import { useMayTune } from '../data/tune-guard';
-import { sectionFor } from '../data/hf-paste';
 import { usePolled } from '../data/poll';
 import { SessionContext } from '../data/session';
 import { useT } from '../i18n';
@@ -82,52 +81,18 @@ function Tray({ inDialog }: { inDialog: boolean }) {
     return () => window.removeEventListener(DOWNLOADS_CHANGED, reload);
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Coordinate finished downloads through one shared planner/cache (download-setup.ts): once per finished download group (all parts done,
-  // never for helper/projector/drafter/steering/imatrix files), sharing the settled result with Engine's RealDownloads.
-  const tracker = useRef(createWatchTracker());
-  const queueItemsRef = useRef<QueuedTune[] | null>(null);
-  queueItemsRef.current = queueAnswer?.items ?? null;
+  // Coordinate finished downloads through one shared server-driven reconciler (download-setup.ts), identical to Engine's RealDownloads.
+  const watcher = useRef(createDownloadWatcher());
   useEffect(() => {
     if (!jobs) return;
-    const kindOf = (j: DownloadJob) => {
-      const sec = sectionFor(j.filename);
-      const match = queueItemsRef.current?.find((q) => q.file === j.filename || q.model === sec);
-      return match?.card?.kind ?? null;
-    };
-    const runSetUp = (jobIds: string[], primaryFilename: string, watched: boolean) => {
-      const name = primaryFilename.split('/').pop() ?? primaryFilename;
-      void setUpOnceForJobs(jobIds, primaryFilename).then((r) => {
-        if (!watched && (r === 'existsReady' || r === 'exists')) return;
-        const msg = setUpMessageKey(r);
-        setSetUpNote({ ok: msg.ok, text: t(msg.key, { name }) });
-        if (!phone && msg.needsAttention) setOpen(true);
-      }).finally(() => {
-        notifyModelsChanged();
-        readQueue();
-      });
-    };
-    const plan = planDownloadActions(jobs, tracker.current, kindOf);
-    if (plan.watchedFailed && !phone) setOpen(true);
-    for (const action of plan.actions) {
-      if (action.kind === 'setup') {
-        runSetUp(action.jobIds, action.primaryFilename, action.watched);
-      } else if (action.kind === 'incompleteParts') {
-        setSetUpNote({ ok: false, text: t('engine.get.partsIncomplete', { name: action.displayName }) });
-        if (!phone) setOpen(true);
-        readQueue();
-      } else if (action.kind === 'helper') {
-        setSetUpNote({ ok: true, text: t('engine.get.helperDownloaded', { name: action.displayName }) });
-        notifyModelsChanged();
-        readQueue();
-      }
-    }
-    if (plan.unwatchedModels.length) {
-      void fetchUnregistered().then((names) => {
-        for (const u of plan.unwatchedModels) {
-          if (names.includes(u.section)) runSetUp(u.jobIds, u.primaryFilename, false);
-        }
-      }).catch(() => undefined);
-    }
+    reconcileDownloads(jobs, watcher.current, {
+      onNotice: (n) => {
+        setSetUpNote({ ok: n.ok, text: t(n.key, { name: n.name }) });
+        if (!phone && n.needsAttention) setOpen(true);
+      },
+      onChanged: () => { notifyModelsChanged(); readQueue(); },
+      onWatchedFailed: () => { if (!phone) setOpen(true); },
+    });
   }, [jobs]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const hide = (id: string) => { const next = [...hidden, id].slice(-50); setHidden(next); safeLocal.set(HIDDEN_KEY, JSON.stringify(next)); };

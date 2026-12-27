@@ -1353,4 +1353,6 @@ export const ES_ES_ENGINE: Record<EngineKey, string> = {
   "engine.get.partsIncomplete": "{name} no se configuró porque una de sus partes no terminó.",
   "engine.get.helperDownloaded": "{name} terminó de descargarse. Es un archivo auxiliar, no un modelo de chat independiente.",
   "ai.dl.pollStopped": "No se pudieron leer las descargas. Inicia sesión como administrador y recarga para comprobar de nuevo.",
+  "engine.get.downloadedOnly": "{name} terminó de descargarse.",
+  "engine.get.setUpCheckFailed": "{name} terminó de descargarse, pero no se pudo consultar el servidor ahora mismo. Se volverá a comprobar en la próxima actualización.",
 };

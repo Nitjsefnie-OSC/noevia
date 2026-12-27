@@ -3,6 +3,7 @@ import { fetchAssignments } from '../../shared/models/assignments';
 import { mm } from '../../shared/models/mm';
 import { httpErrorMessage, readErrorBody, runDeleteModelFiles } from '../../shared/models/delete-model-sequence';
 import type { InstalledModel } from '../../shared/types';
+import { forgetDownloadSetup } from './download-setup';
 import { t } from '../i18n';
 import '../i18n/engine';
 
@@ -105,8 +106,14 @@ export interface DeleteOutcome {
 
 /** Delete a model the way classic's DeleteModel does for the three confirms v2 offers (normal, missing, system). */
 export async function deleteModel(m: InstalledModel, kind: Exclude<DeleteKind, 'inuse'>, file: ModelFile | undefined, removeSettings: boolean): Promise<DeleteOutcome> {
+  const forgetRemoved = () => {
+    forgetDownloadSetup(m.name);
+    if (file?.modelId) forgetDownloadSetup(file.modelId);
+    for (const s of file?.sections ?? []) forgetDownloadSetup(s);
+  };
   if (kind === 'missing' || kind === 'system') {
     const res = await deleteByName(m.name, kind === 'system' ? { confirmSystem: true } : {});
+    forgetRemoved();
     return { ...res, settingsCleanupFailed: false };
   }
   // Folder-configured models take the model manager's own delete: it also unloads the engine model(s) the file backed and clears
@@ -124,6 +131,7 @@ export async function deleteModel(m: InstalledModel, kind: Exclude<DeleteKind, '
         for (const section of file.sections) rev = (await mm<{ revision: string }>(`sections/${encodeURIComponent(section)}?baseRevision=${rev}`, { method: 'DELETE' })).revision;
       } : undefined,
     );
+    forgetRemoved();
     return { rolesCleared: outcome.rolesCleared, settingsCleanupFailed: !!outcome.error };
   }
   let detail: DeleteByNameResult | undefined;
@@ -131,6 +139,7 @@ export async function deleteModel(m: InstalledModel, kind: Exclude<DeleteKind, '
     detail = await deleteByName(m.name);
     return detail.rolesCleared;
   });
+  forgetRemoved();
   return {
     rolesCleared: outcome.rolesCleared,
     settingsCleanupFailed: !!outcome.error,
