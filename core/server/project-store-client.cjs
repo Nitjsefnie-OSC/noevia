@@ -370,6 +370,14 @@ function createClient({ port, token, fetchImpl = globalThis.fetch, timeoutMs = T
       if (status === 409 && body && body.code === 'CHAT_LISTED') return { deleted: false, swept: false, leftovers: 0, listed: true };
       throw historyFailure(status, body);
     },
+    /** noevia#2977: whether `chat` is deleted for good for `user`, checked by the Rust front under
+     *  `chat-transcripts.lock` (`POST /v1/chat/deleted`). Resolves to a boolean; throws 503
+     *  PROJECTS_BUSY when the lock stays busy or the front does not answer in time. */
+    async chatDeleted(user, chat, { timeoutMs: wait = 2500 } = {}) {
+      const { status, body } = await call('chat/deleted', { user, chat }, wait);
+      if (status === 200 && body && typeof body.deleted === 'boolean') return body.deleted;
+      throw historyFailure(status, body);
+    },
     /** sbstndalton/noevia#2190 round 4: the legacy WebDAV storage setup, saved by the Rust front (the
      *  only writer of storage_connections) only while the account has no row or a local one.
      *  { saved }. Throws the store's failure otherwise. */
@@ -630,6 +638,10 @@ function transcriptsFor(client, user) {
     removeIf: (chat, history, options) => client.historyRemoveIf(user, chat, history, options),
     // sbstndalton/noevia#1071 slice 6: the chat's whole delete (project-store-client chatDelete).
     deleteChat: (chat, options) => client.chatDelete(user, chat, options),
+    // noevia#2977: locked deleted-state check on the Rust front (project-store-client chatDeleted).
+    ...(typeof client?.chatDeleted === 'function'
+      ? { isDeleted: (chat, options) => client.chatDeleted(user, chat, options) }
+      : {}),
   };
 }
 

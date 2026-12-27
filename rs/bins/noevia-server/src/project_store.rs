@@ -64,6 +64,12 @@
 //!   takes back the tombstone and removes nothing (the error below). The attachments project is
 //!   Node's to free (its orphan reaper, once the chat is tombstoned and in no list).
 //!
+//! `POST /v1/chat/deleted { user, chat }`           -> 200 `{ deleted: bool }`
+//!                                                   | 503 `{ error, code: "PROJECTS_BUSY" }`
+//!   Checks whether `chat` is tombstoned for `user` under `chat-transcripts.lock` (waiting at most
+//!   [`CHAT_DELETED_WAIT_MS`], noevia#2977), so callers never observe a transient rolled-back
+//!   tombstone and never treat a busy lock as deleted.
+//!
 //! The provider keys' re-seal (sbstndalton/noevia#2190 round 6, capability `rust-providers-reseal`;
 //! provider_reseal.rs), the Rust front being the only writer of `providers.json` and
 //! `shared-providers.json`: core's secrets rotation asks for one pass per file under its lock, with
@@ -160,6 +166,8 @@ pub const BODY_LIMIT: usize = 2 * store_api::TEXT_LIMIT + 64 * 1024;
 pub const TOKEN_HEADER: &str = "x-noevia-store-token";
 /// The shortest secret accepted (config.rs).
 pub const TOKEN_MIN: usize = 32;
+/// How long `POST /v1/chat/deleted` waits for `chat-transcripts.lock` before returning 503 busy.
+pub const CHAT_DELETED_WAIT_MS: i64 = 500;
 
 #[derive(Clone)]
 pub struct Store {
@@ -507,6 +515,39 @@ async fn handle_chat_delete(store: Store, headers: HeaderMap, raw: Bytes) -> Res
     done.unwrap_or_else(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error"))
 }
 
+fn chat_deleted_op(store: &Store, body: &JValue) -> Response<Body> {
+    let (Some(user), Some(chat)) = (body.get("user").as_str(), body.get("chat").as_str()) else {
+        return error(StatusCode::BAD_REQUEST, "user and chat required");
+    };
+    match transcript::check_deleted(&store.data_dir, user, chat, CHAT_DELETED_WAIT_MS) {
+        Ok(deleted) => reply(StatusCode::OK, &json!({ "deleted": deleted })),
+        Err(TranscriptError::Store(StoreError::Busy)) => {
+            let mut res = store_error(&StoreError::Busy);
+            res.headers_mut()
+                .insert("retry-after", axum::http::HeaderValue::from_static("1"));
+            res
+        }
+        Err(e) => transcript_error(&e),
+    }
+}
+
+async fn handle_chat_deleted(store: Store, headers: HeaderMap, raw: Bytes) -> Response<Body> {
+    if !authorised(&store, &headers) {
+        return error(StatusCode::UNAUTHORIZED, "unauthorised");
+    }
+    let done = tokio::task::spawn_blocking(move || {
+        let Ok(text) = std::str::from_utf8(&raw) else {
+            return error(StatusCode::BAD_REQUEST, "invalid JSON");
+        };
+        match wtf16::parse(text) {
+            Ok(body @ JValue::Obj(_)) => chat_deleted_op(&store, &body),
+            _ => error(StatusCode::BAD_REQUEST, "invalid JSON"),
+        }
+    })
+    .await;
+    done.unwrap_or_else(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error"))
+}
+
 fn move_error(problem: MoveError) -> Response<Body> {
     match problem {
         MoveError::Store(StoreError::Busy) => {
@@ -649,6 +690,10 @@ pub fn router(store: Store) -> Router {
         .route(
             "/v1/chat/delete",
             post(|State(s): State<Store>, h: HeaderMap, b: Bytes| handle_chat_delete(s, h, b)),
+        )
+        .route(
+            "/v1/chat/deleted",
+            post(|State(s): State<Store>, h: HeaderMap, b: Bytes| handle_chat_deleted(s, h, b)),
         )
         .route(
             "/v1/changes/read",

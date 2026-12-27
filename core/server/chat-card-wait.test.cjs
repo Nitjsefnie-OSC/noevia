@@ -214,3 +214,79 @@ test('cardOf: the tool_pending event\'s own fields within the registry\'s caps, 
   assert.equal(cardOf({ id: 'ap-1', name: 'x', args: 'é'.repeat(MAX_CARD_TEXT / 2 + 1) }), null, 'the caps are bytes');
   for (const bad of [null, undefined, 'x', [], { name: 'x' }, { id: '' }, { id: 7 }]) assert.equal(cardOf(bad), null);
 });
+
+test('async withdrawn() is awaited with { fresh: true } in decide() and confirm() and polled without overlap in watch', async (t) => {
+  // decide() awaits async withdrawn({ fresh: true }) returning true -> aborts instead of approving.
+  {
+    const turn = new AbortController(), wait = createCardWait({ turn, watchMs: 60000 }), q = question();
+    const seen = [];
+    const got = wait.decide({
+      ask: q.ask,
+      keep: {
+        position: async () => 2,
+        withdrawn: async (opts) => { seen.push(opts); await later(10); return true; },
+      },
+    });
+    await later();
+    wait.clientLeft();
+    q.answer('approve');
+    assert.equal(await got, 'aborted');
+    assert.equal(turn.signal.aborted, true);
+    assert.deepEqual(seen, [{ fresh: true }]);
+  }
+
+  // confirm() awaits async withdrawn({ fresh: true }) returning true -> returns false and aborts.
+  {
+    const turn = new AbortController(), wait = createCardWait({ turn, watchMs: 60000 }), q = question();
+    let deleted = false;
+    const seen = [];
+    const got = wait.decide({
+      ask: q.ask,
+      keep: {
+        position: async () => 2,
+        withdrawn: async (opts) => { seen.push(opts); await later(5); return deleted; },
+      },
+    });
+    await later();
+    wait.clientLeft();
+    q.answer('approve');
+    assert.equal(await got, 'approve');
+    deleted = true;
+    assert.equal(await wait.confirm(), false);
+    assert.equal(turn.signal.aborted, true);
+    assert.deepEqual(seen, [{ fresh: true }, { fresh: true }]);
+  }
+
+  // watch does not overlap slow async withdrawn() calls and aborts as soon as withdrawn resolves true.
+  {
+    const alive = setInterval(() => {}, 1000);
+    t.after(() => clearInterval(alive));
+    const turn = new AbortController(), wait = createCardWait({ turn, watchMs: 10 }), q = question();
+    let inFlight = 0, maxConcurrent = 0, calls = 0, releaseFirst;
+    const first = new Promise((r) => { releaseFirst = r; });
+    const got = wait.decide({
+      ask: q.ask,
+      keep: {
+        position: async () => 2,
+        withdrawn: async () => {
+          calls += 1;
+          inFlight += 1;
+          maxConcurrent = Math.max(maxConcurrent, inFlight);
+          try {
+            if (calls === 1) { await first; return false; }
+            return true;
+          } finally { inFlight -= 1; }
+        },
+      },
+    });
+    await later();
+    wait.clientLeft();
+    await later(50);
+    assert.equal(calls, 1, 'watch must not overlap slow async withdrawn checks');
+    assert.equal(maxConcurrent, 1);
+    releaseFirst();
+    assert.equal(await got, 'aborted');
+    assert.equal(q.withdrawn, true);
+    assert.equal(maxConcurrent, 1);
+  }
+});

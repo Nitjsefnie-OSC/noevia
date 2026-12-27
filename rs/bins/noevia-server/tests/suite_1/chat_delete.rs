@@ -429,3 +429,134 @@ async fn the_store_op_needs_the_secret_and_binds_the_user() {
     assert_eq!(status, 410);
     assert!(!root.path().join("users").join(gone_user).exists());
 }
+
+async fn store_deleted_call(
+    addr: SocketAddr,
+    token: Option<&str>,
+    body: &str,
+) -> (u16, String, String) {
+    let mut h = vec![("content-type", "application/json"), ("host", "127.0.0.1")];
+    if let Some(t) = token {
+        h.push((TOKEN_HEADER, t));
+    }
+    call(addr, "POST", "/v1/chat/deleted", &h, body).await
+}
+
+#[tokio::test]
+async fn the_chat_deleted_store_op_checks_under_lock_requires_auth_and_isolates_accounts() {
+    let root = tempfile::tempdir().unwrap();
+    let mine = root.path().join("users").join(QA_USER);
+    let theirs = root.path().join("users").join(QA_OTHER);
+    seed(&mine);
+    seed(&theirs);
+    let addr = store_on(root.path()).await;
+
+    let ask_mine = format!(r#"{{"user":"{QA_USER}","chat":"qa-free"}}"#);
+    let ask_theirs = format!(r#"{{"user":"{QA_OTHER}","chat":"qa-free"}}"#);
+
+    // Requires the exact per-start store secret.
+    for token in [None, Some("synthetic-store-token-of-a-previous-start-0000")] {
+        let (status, _, _) = store_deleted_call(addr, token, &ask_mine).await;
+        assert_eq!(status, 401);
+    }
+
+    // Active chat -> deleted: false.
+    let (status, _, body) = store_deleted_call(addr, Some(TOKEN), &ask_mine).await;
+    assert_eq!((status, body.as_str()), (200, r#"{"deleted":false}"#));
+
+    // Delete qa-free in QA_OTHER only -> isolated from QA_USER.
+    let (status, _) = store_call(
+        addr,
+        Some(TOKEN),
+        &format!(r#"{{"user":"{QA_OTHER}","chat":"qa-free","kind":"free"}}"#),
+    )
+    .await;
+    assert_eq!(status, 200);
+    let (status, _, body) = store_deleted_call(addr, Some(TOKEN), &ask_theirs).await;
+    assert_eq!((status, body.as_str()), (200, r#"{"deleted":true}"#));
+    let (status, _, body) = store_deleted_call(addr, Some(TOKEN), &ask_mine).await;
+    assert_eq!(
+        (status, body.as_str()),
+        (200, r#"{"deleted":false}"#),
+        "a chat deleted in another account must not report deleted for this account"
+    );
+
+    // Blocks while chat-transcripts.lock is held and does NOT observe a rolled-back tombstone.
+    let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let lock_dir = mine.clone();
+    let holder = std::thread::spawn(move || {
+        let _held =
+            server_projects::lock::acquire(&lock_dir.join(server_projects::transcript::LOCK_NAME))
+                .unwrap();
+        std::fs::write(lock_dir.join("deleted-chats.json"), r#"["qa-free"]"#).unwrap();
+        locked_tx.send(()).unwrap();
+        release_rx.recv().unwrap();
+        // Rollback before dropping the lock (chat_delete::take_back).
+        std::fs::write(lock_dir.join("deleted-chats.json"), "[]").unwrap();
+    });
+    locked_rx.recv().unwrap();
+    let ask_rollback = ask_mine.clone();
+    let in_flight =
+        tokio::spawn(async move { store_deleted_call(addr, Some(TOKEN), &ask_rollback).await });
+    tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+    assert!(
+        !in_flight.is_finished(),
+        "/v1/chat/deleted must wait on chat-transcripts.lock instead of reading unlocked"
+    );
+    release_tx.send(()).unwrap();
+    holder.join().unwrap();
+    let (status, _, body) = in_flight.await.unwrap();
+    assert_eq!(
+        (status, body.as_str()),
+        (200, r#"{"deleted":false}"#),
+        "rolled-back transient tombstone must never be observed as deleted"
+    );
+
+    // Lock held past CHAT_DELETED_WAIT_MS -> 503 PROJECTS_BUSY (never deleted: true).
+    let (busy_tx, busy_rx) = std::sync::mpsc::channel();
+    let (busy_done_tx, busy_done_rx) = std::sync::mpsc::channel();
+    let busy_dir = mine.clone();
+    let busy_holder = std::thread::spawn(move || {
+        let _held =
+            server_projects::lock::acquire(&busy_dir.join(server_projects::transcript::LOCK_NAME))
+                .unwrap();
+        std::fs::write(busy_dir.join("deleted-chats.json"), r#"["qa-free"]"#).unwrap();
+        busy_tx.send(()).unwrap();
+        busy_done_rx.recv().unwrap();
+        std::fs::write(busy_dir.join("deleted-chats.json"), "[]").unwrap();
+    });
+    busy_rx.recv().unwrap();
+    let (status, headers, body) = store_deleted_call(addr, Some(TOKEN), &ask_mine).await;
+    busy_done_tx.send(()).unwrap();
+    busy_holder.join().unwrap();
+    assert_eq!(status, 503, "{body}");
+    assert!(body.contains("PROJECTS_BUSY"), "{body}");
+    assert!(!body.contains(r#""deleted":true"#), "{body}");
+    assert!(
+        headers.to_ascii_lowercase().contains("retry-after: 1"),
+        "{headers}"
+    );
+
+    // Bad requests and removed account.
+    for bad in [
+        format!(r#"{{"user":"{QA_USER}","chat":""}}"#),
+        format!(r#"{{"user":"{QA_USER}","chat":"!!!"}}"#),
+        format!(r#"{{"user":"{QA_USER}"}}"#),
+        r#"{"chat":"qa-free"}"#.to_string(),
+        r#"{"user":"../x","chat":"qa-free"}"#.to_string(),
+        "not json".to_string(),
+    ] {
+        let (status, _, _) = store_deleted_call(addr, Some(TOKEN), &bad).await;
+        assert_eq!(status, 400, "{bad}");
+    }
+    let gone_user = "bbbbbbbb-2222-4333-8444-555555555555";
+    let (status, _, _) = store_deleted_call(
+        addr,
+        Some(TOKEN),
+        &format!(r#"{{"user":"{gone_user}","chat":"qa-free"}}"#),
+    )
+    .await;
+    assert_eq!(status, 410);
+    assert!(!root.path().join("users").join(gone_user).exists());
+}
