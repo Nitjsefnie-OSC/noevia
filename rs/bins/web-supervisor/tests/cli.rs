@@ -84,6 +84,91 @@ fn wait_for(dir: &Path, needle: &str) -> bool {
     false
 }
 
+/// noevia#2702: after a stall of the machine an answer may take longer than 10 s; the start waits for it.
+#[test]
+fn a_front_that_answers_after_eleven_seconds_still_starts() {
+    let w = work();
+    let front = w.path().join("noevia-server");
+    let body = fs::read_to_string(&front).unwrap_or_else(|e| unreachable!("{e}"));
+    let slow = "if [ \"${1:-}\" = --features ]; then sleep 11; fi";
+    write_exec(&front, &body.replacen('\n', &format!("\n{slow}\n"), 1));
+    let out = supervisor(w.path())
+        .arg("--check")
+        .output()
+        .unwrap_or_else(|e| unreachable!("{e}"));
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(String::from_utf8_lossy(&out.stdout).contains("pair ok"));
+}
+
+/// A value the supervisor cannot read as text ends the start before anything runs.
+#[test]
+fn a_value_that_is_not_text_ends_the_start() {
+    use std::os::unix::ffi::OsStrExt;
+    let w = work();
+    let out = supervisor(w.path())
+        .arg("--check")
+        .env("UI_DATA_DIR", std::ffi::OsStr::from_bytes(b"/qa/\xff"))
+        .output()
+        .unwrap_or_else(|e| unreachable!("{e}"));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{stderr}");
+    assert!(stderr.contains("UI_DATA_DIR is not valid text"), "{stderr}");
+}
+
+/// A front that dies half-way through its list, or fails there, has crashed; its version is not wrong.
+#[test]
+fn a_front_that_crashes_on_features_is_not_a_wrong_version() {
+    for end in ["kill -9 $$", "exit 3"] {
+        let w = work();
+        write_exec(
+            &w.path().join("noevia-server"),
+            &format!("#!/usr/bin/env bash\necho rust-auth\n{end}\n"),
+        );
+        let out = supervisor(w.path())
+            .arg("--check")
+            .output()
+            .unwrap_or_else(|e| unreachable!("{e}"));
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(2), "{end}: {stderr}");
+        assert!(
+            stderr.contains("crashed during a start check"),
+            "{end}: {stderr}"
+        );
+        assert!(!stderr.contains("update the"), "{end}: {stderr}");
+    }
+}
+
+/// A flag that lets a debugger in is refused before any start check runs `node` with it: such a `node` waits for its
+/// debugger, and the start would end minutes later as "too slow" (noevia#2702).
+#[test]
+fn a_forbidden_node_flag_is_refused_before_node_runs() {
+    let w = work();
+    let ran = w.path().join("ran");
+    for program in ["bin/node", "noevia-server"] {
+        write_exec(
+            &w.path().join(program),
+            &format!("#!/usr/bin/env bash\ntouch \"{}\"\n", ran.display()),
+        );
+    }
+    let out = supervisor(w.path())
+        .arg("--check")
+        .env("NODE_OPTIONS", "--inspect-brk=9230")
+        .output()
+        .unwrap_or_else(|e| unreachable!("{e}"));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{stderr}");
+    assert!(
+        stderr.contains("NODE_OPTIONS carries --inspect-brk"),
+        "{stderr}"
+    );
+    assert!(!ran.exists(), "nothing ran");
+}
+
 #[test]
 fn check_prints_the_plan_without_secrets_and_starts_nothing() {
     let w = work();

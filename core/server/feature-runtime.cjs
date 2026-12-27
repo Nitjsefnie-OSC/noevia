@@ -9,8 +9,10 @@ const REASONS = new Map([
   ['The configured decision service does not support choice decisions, so this experiment cannot run.', 'choice-unsupported'],
   ['Not configured. The operator needs to point it at a dedicated local decision-model endpoint, then restart noevia.', 'system-one-unconfigured'],
 ]);
-function unavailable() {
-  return Object.assign(new Error('Feature runtime context is unavailable.'), { status: 503, code: 'FEATURE_RUNTIME_CONTEXT_UNAVAILABLE' });
+const { because, reasonOf } = require('./startup-fault.cjs');
+/** `why`: words of startup-fault.cjs, for the start's log line. */
+function unavailable(...why) {
+  return because(Object.assign(new Error('Feature runtime context is unavailable.'), { status: 503, code: 'FEATURE_RUNTIME_CONTEXT_UNAVAILABLE' }), ...why);
 }
 function reasonId(value) {
   if (value === null) return null;
@@ -41,7 +43,7 @@ function createContextCollector({ db, store, decisionSettings, inferenceMachines
     });
   });
   return Object.freeze({ collect() {
-    try { return collect(); } catch { throw unavailable(); }
+    try { return collect(); } catch { throw unavailable('settings not readable'); }
   }, assertSources(sources) {
     try {
       for (const [key, owner] of owners) {
@@ -57,6 +59,7 @@ const { performance } = require('node:perf_hooks');
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const EPOCH = /^(?!0{32}$)[0-9a-f]{32}$/;
 const LEASE_MS = 15000;
+const UNANSWERED_MAX = 8; // sequences remembered for one session; past that its lease ends by itself
 function exact(object, keys) {
   return object && !Array.isArray(object) && typeof object === 'object'
     && Object.keys(object).length === keys.length && keys.every(key => Object.hasOwn(object, key));
@@ -97,7 +100,8 @@ function createFeatureRuntime({ db, storeClient, collector, bootFacts, start,
   if (!UUID.test(boot)) throw unavailable();
   const epochQuery = db.prepare("SELECT CASE WHEN typeof(value)='text' AND length(CAST(value AS BLOB))=32 THEN value ELSE NULL END AS incarnation FROM settings WHERE key='native:feature-runtime:incarnation'");
   let active = null, candidate = null, pending = null, generation = 0, timer = null;
-  let highest = -Infinity, clockFault = false, sessions = 0;
+  let highest = -Infinity, clockFault = false, sessions = 0, releases = 0;
+  let unanswered = { session: null, sent: new Map() }; // renewals whose answer never came, by sequence
   function clock() {
     const value = now();
     if (clockFault || !Number.isFinite(value) || value < highest) { clockFault = true; active = null; generation++; throw unavailable(); }
@@ -106,7 +110,7 @@ function createFeatureRuntime({ db, storeClient, collector, bootFacts, start,
   function retire() { active = null; generation++; }
   function checkEpoch(incarnation) {
     const current = epochQuery.get()?.incarnation;
-    if (!EPOCH.test(current || '') || current !== incarnation) { retire(); throw unavailable(); }
+    if (!EPOCH.test(current || '') || current !== incarnation) { retire(); throw unavailable('front restarted'); }
   }
   function current() {
     // A read during registration is unavailable, not a revocation of that registration.
@@ -126,8 +130,9 @@ function createFeatureRuntime({ db, storeClient, collector, bootFacts, start,
   });
   function read(fn) { try { return readTransaction(fn); } catch { throw unavailable(); } }
   function uuid() { const id = newId(); if (!UUID.test(id)) throw unavailable(); return id; }
-  async function logical(payload) {
-    const first = clock(), deadline = first + 2500;
+  // `anchor`: when these very bytes were first sent, for a request sent once more (its lease counts from then).
+  async function logical(payload, anchor) {
+    const sent = clock(), first = anchor ?? sent, deadline = sent + 2500;
     const wire = JSON.stringify(payload); // Freeze exact bytes AND earliest anchor across every retry.
     for (let attempt = 0; attempt < 2; attempt++) {
       const remaining = deadline - clock();
@@ -136,7 +141,7 @@ function createFeatureRuntime({ db, storeClient, collector, bootFacts, start,
         const text = await storeClient.featureContext(wire, { timeoutMs: Math.min(2500, remaining) });
         if (clock() >= deadline) throw unavailable();
         return { reply: decodeReply(text, payload), expires: first + LEASE_MS };
-      } catch { if (attempt === 1 || clock() >= deadline) throw unavailable(); }
+      } catch (error) { if (attempt === 1 || clock() >= deadline) throw unavailable(payload.op, ...(reasonOf(error).length ? reasonOf(error) : ['reply not accepted'])); }
     }
     throw unavailable();
   }
@@ -155,12 +160,18 @@ function createFeatureRuntime({ db, storeClient, collector, bootFacts, start,
     pending = operation;
     return operation.promise;
   }
-  function ready() {
+  /** `again`: after a renewal that was already on its way, which cannot know settings changed since, nor save a lease that
+   *  ended meanwhile, everybody who asked looks once more (noevia#2410). */
+  function ready(again = true) {
     if (active) {
       try { return Promise.resolve(read(() => true)); }
-      catch { if (active) return renew(); }
+      catch { if (active && !pending) return renew(); }
     }
-    if (pending) return pending.kind === 'ready' ? pending.promise : Promise.reject(unavailable());
+    if (pending) {
+      if (pending.kind === 'ready' || !again) return pending.promise;
+      const asked = releases;
+      return pending.promise.catch(() => {}).then(() => { if (asked !== releases) throw unavailable(); return ready(false); });
+    }
     const stamp = ++generation;
     return run('ready', async () => {
       if (stamp !== generation) throw unavailable();
@@ -168,7 +179,13 @@ function createFeatureRuntime({ db, storeClient, collector, bootFacts, start,
       if (stamp !== generation) throw unavailable();
       const incarnation = hello.reply.incarnation;
       checkEpoch(incarnation);
-      if (sessions >= 1024) throw unavailable();
+      // The front may still hold the last session (it took a renewal whose answer came too late) and then takes no other.
+      if (candidate?.incarnation === incarnation) {
+        await logical({ op: 'release', request: uuid(), start, ...candidate, sequence: 0 }).catch(() => {});
+        if (stamp !== generation) throw unavailable();
+        candidate = null;
+      }
+      if (sessions >= 1024) throw unavailable('no session left');
       const session = uuid(); sessions++;
       const snapshot = collector.collect();
       candidate = Object.freeze({ incarnation, boot, session });
@@ -180,13 +197,35 @@ function createFeatureRuntime({ db, storeClient, collector, bootFacts, start,
         active = Object.freeze({ ...candidate, sequence: 0, snapshot, expires: acknowledged.expires });
         maintain();
         return read(() => true);
-      } catch {
+      } catch (error) {
         // A correlated ACK may have installed a lease whose source snapshot has already
         // changed. Reads still refuse, but keep its identity so ready/maintenance can RENEW
         // that same session instead of conflicting with its known native owner until expiry.
-        throw unavailable();
+        throw unavailable(...reasonOf(error));
       }
     });
+  }
+  /** Sends the renewal the front can take. After one without an answer nobody knows here whether the front took it,
+   *  and it takes only the next sequence, or its last request once more. So every sequence that may be the next one is
+   *  tried in order, each with the bytes it was sent with before while the snapshot is still the same (noevia#2892). */
+  async function renewal(state, snapshot, stamp) {
+    if (unanswered.session !== state.session) unanswered = { session: state.session, sent: new Map() };
+    const { sent } = unanswered, started = clock();
+    for (const known of sent.keys()) if (known <= state.sequence) sent.delete(known);
+    const last = Math.max(state.sequence, ...sent.keys()) + 1;
+    for (let sequence = state.sequence + 1; ; sequence++) {
+      let request = sent.get(sequence);
+      if (!request || JSON.stringify(request.payload.snapshot) !== JSON.stringify(snapshot)) {
+        request = { at: clock(), payload: { op: 'renew', request: uuid(), start, incarnation: state.incarnation,
+          boot, session: state.session, sequence, snapshot } };
+        if (sent.size < UNANSWERED_MAX || sent.has(sequence)) sent.set(sequence, request);
+      }
+      try { return { payload: request.payload, acknowledged: await logical(request.payload, request.at) }; }
+      catch (error) {
+        // Silence costs the whole time limit; only a prompt refusal leaves time for the next sequence.
+        if (sequence >= last || generation !== stamp || clock() - started >= 2500) throw error;
+      }
+    }
   }
   function renew() {
     return run('renew', async () => {
@@ -196,23 +235,24 @@ function createFeatureRuntime({ db, storeClient, collector, bootFacts, start,
         state = current();
         const snapshot = collector.collect();
         if (!Number.isSafeInteger(state.sequence + 1)) throw unavailable();
-        const payload = { op: 'renew', request: uuid(), start, incarnation: state.incarnation,
-          boot, session: state.session, sequence: state.sequence + 1, snapshot };
-        const acknowledged = await logical(payload);
+        const { payload, acknowledged } = await renewal(state, snapshot, stamp);
         if (generation !== stamp || active !== state || clock() >= state.expires || clock() >= acknowledged.expires) throw unavailable();
         checkEpoch(state.incarnation);
         active = Object.freeze({ ...state, sequence: payload.sequence, snapshot, expires: acknowledged.expires });
         return read(() => true);
       } catch {
-        // Failure before a correlated ACK retires the old lease. A newly acknowledged but
-        // already stale source snapshot remains non-admissible and can be renewed again.
-        if (generation === stamp && active === state) retire();
+        // noevia#2892: a renewal without an acknowledgment takes nothing from the lease that is running: the
+        // session stays readable until its own end and is renewed again, instead of a new registration, which
+        // the front refuses while the old session is current. A newly acknowledged but already stale source
+        // snapshot remains non-admissible and can be renewed again.
+        if (generation === stamp && active === state && clock() >= state.expires) retire();
         throw unavailable();
       }
     });
   }
   async function release() {
     const target = candidate, waiting = pending?.promise;
+    releases++;
     retire(); // BEFORE awaiting either outstanding transport or release RPC.
     if (timer) { clearIntervalImpl(timer); timer = null; }
     if (waiting) await waiting.catch(() => {});
@@ -222,7 +262,7 @@ function createFeatureRuntime({ db, storeClient, collector, bootFacts, start,
     if (candidate === target) candidate = null;
     return true;
   }
-  return Object.freeze({ ready, renew, release, read });
+  return Object.freeze({ ready: () => ready(), renew, release, read });
 }
 // No write API and no exported identity or secret. Immutable boot facts stay in this closure.
 module.exports = Object.freeze({ createContextCollector, createFeatureRuntime });

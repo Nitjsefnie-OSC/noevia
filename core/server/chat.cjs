@@ -381,6 +381,7 @@ function createChatHandler({
       catch(error){return json(res,error.status||500,{error:error.status?error.message:'Could not save preparation recovery; no tools were run.'});}
     }
     try{return await handleChatInner(req,res,body,authn,preparation,execution,verifiedConstitution);}
+    catch(error){if(error?.code!=='CHAT_DELETED')throw error;} // noevia#2977: nobody is left to tell
     finally{
       // Track R16: a journal the front's native executor feeds (rust-chat-journal.cjs) is finished by its op; one held
       // for a hand-off that did not happen (any return or throw before the cut) is let go of and finished here.
@@ -563,7 +564,22 @@ function createChatHandler({
     // workspace here keeps that write bound to the requesting user no matter
     // what the async context looks like by then.
     const chatWorkspace = (() => { try { return currentWorkspace(); } catch { return null; } })();
-    const assertWorkspaceActive = () => chatWorkspace?.assertActive?.();
+    // noevia#2977: a chat deleted while it answers gets nothing written again, and its turn ends as if its client had left,
+    // so the model stops too. Asked before each write of the chat's files.
+    const turnChat = typeof body.chatId === 'string' ? require('./chat-lists.cjs').safeChatId(body.chatId) : '';
+    let chatDeleted = false;
+    const stopIfDeleted = () => {
+      if (chatDeleted) return true;
+      if (!turnChat || !chatWorkspace?.dir || !require('./chat-lists.cjs').readTombstones(chatWorkspace.dir).has(turnChat)) return false;
+      chatDeleted = true;
+      cardWait.clientLeft();
+      if (!res.destroyed) res.destroy?.();
+      return true;
+    };
+    const assertWorkspaceActive = () => {
+      chatWorkspace?.assertActive?.();
+      if (stopIfDeleted()) throw Object.assign(new Error('This chat was deleted.'), { name: 'AbortError', code: 'CHAT_DELETED' });
+    };
 
     // An applied-write entry (#658) may have an empty result; it still says the change is done.
     const appliedEntry = (h) => h.role === 'tool' && h.applied === true && typeof h.name === 'string' && typeof h.content === 'string';
@@ -898,7 +914,7 @@ function createChatHandler({
     // #1507: the partial reply is saved every few seconds, so a reload or a restart keeps what was written.
     // (keyed by the same sanitised id the history route reads, so the two always agree.)
     const partialId = record ? require('./chat-lists.cjs').safeChatId(body.chatId) : null;
-    if (partialId) execution.partials = require('./chat-partial.cjs').startPartialSaves({ dir: chatWorkspace.dir, chatId: partialId, record });
+    if (partialId) execution.partials = require('./chat-partial.cjs').startPartialSaves({ dir: chatWorkspace.dir, chatId: partialId, record, deleted: stopIfDeleted });
     // An error raised after the client left is the disconnect itself (an aborted compaction or
     // request), not a failed reply: the kept reply must not be dropped as failed (#679 review).
     const send = (obj) => { preparation?.event(obj); if (!(obj?.type === 'error' && obj?.code !== 'repetition_loop' && chatSignal.signal.aborted)) record?.observe(obj); if (!res.destroyed && !chatSignal.signal.aborted && !cardWait.left()) res.write(eventWire.frame(obj)); };

@@ -872,19 +872,20 @@ impl Drop for TurnTasksGuard {
 
 async fn run_with_turn_tasks<Fut>(
     host: Arc<FrontHost>,
-    chat: Option<String>,
+    watched: Option<String>,
+    record: bool,
     run: Fut,
 ) -> Fut::Output
 where
     Fut: std::future::Future,
 {
-    let ticks = crate::egress::spawn_in_context(ticks(Arc::clone(&host), chat));
+    let ticks = crate::egress::spawn_in_context(ticks(Arc::clone(&host), watched, record));
     // Node's `close` handler gives the lease back the moment the client leaves, before the turn's
     // own end (the audit, the tool-use count and the save come after it).
     let watcher = {
         let host = Arc::clone(&host);
         crate::egress::spawn_in_context(async move {
-            closed(&host.tx).await;
+            host.ended_early().await;
             host.release_lease();
         })
     };
@@ -1131,6 +1132,7 @@ async fn drive_prepared(
             crate::identity::now_ms,
         ))),
         partial: PartialGate::default(),
+        deleted: tokio::sync::watch::Sender::new(false),
         journal: OnceLock::new(),
         lease: Mutex::new(None),
         lease_token: Mutex::new(None),
@@ -1173,6 +1175,17 @@ async fn drive_prepared(
         // What core's saver left at the cut; the 4 s saver below goes on (noevia#2750: this once ended it).
         clear_partial(&host.user_dir, &chat_turn::after::safe_chat_id(c));
     }
+    // noevia#2977: the chat a delete of which ends this turn, also one that keeps no record (a summary asked for).
+    let watched = p
+        .chat_id
+        .as_deref()
+        .map(chat_turn::after::safe_chat_id)
+        .filter(|c| !c.is_empty());
+    if let Some(safe) = watched.clone() {
+        // Deleted while core prepared the turn: the engine is asked nothing.
+        let h = Arc::clone(&host);
+        let _ = tokio::task::spawn_blocking(move || h.look_for_delete(&safe, None)).await;
+    }
     // Track R16: a Diary extras preparation's recovery journal, fed every event from here on.
     if let Some(handle) = &p.diary_journal {
         let journal = Journal::start(Arc::clone(&host.app), host.user.clone(), handle.clone());
@@ -1180,7 +1193,7 @@ async fn drive_prepared(
     }
     let process = process();
     let helpers = helpers();
-    let ended = run_with_turn_tasks(Arc::clone(&host), chat.clone(), async {
+    let ended = run_with_turn_tasks(Arc::clone(&host), watched, chat.is_some(), async {
         #[cfg(feature = "rust-storage-reads")]
         let ended = match provider {
             None => native::run(&*host, process, &helpers, &p).await,
@@ -1297,16 +1310,30 @@ async fn drive_prepared(
     }
 }
 
-/// The partial saver (4 s) while the native part runs (chat_wire.rs writes the keep-alive).
-async fn ticks(host: Arc<FrontHost>, chat: Option<String>) {
-    let Some(c) = chat else { return };
-    let mut save = tokio::time::interval(Duration::from_secs(4));
-    save.tick().await;
+/// While the native part runs: every second a look whether the chat was deleted (noevia#2977), and every fourth the
+/// partial saver, for a turn that keeps a `record` (chat_wire.rs writes the keep-alive).
+async fn ticks(host: Arc<FrontHost>, watched: Option<String>, record: bool) {
+    let Some(safe) = watched else { return };
+    let mut second = tokio::time::interval(Duration::from_secs(1));
+    let (mut seen, mut since_save) = (None, 0u8);
     loop {
-        save.tick().await;
+        second.tick().await;
+        let (h, s) = (Arc::clone(&host), safe.clone());
+        if let Ok(now) = tokio::task::spawn_blocking(move || h.look_for_delete(&s, seen)).await {
+            seen = now;
+        }
         if host.left() {
             return;
         }
+        if !record {
+            continue;
+        }
+        // The first tick comes at once: the fourth after it is 4 s in.
+        if since_save < 4 {
+            since_save += 1;
+            continue;
+        }
+        since_save = 1;
         let entry = host
             .saving
             .lock()
@@ -1317,9 +1344,33 @@ async fn ticks(host: Arc<FrontHost>, chat: Option<String>) {
             if let Some(start) = host.app.config.start_id.clone() {
                 js::set(&mut file, "running", js::obj([("start", js::s(start))]));
             }
-            let (h, safe) = (Arc::clone(&host), chat_turn::after::safe_chat_id(&c));
-            let _ = tokio::task::spawn_blocking(move || h.tick_partial(&safe, &file)).await;
+            let (h, s) = (Arc::clone(&host), safe.clone());
+            let _ = tokio::task::spawn_blocking(move || h.tick_partial(&s, &file)).await;
         }
+    }
+}
+
+/// What tells one state of the account's list of deleted chats from the next without reading it: every change replaces
+/// the file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ListStamp {
+    changed: Option<std::time::SystemTime>,
+    length: u64,
+    #[cfg(unix)]
+    inode: u64,
+}
+
+impl ListStamp {
+    /// `None`: there is no list, so nothing is deleted.
+    fn of(user_dir: &Path) -> Option<Self> {
+        let meta =
+            std::fs::metadata(user_dir.join(server_projects::chats::TOMBSTONES_FILE)).ok()?;
+        Some(Self {
+            changed: meta.modified().ok(),
+            length: meta.len(),
+            #[cfg(unix)]
+            inode: std::os::unix::fs::MetadataExt::ino(&meta),
+        })
     }
 }
 
@@ -1602,18 +1653,32 @@ fn end_partial_file(user_dir: &Path, chat: &str) {
             "chat native: could not remove a finished reply's partial; rewriting it without the running marker: {e}"
         ),
     }
-    let Ok(text) = std::fs::read_to_string(&path) else {
-        return;
-    };
-    let Ok(JValue::Obj(items)) = wtf16::parse(&text) else {
-        return;
-    };
-    if !items.iter().any(|(k, _)| k == "running") {
-        return;
+    let rewritten =
+        server_projects::transcript::unless_deleted(user_dir, chat, LAST_WAIT_MS, || {
+            let Ok(text) = std::fs::read_to_string(&path) else {
+                return;
+            };
+            let Ok(JValue::Obj(items)) = wtf16::parse(&text) else {
+                return;
+            };
+            if !items.iter().any(|(k, _)| k == "running") {
+                return;
+            }
+            let ended = JValue::Obj(items.into_iter().filter(|(k, _)| k != "running").collect());
+            write_unmarked(user_dir, &path, &js::stringify(&ended));
+        });
+    if rewritten == Guarded::Unknown {
+        eprintln!("chat native: a finished reply's partial keeps its running marker: the chats' lock stays taken");
     }
-    let ended = JValue::Obj(items.into_iter().filter(|(k, _)| k != "running").collect());
-    write_unmarked(user_dir, &path, &js::stringify(&ended));
 }
+
+use server_projects::transcript::Guarded;
+/// How long a write of a running turn waits for the chats' lock: the partial comes again 4 s later.
+const TICK_WAIT_MS: i64 = 200;
+/// The same for the meter and the checkpoint, which are written on the turn's own way.
+const STATE_WAIT_MS: i64 = 1_000;
+/// The same for the turn's last write: it holds the only copy of the reply, and nobody waits for it any more.
+const LAST_WAIT_MS: i64 = 60_000;
 
 /// Makes the partial's folder below the account's own, never that one: false when it is gone (the account was
 /// wiped while the reply ran), and then there is nothing to keep.
@@ -1671,6 +1736,9 @@ pub(crate) struct FrontHost {
     saving: Mutex<Saving>,
     /// Closed by the turn's end: a partial tick that comes later writes nothing (review F1).
     partial: PartialGate,
+    /// noevia#2977: the turn's chat was deleted while it ran. Set once; the turn then ends as if its client had left,
+    /// whoever is still reading, and writes nothing more for that chat.
+    deleted: tokio::sync::watch::Sender<bool>,
     /// A Diary extras preparation's recovery journal (track R16), set once at the turn's start.
     journal: OnceLock<Journal>,
     lease: Mutex<Option<engine_admission::Lease>>,
@@ -2045,7 +2113,7 @@ impl FrontHost {
         let send = send_bounded(r, request.first_byte_ms);
         tokio::select! {
             a = send => a.map(|a| (a, sent)),
-            () = closed(&self.tx) => Err("This operation was aborted".into()),
+            () = self.ended_early() => Err("This operation was aborted".into()),
         }
     }
 
@@ -2165,6 +2233,10 @@ impl FrontHost {
     }
 
     fn write_partial(&self, safe: &str, file: &JValue) {
+        let _ = self.unless_deleted(safe, TICK_WAIT_MS, || self.write_partial_file(safe, file));
+    }
+
+    fn write_partial_file(&self, safe: &str, file: &JValue) {
         let path = server_projects::partial::file_for(&self.user_dir, safe);
         if !partial_folder(&self.user_dir, &path) {
             return;
@@ -2226,11 +2298,86 @@ impl FrontHost {
         }
     }
 
-    /// Resolves once the client has gone and the turn holds no card answered after that ([`Self::hold`]).
+    /// Resolves once the client has gone and the turn holds no card answered after that ([`Self::hold`]), or once the
+    /// chat was deleted.
     async fn gone(&self) {
-        self.tx.closed().await;
-        let mut held = self.hold.subscribe();
-        let _ = held.wait_for(|h| !*h).await;
+        let left = async {
+            self.tx.closed().await;
+            let mut held = self.hold.subscribe();
+            let _ = held.wait_for(|h| !*h).await;
+        };
+        tokio::select! {
+            () = left => {}
+            () = self.until_deleted() => {}
+        }
+    }
+
+    /// Resolves once the client has gone or the chat was deleted: nobody reads the answer any more.
+    async fn ended_early(&self) {
+        tokio::select! {
+            () = closed(&self.tx) => {}
+            () = self.until_deleted() => {}
+        }
+    }
+
+    /// Resolves once the turn's chat was seen deleted (noevia#2977).
+    async fn until_deleted(&self) {
+        let mut deleted = self.deleted.subscribe();
+        let _ = deleted.wait_for(|d| *d).await;
+    }
+
+    /// Whether the turn's chat was seen deleted (noevia#2977).
+    fn chat_deleted(&self) -> bool {
+        *self.deleted.borrow()
+    }
+
+    /// Writes a file of the chat `safe`, or nothing when the chat is deleted, and then the turn ends (noevia#2977).
+    /// Never written without the chats' lock.
+    fn unless_deleted<R>(&self, safe: &str, wait_ms: i64, write: impl FnOnce() -> R) -> Guarded<R> {
+        let wrote =
+            server_projects::transcript::unless_deleted(&self.user_dir, safe, wait_ms, write);
+        if matches!(wrote, Guarded::Deleted) {
+            self.deleted.send_replace(true);
+        }
+        wrote
+    }
+
+    /// A state file of a running turn. Not written for a deleted chat, nor while the lock stays taken: the next turn
+    /// measures again. Neither is a failure to tell anybody about.
+    fn write_state(&self, id: &str, path: &Path, text: &str) -> Result<(), String> {
+        let safe = chat_turn::after::safe_chat_id(id);
+        match self.unless_deleted(&safe, STATE_WAIT_MS, || {
+            crate::gdrive::write_atomic(path, text)
+        }) {
+            Guarded::Written(done) => done.map_err(|e| e.to_string()),
+            Guarded::Deleted => Ok(()),
+            Guarded::Unknown => {
+                eprintln!("chat native: a chat's state was not saved: the chats' lock stays taken");
+                Ok(())
+            }
+        }
+    }
+
+    /// Whether a tool this turn runs must stop: its client has gone and it holds no card, or its chat was deleted.
+    fn tool_stopped(&self) -> Arc<dyn Fn() -> bool + Send + Sync> {
+        let (tx, hold) = (self.tx.clone(), self.hold.subscribe());
+        let deleted = self.deleted.subscribe();
+        Arc::new(move || *deleted.borrow() || (tx.is_closed() && !*hold.borrow()))
+    }
+
+    /// Looks whether the chat `safe` was deleted, when the list of deleted chats changed since `seen`; answers what it
+    /// saw now, for the next look.
+    fn look_for_delete(&self, safe: &str, seen: Option<ListStamp>) -> Option<ListStamp> {
+        use server_projects::transcript;
+        let now = ListStamp::of(&self.user_dir);
+        if now != seen && matches!(transcript::tombstoned(&self.user_dir, safe), Ok(true)) {
+            if !transcript::deleted(&self.user_dir, safe, TICK_WAIT_MS) {
+                // Not certain (a delete still at work, or taken back): the next look asks again.
+                return seen;
+            }
+            self.deleted.send_replace(true);
+        }
+        now
     }
 
     /// The client left while the card `id` was open (#2936, #2490): the turn waits on for the question's own
@@ -2264,6 +2411,10 @@ impl FrontHost {
         } = tokio::select! {
             answer = wait => answer,
             () = self.until_stopped() => {
+                self.approvals.cancel(&self.user, id);
+                CardAnswer::new("aborted", None)
+            }
+            () = self.until_deleted() => {
                 self.approvals.cancel(&self.user, id);
                 CardAnswer::new("aborted", None)
             }
@@ -2573,25 +2724,32 @@ impl Host for FrontHost {
     fn left(&self) -> bool {
         // A held call (a card answered after the client left) keeps the turn only while it is still the
         // chat's newest: a newer turn started since makes it left at once, at every check the gate makes.
-        turn_is_left(
-            self.tx.is_closed(),
-            *self.hold.borrow(),
-            self.answers.as_ref().map(|(_, _, _, mark)| mark.as_ref()),
-        )
+        self.chat_deleted()
+            || turn_is_left(
+                self.tx.is_closed(),
+                *self.hold.borrow(),
+                self.answers.as_ref().map(|(_, _, _, mark)| mark.as_ref()),
+            )
     }
 
     async fn cancelled(&self) {
         if self.left() {
             return;
         }
-        self.tx.closed().await;
+        tokio::select! {
+            () = self.tx.closed() => {}
+            () = self.until_deleted() => return,
+        }
         if self.left() {
             return;
         }
         let mut hold = self.hold.subscribe();
         while !self.left() {
-            if hold.changed().await.is_err() {
-                break;
+            tokio::select! {
+                changed = hold.changed() => if changed.is_err() {
+                    break;
+                },
+                () = self.until_deleted() => return,
             }
         }
     }
@@ -2674,7 +2832,7 @@ impl Host for FrontHost {
                     retryable: Some(true),
                 });
             }
-            () = closed(&self.tx) => {
+            () = self.ended_early() => {
                 // The client left while the turn waited for the model: it takes nothing (Node's turn
                 // signal ends its wait the same way).
                 cancel.cancel();
@@ -2895,7 +3053,7 @@ impl Host for FrontHost {
                     Read::Idle
                 }
             },
-            () = closed(&self.tx) => {
+            () = self.ended_early() => {
                 body.response = None;
                 body._slot = None;
                 Read::Aborted
@@ -2915,7 +3073,7 @@ impl Host for FrontHost {
         while out.len() <= cap {
             let next = tokio::select! {
                 c = response.chunk() => c,
-                () = closed(&self.tx) => break,
+                () = self.ended_early() => break,
             };
             match next {
                 Ok(Some(b)) => out.extend_from_slice(&b),
@@ -2952,8 +3110,7 @@ impl Host for FrontHost {
         } else {
             state
         };
-        crate::gdrive::write_atomic(&self.state_file(id), &js::stringify(state))
-            .map_err(|e| e.to_string())
+        self.write_state(id, &self.state_file(id), &js::stringify(state))
     }
 
     async fn save_compaction_checkpoint(
@@ -3031,7 +3188,7 @@ impl Host for FrontHost {
             ),
         ]);
         let doc = js::obj([("current", current), ("history", JValue::Arr(history))]);
-        crate::gdrive::write_atomic(&path, &js::stringify(&doc)).map_err(|e| e.to_string())
+        self.write_state(id, &path, &js::stringify(&doc))
     }
 
     fn mark_tools_unsupported(&self, model: &str) {
@@ -3211,7 +3368,7 @@ impl Host for FrontHost {
             // As the bridge call: the client gone, the answer is not waited for.
             return tokio::select! {
                 r = asked => matches!(r, Ok(true)),
-                () = closed(&self.tx) => false,
+                () = self.ended_early() => false,
             };
         }
         let body = js::obj([
@@ -3589,6 +3746,8 @@ impl Host for FrontHost {
         let answer = tokio::select! {
             d = &mut wait => d.outcome,
             () = closed(&self.tx) => self.wait_after_leaving(&id, wait).await,
+            // noevia#2977: nobody can answer the card of a deleted chat.
+            () = self.until_deleted() => "aborted".into(),
             () = self.detached_client_gone() => {
                 if let Some(d) = &self.detach {
                     d.let_go();
@@ -3817,7 +3976,6 @@ impl FrontHost {
                 _ if held => return Ran::Aborted,
                 _ => None,
             };
-            let (tx, hold) = (self.tx.clone(), self.hold.subscribe());
             let native = crate::tool_runner::run(crate::tool_runner::Call {
                 app: Arc::clone(&self.app),
                 user: self.user.clone(),
@@ -3827,7 +3985,7 @@ impl FrontHost {
                 fence,
                 held,
                 local_turn: Some(self.local_turn),
-                stopped: Arc::new(move || tx.is_closed() && !*hold.borrow()),
+                stopped: self.tool_stopped(),
                 diary_turn: self.diary_turn.load(Ordering::SeqCst),
                 time_zone: self.time_zone.clone(),
             })
@@ -4047,6 +4205,10 @@ impl Keep for FrontHost {
                 Ok(Appended::Deleted) => Save::Nothing,
                 Ok(Appended::NotLast | Appended::NoUserMessage) | Err(_) => Save::Failed,
             });
+            // Told now: the copy kept beside the chat may wait for the same lock for longer than a Stop waits.
+            if appended.is_err() {
+                d.saved(true);
+            }
         }
         match appended {
             Ok(Appended::Saved { .. }) => Ok("saved".into()),
@@ -4061,10 +4223,19 @@ impl Keep for FrontHost {
         // chat-partial.cjs finish({ keep }): written without the running marker; if that fails, endPartial.
         self.partial.end(|| {
             let path = server_projects::partial::file_for(&self.user_dir, chat);
-            let file =
-                server_projects::assistant_record::keep_reference(&self.user_dir, chat, file);
-            if !write_unmarked(&self.user_dir, &path, &js::stringify(&file)) {
-                end_partial_file(&self.user_dir, chat);
+            let kept = self.unless_deleted(chat, LAST_WAIT_MS, || {
+                let file =
+                    server_projects::assistant_record::keep_reference(&self.user_dir, chat, file);
+                write_unmarked(&self.user_dir, &path, &js::stringify(&file))
+            });
+            match kept {
+                Guarded::Written(true) => {}
+                Guarded::Unknown => eprintln!(
+                    "chat native: a reply was not kept: the chats' lock stays taken, or the account is gone"
+                ),
+                Guarded::Written(false) | Guarded::Deleted => {
+                    end_partial_file(&self.user_dir, chat);
+                }
             }
         });
     }
@@ -4933,6 +5104,7 @@ mod tests {
             sent_at: None,
             saving: Mutex::new(Saving::new(TurnRecord::new(crate::identity::now_ms))),
             partial: PartialGate::default(),
+            deleted: tokio::sync::watch::Sender::new(false),
             journal: OnceLock::new(),
             lease: Mutex::new(None),
             lease_token: Mutex::new(None),
@@ -5448,6 +5620,378 @@ mod tests {
         }
     }
 
+    /// Deletes the chat as the store does for one no list holds: tombstone first, then its files.
+    fn delete_chat(data_dir: &Path, user: &str, chat: &str) {
+        server_projects::chat_delete::delete(
+            data_dir,
+            user,
+            chat,
+            server_projects::chat_delete::Kind::Unlisted,
+            server_projects::journal::Origin::Turn,
+            server_store::RustProjects::owned(),
+        )
+        .unwrap();
+    }
+
+    /// Every file of the account that holds `text`.
+    fn files_with(dir: &Path, text: &str) -> Vec<PathBuf> {
+        let mut found = Vec::new();
+        for entry in std::fs::read_dir(dir).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                found.extend(files_with(&path, text));
+            } else if String::from_utf8_lossy(&std::fs::read(&path).unwrap()).contains(text) {
+                found.push(path);
+            }
+        }
+        found
+    }
+
+    /// noevia#2977: once the chat is deleted, no write of its turn brings anything of it back, and the first one that
+    /// is refused ends the turn although its client still reads. Another chat's delete changes nothing.
+    #[tokio::test]
+    async fn a_deleted_chats_turn_writes_nothing_and_ends() {
+        use futures_util::FutureExt;
+        const CANARY: &str = "CANARY-deleted-2977";
+        let chat = "qa-chat-2977";
+        let entry = js::obj([("role", js::s("assistant")), ("content", js::s(CANARY))]);
+        let file = chat_turn::record::partial_file(&entry, 1);
+        let state = js::obj([("summary", js::s(CANARY)), ("covered", js::count(1))]);
+        let checkpoint = context_fit::CompactionCheckpoint {
+            reason: CANARY.into(),
+            hard_ctx: 1,
+            threshold: 1,
+            target: 1,
+            used_before: 1,
+            message_count: 0,
+            preserved: context_fit::extract_preserved_state(&[]),
+            prefix_digest: String::new(),
+        };
+        for write in ["partial", "state", "checkpoint", "kept"] {
+            let d = tempfile::tempdir().unwrap();
+            let (host, _rx) = tool_host(d.path(), "http://127.0.0.1:9", None, false);
+            let put = async || match write {
+                "partial" => host.tick_partial(chat, &file),
+                "state" => Host::save_state(&host, chat, &state).unwrap(),
+                "checkpoint" => host
+                    .save_compaction_checkpoint(chat, &checkpoint)
+                    .await
+                    .unwrap(),
+                _ => host.keep_partial(chat, &file),
+            };
+            delete_chat(d.path(), TOOL_USER, "qa-chat-other");
+            put().await;
+            assert_eq!(files_with(&host.user_dir, CANARY).len(), 1, "{write}");
+            assert!(!host.left(), "{write}: another chat was deleted");
+
+            delete_chat(d.path(), TOOL_USER, chat);
+            assert!(files_with(&host.user_dir, CANARY).is_empty(), "{write}");
+            put().await;
+            assert_eq!(
+                files_with(&host.user_dir, CANARY),
+                Vec::<PathBuf>::new(),
+                "{write}"
+            );
+            assert!(host.left(), "{write}: the turn ends");
+            for ended in [
+                host.cancelled().boxed(),
+                host.gone().boxed(),
+                host.ended_early().boxed(),
+            ] {
+                tokio::time::timeout(Duration::from_millis(200), ended)
+                    .await
+                    .unwrap();
+            }
+        }
+    }
+
+    /// noevia#2977: the lock every delete holds stays taken for much longer than a write waits. Nothing is written while it
+    /// is, and the reply's only copy is written once it is free, unless the chat was deleted meanwhile.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn nothing_of_a_turn_is_written_while_the_chats_lock_is_taken() {
+        const CANARY: &str = "CANARY-locked-2977";
+        let chat = "qa-chat-locked";
+        let entry = js::obj([("role", js::s("assistant")), ("content", js::s(CANARY))]);
+        let file = chat_turn::record::partial_file(&entry, 1);
+        let state = js::obj([("summary", js::s(CANARY)), ("covered", js::count(1))]);
+        for deleted in [false, true] {
+            let d = tempfile::tempdir().unwrap();
+            let (host, _rx) = tool_host(d.path(), "http://127.0.0.1:9", None, false);
+            let host = Arc::new(host);
+            let dir = host.user_dir.clone();
+            let held =
+                server_projects::lock::acquire(&dir.join(server_projects::transcript::LOCK_NAME))
+                    .unwrap();
+            host.tick_partial(chat, &file);
+            Host::save_state(&*host, chat, &state).unwrap();
+            assert_eq!(files_with(&dir, CANARY), Vec::<PathBuf>::new());
+            let (h, f) = (Arc::clone(&host), file.clone());
+            let kept = tokio::task::spawn_blocking(move || h.keep_partial(chat, &f));
+            for _ in 0..8 {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                assert_eq!(files_with(&dir, CANARY), Vec::<PathBuf>::new());
+            }
+            assert!(!kept.is_finished(), "the only copy waits for the lock");
+            if deleted {
+                // What the delete that holds the lock leaves.
+                std::fs::write(
+                    dir.join(server_projects::chats::TOMBSTONES_FILE),
+                    format!(r#"["{chat}"]"#),
+                )
+                .unwrap();
+            }
+            drop(held);
+            kept.await.unwrap();
+            assert_eq!(files_with(&dir, CANARY).len(), usize::from(!deleted));
+            assert_eq!(host.left(), deleted);
+        }
+    }
+
+    /// noevia#2977: a delete that takes its tombstone back (its list could not be saved) does not end the turn.
+    #[tokio::test]
+    async fn a_delete_that_is_taken_back_does_not_end_the_turn() {
+        let d = tempfile::tempdir().unwrap();
+        let (host, _rx) = tool_host(d.path(), "http://127.0.0.1:9", None, false);
+        let list = host.user_dir.join(server_projects::chats::TOMBSTONES_FILE);
+        let held = server_projects::lock::acquire(
+            &host.user_dir.join(server_projects::transcript::LOCK_NAME),
+        )
+        .unwrap();
+        std::fs::write(&list, r#"["qa-chat-back"]"#).unwrap();
+        let seen = host.look_for_delete("qa-chat-back", None);
+        assert!(!host.left(), "the delete is not done yet");
+        std::fs::write(&list, "[]").unwrap();
+        drop(held);
+        let seen = host.look_for_delete("qa-chat-back", seen);
+        assert!(!host.left());
+        std::fs::write(&list, r#"["qa-chat-back","x"]"#).unwrap();
+        host.look_for_delete("qa-chat-back", seen);
+        assert!(host.left(), "a delete that stands ends it");
+    }
+
+    /// noevia#2977: an open card and a running tool of a deleted chat end, though the client still reads.
+    #[tokio::test]
+    async fn a_card_and_a_tool_of_a_deleted_chat_end() {
+        struct Open(Mutex<Vec<String>>);
+        impl Approvals for Open {
+            fn binding(&self, _: &str, _: &str, _: &str, _: &JValue) -> Option<JValue> {
+                None
+            }
+            fn open(&self, _user: &str, _request: &JValue) -> bool {
+                true
+            }
+            fn wait(
+                &self,
+                _user: &str,
+                _request: &JValue,
+            ) -> Pin<Box<dyn std::future::Future<Output = CardAnswer> + Send>> {
+                Box::pin(std::future::pending())
+            }
+            fn cancel(&self, _user: &str, id: &str) {
+                self.0.lock().unwrap().push(id.to_owned());
+            }
+        }
+        let d = tempfile::tempdir().unwrap();
+        let (mut host, _rx) = tool_host(d.path(), "http://127.0.0.1:9", None, false);
+        let cards = Arc::new(Open(Mutex::default()));
+        host.approvals = Arc::clone(&cards) as Arc<dyn Approvals>;
+        let stopped = host.tool_stopped();
+        let request = js::obj([("id", js::s("qa-card"))]);
+        let card = host.await_approval(&request);
+        tokio::pin!(card);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), &mut card)
+                .await
+                .is_err(),
+            "the card is open"
+        );
+        assert!(!stopped());
+        host.deleted.send_replace(true);
+        assert!(stopped());
+        let answer = tokio::time::timeout(Duration::from_secs(2), card).await;
+        assert_eq!(answer.unwrap(), "aborted");
+        assert_eq!(*cards.0.lock().unwrap(), ["qa-card"]);
+    }
+
+    /// Runs a kept turn of `chat` against the engine at `addr` with a client that reads all the time.
+    fn drive_kept_turn(
+        data_dir: &Path,
+        addr: std::net::SocketAddr,
+        user: &str,
+        chat: &str,
+        record: bool,
+    ) -> tokio::task::JoinHandle<()> {
+        let user_dir = data_dir.join("users").join(user);
+        let config = crate::config::Config::from_lookup(|k| match k {
+            "NOEVIA_LEGACY_UPSTREAM" => Some(format!("http://{addr}")),
+            "NOEVIA_PROJECT_STORE_TOKEN" => Some("qa-secret-2977".into()),
+            "UI_DATA_DIR" => Some(data_dir.display().to_string()),
+            _ => None,
+        })
+        .unwrap();
+        let app = App::new(config);
+        let frame = wtf16::parse(&format!(
+            r#"{{"type":"prepared","v":1,"startedAt":1,"model":"qa-model","effort":"default",
+"provider":{{"id":"qa-provider","label":"QA","localEngine":true,"capabilities":null}},
+"upstreamUrl":"http://{addr}/v1/chat/completions","limitScope":"qa","messages":[{{"role":"user","content":"QA endless"}}],"tools":[],"routes":[],
+"writes":[],"public":[],"automaticOnlyWrites":[],"managerEnabled":false,"modelLease":false,
+"chat":{{"id":"{chat}","grantScope":"chat","grantHolder":null,"recentWrites":[],
+"title":{{"chatId":"{chat}","listId":null,"firstMessage":"QA endless","firstReply":false,"enabled":false}}}},
+"turn":{{"message":"QA endless","streamIdleMs":0,"record":{record}}}}}"#
+        ))
+        .unwrap();
+        let prepared = Prepared::read(&frame).unwrap();
+        let (tx, mut rx) = mpsc::unbounded_channel::<Bytes>();
+        let detach =
+            crate::chat_detach::Detach::start(user, format!(r#"{{"chatId":"{chat}"}}"#).as_bytes())
+                .unwrap();
+        tokio::spawn(async move { while rx.recv().await.is_some() {} });
+        tokio::spawn(drive_prepared(
+            Arc::clone(&app),
+            synthetic_identity(user),
+            user.into(),
+            user_dir,
+            data_dir.to_path_buf(),
+            tx,
+            Arc::new(Queued::default()),
+            approvals(&app),
+            Vec::new(),
+            frame,
+            prepared,
+            None,
+            Some(detach),
+            None,
+        ))
+    }
+
+    /// noevia#2977 end to end: a kept turn whose engine goes on answering without end. The chat is deleted: the engine's
+    /// stream is let go within seconds, the turn ends, and nothing of the reply is on disk, then or later.
+    #[tokio::test]
+    async fn deleting_a_chat_stops_its_running_turn_and_the_engine() {
+        use axum::routing::post;
+        const CANARY: &str = "CANARY-running-2977";
+        struct LetGo(Arc<AtomicBool>);
+        impl Drop for LetGo {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+        let let_go = Arc::new(AtomicBool::new(false));
+        let engine = Arc::clone(&let_go);
+        let asked_engine = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let asked_here = Arc::clone(&asked_engine);
+        let stub = axum::Router::new()
+            .route(
+                "/v1/chat/completions",
+                post(move || {
+                    asked_here.fetch_add(1, Ordering::SeqCst);
+                    let guard = LetGo(Arc::clone(&engine));
+                    async move {
+                        let words = futures_util::stream::unfold((guard, 0u32), |(guard, n)| async move {
+                            tokio::time::sleep(Duration::from_millis(50)).await;
+                            // No two words alike: an answer that repeats itself is cut by the turn.
+                            let word = if n == 0 {
+                                CANARY.to_owned()
+                            } else {
+                                format!("{:x}", u64::from(n).wrapping_mul(0x9e37_79b9_7f4a_7c15))
+                            };
+                            let line = format!(
+                                "data: {{\"id\":\"qa\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"qa-model\",\"choices\":[{{\"index\":0,\"delta\":{{\"content\":\"{word} \"}},\"finish_reason\":null}}]}}\n\n"
+                            );
+                            Some((Ok::<_, std::io::Error>(Bytes::from(line)), (guard, n + 1)))
+                        });
+                        axum::response::Response::builder()
+                            .status(200)
+                            .header("content-type", "text/event-stream")
+                            .body(Body::from_stream(words))
+                            .unwrap()
+                    }
+                }),
+            )
+            .route(
+                "/internal/chat/native/busy",
+                post(|| async { ([("content-type", "application/json")], r#"{"busy":false}"#) }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, stub).await;
+        });
+        let d = tempfile::tempdir().unwrap();
+        let (user, chat) = ("00000000-0000-4000-8000-000000002977", "qa-chat-2977-run");
+        let user_dir = d.path().join("users").join(user);
+        std::fs::create_dir_all(&user_dir).unwrap();
+        let asked = js::obj([("role", js::s("user")), ("content", js::s("QA endless"))]);
+        server_projects::transcript::write_as(
+            d.path(),
+            user,
+            chat,
+            &[asked],
+            &server_projects::transcript::Base::Absent,
+            None,
+            server_projects::transcript::Origin::Turn,
+        )
+        .unwrap();
+        let drive = drive_kept_turn(d.path(), addr, user, chat, true);
+        // Until the 4 s saver has written the reply so far once: that is what must not come back.
+        tokio::time::timeout(Duration::from_secs(20), async {
+            while files_with(&user_dir, CANARY).is_empty() {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(!let_go.load(Ordering::SeqCst), "the engine is at work");
+        delete_chat(d.path(), user, chat);
+        assert!(files_with(&user_dir, CANARY).is_empty());
+        let deleted_at = std::time::Instant::now();
+        while !drive.is_finished() {
+            assert!(
+                deleted_at.elapsed() < Duration::from_secs(10),
+                "the turn goes on for a deleted chat"
+            );
+            assert_eq!(files_with(&user_dir, CANARY), Vec::<PathBuf>::new());
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        drive.await.unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !let_go.load(Ordering::SeqCst) {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(files_with(&user_dir, CANARY), Vec::<PathBuf>::new());
+        // A turn that core prepared for the chat before it was deleted: the engine is asked nothing at all.
+        let before = asked_engine.load(Ordering::SeqCst);
+        for record in [true, false] {
+            let late = drive_kept_turn(d.path(), addr, user, chat, record);
+            tokio::time::timeout(Duration::from_secs(10), late)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(asked_engine.load(Ordering::SeqCst), before, "{record}");
+        }
+        // One that keeps no record ends in the middle of its answer as well.
+        let_go.store(false, Ordering::SeqCst);
+        let other = "qa-chat-2977-none";
+        let turn = drive_kept_turn(d.path(), addr, user, other, false);
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while asked_engine.load(Ordering::SeqCst) == before {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+        delete_chat(d.path(), user, other);
+        tokio::time::timeout(Duration::from_secs(10), turn)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(files_with(&user_dir, CANARY), Vec::<PathBuf>::new());
+        srv.abort();
+    }
+
     /// Two devices sent "ok" at once: the front hands the send time on, so a kept reply does not go behind the other device's message.
     #[tokio::test]
     async fn a_kept_reply_waits_for_its_own_message_of_two_with_the_same_text() {
@@ -5520,6 +6064,7 @@ mod tests {
             sent_at: None,
             saving: Mutex::new(Saving::new(TurnRecord::new(crate::identity::now_ms))),
             partial: PartialGate::default(),
+            deleted: tokio::sync::watch::Sender::new(false),
             journal: OnceLock::new(),
             lease: Mutex::new(None),
             lease_token: Mutex::new(None),
@@ -6054,6 +6599,7 @@ mod tests {
                 sent_at: None,
                 saving: Mutex::new(Saving::new(TurnRecord::new(crate::identity::now_ms))),
                 partial: PartialGate::default(),
+                deleted: tokio::sync::watch::Sender::new(false),
                 journal: OnceLock::new(),
                 lease: Mutex::new(None),
                 lease_token: Mutex::new(None),
@@ -6515,6 +7061,7 @@ mod tests {
             sent_at: None,
             saving: Mutex::new(Saving::new(TurnRecord::new(crate::identity::now_ms))),
             partial: PartialGate::default(),
+            deleted: tokio::sync::watch::Sender::new(false),
             journal: OnceLock::new(),
             lease: Mutex::new(None),
             lease_token: Mutex::new(None),
@@ -6549,6 +7096,7 @@ mod tests {
         let unwound = std::panic::AssertUnwindSafe(run_with_turn_tasks(
             Arc::clone(&host),
             None,
+            false,
             async move {
                 let slot = host_in.ensure_pending_slot().unwrap();
                 slot.mark_busy_load_wait();
@@ -6694,6 +7242,7 @@ mod tests {
                 sent_at: None,
                 saving: Mutex::new(Saving::new(TurnRecord::new(crate::identity::now_ms))),
                 partial: PartialGate::default(),
+                deleted: tokio::sync::watch::Sender::new(false),
                 journal: OnceLock::new(),
                 lease: Mutex::new(None),
                 lease_token: Mutex::new(None),
@@ -6969,6 +7518,7 @@ mod engine_metrics_captured_fixture_tests {
             sent_at: None,
             saving: Mutex::new(Saving::new(TurnRecord::at(0))),
             partial: PartialGate::default(),
+            deleted: tokio::sync::watch::Sender::new(false),
             journal: OnceLock::new(),
             lease: Mutex::new(None),
             lease_token: Mutex::new(None),

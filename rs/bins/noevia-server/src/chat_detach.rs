@@ -296,7 +296,7 @@ impl Detach {
     }
 
     /// The turn's end is through with the reply (`finished`: it ran to its end): the Stops waiting for that are
-    /// answered. Nothing noted means that there was nothing to keep.
+    /// answered. Nothing noted means that there was nothing to keep. What was told once stands.
     pub fn saved(&self, finished: bool) {
         let noted = self.noted.lock().ok().and_then(|mut n| n.take());
         let save = match noted {
@@ -304,7 +304,13 @@ impl Detach {
             None if finished => Save::Nothing,
             None => Save::Failed,
         };
-        self.save.send_replace(Some(save));
+        self.save.send_if_modified(|told| {
+            let first = told.is_none();
+            if first {
+                *told = Some(save);
+            }
+            first
+        });
     }
 
     /// What becomes of the reply of a turn the front kept; `None` for any other turn (there is no save to wait for).

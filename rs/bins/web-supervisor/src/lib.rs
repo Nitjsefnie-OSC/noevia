@@ -19,37 +19,51 @@ pub mod supervise;
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use env::Env;
-use pairing::{CoreView, Features, NodeOut, Refusal};
+use pairing::{CoreView, End, NodeOut, Refusal};
 
 /// How long one `node -e` probe or the `--features` query may run before it is stopped (TERM, then
-/// KILL two seconds later, as the script's `timeout -k 2 10`). The script bounded only some probes;
-/// here every one is, so a hanging require cannot hold the container's start forever.
-pub const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
+/// KILL two seconds later). Every one is bounded, so a hanging require cannot hold the container's start
+/// forever. A machine that has just stalled needs much longer than the script's 10 s (noevia#2702), and a
+/// probe that is stopped is reported as slow ([`pairing::End::Slow`]), never read as a wrong version.
+pub const PROBE_TIMEOUT: Duration = Duration::from_secs(60);
 const PROBE_KILL_AFTER: Duration = Duration::from_secs(2);
 
-/// Runs a command with the given environment, stdout captured, stderr dropped, bounded in time.
-pub fn run_bounded(mut cmd: Command, env: &Env, cwd: &Path) -> NodeOut {
+/// Runs a command with the given environment, stdout captured, stderr dropped, bounded in time (`limit`).
+pub fn run_bounded(mut cmd: Command, env: &Env, cwd: &Path, limit: Duration) -> NodeOut {
     cmd.env_clear()
         .envs(env.vars())
         .current_dir(cwd)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+        .stderr(Stdio::null())
+        // A group of its own, so what the probe started ends with it.
+        .process_group(0);
     let Ok(mut child) = cmd.spawn() else {
-        return NodeOut::default();
+        return NodeOut {
+            end: End::NotStarted,
+            ..NodeOut::default()
+        };
     };
-    let reader = child.stdout.take().map(|mut out| {
+    let group = i32::try_from(child.id()).map(nix::unistd::Pid::from_raw);
+    let signal_group = |signal| {
+        if let Ok(group) = group {
+            let _ = nix::sys::signal::killpg(group, signal);
+        }
+    };
+    let (send, printed) = std::sync::mpsc::channel();
+    if let Some(mut out) = child.stdout.take() {
         std::thread::spawn(move || {
             let mut buf = Vec::new();
             let _ = out.read_to_end(&mut buf);
-            buf
-        })
-    });
+            let _ = send.send(buf);
+        });
+    }
     let started = Instant::now();
     let mut termed = false;
     let status = loop {
@@ -59,19 +73,29 @@ pub fn run_bounded(mut cmd: Command, env: &Env, cwd: &Path) -> NodeOut {
             Err(_) => break None,
         }
         let elapsed = started.elapsed();
-        if !termed && elapsed >= PROBE_TIMEOUT {
-            supervise::signal(child.id(), nix::sys::signal::Signal::SIGTERM);
+        if !termed && elapsed >= limit {
+            signal_group(nix::sys::signal::Signal::SIGTERM);
             termed = true;
-        } else if elapsed >= PROBE_TIMEOUT + PROBE_KILL_AFTER {
+        } else if elapsed >= limit + PROBE_KILL_AFTER {
             let _ = child.kill();
             let _ = child.wait();
             break None;
         }
         std::thread::sleep(Duration::from_millis(10));
     };
-    let stdout = reader.and_then(|r| r.join().ok()).unwrap_or_default();
+    signal_group(nix::sys::signal::Signal::SIGKILL);
+    // Whoever left the group and still holds the output cannot hold the start.
+    let printed = printed.recv_timeout(PROBE_KILL_AFTER);
+    let ended = status.is_some_and(|s| s.signal().is_none());
+    let end = match (termed || printed.is_err(), ended) {
+        (true, _) => End::Slow,
+        (false, true) => End::Ran,
+        (false, false) => End::Crashed,
+    };
+    let stdout = printed.unwrap_or_default();
     NodeOut {
-        ok: status.is_some_and(|s| s.success()) && !termed,
+        ok: end == End::Ran && status.is_some_and(|s| s.success()),
+        end,
         stdout: String::from_utf8_lossy(&stdout).into_owned(),
     }
 }
@@ -103,7 +127,7 @@ impl CoreView for FsCore<'_> {
     fn node(&self, script: &str, args: &[String]) -> NodeOut {
         let mut cmd = Command::new("node");
         cmd.arg("-e").arg(script).args(args);
-        run_bounded(cmd, self.env, &self.dir)
+        run_bounded(cmd, self.env, &self.dir, PROBE_TIMEOUT)
     }
     fn has_node(&self) -> bool {
         on_path(self.env.get("PATH"), "node")
@@ -194,9 +218,10 @@ pub fn prepare(
     if !executable(Path::new(&bin)) {
         return Err(Refusal("web-supervisor: NOEVIA_FRONT=rust but this image has no noevia-server (its NOEVIA_RS_REF predates bins/noevia-server); update the image".to_owned()));
     }
+    plan::node_args(env)?;
     let mut cmd = Command::new(&bin);
     cmd.arg("--features");
-    let features = Features::parse(&run_bounded(cmd, env, cwd).stdout);
+    let features = pairing::front_features(&run_bounded(cmd, env, cwd, PROBE_TIMEOUT))?;
     let core = FsCore {
         dir: cwd.to_path_buf(),
         env,
@@ -619,6 +644,10 @@ pub fn run_with_pid_and_args(
         return 2;
     }
     let mut env = Env::from_process();
+    if let Err(msg) = env.readable() {
+        eprintln!("{msg}");
+        return 2;
+    }
     if let Some((reduced_root, mask_hex)) = require_hardened {
         let status_text = match std::fs::read_to_string("/proc/self/status") {
             Ok(text) => text,
@@ -677,6 +706,52 @@ pub fn run_with_pid_and_args(
 
 #[cfg(test)]
 mod tests {
+    /// noevia#2702: slow, not started and answered are three different ends.
+    #[test]
+    fn a_probe_tells_slow_from_missing_from_answered() {
+        use super::{run_bounded, Duration, End, Env};
+        let env = Env::from_process();
+        let cwd = std::env::temp_dir();
+        let run = |program: &str, script: &str, limit: u64| {
+            let mut cmd = std::process::Command::new(program);
+            cmd.arg("-c").arg(script);
+            run_bounded(cmd, &env, &cwd, Duration::from_millis(limit))
+        };
+        let slow = run("sh", "echo rust-auth; exec sleep 20", 200);
+        assert_eq!((slow.ok, slow.end), (false, End::Slow));
+        let missing = run("/qa/no-such-program", "", 200);
+        assert_eq!((missing.ok, missing.end), (false, End::NotStarted));
+        let done = run("sh", "echo rust-auth", 20_000);
+        assert_eq!((done.ok, done.end), (true, End::Ran));
+        assert_eq!(done.stdout, "rust-auth\n");
+        let crashed = run("sh", "echo rust-auth; kill -9 $$", 20_000);
+        assert_eq!((crashed.ok, crashed.end), (false, End::Crashed));
+        let failed = run("sh", "echo rust-auth; exit 3", 20_000);
+        assert_eq!((failed.ok, failed.end), (false, End::Ran));
+    }
+
+    /// What a probe started and left behind cannot hold the start by keeping the output open.
+    #[test]
+    fn a_program_left_behind_by_a_probe_does_not_hold_the_start() {
+        use super::{run_bounded, Duration, End, Env, Instant};
+        let env = Env::from_process();
+        let cwd = std::env::temp_dir();
+        for (script, limit, end) in [
+            ("sleep 30 & echo rust-auth", 20_000, End::Ran),
+            ("sleep 30 & exec sleep 30", 200, End::Slow),
+            // In a session of its own the group's end does not reach it.
+            #[cfg(target_os = "linux")]
+            ("setsid sleep 12 & sleep 0.3", 20_000, End::Slow),
+        ] {
+            let began = Instant::now();
+            let mut cmd = std::process::Command::new("sh");
+            cmd.arg("-c").arg(script);
+            let out = run_bounded(cmd, &env, &cwd, Duration::from_millis(limit));
+            assert_eq!(out.end, end, "{script}");
+            assert!(began.elapsed() < Duration::from_secs(10), "{script}");
+        }
+    }
+
     #[test]
     fn a_hardening_that_fails_ends_the_start_with_exit_2_before_anything_else() {
         // `run_with` returns before it reads the environment, makes a secret or starts a child.

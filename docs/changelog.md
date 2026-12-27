@@ -8,6 +8,8 @@ prior to this cleanup can still contain the earlier text.
 
 ## Unreleased
 
+A chat deleted while it answers stays deleted: its turn stops within about a second, the model with it, and nothing of the reply is written again, not even for a moment (#2977). After a stall of the home server the app starts again: each of its start checks may take 60 seconds instead of 10, and “too slow”, “cannot be run” and “wrong version” are three different messages. A wrong version still stops the start (#2702). One lost answer between the two halves of the app no longer gives errors for up to 15 seconds (#2892, #2410). A start that fails says in the log at which step and with which code (#2275).
+
 The Diary is a conversation again. What somebody writes goes into the day's file first, exactly as typed and with the time it was sent; only then is the answer asked for. The page always shows the whole answer, also after a reload, on another device and on past days; the file keeps a short summary under the words. Code alone decides whether, when and where something is saved; the model writes only the answer and the summary. Words that couldn't be saved stay on the page and say so. While the model is busy with something else, the page says so and the answer comes as soon as it is free. It is off until `NOEVIA_DIARY_TALK` is `1` or names single accounts; switched off, the Diary is what it was, and everything written stays (#4867, #4869).
 
 Saving a Diary page or an entry no longer waits for the search: the old text leaves it at once, the new one is found a little later (#4867).

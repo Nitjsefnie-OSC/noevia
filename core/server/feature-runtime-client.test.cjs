@@ -289,3 +289,152 @@ test('#3099: ready() immediately renews after decision settings change without w
   assert.equal(f.calls.at(-1).payload.op, 'renew');
   assert.equal(f.calls.at(-1).payload.snapshot.availability.chatFraming, null);
 });
+
+// noevia#2892: one lost answer inside the app must not cost a session that is still alive.
+test('#2892: a renewal without an answer keeps the live session readable, and the next tick renews the SAME one', async t => {
+  let lost = 2;
+  const f = fixture(t, p => { if (p.op === 'renew' && lost > 0) { lost--; throw Error('synthetic lost reply'); } });
+  await f.runtime.ready(); f.setTime(5000);
+  await assert.rejects(f.runtime.renew(), { status: 503 });
+  assert.equal(f.runtime.read(() => true), true, 'the lease runs until 15 s');
+  f.setTime(10000); await f.runtime.renew();
+  const renewals = f.calls.filter(c => c.payload.op === 'renew');
+  assert.equal(new Set(renewals.map(c => c.wire)).size, 1, 'the same request again: the front may have taken it already');
+  assert.equal(f.calls.filter(c => c.payload.op === 'register').length, 1, 'no new session is spent');
+  f.setTime(19999); assert.equal(f.runtime.read(() => true), true, 'counted from the FIRST send at 5 s');
+  f.setTime(20000); assert.throws(() => f.runtime.read(() => true), { status: 503 });
+});
+
+test('#2892: a session whose renewals stay without an answer still ends with its lease', async t => {
+  let lost = true;
+  const f = fixture(t, p => { if (p.op === 'renew' && lost) throw Error('synthetic outage'); });
+  await f.runtime.ready();
+  for (const at of [5000, 10000, 14999]) { f.setTime(at); await assert.rejects(f.runtime.renew(), { status: 503 }); assert.equal(f.runtime.read(() => true), true); }
+  f.setTime(15000); assert.throws(() => f.runtime.read(() => true), { status: 503 });
+  lost = false; await f.runtime.ready();
+  assert.equal(f.calls.filter(c => c.payload.op === 'register').length, 2, 'only now a new session');
+  assert.equal(f.runtime.read(() => true), true);
+});
+
+// The front's rule (feature_context/lifecycle.rs renew): the next sequence, or the last request once more.
+function frontSequence() {
+  let sequence = 0, last = null, loseReplies = 0;
+  return {
+    lose(n) { loseReplies = n; },
+    answer(p, wire) {
+      if (p.op !== 'renew') return;
+      if (p.sequence === sequence ? wire !== last : p.sequence !== sequence + 1) throw Error('synthetic refusal');
+      sequence = p.sequence; last = wire;
+      if (loseReplies > 0) { loseReplies--; throw Error('synthetic lost reply'); }
+    },
+  };
+}
+for (const taken of [true, false]) {
+  test(`#2892: settings changed after a lost renewal (${taken ? 'the front had taken it' : 'it never arrived'}): the session goes on`, async t => {
+    const front = frontSequence(); let drop = taken ? 0 : 2;
+    const f = fixture(t, (p, api) => {
+      if (p.op === 'renew' && drop > 0) { drop--; throw Error('synthetic lost request'); }
+      front.answer(p, api.calls.at(-1).wire);
+    });
+    await f.runtime.ready(); f.setTime(5000);
+    if (taken) front.lose(2);
+    await assert.rejects(f.runtime.renew(), { status: 503 });
+    f.rustDecision(JSON.stringify({ url: 'http://127.0.0.1:8040', timeoutMs: 1500 }));
+    f.setTime(6000);
+    assert.equal(await f.runtime.ready(), true);
+    assert.equal(f.runtime.read(() => true), true);
+    assert.equal(f.calls.filter(c => c.payload.op === 'register').length, 1);
+    f.setTime(10000); await f.runtime.renew();
+    assert.equal(f.runtime.read(() => true), true, 'the count agrees again');
+  });
+}
+
+test('#2410: many requests during a lost renewal are all answered', async t => {
+  let lost = 2, held = false;
+  const f = fixture(t, async p => {
+    // As the front: no registration while a session is current.
+    if (p.op === 'register') { if (held) throw Error('synthetic refusal'); held = true; }
+    if (p.op === 'renew' && lost > 0) { lost--; await new Promise(setImmediate); throw Error('synthetic lost reply'); }
+  });
+  await f.runtime.ready(); f.setTime(5000); f.tick();
+  const answers = [];
+  for (let i = 0; i < 40; i++) { answers.push(f.runtime.ready().then(() => f.runtime.read(() => true))); if (i % 8 === 0) await new Promise(setImmediate); }
+  assert.deepEqual([...new Set(await Promise.all(answers))], [true]);
+});
+
+test('#2410: settings that change while a renewal is on its way are renewed for everybody who asked', async t => {
+  const front = frontSequence(), arrived = deferred(), finish = deferred(); let first = true;
+  const f = fixture(t, async (p, api) => {
+    if (p.op === 'renew' && first) { first = false; arrived.resolve(); await finish.promise; }
+    front.answer(p, api.calls.at(-1).wire);
+  });
+  await f.runtime.ready(); f.setTime(5000); f.tick(); await arrived.promise;
+  f.rustDecision(JSON.stringify({ url: 'http://127.0.0.1:8040', timeoutMs: 1500 }));
+  const answers = Array.from({ length: 20 }, () => f.runtime.ready().then(() => f.runtime.read(() => true)));
+  finish.resolve();
+  assert.deepEqual([...new Set(await Promise.all(answers))], [true]);
+  assert.equal(f.calls.filter(c => c.payload.op === 'renew').length, 2, 'one more renewal, not one each');
+  assert.equal(f.calls.filter(c => c.payload.op === 'register').length, 1);
+});
+
+test('#2410: a lease that ends while its renewal is on its way is followed by a new session at once', async t => {
+  let held = null; const arrived = deferred(), finish = deferred();
+  const f = fixture(t, async p => {
+    // As the front: one current session, until it is released.
+    if (p.op === 'register') { if (held) throw Error('synthetic refusal'); held = p.session; }
+    if (p.op === 'release' && held === p.session) held = null;
+    if (p.op === 'renew') { arrived.resolve(); await finish.promise; }
+  });
+  await f.runtime.ready(); f.setTime(14900); f.tick(); await arrived.promise;
+  f.setTime(15000);
+  const answers = Array.from({ length: 5 }, () => f.runtime.ready().then(() => f.runtime.read(() => true)));
+  finish.resolve();
+  assert.deepEqual([...new Set(await Promise.all(answers))], [true]);
+  assert.deepEqual(f.calls.map(c => c.payload.op), ['hello', 'register', 'renew', 'hello', 'release', 'register']);
+});
+
+test('#2410: who waits for a renewal does not start a session again after the release', async t => {
+  const arrived = deferred(), finish = deferred();
+  const f = fixture(t, async p => { if (p.op === 'renew') { arrived.resolve(); await finish.promise; } });
+  await f.runtime.ready(); f.setTime(5000); f.tick(); await arrived.promise;
+  f.rustDecision(JSON.stringify({ url: 'http://127.0.0.1:8040', timeoutMs: 1500 }));
+  const waiting = f.runtime.ready(), released = f.runtime.release();
+  finish.resolve();
+  await assert.rejects(waiting, { status: 503 }); await released;
+  assert.equal(f.calls.filter(c => c.payload.op === 'register').length, 1);
+});
+
+test('#2892: a slow refusal leaves no time for the next sequence, and only eight unanswered ones are remembered', async t => {
+  let slow = false, time = 0;
+  const f = fixture(t, (p, api) => { if (p.op === 'renew') { if (slow) api.setTime(time += 1300); throw Error('synthetic refusal'); } });
+  await f.runtime.ready();
+  await assert.rejects(f.runtime.renew(), { status: 503 });
+  const sent = () => f.calls.filter(c => c.payload.op === 'renew'), before = sent().length;
+  slow = true;
+  await assert.rejects(f.runtime.renew(), { status: 503 });
+  assert.deepEqual([...new Set(sent().slice(before).map(c => c.payload.sequence))], [1], 'the second could be the next one, but the time is used up');
+  slow = false;
+  for (let i = 0; i < 12; i++) await assert.rejects(f.runtime.renew(), { status: 503 });
+  assert.equal(Math.max(...sent().map(c => c.payload.sequence)), 9, 'eight remembered, and the one after them');
+});
+
+test('#2275: a start without the front says why, in fixed words', async t => {
+  const { startupFault } = require('./startup-fault.cjs');
+  const http = require('node:http');
+  const line = async (port, token = 'x'.repeat(32)) => {
+    const client = createClient({ port, token });
+    const f = fixture(t, () => client.featureContext('{}', { timeoutMs: 200 }));
+    return startupFault('feature runtime', await f.runtime.ready().then(() => null, e => e));
+  };
+  let answer = res => { res.writeHead(409); res.end(); };
+  const server = http.createServer((_req, res) => answer(res)).listen(0, '127.0.0.1');
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  await new Promise(resolve => server.once('listening', resolve));
+  const { port } = server.address();
+  assert.match(await line(port), / why=hello status 409 /);
+  answer = () => {};
+  assert.match(await line(port), / why=hello no answer in time /);
+  server.closeAllConnections(); await new Promise(resolve => server.close(resolve));
+  assert.match(await line(port), / why=hello ECONNREFUSED /);
+  assert.match(await line(0), / why=hello front port or token missing /);
+});

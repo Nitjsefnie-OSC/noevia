@@ -4335,16 +4335,25 @@ async fn a_stop_says_that_the_save_failed() {
     let chat = "qa-stop-fails";
     let _client = turn_that_goes_on(&f, chat, "qa-stop-2").await;
     let held = hold_transcripts(&f);
+    let partial = server_projects::partial::file_for(&f.user_dir, chat);
+    let kept = || {
+        std::fs::read_to_string(&partial).is_ok_and(|t| t.contains(HELLO) && !t.contains("running"))
+    };
     let (answer, _) = stop_answer(&f, chat, "qa-stop-2").await;
+    assert!(!kept(), "written without the lock (noevia#2977)");
     drop(held);
     assert_eq!(
         answer,
         serde_json::json!({ "stopped": true, "save": "failed" })
     );
     assert_eq!(saved_turns(&f, chat).len(), 1);
-    let partial = server_projects::partial::file_for(&f.user_dir, chat);
-    let kept = std::fs::read_to_string(partial).unwrap();
-    assert!(kept.contains(HELLO), "{kept}");
+    for _ in 0..100 {
+        if kept() {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    panic!("the reply was not kept once the lock was free");
 }
 
 /// noevia#4497: the save never ends (its file does not answer): the Stop is answered at its limit all the same, and

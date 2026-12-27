@@ -1542,13 +1542,18 @@ projectCatalogue.publish();
 let processReady = false;
 
 if (require.main === module) {
+  const { createSteps, listening } = require('./startup-fault.cjs');
+  const steps = createSteps('readiness');
   (async () => {
-  // Authenticated native readiness precedes listeners and scheduled runtime work.
-  await readyFeatures();
+  // Authenticated native readiness precedes listeners and scheduled runtime work (readyFeatures, each half by its name).
+  await Promise.all([featureRuntime.ready().catch(steps.failing('feature runtime')), autoRolesReady().catch(steps.failing('auto-roles pairing'))]);
+  steps.now('runtime work');
   // Egress is not part of that: without it only network grants are refused. It connects, and reconnects, by itself.
   if (codeEgress) codeEgress.start();
   for (const start of readyRuntime) start();
+  steps.now('data folder');
   fs.mkdirSync(DATA_DIR, { recursive: true });
+  steps.now('listener setup');
   authTokens.warnings.forEach((w) => console.warn(w));
   if (!DIARY_TENANT_KEY) console.warn('WARNING: DIARY_TENANT_KEY is unset; Diary calls carry no tenant assertion and remote storage secrets ride on every call.');
   // A throw outside handleRequestScoped's own try (authentication, the workspace load) answers 500
@@ -1570,6 +1575,7 @@ if (require.main === module) {
   // Dedicated sharing is owned by the paired native listener (rust-dav-listener.cjs).
   // ── noevia's own MCP server ──────────────────────────────────────────
   //
+  steps.now('own MCP server');
   // Second listener, loopback only, started only when a port is configured
   // AND MCP_SERVERS actually names it. Configuring one without the other is a
   // half-built setup, so say which half is missing rather than binding a port
@@ -1643,9 +1649,11 @@ if (require.main === module) {
       internalServer.requestTimeout = 120000;
       internalServer.headersTimeout = 15000;
       shutdownHooks.add(closeServer(internalServer));
+      await listening(internalServer);
     }
   }
 
+  steps.now('listen');
   // Diary backup is owned by the paired front build (rust-diary.cjs marker).
   server.requestTimeout = 20 * 60 * 1000;
   // A stray rejected promise in one request or task must not take the whole web process (and
@@ -1675,7 +1683,9 @@ if (require.main === module) {
       }
     }, 60_000).unref();
   });
-  })().catch(() => { console.error('[startup] readiness or initialisation failed'); process.exitCode = 1; });
+  await listening(server);
+  // By now timers and connections are at work, which would keep a server without a port alive.
+  })().catch((err) => { console.error(`[startup] readiness or initialisation failed: ${steps.fault(err)}`); process.exit(1); });
 }
 
 module.exports = { readyFeatures, handleRequest, chatListHolder, sanitizeChats, MCP_SERVERS, toolboxOffered, prefill, TOOL_PREFILL_TARGET_MS, isWriteTool, chatWideApproved, resolveTools, allToolboxes, mcpCredentialOriginAllowed, toolTokenBudgetFor, MCP_TOOLBOX_MANIFEST, estimateToolTokens, toolCapFor, sanitizeToolboxes, executeToolCall, TOOLBOXES, classifierVerdict, heuristicWantsSmart, heuristicWantsCode, CLASSIFIER_MAX_TOKENS, recordUsage, recordToolUse, readUsage, usageDayKey, USAGE_RETENTION_DAYS };
