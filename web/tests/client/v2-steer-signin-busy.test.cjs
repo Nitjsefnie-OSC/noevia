@@ -29,8 +29,23 @@ function liveStream() {
   return {
     response: () => new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } }),
     push: (ev) => { if (!closed) try { ctl.enqueue(enc.encode(sseText(ev))); } catch {} },
+    abort: () => { if (!closed) { closed = true; try { ctl.error(Object.assign(new Error('aborted'), { name: 'AbortError' })); } catch {} } },
     end: () => { if (!closed) { closed = true; try { ctl.close(); } catch {} } },
   };
+}
+
+function wireBrowserAbort(getLastStream, onAbort) {
+  const origFetch = global.fetch;
+  global.fetch = (input, init = {}) => {
+    const p = origFetch(input, init);
+    if (String(input).endsWith('/api/chat') && init.signal) {
+      const fire = () => { onAbort?.(); getLastStream()?.abort?.(); };
+      if (init.signal.aborted) fire();
+      else init.signal.addEventListener('abort', fire, { once: true });
+    }
+    return p;
+  };
+  return () => { global.fetch = origFetch; };
 }
 
 const CHAT_ID = 'c_busy_1';
@@ -197,6 +212,7 @@ test('Chat.tsx: Steer waits out 429 busy (HTTP JSON), keeps words visible & stor
     assert.match(strip.textContent || '', /Steer after stop/);
     assert.match(strip.textContent || '', /Waiting for the stopped reply to clear/);
     assert.equal(d.qa('[data-queue-strip="true"] button').some((b) => (b.textContent || '').includes('Stop waiting')), true);
+    assert.equal(d.q('button[aria-label="Send queued message 1 now"]'), null, 'send now arrow must be hidden while head item waits');
     assert.ok(d.w.sessionStorage.getItem(`noevia:steer-queue:${CHAT_ID}`)?.includes('Steer after stop'), 'waiting words must survive reload');
     assert.equal(w.historySaves.filter((h) => h.some((m) => m.content === 'Steer after stop')).length, 0, 'unaccepted 429 must not write user message to history');
 
@@ -282,6 +298,8 @@ test('Chat.tsx: queue order preserved when Steer hits 429 busy ahead of queued i
     assert.match(waitingTexts[0], /Steer S/);
     assert.match(waitingTexts[1], /Q1/);
     assert.match(waitingTexts[2], /Q2/);
+    assert.equal(d.q('button[aria-label="Send queued message 1 now"]'), null, 'send now arrow must be hidden on waiting head item 1');
+    assert.ok(d.q('button[aria-label="Send queued message 2 now"]'), 'send now arrow remains available on queued item 2');
 
     await d.waitFor(() => d.qa('[data-queue-item]').length === 0, { timeout: 5000, what: 'all 3 items sent' });
     await d.settle(100);
@@ -748,4 +766,359 @@ test('Review #4892 Finding 4: Auto/Home chat (source undefined) stopped before d
     assert.equal(steerCalls, 1, 'Auto/Home chat with undefined source must never auto-retry busy');
     assert.equal(d.q('[data-queue-strip="true"]')?.getAttribute('data-queue-waiting') ?? null, null);
   });
+});
+
+test('Review #4892 R2 DEEP-1A/DEEP-1B: promoteItem never resurrects an accepted item during stop (kept:false and kept:true)', async () => {
+  for (const keptFlag of [false, true]) {
+    const cid = keptFlag ? 'c_r4892_d1b' : 'c_r4892_d1a';
+    let attempt = 0;
+    let releaseAccept;
+    let lastStream = null;
+    const w = makeWorld({
+      chatId: cid,
+      onChat: (body, _n, makeStream) => {
+        if (body.message !== 'Race item 1') return null;
+        attempt += 1;
+        if (attempt === 1) return { response: json({ error: 'Busy, try again in a moment.', code: 'busy' }, 429) };
+        const s = makeStream();
+        lastStream = s;
+        s.push({ type: 'detach', kept: keptFlag });
+        releaseAccept = () => {
+          s.push({ type: 'delta', text: 'Accepted reply.' });
+          s.push({ type: 'done' });
+          s.end();
+        };
+        return { stream: s, response: s.response() };
+      },
+    });
+    await withDom(server, { hash: `#/chat/${cid}`, handler: w.handler }, async (d) => {
+      const unwrapFetch = wireBrowserAbort(() => w.streams[w.streams.length - 1]);
+      try {
+        const { useSteerQueue, resetSteerQueueState } = await d.ssr('/src/v2/data/use-steer-queue.ts');
+        const { startChatStream, stopChatStream, resetChatStreams } = await d.ssr('/src/v2/data/chat-streams.ts');
+        resetSteerQueueState();
+        resetChatStreams();
+        let api;
+        let finishStop;
+        let stopStarted = false;
+        function Harness() {
+          const [streaming, setStreaming] = d.React.useState(false);
+          const onSendPrompt = d.React.useCallback((text, hooks) => {
+            setStreaming(true);
+            void startChatStream({
+              chatId: cid,
+              home: null,
+              getChat: () => ({ id: cid, title: 'T', updatedAt: 1, routing: 'manual', source: 'cli:claude-cli', model: 'claude-sonnet-4-6' }),
+              modelChoice: { routing: 'manual', source: 'cli:claude-cli', model: 'claude-sonnet-4-6' },
+              text,
+              turn: hooks,
+              fallbackMessages: [],
+              initialRevision: 'r1',
+              initialSaveQueue: Promise.resolve(),
+              upsertChat: async () => undefined,
+              patchChat: async () => undefined,
+            }).then(() => setStreaming(false));
+            return true;
+          }, []);
+          const onStopForSteer = d.React.useCallback(() => {
+            stopStarted = true;
+            return new Promise((resolve) => {
+              finishStop = () => {
+                void stopChatStream(cid);
+                resolve('stopped');
+              };
+            });
+          }, []);
+          api = useSteerQueue({
+            chatId: cid,
+            enabled: true,
+            streaming,
+            canAutoDrain: true,
+            onSendPrompt,
+            onStopForSteer,
+          });
+          return d.React.createElement('div', { id: 'probe' }, api.items.map((x) => x.text).join('|'));
+        }
+        await d.mount(d.React.createElement(Harness));
+        await d.settle(30);
+        const baseProm = startChatStream({
+          chatId: cid,
+          home: null,
+          getChat: () => ({ id: cid, title: 'T', updatedAt: 1, routing: 'manual', source: 'cli:claude-cli', model: 'claude-sonnet-4-6' }),
+          modelChoice: { routing: 'manual', source: 'cli:claude-cli', model: 'claude-sonnet-4-6' },
+          text: 'Base turn',
+          fallbackMessages: [],
+          initialRevision: 'r1',
+          initialSaveQueue: Promise.resolve(),
+          upsertChat: async () => undefined,
+          patchChat: async () => undefined,
+        });
+        await d.settle(20);
+        await stopChatStream(cid);
+        await baseProm;
+        await d.settle(20);
+
+        await d.act(async () => { await api.steer('Race item 1'); });
+        await d.waitFor(() => attempt === 2 && Boolean(releaseAccept), { timeout: 3000, what: 'attempt 2 stream ready' });
+        const itemId = api.items[0]?.id;
+        assert.ok(itemId, 'waiting item must be in strip');
+
+        // Also test the exact accept-before-stop race (no ?? target resurrection):
+        await d.act(async () => {
+          const p = api.promoteItem(itemId);
+          releaseAccept();
+          await new Promise((r) => setTimeout(r, 30));
+          if (stopStarted && finishStop) finishStop();
+          await p;
+        });
+        await d.settle(80);
+        assert.equal(attempt, 2, `kept:${keptFlag} must never resend item (got attempt=${attempt})`);
+        assert.equal(w.posts.filter((p) => p.message === 'Race item 1').length, 2, `kept:${keptFlag} must have exactly 2 POSTs total (1 busy + 1 attempt 2)`);
+      } finally {
+        unwrapFetch();
+      }
+    });
+  }
+});
+
+test('Review #4892 R2 DEEP-2: promoteItem while Attempt #2 is in flight after detach:false aborts without duplicate POST #3', async () => {
+  const cid = 'c_r4892_d2';
+  let attempt = 0;
+  let abortedAttempt2 = false;
+  let lastStream = null;
+  const w = makeWorld({
+    chatId: cid,
+    onChat: (body, _n, makeStream) => {
+      if (body.message !== 'Inflight item 1') return null;
+      attempt += 1;
+      if (attempt === 1) return { response: json({ error: 'Busy, try again in a moment.', code: 'busy' }, 429) };
+      const s = makeStream();
+      lastStream = s;
+      s.push({ type: 'detach', kept: false });
+      return { stream: s, response: s.response() };
+    },
+  });
+  await withDom(server, { hash: `#/chat/${cid}`, handler: w.handler }, async (d) => {
+    const unwrapFetch = wireBrowserAbort(() => w.streams[w.streams.length - 1], () => { if (attempt === 2) abortedAttempt2 = true; });
+    try {
+      const { useSteerQueue, resetSteerQueueState } = await d.ssr('/src/v2/data/use-steer-queue.ts');
+      const { startChatStream, stopChatStream, resetChatStreams } = await d.ssr('/src/v2/data/chat-streams.ts');
+      resetSteerQueueState();
+      resetChatStreams();
+      let api;
+      function Harness() {
+        const [streaming, setStreaming] = d.React.useState(false);
+        const onSendPrompt = d.React.useCallback((text, hooks) => {
+          setStreaming(true);
+          void startChatStream({
+            chatId: cid,
+            home: null,
+            getChat: () => ({ id: cid, title: 'T', updatedAt: 1, routing: 'manual', source: 'cli:claude-cli', model: 'claude-sonnet-4-6' }),
+            modelChoice: { routing: 'manual', source: 'cli:claude-cli', model: 'claude-sonnet-4-6' },
+            text,
+            turn: hooks,
+            fallbackMessages: [],
+            initialRevision: 'r1',
+            initialSaveQueue: Promise.resolve(),
+            upsertChat: async () => undefined,
+            patchChat: async () => undefined,
+          }).then(() => setStreaming(false));
+          return true;
+        }, []);
+        const onStopForSteer = d.React.useCallback(async () => {
+          await stopChatStream(cid);
+          return 'stopped';
+        }, []);
+        api = useSteerQueue({
+          chatId: cid,
+          enabled: true,
+          streaming,
+          canAutoDrain: true,
+          onSendPrompt,
+          onStopForSteer,
+        });
+        return d.React.createElement('div', null, api.items.map((x) => x.text).join('|'));
+      }
+      await d.mount(d.React.createElement(Harness));
+      await d.settle(30);
+      const baseProm = startChatStream({
+        chatId: cid,
+        home: null,
+        getChat: () => ({ id: cid, title: 'T', updatedAt: 1, routing: 'manual', source: 'cli:claude-cli', model: 'claude-sonnet-4-6' }),
+        modelChoice: { routing: 'manual', source: 'cli:claude-cli', model: 'claude-sonnet-4-6' },
+        text: 'Base turn',
+        fallbackMessages: [],
+        initialRevision: 'r1',
+        initialSaveQueue: Promise.resolve(),
+        upsertChat: async () => undefined,
+        patchChat: async () => undefined,
+      });
+      await d.settle(20);
+      await stopChatStream(cid);
+      w.streams[0]?.end();
+      await baseProm;
+      await d.settle(20);
+
+      await d.act(async () => { await api.steer('Inflight item 1'); });
+      await d.waitFor(() => attempt === 2, { timeout: 3000, what: 'attempt 2 in flight after detach:false' });
+      await d.settle(30);
+      const itemId = api.items[0]?.id;
+      assert.ok(itemId);
+
+      await d.act(async () => { await api.promoteItem(itemId); });
+      await d.settle(150);
+      assert.equal(abortedAttempt2, true, 'promoteItem must abort in-flight attempt 2');
+      assert.equal(attempt, 2, 'promoteItem must NOT fire duplicate POST #3');
+      assert.equal(w.posts.filter((p) => p.message === 'Inflight item 1').length, 2);
+      assert.equal(api.busyWaiting, false);
+      assert.equal(api.paused, true);
+      assert.equal(api.items.length, 1);
+    } finally {
+      unwrapFetch();
+    }
+  });
+});
+
+test('Review #4892 R2 DEEP-1A/1B (accept during onStopForSteer): dropping ?? target prevents resend when item leaves strip mid-stop', async () => {
+  for (const keptFlag of [false, true]) {
+    const cid = keptFlag ? 'c_r4892_drop_kept' : 'c_r4892_drop_unkept';
+    let attempt = 0;
+    let lastStream = null;
+    const w = makeWorld({
+      chatId: cid,
+      onChat: (body, _n, makeStream) => {
+        if (body.message !== 'Accept mid stop') return null;
+        attempt += 1;
+        if (attempt === 1) return { response: json({ error: 'Busy, try again in a moment.', code: 'busy' }, 429) };
+        const s = makeStream();
+        lastStream = s;
+        s.push({ type: 'detach', kept: keptFlag });
+        s.push({ type: 'delta', text: 'Done.' });
+        s.push({ type: 'done' });
+        s.end();
+        return { stream: s, response: s.response() };
+      },
+    });
+    await withDom(server, { hash: `#/chat/${cid}`, handler: w.handler }, async (d) => {
+      const unwrapFetch = wireBrowserAbort(() => w.streams[w.streams.length - 1]);
+      try {
+        const { useSteerQueue, resetSteerQueueState } = await d.ssr('/src/v2/data/use-steer-queue.ts');
+        const { resetChatStreams } = await d.ssr('/src/v2/data/chat-streams.ts');
+        resetSteerQueueState();
+        resetChatStreams();
+        let api;
+        let removeDuringStop = null;
+        function Harness() {
+          const [streaming] = d.React.useState(true);
+          const onSendPrompt = d.React.useCallback((text) => {
+            attempt += 1;
+            return true;
+          }, []);
+          const onStopForSteer = d.React.useCallback(async () => {
+            // Simulate item leaving strip during stop (e.g. accepted by an earlier attempt)
+            if (removeDuringStop) await removeDuringStop();
+            return 'stopped';
+          }, []);
+          api = useSteerQueue({
+            chatId: cid,
+            enabled: true,
+            streaming,
+            canAutoDrain: true,
+            onSendPrompt,
+            onStopForSteer,
+          });
+          return d.React.createElement('div', null, api.items.map((x) => x.text).join('|'));
+        }
+        await d.mount(d.React.createElement(Harness));
+        await d.settle(20);
+        await d.act(async () => { await api.enqueue('Accept mid stop'); });
+        const itemId = api.items[0]?.id;
+        assert.ok(itemId);
+        removeDuringStop = () => api.removeItem(itemId);
+        const ok = await d.act(async () => api.promoteItem(itemId));
+        assert.equal(ok, false);
+        assert.equal(attempt, 0, `kept:${keptFlag} must NOT resurrect stale target after item left strip`);
+      } finally {
+        unwrapFetch();
+      }
+    });
+  }
+});
+
+test('Review #4892 R2 EDGE-1: cancelling right as a buffered delta arrives skips stale history save and clears kept turn', async () => {
+  for (const keptFlag of [false, true]) {
+    const cid = keptFlag ? 'c_r4892_e1_kept' : 'c_r4892_e1_unkept';
+    let abortHandle = null;
+    let streamRef = null;
+    const w = makeWorld({
+      chatId: cid,
+      onChat: (body, _n, makeStream) => {
+        if (body.message !== 'Buffered delta') return null;
+        const s = makeStream();
+        streamRef = s;
+        s.push({ type: 'detach', kept: keptFlag });
+        return { stream: s, response: s.response() };
+      },
+    });
+    await withDom(server, { hash: `#/chat/${cid}`, handler: w.handler }, async (d) => {
+      const { startChatStream, stopChatStream, isKeptTurnPending, getChatStreamMessages, resetChatStreams } = await d.ssr('/src/v2/data/chat-streams.ts');
+      resetChatStreams();
+      const baseProm = startChatStream({
+        chatId: cid,
+        home: null,
+        getChat: () => ({ id: cid, title: 'T', updatedAt: 1, routing: 'manual', source: 'cli:claude-cli', model: 'claude-sonnet-4-6' }),
+        modelChoice: { routing: 'manual', source: 'cli:claude-cli', model: 'claude-sonnet-4-6' },
+        text: 'Base turn',
+        fallbackMessages: [],
+        initialRevision: 'r1',
+        initialSaveQueue: Promise.resolve(),
+        upsertChat: async () => undefined,
+        patchChat: async () => undefined,
+      });
+      await d.settle(20);
+      await stopChatStream(cid);
+      w.streams[0]?.end();
+      await baseProm;
+      await d.settle(30);
+      const savesBefore = w.historySaves.length;
+
+      let acceptedCalled = false;
+      const attemptProm = startChatStream({
+        chatId: cid,
+        home: null,
+        getChat: () => ({ id: cid, title: 'T', updatedAt: 1, routing: 'manual', source: 'cli:claude-cli', model: 'claude-sonnet-4-6' }),
+        modelChoice: { routing: 'manual', source: 'cli:claude-cli', model: 'claude-sonnet-4-6' },
+        text: 'Buffered delta',
+        turn: {
+          busyRetry: true,
+          busyAttempt: 0,
+          onAttemptStart: (abortFn) => { abortHandle = abortFn; },
+          onAccepted: () => { acceptedCalled = true; },
+        },
+        fallbackMessages: [{ id: 'u0', role: 'user', content: 'Base turn', at: 1 }],
+        initialRevision: 'r2',
+        initialSaveQueue: Promise.resolve(),
+        upsertChat: async () => undefined,
+        patchChat: async () => undefined,
+      });
+      await d.waitFor(() => Boolean(streamRef && abortHandle), { timeout: 2000, what: 'stream detached' });
+      await d.settle(20);
+
+      // Enqueue delta AND cancel synchronously on the same turn so `cancelledBeforeAccept` is true when delta is read
+      const cancelProm = abortHandle();
+      streamRef.push({ type: 'delta', text: 'Too late delta' });
+      streamRef.end();
+      const outcome = await cancelProm;
+      await attemptProm;
+      await d.settle(60);
+
+      assert.equal(outcome, 'not_accepted', `kept:${keptFlag} must settle not_accepted`);
+      assert.equal(acceptedCalled, false, `kept:${keptFlag} must not call onAccepted`);
+      assert.equal(w.historySaves.length, savesBefore, `kept:${keptFlag} must NOT issue a stale POST /history (before=${savesBefore}, after=${w.historySaves.length})`);
+      assert.equal(isKeptTurnPending(cid), false, `kept:${keptFlag} must clear keptTurn on cancel`);
+      assert.equal(d.w.sessionStorage.getItem(`noevia:kept-turn:${cid}`), null, `kept:${keptFlag} sessionStorage kept-turn must be empty`);
+      const shown = getChatStreamMessages(cid) ?? [];
+      assert.equal(shown.some((m) => m.content === 'Buffered delta' || (m.content || '').includes('Too late delta')), false, `kept:${keptFlag} must not show cancelled message in chat`);
+    });
+  }
 });

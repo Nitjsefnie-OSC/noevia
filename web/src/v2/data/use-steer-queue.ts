@@ -936,16 +936,43 @@ export function useSteerQueue({
     if (!latestRef.current.useHermes) {
       const target = getRecord(key).items.find((x) => x.id === itemId);
       if (!target) return false;
+      const priorMeta = busyWaitMeta.get(key);
+      const wasItemInFlight = Boolean(priorMeta && priorMeta.itemId === itemId && priorMeta.inFlight);
       beginWork(key, { error: null });
       try {
-        if (wasStreaming) {
+        if (priorMeta) {
+          const res = await settleAndCancelBusyWait(key);
+          if (res.outcome === 'accepted' && res.itemId) {
+            patchRecord(key, (cur) => {
+              const remaining = reindexItems(cur.items.filter((x) => x.id !== res.itemId));
+              return { ...cur, items: remaining, busyWaiting: false, ...(remaining.length === 0 ? { paused: false, armedForDrain: false, status: null } : {}) };
+            });
+            if (res.itemId === itemId) return true;
+          }
+          if (wasItemInFlight) {
+            const cid = chatIdOfScope(key);
+            if (cid) clearOwnStop(cid);
+            patchRecord(key, (cur) => ({
+              ...cur,
+              busyWaiting: false,
+              paused: cur.items.length > 0,
+              armedForDrain: false,
+              status: cur.items.length > 0 ? t('chat.queue.pausedNotice') : null,
+              error: null,
+            }));
+            return false;
+          }
+        }
+        const stopBeforeSend = priorMeta ? latestRef.current.streaming : wasStreaming;
+        if (stopBeforeSend) {
           const stop = await latestRef.current.onStopForSteer();
           if (stop !== 'stopped') {
             holdQueue(key, t(stop === 'superseded' ? 'chat.steer.supersededError' : 'chat.queue.actionFailedError'));
             return false;
           }
         }
-        const freshTarget = getRecord(key).items.find((x) => x.id === itemId) ?? target;
+        const freshTarget = getRecord(key).items.find((x) => x.id === itemId);
+        if (!freshTarget) return false;
         if (latestRef.current.scopeKey !== key) {
           holdQueue(key, t('chat.queue.actionFailedError'));
           return false;
@@ -955,7 +982,7 @@ export function useSteerQueue({
           'promote',
           freshTarget.text,
           itemId,
-          t(wasStreaming ? 'chat.steer.stoppedStatus' : 'chat.steer.startedStatus'),
+          t(stopBeforeSend ? 'chat.steer.stoppedStatus' : 'chat.steer.startedStatus'),
           null,
         );
         if (!sent.started) {
@@ -972,7 +999,7 @@ export function useSteerQueue({
             drainedForTurnKey: null,
             armedForDrain: true,
             error: null,
-            status: t(wasStreaming ? 'chat.steer.stoppedStatus' : 'chat.steer.startedStatus'),
+            status: t(stopBeforeSend ? 'chat.steer.stoppedStatus' : 'chat.steer.startedStatus'),
           };
         });
         return true;

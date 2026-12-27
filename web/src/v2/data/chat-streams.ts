@@ -780,7 +780,11 @@ export async function startChatStream(opts: {
         if (ev.type !== 'detach') dropUnanswered(chatId, run.turnId);
       }
       if (!accepted && (turn.uiAnswer || (ev.type !== 'detach' && ev.type !== 'error'))) {
-        if (cancelledBeforeAccept) return { started: true };
+        if (cancelledBeforeAccept) {
+          if (run.kept) clearKeptTurn(chatId);
+          rollbackUnaccepted();
+          return { started: true };
+        }
         markAccepted();
       }
       if (ev.type === 'delta' || ev.type === 'reasoning' || ev.type === 'tool' || ev.type === 'tool_result' || ev.type === 'ui') {
@@ -915,6 +919,7 @@ export async function startChatStream(opts: {
   } catch (err) {
     if (!settled && isCurrentRun() && !accepted && !sawAnyOutput && canDeferForBusy) {
       if (cancelledBeforeAccept) {
+        if (run.kept) clearKeptTurn(chatId);
         rollbackUnaccepted();
       } else if (pageUnloading) {
         rollbackUnaccepted();

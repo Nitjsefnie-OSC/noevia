@@ -327,21 +327,23 @@ export function QueueStrip({
                             </Button>
                           </>
                         )}
-                        <Button
-                          ref={(el) => {
-                            if (el) promoteBtnRefs.current.set(item.id, el);
-                            else promoteBtnRefs.current.delete(item.id);
-                          }}
-                          type="button"
-                          variant="ghost"
-                          size="icon-sm"
-                          aria-label={promoteLabel}
-                          title={streaming ? t('chat.steer.hintPlain') : undefined}
-                          disabled={busy}
-                          onClick={() => void handlePromote(idx, item.id)}
-                        >
-                          <CornerDownRight strokeWidth={1.75} />
-                        </Button>
+                        {!(busyWaiting && idx === 0) && (
+                          <Button
+                            ref={(el) => {
+                              if (el) promoteBtnRefs.current.set(item.id, el);
+                              else promoteBtnRefs.current.delete(item.id);
+                            }}
+                            type="button"
+                            variant="ghost"
+                            size="icon-sm"
+                            aria-label={promoteLabel}
+                            title={streaming ? t('chat.steer.hintPlain') : undefined}
+                            disabled={busy}
+                            onClick={() => void handlePromote(idx, item.id)}
+                          >
+                            <CornerDownRight strokeWidth={1.75} />
+                          </Button>
+                        )}
                         <Button
                           ref={(el) => {
                             if (el) editBtnRefs.current.set(item.id, el);
