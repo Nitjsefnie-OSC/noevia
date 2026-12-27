@@ -104,7 +104,7 @@ export const DE_DE_DIARY: Record<DiaryKey, string> = {
   "diary.ed.discardTitle": "Deine Änderungen verwerfen?",
   "diary.ed.useSavedTitle": "Die gespeicherte Version verwenden?",
   "diary.ed.replaceTitle": "Die gespeicherte Version ersetzen?",
-  "diary.ed.clearBody": "Das Feld ist leer, deshalb entfernt das Speichern alles, was für diesen Tag geschrieben wurde.",
+  "diary.ed.clearBody": "Das Feld ist leer, deshalb leert das Speichern die Seite dieses Tages. Wenn du an diesem Tag mit deinem Tagebuch gesprochen hast, bleiben die vollständigen Antworten auf deinem eigenen Server gespeichert. Sie lassen sich hier noch nicht löschen.",
   "diary.ed.discardBody": "Dein ungespeicherter Text wird verworfen und das Feld zeigt wieder das Gespeicherte.",
   "diary.ed.useSavedBody": "Dein Text im Feld wird durch das Gespeicherte ersetzt. Er lässt sich nicht wiederherstellen.",
   "diary.ed.keepMineBody": "Das, was für diesen Tag gespeichert ist, wird durch den Text im Feld ersetzt. Es lässt sich nicht wiederherstellen.",
