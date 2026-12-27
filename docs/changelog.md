@@ -8,6 +8,26 @@ prior to this cleanup can still contain the earlier text.
 
 ## Unreleased
 
+The Diary is a conversation again. What somebody writes goes into the day's file first, exactly as typed and with the time it was sent; only then is the answer asked for. The page always shows the whole answer, also after a reload, on another device and on past days; the file keeps a short summary under the words. Code alone decides whether, when and where something is saved; the model writes only the answer and the summary. Words that couldn't be saved stay on the page and say so. While the model is busy with something else, the page says so and the answer comes as soon as it is free. It is off until `NOEVIA_DIARY_TALK` is `1` or names single accounts; switched off, the Diary is what it was, and everything written stays (#4867, #4869).
+
+Saving a Diary page or an entry no longer waits for the search: the old text leaves it at once, the new one is found a little later (#4867).
+
+Unsaved Diary words wait in the tab when a session ends by itself. They are not shown before the same account has signed in again, and are removed when another account signs in. Before somebody signs out, the app asks (#4869).
+
+The off-site backup leaves out the records of single Diary exchanges; the Diary's own files go along as before (#4868).
+
+On HTTPS the sign-in cookies have new names, bound to the address that set them. Nobody is signed out by it: the old names stay valid for now, `NOEVIA_OLD_COOKIE_NAMES=0` turns them off later. A page from before the change asks to be loaded again (#4870).
+
+Settings can connect a Gmail mailbox, as soon as the server offers it (`/api/mail/accounts`); until then nothing of it shows. The page says who reads the mail, what never happens with it and how to end it. "Connected", "disconnected" and "nothing was connected" stand there only when the server has said so, the result is taken out of the address first, and only the account that pressed Connect sees it (#4849).
+
+Novie's page, like the Code page, goes on following a talk when a font arrives late and the talk gets shorter (#4855).
+
+On a phone held sideways, with files and a long draft, a suggestion in focus on the start page uses the whole room there is (#4856).
+
+When a chat couldn't be checked, a tool that would send something out is still held back, but the app no longer says that it was because of the Diary. A chat that has become too long for Claude is no longer reported as a used-up plan; this part comes with the runner's update (#4858).
+
+With the runner's update: Gemini's model names are there as soon as its session names them. If Gemini gives no sign, the app stops waiting after three minutes, or after about 90 seconds when its tries keep failing. Stopping the runner now also ends the program of a running ChatGPT or Gemini turn (#4780).
+
 On the Code page, a task opens at its end and a running one is followed, also when a font arrives late: the talk then gets a line shorter, the browser moves the page, and that no longer counts as somebody's own scrolling (#4851).
 
 The Diary opens with today's writing box; the calendar stands below it (#4724). A half-made change to a note is offered again after a reload, a change of day or leaving the Diary: it stays in this browser tab only, is never saved by itself, and never replaces a note that has changed meanwhile. Sign-out clears it, and a sign-in keeps only the own account's (#4841).

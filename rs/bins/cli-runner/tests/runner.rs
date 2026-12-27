@@ -16,7 +16,7 @@ use cli_runner_proto::{
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 const A: &str = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
@@ -57,6 +57,18 @@ fn gone_within(pid: u32, d: Duration) -> bool {
         std::thread::sleep(Duration::from_millis(50));
     }
     !alive(pid)
+}
+
+/// How a child ended; `None` when it still runs after `d`.
+fn ended_within(child: &mut Child, d: Duration) -> Option<ExitStatus> {
+    let deadline = Instant::now() + d;
+    loop {
+        let ended = child.try_wait().unwrap();
+        if ended.is_some() || Instant::now() >= deadline {
+            return ended;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 /// SIGKILLs the recorded pids that are still alive when dropped, so a test that fails half way (a
@@ -385,6 +397,30 @@ fn unsigned_forged_expired_and_mismatched_capabilities_are_refused() {
     let (a, _, _) = r.call(&r.req(A, Op::Status, None));
     assert!(a.ok);
     assert_eq!(a.providers.unwrap().len(), Cli::ALL.len());
+}
+
+/// Stopped the very moment its socket is there, a runner still stops in order: the socket is gone with it.
+#[test]
+fn a_runner_stopped_at_once_leaves_no_socket() {
+    for _ in 0..20 {
+        let t = tempfile::tempdir().unwrap();
+        let log = t.path().join("runner.log");
+        let mut child = Runner::command(t.path(), &log, &[]).spawn().unwrap();
+        let _cleanup = KillOnDrop(vec![child.id()]);
+        let sock = t.path().join("run/runner.sock");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !sock.exists() {
+            assert!(Instant::now() < deadline, "the runner did not start");
+            std::hint::spin_loop();
+        }
+        let _ = rustix::process::kill_process(
+            rustix::process::Pid::from_child(&child),
+            rustix::process::Signal::TERM,
+        );
+        let ended = ended_within(&mut child, Duration::from_secs(10));
+        assert!(ended.is_some_and(|e| e.success()), "{ended:?}");
+        assert!(!sock.exists(), "the socket was left");
+    }
 }
 
 #[test]
@@ -2272,8 +2308,8 @@ fn a_gemini_turn_whose_tool_gets_through_is_stopped() {
     }
 }
 
-/// The names a session gave are kept when the turn that opened it never answered and was stopped, and the runner's log
-/// says with which number Google's service refused, and nothing else of what agy wrote.
+/// The names a session gave are there while its turn still runs, and stay when it never answered and was stopped. The
+/// runner's log says with which number Google's service refused, and nothing else of what agy wrote.
 #[test]
 fn a_stopped_gemini_turn_leaves_the_models_its_session_named() {
     let t = tempfile::tempdir().unwrap();
@@ -2286,15 +2322,19 @@ fn a_stopped_gemini_turn_leaves_the_models_its_session_named() {
         &account.join("agy.refused"),
         Duration::from_secs(10)
     ));
+    let names = |when: &str| {
+        let (a, _, raw) = r.call(&r.req(A, Op::Status, Some(Cli::Agy)));
+        assert!(a.ok, "{raw}");
+        let names = a.providers.unwrap().remove(0).models;
+        assert_eq!(names.map(|l| l.len()), Some(2), "{when}: {raw}");
+    };
+    names("while it runs");
     let (a, _, raw) = r.call(&r.req(A, Op::TurnCancel, Some(Cli::Agy)));
     assert!(a.ok, "{raw}");
     let (a, evs, ended) = hanging.join().unwrap();
     assert!(a.ok && ended, "{a:?}");
     assert_eq!(evs.len(), 1, "only the start: {evs:?}");
-    let (a, _, raw) = r.call(&r.req(A, Op::Status, Some(Cli::Agy)));
-    assert!(a.ok, "{raw}");
-    let names = a.providers.unwrap().remove(0).models;
-    assert_eq!(names.map(|l| l.len()), Some(2), "{raw}");
+    names("after it was stopped");
     let log = r.log_text();
     assert!(log.contains("tries in vain: 1, last HTTP 503"), "{log}");
     assert!(!log.contains("its-words"), "{log}");
@@ -2328,6 +2368,67 @@ fn sign_out_stops_a_running_gemini_turn() {
     assert!(a.ok, "{raw}");
     assert!(gone_within(pid, Duration::from_secs(5)), "agy still runs");
     assert!(!account.join("agy").exists());
+}
+
+/// The live processes of a group.
+fn group(leader: u32) -> Vec<u32> {
+    let pids = std::fs::read_dir("/proc").unwrap().filter_map(|e| {
+        let pid: u32 = e.ok()?.file_name().to_str()?.parse().ok()?;
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        // After the name: state, parent, group.
+        let of = stat.rsplit(')').next()?.split_whitespace().nth(2)?;
+        (of == leader.to_string() && alive(pid)).then_some(pid)
+    });
+    pids.collect()
+}
+
+/// Told to stop in the middle of a turn or a sign-out, the runner takes the CLI with it, and what the CLI started.
+#[test]
+fn a_stopped_runner_leaves_no_turn_and_no_short_run_behind() {
+    use rustix::process::{kill_process, Pid, Signal};
+    for (cli, op, signal) in [
+        (Cli::Codex, Op::Turn, Signal::TERM),
+        (Cli::Agy, Op::Turn, Signal::INT),
+        (Cli::Codex, Op::Logout, Signal::INT),
+        (Cli::Agy, Op::Logout, Signal::TERM),
+    ] {
+        let t = tempfile::tempdir().unwrap();
+        let mut r = codex_runner(t.path());
+        let account = t.path().join("homes/20001");
+        if cli == Cli::Agy {
+            agy_sign_in(&r, A);
+        } else {
+            codex_sign_in(&r, A, &account.join("codex"));
+        }
+        std::fs::write(account.join("hang-logout"), "").unwrap();
+        let mut q = r.req(A, op, Some(cli));
+        q.turn = (op == Op::Turn).then(|| prompt("wait-please"));
+        let mut line = serde_json::to_vec(&r.ready(&q)).unwrap();
+        line.push(b'\n');
+        // Held open: a caller that went away would end the turn by itself.
+        let mut caller = UnixStream::connect(r.sock()).unwrap();
+        caller.write_all(&line).unwrap();
+        let file = account.join(format!("{}.pid", cli.as_str()));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        // The CLI and the `sleep` it hangs in.
+        let leader = loop {
+            let leader = std::fs::read_to_string(&file).unwrap_or_default().parse();
+            if let Some(pid) = leader.ok().filter(|pid| group(*pid).len() > 1) {
+                break pid;
+            }
+            assert!(Instant::now() < deadline, "{cli:?} {op:?} did not start");
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        let _cleanup = KillOnDrop(group(leader));
+        let _ = kill_process(Pid::from_child(&r.child), signal);
+        let ended = ended_within(&mut r.child, Duration::from_secs(10));
+        assert!(ended.is_some_and(|e| e.success()), "{signal:?}: {ended:?}");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !group(leader).is_empty() {
+            assert!(Instant::now() < deadline, "{cli:?} {op:?} outlived it");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
 }
 
 /// An approval request is refused, and a command starting stops the turn and kills codex.

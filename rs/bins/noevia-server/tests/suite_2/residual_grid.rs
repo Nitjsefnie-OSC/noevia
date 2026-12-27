@@ -265,6 +265,12 @@ fn intended_difference(id: &str, expected: &Value) -> Value {
     let mut body = expected.clone();
     if matches!(
         id,
+        "GET /api/auth/session member" | "GET /api/auth/session admin"
+    ) {
+        body["json"]["oldCookieNames"] = json!(true);
+    }
+    if matches!(
+        id,
         "GET /api/reasoning-settings member" | "GET /api/reasoning-settings admin"
     ) {
         body["json"]["maxEffort"] = json!("high");

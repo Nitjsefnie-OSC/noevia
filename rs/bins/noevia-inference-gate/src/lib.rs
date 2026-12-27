@@ -61,6 +61,7 @@
 
 mod agent_status;
 mod body_json;
+pub mod clear_kept;
 pub mod env;
 pub(crate) mod eof_watch;
 mod forward;
@@ -94,9 +95,10 @@ use tokio::sync::{oneshot, Notify, Semaphore};
 /// Every fixed route of the gate, printed at startup so that the binary keeps each one as text.
 /// The release check (`deploy/tools/check-service-binaries.sh`) looks for them in the built image,
 /// and a path used only as a match pattern can be compiled away.
-pub const ROUTES: [&str; 14] = [
+pub const ROUTES: [&str; 15] = [
     "/gate/v1",
     "/gate/v1/agent-status",
+    "/gate/v1/clear-kept",
     "/gate/v1/events",
     "/gate/v1/health",
     "/gate/v1/leases",

@@ -101,8 +101,8 @@ export function buildOptions({ cwd, home, tmp, proxy, noProxy, allowedTools, exe
   return options;
 }
 
-// The plan's limit is said only where the program says so: these words, or its own report of the limit (classify).
-const USAGE = /usage limit|\b(hit|reached) your\b.{0,30}\blimit|\blimit reached|\bout of (extra usage|usage credits)/i;
+// The plan's limit (not a chat that got too long, "Context limit reached") is said only where the program says so: these words, or its own report of the limit (classify).
+const USAGE = /usage limit|\b(hit|reached) your\b.{0,30}\blimit|(?<!context )\blimit reached|\bout of (extra usage|usage credits)/i;
 // A rate limit is not the plan's; taken out before USAGE looks.
 const RATE = /rate.?limit(ed)?/gi;
 // Claude Code on a 429 of a busy server: it says itself that it is not the plan's limit, so nothing may hint at one.
@@ -206,6 +206,7 @@ export async function* runTurn({ prompt, firstSignMs = FIRST_SIGN_MS, ...setting
   const late = setTimeout(() => { silent = !abort.signal.aborted; abort.abort(); }, firstSignMs);
   try {
     for await (const message of query({ prompt: oneMessage(prompt), options })) {
+      if (silent) break; // over: what was still on its way does not come before the sentence
       if (SIGNS.has(message.type)) clearTimeout(late);
       for (const event of events(message, state)) {
         if (event.type === "result" || event.type === "error") ended = true;

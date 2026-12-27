@@ -248,8 +248,10 @@ function remoteServer(server) {
 
 /** The fixed answer to a remote tool call in a chat that has used the Diary. It names nothing the call held. */
 const REMOTE_TOOL_TEXT = 'ERROR: This chat has used your Diary, so a tool that sends its request off this server was not run. Nothing was sent. Use a source on this server, or start a new chat.';
+/** The same where it could not be told whether the chat has: held back all the same. */
+const REMOTE_TOOL_UNCHECKED_TEXT = 'ERROR: This chat could not be checked just now, so a tool that sends its request off this server was not run. Nothing was sent. Use a source on this server, or start a new chat.';
 
-module.exports = { remoteServer, REMOTE_TOOL_TEXT, normaliseDiaryId, isDiarySpace, isDiaryChatId, isDiaryScope, isDiaryTool, diaryToolIn, markDiaryTouched, diaryMarked, diaryUse, diaryTouched, everUsedDiary, markKey };
+module.exports = { remoteServer, REMOTE_TOOL_TEXT, REMOTE_TOOL_UNCHECKED_TEXT, normaliseDiaryId, isDiarySpace, isDiaryChatId, isDiaryScope, isDiaryTool, diaryToolIn, markDiaryTouched, diaryMarked, diaryUse, diaryTouched, everUsedDiary, markKey };
 
 if (!isMainThread && workerData?.noeviaDiaryFiles) {
   // The answer and nothing else: an error's text could quote the chat.

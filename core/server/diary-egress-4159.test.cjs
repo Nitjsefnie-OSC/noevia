@@ -28,8 +28,8 @@ function world(t, { transcript } = {}) {
   };
   return { dir, sent, run, boxes };
 }
-const refused = (r, label) => {
-  assert.equal(r.text, scope.REMOTE_TOOL_TEXT, label);
+const refused = (r, label, text = scope.REMOTE_TOOL_TEXT) => {
+  assert.equal(r.text, text, label);
   assert.equal(r.outcome.failed, true, label);
   assert.equal(r.outcome.notRun, true, label);
   assert.ok(!r.text.includes(SECRET), `${label}: the refusal names nothing the call held`);
@@ -76,16 +76,17 @@ test('a Diary scope is refused remote tools by its chat id, its space or its con
   assert.deepEqual(w.sent, []);
 });
 
-test('when the chat\'s Diary state cannot be known, a remote tool is not run', async (t) => {
+test('when the chat\'s Diary state cannot be known, a remote tool is not run, and it is not said to be a Diary chat', async (t) => {
   const down = world(t, { transcript: () => { throw new Error('store down'); } });
-  refused(await down.run('tavily_search', 'chat-u'), 'unreadable transcript');
+  refused(await down.run('tavily_search', 'chat-u'), 'unreadable transcript', scope.REMOTE_TOOL_UNCHECKED_TEXT);
+  assert.doesNotMatch(scope.REMOTE_TOOL_UNCHECKED_TEXT, /diary/i);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'noevia-diary-egress-')); t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   for (const [label, workspace] of [['no folder', () => ({})], ['no workspace', () => null], ['workspace throws', () => { throw new Error('no scope'); }]]) {
     let ran = false;
     const boxes = createToolboxes({ workspace, mcpTools: () => TOOLS, serverRemote: () => true, executeMcp: async () => { ran = true; return 'x'; } });
     const outcome = {};
     const text = await boxes.executeToolCall(null, 'tavily_search', '{}', null, undefined, outcome, { chatKey: 'chat-u', routes: new Map([['tavily_search', 'tavily']]) });
-    assert.equal(text, scope.REMOTE_TOOL_TEXT, label); assert.equal(ran, false, label);
+    assert.equal(text, scope.REMOTE_TOOL_UNCHECKED_TEXT, label); assert.equal(ran, false, label);
   }
 });
 
@@ -159,7 +160,7 @@ test('a mark that cannot be read still refuses, and logs the error code only: no
   console.warn = (...a) => warned.push(a.join(' '));
   let r;
   try { r = await w.run('tavily_search', 'chat-unreadable-SECRET-ID'); } finally { console.warn = warn; }
-  refused(r, 'unreadable mark');
+  refused(r, 'unreadable mark', scope.REMOTE_TOOL_UNCHECKED_TEXT);
   assert.deepEqual(w.sent, []);
   const lines = warned.filter((l) => l.includes('[diary]'));
   assert.ok(lines.length >= 1, 'a line is logged');

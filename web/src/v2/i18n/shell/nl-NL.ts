@@ -339,4 +339,5 @@ export const NL_NL_SHELL: Record<ShellKey, string> = {
   "rail.hers.notStopped.other": "Haar antwoord is niet gestopt. {count} eerdere taken beëindigd.",
   "rail.hers.onlyHers": "Haar antwoord is gestopt, de eerdere taken niet. Probeer het opnieuw.",
   "shell.notLoaded": "Deze pagina kon niet worden geladen. Noevia probeert het vanzelf opnieuw.",
+  "settingsPage.mail": "E-mail",
 };

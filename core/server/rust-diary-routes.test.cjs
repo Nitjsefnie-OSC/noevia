@@ -81,7 +81,7 @@ test('the Node duplicates are gone', () => {
   }
   assert.equal(fs.existsSync(path.join(__dirname, 'routes', 'projects.cjs')), false, 'no project route file is left (#2191 round 9), so no Diary context handler in it');
   const jobs = require('./diary-jobs.cjs');
-  assert.deepEqual(Object.keys(jobs).sort(), ['SIGNAL', 'start', 'validDay'], 'list and acknowledge are the front\'s');
+  assert.deepEqual(Object.keys(jobs).sort(), ['SIGNAL', 'hold', 'release', 'runs', 'start', 'validDay'], 'list and acknowledge are the front\'s');
   const connectors = require('./diary-connectors.cjs');
   assert.deepEqual(Object.keys(connectors), ['ensureTable']);
   const diary = require('./diary.cjs').createDiary({

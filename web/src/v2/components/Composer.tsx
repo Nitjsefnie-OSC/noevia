@@ -26,7 +26,8 @@ import type { SkillPinOption } from '../../shared/skill-pin-options';
 
 interface Props {
   placeholder?: string;
-  onSend?: (text: string, turn?: { files: string[]; turnImageIds: string[] }) => void;
+  /** False: the message was not taken, and it stays in the box. */
+  onSend?: (text: string, turn?: { files: string[]; turnImageIds: string[] }) => void | boolean;
   /** A chat's files and pictures: the attach button, paste, chips and progress. Without it (project page, Agents) nothing is attached here. */
   attachments?: ChatAttachments;
   /** G5: a strip fused to the composer's top edge (Agents: choose project). */
@@ -51,6 +52,10 @@ interface Props {
   skillPin?: { options: SkillPinOption[]; value: string; onChange: (value: string) => void };
   /** C23: where the half-typed message is kept (a chat's id). Without it nothing is kept. */
   draftKey?: string;
+  /** The words in the box when somebody else keeps them (the Diary: in this tab only, never in Chat's drafts). */
+  draft?: { text: string; setText: (text: string) => void; clear: () => void };
+  /** The message goes on exactly as typed, spaces and blank lines around it too. */
+  exact?: boolean;
   /** Optional ref to focus the message textarea programmatically (e.g., after clearing the queue strip). */
   textareaRef?: RefObject<HTMLTextAreaElement | null>;
   /** Optional content rendered directly above the composer card (such as the queued-messages strip). */
@@ -67,9 +72,10 @@ interface Props {
 }
 
 /** C2 composer: 14px box, chip row underneath, quiet model text, G4 round send. No stub voice button (NEON §2 cut list). */
-export function Composer({ placeholder, onSend, topBar, aboveBox, chips, inline, showModel = true, toolsChat, streaming = false, onStop, busy = false, project = null, chatModel, attachments, draftKey, textareaRef, skillPin, onQueue, onSteer, steerQueueBusy = false, onBeforeStop, className }: Props) {
+export function Composer({ placeholder, onSend, topBar, aboveBox, chips, inline, showModel = true, toolsChat, streaming = false, onStop, busy = false, project = null, chatModel, attachments, draftKey, draft, exact = false, textareaRef, skillPin, onQueue, onSteer, steerQueueBusy = false, onBeforeStop, className }: Props) {
   const t = useT();
-  const { text, setText, clear: clearText } = useDraft(draftKey);
+  const own = useDraft(draft ? undefined : draftKey);
+  const { text, setText, clear: clearText } = draft ?? own;
   const { sendKey } = useAccountPreferences();
   const fileInput = useRef<HTMLInputElement>(null);
   // Chats with a queue or steer submit on its way, by draft key: this composer stays mounted when another chat opens.
@@ -92,7 +98,7 @@ export function Composer({ placeholder, onSend, topBar, aboveBox, chips, inline,
     // web#369: a steer stops the reply before it sends, so the box looks idle meanwhile. A second Enter or click must not send it again.
     if (!message || streaming || busy || attachments?.busy || steerQueueBusy || submittingRef.current.has(draftKey ?? '')) return;
     const turn = attachments?.take();
-    onSend?.(message, turn);
+    if (onSend?.(exact ? text : message, turn) === false) return; // not taken: the words stay in the box
     clearText();
   };
 

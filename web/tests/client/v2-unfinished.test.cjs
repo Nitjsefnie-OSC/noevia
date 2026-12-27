@@ -228,6 +228,10 @@ test('Diary: the real screen with the switch OFF or ON (no fake dots, months, pr
   await withV2(async ({ React, load, render }) => {
     const { DiarySurface } = await load('/src/v2/surfaces/Diary.tsx');
     const opts = { shell: { inspectorOpen: true } };
+    // Nobody has said yet whether the Diary is a conversation here: neither page is shown for a moment.
+    const wait = render(React.createElement(DiarySurface), false, opts); assert.match(wait, /data-diary-wait/); assert.match(wait, /Reading your Diary/);
+    // It isn't, as this browser remembers: the Diary's own page at once.
+    (await load('/src/shared/safe-storage.ts')).safeLocal.set('noevia.v2.diary-talk', 'off'); (await load('/src/v2/data/diary-talk-switch.ts')).forgetTalkSwitch();
     for (const unfinished of [false, true]) {
       const html = render(React.createElement(DiarySurface), unfinished, opts);
       for (const re of [/Not saved: this preview/, /Agent read permission/, /Stored as/, /November 2026/, /entries<\/span>/, /has an entry/, /Reflect on this/, /Preview\./, /classic/i]) assert.doesNotMatch(html, re, `must not show ${re} (switch ${unfinished})`);
