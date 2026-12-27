@@ -32,9 +32,11 @@
 //! - Usable GPU memory is `min(free, total)` less a headroom of `max(1024 MiB, 6 % of total)`; a
 //!   GPU with under 1 GiB usable, or an engine without a GPU backend, leaves the GPU out.
 //! - The model goes whole onto the fewest GPUs that hold the weights, a compute buffer per GPU
-//!   and the KV cache at the *useful* context (`min(cap, max(32768, card max output + 4096,
-//!   card minimum context))`, `cap` being the native context, lowered to the card's stated
-//!   context): one GPU (largest usable memory), then every GPU on a fast link, then every GPU.
+//!   and the KV cache at the minimum *useful* context (`min(cap, max(32768, card max output +
+//!   4096, card minimum context))`, `cap` being the native context, lowered to the card's stated
+//!   context), while targeting [`TARGET_CTX`] (128K) whenever the model natively supports it and
+//!   memory fits (no YaRN): one GPU (largest usable memory), then every GPU on a fast link, then
+//!   every GPU.
 //!   A link under half the best link's bandwidth (PCIe gen x width) is slow: a split crosses it
 //!   every token, so a slow-link GPU joins only when the faster ones are not enough.
 //! - Otherwise the model is split between GPU and RAM: the KV cache keeps at most half of the GPU
@@ -100,8 +102,11 @@ pub const MAX_PCIE_WIDTH: u8 = 32;
 const MIB: f64 = 1024.0 * 1024.0;
 /// The smallest context the baseline ever picks (llamacpp-autoconfig's MIN_CTX).
 pub const MIN_CTX: u64 = 4096;
-/// The context the ladder ran every quality step at; the useful context is at least this.
+/// The minimum useful context for keeping a placement on fewer GPUs without spilling.
 pub const USEFUL_CTX: u64 = 32768;
+/// The default target context floor (128K) when the model natively supports it without YaRN
+/// (noevia#3068 part 2); gracefully steps down through `CTX_CANDIDATES` when memory is tighter.
+pub const TARGET_CTX: u64 = 131072;
 /// Prompt room kept beside the card's max output when sizing the useful context.
 pub const PROMPT_ROOM: u64 = 4096;
 /// Largest context the GPU+RAM and CPU-only baselines pick (larger is the tune loop's call).
@@ -737,7 +742,14 @@ fn headroom(total: u64) -> u64 {
 }
 
 /// The KV type and context for a budget, or None when not even the smallest context fits.
-fn pick_kv(sizer: &Sizer, cap: u64, useful: u64, q8_ok: bool, room: f64) -> Option<(KvType, u64)> {
+fn pick_kv(
+    sizer: &Sizer,
+    cap: u64,
+    min_useful: u64,
+    target: u64,
+    q8_ok: bool,
+    room: f64,
+) -> Option<(KvType, u64)> {
     let f16 = largest_ctx(cap, |c| sizer.kv_mib(c, KvType::F16) <= room);
     let q8 = if q8_ok {
         largest_ctx(cap, |c| sizer.kv_mib(c, KvType::Q8_0) <= room)
@@ -745,7 +757,11 @@ fn pick_kv(sizer: &Sizer, cap: u64, useful: u64, q8_ok: bool, room: f64) -> Opti
         None
     };
     match (f16, q8) {
-        (Some(a), Some(b)) if (a < useful && b >= useful) || b >= a.saturating_mul(2) => {
+        (Some(a), Some(b))
+            if (a < min_useful && b >= min_useful)
+                || (a < target && b >= target)
+                || b >= a.saturating_mul(2) =>
+        {
             Some((KvType::Q8_0, b))
         }
         (Some(a), _) => Some((KvType::F16, a)),
@@ -792,7 +808,26 @@ pub fn baseline_for(
     mode: Mode,
     budget_mib: Option<u64>,
 ) -> Baseline {
-    let mut out = place(hw, model, card, mode);
+    baseline_with_target(hw, model, card, mode, budget_mib, None)
+}
+
+/// [`baseline_for`] with an optional configurable target context floor (`None` uses
+/// [`TARGET_CTX`] = 128K, capped at the model's native context without YaRN). Pure and
+/// deterministic.
+pub fn baseline_with_target(
+    hw: &HardwareFacts,
+    model: &ModelFacts,
+    card: Option<&CardContextHints>,
+    mode: Mode,
+    budget_mib: Option<u64>,
+    target_ctx: Option<u64>,
+) -> Baseline {
+    if let Some(t) = target_ctx {
+        if !(1..=MAX_CONTEXT).contains(&t) {
+            return Baseline::cpu_safe(hw, model, "target context out of range");
+        }
+    }
+    let mut out = place(hw, model, card, mode, target_ctx);
     let Some(budget) = budget_mib else {
         return out;
     };
@@ -823,6 +858,7 @@ fn place(
     model: &ModelFacts,
     card: Option<&CardContextHints>,
     mode: Mode,
+    requested_target: Option<u64>,
 ) -> Baseline {
     if let Err(why) = validate(hw, model, card) {
         return Baseline::cpu_safe(hw, model, &why);
@@ -876,7 +912,13 @@ fn place(
     let output_need = card
         .max_output_tokens
         .map_or(0, |o| o.saturating_add(PROMPT_ROOM));
-    let useful = USEFUL_CTX
+    let target_floor = requested_target.unwrap_or(TARGET_CTX);
+    let min_useful = USEFUL_CTX
+        .min(target_floor)
+        .max(output_need)
+        .max(card.min_context_tokens.unwrap_or(0))
+        .min(cap);
+    let target = target_floor
         .max(output_need)
         .max(card.min_context_tokens.unwrap_or(0))
         .min(cap);
@@ -1011,8 +1053,8 @@ fn place(
         if room <= 0.0 {
             continue;
         }
-        if let Some((t, ctx)) = pick_kv(&sizer, cap, useful, q8_ok, room) {
-            if ctx >= useful {
+        if let Some((t, ctx)) = pick_kv(&sizer, cap, min_useful, target, q8_ok, room) {
+            if ctx >= min_useful {
                 chosen = Some((set.clone(), t, ctx));
                 break;
             }
@@ -1130,11 +1172,12 @@ fn place(
             )
         } else if !gpus.is_empty() {
             // GPU + RAM.
-            let spill_cap = useful.min(SPILL_CTX_CAP);
+            let spill_cap = target.min(SPILL_CTX_CAP);
+            let spill_useful = min_useful.min(spill_cap);
             let gpu_total = usable_of(&gpus) - COMPUTE_GPU_MIB * gpus.len() as f64;
             let kv_room = gpu_total / 2.0;
             let on_gpu = if kv_room > 0.0 {
-                pick_kv(&sizer, spill_cap, spill_cap, q8_ok, kv_room)
+                pick_kv(&sizer, spill_cap, spill_useful, spill_cap, q8_ok, kv_room)
             } else {
                 None
             };
@@ -1143,7 +1186,14 @@ fn place(
                 None => {
                     // KV in RAM: the context RAM can hold beside all the weights.
                     let room = ram_usable - COMPUTE_CPU_MIB - weights;
-                    match pick_kv(&sizer, spill_cap, spill_cap, q8_ok, room.max(0.0)) {
+                    match pick_kv(
+                        &sizer,
+                        spill_cap,
+                        spill_useful,
+                        spill_cap,
+                        q8_ok,
+                        room.max(0.0),
+                    ) {
                         Some((t, ctx)) if room > 0.0 => (false, t, ctx, gpu_total),
                         _ => (false, KvType::F16, spill_cap.min(MIN_CTX), gpu_total),
                     }
@@ -1265,10 +1315,11 @@ fn place(
             )
         } else {
             // CPU only.
-            let cpu_cap = useful.min(SPILL_CTX_CAP);
+            let cpu_cap = target.min(SPILL_CTX_CAP);
+            let cpu_useful = min_useful.min(cpu_cap);
             let room = ram_usable - COMPUTE_CPU_MIB - weights;
             let Some((t, ctx)) = (room > 0.0)
-                .then(|| pick_kv(&sizer, cpu_cap, cpu_cap, q8_ok, room))
+                .then(|| pick_kv(&sizer, cpu_cap, cpu_useful, cpu_cap, q8_ok, room))
                 .flatten()
             else {
                 return Baseline::cpu_safe(

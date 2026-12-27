@@ -16,12 +16,21 @@
 
 use crate::model_maint::Maint;
 use autoengine_link::{preset_options, run_plan, Plan, PlanCommand, RunError};
+use hw_baseline::{
+    baseline_for, Backend, Baseline, CardContextHints, CpuFacts, EngineFacts, GpuFacts,
+    HardwareFacts, Mode as BaselineMode, ModelFacts, Offload, Split,
+};
 use js_json::{wtf16, JValue};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+
+/// Deadline for reading live host hardware facts from the model management service.
+const HARDWARE_DEADLINE: Duration = Duration::from_secs(5);
+/// Cap on the model management service's `/api/v1/hardware` response.
+const HARDWARE_ANSWER_CAP: usize = 1024 * 1024;
 
 /// The most history entries kept per model.
 const HISTORY: usize = 10;
@@ -62,6 +71,10 @@ pub struct Settings {
     /// Where the router's model files are on this host (`LLAMACPP_MODELS_PATH`): the planner reads
     /// the GGUF header from there.
     pub models_root: Option<PathBuf>,
+    /// Model management service base URL (`MODEL_LOADER_URL`) for live `/api/v1/hardware` facts.
+    pub loader_url: Option<String>,
+    /// Optional auth token (`MODEL_LOADER_TOKEN`) for the model management service.
+    pub loader_token: Option<String>,
     pub timeout: Duration,
 }
 
@@ -96,6 +109,8 @@ impl Settings {
             ),
             cards_dir: path("NOEVIA_RUST_AUTOENGINE_CARDS_DIR"),
             models_root: path("LLAMACPP_MODELS_PATH"),
+            loader_url: get("MODEL_LOADER_URL").filter(|v| !v.is_empty()),
+            loader_token: get("MODEL_LOADER_TOKEN").filter(|v| !v.is_empty()),
             timeout: get("NOEVIA_RUST_AUTOENGINE_TIMEOUT_SECS")
                 .and_then(|v| v.parse::<u64>().ok())
                 .filter(|s| (1..=600).contains(s))
@@ -122,6 +137,24 @@ pub enum Layout {
     OneCard,
     /// All cards; a plan made for one card does not narrow the saved layout.
     AllCards,
+}
+
+impl Layout {
+    fn to_baseline_mode(self) -> BaselineMode {
+        match self {
+            Layout::Free => BaselineMode::Auto,
+            Layout::OneCard => BaselineMode::SingleGpuSpill { gpu: None },
+            Layout::AllCards => BaselineMode::AllGpus,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Layout::Free => "auto",
+            Layout::OneCard => "single-gpu",
+            Layout::AllCards => "all-gpus",
+        }
+    }
 }
 
 /// The preset options that say which cards hold the model.
@@ -228,11 +261,13 @@ pub fn build(
     {
         return None;
     }
-    let settings = Settings::from_lookup(get);
-    // The hardware document and the rules ship as files (the web host is not the inference host:
-    // the planner must never probe it).
+    let mut settings = Settings::from_lookup(get);
+    // The hardware document comes from live `/api/v1/hardware` when the model management service
+    // is configured, with a deterministic fallback to the shipped hardware file.
+    let hw_available =
+        settings.hw.as_deref().is_some_and(Path::is_file) || settings.loader_url.is_some();
     let installed = settings.bin.is_file()
-        && settings.hw.as_deref().is_some_and(Path::is_file)
+        && hw_available
         && settings.rules.as_deref().is_some_and(Path::is_file);
     if !installed {
         // Not shipped on this server yet: the trial runner answers instead (config.rs), never Node.
@@ -240,6 +275,9 @@ pub fn build(
         return None;
     }
     let dir = maint.data_dir.clone()?;
+    if settings.cards_dir.is_none() {
+        settings.cards_dir = Some(dir.join("autoengine-cards"));
+    }
     let state_file = dir.join(format!("autoengine-tune-{}.json", maint.suffix));
     eprintln!("[autotune] auto-tune runs through the autoengine planner");
     let mut st = State {
@@ -530,7 +568,9 @@ impl Tuner {
             Ok(q) => q,
             Err((status, message)) => return (status, error_body(message)),
         };
-        if !self.settings.bin.is_file() || !self.settings.hw.as_deref().is_some_and(Path::is_file) {
+        let hw_ready = self.settings.hw.as_deref().is_some_and(Path::is_file)
+            || self.settings.loader_url.is_some();
+        if !self.settings.bin.is_file() || !hw_ready {
             return (
                 503,
                 error_body(&format!(
@@ -758,43 +798,54 @@ impl Tuner {
             .collect())
     }
 
-    /// Reads the model's card files, if the download stored them (bounded, no symlinks).
-    fn card(&self, model: &str) -> Option<model_card_settings::Recommended> {
-        let dir = self.card_dir(model)?;
-        if !std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
+    /// Reads the model's full parsed card settings and pinned revision on Tokio's blocking pool
+    /// (bounded, no symlinks).
+    async fn card_settings(
+        &self,
+        model: &str,
+    ) -> Option<(model_card_settings::CardSettings, String)> {
+        let base = self.settings.cards_dir.clone()?;
+        let model_name = model.to_owned();
+        tokio::task::spawn_blocking(move || read_card_settings_from_dir(&base, &model_name))
+            .await
+            .ok()
+            .flatten()
+    }
+
+    /// Queries the model management service's `GET /api/v1/hardware` for real host hardware facts.
+    /// Returns `None` when the service is unconfigured, unreachable, or reports `supported: false`
+    /// so callers can deterministically fall back to static hardware config.
+    async fn fetch_live_hardware(&self) -> Option<(HardwareFacts, serde_json::Value)> {
+        let base = self
+            .settings
+            .loader_url
+            .as_deref()
+            .filter(|u| !u.is_empty())?;
+        let client = crate::egress::Client::builder()
+            .no_redirects()
+            .no_proxy()
+            .timeout(HARDWARE_DEADLINE)
+            .build()
+            .ok()?;
+        let url = format!("{}/api/v1/hardware", base.trim_end_matches('/'));
+        let mut req = client.request(reqwest::Method::GET, url);
+        if let Some(token) = &self.settings.loader_token {
+            req = req.header("x-model-loader-token", token);
+        }
+        let mut resp = req.send().await.ok()?;
+        if resp.status().as_u16() != 200 {
             return None;
         }
-        let read = |p: &Path, cap: usize| -> Option<Vec<u8>> {
-            let meta = std::fs::symlink_metadata(p).ok()?;
-            if !meta.is_file() || meta.len() > cap as u64 {
+        let mut bytes = Vec::new();
+        while let Some(chunk) = resp.chunk().await.ok()? {
+            if bytes.len().saturating_add(chunk.len()) > HARDWARE_ANSWER_CAP {
                 return None;
             }
-            std::fs::read(p).ok().filter(|b| b.len() <= cap)
-        };
-        let revision = String::from_utf8(read(&dir.join("revision"), 64)?).ok()?;
-        let revision = revision.trim().to_owned();
-        let files: Vec<Option<Vec<u8>>> = CARD_FILES
-            .iter()
-            .map(|(f, cap)| read(&dir.join(f), *cap))
-            .collect();
-        let src = |i: usize| {
-            files
-                .get(i)
-                .and_then(Option::as_deref)
-                .map(|bytes| model_card_settings::Source {
-                    bytes,
-                    revision: &revision,
-                })
-        };
-        let card = model_card_settings::parse(&model_card_settings::Inputs {
-            readme: src(0),
-            generation_config: src(1),
-            config: src(2),
-            tokenizer_config: src(3),
-            chat_template: src(4),
-            quant_readme: None,
-        });
-        Some(card.recommended())
+            bytes.extend_from_slice(&chunk);
+        }
+        let raw: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+        let facts = parse_live_hardware(&raw)?;
+        Some((facts, raw))
     }
 
     async fn tune_one(&self, model: &str, path: &str) -> Result<JValue, String> {
@@ -812,37 +863,182 @@ impl Tuner {
         }
         .ok_or_else(|| "The model settings could not be read.".to_owned())?;
         let gguf = self.contained_gguf(path)?;
-        let cmd = PlanCommand {
-            bin: self.settings.bin.clone(),
-            gguf,
-            hw: self.settings.hw.clone(),
-            rules: self.settings.rules.clone(),
-            images: self.settings.images.clone(),
-            ctx: None,
-            models_root: self.settings.models_root.clone(),
-        };
-        let (timeout, cancel) = (self.settings.timeout, Arc::clone(&self.cancel));
-        let text = tokio::task::spawn_blocking(move || {
-            run_plan(&cmd, timeout, &|| cancel.load(Ordering::SeqCst))
-        })
-        .await
-        .map_err(|_| RunError::Failed(None).message().to_owned())?
-        .map_err(|e| e.message().to_owned())?;
-        let plan = Plan::parse(&text).map_err(|e| e.message().to_owned())?;
         let layout = self.st().layout;
         let max_devices = (layout == Layout::OneCard).then_some(1);
-        let chosen = plan
-            .choose_within(max_devices)
-            .ok_or_else(|| plan.refusal().to_owned())?
-            .clone();
-        let card = self.card(model);
-        let (mut options, unapplied) = preset_options(&chosen, card.as_ref(), None);
-        if layout == Layout::AllCards && chosen.devices.len() <= 1 {
-            options.retain(|(k, _)| !LAYOUT_KEYS.contains(k));
+        let card_parsed = self.card_settings(model).await;
+        let card_rec = card_parsed
+            .as_ref()
+            .and_then(|(c, _)| card_recommended_sampling(c));
+        let ctx_cap = card_parsed.as_ref().and_then(|(c, _)| c.context_cap());
+        let card_hints = card_parsed.as_ref().map(|(c, _)| CardContextHints {
+            context_tokens: c.context_cap(),
+            min_context_tokens: None,
+            max_output_tokens: (!c.modes.is_empty())
+                .then(|| c.recommended().max_output_tokens)
+                .flatten(),
+        });
+
+        let live_hw = self.fetch_live_hardware().await;
+        let budget_mib = if live_hw.is_some() {
+            crate::model_state_routes::sizing_budget_via(
+                &self.research,
+                self.maint.inference_budget.as_ref(),
+            )
+            .await
+            .filter(|g| g.is_finite() && *g > 0.0)
+            .map(|g| (g * 1024.0) as u64)
+        } else {
+            None
+        };
+        let hw_plan: Option<Baseline> = if let Some((ref hw_facts, _)) = live_hw {
+            let root = self.settings.models_root.clone();
+            let rel = gguf.clone();
+            let model_facts = match root {
+                Some(r) => tokio::task::spawn_blocking(move || gguf_model_facts(&r, &rel))
+                    .await
+                    .ok()
+                    .flatten(),
+                None => None,
+            };
+            model_facts.map(|mf| {
+                baseline_for(
+                    hw_facts,
+                    &mf,
+                    card_hints.as_ref(),
+                    layout.to_baseline_mode(),
+                    budget_mib,
+                )
+            })
+        } else {
+            None
+        };
+
+        // When live host hardware facts are available, materialize a dynamic `--hw` document and
+        // pass the `hw-baseline` context target (e.g. 128K when natively supported) so newly added
+        // models do not inherit static `planner-hw-gpu0.json` / 32K defaults.
+        let mut _temp_hw: Option<TempHwFile> = None;
+        let (hw_path, plan_ctx) = if let Some((ref hw_facts, ref raw_hw)) = live_hw {
+            let doc = planner_hw_json(hw_facts, raw_hw);
+            let sf = self.state_file.clone();
+            let tmp = tokio::task::spawn_blocking(move || write_temp_hw(&sf, &doc))
+                .await
+                .ok()
+                .flatten();
+            let hw_opt = match tmp {
+                Some(t) => {
+                    let p = t.path().to_path_buf();
+                    _temp_hw = Some(t);
+                    Some(p)
+                }
+                None => self.settings.hw.clone(),
+            };
+            let ctx = hw_plan.as_ref().filter(|b| b.fits).map(|b| b.ctx);
+            (hw_opt, ctx)
+        } else {
+            (self.settings.hw.clone(), None)
+        };
+
+        struct ChosenPlan {
+            options: Vec<(&'static str, String)>,
+            unapplied: Vec<autoengine_link::Unapplied>,
+            label: String,
+            tg: Option<f64>,
+            pp: Option<f64>,
         }
-        if options.is_empty() {
-            return Err("The tuning engine's plan has nothing this server can apply.".into());
-        }
+        // Fail closed when no `--hw` file exists (both live hardware and static `settings.hw`
+        // unavailable, or temp file creation failed with no static fallback): never invoke
+        // `ae-plan` without `--hw`, which would probe the web host instead of the inference host.
+        let hw_file = hw_path.filter(|p| p.is_file());
+        let chosen_ae: Result<ChosenPlan, String> = match hw_file {
+            Some(hw_file) => {
+                let cmd = PlanCommand {
+                    bin: self.settings.bin.clone(),
+                    gguf,
+                    hw: Some(hw_file),
+                    rules: self.settings.rules.clone(),
+                    images: self.settings.images.clone(),
+                    ctx: plan_ctx,
+                    models_root: self.settings.models_root.clone(),
+                };
+                let (timeout, cancel) = (self.settings.timeout, Arc::clone(&self.cancel));
+                let run_result = tokio::task::spawn_blocking(move || {
+                    run_plan(&cmd, timeout, &|| cancel.load(Ordering::SeqCst))
+                })
+                .await
+                .map_err(|_| RunError::Failed(None));
+
+                match run_result {
+                    Ok(Err(RunError::Cancelled)) => {
+                        return Err(RunError::Cancelled.message().into());
+                    }
+                    Ok(Ok(text)) => match Plan::parse(&text) {
+                        Ok(plan) => match plan.choose_within(max_devices).cloned() {
+                            Some(chosen) => {
+                                let (mut options, unapplied) =
+                                    preset_options(&chosen, card_rec.as_ref(), ctx_cap);
+                                if layout == Layout::AllCards && chosen.devices.len() <= 1 {
+                                    options.retain(|(k, _)| !LAYOUT_KEYS.contains(k));
+                                }
+                                if options.is_empty() {
+                                    Err(
+                                        "The tuning engine's plan has nothing this server can apply."
+                                            .into(),
+                                    )
+                                } else {
+                                    Ok(ChosenPlan {
+                                        options,
+                                        unapplied,
+                                        label: format!("autoengine:{}", chosen.label),
+                                        tg: chosen.tg,
+                                        pp: chosen.pp,
+                                    })
+                                }
+                            }
+                            None => Err(plan.refusal().to_owned()),
+                        },
+                        Err(e) => Err(e.message().to_owned()),
+                    },
+                    Ok(Err(e)) => Err(e.message().to_owned()),
+                    Err(e) => Err(e.message().to_owned()),
+                }
+            }
+            None => Err("Host hardware facts are unavailable for planning.".into()),
+        };
+
+        let ChosenPlan {
+            options,
+            unapplied,
+            label: plan_label,
+            tg,
+            pp,
+        } = match chosen_ae {
+            Ok(ok) => ok,
+            Err(ae_err) => {
+                if self.cancel.load(Ordering::SeqCst) {
+                    return Err(RunError::Cancelled.message().into());
+                }
+                if let Some(ref b) = hw_plan.filter(|b| b.fits) {
+                    let Some(mut options) = baseline_to_preset_options(b, card_rec.as_ref()) else {
+                        return Err(ae_err);
+                    };
+                    apply_baseline_layout_guard(layout, &b.split, &mut options);
+                    if options.is_empty() {
+                        return Err(ae_err);
+                    }
+                    self.log("ae-plan could not plan this model on live hardware; applying hw-baseline fallback.");
+                    ChosenPlan {
+                        options,
+                        unapplied: Vec::new(),
+                        label: format!("hw-baseline:{}", layout.label()),
+                        tg: None,
+                        pp: None,
+                    }
+                } else {
+                    return Err(ae_err);
+                }
+            }
+        };
+
         if self.cancel.load(Ordering::SeqCst) {
             return Err(RunError::Cancelled.message().into());
         }
@@ -883,13 +1079,13 @@ impl Tuner {
             ("at", JValue::Num(now_ms())),
             ("version", JValue::from("autoengine-1")),
             ("file", JValue::from(path)),
-            ("plan", JValue::from(format!("autoengine:{}", chosen.label))),
+            ("plan", JValue::from(plan_label.as_str())),
             ("context", opt("ctx-size")),
             ("kv", opt("cache-type-k")),
             ("ubatch", opt("ubatch-size")),
             ("spec", opt("spec-type")),
-            ("generation", num(chosen.tg)),
-            ("promptPerSecond", num(chosen.pp)),
+            ("generation", num(tg)),
+            ("promptPerSecond", num(pp)),
             (
                 "sampling",
                 JValue::Obj(
@@ -1082,7 +1278,564 @@ fn apply_model_status(job: &mut JValue, model: &str, status: &str, entry: Option
     }
 }
 
+/// Returns the card's recommended sampling only when the card specifies at least one sampling
+/// knob (avoiding synthetic `top-p = 1, top-k = 0, min-p = 0` when a card only states output
+/// length or context). Shared between `autoengine_tune` and `autotune_deps::card_sampling_plan`.
+pub(crate) fn card_recommended_sampling(
+    card: &model_card_settings::CardSettings,
+) -> Option<model_card_settings::Recommended> {
+    use model_card_settings::Knob;
+    if card.modes.is_empty() {
+        return None;
+    }
+    let rec = card.recommended();
+    let resolved = card.resolved(rec.mode);
+    let has_sampling = [
+        Knob::Temperature,
+        Knob::TopP,
+        Knob::TopK,
+        Knob::MinP,
+        Knob::RepetitionPenalty,
+    ]
+    .iter()
+    .any(|k| resolved.contains_key(k));
+    has_sampling.then_some(rec)
+}
+
+/// Reads and parses a model's stored card files from `<base>/<model>/` using atomic `O_NOFOLLOW`
+/// opens (`openat` on a pinned `O_DIRECTORY | O_NOFOLLOW` dirfd on Unix), `fstat` regular-file
+/// checks, and `Read::take(cap + 1)` bounded reads.
+/// Shared between the default autoengine tuner and the fallback `autotune-runner` deps.
+pub(crate) fn read_card_settings_from_dir(
+    base: &Path,
+    model: &str,
+) -> Option<(model_card_settings::CardSettings, String)> {
+    let ok = llamacpp_presets::model_name_ok(&model.encode_utf16().collect::<Vec<u16>>())
+        && !model.contains('/')
+        && !model.starts_with('.');
+    if !ok {
+        return None;
+    }
+    let dir = base.join(model);
+    #[cfg(unix)]
+    let read_file = {
+        use rustix::fs::{open, openat, Mode, OFlags};
+        let dir_fd = open(
+            &dir,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .ok()?;
+        move |name: &str, cap: usize| -> Option<Vec<u8>> {
+            use std::io::Read as _;
+            let fd = openat(
+                &dir_fd,
+                name,
+                OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+                Mode::empty(),
+            )
+            .ok()?;
+            let file = std::fs::File::from(fd);
+            let meta = file.metadata().ok()?;
+            if !meta.is_file() || meta.len() > cap as u64 {
+                return None;
+            }
+            let mut buf = Vec::new();
+            file.take((cap as u64).saturating_add(1))
+                .read_to_end(&mut buf)
+                .ok()?;
+            (buf.len() <= cap).then_some(buf)
+        }
+    };
+    #[cfg(not(unix))]
+    let read_file = {
+        if !std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
+            return None;
+        }
+        move |name: &str, cap: usize| -> Option<Vec<u8>> {
+            use std::io::Read as _;
+            let p = dir.join(name);
+            let lmeta = std::fs::symlink_metadata(&p).ok()?;
+            if !lmeta.is_file() || lmeta.len() > cap as u64 {
+                return None;
+            }
+            let file = std::fs::File::open(&p).ok()?;
+            let meta = file.metadata().ok()?;
+            if !meta.is_file() || meta.len() > cap as u64 {
+                return None;
+            }
+            let mut buf = Vec::new();
+            file.take((cap as u64).saturating_add(1))
+                .read_to_end(&mut buf)
+                .ok()?;
+            (buf.len() <= cap).then_some(buf)
+        }
+    };
+    let revision = String::from_utf8(read_file("revision", 64)?).ok()?;
+    let revision = revision.trim().to_owned();
+    let files: Vec<Option<Vec<u8>>> = CARD_FILES
+        .iter()
+        .map(|(f, cap)| read_file(f, *cap))
+        .collect();
+    let quant_readme = read_file("quant_README.md", model_card_settings::MAX_CARD_BYTES);
+    fn src<'a>(
+        bytes: Option<&'a [u8]>,
+        revision: &'a str,
+    ) -> Option<model_card_settings::Source<'a>> {
+        bytes.map(|b| model_card_settings::Source { bytes: b, revision })
+    }
+    let settings = model_card_settings::parse(&model_card_settings::Inputs {
+        readme: src(files.first().and_then(Option::as_deref), &revision),
+        generation_config: src(files.get(1).and_then(Option::as_deref), &revision),
+        config: src(files.get(2).and_then(Option::as_deref), &revision),
+        tokenizer_config: src(files.get(3).and_then(Option::as_deref), &revision),
+        chat_template: src(files.get(4).and_then(Option::as_deref), &revision),
+        quant_readme: src(quant_readme.as_deref(), &revision),
+    });
+    Some((settings, revision))
+}
+
+/// Converts the model management service's `/api/v1/hardware` JSON response into validated
+/// `hw-baseline` [`HardwareFacts`] for persistent `models.ini` planning. Returns `None` when
+/// unsupported, malformed, or out of bounds.
+pub(crate) fn parse_live_hardware(raw: &serde_json::Value) -> Option<HardwareFacts> {
+    if raw.get("supported") != Some(&serde_json::Value::Bool(true)) {
+        return None;
+    }
+    let ram = raw.get("ram")?;
+    let ram_total_mib = ram
+        .get("totalMib")
+        .and_then(serde_json::Value::as_u64)
+        .filter(|&v| (1..=hw_baseline::MAX_RAM_MIB).contains(&v))?;
+    let ram_free_mib = ram
+        .get("usableForModelsMib")
+        .and_then(serde_json::Value::as_u64)
+        .or_else(|| ram.get("availableMib").and_then(serde_json::Value::as_u64))
+        .unwrap_or(0)
+        .min(ram_total_mib);
+    let devices: &[serde_json::Value] = match raw.get("devices") {
+        None | Some(serde_json::Value::Null) => &[],
+        Some(serde_json::Value::Array(arr)) => arr.as_slice(),
+        Some(_) => return None,
+    };
+    if devices.len() > hw_baseline::MAX_GPUS {
+        return None;
+    }
+    let mut gpus = Vec::with_capacity(devices.len());
+    for (i, d) in devices.iter().enumerate() {
+        let index = u32::try_from(i).ok()?;
+        let vram_total_mib = d
+            .get("vramTotalMib")
+            .and_then(serde_json::Value::as_u64)
+            .filter(|&v| v <= hw_baseline::MAX_VRAM_MIB)?;
+        // Persistent `models.ini` presets are planned for a clean GPU envelope (router models are
+        // unloaded before `apply_tuned_preset` reloads), matching `planner_hw_json`'s
+        // `vram_total_mib`. `hw-baseline` already reserves its own OS/driver headroom
+        // (`max(1024 MiB, 6% of total)`), so subtracting resident chat models' `vramUsedMib`
+        // would poison saved presets when tuning while a model is loaded.
+        let vram_free_mib = vram_total_mib;
+        let pcie_gen = d
+            .get("pcieGen")
+            .and_then(serde_json::Value::as_u64)
+            .and_then(|v| u8::try_from(v).ok())
+            .filter(|&g| g <= hw_baseline::MAX_PCIE_GEN)
+            .unwrap_or(0);
+        let pcie_width = d
+            .get("pcieWidth")
+            .and_then(serde_json::Value::as_u64)
+            .and_then(|v| u8::try_from(v).ok())
+            .filter(|&w| w <= hw_baseline::MAX_PCIE_WIDTH)
+            .unwrap_or(0);
+        gpus.push(GpuFacts {
+            index,
+            vram_total_mib,
+            vram_free_mib,
+            pcie_gen,
+            pcie_width,
+        });
+    }
+    let cpu_obj = raw.get("cpu");
+    let cores = cpu_obj
+        .and_then(|c| c.get("cores"))
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|v| u32::try_from(v).ok())
+        .filter(|&v| (1..=hw_baseline::MAX_CPU_THREADS).contains(&v))
+        .unwrap_or(8);
+    let threads = cpu_obj
+        .and_then(|c| c.get("threads"))
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|v| u32::try_from(v).ok())
+        .filter(|&v| (1..=hw_baseline::MAX_CPU_THREADS).contains(&v))
+        .unwrap_or_else(|| cores.saturating_mul(2).min(hw_baseline::MAX_CPU_THREADS))
+        .max(cores);
+    let cpu = CpuFacts {
+        cores,
+        threads,
+        avx2: cpu_obj
+            .and_then(|c| c.get("avx2"))
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(true),
+        avx512: cpu_obj
+            .and_then(|c| c.get("avx512"))
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false),
+        amx: cpu_obj
+            .and_then(|c| c.get("amx"))
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false),
+        neon: cpu_obj
+            .and_then(|c| c.get("neon"))
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false),
+    };
+    let backends = if gpus.is_empty() {
+        vec![Backend::Cpu]
+    } else {
+        vec![Backend::Vulkan, Backend::Cpu]
+    };
+    Some(HardwareFacts {
+        gpus,
+        ram_total_mib,
+        ram_free_mib,
+        cpu,
+        engine: EngineFacts {
+            build: "llamacpp".into(),
+            backends,
+            flash_attn: true,
+            fit: true,
+            mtp: true,
+        },
+    })
+}
+
+/// PCIe signaling rate (GT/s) and effective per-lane bandwidth (GB/s) for a PCIe generation
+/// (matching `hw-baseline::lane_gbps` and `ae-plan::probe::lane_gbs`).
+fn pcie_gen_rates(gen: u8) -> Option<(f64, f64)> {
+    Some(match gen {
+        1 => (2.5, 0.25),
+        2 => (5.0, 0.5),
+        3 => (8.0, 0.985),
+        4 => (16.0, 1.969),
+        5 => (32.0, 3.938),
+        6 => (64.0, 7.563),
+        7 => (128.0, 15.125),
+        _ => return None,
+    })
+}
+
+/// Builds an `ae-plan --hw` JSON document from live [`HardwareFacts`] so the planner sees the
+/// real host's GPUs, VRAM, and RAM instead of the static hardcoded `planner-hw-gpu0.json`.
+pub(crate) fn planner_hw_json(hw: &HardwareFacts, raw: &serde_json::Value) -> serde_json::Value {
+    let raw_devices = raw.get("devices").and_then(serde_json::Value::as_array);
+    let gpus: Vec<serde_json::Value> = hw
+        .gpus
+        .iter()
+        .enumerate()
+        .map(|(i, g)| {
+            let raw_dev = raw_devices.and_then(|a| a.get(i));
+            let name = raw_dev
+                .and_then(|d| d.get("name").or_else(|| d.get("id")))
+                .and_then(serde_json::Value::as_str)
+                .filter(|s| !s.is_empty() && s.len() <= 128)
+                .map_or_else(|| format!("gpu{}", g.index), str::to_owned);
+            // Fallback PCIe link assumptions (Gen4 x8 = 16.0 GT/s, 15.75 GB/s) are used only
+            // when `/api/v1/hardware` omits PCIe generation/width/rate fields.
+            let pcie_width = if g.pcie_width > 0 { g.pcie_width } else { 8 };
+            let (gen_gts, gen_lane_gbs) = pcie_gen_rates(g.pcie_gen).unwrap_or((16.0, 1.969));
+            let pcie_gts = raw_dev
+                .and_then(|d| d.get("pcieGts"))
+                .and_then(serde_json::Value::as_f64)
+                .filter(|v| v.is_finite() && *v > 0.0)
+                .unwrap_or(gen_gts);
+            let pcie_gbs = raw_dev
+                .and_then(|d| d.get("pcieGbs"))
+                .and_then(serde_json::Value::as_f64)
+                .filter(|v| v.is_finite() && *v > 0.0)
+                .unwrap_or_else(|| (gen_lane_gbs * f64::from(pcie_width) * 100.0).round() / 100.0);
+            serde_json::json!({
+                "render": format!("renderD{}", 128u32.saturating_add(g.index)),
+                "index": g.index,
+                "pci": "",
+                "device_id": "",
+                "name": name,
+                "vram_bytes": g.vram_total_mib.saturating_mul(1024 * 1024),
+                "mem_bw_gbs": 224.0,
+                "fp16_tflops": 85.0,
+                "pcie_gts": pcie_gts,
+                "pcie_width": pcie_width,
+                "pcie_gbs": pcie_gbs,
+                "pcie_meas_gbs": serde_json::Value::Null,
+                "mem_bw_meas_gbs": serde_json::Value::Null,
+            })
+        })
+        .collect();
+    serde_json::json!({
+        "gpus": gpus,
+        "ram_total": hw.ram_total_mib.saturating_mul(1024 * 1024),
+        "ram_available": hw.ram_free_mib.saturating_mul(1024 * 1024),
+        "ram_bw_gbs": 76.8,
+        "ram_bw_measured": false,
+        "cpu_model": "live-host",
+        "cpu_threads": hw.cpu.threads.max(hw.cpu.cores).max(1),
+        "nvme_gbs": 1.1,
+        "nvme_measured": false,
+    })
+}
+
+/// Reads bounded GGUF header metadata and total file size (across all shards of a split model)
+/// for a verified non-symlink model path under `root`.
+pub(crate) fn gguf_model_facts(root: &Path, rel: &str) -> Option<ModelFacts> {
+    let root = std::fs::canonicalize(root).ok()?;
+    if Path::new(rel).is_absolute() || rel.split('/').any(|c| c == ".." || c.is_empty()) {
+        return None;
+    }
+    let files: Vec<String> = match split_shards(rel) {
+        Some((stem, total)) => (1..=total)
+            .map(|i| format!("{stem}-{i:05}-of-{total:05}.gguf"))
+            .collect(),
+        None => vec![rel.to_owned()],
+    };
+    let mut total_bytes = 0u64;
+    for f in &files {
+        let full = root.join(f);
+        let meta = std::fs::symlink_metadata(&full).ok()?;
+        let inside = std::fs::canonicalize(&full).is_ok_and(|c| c.starts_with(&root));
+        if !meta.is_file() || meta.len() == 0 || !inside {
+            return None;
+        }
+        total_bytes = total_bytes.saturating_add(meta.len());
+    }
+    let first = root.join(files.first()?);
+    let summary = gguf::summarize_file(&first).ok()?.to_string();
+    let value: serde_json::Value = serde_json::from_str(&summary).ok()?;
+    let model = value.get("model")?;
+    let num = |k: &str| {
+        model
+            .get(k)
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0)
+    };
+    let small = |k: &str| u32::try_from(num(k)).unwrap_or(0);
+    let kv_heads = model.get("attention_head_count_kv").and_then(|v| {
+        v.as_u64().or_else(|| {
+            v.as_array()?
+                .iter()
+                .filter_map(serde_json::Value::as_u64)
+                .max()
+        })
+    });
+    let pattern = model
+        .get("sliding_window_pattern")
+        .and_then(serde_json::Value::as_array)
+        .map(|a| a.iter().filter_map(serde_json::Value::as_bool).collect())
+        .unwrap_or_default();
+    let blocks = small("block_count");
+    if blocks == 0 || total_bytes == 0 {
+        return None;
+    }
+    Some(ModelFacts {
+        arch: model
+            .get("arch")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
+        quant: String::new(),
+        file_bytes: total_bytes,
+        params: 0,
+        context_length: num("context_length"),
+        embedding_length: num("embedding_length"),
+        block_count: blocks,
+        head_count: small("attention_head_count"),
+        head_count_kv: u32::try_from(kv_heads.unwrap_or(0)).unwrap_or(0),
+        key_length: num("key_length"),
+        value_length: num("value_length"),
+        key_length_swa: num("key_length_swa"),
+        value_length_swa: num("value_length_swa"),
+        sliding_window: num("sliding_window"),
+        sliding_window_pattern: pattern,
+        shared_kv_layers: small("shared_kv_layers"),
+        full_attention_interval: small("full_attention_interval"),
+        expert_count: small("expert_count"),
+        expert_used_count: small("expert_used_count"),
+        nextn_predict_layers: small("nextn_predict_layers"),
+    })
+}
+
+/// Formats a decimal sampling knob with at most 3 fractional digits (`llamacpp_presets::Rule::Decimal`).
+fn fmt_decimal(v: f64) -> String {
+    let s = format!("{v:.3}");
+    let s = s.trim_end_matches('0').trim_end_matches('.');
+    if s.is_empty() || s == "-" {
+        "0".to_owned()
+    } else {
+        s.to_owned()
+    }
+}
+
+/// Strips card-layout keys when `Layout::AllCards` degrades to a non-layer placement so a
+/// single-card fallback never narrows a saved all-cards layout.
+pub(crate) fn apply_baseline_layout_guard(
+    layout: Layout,
+    split: &Split,
+    options: &mut Vec<(&'static str, String)>,
+) {
+    if layout == Layout::AllCards && !matches!(split, Split::Layer { .. }) {
+        options.retain(|(k, _)| !LAYOUT_KEYS.contains(k));
+    }
+}
+
+/// Translates a fitting `hw-baseline` [`Baseline`] (plus optional model-card recommended sampling)
+/// into editable `llamacpp-presets` (`models.ini`) options.
+/// Returns `None` if the baseline does not fit or requires `--no-kv-offload` on a GPU placement
+/// (`!b.kv_on_gpu && !matches!(b.offload, Offload::Cpu)`), since `llamacpp-presets` cannot carry
+/// `no-kv-offload` and omitting it would put both weights and KV on the GPU (risking OOM).
+pub(crate) fn baseline_to_preset_options(
+    b: &Baseline,
+    card: Option<&model_card_settings::Recommended>,
+) -> Option<Vec<(&'static str, String)>> {
+    if !b.fits || (!b.kv_on_gpu && !matches!(b.offload, Offload::Cpu)) {
+        return None;
+    }
+    let mut out = Vec::new();
+    // Never clamp `< 2048` upward past a model's native context; omit `ctx-size` when below
+    // `llamacpp_presets`' minimum (2048) so llama-server uses the model's native context.
+    if b.ctx >= 2048 {
+        out.push(("ctx-size", b.ctx.min(1_048_576).to_string()));
+    }
+    match &b.offload {
+        Offload::Cpu => {
+            out.push(("n-gpu-layers", "0".into()));
+            out.push(("n-cpu-moe", String::new()));
+        }
+        Offload::Full { n_gpu_layers } | Offload::Partial { n_gpu_layers } => {
+            out.push(("n-gpu-layers", (*n_gpu_layers).min(999).to_string()));
+            out.push(("n-cpu-moe", String::new()));
+        }
+        Offload::Experts {
+            n_gpu_layers,
+            n_cpu_moe,
+        } => {
+            out.push(("n-gpu-layers", (*n_gpu_layers).min(999).to_string()));
+            out.push(("n-cpu-moe", (*n_cpu_moe).min(999).to_string()));
+        }
+    }
+    match &b.split {
+        Split::None => {
+            out.push(("split-mode", String::new()));
+            out.push(("main-gpu", String::new()));
+            out.push(("tensor-split", String::new()));
+        }
+        Split::Single { main_gpu } => {
+            out.push(("split-mode", "none".into()));
+            out.push(("main-gpu", (*main_gpu).min(15).to_string()));
+            out.push(("tensor-split", String::new()));
+        }
+        Split::Layer {
+            main_gpu,
+            tensor_split,
+        } => {
+            out.push(("split-mode", "layer".into()));
+            out.push(("main-gpu", (*main_gpu).min(15).to_string()));
+            let max_share = tensor_split.iter().copied().max().unwrap_or(0);
+            let scale = if max_share > 100_000 {
+                max_share.div_ceil(100_000)
+            } else {
+                1
+            };
+            let shares: Vec<String> = tensor_split
+                .iter()
+                .take(16)
+                .map(|&v| {
+                    if v == 0 {
+                        "0".to_owned()
+                    } else {
+                        (v / scale).clamp(1, 100_000).to_string()
+                    }
+                })
+                .collect();
+            out.push(("tensor-split", shares.join(",")));
+        }
+    }
+    out.push(("flash-attn", if b.flash_attn { "on" } else { "off" }.into()));
+    out.push(("cache-type-k", b.kv_type.as_str().into()));
+    out.push(("cache-type-v", b.kv_type.as_str().into()));
+    out.push(("batch-size", b.batch.clamp(32, 8192).to_string()));
+    out.push(("ubatch-size", b.ubatch.clamp(32, 8192).to_string()));
+    out.push(("threads", b.threads.clamp(1, 512).to_string()));
+    if let Some(m) = &b.mtp {
+        out.push(("spec-type", "draft-mtp".into()));
+        out.push(("spec-draft-n-max", m.draft_n_max.clamp(1, 32).to_string()));
+    }
+    if let Some(r) = card {
+        if let Some(t) = r
+            .temperature
+            .filter(|t| t.is_finite() && (0.0..=2.0).contains(t))
+        {
+            out.push(("temp", fmt_decimal(t)));
+        }
+        if r.top_p.is_finite() && (0.0..=1.0).contains(&r.top_p) {
+            out.push(("top-p", fmt_decimal(r.top_p)));
+        }
+        if r.top_k <= 100_000 {
+            out.push(("top-k", r.top_k.to_string()));
+        }
+        if r.min_p.is_finite() && (0.0..=1.0).contains(&r.min_p) {
+            out.push(("min-p", fmt_decimal(r.min_p)));
+        }
+        if let Some(p) = r
+            .repeat_penalty
+            .filter(|p| p.is_finite() && (0.0..=3.0).contains(p))
+        {
+            out.push(("repeat-penalty", fmt_decimal(p)));
+        }
+    }
+    Some(out)
+}
+
+/// RAII guard for a temporary live hardware JSON file passed to `ae-plan --hw`.
+struct TempHwFile(PathBuf);
+
+impl TempHwFile {
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempHwFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+fn write_temp_hw(state_file: &Path, doc: &serde_json::Value) -> Option<TempHwFile> {
+    let dir = state_file.parent()?;
+    let mut rnd = [0u8; 8];
+    rand_core::RngCore::fill_bytes(&mut rand_core::OsRng, &mut rnd);
+    let tag: String = rnd.iter().map(|b| format!("{b:02x}")).collect();
+    let path = dir.join(format!(".autoengine-live-hw-{tag}.json"));
+    let text = serde_json::to_string(doc).ok()?;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        opts.mode(0o600);
+    }
+    let mut file = opts.open(&path).ok()?;
+    if std::io::Write::write_all(&mut file, text.as_bytes()).is_err() {
+        let _ = std::fs::remove_file(&path);
+        return None;
+    }
+    Some(TempHwFile(path))
+}
+
 #[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic
+)]
 mod tests {
     use super::*;
 
@@ -1141,5 +1894,410 @@ mod tests {
         assert_eq!(progress(&job), (Some(1.0), Some(3.0)));
         apply_model_status(&mut job, "third", "failed", None);
         assert_eq!(progress(&job), (Some(1.0), Some(3.0)));
+    }
+
+    #[test]
+    fn parse_live_hardware_maps_multicard_and_rejects_unsupported() {
+        let raw = serde_json::json!({
+            "supported": true,
+            "devices": [
+                {"index": 0, "id": "card0", "vramTotalMib": 24576, "vramUsedMib": 512, "pcieGen": 4, "pcieWidth": 16},
+                {"index": 1, "id": "card1", "vramTotalMib": 24576, "vramUsedMib": 1024, "pcieGen": 4, "pcieWidth": 16}
+            ],
+            "ram": {
+                "totalMib": 131072,
+                "availableMib": 98304,
+                "usableForModelsMib": 102400,
+                "otherServicesKnown": true
+            },
+            "cpu": {"cores": 16, "threads": 32, "avx2": true}
+        });
+        let hw = parse_live_hardware(&raw).expect("valid multi-card live hw");
+        assert_eq!(hw.gpus.len(), 2);
+        assert_eq!(hw.gpus[0].vram_total_mib, 24576);
+        // Planning capacity uses total VRAM (clean GPU envelope; resident models unloaded on apply).
+        assert_eq!(hw.gpus[0].vram_free_mib, 24576);
+        assert_eq!(hw.gpus[1].vram_free_mib, 24576);
+        assert_eq!(hw.ram_total_mib, 131072);
+        assert_eq!(hw.ram_free_mib, 102400);
+        assert_eq!((hw.cpu.cores, hw.cpu.threads), (16, 32));
+        assert!(hw.engine.backends.contains(&Backend::Vulkan));
+
+        // Unsupported (even with full ram/devices payload), malformed non-array devices, or
+        // missing RAM fails closed to None.
+        let mut unsupported = raw.clone();
+        unsupported["supported"] = serde_json::json!(false);
+        assert!(parse_live_hardware(&unsupported).is_none());
+        assert!(parse_live_hardware(&serde_json::json!({"supported": false})).is_none());
+        assert!(parse_live_hardware(
+            &serde_json::json!({"supported": true, "ram": {"totalMib": 0}})
+        )
+        .is_none());
+        for bad_devices in [
+            serde_json::json!("corrupted"),
+            serde_json::json!({"index": 0}),
+            serde_json::json!(42),
+            serde_json::json!(true),
+        ] {
+            let mut bad = raw.clone();
+            bad["devices"] = bad_devices;
+            assert!(
+                parse_live_hardware(&bad).is_none(),
+                "non-array devices must fail closed"
+            );
+        }
+    }
+
+    #[test]
+    fn resident_model_vram_usage_does_not_poison_persistent_plan() {
+        // 16 GiB GPU with a 14.5 GiB chat model currently resident at tune time.
+        let raw = serde_json::json!({
+            "supported": true,
+            "devices": [
+                {"index": 0, "id": "card0", "name": "GPU-16G", "vramTotalMib": 16384, "vramUsedMib": 14848, "pcieGen": 4, "pcieWidth": 16}
+            ],
+            "ram": {"totalMib": 65536, "availableMib": 49152, "usableForModelsMib": 49152},
+            "cpu": {"cores": 16, "threads": 32, "avx2": true}
+        });
+        let hw = parse_live_hardware(&raw).expect("valid hw");
+        let doc = planner_hw_json(&hw, &raw);
+        assert_eq!(hw.gpus[0].vram_total_mib, 16384);
+        assert_eq!(hw.gpus[0].vram_free_mib, 16384);
+        assert_eq!(doc["gpus"][0]["vram_bytes"], 16384u64 * 1024 * 1024);
+
+        // 10 GB model with 131072 native context must stay fully on GPU with healthy context
+        // instead of collapsing to n-gpu-layers = 0 or crushing --ctx.
+        let model = ModelFacts {
+            arch: "unknown-9b".into(),
+            quant: "Q8_0".into(),
+            file_bytes: 10_000_000_000,
+            context_length: 131_072,
+            embedding_length: 4096,
+            block_count: 32,
+            head_count: 32,
+            head_count_kv: 4,
+            key_length: 128,
+            value_length: 128,
+            full_attention_interval: 4,
+            ..ModelFacts::default()
+        };
+        let b = baseline_for(&hw, &model, None, BaselineMode::Auto, None);
+        assert!(b.fits, "{b:?}");
+        assert_eq!(b.offload, Offload::Full { n_gpu_layers: 33 });
+        assert!(b.ctx >= hw_baseline::TARGET_CTX, "got ctx {}", b.ctx);
+        let opts = baseline_to_preset_options(&b, None).expect("applicable baseline");
+        assert!(opts.iter().any(|(k, v)| *k == "n-gpu-layers" && v == "33"));
+        assert!(!opts.iter().any(|(k, v)| *k == "n-gpu-layers" && v == "0"));
+    }
+
+    #[test]
+    fn planner_hw_json_reflects_live_multicard_and_heterogeneous_pcie() {
+        let raw = serde_json::json!({
+            "supported": true,
+            "devices": [
+                {"index": 0, "id": "card0", "name": "RX 7900 XTX", "vramTotalMib": 24576, "vramUsedMib": 0, "pcieGen": 4, "pcieWidth": 16},
+                {"index": 1, "id": "card1", "name": "Arc B50", "vramTotalMib": 16384, "vramUsedMib": 0, "pcieGen": 4, "pcieWidth": 4},
+                {"index": 2, "id": "card2", "name": "DefaultPCIe", "vramTotalMib": 16384, "vramUsedMib": 0}
+            ],
+            "ram": {"totalMib": 131072, "usableForModelsMib": 110000}
+        });
+        let hw = parse_live_hardware(&raw).expect("valid hw");
+        let doc = planner_hw_json(&hw, &raw);
+        let gpus = doc["gpus"].as_array().expect("gpus array");
+        assert_eq!(gpus.len(), 3);
+        assert_eq!(gpus[0]["name"], "RX 7900 XTX");
+        assert_eq!(gpus[0]["vram_bytes"], 24576u64 * 1024 * 1024);
+        assert_eq!(gpus[0]["pcie_gts"], 16.0);
+        assert_eq!(gpus[0]["pcie_width"], 16);
+        assert_eq!(gpus[0]["pcie_gbs"], 31.5);
+        assert_eq!(gpus[1]["index"], 1);
+        assert_eq!(gpus[1]["pcie_gts"], 16.0);
+        assert_eq!(gpus[1]["pcie_width"], 4);
+        assert_eq!(gpus[1]["pcie_gbs"], 7.88);
+        // Absent PCIe fields fall back cleanly to Gen4 x8 (16.0 GT/s, 15.75 GB/s).
+        assert_eq!(gpus[2]["pcie_gts"], 16.0);
+        assert_eq!(gpus[2]["pcie_width"], 8);
+        assert_eq!(gpus[2]["pcie_gbs"], 15.75);
+        assert_eq!(doc["ram_total"], 131072u64 * 1024 * 1024);
+        assert_eq!(doc["ram_available"], 110000u64 * 1024 * 1024);
+        assert_ne!(gpus[0]["name"], "Arc Pro B50");
+    }
+
+    #[test]
+    fn baseline_to_preset_options_passes_llamacpp_presets_validation_for_multicard_128k() {
+        let hw = HardwareFacts {
+            gpus: vec![
+                GpuFacts {
+                    index: 0,
+                    vram_total_mib: 140_000,
+                    vram_free_mib: 135_000,
+                    pcie_gen: 5,
+                    pcie_width: 16,
+                },
+                GpuFacts {
+                    index: 1,
+                    vram_total_mib: 140_000,
+                    vram_free_mib: 135_000,
+                    pcie_gen: 5,
+                    pcie_width: 16,
+                },
+            ],
+            ram_total_mib: 256 * 1024,
+            ram_free_mib: 200 * 1024,
+            cpu: CpuFacts {
+                cores: 32,
+                threads: 64,
+                avx2: true,
+                ..CpuFacts::default()
+            },
+            engine: EngineFacts {
+                build: "llamacpp".into(),
+                backends: vec![Backend::Vulkan, Backend::Cpu],
+                flash_attn: true,
+                fit: true,
+                mtp: true,
+            },
+        };
+        let model = ModelFacts {
+            arch: "nemotron-custom".into(),
+            quant: "Q4_K_M".into(),
+            file_bytes: 160_000_000_000,
+            context_length: 262_144,
+            embedding_length: 8192,
+            block_count: 80,
+            head_count: 64,
+            head_count_kv: 8,
+            key_length: 128,
+            value_length: 128,
+            full_attention_interval: 4,
+            nextn_predict_layers: 1,
+            ..ModelFacts::default()
+        };
+        let b = baseline_for(&hw, &model, None, BaselineMode::AllGpus, None);
+        assert!(b.fits, "{b:?}");
+        assert!(b.ctx >= hw_baseline::TARGET_CTX, "{}", b.ctx);
+
+        let rev = "0123456789abcdef0123456789abcdef01234567";
+        let card = model_card_settings::parse(&model_card_settings::Inputs {
+            generation_config: Some(model_card_settings::Source {
+                bytes: br#"{"temperature": 0.7, "top_p": 0.92, "top_k": 40, "min_p": 0.02, "repetition_penalty": 1.05}"#,
+                revision: rev,
+            }),
+            ..Default::default()
+        });
+        let rec = card.recommended();
+        let options = baseline_to_preset_options(&b, Some(&rec)).expect("applicable baseline");
+        assert!(options
+            .iter()
+            .any(|(k, v)| *k == "split-mode" && v == "layer"));
+        assert!(options.iter().any(|(k, v)| *k == "temp" && v == "0.7"));
+        assert!(options.iter().any(|(k, v)| *k == "top-k" && v == "40"));
+        // Every non-empty option must be accepted by llamacpp_presets::field + valid.
+        for (k, v) in &options {
+            let key_u16: Vec<u16> = k.encode_utf16().collect();
+            let field = llamacpp_presets::field(&key_u16)
+                .unwrap_or_else(|| panic!("unknown preset field {k}"));
+            if !v.is_empty() {
+                let val_u16: Vec<u16> = v.encode_utf16().collect();
+                assert!(
+                    llamacpp_presets::valid(field, &val_u16),
+                    "invalid preset value {k} = {v}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn baseline_to_preset_options_refuses_gpu_plan_with_kv_in_ram() {
+        // Tiny GPU (3072 MiB -> usable 2048 MiB -> gpu_total = 1280 MiB -> kv_room = 640 MiB)
+        // with a huge-KV model so half-GPU cannot hold MIN_CTX KV and hw-baseline puts KV in RAM
+        // (kv_on_gpu = false) while offloading layers onto GPU.
+        let hw = HardwareFacts {
+            gpus: vec![GpuFacts {
+                index: 0,
+                vram_total_mib: 3072,
+                vram_free_mib: 3072,
+                pcie_gen: 4,
+                pcie_width: 16,
+            }],
+            ram_total_mib: 64 * 1024,
+            ram_free_mib: 56 * 1024,
+            cpu: CpuFacts {
+                cores: 16,
+                threads: 32,
+                avx2: true,
+                ..CpuFacts::default()
+            },
+            engine: EngineFacts {
+                build: "llamacpp".into(),
+                backends: vec![Backend::Vulkan, Backend::Cpu],
+                flash_attn: false,
+                fit: false,
+                mtp: false,
+            },
+        };
+        let model = ModelFacts {
+            arch: "heavy-kv".into(),
+            quant: "Q4_K_M".into(),
+            file_bytes: 12_000_000_000,
+            context_length: 32_768,
+            embedding_length: 8192,
+            block_count: 80,
+            head_count: 64,
+            head_count_kv: 32,
+            key_length: 128,
+            value_length: 128,
+            ..ModelFacts::default()
+        };
+        let b = baseline_for(&hw, &model, None, BaselineMode::Auto, None);
+        assert!(b.fits, "{b:?}");
+        assert!(!b.kv_on_gpu, "expected kv_on_gpu == false, got {b:?}");
+        assert!(
+            !matches!(b.offload, Offload::Cpu),
+            "expected GPU offload, got {b:?}"
+        );
+        assert!(
+            baseline_to_preset_options(&b, None).is_none(),
+            "must refuse GPU offload when kv_on_gpu is false"
+        );
+
+        // CPU-only placement with kv_on_gpu == false is safe and accepted.
+        let mut cpu_hw = hw;
+        cpu_hw.gpus.clear();
+        let b_cpu = baseline_for(&cpu_hw, &model, None, BaselineMode::Auto, None);
+        assert!(b_cpu.fits && !b_cpu.kv_on_gpu && matches!(b_cpu.offload, Offload::Cpu));
+        assert!(baseline_to_preset_options(&b_cpu, None).is_some());
+    }
+
+    #[test]
+    fn baseline_layout_guard_and_small_native_ctx_handled_safely() {
+        // Model with native context < 2048 must NEVER clamp ctx-size upward to 2048.
+        let hw = HardwareFacts {
+            gpus: vec![GpuFacts {
+                index: 0,
+                vram_total_mib: 16 * 1024,
+                vram_free_mib: 16 * 1024,
+                pcie_gen: 4,
+                pcie_width: 16,
+            }],
+            ram_total_mib: 64 * 1024,
+            ram_free_mib: 48 * 1024,
+            cpu: CpuFacts {
+                cores: 16,
+                threads: 32,
+                avx2: true,
+                ..CpuFacts::default()
+            },
+            engine: EngineFacts {
+                build: "llamacpp".into(),
+                backends: vec![Backend::Vulkan, Backend::Cpu],
+                flash_attn: true,
+                fit: true,
+                mtp: false,
+            },
+        };
+        let small_ctx_model = ModelFacts {
+            arch: "tiny-ctx".into(),
+            quant: "Q8_0".into(),
+            file_bytes: 1_500_000_000,
+            context_length: 1024,
+            embedding_length: 2048,
+            block_count: 16,
+            head_count: 16,
+            head_count_kv: 4,
+            key_length: 128,
+            value_length: 128,
+            ..ModelFacts::default()
+        };
+        let b = baseline_for(&hw, &small_ctx_model, None, BaselineMode::AllGpus, None);
+        assert!(b.fits, "{b:?}");
+        assert_eq!(b.ctx, 1024);
+        assert_eq!(b.split, Split::Single { main_gpu: 0 });
+        let mut opts = baseline_to_preset_options(&b, None).expect("applicable");
+        assert!(
+            !opts.iter().any(|(k, _)| *k == "ctx-size"),
+            "must omit ctx-size when native ctx < 2048: {opts:?}"
+        );
+
+        // Layout::AllCards degrading to Split::Single must strip LAYOUT_KEYS.
+        apply_baseline_layout_guard(Layout::AllCards, &b.split, &mut opts);
+        for key in LAYOUT_KEYS {
+            assert!(
+                !opts.iter().any(|(k, _)| *k == key),
+                "expected {key} stripped when AllCards degrades to Single: {opts:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn card_recommended_sampling_skips_output_only_cards() {
+        let rev = "0123456789abcdef0123456789abcdef01234567";
+        let output_only = model_card_settings::parse(&model_card_settings::Inputs {
+            readme: Some(model_card_settings::Source {
+                bytes: b"We recommend an output length of 4,096 tokens.",
+                revision: rev,
+            }),
+            ..Default::default()
+        });
+        assert!(!output_only.modes.is_empty());
+        assert_eq!(output_only.recommended().max_output_tokens, Some(4096));
+        assert!(
+            card_recommended_sampling(&output_only).is_none(),
+            "card with only max_output_tokens must not synthesize sampling defaults"
+        );
+    }
+
+    #[test]
+    fn read_card_settings_from_dir_reads_unknown_family_and_refuses_symlinks_and_oversized() {
+        let dir = tempfile::tempdir().unwrap();
+        let model = "Nemotron-Custom-70B-Q4_K_M";
+        let mdir = dir.path().join(model);
+        std::fs::create_dir_all(&mdir).unwrap();
+        std::fs::write(
+            mdir.join("revision"),
+            "abcdef0123456789abcdef0123456789abcdef01\n",
+        )
+        .unwrap();
+        std::fs::write(
+            mdir.join("generation_config.json"),
+            r#"{"temperature": 0.65, "top_p": 0.9, "top_k": 50}"#,
+        )
+        .unwrap();
+        let (card, rev) = read_card_settings_from_dir(dir.path(), model).expect("card parsed");
+        assert_eq!(rev, "abcdef0123456789abcdef0123456789abcdef01");
+        assert_eq!(card.recommended().temperature, Some(0.65));
+        assert_eq!(card.recommended().top_k, 50);
+
+        // Path traversal & symlinked model directory are refused.
+        assert!(read_card_settings_from_dir(dir.path(), "../escape").is_none());
+        let link = dir.path().join("Symlinked-Model");
+        std::os::unix::fs::symlink(&mdir, &link).unwrap();
+        assert!(read_card_settings_from_dir(dir.path(), "Symlinked-Model").is_none());
+
+        // Symlinked file inside a real model directory is refused via O_NOFOLLOW.
+        let sym_model = "Symlinked-File-Model";
+        let sdir = dir.path().join(sym_model);
+        std::fs::create_dir_all(&sdir).unwrap();
+        std::fs::write(
+            sdir.join("revision"),
+            "abcdef0123456789abcdef0123456789abcdef01\n",
+        )
+        .unwrap();
+        let secret = dir.path().join("outside-gen.json");
+        std::fs::write(&secret, r#"{"temperature": 0.11, "top_k": 7}"#).unwrap();
+        std::os::unix::fs::symlink(&secret, sdir.join("generation_config.json")).unwrap();
+        let (scard, _) = read_card_settings_from_dir(dir.path(), sym_model)
+            .expect("dir ok without symlinked file");
+        assert!(
+            card_recommended_sampling(&scard).is_none(),
+            "symlinked generation_config.json must be refused"
+        );
+
+        // Oversized revision (> 64 bytes) fails closed to None.
+        let big_model = "Oversized-Rev-Model";
+        let bdir = dir.path().join(big_model);
+        std::fs::create_dir_all(&bdir).unwrap();
+        std::fs::write(bdir.join("revision"), "a".repeat(128)).unwrap();
+        assert!(read_card_settings_from_dir(dir.path(), big_model).is_none());
     }
 }
