@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 // Playwright browser suite + screenshots for A83 Piece C: Settings admin controls
 // (10 embedding model, 11 search reranker, 12 Decision service, 15 allowed routing modes).
-// Covers light, dark, true black, German locale, 1280 / 393 / 320 px, 44px touch targets,
-// zero horizontal overflow, member isolation, and full interactive flows against v2-stub-server.cjs.
+// Covers light, dark (including True Black [data-oled]), German locale, 1280 / 393 / 320 px,
+// 44px touch targets, zero horizontal overflow, member isolation, and full interactive flows
+// against v2-stub-server.cjs using synthetic data only.
 'use strict';
 const path = require('node:path');
 const fs = require('node:fs');
@@ -32,17 +33,21 @@ async function waitUp() {
   throw new Error('stub server did not start');
 }
 
-async function signIn(p, username = 'qa-v2') {
-  await p.locator('button:has-text("Use a password instead"), input[autocomplete^="username"], textarea[aria-label="Message"]').first().waitFor({ state: 'visible', timeout: 15000 });
-  if (await p.locator('textarea[aria-label="Message"]').count()) return;
-  const use = p.getByRole('button', { name: 'Use a password instead' });
-  if (await use.count()) await use.click();
-  await p.locator('input[autocomplete^="username"]').fill(username);
-  await p.locator('input[autocomplete="current-password"]').fill('qa-v2-password');
-  await p.locator('button[type=submit]').click();
-  await p.waitForTimeout(1200);
-  const later = p.getByRole('button', { name: 'Set up later' });
-  if (await later.count()) { await later.click(); await p.waitForTimeout(800); }
+async function signInAs(p, username = 'qa-v2', themeChoice = 'dark', trueBlack = true) {
+  await p.goto(BASE + '/');
+  await p.evaluate(async ({ u, theme, oled }) => {
+    localStorage.setItem('noevia.v2.theme', JSON.stringify(theme));
+    const apRaw = localStorage.getItem('noevia.v2.appearance');
+    const ap = apRaw ? JSON.parse(apRaw) : {};
+    ap.trueBlack = oled;
+    localStorage.setItem('noevia.v2.appearance', JSON.stringify(ap));
+    const r = await fetch('/api/auth/login/password', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: u, password: 'qa-v2-password' }),
+    });
+    if (!r.ok) throw new Error(`login failed ${r.status}`);
+  }, { u: username, theme: themeChoice, oled: trueBlack });
 }
 
 async function shot(target, name) {
@@ -67,7 +72,6 @@ async function checkTouchTargets(p, containerSel, tag) {
       const r = el.getBoundingClientRect();
       if (r.width === 0 && r.height === 0) continue;
       if (el.getAttribute('role') === 'switch') {
-        // Switch uses a pseudo-element touch expander; check its wrapping row height >= 44px.
         const row = el.closest('div');
         const rr = row ? row.getBoundingClientRect() : r;
         if (rr.height < 43.5) bad.push(`switch-row:${Math.round(rr.height)}px`);
@@ -82,7 +86,7 @@ async function checkTouchTargets(p, containerSel, tag) {
 
 async function openMobileEngine(p) {
   await p.goto(BASE + '/#/settings/accounts-ai#engine');
-  await p.waitForTimeout(600);
+  await p.waitForTimeout(700);
   const toggle = p.locator('[data-section-toggle="engine"]');
   if (await toggle.count()) {
     const expanded = await toggle.getAttribute('aria-expanded');
@@ -104,10 +108,9 @@ async function runMain(browser) {
       const p = await ctx.newPage();
       const errors = [];
       p.on('pageerror', (e) => errors.push(e.message));
-      await p.goto(BASE + '/');
-      await signIn(p, 'qa-member');
+      await signInAs(p, 'qa-member', 'dark', true);
       await p.goto(BASE + '/#/settings/engine');
-      await p.waitForTimeout(800);
+      await p.waitForTimeout(900);
       check((await p.locator('[data-admin-embedding]').count()) === 0, 'member: no embedding admin');
       check((await p.locator('[data-admin-reranker]').count()) === 0, 'member: no reranker admin');
       check((await p.locator('[data-admin-decision]').count()) === 0, 'member: no decision admin');
@@ -118,14 +121,13 @@ async function runMain(browser) {
       await ctx.close();
     }
 
-    // 2. Admin full interactive flow (dark 1280 + light + true black)
+    // 2. Admin full interactive flow (True Black OLED dark 1280)
     {
       const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 }, colorScheme: 'dark' });
       const p = await ctx.newPage();
       const errors = [];
       p.on('pageerror', (e) => errors.push(e.message));
-      await p.goto(BASE + '/');
-      await signIn(p, 'qa-v2');
+      await signInAs(p, 'qa-v2', 'dark', true);
       await p.goto(BASE + '/#/settings/engine');
       await p.locator('[data-admin-embedding]').waitFor({ state: 'visible', timeout: 15000 });
       await p.locator('[data-admin-reranker]').waitFor({ state: 'visible', timeout: 15000 });
@@ -133,22 +135,18 @@ async function runMain(browser) {
       await p.locator('[data-admin-embedding]').scrollIntoViewIfNeeded();
       await p.waitForTimeout(400);
 
-      await checkNoOverflow(p, 'admin-engine-dark-1280');
+      await checkNoOverflow(p, 'admin-engine-trueblack-1280');
       await checkTouchTargets(p, '[data-admin-embedding]', 'embedding-touch');
       await checkTouchTargets(p, '[data-admin-reranker]', 'reranker-touch');
       await checkTouchTargets(p, '[data-admin-decision]', 'decision-touch');
-      await shot(p, 'a83c-engine-dark-1280.png');
 
-      // True Black check: set true black attribute/theme via Appearance or localStorage and verify pure black bg stays black
-      await p.evaluate(() => {
-        document.documentElement.dataset.theme = 'oled';
-        document.documentElement.dataset.colorScheme = 'dark';
-      });
-      await p.waitForTimeout(300);
-      const bg = await p.evaluate(() => getComputedStyle(document.body).backgroundColor);
-      check(bg === 'rgb(0, 0, 0)', `true-black: background stays pure black (${bg})`);
+      // Verify True Black stays pure black
+      const oledCheck = await p.evaluate(() => ({
+        hasOled: document.documentElement.hasAttribute('data-oled'),
+        bodyBg: getComputedStyle(document.body).backgroundColor,
+      }));
+      check(oledCheck.hasOled && oledCheck.bodyBg === 'rgb(0, 0, 0)', `true-black: stays pure black (data-oled=${oledCheck.hasOled}, bg=${oledCheck.bodyBg})`);
       await shot(p, 'a83c-engine-trueblack-1280.png');
-      await p.evaluate(() => { delete document.documentElement.dataset.theme; });
 
       // (10) Embedding flow: choose next -> confirm -> see real 42% progress -> mark ready -> switch -> rollback/finish -> turn off
       await p.locator('[data-embedding-start]').click();
@@ -165,7 +163,7 @@ async function runMain(browser) {
 
       // Mark ready on stub and refresh
       await p.evaluate(() => fetch('/api/qa-a83c', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ready: true }) }));
-      await p.locator('[data-admin-embedding] button[aria-label="Refresh"]').click();
+      await p.locator('[data-embedding-refresh]').click();
       await p.waitForTimeout(500);
       check(!(await p.locator('[data-embedding-switch]').isDisabled()), '10: switch enabled when server reports ready');
       await p.locator('[data-embedding-switch]').click();
@@ -246,18 +244,17 @@ async function runMain(browser) {
       await ctx.close();
     }
 
-    // 3. Light theme 1280px check
-    {
-      const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 }, colorScheme: 'light' });
+    // 3. Light theme + Standard dark 1280px checks
+    for (const [label, theme, oled] of [['light', 'light', false], ['dark', 'dark', false]]) {
+      const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 }, colorScheme: theme });
       const p = await ctx.newPage();
-      await p.goto(BASE + '/');
-      await signIn(p, 'qa-v2');
+      await signInAs(p, 'qa-v2', theme, oled);
       await p.goto(BASE + '/#/settings/engine');
       await p.locator('[data-admin-embedding]').waitFor({ state: 'visible', timeout: 15000 });
-      await p.locator('[data-admin-embedding]').scrollIntoViewIfNeeded();
+      await p.locator('[data-admin-decision]').scrollIntoViewIfNeeded();
       await p.waitForTimeout(400);
-      await checkNoOverflow(p, 'admin-engine-light-1280');
-      await shot(p, 'a83c-engine-light-1280.png');
+      await checkNoOverflow(p, `admin-engine-${label}-1280`);
+      await shot(p, `a83c-engine-${label}-1280.png`);
       await ctx.close();
     }
 
@@ -267,14 +264,13 @@ async function runMain(browser) {
       const p = await ctx.newPage();
       const errors = [];
       p.on('pageerror', (e) => errors.push(e.message));
-      await p.goto(BASE + '/');
-      await signIn(p, 'qa-v2');
+      await signInAs(p, 'qa-v2', 'dark', true);
       await openMobileEngine(p);
       await p.locator('[data-admin-embedding]').waitFor({ state: 'visible', timeout: 15000 });
       await p.locator('[data-admin-embedding]').scrollIntoViewIfNeeded();
       await p.waitForTimeout(400);
       const deText = await p.locator('[data-admin-embedding]').textContent();
-      check(/Embedding-Modell/i.test(deText), `de-${width}: German embedding heading rendered`);
+      check(/Aktives Modell/i.test(deText), `de-${width}: German embedding labels rendered (${deText.slice(0, 60)})`);
       await checkNoOverflow(p, `de-engine-${width}`);
       await checkTouchTargets(p, '[data-admin-embedding]', `de-embedding-touch-${width}`);
       await checkTouchTargets(p, '[data-admin-reranker]', `de-reranker-touch-${width}`);

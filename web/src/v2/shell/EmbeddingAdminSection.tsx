@@ -270,6 +270,7 @@ function EmbeddingAdminBody() {
               variant="ghost"
               className="min-h-touch"
               disabled={busy}
+              data-embedding-refresh=""
               aria-label={t('settings.embed.refresh')}
               onClick={() => void load(false)}
             >
