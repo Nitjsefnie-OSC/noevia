@@ -1,0 +1,93 @@
+"""What the companion may remember by itself (agent/recall.py). Made-up entries only."""
+from datetime import date
+
+import pytest
+
+from agent import recall
+from tests.test_words_first import diary, model, storage  # noqa: F401
+
+TODAY = date(2026, 12, 26)
+
+
+def entry(day, me, note=""):
+    return {"day": f"2026-12-{day:02d}", "text": f"[2026-12-{day:02d}] x\n### 8:00 PM\n**Me:** {me}" + (f"\n\n**Assistant:** {note}" if note else "")}
+
+
+PAST = [entry(2, "phoned Nora about the boat. I was so nervous I hung up twice"), entry(5, "rain. soup"),
+        entry(9, "work was long, the printer broke"), entry(14, "Nora wrote about the boat, didn't answer. felt like a coward"),
+        entry(17, "soup again and a film"), entry(20, "bought paint for the shed", "The boat can wait, then."), entry(26, "phoned Nora this morning")]
+
+
+def days(message, today=(), answers=(), past=PAST, close=None):
+    return [f["day"].day for f in recall.find(message, list(today), past, TODAY, list(answers), close)]
+
+
+def test_the_same_person_and_thing_and_the_last_time():
+    assert days("I called Nora about the boat today and just talked") == [2, 14]
+
+
+def test_only_the_persons_own_words_are_handed_over():
+    found = recall.find("painting the shed was the best part of the day", [], PAST, TODAY, [])
+    assert [f["text"] for f in found] == ["bought paint for the shed"]
+    assert days("what about that boat then, hm") == [2, 14], "a note of the companion is not something the person said"
+
+
+@pytest.mark.parametrize("small", ["meh", "ok bed. night", "yeah", "lol", ""])
+def test_a_small_word_looks_nothing_up(small):
+    assert days(small) == []
+
+
+def test_nothing_that_fits_is_nothing():
+    assert days("the neighbour's cat slept on the car") == [] and recall.block([], TODAY) == ""
+
+
+@pytest.mark.parametrize("answer", ["On the 14th you didn't answer Nora.", "On December 14 it was different.", "Am 14. Dezember war das anders."])
+def test_never_twice_in_a_row_and_never_the_same_day_twice(answer):
+    assert days("the boat with Nora is all I think about", answers=[answer]) == []
+    assert days("the boat with Nora is all I think about", answers=[answer, "Good.", "Sleep well."]) == [2]
+
+
+def test_a_number_that_is_no_day_keeps_nothing_back():
+    assert days("the boat with Nora is all I think about", answers=["You ran 14 minutes. At 2:14 too."]) == [2, 14]
+
+
+def test_what_everybody_writes_every_day_is_no_theme():
+    past = [entry(d, "work today and dinner") for d in range(1, 20)]
+    assert days("work today was fine, dinner too", past=past) == []
+
+
+def test_what_the_search_by_meaning_found_counts_too():
+    assert days("the sea makes everything quiet somehow", close={"2026-12-09": 0.8, "2026-12-05": 0.45}) == [9]
+
+
+def test_three_at_most_and_none_is_long():
+    past = [entry(d, "the violin " + "very long " * 200) for d in (1, 4, 7, 9, 12)] + [entry(d, "soup") for d in range(13, 25)]
+    found = recall.find("played the violin tonight again", [], past, TODAY, [])
+    assert len(found) == 3 and found[-1]["day"].day == 12 and all(len(f["text"]) < 610 for f in found)
+    assert "Saturday, December 12, 2026 (14 days ago)" in recall.block(found, TODAY)
+
+
+@pytest.mark.parametrize("raw,clean", [("Fine is new \u2014 you drove past.", "Fine is new, you drove past."), ("9\u201311 days", "9-11 days"),
+                                       ("And then \u2014", "And then"), ("soup \u2013 again", "soup, again"), ("well-known", "well-known")])
+def test_no_long_dashes(raw, clean):
+    assert recall.plain(raw) == clean
+
+
+def test_it_reaches_the_model_right_before_the_message(diary, model, monkeypatch):  # noqa: F811
+    monkeypatch.setattr("agent.retrieval.Retriever.passages", lambda self: [{**p, "day": "2020" + p["day"][4:]} for p in PAST])
+    asked = []
+    model.answer = lambda body: asked.append(body["messages"]) or "Did you notice?"
+    text = "I called Nora about the boat today and just talked"
+    xid, _ = diary.words(text)
+    diary.answer(text, xid)
+    before, last = asked[0][-2:]
+    assert last["content"].strip() == text and "nervous I hung up twice" in before["content"] and "can wait" not in before["content"]
+
+
+def test_an_index_that_cannot_be_read_never_costs_the_answer(diary, model, monkeypatch):  # noqa: F811
+    def broken(self):
+        raise OSError("made-up")
+    monkeypatch.setattr("agent.retrieval.Retriever.passages", broken)
+    model.answer = "Good night."
+    xid, _ = diary.words("I called Nora about the boat today")
+    assert any(e["type"] == "diary" for e in diary.answer("I called Nora about the boat today", xid))

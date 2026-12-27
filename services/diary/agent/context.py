@@ -144,6 +144,7 @@ class ContextAssembler:
         retrieved, labels, notes = self._retrieve_focused(question, [] if resolved is not None else session_turns,
                                                           trace)
         blocks.append("=== RETRIEVED PAST ENTRIES (semantic matches; reference material) ===")
+        self.found = {r["day"]: max(r["score"], 0.0) for r in reversed(retrieved)}  # for recall.py; a talk's assembler is its own
         in_part = SEARCH_AWAY_NOTE not in notes and (in_part or part is not None and part())  # an edit may have come meanwhile
         if in_part:
             blocks.append(SEARCH_PART_NOTE)
