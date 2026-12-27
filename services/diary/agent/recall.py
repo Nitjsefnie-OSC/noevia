@@ -42,6 +42,23 @@ def words(text: str) -> set:
     return {stem(w) for w in _WORD.findall(text) if w.casefold() not in _FILLER}
 
 
+_SOMEBODY_ELSE = re.compile(r"^\W*(?:assistant|claude|chatgpt|gpt|companion|novie|ai|user|me|you)\W*:", re.I | re.M)
+
+
+def pieces(passage: dict) -> List[str]:
+    """What of an indexed passage the person said. A page without any label is one they wrote themselves (the index calls it
+    "Entry"): its paragraphs, each for itself. If such a page looks like a talk with somebody, nobody can tell whose words
+    they are, and it is left out."""
+    body = passage["text"]
+    if passage.get("header") != "Entry" or _ME.search(body):
+        return [own_words(body)]
+    body = re.sub(r"\A\[\d{4}-\d\d-\d\d\] ?", "", body)
+    if _SOMEBODY_ELSE.search(body):
+        return []
+    body = re.sub(r"(?m)^#{1,6} .*$|^<!--.*?-->$", "", body)
+    return [p.strip() for p in re.split(r"\n[ \t]*\n", body) if p.strip()]
+
+
 def own_words(body: str) -> str:
     """The person's part of an indexed passage."""
     said = []
@@ -69,9 +86,8 @@ def find(message: str, today: Iterable[str], passages: List[dict], day: date, an
             when = date.fromisoformat(p["day"])
         except (TypeError, ValueError):
             continue
-        text = own_words(p["text"])
-        if when < day and text:
-            said.append((when, text, words(text)))
+        if when < day:
+            said += [(when, text, words(text)) for text in pieces(p) if text]
     if not said:
         return []
     offered = {w for w, _, _ in said}
@@ -135,12 +151,14 @@ def block(found: List[dict], day: date) -> str:
         return ""
     lines = [LEAD]
     for f in found:
-        lines.append(f"--- {f['day'].strftime('%A, %B')} {f['day'].day}, {f['day'].year} ({_ago(f['day'], day)}) ---\n{f['text']}")
+        lines.append(f"--- {f['day'].strftime('%A, %B')} {f['day'].day}, {f['day'].year} ({_ago(f['day'], day)}) ---\n" + "\n".join("> " + line for line in f['text'].split("\n")))
     return "\n".join([*lines, "--- end ---", RULE])
 
 
 def plain(answer: str) -> str:
-    """No long dashes: a comma does the same, and a range keeps a short one."""
-    answer = re.sub(r"(?<=\d)\s*[—–]\s*(?=\d)", "-", answer)
-    answer = re.sub(r"\s*[—–]\s*(?=$|\n|[.,;:!?])", "", answer)
-    return re.sub(r"\s*[—–]\s*", ", ", answer)
+    """No long dashes: a comma does the same. What is no pause stays what it is: a list, a range, a minus, a double name."""
+    answer = re.sub(r"(?m)^([ \t]*)[—–][ \t]+", r"\1- ", answer)
+    answer = re.sub(r"(?i)(\d(?:[ \t]?[ap]\.?m\b\.?)?)[ \t]*[—–][ \t]*(?=\d)", r"\1-", answer)
+    answer = re.sub(r"(?<![^\s(])[—–](?=\d)|(?<=\w)–(?=\w)", "-", answer)
+    answer = re.sub(r"[ \t]*[—–][ \t]*(?=$|\n|[.,;:!?])", "", answer)
+    return re.sub(r"[ \t]*[—–][ \t]*", ", ", answer)

@@ -1367,7 +1367,7 @@ def _only_what_stands_there(st: AppState, messages: list, answer: str, budget, g
         return answer
     second, _ = LLMClient.strip_log_marker(strip_reasoning(said))
     head = re.match(r"\W*([^\n:]{1,40}):\W*?\s+(?=\S)", second)
-    if head and head.group(1) not in answer:  # "Corrected answer:" is not something to read in a diary
+    if head and not _same_words(head.group(1), answer):  # "Corrected answer:" is not something to read in a diary
         second = second[head.end():]
     if re.fullmatch(r"\W*ok\W*", second.strip(), re.IGNORECASE):
         return answer

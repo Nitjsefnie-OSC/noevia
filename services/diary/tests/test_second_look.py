@@ -114,3 +114,8 @@ def test_a_shortened_answer_is_not_looked_at(look, model):  # noqa: F811
 def test_a_heading_before_the_answer_is_taken_off(look, head):
     look.second = head + SECOND
     assert look.told()[1] == [SECOND]
+
+
+def test_a_sentence_with_a_colon_is_no_heading(look):
+    look.second = "You kept what the nine-year-old drew: that isn't stupid."
+    assert look.told()[1] == [look.second]

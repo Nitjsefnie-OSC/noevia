@@ -374,8 +374,8 @@ class Retriever:
     @synchronized
     def passages(self) -> List[dict]:
         """Every passage as it is indexed, without documents whose change is still waiting. No engine is asked."""
-        return [{"day": r["day"], "text": r["body"]} for r in self._conn.execute(
-            "SELECT day, body FROM chunks WHERE file NOT IN (SELECT document FROM dirty_documents) ORDER BY day, id").fetchall()]
+        return [{"day": r["day"], "header": r["header"], "text": r["body"]} for r in self._conn.execute(
+            "SELECT day, header, body FROM chunks WHERE file NOT IN (SELECT document FROM dirty_documents) ORDER BY day, id").fetchall()]
 
     def search(self, query: str, top_k: int = 8, min_score: float = 0.30, with_ids: bool = False,
                diag: Optional[dict] = None) -> List[dict]:
