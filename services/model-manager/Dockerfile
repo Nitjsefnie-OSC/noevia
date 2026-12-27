@@ -114,7 +114,8 @@ CMD ["noevia-model-manager"]
 # shipping dependency. The fixed launcher suppresses hardware/engine startup.
 FROM legacy-builder AS qualification-builder
 COPY qualification/main.rs /tmp/sections-image-probe.rs
-RUN rustc --edition=2021 /tmp/sections-image-probe.rs -o /tmp/sections-image-probe \
+RUN --mount=type=cache,id=noevia-mm-legacy-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
+    rustc --edition=2021 /tmp/sections-image-probe.rs -o /tmp/sections-image-probe \
  && cargo build --release --locked -p noevia-model-manager --features native-host
 
 COPY qualification/prompts.rs qualification/prompts-image.rs /tmp/prompts-qualification/
@@ -162,7 +163,8 @@ LABEL org.opencontainers.image.revision="${OCI_REVISION}" \
 # Compile the exact shipping-process contract against the same verified source.
 
 FROM gguf-meta AS native-qualification-builder
-RUN set -eu; \
+RUN --mount=type=cache,id=noevia-mm-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
+    set -eu; \
     cargo test --release --locked -p noevia-model-manager --features native-routing --test native_service --no-run; \
     n=0; for artifact in target/release/deps/native_service-*; do \
       if [ -f "$artifact" ] && [ -x "$artifact" ]; then \

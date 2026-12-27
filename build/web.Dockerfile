@@ -202,7 +202,7 @@ COPY --from=build /app/dist ./dist
 # /api/ready reads dist/version.json; package.json (web's) is the fallback (#337).
 COPY web/package.json ./
 COPY core/server/package.json core/server/package-lock.json* ./server/
-RUN --mount=type=cache,id=noevia-server-npm,target=/root/.npm,sharing=locked \
+RUN --mount=type=cache,id=noevia-core-npm,target=/root/.npm,sharing=locked \
     cd server && NODE_OPTIONS=--dns-result-order=ipv4first npm ci --no-fund --no-audit
 COPY --from=server-source /server ./server
 COPY --from=dav-parse /out/dav-parse.wasm ./server/wasm/dav-parse.wasm
