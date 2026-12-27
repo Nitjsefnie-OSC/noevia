@@ -3,7 +3,7 @@ import { ArrowUp, Check, ChevronDown, Circle, CircleDashed, Loader2, MessageCirc
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
 import { cn } from '../lib/utils';
-import { LIMITS, validateSpec, type ChartNode, type ChecklistNode, type ChoicesNode, type ConfirmNode, type DiagramNode, type FormNode, type KeyValueNode, type TableNode, type UiNode, type UiSpec } from './schema';
+import { asksQuestion, LIMITS, validateSpec, type ChartNode, type ChecklistNode, type ChoicesNode, type ConfirmNode, type DiagramNode, type FormNode, type KeyValueNode, type TableNode, type UiNode, type UiSpec } from './schema';
 import { pickOf, type UiAnswer, type UiAnswerEvent, type UiPick } from '../../shared/genui-answer';
 import { t } from '../i18n';
 import { formatCount } from '../i18n/format';
@@ -561,7 +561,7 @@ export function GenUi({ uiId, spec, fallback, untrusted, answer, answerPending =
     }, () => { busyRef.current = false; sentHere.current = false; setPhase('failed'); });
   };
   // A card that only shows something was never a question: it never reads "Not answered".
-  const asks = s.nodes.some((n) => QUESTIONS.includes(n.type) || (n.type === 'explainer' && !!n.tryIt));
+  const asks = asksQuestion(s);
   const done = asks && !waiting && (answered || shut);
   const questions = asked(s);
   const group: Group | undefined = questions.length > 1 ? { asked: questions, draftOf: (k) => drafts[k] ?? NO_DRAFT, setDraft: (k, d) => setDrafts((p) => withKey(p, k, d)) } : undefined;

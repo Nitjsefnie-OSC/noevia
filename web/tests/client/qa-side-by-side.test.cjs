@@ -53,14 +53,16 @@ test('a port that somebody holds on this machine only (127.0.0.1, as the stubs d
 });
 
 /** A made-up tree with these scripts, run by qa/run.cjs. */
-function run(scripts, args = []) {
+function run(scripts, args = [], more = null) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'qa-run-'));
   fs.mkdirSync(path.join(root, 'qa')); fs.mkdirSync(path.join(root, 'dist')); fs.writeFileSync(path.join(root, 'dist/index.html'), '');
   fs.copyFileSync(PORTS, path.join(root, 'qa/ports.cjs'));
   for (const [name, src] of Object.entries(scripts)) fs.writeFileSync(path.join(root, 'qa', `${name}.cjs`), src);
   const env = { ...process.env, QA_APP_ROOT: root, QA_DIST: path.join(root, 'dist'), PLAYWRIGHT_MODULE: 'none', QA_CHROME_PATH: 'none' };
   for (const k of ['QA_PORT', 'QA_SHOTS_ROOT', 'QA_JOBS', 'QA_AGAIN']) delete env[k];
-  const r = spawnSync(process.execPath, [path.join(QA, 'run.cjs'), ...Object.keys(scripts), ...args], { env, encoding: 'utf8', timeout: 60000 });
+  // `more`: the runner itself with this environment, as CI starts it. There a failed script gets a second try.
+  const r = more ? spawnSync(process.execPath, [path.join(QA, '../scripts/qa-ci/run.cjs')], { env: { ...env, QA_SCRIPTS: Object.keys(scripts).join(' '), ...more }, encoding: 'utf8', timeout: 60000 })
+    : spawnSync(process.execPath, [path.join(QA, 'run.cjs'), ...Object.keys(scripts), ...args], { env, encoding: 'utf8', timeout: 60000 });
   return { ...r, root, end: () => fs.rmSync(root, { recursive: true, force: true }) };
 }
 const line = (r, name) => r.stdout.split('\n').find((l) => new RegExp(`^(pass|FAIL) +${name} `).test(l)) || '';
@@ -104,6 +106,41 @@ test('a script that dies, or checks nothing, is red', () => {
     assert.match(line(r, 'dead'), /^FAIL .*killed by SIGKILL/);
     assert.match(line(r, 'mute'), /^FAIL .*no PASS line/);
   } finally { r.end(); }
+});
+
+test('a script that the time limit ends while all its checks had passed is red, and is said to be cut off; one with a failed check is not', () => {
+  const r = run({ slow: "console.log('PASS: a'); console.log('PASS: b'); setInterval(() => {}, 1000)", wrong: "console.log('PASS: a'); console.log('FAIL: b'); setInterval(() => {}, 1000)", none: 'setInterval(() => {}, 1000)' }, ['--jobs', '3', '--timeout', '2']);
+  try {
+    assert.equal(r.status, 1, 'still red');
+    assert.match(line(r, 'slow'), /^FAIL +slow +2 +0 +\d+ +CUT OFF after 2s: all 2 checks until then passed/);
+    assert.match(line(r, 'none'), /^FAIL +none +0 +0 +\d+ +CUT OFF after 2s: no check was done yet/);
+    assert.match(line(r, 'wrong'), /^FAIL +wrong +1 +1 +\d+ +timed out after 2s; FAIL: b/); assert.doesNotMatch(line(r, 'wrong'), /CUT OFF/);
+    assert.match(r.stdout, /done slow\.cjs: CUT OFF/); assert.match(r.stdout, /0 passed, 3 failed \(2 of them only cut off\)/);
+  } finally { r.end(); }
+});
+
+test('with a second try, only what was cut off both times is said to be cut off: a real failure at one of them comes first', () => {
+  // What each does at its first try, and at its second.
+  const HANGS = "console.log('PASS: a'); setInterval(() => {}, 1000);", FAILS = "console.log('PASS: a'); console.log('FAIL: b'); process.exit(1);";
+  const tries = (first, second) => `const fs = require('fs'), f = __filename + '.ran'; if (!fs.existsSync(f)) { fs.writeFileSync(f, ''); ${first} } else { ${second} }`;
+  const summary = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'qa-sum-')), 'summary.md');
+  const r = run({ failscut: tries(FAILS, HANGS), cutfails: tries(HANGS, FAILS), cutcut: tries(HANGS, HANGS), dies: "setTimeout(() => process.exit(3), 300); console.log('PASS: a')" }, [], { QA_AGAIN: 'once', QA_SCRIPT_TIMEOUT_S: '2', QA_JOBS: '4', GITHUB_STEP_SUMMARY: summary });
+  try {
+    assert.equal(r.status, 1, r.stderr);
+    assert.match(line(r, 'failscut'), /^FAIL +failscut +1 +1 +\d+ +exit code 1; FAIL: b \(second try: CUT OFF after 2s: the one check until then passed/);
+    assert.match(line(r, 'cutfails'), /^FAIL +cutfails +1 +1 +\d+ +exit code 1; FAIL: b \(first try: CUT OFF/);
+    assert.match(line(r, 'cutcut'), /^FAIL +cutcut +1 +0 +\d+ +CUT OFF after 2s: .*\(first try: CUT OFF after 2s/);
+    for (const [n, what] of [['failscut', 'FAIL'], ['cutfails', 'FAIL'], ['cutcut', 'CUT OFF'], ['dies', 'FAIL']]) assert.match(r.stdout, new RegExp(`done ${n}\\.cjs: ${what} `));
+    assert.match(r.stdout, /0 passed, 4 failed \(1 of them only cut off\)/);
+    const md = fs.readFileSync(summary, 'utf8'); assert.match(md, /failscut\.cjs \| \*\*FAIL\*\*: exit code 1/); assert.match(md, /cutcut\.cjs \| \*\*CUT OFF\*\* after 2s/);
+  } finally { r.end(); fs.rmSync(path.dirname(summary), { recursive: true, force: true }); }
+});
+
+test('the three scripts about Settings are the whole of it: measuring, the controls on a phone, the controls on a computer', () => {
+  const src = (n) => fs.readFileSync(path.join(QA, `${n}.cjs`), 'utf8');
+  assert.match(src('v2-settings-visible'), /process\.env\.QA_PART \|\| 'measure'\)/);
+  for (const size of ['phone', 'computer']) { assert.match(src(`v2-settings-controls-${size}`), new RegExp(`QA_PART = 'controls'; process\\.env\\.QA_SIZE = '${size}';\\nrequire\\('\\./v2-settings-visible\\.cjs'\\)`)); }
+  const skip = fs.readFileSync(path.join(QA, '../scripts/qa-ci/skip.txt'), 'utf8'); assert.doesNotMatch(skip, /v2-settings-(?:visible|controls)/);
 });
 
 test('a pictures folder with somebody else’s files in it is left alone', () => {

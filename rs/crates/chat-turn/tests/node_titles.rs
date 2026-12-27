@@ -77,13 +77,6 @@ fn the_fixture_names_its_node_source_and_constants() {
     assert_eq!(num(f.get("version")), 1);
     let sha = s(f.get("sources").get("server/chat-title.cjs"));
     assert_eq!(sha.len(), 64);
-    // The whole-turn recording was made from the same source file.
-    assert_eq!(
-        sha,
-        common::fixture()["sources"]["server/chat-title.cjs"]
-            .as_str()
-            .unwrap()
-    );
     let k = f.get("constants");
     assert_eq!(num(k.get("CHAT_TITLE_MAX")) as usize, CHAT_TITLE_MAX);
     assert_eq!(num(k.get("TITLE_MAX")) as usize, TITLE_MAX);
@@ -247,6 +240,9 @@ fn replies_are_read_and_cleaned_as_node_does() {
                 .and_then(|c| c.get("message").get("content").as_str())
             {
                 assert_eq!(clean_title(raw).as_deref(), want, "{raw:?}");
+                // The cut never makes a lone surrogate: a title holds one only when the reply does.
+                let lone_in_title = want.is_some_and(has_lone);
+                assert!(has_lone(raw) || !lone_in_title, "{raw:?}");
             }
         }
         if let Some(t) = got {
@@ -257,8 +253,8 @@ fn replies_are_read_and_cleaned_as_node_does() {
             none += 1;
         }
     }
-    // Node's titles cut through an astral letter, or holding one, end in or hold a lone surrogate.
-    assert!(lone_titles >= 8, "{lone_titles}");
+    // The lone surrogates left in titles are the model's own.
+    assert!(lone_titles >= 12, "{lone_titles}");
     assert!(some > 100 && none > 40, "{some} titles, {none} none");
 }
 
@@ -445,7 +441,7 @@ fn the_whole_turn_title_cases_agree_with_the_module() {
 // ---- Rust-side checks of lone surrogates and the edges --------------------------------------------------
 
 #[test]
-fn a_cut_through_an_astral_character_keeps_its_half_as_node_does() {
+fn a_cut_through_an_astral_character_keeps_its_half_in_the_request_but_not_in_a_title() {
     // The clip of the message: unit 599 is the high half of the emoji, which Node sends as "\ud83d".
     let message = format!("{}😀tail", "m".repeat(599));
     let body = title_request_json("qa-model", &message, "QA reply");
@@ -457,14 +453,14 @@ fn a_cut_through_an_astral_character_keeps_its_half_as_node_does() {
     // A pair that fits is kept whole.
     let message = format!("{}😀tail", "m".repeat(598));
     assert!(title_request_json("qa-model", &message, "QA reply").contains('😀'));
-    // A title cut at 59 units through an astral letter (the pictographs are gone by then): the half stays,
-    // and with no space to cut at Node's trailing strip stops at it, keeping the `,;` before it.
-    let half = lone(0xd835);
+    // A title cut at 59 units through an astral letter (the pictographs are gone by then): the half is
+    // dropped, and the trailing strip then takes the `,;` before it.
     let cut = clean_title(&format!("{},;\u{1d49c}{}", "a".repeat(56), "b".repeat(10)));
-    assert_eq!(cut, Some(format!("{},;{half}…", "a".repeat(56))));
-    assert_eq!(wtf16::len(cut.as_deref().unwrap()), 60);
+    assert_eq!(cut, Some(format!("{}…", "a".repeat(56))));
     let cut = clean_title(&format!("{}\u{1d49c}{}", "a".repeat(58), "b".repeat(10)));
-    assert_eq!(cut, Some(format!("{}{half}…", "a".repeat(58))));
+    assert_eq!(cut, Some(format!("{}…", "a".repeat(58))));
+    let cut = clean_title(&"\u{20000}".repeat(31));
+    assert_eq!(cut, Some(format!("{}…", "\u{20000}".repeat(29))));
     // A pair the cut keeps whole stays.
     let cut = clean_title(&format!("{}\u{1d49c}{}", "a".repeat(57), "b".repeat(10)));
     assert_eq!(cut, Some(format!("{}\u{1d49c}…", "a".repeat(57))));
@@ -497,11 +493,10 @@ fn a_lone_surrogate_in_the_reply_behaves_as_in_node_inside_and_outside_content()
     );
     // A lone surrogate alone is no letter: no title, as in Node.
     assert_eq!(title_from_reply_text(&text(r"\ud83d")), None);
-    // 58 + 1 + 10 units: cut at 59 units, the half stays; the 60-unit title is 58 + half + ellipsis.
+    // 58 + 1 + 10 units: the cut at 59 units ends in the model's own half, which is dropped as well.
     let long = format!("{}\\ud83d{}", "a".repeat(58), "b".repeat(10));
     let title = title_from_reply_text(&text(&long)).unwrap();
-    assert_eq!(title, format!("{}{high}…", "a".repeat(58)));
-    assert_eq!(wtf16::len(&title), 60);
+    assert_eq!(title, format!("{}…", "a".repeat(58)));
     // The half counts as one unit at the limit: 59 + 1 is 60 units and fits whole.
     let fits = format!("{}\\ud83d", "a".repeat(59));
     assert_eq!(

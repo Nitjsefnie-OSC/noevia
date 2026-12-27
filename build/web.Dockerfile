@@ -33,13 +33,15 @@ FROM rust:1.99-slim-bookworm AS front
 ENV RUSTUP_TOOLCHAIN=1.99.0 CARGO_TERM_COLOR=never
 COPY rs/ /src/
 WORKDIR /src
-# Cache mounts: the crates and the compiled third-party dependencies are kept between builds (CI restores them). The find
-# touches every source first, so cargo reuses only dependencies, never an artifact of this tree's own code.
-RUN --mount=type=cache,id=noevia-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
+# Cache mounts: each Rust stage keeps its own Cargo registry and target cache so all three stages build side by side
+# with no cross-stage lock wait and no shared mutable registry state. Each stage touches its own source files first, so
+# Cargo reuses only third-party dependencies, never an artifact of this tree's own code. CARGO_BUILD_JOBS across the
+# three stages sums to 6 (4 + 1 + 1).
+RUN --mount=type=cache,id=noevia-front-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,id=noevia-front-target,target=/src/target \
     set -e; mkdir -p /out; \
-    find /src -path /src/target -prune -o -type f -exec touch {} +; \
     if [ -f bins/noevia-server/Cargo.toml ]; then \
+      find /src/Cargo.toml /src/Cargo.lock /src/bins /src/crates /src/contracts -type f -exec touch {} +; \
       features=rust-reasoning-settings,rust-routing-mode; \
       if grep -qx 'rust-project-chats = \[\]' bins/noevia-server/Cargo.toml; then features="$features,rust-project-chats"; fi; \
       if grep -qx 'rust-free-chats = \[\]' bins/noevia-server/Cargo.toml; then features="$features,rust-free-chats"; fi; \
@@ -50,7 +52,7 @@ RUN --mount=type=cache,id=noevia-cargo-registry,target=/usr/local/cargo/registry
       if grep -q '^rust-storage-browse = ' bins/noevia-server/Cargo.toml; then features="$features,rust-storage-browse"; fi; \
       if grep -qx 'rust-export = \[\]' bins/noevia-server/Cargo.toml; then features="$features,rust-export"; fi; \
       if grep -q '^rust-chatgpt-status = ' bins/noevia-server/Cargo.toml; then features="$features,rust-chatgpt-status"; fi; \
-      cargo build --release --locked -p noevia-server --features "$features"; \
+      CARGO_BUILD_JOBS=4 cargo build --release --locked -p noevia-server --features "$features"; \
       cp target/release/noevia-server /out/noevia-server; rm -f target/release/noevia-server; \
       /out/noevia-server 2>&1 | grep -q NOEVIA_LEGACY_UPSTREAM; \
     else \
@@ -65,11 +67,11 @@ FROM rust:1.99-slim-bookworm AS web-supervisor
 ENV RUSTUP_TOOLCHAIN=1.99.0 CARGO_TERM_COLOR=never
 COPY rs/ /src/
 WORKDIR /src
-RUN --mount=type=cache,id=noevia-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
+RUN --mount=type=cache,id=noevia-web-supervisor-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,id=noevia-web-supervisor-target,target=/src/target \
     set -e; mkdir -p /out; \
-    find /src -path /src/target -prune -o -type f -exec touch {} +; \
-    cargo build --release --locked -p web-supervisor; \
+    find /src/Cargo.toml /src/Cargo.lock /src/bins/web-supervisor -type f -exec touch {} +; \
+    CARGO_BUILD_JOBS=1 cargo build --release --locked -p web-supervisor; \
     cp target/release/noevia-web-supervisor /out/noevia-web-supervisor; rm -f target/release/noevia-web-supervisor
 
 # The autoengine planner (noevia-rs vendor/ae-plan: B50's planner, vendored unedited, checked against its
@@ -80,13 +82,13 @@ FROM rust:1.99-slim-bookworm AS planner
 ENV RUSTUP_TOOLCHAIN=1.99.0 CARGO_TERM_COLOR=never
 COPY rs/ /src/
 WORKDIR /src
-RUN --mount=type=cache,id=noevia-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
+RUN --mount=type=cache,id=noevia-planner-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,id=noevia-planner-target,target=/src/vendor/ae-plan/target \
     set -e; mkdir -p /opt/autoengine/share; \
-    find /src -path /src/vendor/ae-plan/target -prune -o -type f -exec touch {} +; \
+    find /src/vendor/ae-plan -path /src/vendor/ae-plan/target -prune -o -type f -exec touch {} +; \
     if [ -f vendor/ae-plan/Cargo.toml ]; then \
       (cd vendor/ae-plan && sha256sum -c --quiet SHA256SUMS); \
-      cargo build --release --locked --manifest-path vendor/ae-plan/Cargo.toml; \
+      CARGO_BUILD_JOBS=1 cargo build --release --locked --manifest-path vendor/ae-plan/Cargo.toml; \
       cp vendor/ae-plan/target/release/ae-plan /opt/autoengine/ae-plan; rm -f vendor/ae-plan/target/release/ae-plan; \
       cp vendor/ae-plan/share/rules.json vendor/ae-plan/share/planner-hw-gpu0.json /opt/autoengine/share/; \
     fi
@@ -129,10 +131,52 @@ COPY --from=front /out/ /tmp/qualified-front/
 # WEB_QUALIFY_TESTS=0 (CI only, deploy/tools/build-web-release.sh) leaves the two test runs below to the sharded CI jobs that run
 # the same files in this same node image (deploy/tools/web-qualification.sh); every other build runs them here.
 ARG WEB_QUALIFY_TESTS=1
-RUN set -e; set -a; . ./release-refs; set +a; export STAMP_VERSION="$NOEVIA_SHA" DAV_PARSE_WASM_REQUIRED=1; \
+ARG WEB_CLIENT_TEST_CONCURRENCY=4
+RUN set -e; set -a; . ./release-refs; set +a; export STAMP_VERSION="$NOEVIA_SHA" DAV_PARSE_WASM_REQUIRED=1 WEB_CLIENT_TEST_CONCURRENCY; \
     if [ "$WEB_QUALIFY_TESTS" != 0 ]; then \
-    node --test --test-concurrency=1 --test-timeout=120000 tests/client/*.test.cjs tests/server/*.test.cjs && \
-    node --test --test-concurrency=1 tests/server/code-actions-performance.qualification.cjs; fi && npm run build && \
+      node -e 'const fs=require("fs"),path=require("path"),{spawnSync}=require("child_process"),{pathToFileURL}=require("url");\
+const ccRaw=process.env.WEB_CLIENT_TEST_CONCURRENCY||"4";\
+if(!/^[1-9][0-9]*$/.test(ccRaw)){console.error("invalid WEB_CLIENT_TEST_CONCURRENCY="+ccRaw);process.exit(1);}\
+const clientConcurrency=Number(ccRaw);\
+const rep="/tmp/noevia-count-reporter.mjs",sum="/tmp/noevia-test-summary.json";\
+fs.writeFileSync(rep,"export default async function*(src){const files=new Set();let c=null;\
+for await(const e of src){const f=e.data&&e.data.file;if(f&&(e.type===\"test:summary\"||(e.type===\"test:pass\"&&e.data.name===f)))files.add(f);\
+if(e.type===\"test:summary\"&&!f&&e.data&&e.data.counts)c=e.data.counts;}\
+yield JSON.stringify({files:[...files].sort(),counts:c})+\"\\n\";}\n");\
+const listDir=(d)=>fs.readdirSync(d,{withFileTypes:true}).filter((e)=>e.isFile()&&!e.name.startsWith(".")&&e.name.endsWith(".test.cjs")).map((e)=>path.resolve(d,e.name)).sort();\
+const groups=[\
+{name:"client",files:listDir("tests/client"),concurrency:clientConcurrency,timeout:120000},\
+{name:"server",files:listDir("tests/server"),concurrency:1,timeout:120000},\
+{name:"qualification",files:[path.resolve("tests/server/code-actions-performance.qualification.cjs")],concurrency:1,timeout:null}\
+];\
+const tot={files:0,expected:0,tests:0,passed:0,failed:0,skipped:0,cancelled:0,todo:0,ms:0};\
+const repUrl=pathToFileURL(rep).href;\
+try{for(const g of groups){\
+if(g.files.length===0){console.error("TEST_GROUP "+g.name+" found 0 test files");process.exit(1);}\
+if(fs.existsSync(sum))fs.unlinkSync(sum);\
+const args=["--test","--test-concurrency="+g.concurrency];\
+if(g.timeout!==null)args.push("--test-timeout="+g.timeout);\
+args.push("--test-reporter=tap","--test-reporter-destination=stdout","--test-reporter="+repUrl,"--test-reporter-destination="+sum,...g.files);\
+const t0=Date.now();\
+const r=spawnSync(process.execPath,args,{stdio:"inherit"});\
+const ms=Date.now()-t0;\
+if(r.error){console.error("TEST_GROUP "+g.name+" spawn error:",r.error);process.exit(1);}\
+if(r.status!==0||r.signal){console.error("TEST_GROUP "+g.name+" failed status="+r.status+" signal="+r.signal);process.exit(r.status||1);}\
+const data=JSON.parse(fs.readFileSync(sum,"utf8"));\
+const ran=new Set(data.files.map((f)=>path.resolve(f)));\
+const exp=new Set(g.files);\
+const missing=[...exp].filter((f)=>!ran.has(f));\
+const extra=[...ran].filter((f)=>!exp.has(f));\
+if(missing.length||extra.length){console.error("TEST_GROUP "+g.name+" file count mismatch expected="+exp.size+" ran="+ran.size+" missing="+missing.join(",")+" extra="+extra.join(","));process.exit(1);}\
+const c=data.counts;\
+if(!c||typeof c.tests!=="number"||c.tests<=0||c.passed<=0||c.failed!==0||c.cancelled!==0){console.error("TEST_GROUP "+g.name+" invalid counts="+JSON.stringify(c));process.exit(1);}\
+if(g.name==="qualification"&&(c.skipped!==0||c.todo!==0)){console.error("TEST_GROUP qualification must not skip/todo skipped="+c.skipped+" todo="+c.todo);process.exit(1);}\
+console.log("TEST_GROUP "+g.name+" files="+ran.size+"/"+exp.size+" tests="+c.tests+" pass="+c.passed+" fail="+c.failed+" skipped="+c.skipped+" cancelled="+c.cancelled+" todo="+c.todo+" duration_s="+(ms/1000).toFixed(2));\
+tot.files+=ran.size;tot.expected+=exp.size;tot.tests+=c.tests;tot.passed+=c.passed;tot.failed+=c.failed;tot.skipped+=c.skipped;tot.cancelled+=c.cancelled;tot.todo+=c.todo;tot.ms+=ms;\
+}\
+console.log("TEST_TOTAL files="+tot.files+"/"+tot.expected+" tests="+tot.tests+" pass="+tot.passed+" fail="+tot.failed+" skipped="+tot.skipped+" cancelled="+tot.cancelled+" todo="+tot.todo+" duration_s="+(tot.ms/1000).toFixed(2));\
+}finally{for(const f of [rep,sum])if(fs.existsSync(f))fs.unlinkSync(f);}'; \
+    fi && npm run build && \
     node -e 'const fs=require("fs");const f="dist/version.json";const v=JSON.parse(fs.readFileSync(f,"utf8"));if(v.version!==process.env.STAMP_VERSION){console.error("version.json not stamped with "+process.env.STAMP_VERSION);process.exit(1)}fs.writeFileSync(f,JSON.stringify({version:v.version,web:process.env.NOEVIA_WEB_SHA,core:process.env.NOEVIA_CORE_SHA})+"\n")'
 
 # Sanitize source independently of the test stage, which may itself create runtime state.

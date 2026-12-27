@@ -198,7 +198,8 @@ def test_a_message_during_index_work_is_saved_at_once_with_every_live_switch(eng
     assert words("sent while the account recovers")[2] < 3
     model.slow = 0.0
     until(lambda: not getattr(state(), "words_waiting", False) and not getattr(state(), "reindex_running", False) and state().journal.dirty_documents() == [])
-    bodies = [r[0] for r in state().retrieval._conn.execute("SELECT body FROM chunks")]
+    with state().retrieval._lock:
+        bodies = [r[0] for r in state().retrieval._conn.execute("SELECT body FROM chunks").fetchall()]
     for text, times in (("the first, corrected", 1), ("the first of them", 0), ("sent while the engine works", 1), ("sent while the account recovers", 1)):
         assert sum(text in b for b in bodies) == times, (text, bodies)
 

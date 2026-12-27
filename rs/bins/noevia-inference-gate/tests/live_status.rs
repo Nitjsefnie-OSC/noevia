@@ -76,7 +76,7 @@ fn delta(delta: &Value) -> Value {
     json!({ "choices": [{ "finish_reason": null, "index": 0, "delta": delta }], "object": "chat.completion.chunk" })
 }
 
-/// The steps of a script: `["wait", ms]`, `["load", ms]`, `["read", total, kept, done]`, `["think", "text"]`,
+/// The steps of a script: `["wait", ms]`, `["load", ms]`, `["read", total, kept, done, why?]`, `["think", "text"]`,
 /// `["say", "text"]`, `["end", "finish_reason"]`, `["done"]`, `["error", code, "type", "message"]`, `["break"]`,
 /// `["raw", "bytes"]`.
 async fn play(steps: Vec<Value>, progress: bool, tx: mpsc::Sender<Result<Bytes, std::io::Error>>) {
@@ -93,6 +93,9 @@ async fn play(steps: Vec<Value>, progress: bool, tx: mpsc::Sender<Result<Bytes, 
                 let mut event = delta(&json!({ "role": "assistant", "content": null }));
                 event["prompt_progress"] =
                     json!({ "total": n(1), "cache": n(2), "processed": n(3), "time_ms": 1000 });
+                if !step[4].is_null() {
+                    event["prompt_progress"]["why"] = step[4].clone();
+                }
                 data(&event)
             }
             "think" => data(&delta(&json!({ "reasoning_content": text(1) }))),
@@ -636,6 +639,32 @@ async fn in_line_while_the_engine_is_held() {
     end_hold(&gate, &key).await;
     mine.await.unwrap();
     assert_eq!(once(&gate, "t1").await["state"], "done");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_word_of_the_engine_reaches_the_feed_and_not_the_client() {
+    let (_engine, gate) = setup("loaded", |_| {}).await;
+    for (ticket, word, shown) in [
+        ("t1", "pushed_out", "pushed_out"),
+        ("t2", "no_match", "no_match"),
+        ("t3", "<b>something else</b>", "unknown"),
+    ] {
+        let script = json!([
+            ["read", 9000, 0, 0, word],
+            ["wait", 200],
+            ["read", 9000, 0, 4500, word],
+            ["wait", 200],
+            ["say", "x"],
+            ["done"]
+        ]);
+        let mine = start(&gate, ticket, script);
+        let events = all(follow(&gate, ticket, USER, "").await).await;
+        let read = events.iter().find(|e| e["read"]["done"] == 4500).unwrap();
+        assert_eq!(read["read"]["why"], shown);
+        assert!(!json!(events).to_string().contains("something else"));
+        let answer = mine.await.unwrap();
+        assert!(!answer.contains("prompt_progress") && !answer.contains(word));
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

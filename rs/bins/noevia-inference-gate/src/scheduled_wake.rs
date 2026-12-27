@@ -24,7 +24,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub(crate) const PATH: &str = "/gate/v1/scheduled-wake";
-const TOKEN_HEADER: &str = "x-noevia-wake-token";
+pub(crate) const TOKEN_HEADER: &str = "x-noevia-wake-token";
 /// What a wake may be for.
 const PURPOSES: [&str; 2] = ["sleep-hour", ROUND];
 const ROUND: &str = "round";
@@ -39,7 +39,7 @@ const CLAIMS_MAX_AHEAD: Duration = Duration::from_secs(60);
 /// The settings of the scheduled wake, all or none (`INFERENCE_GATE_SCHEDULED_WAKE_*`).
 #[derive(Clone)]
 pub struct ScheduledWake {
-    /// Opens this route and nothing else. Never logged.
+    /// Opens this route and `/gate/v1/clear-kept`, nothing else. Never logged.
     pub token: String,
     /// The one model it wakes.
     pub model: String,
@@ -49,6 +49,8 @@ pub struct ScheduledWake {
     pub timeout: Duration,
     /// When the last wake for a round began.
     pub last_round: LastRound,
+    /// What `/gate/v1/clear-kept` has to do and has done; it goes with this token.
+    pub clear: crate::clear_kept::ClearKept,
 }
 
 /// Shared by all copies of the settings, so there is one clock per gate.
@@ -72,7 +74,7 @@ impl LastRound {
 }
 
 /// Whether the GPU is claimed. `None`: the file is missing, damaged or too old to tell.
-fn gpu_claimed(path: &Path, now: SystemTime) -> Option<bool> {
+pub(crate) fn gpu_claimed(path: &Path, now: SystemTime) -> Option<bool> {
     let mut text = String::new();
     std::fs::File::open(path)
         .ok()?
@@ -93,10 +95,21 @@ fn gpu_claimed(path: &Path, now: SystemTime) -> Option<bool> {
 }
 
 /// The gate's own maintenance hold, given back when this is dropped.
-struct OwnHold {
+pub(crate) struct OwnHold {
     gate: Arc<Gate>,
     key: HoldKey,
-    token: String,
+    pub(crate) token: String,
+}
+
+impl OwnHold {
+    pub(crate) fn take(gate: &Arc<Gate>, idle: Duration, reason: &str) -> Result<Self, Refusal> {
+        let (key, token) = crate::leases::take_own_hold(gate, idle, reason)?;
+        Ok(Self {
+            gate: Arc::clone(gate),
+            key,
+            token,
+        })
+    }
 }
 
 impl Drop for OwnHold {
@@ -140,7 +153,11 @@ async fn look(gate: &Arc<Gate>, model: &str) -> Seen {
         return Seen::No(409, "other_model_asleep");
     }
     // The gate itself may know more than the listing: a model it has just given the slot to.
-    if rows.iter().any(|(_, s, _)| *s == RowStatus::Loading) || holder.is_some_and(|h| h != model) {
+    if rows
+        .iter()
+        .any(|(_, s, _)| matches!(s, RowStatus::Loading | RowStatus::Unloading))
+        || holder.is_some_and(|h| h != model)
+    {
         return Seen::No(409, "engine_busy");
     }
     Seen::Go
@@ -203,16 +220,12 @@ pub(crate) async fn serve(gate: Arc<Gate>, request: Request) -> Response {
         Seen::Go => {}
     }
     // Longer than the wake may take: the hold must not run out under it.
-    let hold = match crate::leases::take_own_hold(
+    let hold = match OwnHold::take(
         &gate,
         cfg.timeout + Duration::from_secs(30),
         "scheduled wake",
     ) {
-        Ok((key, token)) => OwnHold {
-            gate: Arc::clone(&gate),
-            key,
-            token,
-        },
+        Ok(hold) => hold,
         Err(Refusal::MaintenanceHeld) => return answer(&gate, purpose, 409, "maintenance_held"),
         Err(_) => return answer(&gate, purpose, 409, "engine_busy"),
     };
@@ -243,7 +256,11 @@ pub(crate) async fn serve(gate: Arc<Gate>, request: Request) -> Response {
             return response;
         }
     }
-    let woke = tokio::time::timeout(cfg.timeout, wake(&gate, &cfg.model, &hold.token)).await;
+    let woke = tokio::time::timeout(
+        cfg.timeout,
+        wake(&gate, &cfg.model, &hold.token, "scheduled-wake"),
+    )
+    .await;
     drop(hold);
     match woke {
         Ok(Woke::Yes) => awake(&gate, purpose, "woken", &cfg.model),
@@ -253,7 +270,7 @@ pub(crate) async fn serve(gate: Arc<Gate>, request: Request) -> Response {
     }
 }
 
-enum Woke {
+pub(crate) enum Woke {
     Yes,
     /// The gate itself did not let it through.
     Refused,
@@ -265,13 +282,13 @@ enum Woke {
 ///
 /// On an idle engine it gets the slot at once. It does not wait for it: what it would wait for is
 /// another model, and that one would be unloaded for it.
-async fn wake(gate: &Arc<Gate>, model: &str, token: &str) -> Woke {
+pub(crate) async fn wake(gate: &Arc<Gate>, model: &str, token: &str, client: &str) -> Woke {
     let body = serde_json::json!({ "model": model, "content": "a" }).to_string();
     let request = Request::builder()
         .method(Method::POST)
         .uri("/tokenize")
         .header("content-type", "application/json")
-        .header("x-noevia-client", "scheduled-wake")
+        .header("x-noevia-client", client)
         .header("x-noevia-maintenance", token)
         .header("x-noevia-max-wait-ms", "1")
         .body(Body::from(body));

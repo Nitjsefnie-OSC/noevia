@@ -1020,7 +1020,8 @@ export class NovieTab {
   /** Something on the line of one message. Before its turn it is kept; that there is something at all can mean that the turn has come. */
   private lineSays(talk: Talk, e: Record<string, unknown>): void {
     if (e.event === 'alive') { if (talk === this.now) this.tell(); return; } // a long quiet step: she is still at it
-    if (talk.taking && e.event === 'reply' && e.result === 'stopped' && !String(e.text).trim()) { talk.unread = true; return; }
+    const takenElsewhere = talk !== this.now && talk.early.every((x) => x.event === 'accepted' || x.event === 'alive' || x.event === 'asleep');
+    if ((talk.taking || takenElsewhere) && e.event === 'reply' && e.result === 'stopped' && !String(e.text).trim()) { talk.unread = true; return; }
     if (talk === this.now) { this.hear(e); return; }
     if (e.event === 'accepted') { this.tellWaiting(); return; }
     talk.early.push(e);
@@ -1145,7 +1146,7 @@ export class NovieTab {
       begun = times(messages.map(said)) > times(this.state.lines);
     } catch { /* not to be had: his words back in the box can't hurt, she has stopped either way */ }
     if (this.closed || !this.talks.includes(talk)) return;
-    this.dropTo(talk, !begun);
+    this.dropTo(talk, !begun && talk.taking);
     if (begun) { this.gap = true; if (!this.now?.stream) await this.refresh(true); }
   }
   /** What he took back goes into the box after all. */
@@ -1155,7 +1156,7 @@ export class NovieTab {
   }
   private dropTo(talk: Talk, box: boolean): void {
     this.talks = this.talks.filter((t) => t !== talk);
-    if (box && !talk.toBox) this.set({ tookBack: talk.text });
+    if (box && !talk.toBox) this.set({ tookBack: joined([this.state.tookBack ?? '', talk.text]) });
     else if (box) this.toBox(talk); // sent again it is a new message: her door remembers the number of this one
     this.tellWaiting();
   }

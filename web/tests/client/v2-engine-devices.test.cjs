@@ -383,7 +383,7 @@ test('Live devices are translated: the German catalogue carries the card, number
     await page(d);
     // The German catalogue is a lazy chunk; on a busy host it can arrive after the first render, so wait for it (bounded) instead of guessing a delay.
     const { whenReady } = await d.ssr('/src/v2/i18n/registry.ts');
-    await whenReady('de', 30000);
+    await whenReady('de-DE', 30000);
     await d.waitFor(() => /^Dieser Server$/.test(server_(d)?.querySelector('[data-slot="card-title"]')?.textContent || ''), { timeout: 30000, what: 'the German card title' });
     const card = server_(d);
     assert.match(card.querySelector('[data-slot="card-title"]').textContent, /^Dieser Server$/);

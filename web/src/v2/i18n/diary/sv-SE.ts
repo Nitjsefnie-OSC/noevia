@@ -104,7 +104,7 @@ export const SV_SE_DIARY: Record<DiaryKey, string> = {
   "diary.ed.discardTitle": "Kasta dina ändringar?",
   "diary.ed.useSavedTitle": "Använda den sparade versionen?",
   "diary.ed.replaceTitle": "Ersätta den sparade versionen?",
-  "diary.ed.clearBody": "Rutan är tom, så om du sparar tas allt som skrivits för den här dagen bort.",
+  "diary.ed.clearBody": "Rutan är tom, så om du sparar töms sidan för den här dagen. Om du pratade med din dagbok den dagen finns de fullständiga svaren kvar på din egen server. De kan inte tas bort här än.",
   "diary.ed.discardBody": "Din osparade text kastas och rutan går tillbaka till det som är sparat.",
   "diary.ed.useSavedBody": "Din text i rutan ersätts av det som är sparat. Den kan inte tas tillbaka.",
   "diary.ed.keepMineBody": "Det som är sparat för den här dagen ersätts av texten i rutan. Det kan inte tas tillbaka.",

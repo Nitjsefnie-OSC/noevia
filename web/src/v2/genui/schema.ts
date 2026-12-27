@@ -580,3 +580,14 @@ export function validateSpecText(text: string, opts: ValidateOptions = {}): Vali
   if (scan.dup !== null) return { ok: false, reason: `${scan.dup}: a key is given twice`, code: 'duplicate_key', path: scan.dup };
   return validateSpec(parsed, opts);
 }
+
+/** Whether a validated card spec contains an interactive question (`choices`, `confirm`, `form`, or `explainer` with `tryIt`). */
+export function asksQuestion(spec: UiSpec): boolean {
+  return spec.nodes.some((n) => n.type === 'choices' || n.type === 'confirm' || n.type === 'form' || (n.type === 'explainer' && !!n.tryIt));
+}
+
+/** Whether an untrusted card spec validates as a card with an interactive question. Invalid specs and display-only cards return false. */
+export function specAsksQuestion(input: unknown): boolean {
+  const result = validateSpec(input);
+  return result.ok && asksQuestion(result.spec);
+}
