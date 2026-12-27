@@ -204,3 +204,7 @@ committed.
 A full description of the security model — the diary sidecar's trust
 boundary, the outbound-request (SSRF) policy, redirect refusal, credential
 storage, and an operator hardening checklist — lives in `SECURITY.md`.
+
+## License
+
+This project's own code is licensed under the [MIT License](LICENSE); third-party parts keep their own licenses (see [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)).
