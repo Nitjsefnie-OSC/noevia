@@ -75,10 +75,12 @@ else
 fi
 
 # ---- watchdog ----
-export WATCHDOG_LOGDIR=$tmp/wd THRESH_MB=200 WINDOW_S=2 WATCHDOG_MATCH_EXTRA=hog-test-marker WATCHDOG_LABEL="Test watchdog"
-python3 -c "$HOG" 300 hog-test-marker & big=$!; pids+=($big)
-python3 -c "$HOG" 50 hog-test-marker & small=$!; pids+=($small)
-bash -c 'exec -a llama-server python3 -c "$0" 300 hog-test-marker' "$HOG" & llama=$!; pids+=($llama)
+# Always set WATCHDOG_CMD_FILTER to a unique per-run marker so tests never touch unrelated live processes.
+tag="d33wt-$$"
+export WATCHDOG_LOGDIR=$tmp/wd THRESH_MB=200 WINDOW_S=2 WATCHDOG_MATCH_EXTRA="${tag}-hog" WATCHDOG_CMD_FILTER="${tag}-hog" WATCHDOG_LABEL="Test watchdog"
+python3 -c "$HOG" 300 "${tag}-hog" & big=$!; pids+=($big)
+python3 -c "$HOG" 50 "${tag}-hog" & small=$!; pids+=($small)
+bash -c 'exec -a llama-server python3 -c "$0" 300 "$1"' "$HOG" "${tag}-hog" & llama=$!; pids+=($llama)
 sleep 2
 python3 "$here/proc-watchdog.py" --dry >"$tmp/dry.out"
 kill -0 $big 2>/dev/null && grep -q "DRY would kill pid=$big " "$tmp/dry.out" && [ ! -s "$tmp/wd/inbox-outbox.txt" ] && ok "watchdog --dry reports pid $big, kills nothing, queues nothing" || bad "watchdog --dry ($(cat "$tmp/dry.out"))"
@@ -91,13 +93,26 @@ grep -E "KILLED pid=$big rss=0\.[0-9]GB cwd=.* cmd='python3" "$tmp/wd/watchdog.l
 [ "$(wc -l <"$tmp/wd/inbox-outbox.txt")" = 1 ] && grep -q "Test watchdog -> Overseer: killed python3 [0-9]* GB cwd " "$tmp/wd/inbox-outbox.txt" && ok "exactly one inbox line queued: $(cat "$tmp/wd/inbox-outbox.txt")" || bad "inbox line: $(cat "$tmp/wd/inbox-outbox.txt" 2>&1)"
 python3 "$here/proc-watchdog.py"; [ "$(wc -l <"$tmp/wd/inbox-outbox.txt")" = 1 ] && ok "second run adds nothing" || bad "second run queued again"
 
+# ---- watchdog: WATCHDOG_CMD_FILTER isolates unrelated processes over threshold ----
+mkdir -p "$tmp/wd-filter"
+python3 -c "$HOG" 260 "${tag}-unmatched" & unf=$!; pids+=($unf)
+sleep 2
+WATCHDOG_LOGDIR="$tmp/wd-filter" WATCHDOG_CGROUP_ROOT="$tmp/no-cg" THRESH_MB=200 GROUP_THRESH_MB=180 \
+  WINDOW_S=0 WATCHDOG_MATCH_EXTRA="${tag}-unmatched" WATCHDOG_CMD_FILTER="${tag}-never-matches" \
+  python3 "$here/proc-watchdog.py" --once
+sleep 0.5
+kill -0 "$unf" 2>/dev/null && [ ! -s "$tmp/wd-filter/watchdog.log" ] \
+  && ok "watchdog: WATCHDOG_CMD_FILTER ignores unmatched process over threshold" \
+  || bad "watchdog: WATCHDOG_CMD_FILTER killed unmatched process"
+kill -9 "$unf" 2>/dev/null; wait "$unf" 2>/dev/null || true
+
 # ---- watchdog: compiler process candidate ----
 mkdir -p "$tmp/wd-rustc" "$tmp/bin"
 ln -sf "$(command -v python3)" "$tmp/bin/rustc"
-"$tmp/bin/rustc" -c "$HOG" 260 rustc-test-marker & rustc_pid=$!; pids+=($rustc_pid)
+"$tmp/bin/rustc" -c "$HOG" 260 "${tag}-rustc" & rustc_pid=$!; pids+=($rustc_pid)
 sleep 2
 WATCHDOG_LOGDIR="$tmp/wd-rustc" THRESH_MB=200 GROUP_THRESH_MB=24576 WINDOW_S=0 WATCHDOG_MATCH_EXTRA="" \
-  python3 "$here/proc-watchdog.py" --dry --once >"$tmp/rustc.out"
+  WATCHDOG_CMD_FILTER="${tag}-rustc" python3 "$here/proc-watchdog.py" --dry --once >"$tmp/rustc.out"
 grep -q "DRY would kill pid=$rustc_pid " "$tmp/rustc.out" \
   && ok "watchdog: flags rustc process over threshold" \
   || bad "watchdog: rustc not flagged ($(cat "$tmp/rustc.out"))"
@@ -105,11 +120,11 @@ kill -9 "$rustc_pid" 2>/dev/null; wait "$rustc_pid" 2>/dev/null || true
 
 # ---- watchdog: multi-process cwd group check ----
 mkdir -p "$tmp/wd-grp" "$tmp/grp-cwd"
-(cd "$tmp/grp-cwd" && exec python3 -c "$HOG" 130 grp-worker-marker) & g1=$!; pids+=($g1)
-(cd "$tmp/grp-cwd" && exec python3 -c "$HOG" 130 grp-worker-marker) & g2=$!; pids+=($g2)
+(cd "$tmp/grp-cwd" && exec python3 -c "$HOG" 130 "${tag}-grp") & g1=$!; pids+=($g1)
+(cd "$tmp/grp-cwd" && exec python3 -c "$HOG" 130 "${tag}-grp") & g2=$!; pids+=($g2)
 sleep 2
 WATCHDOG_LOGDIR="$tmp/wd-grp" WATCHDOG_CGROUP_ROOT="$tmp/no-cg" THRESH_MB=200 GROUP_THRESH_MB=180 \
-  WINDOW_S=1 WATCHDOG_MATCH_EXTRA=grp-worker-marker WATCHDOG_LABEL="Test watchdog" \
+  WINDOW_S=1 WATCHDOG_MATCH_EXTRA="${tag}-grp" WATCHDOG_CMD_FILTER="${tag}-grp" WATCHDOG_LABEL="Test watchdog" \
   python3 "$here/proc-watchdog.py"
 sleep 0.5
 if ! kill -0 "$g1" 2>/dev/null && ! kill -0 "$g2" 2>/dev/null \
@@ -122,11 +137,11 @@ fi
 
 # ---- watchdog: Loop 1 single-PID runaway does NOT kill innocent 50 MB sibling in same cwd ----
 mkdir -p "$tmp/wd-sib" "$tmp/sib-cwd"
-(cd "$tmp/sib-cwd" && exec python3 -c "$HOG" 250 sib-runaway-marker) & s_big=$!; pids+=($s_big)
-(cd "$tmp/sib-cwd" && exec python3 -c "$HOG" 50 sib-small-marker) & s_small=$!; pids+=($s_small)
+(cd "$tmp/sib-cwd" && exec python3 -c "$HOG" 250 "${tag}-sib-runaway") & s_big=$!; pids+=($s_big)
+(cd "$tmp/sib-cwd" && exec python3 -c "$HOG" 50 "${tag}-sib-small") & s_small=$!; pids+=($s_small)
 sleep 2
 WATCHDOG_LOGDIR="$tmp/wd-sib" WATCHDOG_CGROUP_ROOT="$tmp/no-cg" THRESH_MB=200 GROUP_THRESH_MB=180 \
-  WINDOW_S=1 WATCHDOG_MATCH_EXTRA="sib-(runaway|small)-marker" WATCHDOG_LABEL="Test watchdog" \
+  WINDOW_S=1 WATCHDOG_MATCH_EXTRA="${tag}-sib-(runaway|small)" WATCHDOG_CMD_FILTER="${tag}-sib-(runaway|small)" WATCHDOG_LABEL="Test watchdog" \
   python3 "$here/proc-watchdog.py"
 sleep 0.5
 if ! kill -0 "$s_big" 2>/dev/null && kill -0 "$s_small" 2>/dev/null \
@@ -144,13 +159,13 @@ kill -9 "$s_small" 2>/dev/null; wait "$s_small" 2>/dev/null || true
 # to verify scoped_pids still collects all later members.
 mkdir -p "$tmp/wd-cg" "$tmp/cg/pcrun-runaway.scope" "$tmp/cg/pcrun-cache.scope" "$tmp/cg/pcrun-prot.scope" \
   "$tmp/cache-cwd" "$tmp/prot-cwd"
-python3 -c "$HOG" 40 cg-runaway-marker & cr=$!; pids+=($cr)
-bash -c 'exec -a timeout python3 -c "$0" 20 cg-wrapper-marker' "$HOG" & cw=$!; pids+=($cw)
-(cd "$tmp/cache-cwd" && exec python3 -c "$HOG" 100 cg-cache-marker) & cc1=$!; pids+=($cc1)
-(cd "$tmp/cache-cwd" && exec python3 -c "$HOG" 100 cg-cache-marker) & cc2=$!; pids+=($cc2)
-bash -c 'exec -a llama-server python3 -c "$0" 20 cg-llama-marker' "$HOG" & cp_llama=$!; pids+=($cp_llama)
-(cd "$tmp/prot-cwd" && exec python3 -c "$HOG" 100 cg-prot-marker) & cp_cand1=$!; pids+=($cp_cand1)
-(cd "$tmp/prot-cwd" && exec python3 -c "$HOG" 100 cg-prot-marker) & cp_cand2=$!; pids+=($cp_cand2)
+python3 -c "$HOG" 40 "${tag}-cg-runaway" & cr=$!; pids+=($cr)
+bash -c 'exec -a timeout python3 -c "$0" 20 "$1"' "$HOG" "${tag}-cg-wrapper" & cw=$!; pids+=($cw)
+(cd "$tmp/cache-cwd" && exec python3 -c "$HOG" 100 "${tag}-cg-cache") & cc1=$!; pids+=($cc1)
+(cd "$tmp/cache-cwd" && exec python3 -c "$HOG" 100 "${tag}-cg-cache") & cc2=$!; pids+=($cc2)
+bash -c 'exec -a llama-server python3 -c "$0" 20 "$1"' "$HOG" "${tag}-cg-llama" & cp_llama=$!; pids+=($cp_llama)
+(cd "$tmp/prot-cwd" && exec python3 -c "$HOG" 100 "${tag}-cg-prot") & cp_cand1=$!; pids+=($cp_cand1)
+(cd "$tmp/prot-cwd" && exec python3 -c "$HOG" 100 "${tag}-cg-prot") & cp_cand2=$!; pids+=($cp_cand2)
 sleep 1.5
 printf '%s\n%s\n' "$cr" "$cw" >"$tmp/cg/pcrun-runaway.scope/cgroup.procs"
 printf 'anon %d\nfile %d\n' $((250*1024*1024)) $((10*1024*1024)) >"$tmp/cg/pcrun-runaway.scope/memory.stat"
@@ -159,7 +174,7 @@ printf 'anon %d\nfile %d\n' $((20*1024*1024)) $((500*1024*1024)) >"$tmp/cg/pcrun
 printf '%s\n%s\n%s\n' "$cp_llama" "$cp_cand1" "$cp_cand2" >"$tmp/cg/pcrun-prot.scope/cgroup.procs"
 printf 'anon %d\nfile %d\n' $((250*1024*1024)) $((10*1024*1024)) >"$tmp/cg/pcrun-prot.scope/memory.stat"
 WATCHDOG_LOGDIR="$tmp/wd-cg" WATCHDOG_CGROUP_ROOT="$tmp/cg" THRESH_MB=500 GROUP_THRESH_MB=180 \
-  WINDOW_S=0 WATCHDOG_MATCH_EXTRA="cg-.*-marker" WATCHDOG_LABEL="Test watchdog" \
+  WINDOW_S=0 WATCHDOG_MATCH_EXTRA="${tag}-cg-.*" WATCHDOG_CMD_FILTER="${tag}-cg-.*" WATCHDOG_LABEL="Test watchdog" \
   python3 "$here/proc-watchdog.py" --once
 sleep 0.5
 if ! kill -0 "$cr" 2>/dev/null && kill -0 "$cw" 2>/dev/null \
@@ -177,11 +192,11 @@ kill -0 "$cp_cand1" 2>/dev/null && kill -0 "$cp_cand2" 2>/dev/null && kill -0 "$
 
 # ---- watchdog: shared /tmp cwd is excluded from by_cwd ----
 mkdir -p "$tmp/wd-tmp"
-(cd /tmp && exec python3 -c "$HOG" 100 tmp-shared-marker) & t1=$!; pids+=($t1)
-(cd /tmp && exec python3 -c "$HOG" 100 tmp-shared-marker) & t2=$!; pids+=($t2)
+(cd /tmp && exec python3 -c "$HOG" 100 "${tag}-tmp-shared") & t1=$!; pids+=($t1)
+(cd /tmp && exec python3 -c "$HOG" 100 "${tag}-tmp-shared") & t2=$!; pids+=($t2)
 sleep 1.5
 WATCHDOG_LOGDIR="$tmp/wd-tmp" WATCHDOG_CGROUP_ROOT="$tmp/no-cg" THRESH_MB=500 GROUP_THRESH_MB=180 \
-  WINDOW_S=0 WATCHDOG_MATCH_EXTRA="tmp-shared-marker" WATCHDOG_LABEL="Test watchdog" \
+  WINDOW_S=0 WATCHDOG_MATCH_EXTRA="${tag}-tmp-shared" WATCHDOG_CMD_FILTER="${tag}-tmp-shared" WATCHDOG_LABEL="Test watchdog" \
   python3 "$here/proc-watchdog.py" --once
 sleep 0.5
 kill -0 "$t1" 2>/dev/null && kill -0 "$t2" 2>/dev/null \

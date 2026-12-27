@@ -18,6 +18,7 @@ Environment (defaults in brackets):
   WATCHDOG_CGROUP_ROOT [/sys/fs/cgroup]           cgroup v2 root to inspect pcrun-*.scope dirs
   WATCHDOG_LABEL ["Buildhost watchdog"]           text in the inbox line before "-> Overseer"
   WATCHDOG_MATCH_EXTRA []   extra regex (against comm + cmdline) that also marks a candidate (tests use it)
+  WATCHDOG_CMD_FILTER []    optional regex; when set, only processes whose cmdline matches are candidates (test isolation)
   WATCHDOG_INBOX_CMD []     command that receives the inbox line on stdin (default: queue in the outbox file only)
 Inbox: the build host cannot open connections to the agent host (egress filter), so the line is appended to
   $WATCHDOG_LOGDIR/inbox-outbox.txt and the agent host pulls it (tools/buildhost/pull-outbox.sh) into its inbox.md.
@@ -31,6 +32,8 @@ LOGDIR = os.environ.get("WATCHDOG_LOGDIR", os.path.expanduser("~/buildhost-logs"
 CGROUP_ROOT = os.environ.get("WATCHDOG_CGROUP_ROOT", "/sys/fs/cgroup")
 LABEL = os.environ.get("WATCHDOG_LABEL", "Buildhost watchdog")
 EXTRA = os.environ.get("WATCHDOG_MATCH_EXTRA", "")
+CMD_FILTER = os.environ.get("WATCHDOG_CMD_FILTER", "")
+CMD_FILTER_RE = re.compile(CMD_FILTER) if CMD_FILTER else None
 INBOX_CMD = os.environ.get("WATCHDOG_INBOX_CMD", "")
 DRY = "--dry" in sys.argv
 
@@ -120,6 +123,8 @@ def is_never(p, pattern=NEVER):
 
 
 def is_candidate(p):
+    if CMD_FILTER_RE and not CMD_FILTER_RE.search(p["cmd"]):
+        return False
     hay = p["comm"] + " " + p["cmd"][:300] + " " + p["exe"]
     if is_never(p):
         return False

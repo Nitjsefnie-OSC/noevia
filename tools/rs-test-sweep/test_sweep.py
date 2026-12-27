@@ -219,10 +219,12 @@ if os.environ.get("FAKE_DEAD"):
     raise SystemExit(2)
 command = sys.argv[sys.argv.index("--") + 1].split()
 command[0:2] = [sys.executable, os.environ["SWEEP"]]
-out = subprocess.run(command, stdout=subprocess.PIPE, text=True).stdout.splitlines(True)
+done = subprocess.run(command, stdout=subprocess.PIPE, text=True)
+out = done.stdout.splitlines(True)
 if os.environ.get("FAKE_ONCE") and count == 0:
     out = out[:2]
 sys.stdout.write("".join(out))
+raise SystemExit(done.returncode)
 """
 
 
