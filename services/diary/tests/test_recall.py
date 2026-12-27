@@ -112,3 +112,35 @@ def test_what_it_came_back_to_is_named_once_and_only_then():
     talk += [{"role": "assistant", "content": "Without lunch I'd shout too."}, {"role": "user", "content": "Nora called"}, {"role": "assistant", "content": "Good."}]
     note = recall.said_already(talk)
     assert "- no lunch today" in note and "printer" not in note and "Nora" not in note
+
+
+def test_two_people_with_one_name_the_model_is_told_and_keeps_the_last_word(diary, model, monkeypatch):  # noqa: F811
+    """His yes to the remembering rests on this: code cannot tell two Noras apart, so it says so beside the passages."""
+    monkeypatch.setattr("agent.retrieval.Retriever.passages", lambda self: [{**p, "day": "2020" + p["day"][4:]} for p in PAST])
+    asked = []
+    model.answer = lambda body: asked.append(body["messages"]) or "A girl, then."
+    text = "Nora from upstairs had her baby, a girl"
+    xid, _ = diary.words(text)
+    events = diary.answer(text, xid)
+    before = asked[0][-2]["content"]
+    assert "coward" in before and "The same word or name in another matter is no connection." in before
+    assert [e["reply"] for e in events if e["type"] == "diary"] == ["A girl, then."]
+
+
+def test_an_invented_memory_is_looked_at_beside_the_passages_and_goes_out(diary, model, monkeypatch):  # noqa: F811
+    import agent.app as appmod
+    monkeypatch.setattr(appmod, "TALK_CHECK_S", 3.0)
+    monkeypatch.setattr("agent.retrieval.Retriever.passages", lambda self: [{**p, "day": "2020" + p["day"][4:]} for p in PAST])
+    invented = "You just talked to her. Last week you cried after the call with Nora. What was different today?"
+    asked = []
+
+    def answer(body):
+        asked.append(body["messages"])
+        return invented if len(asked) == 1 else "You just talked to her. What was different today?"
+    model.answer = answer
+    text = "I called Nora about the boat today and just talked"
+    xid, _ = diary.words(text)
+    events = diary.answer(text, xid)
+    look = asked[1]
+    assert any("nervous I hung up twice" in m["content"] for m in look[:-2]) and "An earlier day needs the most care" in look[-1]["content"]
+    assert "cried" not in str(events)
