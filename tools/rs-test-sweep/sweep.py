@@ -14,6 +14,7 @@ import datetime
 import json
 import os
 import re
+import secrets
 import signal
 import subprocess
 import sys
@@ -25,9 +26,12 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 WORKSPACES = (("rs", "rs/Cargo.toml"), ("ae-plan", "rs/vendor/ae-plan/Cargo.toml"))
 MARK = "SWEEP "
 DONE_FILE = ".rs-test-sweep-done"
+GUARD_ENV = "NOEVIA_SWEEP_GUARD"
 LIB_KINDS = ("lib", "rlib", "dylib", "cdylib", "staticlib", "proc-macro")
 TAIL_LINES = 30
 REFUSED = 75
+TIMEOUT_EXIT = 124
+METADATA_TIMEOUT = 300
 
 
 # ---- on the build host -------------------------------------------------------------------------------------
@@ -42,12 +46,202 @@ def kind_of(target):
     return "lib" if kind in LIB_KINDS else kind
 
 
-def cargo(args, root):
-    """One cargo call: (exit code, stdout). Diagnostics go straight to stderr."""
-    done = subprocess.run(
-        [os.environ.get("CARGO", "cargo")] + args, cwd=root, stdout=subprocess.PIPE, text=True
+def _new_guard_token():
+    return "sweep-%d-%s" % (os.getpid(), secrets.token_hex(6))
+
+
+def _ancestors(pid):
+    skip = {pid}
+    cur = pid
+    while cur > 1:
+        try:
+            with open("/proc/%d/stat" % cur, "rb") as f:
+                st = f.read().decode("utf-8", "replace")
+            rp = st.rfind(")")
+            if rp < 0:
+                break
+            ppid = int(st[rp + 2 :].split()[1])
+        except (OSError, IndexError, ValueError):
+            break
+        if ppid <= 1 or ppid in skip:
+            break
+        skip.add(ppid)
+        cur = ppid
+    return skip
+
+
+def _find_guarded(token, skip):
+    """Non-zombie PIDs carrying GUARD_ENV=token (catches escaped setsid grandchildren on Linux)."""
+    if not token or not os.path.isdir("/proc"):
+        return []
+    needle = (GUARD_ENV + "=" + token).encode("utf-8")
+    pids = []
+    for name in os.listdir("/proc"):
+        if not name.isdigit():
+            continue
+        pid = int(name)
+        if pid in skip:
+            continue
+        try:
+            with open("/proc/%d/environ" % pid, "rb") as f:
+                entries = f.read().split(b"\x00")
+            if needle not in entries:
+                continue
+            with open("/proc/%d/stat" % pid, "rb") as f:
+                st = f.read().decode("utf-8", "replace")
+            rp = st.rfind(")")
+            if rp >= 0 and st[rp + 2 : rp + 3] == "Z":
+                continue
+            pids.append(pid)
+        except OSError:
+            continue
+    return pids
+
+
+def _kill_group(pgid, sig):
+    try:
+        os.killpg(pgid, sig)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
+def _kill_guarded(token, grace=0.5):
+    """Stop any surviving processes carrying GUARD_ENV=token (including setsid grandchildren). Returns leftover count."""
+    if not token or not os.path.isdir("/proc"):
+        return 0
+    skip = _ancestors(os.getpid())
+    pids = _find_guarded(token, skip)
+    if not pids:
+        return 0
+    for pid in pids:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except (ProcessLookupError, PermissionError):
+            pass
+    deadline = time.monotonic() + grace
+    while time.monotonic() < deadline:
+        if not _find_guarded(token, skip):
+            return 0
+        time.sleep(0.05)
+    for pid in _find_guarded(token, skip):
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+    time.sleep(0.05)
+    return len(_find_guarded(token, skip))
+
+
+def _pid_alive(pid):
+    try:
+        os.kill(pid, 0)
+        return True
+    except PermissionError:
+        return True
+    except (ProcessLookupError, ValueError, OSError):
+        return False
+
+
+def format_done_header(run_id, pid=None, started=None):
+    return "# run_id=%s pid=%d started=%d\n" % (
+        run_id,
+        os.getpid() if pid is None else pid,
+        int(time.time()) if started is None else int(started),
     )
-    return done.returncode, done.stdout
+
+
+def parse_done_file(path):
+    """Return (header_dict, set_of_target_ids) from DONE_FILE, ignoring # comment lines."""
+    header, done = {}, set()
+    with open(path) as f:
+        for line in f:
+            s = line.strip()
+            if not s:
+                continue
+            if s.startswith("#"):
+                if not header:
+                    for part in s[1:].split():
+                        if "=" in part:
+                            k, v = part.split("=", 1)
+                            header[k] = v
+                continue
+            done.add(s)
+    return header, done
+
+
+def write_done_file(path, run_id, rows):
+    """Atomically write DONE_FILE with a run_id/pid header so SIGKILL leftovers can be detected."""
+    parent = os.path.dirname(os.path.abspath(path)) or "."
+    fd, tmp = tempfile.mkstemp(prefix=".rs-test-sweep-done-", dir=parent)
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(format_done_header(run_id))
+            f.write("".join(tid + "\n" for tid in rows))
+        os.replace(tmp, path)
+    except Exception:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+        raise
+
+
+def cleanup_stale_done_file(path):
+    """Remove a stale DONE_FILE left behind by a SIGKILLed or legacy run."""
+    if not os.path.exists(path):
+        return False
+    try:
+        header, _ = parse_done_file(path)
+    except OSError:
+        return False
+    pid_raw = header.get("pid")
+    if pid_raw and pid_raw.isdigit() and _pid_alive(int(pid_raw)):
+        return False
+    reason = "missing header" if not header else ("dead pid %s" % pid_raw if pid_raw else "missing pid")
+    try:
+        os.remove(path)
+        print("sweep: removed stale %s (%s)" % (path, reason), file=sys.stderr, flush=True)
+        return True
+    except OSError:
+        return False
+
+
+def cargo(args, root, timeout=None):
+    """One cargo call: (exit code, stdout). Diagnostics go straight to stderr.
+    Runs in its own session with GUARD_ENV so timeouts and escaped children are killed cleanly."""
+    token = _new_guard_token()
+    env = dict(os.environ)
+    env[GUARD_ENV] = token
+    proc = subprocess.Popen(
+        [os.environ.get("CARGO", "cargo")] + args,
+        cwd=root,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
+    )
+    try:
+        out, _ = proc.communicate(timeout=timeout)
+        _kill_guarded(token)
+        return proc.returncode, out
+    except subprocess.TimeoutExpired:
+        _kill_group(proc.pid, signal.SIGTERM)
+        try:
+            proc.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            pass
+        _kill_group(proc.pid, signal.SIGKILL)
+        leftover = _kill_guarded(token)
+        try:
+            out, _ = proc.communicate(timeout=2)
+        except subprocess.TimeoutExpired:
+            proc.stdout.close()
+            proc.wait(timeout=2)
+            out = ""
+        msg = "sweep: cargo timed out after %.0fs" % timeout
+        if leftover:
+            msg += " (guard: left over %d)" % leftover
+        print(msg, file=sys.stderr, flush=True)
+        return TIMEOUT_EXIT, out or ""
 
 
 def messages(text):
@@ -62,12 +256,15 @@ def messages(text):
 class Workspace:
     """The test targets one manifest declares, and what building them produced."""
 
-    def __init__(self, label, manifest, root):
+    def __init__(self, label, manifest, root, metadata_timeout=METADATA_TIMEOUT):
         self.label, self.manifest, self.root = label, manifest, root
         code, out = cargo(
             ["metadata", "--no-deps", "--locked", "--format-version", "1", "--manifest-path", manifest],
             root,
+            timeout=metadata_timeout,
         )
+        if code == TIMEOUT_EXIT:
+            raise RuntimeError("cargo metadata timed out for " + manifest)
         if code != 0:
             raise RuntimeError("cargo metadata failed for " + manifest)
         meta = json.loads(out)
@@ -101,9 +298,25 @@ class Workspace:
             elif kind == "bin":
                 self.bins.setdefault(m["package_id"], {})[m["target"]["name"]] = m["executable"]
 
-    def build(self, wanted):
+    def build(self, wanted, timeout=None, deadline=None):
+        """Build workspace test targets and feature-gated extras within timeout/deadline.
+        Returns 'ok', 'timeout', or 'budget'."""
+        timeout_at = time.monotonic() + timeout if timeout is not None else None
+        limits = [x for x in (timeout_at, deadline) if x is not None]
+        build_deadline = min(limits) if limits else None
+        limit_kind = "budget" if (deadline is not None and build_deadline == deadline) else "timeout"
+
+        def remaining():
+            return None if build_deadline is None else max(0.0, build_deadline - time.monotonic())
+
         common = ["--locked", "--manifest-path", self.manifest, "--message-format=json-render-diagnostics"]
-        self.take(cargo(["build", "--tests", "--workspace", "--keep-going"] + common, self.root)[1])
+        rem = remaining()
+        if rem is not None and rem <= 0:
+            return limit_kind
+        code, out = cargo(["build", "--tests", "--workspace", "--keep-going"] + common, self.root, timeout=rem)
+        self.take(out)
+        if code == TIMEOUT_EXIT:
+            return limit_kind
         # A target behind a feature the workspace build leaves off is built on its own, with it on.
         for tid in wanted:
             if tid in self.exes or tid not in self.targets:
@@ -112,10 +325,17 @@ class Workspace:
             features = target.get("required-features")
             if not features:
                 continue
+            rem = remaining()
+            if rem is not None and rem <= 0:
+                return limit_kind
             kind = kind_of(target)
             pick = ["--lib"] if kind == "lib" else ["--" + kind, target["name"]]
             args = ["test", "--no-run", "-p", package["name"], "--features", ",".join(features)]
-            self.take(cargo(args + pick + common, self.root)[1])
+            code, out = cargo(args + pick + common, self.root, timeout=rem)
+            self.take(out)
+            if code == TIMEOUT_EXIT:
+                return limit_kind
+        return "ok"
 
     def env(self, package):
         env = dict(os.environ)
@@ -163,14 +383,17 @@ def failed_tests(log):
 
 
 def run_one(argv, cwd, env, limit):
-    """One test binary under `limit` seconds. Its whole process group is killed afterwards, so nothing it
-    started is left behind holding a build slot or a port."""
+    """One test binary under `limit` seconds. Its whole process group and any GUARD_ENV-tagged
+    grandchildren (including setsid daemons) are killed afterwards."""
     start = time.monotonic()
+    token = _new_guard_token()
+    child_env = dict(env)
+    child_env[GUARD_ENV] = token
     with tempfile.TemporaryFile() as log:
         proc = subprocess.Popen(
             argv,
             cwd=cwd,
-            env=env,
+            env=child_env,
             stdin=subprocess.DEVNULL,
             stdout=log,
             stderr=subprocess.STDOUT,
@@ -180,14 +403,15 @@ def run_one(argv, cwd, env, limit):
             status = "pass" if proc.wait(timeout=limit) == 0 else "fail"
         except subprocess.TimeoutExpired:
             status = "timeout"
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except (ProcessLookupError, PermissionError):
-            pass
+        _kill_group(proc.pid, signal.SIGKILL)
         proc.wait()
+        leftover = _kill_guarded(token)
         log.seek(0)
         text = log.read().decode("utf-8", "replace")
     row = {"status": status, "secs": round(time.monotonic() - start, 1)}
+    if leftover:
+        row["guard_leftover"] = leftover
+        print("sweep: guard: left over %d" % leftover, file=sys.stderr, flush=True)
     if status != "pass":
         row["tests"] = failed_tests(text)
         row["tail"] = [line[:300] for line in text.splitlines()[-TAIL_LINES:]]
@@ -196,20 +420,37 @@ def run_one(argv, cwd, env, limit):
 
 def inner(args):
     root, start = os.getcwd(), time.monotonic()
+    deadline = start + args.budget
     done = set()
     if os.path.exists(DONE_FILE):
-        with open(DONE_FILE) as f:
-            done = set(f.read().split())
+        header, parsed_done = parse_done_file(DONE_FILE)
+        if args.run_id and header.get("run_id") != args.run_id:
+            print(
+                "sweep: ignoring stale %s (file run_id=%r, expected %r)"
+                % (DONE_FILE, header.get("run_id"), args.run_id),
+                file=sys.stderr,
+                flush=True,
+            )
+        else:
+            done = parsed_done
     workspaces = [Workspace(label, m, root) for label, m in WORKSPACES if os.path.exists(m)]
     emit(plan=[tid for w in workspaces for tid in w.ids()])
     for w in workspaces:
         left = [tid for tid in w.ids() if tid not in done]
         if not left:
             continue
-        w.build(left)
+        build_status = w.build(left, timeout=args.build_timeout, deadline=deadline)
+        if build_status == "budget":
+            return 0
+        if build_status == "timeout":
+            print(
+                "sweep: build timed out after %ds for %s" % (args.build_timeout, w.label),
+                flush=True,
+            )
+            return TIMEOUT_EXIT
         for tid in left:
             # Stop early enough for the last target to finish inside this run; the next run resumes here.
-            if time.monotonic() - start + args.target_timeout > args.budget:
+            if time.monotonic() + args.target_timeout > deadline:
                 return 0
             if tid == "%s:doc:all" % w.label:
                 argv = [os.environ.get("CARGO", "cargo"), "test", "--locked", "--manifest-path", w.manifest]
@@ -280,14 +521,20 @@ def call_pcrun(args, script):
 def collect(args):
     """Runs until every planned target has a result: (plan, rows, problem)."""
     plan, rows = [], {}
-    script = "python3 tools/rs-test-sweep/sweep.py --inner --target-timeout %d --budget %d" % (
-        args.target_timeout,
-        max(args.run_timeout - 200, args.target_timeout),
+    run_id = "%s-%d" % (secrets.token_hex(6), os.getpid())
+    script = (
+        "python3 tools/rs-test-sweep/sweep.py --inner --run-id %s --build-timeout %d "
+        "--target-timeout %d --budget %d"
+        % (
+            run_id,
+            args.build_timeout,
+            args.target_timeout,
+            max(args.run_timeout - 200, args.target_timeout),
+        )
     )
     try:
         while True:
-            with open(DONE_FILE, "w") as f:
-                f.write("".join(tid + "\n" for tid in rows))
+            write_done_file(DONE_FILE, run_id, rows)
             before = len(rows)
             code, out = call_pcrun(args, script)
             finished = False
@@ -358,6 +605,7 @@ def outer(args):
     commit = subprocess.run(
         ["git", "rev-parse", "--short=9", "HEAD"], stdout=subprocess.PIPE, text=True, check=True
     ).stdout.strip()
+    cleanup_stale_done_file(DONE_FILE)
     known = read_known(args.known)
     plan, rows, problem = collect(args)
     if not problem and not plan:
@@ -383,7 +631,9 @@ def outer(args):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--inner", action="store_true", help="(used on the build host)")
+    parser.add_argument("--run-id", default=None, help="(used on the build host to validate DONE_FILE)")
     parser.add_argument("--budget", type=int, default=7000, help="(used on the build host)")
+    parser.add_argument("--build-timeout", type=int, default=3600, help="seconds one workspace build step may take")
     parser.add_argument("--target-timeout", type=int, default=600, help="seconds one test target may run")
     parser.add_argument("--run-timeout", type=int, default=7200, help="seconds one pcrun run may take")
     parser.add_argument("--wait", type=int, default=7200, help="seconds to wait while pcrun refuses")

@@ -11,8 +11,11 @@ Usage: proc-watchdog.py [--dry] [--once]
   --dry   report what would be killed (log + stdout), kill nothing, queue nothing
   --once  do not wait out the WINDOW_S confirmation (used by tests together with WINDOW_S=0)
 Environment (defaults in brackets):
-  THRESH_MB [16384]   RSS limit in MiB            WINDOW_S [60]   seconds the process must stay over the limit
+  THRESH_MB [16384]       single-process RSS limit in MiB
+  GROUP_THRESH_MB [24576] total RSS limit in MiB for a pcrun-*.scope cgroup or multi-process cwd group
+  WINDOW_S [60]           seconds the process/group must stay over the limit
   WATCHDOG_LOGDIR [$HOME/buildhost-logs]          watchdog.log, state, outbox live here
+  WATCHDOG_CGROUP_ROOT [/sys/fs/cgroup]           cgroup v2 root to inspect pcrun-*.scope dirs
   WATCHDOG_LABEL ["Buildhost watchdog"]           text in the inbox line before "-> Overseer"
   WATCHDOG_MATCH_EXTRA []   extra regex (against comm + cmdline) that also marks a candidate (tests use it)
   WATCHDOG_INBOX_CMD []     command that receives the inbox line on stdin (default: queue in the outbox file only)
@@ -22,21 +25,28 @@ Inbox: the build host cannot open connections to the agent host (egress filter),
 import os, re, signal, subprocess, sys, time
 
 THRESH_MB = int(os.environ.get("THRESH_MB", "16384"))
+GROUP_THRESH_MB = int(os.environ.get("GROUP_THRESH_MB", "24576"))
 WINDOW_S = int(os.environ.get("WINDOW_S", "60"))
 LOGDIR = os.environ.get("WATCHDOG_LOGDIR", os.path.expanduser("~/buildhost-logs"))
+CGROUP_ROOT = os.environ.get("WATCHDOG_CGROUP_ROOT", "/sys/fs/cgroup")
 LABEL = os.environ.get("WATCHDOG_LABEL", "Buildhost watchdog")
 EXTRA = os.environ.get("WATCHDOG_MATCH_EXTRA", "")
 INBOX_CMD = os.environ.get("WATCHDOG_INBOX_CMD", "")
 DRY = "--dry" in sys.argv
 
-# what counts as a test process: executable base name, or exe path of a cargo test binary
-COMM_OK = re.compile(r"^(node|nodejs|cargo-nextest|nextest|cargo|npm|npx|vitest|jest|playwright|chrome-headless-shell|chrome|chromium)$")
+# what counts as a test or build process: executable base name, or exe path of a cargo test binary
+COMM_OK = re.compile(r"^(node|nodejs|cargo-nextest|nextest|cargo|npm|npx|vitest|jest|playwright|chrome-headless-shell|chrome|chromium|rustc|cc1plus|mold|lld)$")
 EXE_OK = re.compile(r"/target/[^/]+(/[^/]+)?/deps/[^/]+$")
 # never killed, whatever they look like: matched against comm, the exe base name and argv[0] (NOT the whole command
 # line, so a test under a path that happens to contain one of these words is still covered)
 NEVER = re.compile(r"llama|ollama|vllm|lemonade|whisper|Runner\.|runsvc|dotnet|pcrun|^cron|^crond|^sshd?$|"
                    r"^systemd|dockerd|containerd|vmmem|^init$|explorer|Xorg|Xwayland|gnome|plasma|"
                    r"proc-watchdog|autoprune|^flock$|^timeout$|^memcap", re.I)
+# Processes whose presence inside a pcrun-*.scope protects the entire scope from group kill.
+# Intentionally omits wrapper utilities (timeout, flock, memcap) that always sit at the top of a pcrun scope.
+NEVER_SCOPE = re.compile(r"llama|ollama|vllm|lemonade|whisper|Runner\.|runsvc|dotnet|^cron|^crond|^sshd?$|"
+                         r"^systemd|dockerd|containerd|vmmem|Xorg|Xwayland|gnome|plasma|"
+                         r"proc-watchdog|autoprune", re.I)
 SHELLS = {"bash", "sh", "dash", "zsh"}
 
 
@@ -86,10 +96,14 @@ def ancestors(pid):
     return out
 
 
+def is_never(p, pattern=NEVER):
+    argv0 = os.path.basename(p["cmd"].split(" ", 1)[0]) if p["cmd"] else ""
+    return any(pattern.search(x) for x in (p["comm"], os.path.basename(p["exe"]), argv0))
+
+
 def is_candidate(p):
     hay = p["comm"] + " " + p["cmd"][:300] + " " + p["exe"]
-    argv0 = os.path.basename(p["cmd"].split(" ", 1)[0]) if p["cmd"] else ""
-    if any(NEVER.search(x) for x in (p["comm"], os.path.basename(p["exe"]), argv0)):
+    if is_never(p):
         return False
     if p["comm"] in SHELLS:
         return False
@@ -98,8 +112,8 @@ def is_candidate(p):
     return bool(EXTRA and re.search(EXTRA, hay))
 
 
-def scan(skip):
-    found = {}
+def scan_all(skip):
+    procs = {}
     for name in os.listdir("/proc"):
         if not name.isdigit():
             continue
@@ -107,9 +121,89 @@ def scan(skip):
         if pid in skip:
             continue
         p = proc_info(pid)
-        if p and p["rss_mb"] > THRESH_MB and is_candidate(p):
-            found[(pid, p["start"])] = p
-    return found
+        if p:
+            procs[pid] = p
+    return procs
+
+
+def scan(procs):
+    return {(p["pid"], p["start"]): p for p in procs.values() if p["rss_mb"] > THRESH_MB and is_candidate(p)}
+
+
+def read_cgroup_anon_mb(scope_dir):
+    stat = read(os.path.join(scope_dir, "memory.stat")).decode("utf-8", "replace")
+    for line in stat.splitlines():
+        parts = line.split()
+        if len(parts) == 2 and parts[0] == "anon":
+            try:
+                return int(parts[1]) // (1024 * 1024)
+            except ValueError:
+                return None
+    return None
+
+
+def scan_groups(procs):
+    """Find pcrun-*.scope cgroups or multi-process cwd groups exceeding GROUP_THRESH_MB."""
+    groups = {}
+    if GROUP_THRESH_MB <= 0:
+        return groups
+
+    # 1. Per-pcrun-*.scope cgroup check (uses memory.stat anon when available, never page cache).
+    if CGROUP_ROOT and os.path.isdir(CGROUP_ROOT):
+        for root, dirs, _ in os.walk(CGROUP_ROOT):
+            for d in list(dirs):
+                if not (d.startswith("pcrun-") and d.endswith(".scope")):
+                    continue
+                scope_dir = os.path.join(root, d)
+                raw_pids = read(os.path.join(scope_dir, "cgroup.procs")).decode("utf-8", "replace").split()
+                members = []
+                blocked = False
+                for s in raw_pids:
+                    if not s.isdigit():
+                        continue
+                    p = procs.get(int(s))
+                    if not p:
+                        continue
+                    if is_never(p, NEVER_SCOPE):
+                        blocked = True
+                        break
+                    if is_candidate(p):
+                        members.append(p)
+                if blocked or not members:
+                    continue
+                anon_mb = read_cgroup_anon_mb(scope_dir)
+                total_mb = anon_mb if anon_mb is not None else sum(p["rss_mb"] for p in members)
+                if total_mb > GROUP_THRESH_MB:
+                    key = ("scope", d)
+                    groups[key] = dict(
+                        label=f"scope={d}",
+                        short=d,
+                        total_mb=total_mb,
+                        members={(p["pid"], p["start"]): p for p in members},
+                    )
+
+    # 2. Multi-process candidate trees grouped by cwd (catches escaped Chrome/node worker pools).
+    by_cwd = {}
+    for p in procs.values():
+        if not is_candidate(p):
+            continue
+        cwd = p["cwd"]
+        if not cwd or cwd in ("?", "/"):
+            continue
+        by_cwd.setdefault(cwd, []).append(p)
+    for cwd, members in by_cwd.items():
+        if len(members) < 2:
+            continue
+        total_mb = sum(p["rss_mb"] for p in members)
+        if total_mb > GROUP_THRESH_MB:
+            key = ("cwd", cwd)
+            groups[key] = dict(
+                label=f"cwd={cwd}",
+                short=f"cwd {cwd}",
+                total_mb=total_mb,
+                members={(p["pid"], p["start"]): p for p in members},
+            )
+    return groups
 
 
 def log(line):
@@ -134,12 +228,24 @@ def main():
         return 0  # a previous run is still confirming a candidate
     skip = ancestors(os.getpid())
     skip.add(os.getpid())
-    first = scan(skip)
-    if not first:
+    procs1 = scan_all(skip)
+    first = scan(procs1)
+    first_groups = scan_groups(procs1)
+    if not first and not first_groups:
         return 0
     if WINDOW_S > 0 and "--once" not in sys.argv:
         time.sleep(WINDOW_S)
-    second = scan(skip)
+    procs2 = scan_all(skip)
+    second = scan(procs2)
+    second_groups = scan_groups(procs2)
+    killed_keys = set()
+
+    def queue_inbox(line):
+        with open(os.path.join(LOGDIR, "inbox-outbox.txt"), "a") as f:
+            f.write(line + "\n")
+        if INBOX_CMD:
+            subprocess.run(INBOX_CMD, shell=True, input=line + "\n", text=True, timeout=30, check=False)
+
     for key, p in second.items():
         if key not in first:
             continue  # was not over the limit at the first look: not sustained
@@ -147,19 +253,43 @@ def main():
         desc = f"pid={p['pid']} rss={rss_gb:.1f}GB cwd={p['cwd']} cmd={p['cmd'][:200]!r}"
         if DRY:
             log(f"{utc()} DRY would kill {desc}")
+            killed_keys.add(key)
             continue
         try:
             os.kill(p["pid"], signal.SIGKILL)
         except OSError as e:
             log(f"{utc()} FAILED to kill {desc}: {e}")
             continue
+        killed_keys.add(key)
         log(f"{utc()} KILLED {desc} (over {THRESH_MB} MiB for >= {WINDOW_S}s)")
         short = (p["comm"] if p["comm"] else "proc")
-        line = f"{utc()} {LABEL} -> Overseer: killed {short} {rss_gb:.0f} GB cwd {p['cwd']}"
-        with open(os.path.join(LOGDIR, "inbox-outbox.txt"), "a") as f:
-            f.write(line + "\n")
-        if INBOX_CMD:
-            subprocess.run(INBOX_CMD, shell=True, input=line + "\n", text=True, timeout=30, check=False)
+        queue_inbox(f"{utc()} {LABEL} -> Overseer: killed {short} {rss_gb:.0f} GB cwd {p['cwd']}")
+
+    for gkey, grp in second_groups.items():
+        if gkey not in first_groups:
+            continue  # group was not over the limit at the first look: not sustained
+        targets = [(mk, mp) for mk, mp in sorted(grp["members"].items()) if mk not in killed_keys]
+        if not targets:
+            continue
+        total_gb = grp["total_mb"] / 1024
+        pid_list = ",".join(str(mp["pid"]) for _, mp in targets)
+        desc = f"{grp['label']} total={total_gb:.1f}GB pids=[{pid_list}]"
+        if DRY:
+            log(f"{utc()} DRY would kill group {desc}")
+            for mk, _ in targets:
+                killed_keys.add(mk)
+            continue
+        killed_count = 0
+        for mk, mp in targets:
+            try:
+                os.kill(mp["pid"], signal.SIGKILL)
+                killed_keys.add(mk)
+                killed_count += 1
+            except OSError as e:
+                log(f"{utc()} FAILED to kill group member pid={mp['pid']} ({grp['label']}): {e}")
+        if killed_count:
+            log(f"{utc()} GROUP KILLED {desc} ({killed_count} procs; over {GROUP_THRESH_MB} MiB for >= {WINDOW_S}s)")
+            queue_inbox(f"{utc()} {LABEL} -> Overseer: killed group {grp['short']} {total_gb:.0f} GB ({killed_count} procs)")
     return 0
 
 

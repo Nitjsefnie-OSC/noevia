@@ -6,7 +6,7 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 tmp=$(mktemp -d); pids=()
 cleanup() { for p in "${pids[@]:-}"; do [ -n "$p" ] && kill -9 "$p" 2>/dev/null; done; rm -rf "$tmp"; }
 trap cleanup EXIT
-fail=0; ok() { echo "PASS $*"; }; bad() { echo "FAIL $*"; fail=1; }
+fail=0; pass=0; ok() { echo "PASS $*"; pass=$((pass+1)); }; bad() { echo "FAIL $*"; fail=$((fail+1)); }
 HOG='import sys,time; n=int(sys.argv[1])*1024*1024; b=bytearray(n)
 for i in range(0,n,4096): b[i]=1
 time.sleep(120)'
@@ -22,6 +22,43 @@ PCRUN_MEM_MAX=0 "$here/memcap.sh" true 2>/dev/null && ok "memcap: PCRUN_MEM_MAX=
 "$here/memcap.sh" --max junk true 2>/dev/null; [ $? = 2 ] && ok "memcap: bad size rejected" || bad "memcap: bad size"
 MEMCAP_FORCE_FALLBACK=1 PCRUN_MEM_MAX=300M PCRUN_VMEM_FACTOR=3 "$here/memcap.sh" python3 -c "$SMALL" 2000 2>"$tmp/e2"; rc=$?
 [ $rc != 0 ] && grep -q FALLBACK "$tmp/e2" && ok "memcap: fallback (address-space) stops a 2 GB allocation (rc=$rc)" || bad "memcap: fallback rc=$rc"
+
+# ---- memcap PCRUN_ID unit-name handling (stubbed systemd-run) ----
+mkdir -p "$tmp/bin"
+cat >"$tmp/bin/systemd-run" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$STUB_LOG"
+exit 0
+STUB
+chmod +x "$tmp/bin/systemd-run"
+
+: >"$tmp/stub1.log"
+STUB_LOG="$tmp/stub1.log" PATH="$tmp/bin:$PATH" PCRUN_ID="20261227T010203-42" PCRUN_MEM_MAX=300M "$here/memcap.sh" echo hello 2>"$tmp/e3"; rc=$?
+probe_line="$(sed -n '1p' "$tmp/stub1.log")"
+exec_line="$(sed -n '2p' "$tmp/stub1.log")"
+if [ $rc = 0 ] \
+   && [[ "$probe_line" != *"--unit="* ]] \
+   && [[ "$exec_line" == *"--unit=pcrun-20261227T010203-42"* ]] \
+   && grep -q "pcrun-20261227T010203-42.scope" "$tmp/e3"; then
+  ok "memcap: PCRUN_ID sets --unit=pcrun-<id> on exec only (not probe)"
+else
+  bad "memcap: PCRUN_ID unit handling (rc=$rc probe='$probe_line' exec='$exec_line' err='$(cat "$tmp/e3")')"
+fi
+
+: >"$tmp/stub2.log"
+STUB_LOG="$tmp/stub2.log" PATH="$tmp/bin:$PATH" PCRUN_ID="" PCRUN_MEM_MAX=300M "$here/memcap.sh" echo hello 2>"$tmp/e4"; rc=$?
+if [ $rc = 0 ] && ! grep -q -- '--unit=' "$tmp/stub2.log"; then
+  ok "memcap: unset PCRUN_ID omits --unit="
+else
+  bad "memcap: unset PCRUN_ID (rc=$rc log='$(cat "$tmp/stub2.log")')"
+fi
+
+PCRUN_ID="bad/id space" PCRUN_MEM_MAX=300M "$here/memcap.sh" true 2>"$tmp/e5"; rc=$?
+if [ $rc = 2 ] && grep -q "bad PCRUN_ID" "$tmp/e5"; then
+  ok "memcap: invalid PCRUN_ID rejected (rc=2)"
+else
+  bad "memcap: invalid PCRUN_ID (rc=$rc err='$(cat "$tmp/e5")')"
+fi
 
 # ---- watchdog ----
 export WATCHDOG_LOGDIR=$tmp/wd THRESH_MB=200 WINDOW_S=2 WATCHDOG_MATCH_EXTRA=hog-test-marker WATCHDOG_LABEL="Test watchdog"
@@ -39,4 +76,62 @@ kill -0 $llama 2>/dev/null && ok "watchdog: llama-named 300 MB process never kil
 grep -E "KILLED pid=$big rss=0\.[0-9]GB cwd=.* cmd='python3" "$tmp/wd/watchdog.log" >/dev/null && ok "watchdog.log has pid, RSS, cwd, cmd" || bad "watchdog.log: $(cat "$tmp/wd/watchdog.log")"
 [ "$(wc -l <"$tmp/wd/inbox-outbox.txt")" = 1 ] && grep -q "Test watchdog -> Overseer: killed python3 [0-9]* GB cwd " "$tmp/wd/inbox-outbox.txt" && ok "exactly one inbox line queued: $(cat "$tmp/wd/inbox-outbox.txt")" || bad "inbox line: $(cat "$tmp/wd/inbox-outbox.txt" 2>&1)"
 python3 "$here/proc-watchdog.py"; [ "$(wc -l <"$tmp/wd/inbox-outbox.txt")" = 1 ] && ok "second run adds nothing" || bad "second run queued again"
+
+# ---- watchdog: compiler process candidate ----
+mkdir -p "$tmp/wd-rustc" "$tmp/bin"
+ln -sf "$(command -v python3)" "$tmp/bin/rustc"
+"$tmp/bin/rustc" -c "$HOG" 260 rustc-test-marker & rustc_pid=$!; pids+=($rustc_pid)
+sleep 2
+WATCHDOG_LOGDIR="$tmp/wd-rustc" THRESH_MB=200 GROUP_THRESH_MB=24576 WINDOW_S=0 WATCHDOG_MATCH_EXTRA="" \
+  python3 "$here/proc-watchdog.py" --dry --once >"$tmp/rustc.out"
+grep -q "DRY would kill pid=$rustc_pid " "$tmp/rustc.out" \
+  && ok "watchdog: flags rustc process over threshold" \
+  || bad "watchdog: rustc not flagged ($(cat "$tmp/rustc.out"))"
+kill -9 "$rustc_pid" 2>/dev/null; wait "$rustc_pid" 2>/dev/null || true
+
+# ---- watchdog: multi-process cwd group check ----
+mkdir -p "$tmp/wd-grp" "$tmp/grp-cwd"
+(cd "$tmp/grp-cwd" && exec python3 -c "$HOG" 130 grp-worker-marker) & g1=$!; pids+=($g1)
+(cd "$tmp/grp-cwd" && exec python3 -c "$HOG" 130 grp-worker-marker) & g2=$!; pids+=($g2)
+sleep 2
+WATCHDOG_LOGDIR="$tmp/wd-grp" WATCHDOG_CGROUP_ROOT="$tmp/no-cg" THRESH_MB=200 GROUP_THRESH_MB=180 \
+  WINDOW_S=1 WATCHDOG_MATCH_EXTRA=grp-worker-marker WATCHDOG_LABEL="Test watchdog" \
+  python3 "$here/proc-watchdog.py"
+sleep 0.5
+if ! kill -0 "$g1" 2>/dev/null && ! kill -0 "$g2" 2>/dev/null \
+   && grep -q "GROUP KILLED cwd=$tmp/grp-cwd" "$tmp/wd-grp/watchdog.log" \
+   && [ "$(wc -l <"$tmp/wd-grp/inbox-outbox.txt")" = 1 ]; then
+  ok "watchdog: cwd group kills two 130 MB workers (260 MB > 180 MB)"
+else
+  bad "watchdog: cwd group (g1=$(kill -0 "$g1" 2>/dev/null && echo alive || echo dead) g2=$(kill -0 "$g2" 2>/dev/null && echo alive || echo dead) log='$(cat "$tmp/wd-grp/watchdog.log" 2>&1)')"
+fi
+
+# ---- watchdog: pcrun-*.scope cgroup checks (anon vs page cache, timeout wrapper, protected service) ----
+mkdir -p "$tmp/wd-cg" "$tmp/cg/pcrun-runaway.scope" "$tmp/cg/pcrun-cache.scope" "$tmp/cg/pcrun-prot.scope"
+python3 -c "$HOG" 40 cg-runaway-marker & cr=$!; pids+=($cr)
+bash -c 'exec -a timeout python3 -c "$0" 20 cg-wrapper-marker' "$HOG" & cw=$!; pids+=($cw)
+python3 -c "$HOG" 40 cg-cache-marker & cc=$!; pids+=($cc)
+python3 -c "$HOG" 40 cg-prot-marker & cp_cand=$!; pids+=($cp_cand)
+bash -c 'exec -a llama-server python3 -c "$0" 20 cg-llama-marker' "$HOG" & cp_llama=$!; pids+=($cp_llama)
+sleep 1.5
+printf '%s\n%s\n' "$cr" "$cw" >"$tmp/cg/pcrun-runaway.scope/cgroup.procs"
+printf 'anon %d\nfile %d\n' $((250*1024*1024)) $((10*1024*1024)) >"$tmp/cg/pcrun-runaway.scope/memory.stat"
+printf '%s\n' "$cc" >"$tmp/cg/pcrun-cache.scope/cgroup.procs"
+printf 'anon %d\nfile %d\n' $((20*1024*1024)) $((500*1024*1024)) >"$tmp/cg/pcrun-cache.scope/memory.stat"
+printf '%s\n%s\n' "$cp_cand" "$cp_llama" >"$tmp/cg/pcrun-prot.scope/cgroup.procs"
+printf 'anon %d\nfile %d\n' $((250*1024*1024)) $((10*1024*1024)) >"$tmp/cg/pcrun-prot.scope/memory.stat"
+WATCHDOG_LOGDIR="$tmp/wd-cg" WATCHDOG_CGROUP_ROOT="$tmp/cg" THRESH_MB=500 GROUP_THRESH_MB=180 \
+  WINDOW_S=0 WATCHDOG_MATCH_EXTRA="cg-.*-marker" WATCHDOG_LABEL="Test watchdog" \
+  python3 "$here/proc-watchdog.py" --once
+sleep 0.5
+if ! kill -0 "$cr" 2>/dev/null && kill -0 "$cw" 2>/dev/null \
+   && grep -q "GROUP KILLED scope=pcrun-runaway.scope" "$tmp/wd-cg/watchdog.log"; then
+  ok "watchdog: pcrun scope kills candidate even with timeout wrapper present"
+else
+  bad "watchdog: pcrun-runaway.scope (cr=$(kill -0 "$cr" 2>/dev/null && echo alive || echo dead) cw=$(kill -0 "$cw" 2>/dev/null && echo alive || echo dead) log='$(cat "$tmp/wd-cg/watchdog.log" 2>&1)')"
+fi
+kill -0 "$cc" 2>/dev/null && ok "watchdog: page-cache-only scope untouched" || bad "watchdog: killed page-cache-only scope"
+kill -0 "$cp_cand" 2>/dev/null && kill -0 "$cp_llama" 2>/dev/null && ok "watchdog: scope containing llama-server untouched" || bad "watchdog: touched protected scope"
+
+echo "TOTAL: $pass passed, $fail failed"
 [ $fail = 0 ] && echo "ALL PASS" || { echo "SOME FAILED"; exit 1; }
