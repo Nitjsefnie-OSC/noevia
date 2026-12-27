@@ -295,3 +295,54 @@ test('noevia#2977: async deleted check does not stack overlapping watch ticks an
   saves.finish({ keep: record.partialEntry() });
   assert.equal(partial.readPartial(dir, 'c-2977-async'), null, 'confirmed delete prevents keep write at finish');
 });
+
+test('noevia#2977: finish({ keep }) awaits async deleted: () => true without writing partial even before watchMs fires', async () => {
+  const dir = temp(), record = createTurnRecord();
+  record.observe({ type: 'delta', text: 'Synthetic words.' });
+  const saves = partial.startPartialSaves({
+    dir,
+    chatId: 'c-2977-finish-del',
+    record,
+    everyMs: 60000,
+    watchMs: 60000,
+    deleted: async () => true,
+  });
+  await saves.finish({ keep: record.partialEntry() });
+  assert.equal(partial.readPartial(dir, 'c-2977-finish-del'), null, 'async deleted: true must prevent keep write');
+});
+
+test('noevia#2977: finish({ keep }) handles rejecting async deleted without unhandled rejection and honors pre-checked deleted override', async (t) => {
+  const unhandled = [];
+  const onUnhandled = (err) => unhandled.push(err);
+  process.on('unhandledRejection', onUnhandled);
+  t.after(() => process.off('unhandledRejection', onUnhandled));
+
+  const dir = temp(), record = createTurnRecord();
+  record.observe({ type: 'delta', text: 'Synthetic keep.' });
+  const saves = partial.startPartialSaves({
+    dir,
+    chatId: 'c-2977-finish-busy',
+    record,
+    everyMs: 60000,
+    watchMs: 60000,
+    deleted: async () => { throw new Error('PROJECTS_BUSY'); },
+  });
+  await saves.finish({ keep: record.partialEntry() });
+  await wait(20);
+  assert.equal(unhandled.length, 0, 'rejecting async deleted must not trigger unhandledRejection');
+  assert.equal(partial.readPartial(dir, 'c-2977-finish-busy')?.content, 'Synthetic keep.');
+
+  // Pre-checked deleted boolean avoids redundant async calls in finish({ keep, deleted }).
+  let called = 0;
+  const preChecked = partial.startPartialSaves({
+    dir,
+    chatId: 'c-2977-finish-override',
+    record,
+    everyMs: 60000,
+    watchMs: 60000,
+    deleted: async () => { called += 1; return false; },
+  });
+  await preChecked.finish({ keep: record.partialEntry(), deleted: true });
+  assert.equal(called, 0, 'pre-checked deleted override must not invoke deleted() again');
+  assert.equal(partial.readPartial(dir, 'c-2977-finish-override'), null);
+});

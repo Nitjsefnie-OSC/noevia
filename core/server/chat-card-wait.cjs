@@ -101,10 +101,18 @@ function createCardWait({ turn, watchMs = WATCH_MS }) {
       if (!keep) { turn.abort(); card.abort(); return; }
       after = true;
       try { keep.waiting?.(); } catch { /* a notice only */ }
+      let watching = false;
       watch = setInterval(() => {
-        let gone = true;
-        try { gone = keep.withdrawn() === true; } catch { /* unreadable: withdrawn */ }
-        if (gone) card.abort();
+        if (watching || card.signal.aborted) return;
+        let check;
+        try { check = keep.withdrawn(); } catch { card.abort(); return; }
+        if (check && typeof check.then === 'function') {
+          watching = true;
+          check.then((isGone) => { if (isGone === true) card.abort(); }, () => { card.abort(); })
+            .finally(() => { watching = false; });
+          return;
+        }
+        if (check === true) card.abort();
       }, watchMs);
       watch.unref?.();
     } };
@@ -118,7 +126,7 @@ function createCardWait({ turn, watchMs = WATCH_MS }) {
       try {
         at = await before;
         now = at === null ? null : await keep.position();
-        gone = keep.withdrawn() === true;
+        gone = (await keep.withdrawn({ fresh: true })) === true;
       } catch { now = null; }
       if (at !== null && now === at && !gone) { held = true; heldCard = { at, keep }; return 'approve'; }
     }
@@ -140,7 +148,7 @@ function createCardWait({ turn, watchMs = WATCH_MS }) {
     let now = null, gone = true;
     try {
       now = await keep.position();
-      gone = keep.withdrawn() === true;
+      gone = (await keep.withdrawn({ fresh: true })) === true;
     } catch { now = null; }
     if (now === at && !gone && !turn.signal.aborted) return true;
     held = false;

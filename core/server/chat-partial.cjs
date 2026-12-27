@@ -181,21 +181,37 @@ function startPartialSaves({ dir, chatId, record, everyMs = PARTIAL_SAVE_MS, del
     // `keep`: the reply's final partial entry when the transcript did not take it (store failure,
     // no user message to append after). The file is then rewritten with it, without the running
     // marker, so the reply is still offered as an interrupted turn instead of lost.
-    finish({ keep } = {}) {
+    finish({ keep, deleted: deletedOverride } = {}) {
       if (done) return;
       done = true;
       clearInterval(timer);
       clearInterval(watch);
       active.delete(id);
-      if (keep && !knownDeleted) {
-        let isDeleted = false;
-        try { isDeleted = deleted() === true; } catch { isDeleted = false; }
-        if (!isDeleted) {
+      const finalize = (isDeleted) => {
+        if (keep && !isDeleted) {
           const outcome = writeUnmarked(fileFor(dir, id), JSON.stringify({ ...bounded(keep), interrupted: true }));
           if (outcome === 'unmarked') return;
         }
+        endPartial(dir, id);
+      };
+      if (!keep || knownDeleted) return finalize(true);
+      if (typeof deletedOverride === 'boolean') {
+        if (deletedOverride) knownDeleted = true;
+        return finalize(deletedOverride);
       }
-      endPartial(dir, id);
+      let check;
+      try { check = deleted(); } catch { check = false; }
+      if (check && typeof check.then === 'function') {
+        return check.then(
+          (isDel) => {
+            if (isDel === true) knownDeleted = true;
+            finalize(isDel === true);
+          },
+          () => { finalize(false); },
+        );
+      }
+      if (check === true) knownDeleted = true;
+      return finalize(check === true);
     },
   };
 }

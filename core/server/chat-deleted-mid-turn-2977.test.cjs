@@ -288,3 +288,206 @@ test('front configured: a chat deleted on the front during a tool call stops bef
   assert.equal(res.destroyed, true);
   assert.deepEqual(holding(dir), []);
 });
+
+test('H1: barrier check after an in-flight false watch tick still catches a deletion committed mid-flight', { timeout: 40000 }, async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'noevia-deleted-h1-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const res = makeRes();
+  let asked = 0, ran = 0, inTool = false, watchInFlight = false, frontDeleted = false;
+  let notifyWatchStarted, releaseStaleWatch;
+  const watchStarted = new Promise((r) => { notifyWatchStarted = r; });
+  const staleWatch = new Promise((r) => { releaseStaleWatch = r; });
+  t.after(() => releaseStaleWatch?.());
+  const fetch = async () => {
+    asked += 1;
+    const delta = asked === 1
+      ? { tool_calls: [{ index: 0, id: 'qa-h1', type: 'function', function: { name: 'qa_look', arguments: '{}' } }] }
+      : { content: 'Should never run.' };
+    return { ok: true, body: (async function* () { yield Buffer.from('data: ' + JSON.stringify({ choices: [{ delta, finish_reason: asked === 1 ? 'tool_calls' : 'stop' }] }) + '\n\n'); })() };
+  };
+  const { handleChat } = createChatHandler(makeFrontDeps(dir, fetch, {
+    isDeleted: async () => {
+      if (inTool && !watchInFlight) {
+        // First periodic watch tick started BEFORE the chat was deleted; holds open and later resolves false.
+        watchInFlight = true;
+        notifyWatchStarted();
+        await staleWatch;
+        return false;
+      }
+      return frontDeleted;
+    },
+    tools: [{ type: 'function', function: { name: 'qa_look', description: 'QA', parameters: { type: 'object', properties: {} } } }],
+    executeToolCall: async () => {
+      ran += 1;
+      inTool = true;
+      await watchStarted;
+      // Chat is deleted AFTER the in-flight watch tick began (which will resolve false).
+      frontDeleted = true;
+      setTimeout(() => releaseStaleWatch(), 30);
+      return `${CANARY} h1`;
+    },
+  }));
+  await handleChat({}, res, { projectId: 'fixture-project', chatId: 'qa-chat-2977', message: 'Run tool.', history: [] });
+  assert.equal(ran, 1);
+  assert.equal(asked, 1, 'fresh barrier check must catch deletion committed while prior watch check was in flight');
+  assert.equal(res.destroyed, true);
+  assert.deepEqual(holding(dir), []);
+});
+
+test('M1: chat deleted while approval card is open after client leaves aborts before dispatching write tool', { timeout: 40000 }, async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'noevia-deleted-m1-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const res = makeRes();
+  let asked = 0, toolRan = 0, frontDeleted = false, resolveApproval;
+  const fetch = async () => {
+    asked += 1;
+    const delta = asked === 1
+      ? { tool_calls: [{ index: 0, id: 'qa-m1', type: 'function', function: { name: 'qa_write', arguments: '{}' } }] }
+      : { content: 'Done.' };
+    return { ok: true, body: (async function* () { yield Buffer.from('data: ' + JSON.stringify({ choices: [{ delta, finish_reason: asked === 1 ? 'tool_calls' : 'stop' }] }) + '\n\n'); })() };
+  };
+  const base = makeFrontDeps(dir, fetch, {
+    isDeleted: async () => frontDeleted,
+    tools: [{ type: 'function', function: { name: 'qa_write', description: 'QA write', parameters: { type: 'object', properties: {} } } }],
+    executeToolCall: async () => { toolRan += 1; return 'ran'; },
+  });
+  const ws = {
+    userId: 'synthetic-user',
+    dir,
+    assetDir: () => '/synthetic-only',
+    transcripts: {
+      read: async () => ({ history: [{ role: 'user', content: 'Write it.' }], revision: 'r1', exists: true }),
+      appendIfLast: async () => 'deleted',
+      deleteChat: async () => {},
+      isDeleted: async () => frontDeleted,
+    },
+  };
+  const { handleChat } = createChatHandler({
+    ...base,
+    createToolExchange: require('./tool-exchange.cjs').createToolExchange,
+    currentWorkspace: () => ws,
+    requestScope: { getStore: () => ({ workspace: { userId: 'synthetic-user' }, authn: { user: { id: 'synthetic-user' } } }) },
+    isWriteTool: () => true,
+    toolPolicy: { mode: () => 'ask' },
+    openApproval: async ({ onCard }) => { onCard?.(true); return true; },
+    awaitApproval: ({ abortSignal }) => new Promise((resolve) => {
+      resolveApproval = resolve;
+      abortSignal?.addEventListener('abort', () => resolve('aborted'), { once: true });
+      // Client disconnects while approval card is open.
+      setImmediate(() => res.emit('close'));
+    }),
+  });
+  let cardWaited = false;
+  res.once('noevia:card-wait', () => {
+    cardWaited = true;
+    // Delete on front right before approval arrives (well before any 1s/2s watch tick).
+    frontDeleted = true;
+    resolveApproval('approve');
+  });
+  await handleChat({}, res, { projectId: 'fixture-project', chatId: 'qa-chat-2977', message: 'Write it.', history: [] }, { user: { id: 'synthetic-user' } });
+  assert.equal(cardWaited, true, 'approval card entered post-disconnect wait');
+  assert.equal(toolRan, 0, 'write tool must never run for a chat deleted while approval card was open');
+  assert.equal(asked, 1);
+});
+
+test('M2: slow stopIfDeleted resolving true after res.end() never calls res.destroy()', { timeout: 40000 }, async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'noevia-deleted-m2-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const res = makeRes();
+  let destroyCalls = 0;
+  res.destroy = () => { destroyCalls += 1; res.destroyed = true; res.emit('close'); };
+  let streamStarted = false, watchStarted = false, releaseSlow;
+  const slow = new Promise((r) => { releaseSlow = r; });
+  t.after(() => releaseSlow?.());
+  const fetch = async () => ({ ok: true, body: (async function* () {
+    streamStarted = true;
+    // Stream for ~1.15s so the 1s watch tick starts an in-flight delete check, then finish normally.
+    for (let i = 0; i < 24; i++) {
+      await wait(50);
+      yield Buffer.from('data: ' + JSON.stringify({ choices: [{ delta: { content: 'ok ' } }] }) + '\n\n');
+    }
+    yield Buffer.from('data: ' + JSON.stringify({ choices: [{ delta: {}, finish_reason: 'stop' }] }) + '\n\n');
+  })() });
+  const { handleChat } = createChatHandler(makeFrontDeps(dir, fetch, {
+    isDeleted: async () => {
+      if (streamStarted && !watchStarted) {
+        watchStarted = true;
+        await slow;
+        return true;
+      }
+      return false;
+    },
+  }));
+  res.once('finish', () => {
+    // Resolve the slow in-flight check as deleted AFTER res.end() has completed.
+    setTimeout(() => releaseSlow(), 20);
+  });
+  await handleChat({}, res, { projectId: 'fixture-project', chatId: 'qa-chat-2977', message: 'Short turn.', history: [] });
+  await wait(50);
+  assert.equal(watchStarted, true, 'in-flight watch check started before turn finished');
+  assert.equal(res.writableEnded, true);
+  assert.equal(destroyCalls, 0, 'markChatDeleted must never destroy an already-ended response');
+});
+
+test('M3: deletedBeforeHandoff checks auto-created project chatId when body.chatId is omitted', { timeout: 40000 }, async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'noevia-deleted-m3-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const res = makeRes();
+  const events = [];
+  res.write = (line) => { if (typeof line === 'string' && line.startsWith('data: ')) events.push(JSON.parse(line.slice(6))); return true; };
+  let createdId = null, checkedIds = [], asked = 0;
+  const fetch = async () => {
+    asked += 1;
+    return { ok: true, body: (async function* () { yield Buffer.from('data: ' + JSON.stringify({ choices: [{ delta: { content: 'nope' }, finish_reason: 'stop' }] }) + '\n\n'); })() };
+  };
+  const base = makeFrontDeps(dir, fetch, {
+    isDeleted: async (chat) => { checkedIds.push(chat); return true; },
+  });
+  const { handleChat } = createChatHandler({
+    ...base,
+    saveChats: (_pid, list) => { createdId = list?.[0]?.id || null; },
+    nativeHandoff: {
+      requested: () => true,
+      capabilities: () => new Set(['skills', 'once', 'provenance', 'more-tools', 'retrieved-images', 'supervise', 'tool-gate', 'reasoner']),
+      supervising: () => false,
+    },
+  });
+  await handleChat({}, res, { projectId: 'fixture-project', message: 'No chatId.', history: [] });
+  assert.ok(createdId && createdId.startsWith('p-'), `expected auto-created project chatId, got ${createdId}`);
+  assert.ok(checkedIds.includes(createdId), `expected isDeleted to check auto-created chatId ${createdId}, checked: ${JSON.stringify(checkedIds)}`);
+  assert.notEqual(events.at(-1)?.type, 'prepared', 'deleted auto-created chat must not hand off without deleted cap');
+  assert.equal(asked, 0, 'deleted auto-created chat must not ask the model');
+});
+
+test('L1: compactOnly turn deleted during summarizeContext stops without writing context state', { timeout: 40000 }, async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'noevia-deleted-l1-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const res = makeRes();
+  let frontDeleted = false, summarized = 0;
+  const fetch = async () => {
+    summarized += 1;
+    // Chat is deleted while the compaction summary LLM call is in flight.
+    frontDeleted = true;
+    return new Response(JSON.stringify({ choices: [{ message: { content: 'Compact summary.' }, finish_reason: 'stop' }] }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  };
+  const history = [];
+  for (let i = 0; i < 12; i++) {
+    history.push({ role: 'user', content: `Turn ${i}: ` + 'word '.repeat(80) });
+    history.push({ role: 'assistant', content: `Reply ${i}: ` + 'answer '.repeat(80) });
+  }
+  const { handleChat } = createChatHandler(makeFrontDeps(dir, fetch, {
+    isDeleted: async () => frontDeleted,
+  }));
+  await handleChat({}, res, { projectId: 'fixture-project', chatId: 'qa-chat-2977', message: '', history, compactOnly: true });
+  assert.ok(summarized >= 1, 'summarizeContext ran');
+  assert.equal(res.destroyed, true, 'compactOnly turn must stop when chat is deleted mid-summarization');
+  const chatContextFile = path.join(dir, 'context-' + require('node:crypto').createHash('sha256').update(JSON.stringify('qa-chat-2977')).digest('hex') + '.json');
+  assert.equal(fs.existsSync(chatContextFile), false, 'no chat context state file may be written for a deleted chat');
+  assert.deepEqual(require('./chat-context.cjs').read(dir, 'qa-chat-2977'), {});
+  const withSummary = fs.readdirSync(dir, { recursive: true, withFileTypes: true })
+    .filter((e) => e.isFile() && fs.readFileSync(path.join(e.parentPath, e.name), 'utf8').includes('Compact summary.'));
+  assert.deepEqual(withSummary, [], 'summary text must never be persisted for a deleted chat');
+});
