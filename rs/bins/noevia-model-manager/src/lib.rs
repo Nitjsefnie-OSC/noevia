@@ -90,6 +90,7 @@ mod startup;
 #[cfg(feature = "native-token-test")]
 mod token_test;
 pub mod validation;
+pub mod vram_live;
 mod work;
 
 use axum::{
@@ -1808,7 +1809,17 @@ async fn native_placement(state: &StateData, req: Request) -> Response {
     }
     let machine = async {
         let response = state.host.as_ref()?.lock().await.response();
-        placement::Machine::of(&response, std::path::Path::new(placement::DRM_ROOT))
+        let live_path = vram_live::configured_path();
+        tokio::task::spawn_blocking(move || {
+            placement::Machine::of_with_live(
+                &response,
+                std::path::Path::new(placement::DRM_ROOT),
+                Some(live_path.as_path()),
+            )
+        })
+        .await
+        .ok()
+        .flatten()
     };
     if path == "/api/v1/hardware" {
         return match machine.await {

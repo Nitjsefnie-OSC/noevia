@@ -335,9 +335,21 @@ pub struct Search {
     /// noevia#1318 step 1c: the native search runtime, once this process samples the backends.
     #[cfg(feature = "native-backends")]
     live: std::sync::OnceLock<live::Source>,
+    /// Real hardware card source for truthful VRAM budget and three-verdict fit (`beside` /
+    /// `instead` / `does_not_fit`). Left unset in Python-differential fixtures so their JSON
+    /// stays byte-for-byte identical.
+    #[cfg(feature = "native-download-plan")]
+    host_fit: std::sync::OnceLock<HostFitSource>,
     /// Lib tests: runs before the final parse of every listing.
     #[cfg(test)]
     parse_hook: Mutex<Option<tree::ParseHook>>,
+}
+
+#[cfg(feature = "native-download-plan")]
+pub struct HostFitSource {
+    pub host: Arc<tokio::sync::Mutex<crate::host::HostHistory>>,
+    pub drm: PathBuf,
+    pub vram_live: Option<PathBuf>,
 }
 
 fn client(timeout: Duration, redirects: bool) -> Result<reqwest::Client, &'static str> {
@@ -434,9 +446,33 @@ impl Search {
             headers: Mutex::new(HeaderCache::default()),
             #[cfg(feature = "native-backends")]
             live: std::sync::OnceLock::new(),
+            #[cfg(feature = "native-download-plan")]
+            host_fit: std::sync::OnceLock::new(),
             #[cfg(test)]
             parse_hook: Mutex::new(None),
         })
+    }
+
+    /// Wires real host GPU hardware into search so `budgetGb` and three-verdict fit reflect the
+    /// machine's real cards instead of a stale `GPU_VRAM` fallback.
+    #[cfg(feature = "native-download-plan")]
+    pub fn set_host_fit(&self, source: HostFitSource) {
+        let _ = self.host_fit.set(source);
+    }
+
+    #[cfg(feature = "native-download-plan")]
+    async fn host_fit_budgets(&self) -> Option<crate::placement::SearchFitBudgets> {
+        let src = self.host_fit.get()?;
+        let response = src.host.lock().await.response();
+        let drm = src.drm.clone();
+        let live = src.vram_live.clone();
+        tokio::task::spawn_blocking(move || {
+            crate::placement::Machine::of_with_live(&response, &drm, live.as_deref())
+                .and_then(|m| m.search_fit_budgets())
+        })
+        .await
+        .ok()
+        .flatten()
     }
 
     /// `GET /api/v1/search?...` (`query` is the raw query string).
@@ -626,7 +662,18 @@ impl Search {
             Err(SearchError::Stop(stop)) => return Err(stop),
         };
         let runtime = self.search_runtime().await?;
-        // `budget_gb = max(1.0, (budget * 1.073 - 2.5)) if budget else 1e6`.
+        #[cfg(feature = "native-download-plan")]
+        let host_budgets = self.host_fit_budgets().await;
+        // Real hardware cards win over a stale `GPU_VRAM` declaration when available.
+        #[cfg(feature = "native-download-plan")]
+        let budget_gb = if let Some(ref fb) = host_budgets {
+            fb.instead_decimal_gb()
+        } else if runtime.budget != 0.0 {
+            f64::max(1.0, runtime.budget * 1.073 - 2.5)
+        } else {
+            1e6
+        };
+        #[cfg(not(feature = "native-download-plan"))]
         let budget_gb = if runtime.budget != 0.0 {
             f64::max(1.0, runtime.budget * 1.073 - 2.5)
         } else {
@@ -715,6 +762,11 @@ impl Search {
         let mut out = String::with_capacity(4096);
         out.push_str("{\"budgetGb\":");
         float(&mut out, py::round_to(budget_gb, 1))?;
+        #[cfg(feature = "native-download-plan")]
+        if let Some(ref fb) = host_budgets {
+            out.push_str(",\"fitBudgets\":");
+            write_fit_budgets(&mut out, fb)?;
+        }
         out.push_str(",\"hubUrl\":");
         out.push_str(&json_string(&discover::hub_url(query, &p.owner)));
         out.push_str(&format!(
@@ -738,6 +790,9 @@ impl Search {
             }
             let avatar = avatars.get(&r.owner).map_or("", String::as_str);
             let downloaded = runtime.downloaded.get(&r.id).map_or("[]", |raw| raw.get());
+            #[cfg(feature = "native-download-plan")]
+            write_judged(&mut out, r, avatar, downloaded, host_budgets.as_ref())?;
+            #[cfg(not(feature = "native-download-plan"))]
             write_judged(&mut out, r, avatar, downloaded)?;
         }
         out.push_str("]}");
@@ -1615,7 +1670,37 @@ fn strings(out: &mut String, items: &[String]) {
     out.push(']');
 }
 
-fn write_option(out: &mut String, o: &Opt) -> Result<(), Stop> {
+#[cfg(feature = "native-download-plan")]
+fn write_fit_budgets(
+    out: &mut String,
+    fb: &crate::placement::SearchFitBudgets,
+) -> Result<(), Stop> {
+    out.push_str("{\"besideGb\":");
+    optional_float(out, fb.beside_gb.map(|v| py::round_to(v, 1)))?;
+    out.push_str(",\"insteadGb\":");
+    float(out, py::round_to(fb.instead_gb, 1))?;
+    out.push_str(",\"totalVramGb\":");
+    float(out, py::round_to(fb.total_vram_gb, 1))?;
+    out.push_str(",\"usedVramGb\":");
+    optional_float(out, fb.used_vram_gb.map(|v| py::round_to(v, 1)))?;
+    out.push_str(",\"freeVramGb\":");
+    optional_float(out, fb.free_vram_gb.map(|v| py::round_to(v, 1)))?;
+    out.push_str(",\"cardFloorGb\":");
+    float(out, py::round_to(fb.card_floor_gb, 1))?;
+    out.push_str(",\"readAt\":");
+    match fb.read_at.as_deref() {
+        Some(ts) => out.push_str(&json_string(ts)),
+        None => out.push_str("null"),
+    }
+    out.push('}');
+    Ok(())
+}
+
+fn write_option(
+    out: &mut String,
+    o: &Opt,
+    #[cfg(feature = "native-download-plan")] budgets: Option<&crate::placement::SearchFitBudgets>,
+) -> Result<(), Stop> {
     out.push_str(&format!(
         "{{\"path\":{},\"bytes\":{},\"shards\":{},\"gb\":",
         json_string(&o.path),
@@ -1629,14 +1714,30 @@ fn write_option(out: &mut String, o: &Opt) -> Result<(), Stop> {
     optional_float(out, o.params)?;
     out.push_str(",\"activeParams\":");
     optional_float(out, o.active)?;
-    out.push_str(&format!(",\"fits\":{},\"reasons\":", o.fits));
+    out.push_str(&format!(",\"fits\":{},", o.fits));
+    #[cfg(feature = "native-download-plan")]
+    if let Some(fb) = budgets {
+        out.push_str("\"fitVerdict\":");
+        match fb.verdict_bytes(o.bytes) {
+            Some(v) => out.push_str(&json_string(v)),
+            None => out.push_str("null"),
+        }
+        out.push(',');
+    }
+    out.push_str("\"reasons\":");
     strings(out, &o.reasons);
     out.push('}');
     Ok(())
 }
 
 /// One result: `{**judged, "avatar": ..., "downloaded": ...}`.
-fn write_judged(out: &mut String, r: &Judged, avatar: &str, downloaded: &str) -> Result<(), Stop> {
+fn write_judged(
+    out: &mut String,
+    r: &Judged,
+    avatar: &str,
+    downloaded: &str,
+    #[cfg(feature = "native-download-plan")] budgets: Option<&crate::placement::SearchFitBudgets>,
+) -> Result<(), Stop> {
     out.push_str(&format!(
         "{{\"id\":{},\"owner\":{},\"downloads\":{},\"likes\":{},\"lastModified\":{},\"ageDays\":{},\"license\":{},\"tags\":",
         json_string(&r.id),
@@ -1660,11 +1761,19 @@ fn write_judged(out: &mut String, r: &Judged, avatar: &str, downloaded: &str) ->
         if i > 0 {
             out.push(',');
         }
+        #[cfg(feature = "native-download-plan")]
+        write_option(out, o, budgets)?;
+        #[cfg(not(feature = "native-download-plan"))]
         write_option(out, o)?;
     }
     out.push_str("],\"best\":");
     match &r.best {
-        Some(best) => write_option(out, best)?,
+        Some(best) => {
+            #[cfg(feature = "native-download-plan")]
+            write_option(out, best, budgets)?;
+            #[cfg(not(feature = "native-download-plan"))]
+            write_option(out, best)?;
+        }
         None => out.push_str("null"),
     }
     out.push_str(&format!(",\"suitable\":{},\"reasons\":", r.suitable));
@@ -1673,6 +1782,15 @@ fn write_judged(out: &mut String, r: &Judged, avatar: &str, downloaded: &str) ->
     float(out, r.score)?;
     out.push_str(",\"popularity\":");
     float(out, r.popularity)?;
+    #[cfg(feature = "native-download-plan")]
+    if let Some(fb) = budgets {
+        let smallest = fb.smallest_verdict_bytes(r.options.iter().map(|o| o.bytes));
+        out.push_str(",\"smallestFitVerdict\":");
+        match smallest {
+            Some(v) => out.push_str(&json_string(v)),
+            None => out.push_str("null"),
+        }
+    }
     out.push_str(&format!(
         ",\"avatar\":{},\"downloaded\":{downloaded}}}",
         json_string(avatar)
@@ -2023,5 +2141,106 @@ fn write_group(out: &mut String, g: &Group, live: &Live, with_summary: bool) {
 
 #[cfg(test)]
 mod bounds;
+#[cfg(all(test, feature = "native-download-plan"))]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod host_fit_serialization_tests {
+    use super::*;
+    use crate::placement::SearchFitBudgets;
+
+    fn sample_judged() -> Judged {
+        let opt_small = Opt {
+            path: "small-Q4_K_M.gguf".into(),
+            bytes: 400_000_000,
+            shards: 1,
+            gb: 0.4,
+            quant: Some("Q4_K_M".into()),
+            params: Some(0.6),
+            active: None,
+            fits: true,
+            reasons: Vec::new(),
+        };
+        let opt_med = Opt {
+            path: "med-Q4_K_M.gguf".into(),
+            bytes: 16_000_000_000,
+            shards: 1,
+            gb: 16.0,
+            quant: Some("Q4_K_M".into()),
+            params: Some(27.0),
+            active: None,
+            fits: true,
+            reasons: Vec::new(),
+        };
+        let opt_unknown = Opt {
+            path: "unknown-Q4_K_M.gguf".into(),
+            bytes: 0,
+            shards: 1,
+            gb: 0.0,
+            quant: Some("Q4_K_M".into()),
+            params: None,
+            active: None,
+            fits: false,
+            reasons: Vec::new(),
+        };
+        Judged {
+            id: "org/model".into(),
+            owner: "org".into(),
+            downloads: 100,
+            likes: 10,
+            last_modified: "2026-12-27T00:00:00Z".into(),
+            age_days: 1,
+            license: Some("apache-2.0".into()),
+            tags: vec!["gguf".into()],
+            params: Some(0.6),
+            active: None,
+            moe: false,
+            vision: false,
+            trusted: true,
+            options: vec![opt_med.clone(), opt_small.clone(), opt_unknown],
+            best: Some(opt_small),
+            suitable: true,
+            reasons: Vec::new(),
+            score: 1.0,
+            popularity: 1.0,
+        }
+    }
+
+    #[test]
+    fn write_judged_and_fit_budgets_emit_valid_three_verdict_json() {
+        let fb = SearchFitBudgets {
+            beside_gb: Some(0.5),
+            instead_gb: 28.8,
+            total_vram_gb: 31.8,
+            used_vram_gb: Some(28.3),
+            free_vram_gb: Some(3.5),
+            card_floor_gb: 1.5,
+            read_at: Some("2026-12-27T21:35:00Z".into()),
+        };
+        let mut fb_json = String::new();
+        write_fit_budgets(&mut fb_json, &fb).unwrap();
+        let fb_val: serde_json::Value = serde_json::from_str(&fb_json).unwrap();
+        assert_eq!(fb_val["besideGb"], 0.5);
+        assert_eq!(fb_val["insteadGb"], 28.8);
+        assert_eq!(fb_val["totalVramGb"], 31.8);
+        assert_eq!(fb_val["readAt"], "2026-12-27T21:35:00Z");
+
+        let r = sample_judged();
+        let mut out = String::new();
+        write_judged(&mut out, &r, "", "[]", Some(&fb)).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(v["options"][0]["fitVerdict"], "instead");
+        assert_eq!(v["options"][1]["fitVerdict"], "beside");
+        assert!(v["options"][2]["fitVerdict"].is_null());
+        assert_eq!(v["best"]["fitVerdict"], "beside");
+        assert_eq!(v["smallestFitVerdict"], "beside");
+
+        // When host budgets are None (Python-differential path), additive fields are omitted.
+        let mut legacy = String::new();
+        write_judged(&mut legacy, &r, "", "[]", None).unwrap();
+        let lv: serde_json::Value = serde_json::from_str(&legacy).unwrap();
+        assert!(lv.get("smallestFitVerdict").is_none());
+        assert!(lv["options"][0].get("fitVerdict").is_none());
+    }
+}
+
 #[cfg(test)]
 mod tests;
