@@ -38,6 +38,10 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::hits::Hit;
+use crate::hybrid::{
+    fuse_rrf, query_terms, score_lexical, DenseHit, Doc, MAX_LEXICAL_SCAN_BYTES,
+    MAX_LEXICAL_SCAN_ROWS,
+};
 
 /// `MIN_SCORE` (`rag.cjs:104`).
 pub const MIN_SCORE: f64 = 0.3;
@@ -240,7 +244,7 @@ fn js_round(x: f64) -> f64 {
 }
 
 /// `Math.round(score * 1000) / 1000` (image scores can be negative: `RAG_IMAGE_MIN_SCORE` reaches -1).
-fn round3(score: f64) -> f64 {
+pub(crate) fn round3(score: f64) -> f64 {
     js_round(score * 1000.0) / 1000.0
 }
 
@@ -319,6 +323,184 @@ pub fn search(
     versions: &Versions,
 ) -> Result<Vec<Hit>, Fault> {
     search_cut(conn, target, query, pool, versions, VersionCut::AfterLimit)
+}
+
+/// One dense row with chunk id for hybrid fusion: id, file, body, version, cosine score.
+type DenseRow = (i64, String, String, Option<String>, f64);
+
+fn dense_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<DenseRow> {
+    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+}
+
+/// Dense candidates for hybrid fusion (`score >= MIN_SCORE`, `ORDER BY score DESC, c.id ASC`,
+/// up to `pool × 4` current-version rows).
+fn dense_text_hits(
+    conn: &Connection,
+    slot: &Slot,
+    query: &[f32],
+    pool: usize,
+    versions: &Versions,
+    cut: VersionCut,
+) -> Result<Vec<DenseHit>, Fault> {
+    let cols = columns(conn)?;
+    let has = |c: &str| cols.iter().any(|n| n == c);
+    let version = if has("version") { "c.version" } else { "NULL" };
+    let kind = if has("kind") { "c.kind" } else { "NULL" };
+    let current = match cut {
+        VersionCut::AfterLimit => String::new(),
+        VersionCut::InSql => CURRENT_SQL.replace("c.version", version),
+    };
+    let sql = format!(
+        "SELECT c.id, c.file, c.body, {version}, 1.0 - vec_distance_cosine(v.embedding, ?1) AS score
+         FROM {}
+         WHERE 1.0 - vec_distance_cosine(v.embedding, ?1) >= ?2 AND COALESCE({kind}, 'text') = 'text'{current}
+         ORDER BY score DESC, c.id ASC
+         LIMIT ?3",
+        join_sql(slot)
+    );
+    let limit = i64::try_from(pool.saturating_mul(4)).unwrap_or(i64::MAX);
+    let mut stmt = conn.prepare(&sql).map_err(|_| Fault::Query)?;
+    let blob = f32_blob(query);
+    let rows: Vec<DenseRow> = match cut {
+        VersionCut::AfterLimit => stmt
+            .query_map(rusqlite::params![blob, MIN_SCORE, limit], dense_row)
+            .map_err(|_| Fault::Query)?
+            .collect::<Result<_, _>>(),
+        VersionCut::InSql => stmt
+            .query_map(
+                rusqlite::params![blob, MIN_SCORE, limit, versions_json(versions)],
+                dense_row,
+            )
+            .map_err(|_| Fault::Query)?
+            .collect::<Result<_, _>>(),
+    }
+    .map_err(|_| Fault::Query)?;
+    let mut hits = Vec::new();
+    for (id, file, body, version, score) in rows {
+        if is_current(versions, &file, version.as_deref()) {
+            hits.push(DenseHit {
+                id,
+                file,
+                body,
+                score,
+            });
+        }
+    }
+    Ok(hits)
+}
+
+/// Bounded, read-only scan of live current-version text chunks belonging to the active slot for
+/// lexical BM25 scoring. Strictly excludes non-text rows, direct-inject small-file rows,
+/// stale-version chunks, pending-delete files, and rows outside the active `vec_meta` slot.
+fn lexical_scan_docs(
+    conn: &Connection,
+    slot: &Slot,
+    versions: &Versions,
+) -> Result<Vec<(i64, String, String)>, Fault> {
+    let cols = columns(conn)?;
+    let has = |c: &str| cols.iter().any(|n| n == c);
+    let version = if has("version") { "c.version" } else { "NULL" };
+    let kind = if has("kind") { "c.kind" } else { "NULL" };
+    let direct = if has("direct") { "c.direct" } else { "NULL" };
+    let current = CURRENT_SQL
+        .replace("c.version", version)
+        .replace("?4", "?1");
+    let sql = match &slot.map {
+        Some(map) => format!(
+            "SELECT c.id, c.file, c.body, {version}
+             FROM chunks c
+             JOIN {map} m ON m.chunk_id = c.id AND m.content_hash = c.content_hash
+             WHERE COALESCE({kind}, 'text') = 'text' AND COALESCE({direct}, 0) = 0{current}
+             ORDER BY c.id ASC
+             LIMIT ?2"
+        ),
+        None => format!(
+            "SELECT c.id, c.file, c.body, {version}
+             FROM chunks c
+             WHERE COALESCE({kind}, 'text') = 'text' AND COALESCE({direct}, 0) = 0
+               AND c.id IN (SELECT chunk_id FROM {}){current}
+             ORDER BY c.id ASC
+             LIMIT ?2",
+            slot.table
+        ),
+    };
+    let row_cap = i64::try_from(MAX_LEXICAL_SCAN_ROWS).unwrap_or(i64::MAX);
+    let mut stmt = conn.prepare(&sql).map_err(|_| Fault::Query)?;
+    let mut rows = stmt
+        .query(rusqlite::params![versions_json(versions), row_cap])
+        .map_err(|_| Fault::Query)?;
+    let mut out = Vec::new();
+    let mut scanned_bytes: usize = 0;
+    while let Some(row) = rows.next().map_err(|_| Fault::Query)? {
+        let id: i64 = row.get(0).map_err(|_| Fault::Query)?;
+        let file: String = row.get(1).map_err(|_| Fault::Query)?;
+        let body: String = row.get(2).map_err(|_| Fault::Query)?;
+        let ver: Option<String> = row.get(3).map_err(|_| Fault::Query)?;
+        if !is_current(versions, &file, ver.as_deref()) {
+            continue;
+        }
+        let next_bytes = scanned_bytes.saturating_add(body.len());
+        if next_bytes > MAX_LEXICAL_SCAN_BYTES {
+            break;
+        }
+        scanned_bytes = next_bytes;
+        out.push((id, file, body));
+    }
+    Ok(out)
+}
+
+/// Hybrid lexical + dense text hits fused via RRF (`k = 60`), returning up to `pool` hits.
+fn text_hits_hybrid(
+    conn: &Connection,
+    slot: &Slot,
+    query_text: &str,
+    query: &[f32],
+    pool: usize,
+    versions: &Versions,
+    cut: VersionCut,
+) -> Result<Vec<Hit>, Fault> {
+    let dense = dense_text_hits(conn, slot, query, pool, versions, cut)?;
+    let lexical = if query_terms(query_text).is_empty() {
+        Vec::new()
+    } else {
+        let raw_docs = lexical_scan_docs(conn, slot, versions)?;
+        let docs: Vec<Doc<'_>> = raw_docs
+            .iter()
+            .map(|(id, file, body)| Doc {
+                id: *id,
+                file: file.as_str(),
+                body: body.as_str(),
+            })
+            .collect();
+        score_lexical(query_text, &docs, pool.saturating_mul(4))
+    };
+    Ok(fuse_rrf(&dense, &lexical, pool))
+}
+
+/// [`search_cut`] with optional hybrid lexical+vector scoring (`RAG_HYBRID_LEXICAL`).
+/// When `hybrid` is `false` (the default), delegates directly to [`search_cut`] with zero extra
+/// SQL queries and exact parity.
+#[allow(clippy::too_many_arguments)]
+pub fn search_hybrid(
+    conn: &Connection,
+    target: Target,
+    query_text: &str,
+    query: &[f32],
+    pool: usize,
+    versions: &Versions,
+    cut: VersionCut,
+    hybrid: bool,
+) -> Result<Vec<Hit>, Fault> {
+    if !hybrid {
+        return search_cut(conn, target, query, pool, versions, cut);
+    }
+    let Some(slot) = find_slot(conn, target)? else {
+        return Ok(Vec::new());
+    };
+    if query.len() != slot.dim {
+        return Ok(Vec::new());
+    }
+    text_hits_hybrid(conn, &slot, query_text, query, pool, versions, cut)
 }
 
 /// [`search`] with the version filter where `cut` says (noevia#2518).
@@ -605,6 +787,39 @@ pub fn search_with_images(
         settings,
         VersionCut::AfterLimit,
     )
+}
+
+/// [`search_with_images_cut`] with optional hybrid lexical+vector scoring for the text half
+/// (`RAG_HYBRID_LEXICAL`). When `hybrid` is `false` (the default), delegates directly to
+/// [`search_with_images_cut`] with zero extra SQL queries and exact parity.
+#[allow(clippy::too_many_arguments)]
+pub fn search_with_images_hybrid(
+    conn: &Connection,
+    target: Target,
+    query_text: &str,
+    query: &[f32],
+    pool: usize,
+    versions: &Versions,
+    settings: ImageSettings,
+    cut: VersionCut,
+    hybrid: bool,
+) -> Result<WithImages, Fault> {
+    if !hybrid {
+        return search_with_images_cut(conn, target, query, pool, versions, settings, cut);
+    }
+    let Some(slot) = find_slot(conn, target)? else {
+        return Ok(WithImages::default());
+    };
+    if query.len() != slot.dim {
+        return Ok(WithImages::default());
+    }
+    let text = text_hits_hybrid(conn, &slot, query_text, query, pool, versions, cut)?;
+    let (images, indexed) = image_hits(conn, &slot, query, settings)?;
+    Ok(WithImages {
+        text,
+        images,
+        indexed,
+    })
 }
 
 /// [`search_with_images`] with the text half's version filter where `cut` says (noevia#2518);
