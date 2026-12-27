@@ -296,7 +296,7 @@ class EndToEnd(Scratch):
         self.assertEqual(code, 2, inbox)
         self.assertIn("INCOMPLETE: a run made no progress (exit 124)", inbox)
         self.assertIn("build timed out after 1s", inbox)
-        self.assertNotIn("build-fail", inbox.split("INCOMPLETE")[0])
+        self.assertIn("0 build-fail, 3 not run", inbox)
 
     def test_stale_done_file_is_removed_before_run(self):
         write(
