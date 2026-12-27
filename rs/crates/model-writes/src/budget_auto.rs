@@ -238,8 +238,8 @@ pub struct Choice {
     pub mode: &'static str,
 }
 
-/// The figure to enforce. `saved` is the row's `budgetGib` and `row_auto` whether the row says
-/// `"mode":"auto"`. `None` for [`Switch::Off`] (and for shadow nothing changes: the caller keeps
+/// The figure to enforce. `saved` is the last readable row's `budgetGib` and `row_auto` whether it
+/// says `"mode":"auto"`. `None` for [`Switch::Off`] (and for shadow nothing changes: the caller keeps
 /// today's figure, see [`today`]).
 pub fn choose(
     switch: Switch,

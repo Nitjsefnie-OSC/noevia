@@ -128,7 +128,11 @@ test('UI primitives and high-impact surfaces use the shared motion foundation', 
 
   const chat = read('surfaces/Chat.tsx');
   assert.match(chat, /nv-msg-in/);
-  assert.match(chat, /nv-streaming-prose/);
+  // The answer's text is a part of its own, shared with the Diary; both really use it.
+  assert.match(read('components/ReplyProse.tsx'), /nv-streaming-prose/);
+  assert.match(chat, /import \{ ReplyProse \} from '\.\.\/components\/ReplyProse';/);
+  assert.match(chat, /<ReplyProse text=/);
+  assert.match(read('surfaces/DiaryTalk.tsx'), /<ReplyProse text=\{turn\.answer\} live=\{running\}/);
   assert.match(chat, /nv-caret/);
   assert.doesNotMatch(chat, /animate-message-in/);
 });

@@ -130,10 +130,52 @@ COPY --from=front /out/ /tmp/qualified-front/
 # WEB_QUALIFY_TESTS=0 (CI only, deploy/tools/build-web-release.sh) leaves the two test runs below to the sharded CI jobs that run
 # the same files in this same node image (deploy/tools/web-qualification.sh); every other build runs them here.
 ARG WEB_QUALIFY_TESTS=1
-RUN set -e; set -a; . ./release-refs; set +a; export STAMP_VERSION="$NOEVIA_SHA" DAV_PARSE_WASM_REQUIRED=1; \
+ARG WEB_CLIENT_TEST_CONCURRENCY=4
+RUN set -e; set -a; . ./release-refs; set +a; export STAMP_VERSION="$NOEVIA_SHA" DAV_PARSE_WASM_REQUIRED=1 WEB_CLIENT_TEST_CONCURRENCY; \
     if [ "$WEB_QUALIFY_TESTS" != 0 ]; then \
-    node --test --test-concurrency=1 --test-timeout=120000 tests/client/*.test.cjs tests/server/*.test.cjs && \
-    node --test --test-concurrency=1 tests/server/code-actions-performance.qualification.cjs; fi && npm run build && \
+      node -e 'const fs=require("fs"),path=require("path"),{spawnSync}=require("child_process"),{pathToFileURL}=require("url");\
+const ccRaw=process.env.WEB_CLIENT_TEST_CONCURRENCY||"4";\
+if(!/^[1-9][0-9]*$/.test(ccRaw)){console.error("invalid WEB_CLIENT_TEST_CONCURRENCY="+ccRaw);process.exit(1);}\
+const clientConcurrency=Number(ccRaw);\
+const rep="/tmp/noevia-count-reporter.mjs",sum="/tmp/noevia-test-summary.json";\
+fs.writeFileSync(rep,"export default async function*(src){const files=new Set();let c=null;\
+for await(const e of src){const f=e.data&&e.data.file;if(f&&(e.type===\"test:summary\"||(e.type===\"test:pass\"&&e.data.name===f)))files.add(f);\
+if(e.type===\"test:summary\"&&!f&&e.data&&e.data.counts)c=e.data.counts;}\
+yield JSON.stringify({files:[...files].sort(),counts:c})+\"\\n\";}\n");\
+const listDir=(d)=>fs.readdirSync(d,{withFileTypes:true}).filter((e)=>e.isFile()&&!e.name.startsWith(".")&&e.name.endsWith(".test.cjs")).map((e)=>path.resolve(d,e.name)).sort();\
+const groups=[\
+{name:"client",files:listDir("tests/client"),concurrency:clientConcurrency,timeout:120000},\
+{name:"server",files:listDir("tests/server"),concurrency:1,timeout:120000},\
+{name:"qualification",files:[path.resolve("tests/server/code-actions-performance.qualification.cjs")],concurrency:1,timeout:null}\
+];\
+const tot={files:0,expected:0,tests:0,passed:0,failed:0,skipped:0,cancelled:0,todo:0,ms:0};\
+const repUrl=pathToFileURL(rep).href;\
+try{for(const g of groups){\
+if(g.files.length===0){console.error("TEST_GROUP "+g.name+" found 0 test files");process.exit(1);}\
+if(fs.existsSync(sum))fs.unlinkSync(sum);\
+const args=["--test","--test-concurrency="+g.concurrency];\
+if(g.timeout!==null)args.push("--test-timeout="+g.timeout);\
+args.push("--test-reporter=tap","--test-reporter-destination=stdout","--test-reporter="+repUrl,"--test-reporter-destination="+sum,...g.files);\
+const t0=Date.now();\
+const r=spawnSync(process.execPath,args,{stdio:"inherit"});\
+const ms=Date.now()-t0;\
+if(r.error){console.error("TEST_GROUP "+g.name+" spawn error:",r.error);process.exit(1);}\
+if(r.status!==0||r.signal){console.error("TEST_GROUP "+g.name+" failed status="+r.status+" signal="+r.signal);process.exit(r.status||1);}\
+const data=JSON.parse(fs.readFileSync(sum,"utf8"));\
+const ran=new Set(data.files.map((f)=>path.resolve(f)));\
+const exp=new Set(g.files);\
+const missing=[...exp].filter((f)=>!ran.has(f));\
+const extra=[...ran].filter((f)=>!exp.has(f));\
+if(missing.length||extra.length){console.error("TEST_GROUP "+g.name+" file count mismatch expected="+exp.size+" ran="+ran.size+" missing="+missing.join(",")+" extra="+extra.join(","));process.exit(1);}\
+const c=data.counts;\
+if(!c||typeof c.tests!=="number"||c.tests<=0||c.passed<=0||c.failed!==0||c.cancelled!==0){console.error("TEST_GROUP "+g.name+" invalid counts="+JSON.stringify(c));process.exit(1);}\
+if(g.name==="qualification"&&(c.skipped!==0||c.todo!==0)){console.error("TEST_GROUP qualification must not skip/todo skipped="+c.skipped+" todo="+c.todo);process.exit(1);}\
+console.log("TEST_GROUP "+g.name+" files="+ran.size+"/"+exp.size+" tests="+c.tests+" pass="+c.passed+" fail="+c.failed+" skipped="+c.skipped+" cancelled="+c.cancelled+" todo="+c.todo+" duration_s="+(ms/1000).toFixed(2));\
+tot.files+=ran.size;tot.expected+=exp.size;tot.tests+=c.tests;tot.passed+=c.passed;tot.failed+=c.failed;tot.skipped+=c.skipped;tot.cancelled+=c.cancelled;tot.todo+=c.todo;tot.ms+=ms;\
+}\
+console.log("TEST_TOTAL files="+tot.files+"/"+tot.expected+" tests="+tot.tests+" pass="+tot.passed+" fail="+tot.failed+" skipped="+tot.skipped+" cancelled="+tot.cancelled+" todo="+tot.todo+" duration_s="+(tot.ms/1000).toFixed(2));\
+}finally{for(const f of [rep,sum])if(fs.existsSync(f))fs.unlinkSync(f);}'; \
+    fi && npm run build && \
     node -e 'const fs=require("fs");const f="dist/version.json";const v=JSON.parse(fs.readFileSync(f,"utf8"));if(v.version!==process.env.STAMP_VERSION){console.error("version.json not stamped with "+process.env.STAMP_VERSION);process.exit(1)}fs.writeFileSync(f,JSON.stringify({version:v.version,web:process.env.NOEVIA_WEB_SHA,core:process.env.NOEVIA_CORE_SHA})+"\n")'
 
 # Sanitize source independently of the test stage, which may itself create runtime state.

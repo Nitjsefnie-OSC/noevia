@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Runs the browser QA scripts in qa/ side by side and prints one line per script:
 //   pass <name> <passed> <failed> <seconds>  |  FAIL <name> <passed> <failed> <seconds>  <reason>  |  skipped <name>: <reason>
+// A script that the time limit ended while every check so far had passed is red as well, but its reason says so: CUT OFF, not that something is wrong.
 // By hand and on the build host, start it through qa/run.cjs, which finds the browser and the build; CI sets the environment itself.
 // Every script has a server, a block of ports, a temp folder, a pictures folder and a log (<shots root>/<script>/log.txt) of its own.
 // Every qa/*.cjs is accounted for: it runs, or it is named in scripts/qa-ci/skip.txt with the reason (a script that needs
@@ -91,7 +92,7 @@ if (!fs.existsSync(path.join(process.env.QA_DIST, 'index.html'))) die(`QA_DIST h
 
 // Long ones start first, so none of them is left running by itself at the end (90 seconds and more on the build host, Dec 25, 2026, longest first).
 // A script missing here only starts later.
-const LONG = ['client tests', 'v2-logo-styles', 'v2-overlays-l47', 'v2-themes', 'v2-novie-tab', 'v2-genui-cards', 'v2-soft-fonts', 'v2-phone-send-tap', 'v2-soft-light', 'v2-settings-consolidation', 'v2-sign-ins-give'];
+const LONG = ['client tests', 'v2-settings-visible', 'v2-settings-controls-phone', 'v2-settings-controls-computer', 'v2-logo-styles', 'v2-overlays-l47', 'v2-themes', 'v2-novie-tab', 'v2-genui-cards', 'v2-soft-fonts', 'v2-phone-send-tap', 'v2-soft-light', 'v2-settings-consolidation', 'v2-sign-ins-give'];
 const place = (n) => { const i = LONG.indexOf(n.replace(/\.cjs$/, '')); return i < 0 ? LONG.length : i; };
 toRun.sort((a, b) => place(a) - place(b));
 // The folder is emptied first, so it has to be one of ours (or empty): a wrong path must not cost anybody their files.
@@ -149,13 +150,15 @@ function runScript(name, log = 'log.txt') {
       const failLines = lines.filter((l) => /^\s*(FAIL\b|not ok\b)/.test(l));
       const passed = lines.filter((l) => /^\s*(PASS|ok)\b/.test(l)).length || lines.filter((l) => PASS_LINE.test(l.trim())).length;
       let reason = '';
-      if (timedOut) reason = `timed out after ${Math.round(limit / 1000)}s`;
+      const cut = timedOut && !failLines.length && !code; // one that ended with an error of its own just then was not cut off
+      if (cut) reason = `CUT OFF after ${Math.round(limit / 1000)}s: ${passed ? `${passed === 1 ? 'the one check' : `all ${passed} checks`} until then passed` : 'no check was done yet'}, the rest was not seen`;
+      else if (timedOut) reason = `timed out after ${Math.round(limit / 1000)}s${code ? ` (exit code ${code})` : ''}`;
       else if (signal) reason = `killed by ${signal}`;
       else if (code !== 0) reason = `exit code ${code}`;
       else if (failLines.length) reason = 'exit 0 but printed a FAIL line';
       else if (!passed) reason = 'exit 0 but printed no PASS line (it checked nothing, or uses another output format)';
       if (failLines.length) reason += `; ${failLines[0].trim().slice(0, 200)}`;
-      resolve({ name, ok: !reason, reason, seconds: Math.round((Date.now() - started) / 1000), passed, failed: failLines.length, output });
+      resolve({ name, ok: !reason, cut, reason, seconds: Math.round((Date.now() - started) / 1000), passed, failed: failLines.length, output });
     };
     child.on('error', (e) => { fs.writeSync(out, `\nspawn error: ${e.message}\n`); finish(1, null); });
     child.on('exit', finish);
@@ -168,7 +171,10 @@ async function runWithRetry(name) {
   // such (never hidden); a real failure fails both times and the run is red.
   if (first.ok || AGAIN !== 'once' || DEADLINE_MS - Date.now() < 120000) return first;
   const second = await runScript(name, 'log-2.txt');
-  return second.ok ? { ...second, flaky: first.reason } : { ...second, reason: `${second.reason} (first try: ${first.reason})` };
+  if (second.ok) return { ...second, flaky: first.reason };
+  // Only cut off is what was cut off both times: a real failure at the first try is the result, whatever the second one ran out of.
+  if (second.cut && !first.cut) return { ...first, reason: `${first.reason} (second try: ${second.reason})` };
+  return { ...second, reason: `${second.reason} (first try: ${first.reason})` };
 }
 
 (async () => {
@@ -183,11 +189,12 @@ async function runWithRetry(name) {
       results.set(name, r);
       if (r.ok && process.env.QA_KEEP !== '1') fs.rmSync(path.join(SHOTS_ROOT, name.replace(/\.cjs$/, '').replace(/ /g, '-')), { recursive: true, force: true });
       // Progress as it happens, so a hung run shows where it stopped.
-      console.log(`  done ${name}: ${r.ok ? 'pass' : 'FAIL'} (${r.seconds}s)`);
+      console.log(`  done ${name}: ${r.ok ? 'pass' : r.cut ? 'CUT OFF' : 'FAIL'} (${r.seconds}s)`);
     }
   }));
   if (AGAIN === 'alone') for (const r of [...results.values()].filter((x) => !x.ok)) {
     r.again = await runScript(r.name, 'log-alone.txt');
+    if (!r.again.ok && !r.again.cut) r.cut = false; // alone it really fails
     console.log(`  again, alone ${r.name}: ${r.again.ok ? 'pass' : 'FAIL'} (${r.again.seconds}s)`);
   }
 
@@ -204,11 +211,12 @@ async function runWithRetry(name) {
   const failed = rows.filter((r) => !r.skip && !r.ok);
   const passed = rows.filter((r) => !r.skip && r.ok);
   const flaky = passed.filter((r) => r.flaky).length;
-  const total = `${passed.length} passed${flaky ? ` (${flaky} only on a second try)` : ''}, ${failed.length} failed, ${skipped.length} skipped, ${rows.length} scripts, ${Math.round((Date.now() - began) / 1000)} seconds, ${JOBS} at once`;
+  const cut = failed.filter((r) => r.cut).length;
+  const total = `${passed.length} passed${flaky ? ` (${flaky} only on a second try)` : ''}, ${failed.length} failed${cut ? ` (${cut} of them only cut off)` : ''}, ${skipped.length} skipped, ${rows.length} scripts, ${Math.round((Date.now() - began) / 1000)} seconds, ${JOBS} at once`;
   console.log(`\n${total}`);
   if (process.env.GITHUB_STEP_SUMMARY) {
     const md = [`### Browser QA: ${total}`, '', '| script | result |', '|---|---|',
-      ...rows.map((r) => `| ${r.name} | ${r.skip ? `skipped: ${r.skip}` : r.ok ? `pass (${r.passed} checks${r.flaky ? `; only on the 2nd try, first try: ${r.flaky.replace(/\|/g, '\\|')}` : ''})` : `**FAIL**: ${r.reason.replace(/\|/g, '\\|')}`} |`)].join('\n');
+      ...rows.map((r) => `| ${r.name} | ${r.skip ? `skipped: ${r.skip}` : r.ok ? `pass (${r.passed} checks${r.flaky ? `; only on the 2nd try, first try: ${r.flaky.replace(/\|/g, '\\|')}` : ''})` : `${r.cut ? '' : '**FAIL**: '}${r.reason.replace(/^CUT OFF/, '**CUT OFF**').replace(/\|/g, '\\|')}`} |`)].join('\n');
     fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${md}\n`);
   }
 

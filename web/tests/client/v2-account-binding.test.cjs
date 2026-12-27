@@ -103,7 +103,7 @@ test('signing out removes the Diary day and file drafts and the Space page draft
   });
 });
 
-test('a session that ends (401) clears the device state like signing out, and shows the sign-in screen', async () => {
+test('a session that ends (401) clears the device state, but unsaved Diary words wait in this tab for the same account (#4869); the sign-in screen', async () => {
   const { handler } = world();
   await withDom(server, { handler }, async (d) => {
     await release(d);
@@ -111,7 +111,7 @@ test('a session that ends (401) clears the device state like signing out, and sh
     d.w.sessionStorage.setItem('noevia.v2.diary.draft:u1:2026-11-30', '{"text":"x"}');
     await d.act(async () => { d.w.dispatchEvent(new d.w.Event('noevia:unauthorized')); });
     await d.settle();
-    assert.equal(d.w.sessionStorage.getItem('noevia.v2.diary.draft:u1:2026-11-30'), null);
+    assert.equal(d.w.sessionStorage.getItem('noevia.v2.diary.draft:u1:2026-11-30'), '{"text":"x"}');
     assert.equal(d.w.localStorage.getItem(MARKER), null);
     assert.match(d.text(), /Your session ended/);
   });

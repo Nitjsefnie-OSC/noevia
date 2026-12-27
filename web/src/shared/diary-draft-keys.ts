@@ -9,4 +9,8 @@ export const DIARY_DRAFT_PREFIXES = {
   compose: 'noevia.v2.diary.compose:',
   /** A change to a note, half made, and the words set aside from one (v2/surfaces/DiaryEditor.tsx). */
   noteEdit: 'noevia.v2.diary.noteedit:',
+  /** What stands in the box of a day's conversation (v2/data/diary-talk.ts). */
+  talk: 'noevia.v2.diary.talk:',
+  /** Messages of a day's conversation that the file doesn't have yet, as far as this tab knows (v2/data/diary-talk.ts). */
+  outbox: 'noevia.v2.diary.outbox:',
 } as const;

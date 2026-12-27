@@ -2,13 +2,17 @@
 // What Settings > Appearance, Layout and Mods promise is seen on the page. 1. Transparency and True black, measured on Chat, Agents, Code and Settings in all ten themes,
 // dark and light: the colours of the bars and the menu, how many pixels differ, and that nothing moves. 2. Every control is pressed and the pages are compared before and
 // after. Chromium and WebKit (QA_ENGINES). Synthetic data.
-//   npm run build && QA_SHOTS=<dir> QA_PART=measure|controls QA_ENGINES="chromium webkit" node qa/v2-settings-visible.cjs
+// Three scripts, so that the runner finishes each of them: this one measures (1); v2-settings-controls-phone and v2-settings-controls-computer press the controls (2), with the
+// code below. Together they are the whole of it (tests/client/qa-side-by-side.test.cjs).
+//   npm run build && QA_SHOTS=<dir> QA_ENGINES="chromium webkit" node qa/v2-settings-visible.cjs        QA_PART="measure controls floats"  QA_SIZE=phone|computer  QA_AT_ONCE=3
 'use strict';
 const path = require('node:path'); const fs = require('node:fs'); const { spawn } = require('node:child_process');
 const { takePort } = require('./ports.cjs');
 const pw = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const DIST = path.resolve(process.env.QA_DIST || path.join(__dirname, '..', 'dist')); const PORT = takePort(); const BASE = `http://127.0.0.1:${PORT}`; const SHOTS = process.env.QA_SHOTS || '';
-const PARTS = (process.env.QA_PART || 'measure controls').split(' ');
+const PARTS = (process.env.QA_PART || 'measure').split(' ');
+/** Runs the jobs, a few at a time: each has a browser context of its own. */
+const sideBySide = async (jobs, atOnce = Math.max(1, Math.floor(Number(process.env.QA_AT_ONCE)) || 3)) => { const left = [...jobs]; await Promise.all(Array.from({ length: atOnce }, async () => { while (left.length) await left.shift()(); })); };
 let failed = 0; const check = (ok, m) => { if (!ok) failed++; console.log(`${ok ? 'PASS' : 'FAIL'}: ${m}`); };
 const THEMES = process.env.QA_THEMES?.split(' ') ?? ['burgundy', 'cobalt', 'terracotta', 'pine', 'slate', 'violet', 'espresso', 'rose', 'graphite', 'matcha'];
 const PAGES = [['chat', '#/chat/qa-c1'], ['agents', '#/agents'], ['code', '#/code'], ['settings', '#/settings/appearance']];
@@ -52,7 +56,7 @@ const FILL = ['The harbour was quiet when the last boat came in.', 'Seven lanter
     for (const engine of (process.env.QA_ENGINES || 'chromium').split(' ')) {
       // Another browser may come from a Playwright of its own (QA_OTHER_MODULE), with its own libraries (QA_OTHER_LIBS).
       const browser = engine === 'chromium' ? chromium : await require(process.env.QA_OTHER_MODULE || process.env.PLAYWRIGHT_MODULE || 'playwright')[engine].launch(process.env.QA_OTHER_LIBS ? { env: { ...process.env, LD_LIBRARY_PATH: process.env.QA_OTHER_LIBS } } : {});
-      if (PARTS.includes('measure')) for (const mode of (process.env.QA_MODES || 'dark light').split(' ')) for (const theme of THEMES) {
+      if (PARTS.includes('measure')) await sideBySide((process.env.QA_MODES || 'dark light').split(' ').flatMap((mode) => THEMES.map((theme) => async () => {
         const got = {}; const pic = {};
         for (const [name, look1] of [...(mode === 'dark' ? [['black', { trueBlack: true, glass: 'off' }], ['black-little', { trueBlack: true, glass: 'little' }], ['black-more', { trueBlack: true, glass: 'more' }]] : []), ['off', { trueBlack: false, glass: 'off' }], ['little', { trueBlack: false, glass: 'little' }], ['more', { trueBlack: false, glass: 'more' }]]) {
           const ctx = await context(browser, true, mode, { appearance: { preset: theme, ...look1 } }); const p = await ctx.newPage(); p.on('pageerror', (e) => check(false, `${engine} ${theme}: page error ${e.message}`));
@@ -77,7 +81,7 @@ const FILL = ['The harbour was quiet when the last boat came in.', 'Seven lanter
         if (mode === 'dark') for (const k of ['black-little', 'black-more']) { const inMenu = await share(pic[`${k} menu`], 0.86, 1, 0.65); const [now, was] = await Promise.all([k, 'black'].map((n) => share(pic[`${n} rest`], 0.935, 1))); check(inMenu > 90 && now > 85 && Math.abs(now - was) <= 2, `${at}: ${k}, black stays black where nothing is behind (menu ${inMenu}%, bar ${now}%, with Off ${was}%)`); }
         const [a, b] = [await differs(pic['off menu'], pic['little menu']), await differs(pic['off menu'], pic['more menu'])]; check(a >= 2 && b >= a, `${at}: the menu shows the choice (${a}%, ${b}%)`);
         if (SHOTS && ['burgundy', 'cobalt'].includes(theme)) { fs.mkdirSync(SHOTS, { recursive: true }); for (const [k, v] of Object.entries(pic)) fs.writeFileSync(path.join(SHOTS, `${engine}-${mode}-${theme}-${k.replace(' ', '-')}.png`), v); }
-      }
+      })));
       // What sticks inside a page that runs on beneath the bars keeps clear of them by itself: the box of a new chat above the bottom bar, the Engine's line under the top bar.
       if (PARTS.includes('measure')) {
         const ctx = await context(browser, true, 'dark', { appearance: { preset: 'cobalt', trueBlack: false, glass: 'more' } }); const p = await ctx.newPage(); await p.setViewportSize({ width: 390, height: 470 });
@@ -173,23 +177,23 @@ const FILL = ['The harbour was quiet when the last boat came in.', 'Seven lanter
           check(black(on) && !black(off), `${size}: own accent, then True black off (${on}, ${off})`); await ctx.close();
         }
         const base = {};
-        for (const [what, hash, group, press, store, tried, scheme] of LIST) for (const mode of tried) {
+        await sideBySide(LIST.flatMap(([what, hash, group, press, store, tried, scheme]) => tried.map((mode) => async () => {
           const start = { theme: mode, ...store }; const key = JSON.stringify([mode, store]);
-          if (!base[key]) { const c = await context(browser, phone, mode, start); const p = await c.newPage(); base[key] = await views(p); await c.close(); }
+          base[key] ??= (async () => { const c = await context(browser, phone, mode, start); const p = await c.newPage(); const v = await views(p); await c.close(); return v; })(); const before = await base[key];
           const ctx = await context(browser, phone, scheme ?? mode, start); const p = await ctx.newPage(); const at = `${size} ${mode} ${what}`;
           try {
             await p.goto(`${BASE}/ui-v2.html${hash}`); await p.waitForTimeout(900);
             if (group) { const head = p.locator(`${open(group)} h3 button`); await head.waitFor({ timeout: 15000 }); if ((await head.getAttribute('aria-expanded')) !== 'true') { await head.click(); await p.waitForTimeout(200); } }
             const live = await p.screenshot(); for (const step of [press].flat()) { if (typeof step === 'string') await p.locator(step).first().click({ timeout: 8000 }); else await p.locator(step.fill).first().fill(step.hex); await p.waitForTimeout(150); }
             await p.waitForTimeout(400); const seen = await differs(live, await p.screenshot()); const after = await views(p); const where = [];
-            for (const [n, pic] of Object.entries(after)) { const d = await differs(base[key][n], pic); if (d >= 0.1) where.push(`${n} ${d}%`); }
+            for (const [n, pic] of Object.entries(after)) { const d = await differs(before[n], pic); if (d >= 0.1) where.push(`${n} ${d}%`); }
             check(where.length > 0, `CONTROL ${at}: ${where.join(', ') || 'no page changes'}; on its own page ${seen}%`);
           } catch (e) { check(false, `CONTROL ${at}: ${e.message.split('\n')[0]}`); }
           await ctx.close();
-        }
+        })));
       }
       if (engine !== 'chromium') await browser.close();
     }
   } catch (e) { check(false, e.message.split('\n')[0]); } finally { await chromium.close(); server.kill(); }
-  console.log(failed ? `${failed} check(s) failed` : 'v2-settings-visible: all checks passed'); process.exit(failed ? 1 : 0);
+  console.log(failed ? `${failed} check(s) failed` : `${path.basename(process.argv[1], '.cjs')}: all checks passed`); process.exit(failed ? 1 : 0);
 })();

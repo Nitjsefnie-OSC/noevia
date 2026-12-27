@@ -10,7 +10,7 @@ import pytest
 
 from agent import corpus as fmt
 from agent.config import Config, load_config
-from agent.corpus_store import CorpusStore
+from agent.corpus_store import CorpusStore, StorageUnread
 from agent.journal import Journal
 from agent.util import make_client
 from agent.webdav import clean_etag
@@ -258,10 +258,9 @@ def test_daily_month_reads_run_concurrently_and_keep_order(tmp_path):
     assert serial_s >= 0.9 and concurrent_s < serial_s / 3, (serial_s, concurrent_s)
 
 
-def test_daily_month_read_failure_keeps_partial_policy(tmp_path):
+def test_a_month_that_cannot_be_read_whole_is_a_failure_and_never_a_shorter_month(tmp_path):
     backend = SlowDailyWebDAV(0, 6)
     store = _daily_month(backend, tmp_path, [1, 2, 3, 4])
     backend.fail = "September 3, 2026.md"
-    text = store.read_month_text(2026, 9)
-    assert "Synthetic entry 1" in text and "Synthetic entry 2" in text
-    assert "Synthetic entry 3" not in text and "Synthetic entry 4" not in text
+    with pytest.raises(StorageUnread):
+        store.read_month_text(2026, 9)

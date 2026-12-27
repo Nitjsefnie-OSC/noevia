@@ -99,6 +99,9 @@ def parse_retry_after(value: Optional[str], default: float = DEFAULT_RETRY_AFTER
     return default
 
 
+UNTOLD_GAP_S = 5.0  # how long a file that could not be written is left alone; every try may wait a second
+
+
 class StorageGate:
     def __init__(self, clock=time.monotonic, label: str = "", shared_path=None, key=None):
         self._clock = time.time if shared_path is not None else clock
@@ -108,68 +111,140 @@ class StorageGate:
         self._until = 0.0
         self._kind = ""
         self._last_reset = -RETRY_RESET_MIN_INTERVAL_S
+        self._untold: Optional[tuple] = None  # an answer of the storage the shared file doesn't know of yet
+        self._untold_at = 0.0
 
     @contextmanager
-    def _guard(self):
-        with self._lock:
-            if self._shared_path is None:
-                yield
-                return
-            self._shared_path.parent.mkdir(parents=True, exist_ok=True)
-            from . import tenant_writer
-            db = tenant_writer.connect(self._shared_path, timeout=1)
-            try:
-                db.execute('PRAGMA synchronous=FULL')
-                db.execute('CREATE TABLE IF NOT EXISTS storage_gates (key TEXT PRIMARY KEY, until REAL NOT NULL, kind TEXT NOT NULL, last_reset REAL NOT NULL)')
-                db.execute('BEGIN IMMEDIATE')
-                row = db.execute('SELECT until,kind,last_reset FROM storage_gates WHERE key=?', (self._key,)).fetchone()
-                self._until, self._kind, self._last_reset = row or (0.0, '', -RETRY_RESET_MIN_INTERVAL_S)
-                yield
+    def _shared(self):
+        """The shared row, held for writing (the caller has this gate's lock). Written only if `changed(True)` was said."""
+        self._shared_path.parent.mkdir(parents=True, exist_ok=True)
+        from . import tenant_writer
+        db = tenant_writer.connect(self._shared_path, timeout=1)
+        say = []
+        try:
+            db.execute('PRAGMA synchronous=FULL')
+            db.execute('CREATE TABLE IF NOT EXISTS storage_gates (key TEXT PRIMARY KEY, until REAL NOT NULL, kind TEXT NOT NULL, last_reset REAL NOT NULL)')
+            db.execute('BEGIN IMMEDIATE')
+            row = db.execute('SELECT until,kind,last_reset FROM storage_gates WHERE key=?', (self._key,)).fetchone()
+            self._until, self._kind, self._last_reset = row or (0.0, '', -RETRY_RESET_MIN_INTERVAL_S)
+            yield say.append
+            if any(say):
                 db.execute('INSERT OR REPLACE INTO storage_gates VALUES (?,?,?,?)',
                            (self._key, self._until, self._kind, self._last_reset))
-                db.commit()
+            db.commit()
+        finally:
+            db.close()
+
+    def _look(self) -> None:
+        """What the shared file says now, read only: any number of requests may do that at once, and it is asked before and
+        after each of them. A file that cannot be read says nothing new: what this process knows stands."""
+        if self._shared_path is None:
+            return
+        if self._untold is not None and time.monotonic() - self._untold_at >= UNTOLD_GAP_S:
+            self._tell(*self._untold)
+        if self._untold is not None or not self._shared_path.exists():
+            return
+        from . import tenant_writer
+        try:
+            db = tenant_writer.connect(self._shared_path, timeout=1)
+            try:
+                row = db.execute('SELECT until,kind,last_reset FROM storage_gates WHERE key=?', (self._key,)).fetchone()
             finally:
                 db.close()
+        except sqlite3.Error as exc:
+            if "no such table" not in str(exc):
+                log.warning("storage gate not read (%s); going on with what is known (gate %s)", type(exc).__name__, self._label)
+            return
+        self._until, self._kind, self._last_reset = row or (0.0, '', -RETRY_RESET_MIN_INTERVAL_S)
 
     def check(self) -> None:
-        with self._guard():
+        with self._lock:
+            self._look()
             remaining = self._until - self._clock()
             if remaining > 0:
                 raise StorageBackoff(self._kind, remaining)
 
+    def _learned(self, status: int, retry_after: Optional[str], root: bool, now: float, ends: Optional[float] = None) -> bool:
+        """What an answer of the storage changes here; whether it changes anything. `ends`: a success ends only the login
+        cool-down it was seen in, never a newer one of another process."""
+        if status == 401 or (status == 403 and root):
+            self._kind, self._until = "login", now + LOGIN_COOLDOWN_S
+        elif status == 429:
+            until = now + parse_retry_after(retry_after)
+            if self._kind == "login" and self._until > now:
+                return False  # a login cool-down already covers it
+            self._kind, self._until = "throttle", max(until, self._until if self._kind == "throttle" else 0.0)
+        elif status < 400 and self._kind == "login" and ends in (None, self._until):
+            self._kind, self._until = "", 0.0  # an in-flight success after a rejection: the login works
+        else:
+            return False
+        return True
+
+    def _tell(self, status: int, retry_after: Optional[str], root: bool, now: float, ends: Optional[float] = None) -> None:
+        """Write a change for the other processes. The request it comes from is over, and what it did stands: a file that
+        cannot be written now makes no failure of it. This process keeps to the change all the same, and the next
+        request tells the others."""
+        self._untold = None
+        try:
+            with self._shared() as changed:
+                changed(self._learned(status, retry_after, root, now, ends))
+        except (sqlite3.Error, OSError) as exc:
+            self._learned(status, retry_after, root, now, ends)
+            self._untold, self._untold_at = (status, retry_after, root, now, ends), time.monotonic()
+            log.warning("storage gate not written (%s); it is tried again (gate %s)", type(exc).__name__, self._label)
+
     def record(self, status: int, retry_after: Optional[str] = None, root: bool = False) -> None:
         """A 401 always closes the gate. A 403 only does when it answers the account root (the auth
         probe): elsewhere it is a per-path refusal (S3 without ListBucket, a forbidden folder) and
-        must not block other paths."""
-        with self._guard():
+        must not block other paths. Never raises: the request has been answered. Written only when something changes."""
+        with self._lock:
             now = self._clock()
-            if status == 401 or (status == 403 and root):
-                self._kind, self._until = "login", now + LOGIN_COOLDOWN_S
-            elif status == 429:
-                until = now + parse_retry_after(retry_after)
-                if self._kind == "login" and self._until > now:
-                    return  # a login cool-down already covers it
-                self._kind, self._until = "throttle", max(until, self._until if self._kind == "throttle" else 0.0)
-            elif status < 400 and self._kind == "login":
-                self._kind, self._until = "", 0.0  # an in-flight success after a rejection: the login works
+            if self._shared_path is None:
+                self._learned(status, retry_after, root, now)
+                return
+            refused = status in (401, 429) or (status == 403 and root)
+            if not refused:
+                if status >= 400:
+                    return
+                self._look()
+                if self._kind != "login":
+                    return
+            self._tell(status, retry_after, root, now, None if refused else self._until)
 
     def reset_login(self) -> bool:
         """Explicit retry: clear a login cool-down (a throttle still has to be waited out). At most
         one reset per RETRY_RESET_MIN_INTERVAL_S, so a client loop cannot rebuild the brute-force
-        pattern the cool-down exists to stop."""
-        with self._guard():
-            now = self._clock()
-            if self._kind == "login" and self._until > now:
-                if now - self._last_reset >= RETRY_RESET_MIN_INTERVAL_S:
-                    self._kind, self._until, self._last_reset = "", 0.0, now
-                    log.warning("storage login cool-down reset accepted (gate %s)", self._label)
-                    return True
-                log.warning("storage login cool-down reset ignored: under %ds since the last reset (gate %s)",
-                         int(RETRY_RESET_MIN_INTERVAL_S), self._label)
-            return False
+        pattern the cool-down exists to stop. Refused when the others cannot be told."""
+        with self._lock:
+            if self._shared_path is None:
+                return self._reset()
+            before = self._until, self._kind, self._last_reset
+            try:
+                with self._shared() as changed:
+                    done = self._reset()
+                    changed(done)
+                if done:
+                    self._untold = None
+                return done
+            except (sqlite3.Error, OSError) as exc:
+                self._until, self._kind, self._last_reset = before
+                log.warning("storage login cool-down not reset: the gate was not written (%s, gate %s)", type(exc).__name__, self._label)
+                return False
+
+    def _reset(self) -> bool:
+        now = self._clock()
+        if self._kind == "login" and self._until > now:
+            if now - self._last_reset >= RETRY_RESET_MIN_INTERVAL_S:
+                self._kind, self._until, self._last_reset = "", 0.0, now
+                log.warning("storage login cool-down reset accepted (gate %s)", self._label)
+                return True
+            log.warning("storage login cool-down reset ignored: under %ds since the last reset (gate %s)",
+                     int(RETRY_RESET_MIN_INTERVAL_S), self._label)
+        return False
 
     def state(self):
-        with self._guard():
+        with self._lock:
+            self._look()
             remaining = self._until - self._clock()
             return (self._kind, remaining) if remaining > 0 else ("", 0.0)
 
