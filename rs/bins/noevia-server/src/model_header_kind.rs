@@ -259,6 +259,35 @@ pub fn classify_arch_hint(arch: &str) -> Option<ModelKind> {
     None
 }
 
+/// Structural GGUF header facts needed by Auto-Tune guards: structural kind plus optional
+/// `split.no` shard index (0-indexed: shard 1 is `0`, shard 2 is `1`, etc.).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct HeaderInspection {
+    pub kind: Option<ModelKind>,
+    pub split_no: Option<i128>,
+}
+
+/// Extracts `split.no` from raw GGUF KV metadata (handles all GGUF integer widths).
+pub fn raw_split_no(raw: &Raw) -> Option<i128> {
+    int(raw, "split.no")
+}
+
+/// Reads the GGUF header via `gguf::read_raw_stream_with_limits` (scanning past `tokenizer.*`
+/// with bounded `LIMITS` so trailing `split.no` metadata is never missed) and returns both
+/// structural [`ModelKind`] and `split.no`.
+pub fn inspect_header(path: &Path) -> Result<HeaderInspection, &'static str> {
+    let file = std::fs::File::open(path).map_err(|_| "file could not be opened")?;
+    let raw =
+        gguf::read_raw_stream_with_limits(file, LIMITS).map_err(|_| "header could not be read")?;
+    if raw.contains_key("_error") {
+        return Err("header is cut short");
+    }
+    Ok(HeaderInspection {
+        kind: classify_raw_header(&raw),
+        split_no: raw_split_no(&raw),
+    })
+}
+
 /// Reads the GGUF header via `gguf::read_raw_until` (stopping before `tokenizer.*` once the
 /// architecture/type keys have been seen, and skipping the tensor-info block) and classifies it.
 /// Returns `Ok(Option<ModelKind>)` when the header was readable, or `Err` if unreadable.
@@ -870,5 +899,47 @@ mod tests {
         assert!(!ModelKind::Reranker.is_chat_capable());
         assert!(ModelKind::Chat.is_chat_capable());
         assert!(ModelKind::Vision.is_chat_capable());
+    }
+
+    #[test]
+    fn inspect_header_reads_split_no_across_int_types_even_after_tokenizer_keys() {
+        fn build_split_gguf(vtype: u32, val_bytes: &[u8]) -> Vec<u8> {
+            let mut out = b"GGUF".to_vec();
+            out.extend(3u32.to_le_bytes());
+            out.extend(0u64.to_le_bytes()); // tensor_count
+            out.extend(3u64.to_le_bytes()); // kv_count
+            let push_str = |buf: &mut Vec<u8>, s: &str| {
+                buf.extend((s.len() as u64).to_le_bytes());
+                buf.extend(s.as_bytes());
+            };
+            push_str(&mut out, "general.architecture");
+            out.extend(8u32.to_le_bytes());
+            push_str(&mut out, "llama");
+            // Place a tokenizer.* key BEFORE split.no to ensure inspect_header does not stop early.
+            push_str(&mut out, "tokenizer.ggml.model");
+            out.extend(8u32.to_le_bytes());
+            push_str(&mut out, "gpt2");
+            push_str(&mut out, "split.no");
+            out.extend(vtype.to_le_bytes());
+            out.extend_from_slice(val_bytes);
+            out
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        // GGUF types: UINT16=2, UINT32=4, INT32=5, UINT64=10
+        let cases: &[(&str, u32, Vec<u8>, i128)] = &[
+            ("u16_0.gguf", 2, 0u16.to_le_bytes().to_vec(), 0),
+            ("u16_1.gguf", 2, 1u16.to_le_bytes().to_vec(), 1),
+            ("u32_2.gguf", 4, 2u32.to_le_bytes().to_vec(), 2),
+            ("i32_1.gguf", 5, 1i32.to_le_bytes().to_vec(), 1),
+            ("u64_3.gguf", 10, 3u64.to_le_bytes().to_vec(), 3),
+        ];
+        for (name, vtype, bytes, expected) in cases {
+            let p = dir.path().join(name);
+            std::fs::write(&p, build_split_gguf(*vtype, bytes)).unwrap();
+            let got = inspect_header(&p).expect(name);
+            assert_eq!(got.kind, None, "{name}");
+            assert_eq!(got.split_no, Some(*expected), "{name}");
+        }
     }
 }

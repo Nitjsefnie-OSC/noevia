@@ -1722,3 +1722,442 @@ async fn reg_h3_m4_l1_symlink_dir_custom_prefix_under_hold_and_corrupt_snapshot_
         "symlinked snapshot dir must never be unlinked"
     );
 }
+
+/// Builds a synthetic GGUF v3 header file with optional `split.no` (UINT16) placed AFTER
+/// `tokenizer.ggml.model` to verify `inspect_header` does not stop before trailing `split.*` keys.
+fn synthetic_gguf_with_split_no(split_no: u16) -> Vec<u8> {
+    let mut out = b"GGUF".to_vec();
+    out.extend(3u32.to_le_bytes());
+    out.extend(0u64.to_le_bytes()); // tensor_count = 0
+    out.extend(8u64.to_le_bytes()); // kv_count = 8
+    let push_str = |buf: &mut Vec<u8>, s: &str| {
+        buf.extend((s.len() as u64).to_le_bytes());
+        buf.extend(s.as_bytes());
+    };
+    let push_kv_str = |buf: &mut Vec<u8>, k: &str, v: &str| {
+        push_str(buf, k);
+        buf.extend(8u32.to_le_bytes());
+        push_str(buf, v);
+    };
+    let push_kv_u32 = |buf: &mut Vec<u8>, k: &str, v: u32| {
+        push_str(buf, k);
+        buf.extend(4u32.to_le_bytes());
+        buf.extend(v.to_le_bytes());
+    };
+    push_kv_str(&mut out, "general.architecture", "llama");
+    push_kv_u32(&mut out, "llama.context_length", 32768);
+    push_kv_u32(&mut out, "llama.embedding_length", 4096);
+    push_kv_u32(&mut out, "llama.block_count", 16);
+    push_kv_u32(&mut out, "llama.attention.head_count", 16);
+    push_kv_u32(&mut out, "llama.attention.head_count_kv", 4);
+    push_kv_str(&mut out, "tokenizer.ggml.model", "gpt2");
+    push_str(&mut out, "split.no");
+    out.extend(2u32.to_le_bytes()); // GGUF_TYPE_UINT16
+    out.extend(split_no.to_le_bytes());
+    out
+}
+
+/// Regression (Non-first shard filename): An orphan section with NO hand-tuned keys pointing to
+/// `...-00002-of-00002.gguf` (or `-00003-OF-00008.gguf`) is skipped in `/untuned` with
+/// `"Not the first shard of a split model"` and refused `409` on start, queue start, resume,
+/// and defense-in-depth apply — while shard 1 (`-00001-of-00002.gguf`) and single-file models
+/// (e.g. `MiniCPM5`) remain tunable.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reg_non_first_shard_filename_skipped_and_refused_409_everywhere() {
+    let ini = "\
+[*]\n\
+n-gpu-layers = 99\n\
+\n\
+[Qwen4-35B-A3B-Unbound-Q4_K_M]\n\
+model = /models/Qwen4-35B-A3B-Unbound-Q4_K_M-00002-of-00002.gguf\n\
+\n\
+[orphan-upper]\n\
+model = /models/BigModel-00003-OF-00008.gguf\n\
+\n\
+[valid-shard-1]\n\
+model = /models/SplitChat-00001-of-00002.gguf\n\
+\n\
+[MiniCPM5]\n\
+model = /models/MiniCPM5-Q4_K_M.gguf\n";
+
+    let rig = rig_with(
+        ini,
+        None,
+        &[
+            (
+                "Qwen4-35B-A3B-Unbound-Q4_K_M-00002-of-00002.gguf",
+                cal::gguf(),
+            ),
+            ("BigModel-00003-OF-00008.gguf", cal::gguf()),
+            (
+                "SplitChat-00001-of-00002.gguf",
+                synthetic_gguf_with_split_no(0),
+            ),
+            (
+                "SplitChat-00002-of-00002.gguf",
+                synthetic_gguf_with_split_no(1),
+            ),
+            ("MiniCPM5-Q4_K_M.gguf", cal::gguf()),
+        ],
+        "cat '$PLAN'",
+        &[
+            "Qwen4-35B-A3B-Unbound-Q4_K_M",
+            "orphan-upper",
+            "valid-shard-1",
+            "MiniCPM5",
+        ],
+        &[],
+        None,
+    )
+    .await;
+
+    let reason = "Not the first shard of a split model";
+    // 1. /untuned skips both non-first shards; shard 1 and MiniCPM5 stay tunable!
+    let (s, u) = get(rig.front.addr, UNTUNED, ADMIN).await;
+    assert_eq!(s, 200, "{u}");
+    assert_eq!(u["skipsHandTuned"], json!(true), "{u}");
+    assert_eq!(u["models"], json!(["valid-shard-1", "MiniCPM5"]), "{u}");
+    let skipped = u["skipped"].as_array().unwrap();
+    assert_eq!(skipped.len(), 2, "{u}");
+    for m in ["Qwen4-35B-A3B-Unbound-Q4_K_M", "orphan-upper"] {
+        assert!(
+            skipped
+                .iter()
+                .any(|e| e["model"] == m && e["reason"] == reason),
+            "missing {m}: {u}"
+        );
+        // 2. Single start refuses 409
+        let (st, body) = write(
+            rig.front.addr,
+            "POST",
+            TUNE,
+            ADMIN,
+            &json!({"model": m, "confirmPause": true}).to_string(),
+        )
+        .await;
+        assert_eq!((st, body), (409, json!({"error": reason})), "start {m}");
+        // 3. Queue start refuses 409
+        let (st, body) = write(
+            rig.front.addr,
+            "POST",
+            &format!("{QUEUE}/{m}/start"),
+            ADMIN,
+            r#"{"confirmPause":true}"#,
+        )
+        .await;
+        assert_eq!((st, body), (409, json!({"error": reason})), "queue {m}");
+    }
+
+    // 4. Trial runner resume refuses non-first shard with 409
+    let rev: String = Sha256::digest(ini.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let interrupted = json!({
+        "job": {
+            "id": "job-shard",
+            "model": "Qwen4-35B-A3B-Unbound-Q4_K_M",
+            "bulk": false,
+            "mode": "fast",
+            "status": "interrupted",
+            "_revision": rev,
+            "models": [{
+                "model": "Qwen4-35B-A3B-Unbound-Q4_K_M",
+                "base": null,
+                "mode": "fast",
+                "status": "interrupted",
+                "kv": ["bf16"],
+                "phases": [{ "id": "kv", "label": "KV", "status": "interrupted", "restored": true, "steps": [] }]
+            }]
+        },
+        "history": {},
+        "settings": {}
+    })
+    .to_string();
+    let trial = rig_with(
+        ini,
+        None,
+        &[
+            (
+                "Qwen4-35B-A3B-Unbound-Q4_K_M-00002-of-00002.gguf",
+                cal::gguf(),
+            ),
+            ("BigModel-00003-OF-00008.gguf", cal::gguf()),
+            (
+                "SplitChat-00001-of-00002.gguf",
+                synthetic_gguf_with_split_no(0),
+            ),
+            ("MiniCPM5-Q4_K_M.gguf", cal::gguf()),
+        ],
+        "cat '$PLAN'",
+        &[],
+        &[("AUTOTUNE_RUNNER_IMPL", "rust".into())],
+        Some(&interrupted),
+    )
+    .await;
+    let (s, v) = write(
+        trial.front.addr,
+        "POST",
+        RESUME,
+        ADMIN,
+        r#"{"confirmPause":true}"#,
+    )
+    .await;
+    assert_eq!((s, v), (409, json!({"error": reason})));
+}
+
+/// Regression (Non-first shard GGUF `split.no > 0`): A file with NO shard suffix in its filename
+/// whose GGUF metadata carries `split.no = 1` (after `tokenizer.*`) is skipped and refused `409`,
+/// while a `-00001-of-00002.gguf` file with `split.no = 0` remains tunable.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reg_non_first_shard_gguf_split_no_skipped_and_shard_1_stays_tunable() {
+    let ini = "\
+[*]\n\
+n-gpu-layers = 99\n\
+\n\
+[renamed-shard]\n\
+model = /models/plain-renamed-model.gguf\n\
+\n\
+[shard-one]\n\
+model = /models/GoodSplit-00001-of-00002.gguf\n";
+
+    let rig = rig_with(
+        ini,
+        None,
+        &[
+            ("plain-renamed-model.gguf", synthetic_gguf_with_split_no(1)),
+            (
+                "GoodSplit-00001-of-00002.gguf",
+                synthetic_gguf_with_split_no(0),
+            ),
+            (
+                "GoodSplit-00002-of-00002.gguf",
+                synthetic_gguf_with_split_no(1),
+            ),
+        ],
+        "cat '$PLAN'",
+        &["renamed-shard", "shard-one"],
+        &[],
+        None,
+    )
+    .await;
+
+    let reason = "Not the first shard of a split model";
+    let (s, u) = get(rig.front.addr, UNTUNED, ADMIN).await;
+    assert_eq!(s, 200, "{u}");
+    assert_eq!(u["skipsHandTuned"], json!(true), "{u}");
+    assert_eq!(u["models"], json!(["shard-one"]), "{u}");
+    assert_eq!(
+        u["skipped"],
+        json!([{"model": "renamed-shard", "reason": reason}]),
+        "{u}"
+    );
+
+    let (s, v) = write(
+        rig.front.addr,
+        "POST",
+        TUNE,
+        ADMIN,
+        r#"{"model":"renamed-shard","confirmPause":true}"#,
+    )
+    .await;
+    assert_eq!((s, v), (409, json!({"error": reason})));
+
+    let (s, v) = write(
+        rig.front.addr,
+        "POST",
+        &format!("{QUEUE}/renamed-shard/start"),
+        ADMIN,
+        r#"{"confirmPause":true}"#,
+    )
+    .await;
+    assert_eq!((s, v), (409, json!({"error": reason})));
+}
+
+/// Regression (0-byte `models.ini` snapshot): Both autoengine (`preset.rs`) and trial runner
+/// (`autotune_deps.rs::FrontDeps::apply_unlocked`) MUST still save an `existed: false` pre-tune
+/// snapshot when `models.ini` starts at 0 bytes, and `POST /api/models/autotune/restore` cleanly
+/// restores `models.ini` back to 0 bytes (`""`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reg_zero_byte_models_ini_saves_snapshot_and_restores_to_empty() {
+    // Part A: Autoengine (`preset.rs`) on a 0-byte `models.ini`.
+    let dir = tempfile::tempdir().unwrap();
+    seed(dir.path());
+    let models = dir.path().join("models");
+    std::fs::create_dir_all(&models).unwrap();
+    std::fs::write(models.join("fresh.gguf"), cal::gguf()).unwrap();
+    let ini_path = dir.path().join("models.ini");
+    std::fs::write(&ini_path, "").unwrap();
+    assert_eq!(std::fs::metadata(&ini_path).unwrap().len(), 0);
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let raddr = listener.local_addr().unwrap();
+    let router_base = format!("http://{raddr}");
+    let app = axum::Router::new().fallback(move |req: Request<Body>| async move {
+        let (parts, _) = req.into_parts();
+        let respond = |code: u16, v: Value| {
+            Response::builder()
+                .status(code)
+                .header("content-type", "application/json")
+                .body(Body::from(v.to_string()))
+                .unwrap()
+        };
+        match (parts.method.as_str(), parts.uri.path()) {
+            ("POST", "/gate/v1/maintenance") => respond(
+                201,
+                json!({"hold": "0123456789abcdef0123456789abcdef", "idle_ttl_ms": 60000}),
+            ),
+            ("DELETE", _) => Response::builder().status(204).body(Body::empty()).unwrap(),
+            (_, p) if p.starts_with("/gate/") => respond(200, json!({})),
+            ("POST", "/models/unload") => respond(200, json!({"success": true})),
+            ("GET", "/models") => respond(
+                200,
+                json!({"data": [{"id": "fresh-chat", "status": {"value": "unloaded", "args": ["--model", "/models/fresh.gguf"]}}]}),
+            ),
+            _ => respond(404, json!({})),
+        }
+    });
+    tokio::spawn(async move { axum::serve(listener, app).await });
+
+    let core_up = upstream().await;
+    core_up.set(core_ok);
+    let bin = write_planner(dir.path(), "cat '$PLAN'");
+    std::fs::write(dir.path().join("hw.json"), "{}").unwrap();
+    std::fs::write(dir.path().join("rules.json"), "{}").unwrap();
+    let front = front_env(
+        dir.path(),
+        true,
+        &[
+            ("MODEL_MANAGER_KIND", "llamacpp".into()),
+            ("MODEL_MANAGER_BASE_URL", router_base.clone()),
+            ("LLAMACPP_PRESET_PATH", ini_path.display().to_string()),
+            ("LLAMACPP_MODELS_PATH", models.display().to_string()),
+            ("INFERENCE_GATE_ADMIN_TOKEN", "synthetic-admin".into()),
+            ("NOEVIA_RUST_AUTOENGINE_PLAN", bin.display().to_string()),
+            (
+                "NOEVIA_RUST_AUTOENGINE_HW",
+                dir.path().join("hw.json").display().to_string(),
+            ),
+            (
+                "NOEVIA_RUST_AUTOENGINE_RULES",
+                dir.path().join("rules.json").display().to_string(),
+            ),
+            ("NOEVIA_RUST_AUTOENGINE_MODELS_PREFIX", "/models".into()),
+            ("NOEVIA_LEGACY_UPSTREAM", core_up.base()),
+            ("NOEVIA_PROJECT_STORE_TOKEN", STORE_TOKEN.into()),
+        ],
+    )
+    .await;
+
+    let (s, _) = write(
+        front.addr,
+        "POST",
+        TUNE,
+        ADMIN,
+        r#"{"model":"fresh-chat","confirmPause":true}"#,
+    )
+    .await;
+    assert_eq!(s, 202);
+    let settled = settle_job(&front, "fresh-chat").await;
+    assert_eq!(settled["job"]["status"], "passed", "{settled}");
+    assert_eq!(settled["hasPreTuneSnapshot"], json!(true), "{settled}");
+    assert!(cal::ini(dir.path()).contains("[fresh-chat]"));
+
+    let (s, body) = write(
+        front.addr,
+        "POST",
+        RESTORE,
+        ADMIN,
+        r#"{"model":"fresh-chat"}"#,
+    )
+    .await;
+    assert_eq!(s, 200, "{body}");
+    assert_eq!(
+        cal::ini(dir.path()),
+        "",
+        "restore must return 0-byte models.ini"
+    );
+
+    // Part B: Trial runner (`autotune_deps.rs::FrontDeps::apply_unlocked`) on a 0-byte `models.ini`.
+    let dir2 = tempfile::tempdir().unwrap();
+    seed(dir2.path());
+    let models2 = dir2.path().join("models");
+    std::fs::create_dir_all(&models2).unwrap();
+    std::fs::write(models2.join("fresh.gguf"), cal::gguf()).unwrap();
+    let ini2 = dir2.path().join("models.ini");
+    std::fs::write(&ini2, "").unwrap();
+
+    let front2 = front_env(
+        dir2.path(),
+        true,
+        &[
+            ("MODEL_MANAGER_KIND", "llamacpp".into()),
+            ("MODEL_MANAGER_BASE_URL", router_base),
+            ("LLAMACPP_PRESET_PATH", ini2.display().to_string()),
+            ("LLAMACPP_MODELS_PATH", models2.display().to_string()),
+            ("INFERENCE_GATE_ADMIN_TOKEN", "synthetic-admin".into()),
+            ("AUTOTUNE_RUNNER_IMPL", "rust".into()),
+            ("NOEVIA_LEGACY_UPSTREAM", core_up.base()),
+            ("NOEVIA_PROJECT_STORE_TOKEN", STORE_TOKEN.into()),
+        ],
+    )
+    .await;
+
+    use autotune_runner::{Deps as _, Release as _};
+    let native = front2.app.config.autotune.as_ref().unwrap();
+    let deps = native.runner.deps();
+    let hold = deps
+        .hold_when_idle(
+            "test 0-byte snapshot",
+            5000,
+            autotune_runner::Abort::default(),
+        )
+        .await
+        .unwrap();
+    let empty_rev: String = Sha256::digest(b"")
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let apply_body = js_json::JValue::obj([
+        ("model", js_json::JValue::from("fresh-chat")),
+        ("baseRevision", js_json::JValue::from(empty_rev.as_str())),
+        (
+            "options",
+            js_json::JValue::obj([("ctx-size", js_json::JValue::from("8192"))]),
+        ),
+    ]);
+    let applied = deps
+        .apply_unlocked(apply_body, js_json::JValue::Obj(Vec::new()))
+        .await
+        .unwrap();
+    assert_eq!(
+        applied.get("ok"),
+        &js_json::JValue::Bool(true),
+        "{applied:?}"
+    );
+    hold.release();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    // Pre-tune snapshot MUST exist with `existed == false` even though `models.ini` was 0 bytes!
+    let snap = noevia_server::autotune_snapshots::read(&front2.app.config.maint, "fresh-chat")
+        .unwrap()
+        .expect("0-byte models.ini must still save an existed:false pre-tune snapshot");
+    assert!(!snap.existed, "{snap:?}");
+    assert!(snap.section_lines.is_empty(), "{snap:?}");
+    assert!(cal::ini(dir2.path()).contains("[fresh-chat]"));
+
+    let (s, body) = write(
+        front2.addr,
+        "POST",
+        RESTORE,
+        ADMIN,
+        r#"{"model":"fresh-chat"}"#,
+    )
+    .await;
+    assert_eq!(s, 200, "{body}");
+    assert_eq!(
+        cal::ini(dir2.path()),
+        "",
+        "restore after trial runner 0-byte tune must remove newly created section"
+    );
+}

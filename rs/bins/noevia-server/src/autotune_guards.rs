@@ -17,6 +17,11 @@
 //!      `mtp`, `eagle`, `general.type = drafter/draft`, etc.).
 //!   4. Model name or filename carries an unambiguous draft-only marker (`dspark`, `dflash`,
 //!      `dflash2`, `drafter`, `draft`, `eagle3`, or standalone/leading `mtp` helper token).
+//! - [`Protection::NonFirstShard`] (`"Not the first shard of a split model"`):
+//!   1. Resolved GGUF path (`model =` or `router_path`) or section/model name contains a
+//!      split-shard suffix `-\d{5}-of-\d{5}` (case-insensitive) whose shard number is `!= 1`
+//!      (e.g. `-00002-of-00002.gguf`, `-00003-of-00008`, `-00000-of-00002`).
+//!   2. Local GGUF metadata header carries `split.no > 0` (0-indexed: shard 1 is `0`, shard 2 is `1`).
 //! - [`Protection::HandTuned`] (`"Set up by hand"`):
 //!   1. Explicit `autotune = off` (or `false` / `0` / `no`, quoted or unquoted, case-insensitive,
 //!      trimmed) in the model's section (or inherited from `[*]` unless explicitly re-enabled in
@@ -26,7 +31,7 @@
 //!      `draft-dflash2`), `override-tensor` (`ot`, `LLAMA_ARG_OVERRIDE_TENSOR`), `tensor-split`
 //!      (`ts`, `LLAMA_ARG_TENSOR_SPLIT`), or any `env.*` key.
 
-use crate::model_header_kind::{self, ModelKind};
+use crate::model_header_kind::{self, HeaderInspection, ModelKind};
 use crate::model_maint::Maint;
 use crate::model_sizing::Sizing;
 use js_json::{wtf16, JValue};
@@ -35,6 +40,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 pub const DRAFT_HELPER_REASON: &str = "Draft helper model";
+pub const NON_FIRST_SHARD_REASON: &str = "Not the first shard of a split model";
 pub const HAND_TUNED_REASON: &str = "Set up by hand";
 const TUNED_REASON: &str = "Current tune already applied";
 
@@ -42,6 +48,7 @@ const TUNED_REASON: &str = "Current tune already applied";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Protection {
     DraftHelper,
+    NonFirstShard,
     HandTuned,
 }
 
@@ -49,6 +56,7 @@ impl Protection {
     pub const fn reason(self) -> &'static str {
         match self {
             Protection::DraftHelper => DRAFT_HELPER_REASON,
+            Protection::NonFirstShard => NON_FIRST_SHARD_REASON,
             Protection::HandTuned => HAND_TUNED_REASON,
         }
     }
@@ -580,15 +588,73 @@ fn section_consumes_drafter(section: &IniSection) -> bool {
     false
 }
 
+/// Returns `true` if `text` contains a split-GGUF shard suffix `-\d{5}-of-\d{5}`
+/// (case-insensitive) whose 1-indexed shard number is `!= 1` (e.g. `0`, `2`, `3`, ...).
+/// Shard 1 (`-00001-of-00002`) and ordinary single-file names return `false`.
+pub fn has_non_first_shard_pattern(text: &str) -> bool {
+    const PATTERN_LEN: usize = 15; // "-00002-of-00002"
+    let bytes = text.as_bytes();
+    if bytes.len() < PATTERN_LEN {
+        return false;
+    }
+    for i in 0..=bytes.len() - PATTERN_LEN {
+        let Some(chunk) = bytes.get(i..i + PATTERN_LEN) else {
+            continue;
+        };
+        let (
+            Some(&b'-'),
+            Some(shard_bytes),
+            Some(&b'-'),
+            Some(o),
+            Some(f),
+            Some(&b'-'),
+            Some(total_bytes),
+        ) = (
+            chunk.first(),
+            chunk.get(1..6),
+            chunk.get(6),
+            chunk.get(7),
+            chunk.get(8),
+            chunk.get(9),
+            chunk.get(10..15),
+        )
+        else {
+            continue;
+        };
+        if !o.eq_ignore_ascii_case(&b'o') || !f.eq_ignore_ascii_case(&b'f') {
+            continue;
+        }
+        if !shard_bytes.iter().all(u8::is_ascii_digit)
+            || !total_bytes.iter().all(u8::is_ascii_digit)
+        {
+            continue;
+        }
+        // Reject partial matches when a 6th digit follows the total (e.g. `-00002-of-000029`).
+        if bytes.get(i + PATTERN_LEN).is_some_and(u8::is_ascii_digit) {
+            continue;
+        }
+        if let Ok(shard_str) = std::str::from_utf8(shard_bytes) {
+            if let Ok(shard_num) = shard_str.parse::<u32>() {
+                if shard_num != 1 {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
 /// Pure classification of one model given parsed `models.ini` sections, explicit roles,
-/// effective model path, and optional GGUF header kind.
+/// effective model path, and optional GGUF header inspection (`kind` + `split.no`).
 pub fn classify_parsed(
     sections: &[IniSection],
     roles: &HashMap<String, String>,
     model_id: &str,
     router_path: Option<&str>,
-    gguf_kind: Option<ModelKind>,
+    gguf_header: Option<HeaderInspection>,
 ) -> Option<Protection> {
+    let gguf_kind = gguf_header.and_then(|h| h.kind);
+    let gguf_split_no = gguf_header.and_then(|h| h.split_no);
     let matching_own: Vec<&IniSection> = sections
         .iter()
         .filter(|s| section_matches_id(s, model_id))
@@ -621,7 +687,20 @@ pub fn classify_parsed(
         return Some(Protection::DraftHelper);
     }
 
-    // 2. Hand-tuned models:
+    // 2. Non-first shard of a split GGUF model (`-00002-of-00002`, etc., or GGUF `split.no > 0`).
+    let own_section_has_non_first_shard = matching_own
+        .iter()
+        .filter_map(|s| section_model_path(s))
+        .any(|p| has_non_first_shard_pattern(&p));
+    if has_non_first_shard_pattern(model_id)
+        || effective_path.is_some_and(has_non_first_shard_pattern)
+        || own_section_has_non_first_shard
+        || gguf_split_no.is_some_and(|n| n > 0)
+    {
+        return Some(Protection::NonFirstShard);
+    }
+
+    // 3. Hand-tuned models:
     //    - global `[*]` `autotune = off` (unless re-enabled in section) or global `[*]` custom
     //      hand-tuned keys;
     //    - section's own (or alias-matched) `autotune = off` or custom hand-tuned keys;
@@ -699,15 +778,15 @@ fn load_roles_strict(presets_path: Option<&Path>) -> Result<HashMap<String, Stri
     )))
 }
 
-/// Resolves a GGUF file's header kind from either `Sizing`'s mounts or `models_root`.
-/// Fails closed with [`GuardError::GgufUnreadable`] when a regular file exists inside the mount
-/// but cannot be opened or fails GGUF header parsing.
-fn header_kind_for(
+/// Resolves a GGUF file's header inspection (`kind` + `split.no`) from either `Sizing`'s mounts
+/// or `models_root`. Fails closed with [`GuardError::GgufUnreadable`] when a regular file exists
+/// inside the mount but cannot be opened or fails GGUF header parsing.
+fn header_inspection_for(
     sizing: &Sizing,
     models_root: Option<&Path>,
     models_prefix: Option<&str>,
     container_path: &str,
-) -> Result<Option<ModelKind>, GuardError> {
+) -> Result<Option<HeaderInspection>, GuardError> {
     let local_from_sizing = sizing.local_file_path(container_path).map(|(p, _)| p);
     let local_path = match local_from_sizing {
         Some(p) => Some(p),
@@ -724,7 +803,9 @@ fn header_kind_for(
     if !meta.is_file() || meta.file_type().is_symlink() || meta.len() == 0 {
         return Err(GuardError::GgufUnreadable);
     }
-    model_header_kind::read_header_kind(&full).map_err(|_| GuardError::GgufUnreadable)
+    model_header_kind::inspect_header(&full)
+        .map(Some)
+        .map_err(|_| GuardError::GgufUnreadable)
 }
 
 fn resolve_under_models_root(
@@ -825,8 +906,8 @@ impl GuardContext {
         let effective_path = router_path
             .filter(|p| !p.trim().is_empty())
             .or(own_path.as_deref());
-        let gguf_kind = match effective_path {
-            Some(p) => header_kind_for(sizing, models_root, models_prefix, p)?,
+        let gguf_header = match effective_path {
+            Some(p) => header_inspection_for(sizing, models_root, models_prefix, p)?,
             None => None,
         };
         Ok(classify_parsed(
@@ -834,7 +915,7 @@ impl GuardContext {
             &self.roles,
             model_id,
             router_path,
-            gguf_kind,
+            gguf_header,
         ))
     }
 }
@@ -1274,7 +1355,10 @@ model = /models/plain-7b.gguf
                 &roles,
                 "plain-chat",
                 None,
-                Some(ModelKind::Drafter)
+                Some(HeaderInspection {
+                    kind: Some(ModelKind::Drafter),
+                    split_no: None,
+                })
             ),
             Some(Protection::DraftHelper)
         );
@@ -1291,6 +1375,78 @@ model = /models/plain-7b.gguf
         }
         assert_eq!(
             classify_parsed(&sections, &roles, "Qwen4-35B-A3B-Q4_K_M", None, None),
+            None
+        );
+    }
+
+    #[test]
+    fn non_first_shard_pattern_and_split_no_block_shards_2_plus_while_keeping_shard_1_tunable() {
+        // Non-first shard filenames / section names (case-insensitive)
+        for bad in [
+            "/models/Qwen4-35B-A3B-Unbound-Q4_K_M-00002-of-00002.gguf",
+            "/models/model-00003-OF-00008.gguf",
+            "/models/model-00000-of-00002.gguf",
+            "Qwen4-35B-00002-of-00002",
+        ] {
+            assert!(has_non_first_shard_pattern(bad), "expected match: {bad}");
+        }
+        // Shard 1 and ordinary single-file models must NOT match
+        for ok in [
+            "/models/Qwen4-35B-A3B-Unbound-Q4_K_M-00001-of-00002.gguf",
+            "/models/MiniCPM5-8B-Q4_K_M.gguf",
+            "Qwen4-35B-A3B-Q4_K_M",
+            "/models/weird-00002-of-000029.gguf",
+        ] {
+            assert!(
+                !has_non_first_shard_pattern(ok),
+                "unexpected false positive: {ok}"
+            );
+        }
+
+        let ini = r#"
+[orphan-shard2]
+model = /models/Qwen4-35B-A3B-Unbound-Q4_K_M-00002-of-00002.gguf
+
+[valid-shard1]
+model = /models/Qwen4-35B-A3B-Unbound-Q4_K_M-00001-of-00002.gguf
+
+[single-file]
+model = /models/MiniCPM5-Q4_K_M.gguf
+"#;
+        let sections = parse_ini_sections(ini);
+        let roles = HashMap::new();
+        assert_eq!(
+            classify_parsed(&sections, &roles, "orphan-shard2", None, None),
+            Some(Protection::NonFirstShard)
+        );
+        assert_eq!(
+            classify_parsed(
+                &sections,
+                &roles,
+                "valid-shard1",
+                None,
+                Some(HeaderInspection {
+                    kind: None,
+                    split_no: Some(0),
+                })
+            ),
+            None
+        );
+        assert_eq!(
+            classify_parsed(
+                &sections,
+                &roles,
+                "single-file",
+                None,
+                Some(HeaderInspection {
+                    kind: None,
+                    split_no: Some(1),
+                })
+            ),
+            Some(Protection::NonFirstShard)
+        );
+        assert_eq!(
+            classify_parsed(&sections, &roles, "single-file", None, None),
             None
         );
     }

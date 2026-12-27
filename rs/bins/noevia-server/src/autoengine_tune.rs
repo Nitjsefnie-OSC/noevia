@@ -622,9 +622,7 @@ impl Tuner {
                     Ok(classified) => {
                         let mut had_protected = false;
                         let mut q = Vec::new();
-                        for ((id, path), (_, protection)) in
-                            models.into_iter().zip(classified.into_iter())
-                        {
+                        for ((id, path), (_, protection)) in models.into_iter().zip(classified) {
                             if protection.is_some() {
                                 had_protected = true;
                                 continue;
@@ -1256,7 +1254,7 @@ impl Tuner {
         .map_err(crate::autotune_guards::GuardError::message)?;
         let (mut todo, mut skipped) = (Vec::new(), Vec::new());
         let mut seen = std::collections::HashSet::new();
-        for ((id, path), (_, protection)) in models.into_iter().zip(classified.into_iter()) {
+        for ((id, path), (_, protection)) in models.into_iter().zip(classified) {
             if !seen.insert(id.clone()) {
                 continue;
             }

@@ -563,6 +563,7 @@ pub fn remove_matching(
 /// - When `snapshot.existed == true`: verifies `section_lines` is a single `[model]` section,
 ///   replaces `[model]`'s span while preserving all other sections and blank-line separators.
 /// - When `snapshot.existed == false`: cleanly removes the auto-created `[model]` section.
+///
 /// Validates the resulting file with `llamacpp_presets::guard::summary`.
 pub fn splice_restored_section(
     current_ini_text: &str,

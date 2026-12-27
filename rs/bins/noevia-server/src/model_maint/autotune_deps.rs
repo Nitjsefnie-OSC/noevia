@@ -904,26 +904,42 @@ impl Deps for FrontDeps {
             }
         }
         // Save the original pre-tune snapshot atomically before the trial runner modifies
-        // models.ini (never overwriting an earlier pre-tune snapshot).
+        // models.ini (never overwriting an earlier pre-tune snapshot). Distinguishes a valid
+        // 0-byte `models.ini` (which MUST still save an `existed: false` snapshot) from a missing
+        // or unreadable `models.ini` (which fails closed).
         if self.maint.data_dir.is_some() && !model.is_empty() {
-            let (ini_text, ini_rev) = snapshot_of(&self.maint);
-            if !ini_text.is_empty() {
-                let maint = Arc::clone(&self.maint);
-                let model_owned = model.clone();
-                let saved = tokio::task::spawn_blocking(move || {
-                    crate::autotune_snapshots::save_if_absent(
-                        &maint,
-                        &model_owned,
-                        &ini_text,
-                        &ini_rev,
+            let Some(ini) = self.maint.ini.clone() else {
+                return Err(Fail::public(
+                    "Could not save pre-tune settings snapshot; nothing was changed.",
+                ));
+            };
+            let snap = tokio::task::spawn_blocking(move || ini.snapshot())
+                .await
+                .map_err(|_| {
+                    Fail::public(
+                        "Could not read models.ini to save pre-tune settings snapshot; nothing was changed.",
                     )
-                })
-                .await;
-                if !matches!(saved, Ok(Ok(_))) {
-                    return Err(Fail::public(
-                        "Could not save pre-tune settings snapshot; nothing was changed.",
-                    ));
-                }
+                })?
+                .map_err(|_| {
+                    Fail::public(
+                        "Could not read models.ini to save pre-tune settings snapshot; nothing was changed.",
+                    )
+                })?;
+            let maint = Arc::clone(&self.maint);
+            let model_owned = model.clone();
+            let saved = tokio::task::spawn_blocking(move || {
+                crate::autotune_snapshots::save_if_absent(
+                    &maint,
+                    &model_owned,
+                    &snap.text,
+                    &snap.revision,
+                )
+            })
+            .await;
+            if !matches!(saved, Ok(Ok(_))) {
+                return Err(Fail::public(
+                    "Could not save pre-tune settings snapshot; nothing was changed.",
+                ));
             }
         }
         // applyUnlocked: `maintenance.assertCovered(PRESET_STEP_MS)` before the write and its reload.
