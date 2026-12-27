@@ -11,6 +11,10 @@ import { SignedInDevices } from './SignedInDevices';
 import { NovieDiarySwitch } from './NovieDiarySwitch';
 export { StorageSection } from './StorageSection';
 import { AutoRolesEditor } from './AutoRolesEditor';
+import { AllowedRoutingModesSection } from './AllowedRoutingModesSection';
+import { EmbeddingAdminSection } from './EmbeddingAdminSection';
+import { RerankerAdminSection } from './RerankerAdminSection';
+import { DecisionServiceSection } from './DecisionServiceSection';
 import '../i18n/engine';
 import {
   apiFetch, fetchFramingPreferences, fetchInstalledModels, fetchProfile, fetchProviders,
@@ -264,8 +268,15 @@ export function PrivacyPane({ onOpenData }: { onOpenData?: () => void } = {}) {
   const [providers, setProviders] = useState<Provider[] | null>(null);
   const [status, setStatus] = useState('');
   const fail = (e: unknown) => setStatus(plainError(e, t('common.didNotSave')));
-  const mode = (routing?.storedMode ?? routing?.mode ?? 'local') as 'local' | 'cloud' | 'hybrid';
   const allowed = routing?.allowed ?? ['local'];
+  const storedMode = (routing?.storedMode ?? routing?.mode ?? 'local') as 'local' | 'cloud' | 'hybrid';
+  const mode = (routing?.mode ?? 'local') as 'local' | 'cloud' | 'hybrid';
+  const effectiveAllowed = allowed.includes(mode);
+  const fellBackToAllowed =
+    effectiveAllowed &&
+    Boolean(routing?.storedMode && !allowed.includes(routing.storedMode)) &&
+    storedMode !== mode;
+  const noAllowedChoice = !effectiveAllowed;
   const cloudProviderId = isAdmin && routing?.enabled && (mode === 'cloud' || mode === 'hybrid') ? routing.cloud?.providerId ?? '' : '';
   useEffect(() => {
     if (!isAdmin || !cloudProviderId) { setProviders(null); return; }
@@ -296,6 +307,16 @@ export function PrivacyPane({ onOpenData }: { onOpenData?: () => void } = {}) {
           <>
             <Choice label={t('settings.privacy.routing')} value={mode} onChange={(v) => saveRouting({ mode: v })}
               options={([['local', modeLabels.local], ['hybrid', modeLabels.hybrid], ['cloud', modeLabels.cloud]] as const).filter(([id]) => allowed.includes(id))} />
+            {noAllowedChoice && (
+              <p role="status" data-routing-fallback="" className="text-xs text-fg-muted">
+                {t('settings.privacy.modeNoneAllowed')}
+              </p>
+            )}
+            {fellBackToAllowed && (
+              <p role="status" data-routing-fallback="" className="text-xs text-fg-muted">
+                {t('settings.privacy.modeFallback', { saved: modeLabels[storedMode], active: modeLabels[mode] })}
+              </p>
+            )}
             <Choice label={t('settings.privacy.sensitive')} value={routing.whenSensitive ?? 'ask'} onChange={(v) => saveRouting({ whenSensitive: v })}
               options={[['ask', t('settings.privacy.sensitiveAsk')], ['local', t('settings.privacy.sensitiveLocal')]] as const} />
             {unofferedCloud.length > 0 && (
@@ -311,6 +332,20 @@ export function PrivacyPane({ onOpenData }: { onOpenData?: () => void } = {}) {
           </>
         )}
       </Section>
+      {isAdmin && routing?.enabled && routing.admin && (
+        <AllowedRoutingModesSection
+          allowed={allowed}
+          onSaved={(nextAllowed) => {
+            const stored = routing.storedMode ?? routing.mode ?? null;
+            const nextEffective = stored && nextAllowed.includes(stored) ? stored : 'local';
+            setRouting({ ...routing, allowed: nextAllowed, storedMode: stored, mode: nextEffective });
+            void fetchRoutingMode().then((fresh) => setRouting(fresh)).catch(() => undefined);
+          }}
+          onErrorRefresh={() => {
+            void fetchRoutingMode().then((fresh) => setRouting(fresh)).catch(() => undefined);
+          }}
+        />
+      )}
       <Section title={t('settings.privacy.organising')}>
         {framingError || mirrorError ? <LoadFailed /> : null}
         {!framingError && (
@@ -401,6 +436,13 @@ export function EnginePane() {
           </Row>
         ))}
       </Section>
+      {admin && (
+        <>
+          <EmbeddingAdminSection />
+          <RerankerAdminSection />
+          <DecisionServiceSection />
+        </>
+      )}
       {status && <p role="status" className="text-xs text-fg-muted">{status}</p>}
     </>
   );
