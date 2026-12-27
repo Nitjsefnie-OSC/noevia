@@ -1306,7 +1306,8 @@ export const NB_NO_ENGINE: Record<EngineKey, string> = {
   "engine.tune.restoreKept": "Innstillingene dine fra før justeringen er tatt vare på.",
   "engine.tune.restoreButton": "Sett tilbake innstillingene mine",
   "engine.tune.restoreConfirmTitle": "Sette tilbake innstillingene dine for {model}?",
-  "engine.tune.restoreConfirmBody": "Chatten pauser et øyeblikk mens modellen lastes inn på nytt.",
+  "engine.tune.restoreConfirmBody": "Alt som er satt for denne modellen siden justeringen blir erstattet, også endringer gjort for hånd. Chatten pauser et øyeblikk mens modellen lastes inn på nytt.",
+  "engine.tune.restoreConfirmBodyAt": "Alt som er satt for denne modellen siden {when} blir erstattet, også endringer gjort for hånd. Chatten pauser et øyeblikk mens modellen lastes inn på nytt.",
   "engine.tune.restoreConfirmGo": "Sett tilbake",
   "engine.tune.restoring": "Setter tilbake...",
   "engine.tune.restoreDone": "Innstillingene dine er tilbake.",
@@ -1320,4 +1321,8 @@ export const NB_NO_ENGINE: Record<EngineKey, string> = {
   "engine.tune.untunedAllDone": "Alle modellene her er satt opp for hånd eller allerede justert.",
   "engine.tune.skip.handTuned": "Satt opp for hånd",
   "engine.tune.skip.draftHelper": "Utkasthjelper-modell",
+  "engine.tune.untunedListChanged": "Listen har endret seg. Se gjerne over den på nytt.",
+  "engine.tune.longSeparateNote": "Dette lager en egen lang utgave. Dine egne innstillinger forblir som de er.",
+  "engine.tune.restoreLongKeptAt": "Innstillingene dine for den lange utgaven fra før justeringen er tatt vare på ({when}).",
+  "engine.tune.restoreLongKept": "Innstillingene dine for den lange utgaven fra før justeringen er tatt vare på.",
 };

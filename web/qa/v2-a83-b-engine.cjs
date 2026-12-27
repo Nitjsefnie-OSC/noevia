@@ -110,17 +110,20 @@ const overflowPx = (p) => p.evaluate(() => document.documentElement.scrollWidth 
       check(bgColor === 'rgb(0, 0, 0)' || bgColor === 'rgba(0, 0, 0, 1)', `true black theme stays black (${bgColor})`);
       check((await overflowPx(p)) <= 1, 'desktop 1280 autotune has no horizontal overflow');
 
-      // Put back my settings (#4918): quiet row, keyboard open + confirm dialog, restore, and hand-tuned sentence
+      // Put back my settings (#4918): quiet row, long-version row, keyboard open + confirm dialog, restore, long mode copy, and hand-tuned sentence
       const keptNote = await p.locator('[data-autotune-start-controls] [data-autotune-kept-note]').innerText();
       check(/Your settings are kept first\. You can put them back here\./.test(keptNote), 'Put-back: kept-before-start line rendered');
       await p.locator('[data-autotune-restore-row]').waitFor({ state: 'visible', timeout: 10000 });
+      await p.locator('[data-autotune-restore-long-row]').waitFor({ state: 'visible', timeout: 10000 });
       const rowTxt = await p.locator('[data-autotune-restore-row]').innerText();
+      const longRowTxt = await p.locator('[data-autotune-restore-long-row]').innerText();
       check(/Your settings from before the tune are kept/.test(rowTxt), 'Put-back: quiet snapshot row rendered under model result');
+      check(/Your settings for the long version from before the tune are kept/.test(longRowTxt), 'Put-back: separate long-version snapshot row rendered');
       await p.locator('[data-autotune-restore-row]').scrollIntoViewIfNeeded();
       await p.waitForTimeout(150);
       await shot(p, '11-desktop-put-back-row');
 
-      // Keyboard activation of "Put back my settings" -> confirm dialog
+      // Keyboard activation of "Put back my settings" -> confirm dialog warns about replacing later manual changes
       await p.locator('[data-autotune-restore]').focus();
       await p.keyboard.press('Enter');
       await p.locator('[data-autotune-confirm-go][data-autotune-confirm-kind="restore"]').waitFor({ state: 'visible', timeout: 10000 });
@@ -130,12 +133,29 @@ const overflowPx = (p) => p.evaluate(() => document.documentElement.scrollWidth 
       }, { timeout: 5000 });
       await p.waitForTimeout(80);
       const restoreDlgTxt = await p.locator('[role="alertdialog"]').innerText();
-      check(/Chat pauses for a moment while the model loads again\./.test(restoreDlgTxt), 'Put-back: confirm dialog states brief reload pause');
+      check(
+        /Everything set for this model since .* is replaced, also changes made by hand\. Chat pauses for a moment while the model loads again\./.test(restoreDlgTxt),
+        'Put-back: confirm dialog states later hand changes are replaced and brief reload pause',
+      );
       await shot(p, '12-desktop-put-back-confirm');
       await p.locator('[data-autotune-confirm-go][data-autotune-confirm-kind="restore"]').click();
       await p.locator('[role="alertdialog"]').waitFor({ state: 'hidden', timeout: 10000 });
       await p.locator('[data-autotune-restore-notice]:has-text("Your settings are back.")').waitFor({ state: 'visible', timeout: 10000 });
       check((await p.locator('[data-autotune-restore-row]').count()) === 0, 'Put-back: snapshot row disappears after restore');
+
+      // Long mode note says separate long version and leaves own settings alone; long-version row restores independently
+      await p.locator('[data-autotune-mode="long"]').click();
+      await p.locator('[data-autotune-long-note]').waitFor({ state: 'visible', timeout: 5000 });
+      const longNoteTxt = await p.locator('[data-autotune-long-note]').innerText();
+      check(/This makes a separate long version\. Your own settings stay as they are\./.test(longNoteTxt), 'Put-back: Long mode shows truthful separate-version note');
+      check((await p.locator('[data-autotune-start-controls] [data-autotune-kept-note]').count()) === 0, 'Put-back: Long mode does not show kept-before-start');
+      await p.locator('[data-autotune-mode="fast"]').click();
+      await p.locator('[data-autotune-restore-long]').click();
+      await p.locator('[data-autotune-confirm-go][data-autotune-confirm-kind="restore"]').waitFor({ state: 'visible', timeout: 10000 });
+      await p.locator('[data-autotune-confirm-go][data-autotune-confirm-kind="restore"]').click();
+      await p.locator('[role="alertdialog"]').waitFor({ state: 'hidden', timeout: 10000 });
+      await p.locator('[data-autotune-restore-notice]:has-text("Your settings are back.")').waitFor({ state: 'visible', timeout: 10000 });
+      check((await p.locator('[data-autotune-restore-long-row]').count()) === 0, 'Put-back: long-version snapshot row disappears after restore');
 
       // Switch picker to hand-tuned model -> verify exact hand-made sentence and no Start button
       const modelSelect = p.locator('[data-engine-disclosure="autotune"] select').first();

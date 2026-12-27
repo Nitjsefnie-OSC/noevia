@@ -1306,7 +1306,8 @@ export const NL_NL_ENGINE: Record<EngineKey, string> = {
   "engine.tune.restoreKept": "Je instellingen van vóór het afstemmen zijn bewaard.",
   "engine.tune.restoreButton": "Mijn instellingen terugzetten",
   "engine.tune.restoreConfirmTitle": "Je instellingen voor {model} terugzetten?",
-  "engine.tune.restoreConfirmBody": "De chat pauzeert even terwijl het model opnieuw laadt.",
+  "engine.tune.restoreConfirmBody": "Alles wat sinds het afstemmen voor dit model is ingesteld wordt vervangen, ook wijzigingen met de hand. De chat pauzeert even terwijl het model opnieuw laadt.",
+  "engine.tune.restoreConfirmBodyAt": "Alles wat sinds {when} voor dit model is ingesteld wordt vervangen, ook wijzigingen met de hand. De chat pauzeert even terwijl het model opnieuw laadt.",
   "engine.tune.restoreConfirmGo": "Terugzetten",
   "engine.tune.restoring": "Terugzetten...",
   "engine.tune.restoreDone": "Je instellingen zijn terug.",
@@ -1320,4 +1321,8 @@ export const NL_NL_ENGINE: Record<EngineKey, string> = {
   "engine.tune.untunedAllDone": "Elk model hier is met de hand ingesteld of al afgestemd.",
   "engine.tune.skip.handTuned": "Met de hand ingesteld",
   "engine.tune.skip.draftHelper": "Concepthulpmodel",
+  "engine.tune.untunedListChanged": "De lijst is veranderd. Kijk even opnieuw.",
+  "engine.tune.longSeparateNote": "Dit maakt een aparte lange versie. Je eigen instellingen blijven zoals ze zijn.",
+  "engine.tune.restoreLongKeptAt": "Je instellingen voor de lange versie van vóór het afstemmen zijn bewaard ({when}).",
+  "engine.tune.restoreLongKept": "Je instellingen voor de lange versie van vóór het afstemmen zijn bewaard.",
 };

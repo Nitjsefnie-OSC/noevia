@@ -1,6 +1,6 @@
 import { apiFetch } from '../../shared/api';
 import {
-  mayTune,
+  mayTune, sameModelSet,
   parseAutotune, parseAutotuneSnapshots, parseTuneJob, parseUntuned,
   type PreTuneSnapshot, type TuneJob, type TuneMode, type TuneStatus, type UntunedScan,
 } from './autotune-parse';
@@ -83,6 +83,9 @@ export async function fetchUntunedModels(): Promise<UntunedScan | null> {
 /** A tune that was not sent, because the server does not say that it leaves hand-made settings alone (tune-guard.ts). */
 export class HandTunedError extends Error {}
 
+/** A bulk untuned start that was not sent, because the server's untuned list changed since the question opened. */
+export class UntunedListChangedError extends Error {}
+
 /** Asked again in the moment of the press: what the page saw a minute ago may have changed. In doubt nothing starts. */
 export async function assertMayTune(models: readonly string[]): Promise<void> {
   if (!mayTune(await fetchUntunedModels().catch(() => null), models)) throw new HandTunedError();
@@ -92,15 +95,23 @@ export async function assertMayTune(models: readonly string[]): Promise<void> {
 export async function startAutotune(body: {
   model?: string;
   untuned?: boolean;
+  expectedModels?: readonly string[];
   confirmPause: true;
   mode?: TuneMode;
   promptBudgetSeconds?: number;
 }): Promise<TuneJob> {
-  await assertMayTune(body.model ? [body.model] : []);
+  const { expectedModels, ...payload } = body;
+  await assertMayTune(payload.model ? [payload.model] : []);
+  if (payload.untuned && expectedModels !== undefined) {
+    const fresh = await fetchUntunedModels().catch(() => null);
+    if (!fresh || !mayTune(fresh, expectedModels) || !sameModelSet(fresh.models, expectedModels)) {
+      throw new UntunedListChangedError();
+    }
+  }
   const v = await callEngineRoute('/api/models/autotune', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
+    body: JSON.stringify(payload),
   });
   const job = parseTuneJob(v);
   if (!job) throw new EngineAccessError(502);

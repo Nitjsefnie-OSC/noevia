@@ -1306,7 +1306,8 @@ export const PT_BR_ENGINE: Record<EngineKey, string> = {
   "engine.tune.restoreKept": "Suas configurações de antes do ajuste estão guardadas.",
   "engine.tune.restoreButton": "Voltar minhas configurações",
   "engine.tune.restoreConfirmTitle": "Voltar suas configurações para {model}?",
-  "engine.tune.restoreConfirmBody": "O chat pausa por um momento enquanto o modelo carrega de novo.",
+  "engine.tune.restoreConfirmBody": "Tudo o que foi definido para este modelo desde o ajuste será substituído, inclusive alterações feitas à mão. O chat pausa por um momento enquanto o modelo carrega de novo.",
+  "engine.tune.restoreConfirmBodyAt": "Tudo o que foi definido para este modelo desde {when} será substituído, inclusive alterações feitas à mão. O chat pausa por um momento enquanto o modelo carrega de novo.",
   "engine.tune.restoreConfirmGo": "Voltar",
   "engine.tune.restoring": "Voltando...",
   "engine.tune.restoreDone": "Suas configurações voltaram.",
@@ -1320,4 +1321,8 @@ export const PT_BR_ENGINE: Record<EngineKey, string> = {
   "engine.tune.untunedAllDone": "Todo modelo aqui foi configurado à mão ou já está ajustado.",
   "engine.tune.skip.handTuned": "Configurado à mão",
   "engine.tune.skip.draftHelper": "Modelo auxiliar de rascunho",
+  "engine.tune.untunedListChanged": "A lista mudou. Por favor, olhe novamente.",
+  "engine.tune.longSeparateNote": "Isso cria uma versão longa separada. Suas próprias configurações continuam como estão.",
+  "engine.tune.restoreLongKeptAt": "Suas configurações para a versão longa de antes do ajuste estão guardadas ({when}).",
+  "engine.tune.restoreLongKept": "Suas configurações para a versão longa de antes do ajuste estão guardadas.",
 };

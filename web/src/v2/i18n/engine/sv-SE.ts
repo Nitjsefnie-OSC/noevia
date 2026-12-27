@@ -1306,7 +1306,8 @@ export const SV_SE_ENGINE: Record<EngineKey, string> = {
   "engine.tune.restoreKept": "Dina inställningar från före justeringen finns sparade.",
   "engine.tune.restoreButton": "Lägg tillbaka mina inställningar",
   "engine.tune.restoreConfirmTitle": "Lägga tillbaka dina inställningar för {model}?",
-  "engine.tune.restoreConfirmBody": "Chatten pausar en liten stund medan modellen laddas igen.",
+  "engine.tune.restoreConfirmBody": "Allt som har ställts in för den här modellen sedan justeringen ersätts, även ändringar gjorda för hand. Chatten pausar en liten stund medan modellen laddas igen.",
+  "engine.tune.restoreConfirmBodyAt": "Allt som har ställts in för den här modellen sedan {when} ersätts, även ändringar gjorda för hand. Chatten pausar en liten stund medan modellen laddas igen.",
   "engine.tune.restoreConfirmGo": "Lägg tillbaka",
   "engine.tune.restoring": "Lägger tillbaka...",
   "engine.tune.restoreDone": "Dina inställningar är tillbaka.",
@@ -1320,4 +1321,8 @@ export const SV_SE_ENGINE: Record<EngineKey, string> = {
   "engine.tune.untunedAllDone": "Varje modell här är inställd för hand eller redan justerad.",
   "engine.tune.skip.handTuned": "Inställd för hand",
   "engine.tune.skip.draftHelper": "Utkastshjälparmodell",
+  "engine.tune.untunedListChanged": "Listan har ändrats. Titta igen.",
+  "engine.tune.longSeparateNote": "Det här skapar en separat lång version. Dina egna inställningar lämnas som de är.",
+  "engine.tune.restoreLongKeptAt": "Dina inställningar för den långa versionen från före justeringen finns sparade ({when}).",
+  "engine.tune.restoreLongKept": "Dina inställningar för den långa versionen från före justeringen finns sparade.",
 };

@@ -1151,7 +1151,7 @@ test('Put-back: shows quiet row, requires confirm, locks Start/Resume while runn
     await d.click(d.w.document.querySelector('[data-autotune-restore]'));
     await d.waitFor(() => d.w.document.querySelector('[data-autotune-confirm-go][data-autotune-confirm-kind="restore"]'));
     assert.equal(restorePosts, 0, 'nothing put back before confirm press');
-    assert.match(d.w.document.body.textContent, /Chat pauses for a moment while the model loads again\./);
+    assert.match(d.w.document.body.textContent, /Everything set for this model since .* is replaced, also changes made by hand\. Chat pauses for a moment while the model loads again\./);
 
     // Same-tick double-press on "Put back" fires strictly 1 POST; while in flight, Start & Resume are locked.
     const go = d.w.document.querySelector('[data-autotune-confirm-go][data-autotune-confirm-kind="restore"]');
@@ -1425,4 +1425,199 @@ test('Put-back: member account sees zero Auto-Tune / Put-back controls and stub 
   assert.equal(stAfter.body.hasPreTuneSnapshot, false);
   assert.deepEqual(stAfter.body.history, []);
   assert.equal((await req('POST', '/api/models/autotune/restore', { model: 'Synthetic-27B' }, adminCookie)).status, 404);
+
+  // Round 2 stub checks: -long snapshot listed & restorable, post-restore 503 blip, and untuned drift.
+  assert.ok(snaps.body.snapshots.some((s) => s.model === 'Synthetic-27B-long'), 'stub includes -long snapshot');
+  process.env.QA_TUNE_POST_RESTORE_FAIL = '1';
+  const okLong = await req('POST', '/api/models/autotune/restore', { model: 'Synthetic-27B-long' }, adminCookie);
+  assert.equal(okLong.status, 200);
+  assert.equal(okLong.body.restored, true);
+  const blip = await req('GET', '/api/models/autotune?model=Synthetic-27B', null, adminCookie);
+  assert.equal(blip.status, 503, 'QA_TUNE_POST_RESTORE_FAIL triggers 503 on next GET');
+  delete process.env.QA_TUNE_POST_RESTORE_FAIL;
+  const recovered = await req('GET', '/api/models/autotune?model=Synthetic-27B', null, adminCookie);
+  assert.equal(recovered.status, 200);
+
+  // Long start creates a -long snapshot without recreating base snapshot.
+  const startLong = await req('POST', '/api/models/autotune', { model: 'Synthetic-27B', confirmPause: true, mode: 'long' }, adminCookie);
+  assert.equal(startLong.status, 202);
+  const snapsAfterLong = await req('GET', '/api/models/autotune/snapshots', null, adminCookie);
+  assert.ok(snapsAfterLong.body.snapshots.some((s) => s.model === 'Synthetic-27B-long'), 'long start records -long snapshot');
+  assert.ok(!snapsAfterLong.body.snapshots.some((s) => s.model === 'Synthetic-27B'), 'long start leaves base snapshot absent');
+
+  // QA_TUNE_UNTUNED_DRIFT=1 drifts untuned models between reads.
+  process.env.QA_TUNE_UNTUNED_DRIFT = '1';
+  const u1 = await req('GET', '/api/models/autotune/untuned', null, adminCookie);
+  const u2 = await req('GET', '/api/models/autotune/untuned', null, adminCookie);
+  assert.deepEqual(u1.body.models, ['Synthetic-Flash']);
+  assert.deepEqual(u2.body.models, ['Synthetic-Drifted']);
+  delete process.env.QA_TUNE_UNTUNED_DRIFT;
+});
+
+// ── Round 2 probes turned into regression tests (B1 list drift, B2 post-200 blip & hand-edits warning, B3 long mode & longId row) ──
+
+test('Round 2 B1 (PROBE-1): Tune untuned closes on page list change, refuses drifted server list at press, and allows same set in any order', async () => {
+  // Part A: Server list drifts from ['Model-A'] to ['Model-B'] before press -> 0 POSTs, shows "The list has changed. Please look again."
+  let serverUntuned = ['Model-A'];
+  const posts = [];
+  const handler = (rel, method, body) => {
+    if (method === 'POST') posts.push({ rel, body });
+    if (rel.startsWith('/api/models/autotune/untuned')) {
+      return { models: serverUntuned, skipped: [], skipsHandTuned: true };
+    }
+    if (rel.startsWith('/api/models/autotune?')) {
+      return { job: null, history: [], settings: { allowQ5Kv: false }, kvCandidates: ['q8_0'] };
+    }
+    if (rel === '/api/models/autotune' && method === 'POST') {
+      return json({ id: 'j-bulk', model: 'Model-A', bulk: true, status: 'running', phase: 'kv', models: [{ model: 'Model-A', status: 'running', phases: [] }] }, 202);
+    }
+    return undefined;
+  };
+  await withDom(server, { handler }, async (d) => {
+    const { EngineAutoTune } = await d.ssr('/src/v2/surfaces/EngineAutoTune.tsx');
+    await d.mount(d.React.createElement(EngineAutoTune, { model: 'Model-A' }));
+    await d.waitFor(() => d.w.document.querySelector('[data-autotune-start-untuned]'));
+    await d.click(d.w.document.querySelector('[data-autotune-start-untuned]'));
+    await d.waitFor(() => d.w.document.querySelector('[data-autotune-confirm-go][data-autotune-confirm-kind="start-untuned"]'));
+
+    // Server list silently drifts to Model-B (never confirmed by the user) -> press sends 0 POSTs and warns.
+    serverUntuned = ['Model-B'];
+    await d.click(d.w.document.querySelector('[data-autotune-confirm-go][data-autotune-confirm-kind="start-untuned"]'));
+    await d.waitFor(() => (d.w.document.body.textContent || '').includes('The list has changed. Please look again.'));
+    assert.deepEqual(posts, [], 'never starts an unconfirmed drifted model');
+    // Refresh after drift now shows Model-B on the page.
+    await d.waitFor(() => (d.w.document.querySelector('[data-autotune-untuned]')?.textContent || '').includes('Model-B'));
+  });
+
+  // Part B: List refreshes on the page while dialog is open -> dialog closes automatically.
+  serverUntuned = ['Model-A'];
+  await withDom(server, { handler }, async (d) => {
+    const { EngineAutoTune } = await d.ssr('/src/v2/surfaces/EngineAutoTune.tsx');
+    await d.mount(d.React.createElement(EngineAutoTune, { model: 'Model-A' }));
+    await d.waitFor(() => d.w.document.querySelector('[data-autotune-start-untuned]'));
+    await d.click(d.w.document.querySelector('[data-autotune-start-untuned]'));
+    await d.waitFor(() => d.w.document.querySelector('[data-autotune-confirm-go][data-autotune-confirm-kind="start-untuned"]'));
+    serverUntuned = [];
+    await d.click(d.w.document.querySelector('[data-autotune-scan]'));
+    await d.waitFor(() => !d.w.document.querySelector('[data-autotune-confirm-go]'));
+    assert.deepEqual(posts, []);
+  });
+
+  // Part C: Same models in a different order succeeds and does not send expectedModels in POST body.
+  serverUntuned = ['Model-A', 'Model-B'];
+  await withDom(server, { handler }, async (d) => {
+    const { EngineAutoTune } = await d.ssr('/src/v2/surfaces/EngineAutoTune.tsx');
+    await d.mount(d.React.createElement(EngineAutoTune, { model: 'Model-A' }));
+    await d.waitFor(() => d.w.document.querySelector('[data-autotune-start-untuned]'));
+    await d.click(d.w.document.querySelector('[data-autotune-start-untuned]'));
+    await d.waitFor(() => d.w.document.querySelector('[data-autotune-confirm-go][data-autotune-confirm-kind="start-untuned"]'));
+    serverUntuned = ['Model-B', 'Model-A'];
+    await d.click(d.w.document.querySelector('[data-autotune-confirm-go][data-autotune-confirm-kind="start-untuned"]'));
+    await d.waitFor(() => posts.length === 1);
+    assert.deepEqual(posts[0], { rel: '/api/models/autotune', body: { untuned: true, confirmPause: true } });
+  });
+});
+
+test('Round 2 B2 (PROBE-2): Put-back removes row at once on 200 even if follow-up GET fails with 503, and warns about later manual edits', async () => {
+  let failGetAfterRestore = false;
+  let restored = false;
+  const handler = (rel, method) => {
+    if (rel.startsWith('/api/models/autotune/untuned')) return { models: ['Synthetic-27B'], skipped: [], skipsHandTuned: true };
+    if (rel.startsWith('/api/models/autotune?') && method === 'GET') {
+      if (failGetAfterRestore) return json({ error: 'reloading router' }, 503);
+      return {
+        job: null,
+        history: restored ? [] : [{ at: 1765600000000, specLabel: 'q8_0', generation: 41.2 }],
+        settings: { allowQ5Kv: false },
+        kvCandidates: ['q8_0'],
+        hasPreTuneSnapshot: !restored,
+        ...(!restored ? { preTuneSnapshotSavedAt: 1765600000000 } : {}),
+      };
+    }
+    if (rel === '/api/models/autotune/restore' && method === 'POST') {
+      restored = true;
+      failGetAfterRestore = true;
+      return { restored: true, model: 'Synthetic-27B', revision: 'rev-back', savedAt: 1765600000000 };
+    }
+    return undefined;
+  };
+  await withDom(server, { handler }, async (d) => {
+    const { EngineAutoTune } = await d.ssr('/src/v2/surfaces/EngineAutoTune.tsx');
+    await d.mount(d.React.createElement(EngineAutoTune, { model: 'Synthetic-27B' }));
+    await d.waitFor(() => d.w.document.querySelector('[data-autotune-restore]'));
+    await d.click(d.w.document.querySelector('[data-autotune-restore]'));
+    await d.waitFor(() => d.w.document.querySelector('[data-autotune-confirm-go][data-autotune-confirm-kind="restore"]'));
+    const dlg = d.w.document.querySelector('[role="alertdialog"]').textContent || '';
+    assert.match(dlg, /Everything set for this model since .* is replaced, also changes made by hand\./);
+    assert.match(dlg, /Chat pauses for a moment while the model loads again\./);
+
+    await d.click(d.w.document.querySelector('[data-autotune-confirm-go][data-autotune-confirm-kind="restore"]'));
+    await d.waitFor(() => (d.w.document.querySelector('[data-autotune-restore-notice]')?.textContent || '').includes('Your settings are back.'));
+    // Wait briefly so the failing 503 follow-up refresh settles — row must stay gone!
+    await new Promise((r) => setTimeout(r, 60));
+    assert.equal(d.w.document.querySelector('[data-autotune-restore-row]'), null, 'row stays gone after 200 even when follow-up GET fails 503');
+  });
+});
+
+test('Round 2 B3 (PROBE-3): Long mode shows separate-version note (never keptBeforeStart), and longId snapshot gets its own restore row', async () => {
+  let hasLongSnap = true;
+  let failSnapsAfterRestore = false;
+  const restoreBodies = [];
+  const handler = (rel, method, body) => {
+    if (rel.startsWith('/api/models/autotune/untuned')) return { models: ['Synthetic-27B'], skipped: [], skipsHandTuned: true };
+    if (rel === '/api/models/autotune/snapshots' && method === 'GET') {
+      if (failSnapsAfterRestore) return json({ error: 'reloading' }, 503);
+      return { snapshots: hasLongSnap ? [{ model: 'Synthetic-27B-long', savedAt: 1765600000000, iniRevision: 'rev-long' }] : [] };
+    }
+    if (rel.startsWith('/api/models/autotune?') && method === 'GET') {
+      return {
+        job: null,
+        history: [],
+        longId: 'Synthetic-27B-long',
+        longHistory: [],
+        settings: { allowQ5Kv: false },
+        kvCandidates: ['q8_0'],
+        modes: { fast: { defaultSeconds: 120, maxSeconds: 1800 }, long: { defaultSeconds: 1800, maxSeconds: 1800 } },
+        hasPreTuneSnapshot: false,
+      };
+    }
+    if (rel === '/api/models/autotune/restore' && method === 'POST') {
+      restoreBodies.push(body);
+      hasLongSnap = false;
+      failSnapsAfterRestore = true;
+      return { restored: true, model: body.model, revision: 'rev-long-back', savedAt: 1765600000000 };
+    }
+    return undefined;
+  };
+  await withDom(server, { handler }, async (d) => {
+    const { EngineAutoTune } = await d.ssr('/src/v2/surfaces/EngineAutoTune.tsx');
+    await d.mount(d.React.createElement(EngineAutoTune, { model: 'Synthetic-27B' }));
+    await d.waitFor(() => d.w.document.querySelector('[data-autotune-restore-long-row]'));
+
+    // Fast mode shows kept-before-start; switching to Long mode replaces it with separate-long-version note.
+    assert.ok(d.w.document.querySelector('[data-autotune-start-controls] [data-autotune-kept-note]'));
+    await d.click(d.w.document.querySelector('[data-autotune-mode="long"]'));
+    await d.waitFor(() => d.w.document.querySelector('[data-autotune-long-note]'));
+    assert.equal(d.w.document.querySelector('[data-autotune-start-controls] [data-autotune-kept-note]'), null, 'Long mode hides keptBeforeStart');
+    assert.match(d.w.document.querySelector('[data-autotune-long-note]').textContent, /This makes a separate long version\. Your own settings stay as they are\./);
+
+    // Long start confirm dialog also shows separate-version note, not keptBeforeStart.
+    await d.click(d.w.document.querySelector('[data-autotune-start]'));
+    await d.waitFor(() => d.w.document.querySelector('[data-autotune-confirm-go][data-autotune-confirm-kind="start-single"]'));
+    const startDlg = d.w.document.querySelector('[role="alertdialog"]').textContent || '';
+    assert.match(startDlg, /This makes a separate long version\. Your own settings stay as they are\./);
+    assert.ok(!/Your settings are kept first/.test(startDlg));
+    await d.click(d.w.document.querySelector('[role="alertdialog"] button:not([data-autotune-confirm-go])'));
+    await d.waitFor(() => !d.w.document.querySelector('[data-autotune-confirm-go]'));
+
+    // Long-version snapshot row restores `Synthetic-27B-long` and clears immediately on 200 even if follow-up GET fails 503.
+    assert.match(d.w.document.querySelector('[data-autotune-restore-long-row]').textContent, /Your settings for the long version from before the tune are kept/);
+    await d.click(d.w.document.querySelector('[data-autotune-restore-long]'));
+    await d.waitFor(() => d.w.document.querySelector('[data-autotune-confirm-go][data-autotune-confirm-kind="restore"]'));
+    await d.click(d.w.document.querySelector('[data-autotune-confirm-go][data-autotune-confirm-kind="restore"]'));
+    await d.waitFor(() => (d.w.document.querySelector('[data-autotune-restore-notice]')?.textContent || '').includes('Your settings are back.'));
+    await new Promise((r) => setTimeout(r, 60));
+    assert.deepEqual(restoreBodies, [{ model: 'Synthetic-27B-long' }]);
+    assert.equal(d.w.document.querySelector('[data-autotune-restore-long-row]'), null, 'long row disappears at once and stays gone after 503 refresh');
+  });
 });

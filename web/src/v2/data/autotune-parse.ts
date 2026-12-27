@@ -148,6 +148,15 @@ export function parseAutotuneSnapshots(v: Record<string, unknown>): PreTuneSnaps
 export const mayTune = (scan: UntunedScan | null, models: readonly string[]): boolean => scan?.skipsHandTuned === true
   && models.every((m) => !!m && !scan.skipped.some((s) => s.model === m && s.reason.trim().toLowerCase() !== 'current tune already applied'));
 
+/** Whether two non-empty model lists name the exact same set of models (order-independent). */
+export function sameModelSet(a: readonly string[], b: readonly string[]): boolean {
+  const sa = new Set(a.filter((m) => m.length > 0));
+  const sb = new Set(b.filter((m) => m.length > 0));
+  if (sa.size === 0 || sa.size !== sb.size) return false;
+  for (const m of sa) if (!sb.has(m)) return false;
+  return true;
+}
+
 export function parseUntuned(v: Record<string, unknown>): UntunedScan {
   const models = Array.isArray(v.models)
     ? v.models.filter((m): m is string => typeof m === 'string' && m.length > 0)

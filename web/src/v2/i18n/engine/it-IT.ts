@@ -1306,7 +1306,8 @@ export const IT_IT_ENGINE: Record<EngineKey, string> = {
   "engine.tune.restoreKept": "Le tue impostazioni precedenti all’ottimizzazione sono conservate.",
   "engine.tune.restoreButton": "Rimetti le mie impostazioni",
   "engine.tune.restoreConfirmTitle": "Rimettere le tue impostazioni per {model}?",
-  "engine.tune.restoreConfirmBody": "La chat si ferma un attimo mentre il modello si ricarica.",
+  "engine.tune.restoreConfirmBody": "Tutto ciò che è stato impostato per questo modello dall’ottimizzazione viene sostituito, anche le modifiche fatte a mano. La chat si ferma un attimo mentre il modello si ricarica.",
+  "engine.tune.restoreConfirmBodyAt": "Tutto ciò che è stato impostato per questo modello da {when} viene sostituito, anche le modifiche fatte a mano. La chat si ferma un attimo mentre il modello si ricarica.",
   "engine.tune.restoreConfirmGo": "Rimetti",
   "engine.tune.restoring": "Ripristino...",
   "engine.tune.restoreDone": "Le tue impostazioni sono tornate.",
@@ -1320,4 +1321,8 @@ export const IT_IT_ENGINE: Record<EngineKey, string> = {
   "engine.tune.untunedAllDone": "Ogni modello qui è impostato a mano o già ottimizzato.",
   "engine.tune.skip.handTuned": "Impostato a mano",
   "engine.tune.skip.draftHelper": "Modello assistente di bozza",
+  "engine.tune.untunedListChanged": "L’elenco è cambiato. Per favore controlla di nuovo.",
+  "engine.tune.longSeparateNote": "Questo crea una versione lunga separata. Le tue impostazioni restano come sono.",
+  "engine.tune.restoreLongKeptAt": "Le tue impostazioni per la versione lunga precedenti all’ottimizzazione sono conservate ({when}).",
+  "engine.tune.restoreLongKept": "Le tue impostazioni per la versione lunga precedenti all’ottimizzazione sono conservate.",
 };

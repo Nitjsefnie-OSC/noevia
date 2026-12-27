@@ -1306,7 +1306,8 @@ export const DE_DE_ENGINE: Record<EngineKey, string> = {
   "engine.tune.restoreKept": "Deine Einstellungen vor der Optimierung sind gesichert.",
   "engine.tune.restoreButton": "Meine Einstellungen zurückholen",
   "engine.tune.restoreConfirmTitle": "Einstellungen für {model} zurückholen?",
-  "engine.tune.restoreConfirmBody": "Der Chat pausiert kurz, während das Modell neu geladen wird.",
+  "engine.tune.restoreConfirmBody": "Alles, was seit der Optimierung für dieses Modell eingestellt wurde, wird ersetzt, auch Änderungen von Hand. Der Chat pausiert kurz, während das Modell neu geladen wird.",
+  "engine.tune.restoreConfirmBodyAt": "Alles, was seit {when} für dieses Modell eingestellt wurde, wird ersetzt, auch Änderungen von Hand. Der Chat pausiert kurz, während das Modell neu geladen wird.",
   "engine.tune.restoreConfirmGo": "Zurückholen",
   "engine.tune.restoring": "Wird zurückgeholt...",
   "engine.tune.restoreDone": "Deine Einstellungen sind zurück.",
@@ -1320,4 +1321,8 @@ export const DE_DE_ENGINE: Record<EngineKey, string> = {
   "engine.tune.untunedAllDone": "Jedes Modell hier ist von Hand eingerichtet oder bereits optimiert.",
   "engine.tune.skip.handTuned": "Von Hand eingerichtet",
   "engine.tune.skip.draftHelper": "Entwurfshelfer-Modell",
+  "engine.tune.untunedListChanged": "Die Liste hat sich geändert. Bitte schau noch einmal nach.",
+  "engine.tune.longSeparateNote": "Dies erstellt eine eigene Lang-Version. Deine eigenen Einstellungen bleiben wie sie sind.",
+  "engine.tune.restoreLongKeptAt": "Deine Einstellungen für die Lang-Version vor der Optimierung sind gesichert ({when}).",
+  "engine.tune.restoreLongKept": "Deine Einstellungen für die Lang-Version vor der Optimierung sind gesichert.",
 };

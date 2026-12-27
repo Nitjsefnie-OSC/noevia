@@ -1306,7 +1306,8 @@ export const FR_FR_ENGINE: Record<EngineKey, string> = {
   "engine.tune.restoreKept": "Vos réglages d’avant l’optimisation sont conservés.",
   "engine.tune.restoreButton": "Remettre mes réglages",
   "engine.tune.restoreConfirmTitle": "Remettre vos réglages pour {model} ?",
-  "engine.tune.restoreConfirmBody": "La discussion fait une courte pause pendant que le modèle se recharge.",
+  "engine.tune.restoreConfirmBody": "Tout ce qui a été réglé pour ce modèle depuis l’optimisation est remplacé, y compris les changements faits à la main. La discussion fait une courte pause pendant que le modèle se recharge.",
+  "engine.tune.restoreConfirmBodyAt": "Tout ce qui a été réglé pour ce modèle depuis {when} est remplacé, y compris les changements faits à la main. La discussion fait une courte pause pendant que le modèle se recharge.",
   "engine.tune.restoreConfirmGo": "Remettre",
   "engine.tune.restoring": "Rétablissement...",
   "engine.tune.restoreDone": "Vos réglages sont revenus.",
@@ -1320,4 +1321,8 @@ export const FR_FR_ENGINE: Record<EngineKey, string> = {
   "engine.tune.untunedAllDone": "Chaque modèle ici est réglé à la main ou déjà optimisé.",
   "engine.tune.skip.handTuned": "Réglé à la main",
   "engine.tune.skip.draftHelper": "Modèle assistant d’ébauche",
+  "engine.tune.untunedListChanged": "La liste a changé. Veuillez regarder à nouveau.",
+  "engine.tune.longSeparateNote": "Cela crée une version longue séparée. Vos propres réglages restent tels quels.",
+  "engine.tune.restoreLongKeptAt": "Vos réglages pour la version longue d’avant l’optimisation sont conservés ({when}).",
+  "engine.tune.restoreLongKept": "Vos réglages pour la version longue d’avant l’optimisation sont conservés.",
 };

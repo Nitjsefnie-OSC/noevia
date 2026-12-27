@@ -1305,7 +1305,8 @@ export const EN_GB_ENGINE = {
   "engine.tune.restoreKept": "Your settings from before the tune are kept.",
   "engine.tune.restoreButton": "Put back my settings",
   "engine.tune.restoreConfirmTitle": "Put back your settings for {model}?",
-  "engine.tune.restoreConfirmBody": "Chat pauses for a moment while the model loads again.",
+  "engine.tune.restoreConfirmBody": "Everything set for this model since the tune is replaced, also changes made by hand. Chat pauses for a moment while the model loads again.",
+  "engine.tune.restoreConfirmBodyAt": "Everything set for this model since {when} is replaced, also changes made by hand. Chat pauses for a moment while the model loads again.",
   "engine.tune.restoreConfirmGo": "Put back",
   "engine.tune.restoring": "Putting back...",
   "engine.tune.restoreDone": "Your settings are back.",
@@ -1319,5 +1320,9 @@ export const EN_GB_ENGINE = {
   "engine.tune.untunedAllDone": "Every model here is set up by hand or tuned already.",
   "engine.tune.skip.handTuned": "Set up by hand",
   "engine.tune.skip.draftHelper": "Draft helper model",
+  "engine.tune.untunedListChanged": "The list has changed. Please look again.",
+  "engine.tune.longSeparateNote": "This makes a separate long version. Your own settings stay as they are.",
+  "engine.tune.restoreLongKeptAt": "Your settings for the long version from before the tune are kept ({when}).",
+  "engine.tune.restoreLongKept": "Your settings for the long version from before the tune are kept.",
 };
 export type EngineKey = keyof typeof EN_GB_ENGINE;
