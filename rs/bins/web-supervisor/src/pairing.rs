@@ -1588,7 +1588,10 @@ mod tests {
         assert!(missing.contains("could not be run for a start check"));
         for end in [End::Crashed, End::Ran] {
             let crashed = refusal(&with(end), &front);
-            assert!(crashed.contains("crashed during a start check"), "{crashed}");
+            assert!(
+                crashed.contains("crashed during a start check"),
+                "{crashed}"
+            );
             assert!(!crashed.contains("mismatch"));
         }
         let old = Fake::default()

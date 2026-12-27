@@ -258,10 +258,7 @@ mod tests {
         let mut found = 0;
         for source in sources {
             let code = source.split("#[cfg(test)]\nmod tests").next().unwrap();
-            let code = code
-                .split("#[cfg(test)]\n#[allow")
-                .next()
-                .unwrap();
+            let code = code.split("#[cfg(test)]\n#[allow").next().unwrap();
             for call in [".get(", ".get_or(", "_ENV: &str = "] {
                 for rest in code.split(call).skip(1) {
                     let Some(name) = rest

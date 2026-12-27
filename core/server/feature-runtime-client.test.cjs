@@ -405,12 +405,14 @@ test('#2410: who waits for a renewal does not start a session again after the re
 });
 
 test('#2892: a slow refusal leaves no time for the next sequence, and only eight unanswered ones are remembered', async t => {
-  let slow = true;
-  const f = fixture(t, (p, api) => { if (p.op === 'renew') { if (slow) api.setTime(api.calls.length * 1300 + 2400); throw Error('synthetic refusal'); } });
+  let slow = false, time = 0;
+  const f = fixture(t, (p, api) => { if (p.op === 'renew') { if (slow) api.setTime(time += 1300); throw Error('synthetic refusal'); } });
   await f.runtime.ready();
   await assert.rejects(f.runtime.renew(), { status: 503 });
-  const sent = () => f.calls.filter(c => c.payload.op === 'renew');
-  assert.deepEqual([...new Set(sent().map(c => c.payload.sequence))], [1]);
+  const sent = () => f.calls.filter(c => c.payload.op === 'renew'), before = sent().length;
+  slow = true;
+  await assert.rejects(f.runtime.renew(), { status: 503 });
+  assert.deepEqual([...new Set(sent().slice(before).map(c => c.payload.sequence))], [1], 'the second could be the next one, but the time is used up');
   slow = false;
   for (let i = 0; i < 12; i++) await assert.rejects(f.runtime.renew(), { status: 503 });
   assert.equal(Math.max(...sent().map(c => c.payload.sequence)), 9, 'eight remembered, and the one after them');

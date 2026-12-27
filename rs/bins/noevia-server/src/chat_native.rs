@@ -1653,19 +1653,20 @@ fn end_partial_file(user_dir: &Path, chat: &str) {
             "chat native: could not remove a finished reply's partial; rewriting it without the running marker: {e}"
         ),
     }
-    let rewritten = server_projects::transcript::unless_deleted(user_dir, chat, LAST_WAIT_MS, || {
-        let Ok(text) = std::fs::read_to_string(&path) else {
-            return;
-        };
-        let Ok(JValue::Obj(items)) = wtf16::parse(&text) else {
-            return;
-        };
-        if !items.iter().any(|(k, _)| k == "running") {
-            return;
-        }
-        let ended = JValue::Obj(items.into_iter().filter(|(k, _)| k != "running").collect());
-        write_unmarked(user_dir, &path, &js::stringify(&ended));
-    });
+    let rewritten =
+        server_projects::transcript::unless_deleted(user_dir, chat, LAST_WAIT_MS, || {
+            let Ok(text) = std::fs::read_to_string(&path) else {
+                return;
+            };
+            let Ok(JValue::Obj(items)) = wtf16::parse(&text) else {
+                return;
+            };
+            if !items.iter().any(|(k, _)| k == "running") {
+                return;
+            }
+            let ended = JValue::Obj(items.into_iter().filter(|(k, _)| k != "running").collect());
+            write_unmarked(user_dir, &path, &js::stringify(&ended));
+        });
     if rewritten == Guarded::Unknown {
         eprintln!("chat native: a finished reply's partial keeps its running marker: the chats' lock stays taken");
     }
@@ -2332,12 +2333,7 @@ impl FrontHost {
 
     /// Writes a file of the chat `safe`, or nothing when the chat is deleted, and then the turn ends (noevia#2977).
     /// Never written without the chats' lock.
-    fn unless_deleted<R>(
-        &self,
-        safe: &str,
-        wait_ms: i64,
-        write: impl FnOnce() -> R,
-    ) -> Guarded<R> {
+    fn unless_deleted<R>(&self, safe: &str, wait_ms: i64, write: impl FnOnce() -> R) -> Guarded<R> {
         let wrote =
             server_projects::transcript::unless_deleted(&self.user_dir, safe, wait_ms, write);
         if matches!(wrote, Guarded::Deleted) {
@@ -5723,10 +5719,9 @@ mod tests {
             let (host, _rx) = tool_host(d.path(), "http://127.0.0.1:9", None, false);
             let host = Arc::new(host);
             let dir = host.user_dir.clone();
-            let held = server_projects::lock::acquire(
-                &dir.join(server_projects::transcript::LOCK_NAME),
-            )
-            .unwrap();
+            let held =
+                server_projects::lock::acquire(&dir.join(server_projects::transcript::LOCK_NAME))
+                    .unwrap();
             host.tick_partial(chat, &file);
             Host::save_state(&*host, chat, &state).unwrap();
             assert_eq!(files_with(&dir, CANARY), Vec::<PathBuf>::new());
@@ -5757,13 +5752,9 @@ mod tests {
     async fn a_delete_that_is_taken_back_does_not_end_the_turn() {
         let d = tempfile::tempdir().unwrap();
         let (host, _rx) = tool_host(d.path(), "http://127.0.0.1:9", None, false);
-        let list = host
-            .user_dir
-            .join(server_projects::chats::TOMBSTONES_FILE);
+        let list = host.user_dir.join(server_projects::chats::TOMBSTONES_FILE);
         let held = server_projects::lock::acquire(
-            &host
-                .user_dir
-                .join(server_projects::transcript::LOCK_NAME),
+            &host.user_dir.join(server_projects::transcript::LOCK_NAME),
         )
         .unwrap();
         std::fs::write(&list, r#"["qa-chat-back"]"#).unwrap();

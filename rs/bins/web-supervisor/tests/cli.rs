@@ -120,22 +120,27 @@ fn a_value_that_is_not_text_ends_the_start() {
     assert!(stderr.contains("UI_DATA_DIR is not valid text"), "{stderr}");
 }
 
-/// A front that dies half-way through its list has crashed; its version is not wrong.
+/// A front that dies half-way through its list, or fails there, has crashed; its version is not wrong.
 #[test]
 fn a_front_that_crashes_on_features_is_not_a_wrong_version() {
-    let w = work();
-    write_exec(
-        &w.path().join("noevia-server"),
-        "#!/usr/bin/env bash\necho rust-auth\nkill -9 $$\n",
-    );
-    let out = supervisor(w.path())
-        .arg("--check")
-        .output()
-        .unwrap_or_else(|e| unreachable!("{e}"));
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(out.status.code(), Some(2), "{stderr}");
-    assert!(stderr.contains("crashed during a start check"), "{stderr}");
-    assert!(!stderr.contains("update the"), "{stderr}");
+    for end in ["kill -9 $$", "exit 3"] {
+        let w = work();
+        write_exec(
+            &w.path().join("noevia-server"),
+            &format!("#!/usr/bin/env bash\necho rust-auth\n{end}\n"),
+        );
+        let out = supervisor(w.path())
+            .arg("--check")
+            .output()
+            .unwrap_or_else(|e| unreachable!("{e}"));
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(2), "{end}: {stderr}");
+        assert!(
+            stderr.contains("crashed during a start check"),
+            "{end}: {stderr}"
+        );
+        assert!(!stderr.contains("update the"), "{end}: {stderr}");
+    }
 }
 
 /// A flag that lets a debugger in is refused before any start check runs `node` with it: such a `node` waits for its
