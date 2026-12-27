@@ -632,10 +632,15 @@ def _index_older(st: "AppState") -> None:
         while True:
             pause = next(pauses)
             until = time.monotonic() + pause
-            while time.monotonic() < until:
-                if _store_gone(st) or _replaced(st):
+            while time.monotonic() < until or _replaced(st):
+                if _store_gone(st):
                     return
-                time.sleep(min(1.0, max(0.0, until - time.monotonic())))
+                if _replaced(st):  # the index is another storage's now; if he comes back to this one, all is looked at anew
+                    st.older_waiting = True
+                    empty.clear()
+                    known.clear()
+                    until = 0.0
+                time.sleep(min(1.0, max(0.05, until - time.monotonic())))
             if not getattr(st.retrieval, "vec_available", False):
                 return
             try:
@@ -682,7 +687,7 @@ def _index_older_once(st: "AppState", empty: set, known: Optional[set] = None) -
         while getattr(st, "talk_answers", 0) > 0 and not _store_gone(st):
             time.sleep(0.2)
         if _store_gone(st) or _replaced(st):
-            return 0
+            return 1
         if path not in held and st.llm_main.away(vectors=True):
             break
         try:
@@ -700,7 +705,7 @@ def _index_older_once(st: "AppState", empty: set, known: Optional[set] = None) -
                 continue
             with st.store._write_lock:
                 if _store_gone(st) or _replaced(st):
-                    return 0
+                    return 1
                 if now(path) != text:
                     continue
                 st.retrieval.apply_reindex(plan)

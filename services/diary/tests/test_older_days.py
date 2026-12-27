@@ -154,25 +154,47 @@ def test_a_file_outside_the_chosen_folder_is_none_of_his_diary(older, monkeypatc
     older.words("one")
     all_in(older)
     old = older.days["the boat at noon"]
-    older.st.retrieval._conn.execute("UPDATE chunks SET file = 'Elsewhere/' || file WHERE file = ?", (old,))
-    older.st.retrieval._conn.commit()
+    with older.st.retrieval._lock:
+        older.st.retrieval._conn.execute("UPDATE chunks SET file = 'Elsewhere/' || file WHERE file = ?", (old,))
+        older.st.retrieval._conn.commit()
     monkeypatch.setattr(older.st.store, "remote_root", "Entries")
     appmod._index_older_once(older.st, set())
     assert not [r for r in older.st.retrieval.files() if r.startswith("Elsewhere/")]
 
 
-def test_with_another_storage_the_old_run_ends(older, monkeypatch):
+def test_with_another_storage_the_run_rests_and_begins_anew_when_he_comes_back(older, monkeypatch):
     monkeypatch.setattr(appmod, "OLDER_INDEX_S", (0.6, 0.2))
     older.words("one")
     st = older.st
 
     class Newer:
         tenant_id, last_used = st.tenant_id, st.last_used + 1000
-    states = {**appmod._tenant_states, "newer": Newer()}
-    monkeypatch.setattr(appmod, "_tenant_states", states)
-    until(lambda: not running(), 20)
-    assert "heron" not in "\n".join(r[0] for r in st.retrieval._conn.execute("SELECT body FROM chunks"))
-    states.pop("newer")
+    newer = Newer()
+    with monkeypatch.context() as other:
+        other.setattr(appmod, "_tenant_states", {**appmod._tenant_states, "newer": newer})
+        time.sleep(1.5)
+        has = lambda: "".join(r[0] for r in st.retrieval._conn.execute("SELECT body FROM chunks").fetchall())  # noqa: E731
+        with st.retrieval._lock:
+            assert "heron" not in has()
+        assert st.older_waiting and running()
+        newer.last_used = 0
+        until(lambda: st.older_waiting is False, 20)
+        with st.retrieval._lock:
+            assert "heron" in has()
+
+
+def test_what_the_index_holds_is_only_asked_under_its_lock(older):
+    """Two threads on one connection without it stop each other, and the whole service with them."""
+    index, held = older.st.retrieval, threading.Event()
+    index.files(), index.hashes("x")
+    asked = []
+    with index._lock:
+        t = [threading.Thread(target=lambda f=f: (f(), asked.append(1)), daemon=True) for f in (index.files, lambda: index.hashes("x"), lambda: index.holds("x"))]
+        [x.start() for x in t]
+        held.wait(0.3)
+        assert asked == []
+    [x.join(5) for x in t]
+    assert len(asked) == 3
 
 
 def test_it_goes_on_until_all_are_in(older, monkeypatch):

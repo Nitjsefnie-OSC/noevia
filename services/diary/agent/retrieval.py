@@ -202,9 +202,11 @@ class Retriever:
         """Whether the index has anything of this file."""
         return self._conn.execute("SELECT 1 FROM chunks WHERE file = ? LIMIT 1", (file_name,)).fetchone() is not None
 
+    @synchronized
     def files(self) -> list:
         return [r[0] for r in self._conn.execute("SELECT DISTINCT file FROM chunks").fetchall()]
 
+    @synchronized
     def hashes(self, file_name: str) -> set:
         return {r[0] for r in self._conn.execute("SELECT content_hash FROM chunks WHERE file = ?", (file_name,)).fetchall()}
 
