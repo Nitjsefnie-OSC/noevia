@@ -30,6 +30,9 @@ import '../i18n/common';
 import { notifyModelsChanged, useModelsChanged } from '../../shared/models-changed';
 import { CleanUpMissing, MemoryAndIdle, ModelAdminControls, type Notice } from './EngineAdmin';
 import { GetModel } from './EngineGet';
+import { ModelsHome } from './ModelsHome';
+import { openSettingsPage } from '../shell/settings-nav';
+import { useModelsHome } from '../data/models-home';
 import { Connections } from './EngineConnections';
 import { AiSurface } from './Ai';
 import { useNavFacts } from '../shell/nav-facts';
@@ -856,7 +859,24 @@ function UnifiedDisclosure({
 /** In the Settings dialog: the part the address asks for (its fragment) and what goes above the server's sections. */
 export interface EngineEmbed { section: string; lead: React.ReactNode }
 
-export function EngineSurface({ defaultTab: routeTab, embedded }: { defaultTab?: string; embedded?: EngineEmbed } = {}) {
+/** The Models page: its home (every kind of model, four things to do), or, where the address names a part, everything with that part in view. A server that
+ *  doesn't say what its services use has no home: then it is everything, as before. */
+export function EngineSurface(props: { defaultTab?: string; embedded?: EngineEmbed } = {}) {
+  const t = useT();
+  const session = useContext(SessionContext);
+  const sub = useSubroute();
+  const part = props.defaultTab || (props.embedded ? props.embedded.section : sub);
+  const wanted = session?.user.role === 'admin' && !part;
+  const { home, reload } = useModelsHome(wanted);
+  const liveOn = useFeature('engineView').on;
+  useModelsChanged(reload);
+  if (!wanted || home.state === 'absent' || home.state === 'failed') return <EngineEverything {...props} />;
+  const body = home.state === 'reading' ? <p role="status" className="text-sm text-fg-subtle">{t('engine.loadingModels')}</p>
+    : <ModelsHome facts={home} onAgain={reload} onLive={liveOn ? () => go('engine', 'live') : undefined} onAdd={() => go('engine', 'get')} onFree={() => go('engine', 'models')} onAll={() => go('engine', 'all')} onCloud={() => openSettingsPage('accounts-ai')} />;
+  return props.embedded ? body : <SurfaceLayout title={t('engine.page.title')}><Column width="page" className="py-10 max-sm:py-4">{body}</Column></SurfaceLayout>;
+}
+
+function EngineEverything({ defaultTab: routeTab, embedded }: { defaultTab?: string; embedded?: EngineEmbed } = {}) {
   const t = useT();
   const [models, setModels] = useState<InstalledModel[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -970,6 +990,7 @@ export function EngineSurface({ defaultTab: routeTab, embedded }: { defaultTab?:
   const body = (
         <div data-engine-unified="" className="flex flex-col gap-8 max-sm:gap-6">
         {/* The Settings page has its own heading, so only what it does not say is repeated there. */}
+        {isAdmin && !defaultTab && raw && !showLiveView && <Button variant="link" data-engine-home="" className="h-auto self-start px-0 text-xs phone:min-h-touch" onClick={() => go('engine')}>{t('engine.home.back')}</Button>}
         <header className="flex flex-wrap items-start justify-between gap-3">
           {(countsOnly || headed) && (
             <div className="flex min-w-0 flex-1 flex-col gap-2">

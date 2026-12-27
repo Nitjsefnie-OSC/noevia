@@ -128,7 +128,7 @@ async function runMain(browser) {
       const errors = [];
       p.on('pageerror', (e) => errors.push(e.message));
       await signInAs(p, 'qa-member', 'dark', true);
-      await p.goto(BASE + '/#/settings/engine');
+      await p.goto(BASE + '/#/settings/engine#all');
       await p.waitForTimeout(900);
       check((await p.locator('[data-admin-embedding]').count()) === 0, 'member: no embedding admin');
       check((await p.locator('[data-admin-reranker]').count()) === 0, 'member: no reranker admin');
@@ -148,7 +148,7 @@ async function runMain(browser) {
       p.on('pageerror', (e) => errors.push(e.message));
       await signInAs(p, 'qa-v2', 'dark', true);
       await qaPost(p, { reset: true, managed: true });
-      await p.goto(BASE + '/#/settings/engine');
+      await p.goto(BASE + '/#/settings/engine#all');
       await p.locator('[data-admin-embedding]').waitFor({ state: 'visible', timeout: 15000 });
       await p.locator('[data-admin-reranker]').waitFor({ state: 'visible', timeout: 15000 });
       await p.locator('[data-admin-decision]').waitFor({ state: 'visible', timeout: 15000 });
@@ -234,7 +234,7 @@ async function runMain(browser) {
       // (12b) Decision service when source === 'machine': address shown, disabled/read-only, one sentence why
       await qaPost(p, { decisionMachineUrl: 'http://decision-machine.example:8040' });
       await p.reload({ waitUntil: 'domcontentloaded' });
-      await p.goto(BASE + '/#/settings/engine');
+      await p.goto(BASE + '/#/settings/engine#all');
       await p.locator('[data-admin-decision]').waitFor({ state: 'visible', timeout: 15000 });
       await p.locator('[data-admin-decision]').scrollIntoViewIfNeeded();
       await p.waitForTimeout(300);
@@ -306,7 +306,7 @@ async function runMain(browser) {
       const p = await ctx.newPage();
       await signInAs(p, 'qa-v2', theme, oled);
       await qaPost(p, { reset: true, managed: true });
-      await p.goto(BASE + '/#/settings/engine');
+      await p.goto(BASE + '/#/settings/engine#all');
       await p.locator('[data-admin-embedding]').waitFor({ state: 'visible', timeout: 15000 });
       await p.locator('[data-admin-decision]').waitFor({ state: 'visible', timeout: 15000 });
       await p.locator('[data-admin-embedding]').scrollIntoViewIfNeeded();
