@@ -20,6 +20,7 @@ const { quoteName, quotedNames } = require('./quoted-name.cjs');
 const { frame } = require('./embedding-profile.cjs');
 const { createEmbeddingConfig } = require('./embedding-config.cjs');
 const slots = require('./vector-slots.cjs');
+const hybrid = require('./rag-hybrid.cjs');
 
 // #1760: every embedding and rerank request goes through the on-this-network fetch (service-endpoint.cjs),
 // which resolves a name itself and refuses the connection unless every answer is on this network and not
@@ -40,7 +41,7 @@ function makeRagFetch(extra = {}) {
 function setRagFetch(fn) { const prev = netFetch; netFetch = fn; return prev; }
 // #1762: the test seam (setRagFetch swaps the on-this-network fetch) is only exported under the test runner,
 // so production code cannot reach it (same rule as provider-egress.cjs).
-const testSeam = process.env.NODE_TEST_CONTEXT || process.env.NODE_ENV === 'test' ? { _test: { setRagFetch, makeRagFetch, rerankBackend, rerankState: () => rerank, openIndex, latchVersionSwitch: (env) => latchVersionSwitch(env) } } : {};
+const testSeam = process.env.NODE_TEST_CONTEXT || process.env.NODE_ENV === 'test' ? { _test: { setRagFetch, makeRagFetch, rerankBackend, rerankState: () => rerank, openIndex, latchVersionSwitch: (env) => latchVersionSwitch(env), latchHybridSwitch: (env) => latchHybridSwitch(env) } } : {};
 // The reranker's backend, built here so a test can drive it without a chat. #1665: `backend` is
 // rerank-target.cjs's 'llamacpp' (POST /v1/rerank) or 'tei' (POST /rerank); both go through ragFetch.
 // #1638: `apiKey` comes from the reranker's effective environment (rerank-settings.cjs), which drops RERANK_API_KEY
@@ -950,20 +951,53 @@ let versionSwitch = versionSwitchFrom(process.env);
 const versionsInSql = () => versionSwitch;
 // Test seam (and the Node recorder of noevia-rs): read the switch again from `env`.
 function latchVersionSwitch(env = process.env) { versionSwitch = versionSwitchFrom(env); return versionSwitch; }
+// A97b: optional hybrid lexical (Okapi BM25 + exact-ID/phrase/filename) + dense vector RRF fusion,
+// strictly OFF by default (RAG_HYBRID_LEXICAL). Latched once at load like versionSwitch so Node and
+// the paired Rust front stay in lockstep; when OFF, executes zero extra SQL and exact baseline parity.
+const hybridSwitchFrom = (env) => hybrid.isHybridEnabled(env?.RAG_HYBRID_LEXICAL);
+let hybridSwitch = hybridSwitchFrom(process.env);
+const hybridLexicalEnabled = () => hybridSwitch;
+function latchHybridSwitch(env = process.env) { hybridSwitch = hybridSwitchFrom(env); return hybridSwitch; }
 async function textHitsConfigured(index,qbuf,projectId,query,userId,rerank) {
   const inSql = versionsInSql();
-  const limit = (rerank ? rerank.pool : TOP_K) * 4;
-  const rows = index.db
+  const pool = rerank ? rerank.pool : TOP_K;
+  const limit = pool * 4;
+  if (!hybridLexicalEnabled()) {
+    const rows = index.db
+      .prepare(
+        `SELECT c.file, c.chunk_no, c.body, c.version, 1.0 - vec_distance_cosine(v.embedding, ?) AS score
+         FROM ${slots.joinSql(index.slot)}
+         WHERE 1.0 - vec_distance_cosine(v.embedding, ?) >= ? AND COALESCE(c.kind, 'text') = 'text'${inSql ? CURRENT_SQL : ''}
+         ORDER BY score DESC
+         LIMIT ?`
+      )
+      .all(...(inSql ? [qbuf, qbuf, MIN_SCORE, JSON.stringify(wantedVersions(projectId, userId)), limit] : [qbuf, qbuf, MIN_SCORE, limit]));
+    // Under the switch every row is already current: the filter below is then a no-op.
+    const hits = rows.filter((r) => isCurrentVersion(projectId, r.file, userId, r.version)).slice(0, pool).map((r) => ({ file: r.file, body: r.body, score: Math.round(r.score * 1000) / 1000 }));
+    if (!rerank) return hits;
+    return rerankPool({ query, pool: hits, decisions: rerank.decisions, keep: rerank.keep, deadlineMs: rerank.deadlineMs });
+  }
+  const versionsJson = JSON.stringify(wantedVersions(projectId, userId));
+  const denseRows = index.db
     .prepare(
-      `SELECT c.file, c.chunk_no, c.body, c.version, 1.0 - vec_distance_cosine(v.embedding, ?) AS score
+      `SELECT c.id, c.file, c.chunk_no, c.body, c.version, 1.0 - vec_distance_cosine(v.embedding, ?) AS score
        FROM ${slots.joinSql(index.slot)}
        WHERE 1.0 - vec_distance_cosine(v.embedding, ?) >= ? AND COALESCE(c.kind, 'text') = 'text'${inSql ? CURRENT_SQL : ''}
-       ORDER BY score DESC
+       ORDER BY score DESC, c.id ASC
        LIMIT ?`
     )
-    .all(...(inSql ? [qbuf, qbuf, MIN_SCORE, JSON.stringify(wantedVersions(projectId, userId)), limit] : [qbuf, qbuf, MIN_SCORE, limit]));
-  // Under the switch every row is already current: the filter below is then a no-op.
-  const hits = rows.filter((r) => isCurrentVersion(projectId, r.file, userId, r.version)).slice(0, rerank ? rerank.pool : TOP_K).map((r) => ({ file: r.file, body: r.body, score: Math.round(r.score * 1000) / 1000 }));
+    .all(...(inSql ? [qbuf, qbuf, MIN_SCORE, versionsJson, limit] : [qbuf, qbuf, MIN_SCORE, limit]));
+  const dense = denseRows
+    .filter((r) => isCurrentVersion(projectId, r.file, userId, r.version))
+    .map((r) => ({ id: r.id, file: r.file, body: r.body, score: r.score }));
+  const lexical = hybrid.queryTerms(query).length > 0
+    ? hybrid.scoreLexical(
+      query,
+      hybrid.scanLexicalDocs(index.db, index.slot, versionsJson, (file, version) => isCurrentVersion(projectId, file, userId, version)),
+      limit,
+    )
+    : [];
+  const hits = hybrid.fuseRrf(dense, lexical, pool);
   if (!rerank) return hits;
   return rerankPool({ query, pool: hits, decisions: rerank.decisions, keep: rerank.keep, deadlineMs: rerank.deadlineMs });
 }
