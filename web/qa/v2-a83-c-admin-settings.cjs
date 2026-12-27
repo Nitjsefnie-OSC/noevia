@@ -48,6 +48,9 @@ async function signInAs(p, username = 'qa-v2', themeChoice = 'dark', trueBlack =
     });
     if (!r.ok) throw new Error(`login failed ${r.status}`);
   }, { u: username, theme: themeChoice, oled: trueBlack });
+  // Full reload so SessionProvider boots with the newly signed-in user before hash routing.
+  await p.reload({ waitUntil: 'domcontentloaded' });
+  await p.waitForTimeout(800);
 }
 
 async function shot(target, name) {

@@ -315,7 +315,6 @@ export function rerankerErrorKey(err: unknown): V2Key {
 
 export const DECISION_TIMEOUT_MIN = 100;
 export const DECISION_TIMEOUT_MAX = 2000;
-export const KNOWN_DECISION_MODELS = ['laya', 'kev-0.8b'] as const;
 
 export interface DecisionSettings {
   url: string;

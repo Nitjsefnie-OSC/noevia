@@ -6,6 +6,7 @@
 
 import { useCallback, useContext, useEffect, useId, useRef, useState } from 'react';
 import { fetchAssignments } from '../../shared/models/assignments';
+import { modelDisplayName } from '../../shared/model-display-name';
 import { notifyModelsChanged } from '../../shared/models-changed';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
@@ -14,7 +15,7 @@ import {
   AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from '../components/ui/alert-dialog';
 import {
-  DECISION_TIMEOUT_MAX, DECISION_TIMEOUT_MIN, KNOWN_DECISION_MODELS,
+  DECISION_TIMEOUT_MAX, DECISION_TIMEOUT_MIN,
   decisionErrorKey, fetchDecisionSettings, hasUrlCredentials, resetDecisionSettings,
   saveDecisionSettings, testDecisionSettings, type DecisionSettings,
 } from '../data/admin-services-api';
@@ -32,9 +33,7 @@ export function DecisionServiceSection() {
 }
 
 function modelLabel(id: string): string {
-  if (id === 'laya') return 'Laya';
-  if (id === 'kev-0.8b') return 'Kev 0.8B';
-  return id;
+  return modelDisplayName(id);
 }
 
 function DecisionServiceBody() {
@@ -44,7 +43,7 @@ function DecisionServiceBody() {
   const [url, setUrl] = useState('');
   const [timeoutText, setTimeoutText] = useState('1500');
   const [model, setModel] = useState('');
-  const [models, setModels] = useState<string[]>([...KNOWN_DECISION_MODELS]);
+  const [models, setModels] = useState<string[]>([]);
   const [deploymentModel, setDeploymentModel] = useState('');
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<V2Key | null>(null);
