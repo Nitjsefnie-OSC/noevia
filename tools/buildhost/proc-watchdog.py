@@ -35,7 +35,10 @@ INBOX_CMD = os.environ.get("WATCHDOG_INBOX_CMD", "")
 DRY = "--dry" in sys.argv
 
 # what counts as a test or build process: executable base name, or exe path of a cargo test binary
-COMM_OK = re.compile(r"^(node|nodejs|cargo-nextest|nextest|cargo|npm|npx|vitest|jest|playwright|chrome-headless-shell|chrome|chromium|rustc|cc1plus|mold|lld)$")
+COMM_OK = re.compile(
+    r"^(node|nodejs|cargo-nextest|nextest|cargo|npm|npx|vitest|jest|playwright|"
+    r"chrome-headless|chrome-headless-shell|chrome|chromium|rustc|cc1plus|mold|lld|ld\.lld)$"
+)
 EXE_OK = re.compile(r"/target/[^/]+(/[^/]+)?/deps/[^/]+$")
 # never killed, whatever they look like: matched against comm, the exe base name and argv[0] (NOT the whole command
 # line, so a test under a path that happens to contain one of these words is still covered)
@@ -48,6 +51,16 @@ NEVER_SCOPE = re.compile(r"llama|ollama|vllm|lemonade|whisper|Runner\.|runsvc|do
                          r"^systemd|dockerd|containerd|vmmem|Xorg|Xwayland|gnome|plasma|"
                          r"proc-watchdog|autoprune", re.I)
 SHELLS = {"bash", "sh", "dash", "zsh"}
+EXCLUDED_CWDS = {
+    "",
+    "?",
+    "/",
+    "/tmp",
+    "/var/tmp",
+    "/cache",
+    os.path.normpath(os.path.expanduser("~")),
+    os.path.realpath(os.path.expanduser("~")),
+}
 
 
 def read(path):
@@ -70,9 +83,12 @@ def proc_info(pid):
     except (IndexError, ValueError):
         return None
     rss_kb = 0
+    rss_anon_kb = None
     for line in read(f"/proc/{pid}/status").decode("utf-8", "replace").splitlines():
         if line.startswith("VmRSS:"):
-            rss_kb = int(line.split()[1]); break
+            rss_kb = int(line.split()[1])
+        elif line.startswith("RssAnon:"):
+            rss_anon_kb = int(line.split()[1])
     cmd = read(f"/proc/{pid}/cmdline").replace(b"\0", b" ").decode("utf-8", "replace").strip()
     try:
         exe = os.readlink(f"/proc/{pid}/exe")
@@ -82,7 +98,9 @@ def proc_info(pid):
         cwd = os.readlink(f"/proc/{pid}/cwd")
     except OSError:
         cwd = "?"
-    return dict(pid=pid, comm=comm, ppid=ppid, start=start, rss_mb=rss_kb // 1024, cmd=cmd, exe=exe, cwd=cwd)
+    rss_mb = rss_kb // 1024
+    anon_mb = (rss_anon_kb // 1024) if rss_anon_kb is not None else rss_mb
+    return dict(pid=pid, comm=comm, ppid=ppid, start=start, rss_mb=rss_mb, anon_mb=anon_mb, cmd=cmd, exe=exe, cwd=cwd)
 
 
 def ancestors(pid):
@@ -142,13 +160,15 @@ def read_cgroup_anon_mb(scope_dir):
     return None
 
 
-def scan_groups(procs):
-    """Find pcrun-*.scope cgroups or multi-process cwd groups exceeding GROUP_THRESH_MB."""
+def scan_groups(procs, skip=()):
+    """Find pcrun-*.scope cgroups or multi-process unscoped cwd groups exceeding GROUP_THRESH_MB."""
     groups = {}
     if GROUP_THRESH_MB <= 0:
         return groups
 
     # 1. Per-pcrun-*.scope cgroup check (uses memory.stat anon when available, never page cache).
+    # Track ALL PIDs seen in any pcrun-*.scope so pass 2 (by_cwd) never bypasses scope protections.
+    scoped_pids = set()
     if CGROUP_ROOT and os.path.isdir(CGROUP_ROOT):
         for root, dirs, _ in os.walk(CGROUP_ROOT):
             for d in list(dirs):
@@ -161,43 +181,62 @@ def scan_groups(procs):
                 for s in raw_pids:
                     if not s.isdigit():
                         continue
-                    p = procs.get(int(s))
-                    if not p:
+                    spid = int(s)
+                    scoped_pids.add(spid)
+                    if spid in skip:
                         continue
+                    p = procs.get(spid)
+                    if not p:
+                        # Handle a process that started inside the scope after scan_all().
+                        p = proc_info(spid)
+                        if not p:
+                            continue
                     if is_never(p, NEVER_SCOPE):
                         blocked = True
-                        break
-                    if is_candidate(p):
+                        continue
+                    if not blocked and is_candidate(p):
                         members.append(p)
                 if blocked or not members:
                     continue
                 anon_mb = read_cgroup_anon_mb(scope_dir)
-                total_mb = anon_mb if anon_mb is not None else sum(p["rss_mb"] for p in members)
+                total_mb = anon_mb if anon_mb is not None else sum(p["anon_mb"] for p in members)
                 if total_mb > GROUP_THRESH_MB:
                     key = ("scope", d)
                     groups[key] = dict(
+                        kind="scope",
                         label=f"scope={d}",
                         short=d,
                         total_mb=total_mb,
                         members={(p["pid"], p["start"]): p for p in members},
                     )
 
-    # 2. Multi-process candidate trees grouped by cwd (catches escaped Chrome/node worker pools).
+    # 2. Multi-process unscoped candidate trees grouped by cwd (catches escaped Chrome/node worker pools).
+    # Uses RssAnon (not VmRSS) to avoid double-counting shared read-only mappings or page cache.
+    protected_cwds = set()
+    for p in procs.values():
+        if p["pid"] in scoped_pids:
+            continue
+        if is_never(p, NEVER_SCOPE):
+            cwd = os.path.normpath(p["cwd"]) if p["cwd"] and p["cwd"] != "?" else p["cwd"]
+            if cwd not in EXCLUDED_CWDS:
+                protected_cwds.add(cwd)
+
     by_cwd = {}
     for p in procs.values():
-        if not is_candidate(p):
+        if p["pid"] in scoped_pids or not is_candidate(p):
             continue
-        cwd = p["cwd"]
-        if not cwd or cwd in ("?", "/"):
+        cwd = os.path.normpath(p["cwd"]) if p["cwd"] and p["cwd"] != "?" else p["cwd"]
+        if cwd in EXCLUDED_CWDS or cwd in protected_cwds:
             continue
         by_cwd.setdefault(cwd, []).append(p)
     for cwd, members in by_cwd.items():
         if len(members) < 2:
             continue
-        total_mb = sum(p["rss_mb"] for p in members)
+        total_mb = sum(p["anon_mb"] for p in members)
         if total_mb > GROUP_THRESH_MB:
             key = ("cwd", cwd)
             groups[key] = dict(
+                kind="cwd",
                 label=f"cwd={cwd}",
                 short=f"cwd {cwd}",
                 total_mb=total_mb,
@@ -230,14 +269,14 @@ def main():
     skip.add(os.getpid())
     procs1 = scan_all(skip)
     first = scan(procs1)
-    first_groups = scan_groups(procs1)
+    first_groups = scan_groups(procs1, skip)
     if not first and not first_groups:
         return 0
     if WINDOW_S > 0 and "--once" not in sys.argv:
         time.sleep(WINDOW_S)
     procs2 = scan_all(skip)
     second = scan(procs2)
-    second_groups = scan_groups(procs2)
+    second_groups = scan_groups(procs2, skip)
     killed_keys = set()
 
     def queue_inbox(line):
@@ -268,10 +307,24 @@ def main():
     for gkey, grp in second_groups.items():
         if gkey not in first_groups:
             continue  # group was not over the limit at the first look: not sustained
-        targets = [(mk, mp) for mk, mp in sorted(grp["members"].items()) if mk not in killed_keys]
-        if not targets:
+        first_members = first_groups[gkey]["members"]
+        if grp["kind"] == "cwd":
+            targets = [
+                (mk, mp) for mk, mp in sorted(grp["members"].items())
+                if mk not in killed_keys and mk in first_members
+            ]
+            if len(targets) < 2:
+                continue
+            rem_mb = sum(mp["anon_mb"] for _, mp in targets)
+        else:
+            targets = [(mk, mp) for mk, mp in sorted(grp["members"].items()) if mk not in killed_keys]
+            if not targets:
+                continue
+            killed_mb = sum(mp["anon_mb"] for mk, mp in grp["members"].items() if mk in killed_keys)
+            rem_mb = grp["total_mb"] - killed_mb
+        if rem_mb <= GROUP_THRESH_MB:
             continue
-        total_gb = grp["total_mb"] / 1024
+        total_gb = rem_mb / 1024
         pid_list = ",".join(str(mp["pid"]) for _, mp in targets)
         desc = f"{grp['label']} total={total_gb:.1f}GB pids=[{pid_list}]"
         if DRY:

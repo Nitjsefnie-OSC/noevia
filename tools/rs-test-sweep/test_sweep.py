@@ -90,7 +90,7 @@ class CargoTimeout(Scratch):
             self.path("hang-cargo"),
             """
             import subprocess, sys, time
-            child = "import time; time.sleep(1.5); open(%r, 'w').close()"
+            child = "import time; time.sleep(3.0); open(%r, 'w').close()"
             subprocess.Popen([sys.executable, "-c", child], start_new_session=True)
             time.sleep(60)
             """
@@ -109,6 +109,38 @@ class CargoTimeout(Scratch):
         self.assertEqual(code, sweep.TIMEOUT_EXIT)
         self.assertEqual(out, "")
         self.assertLess(time.monotonic() - start, 15)
+        time.sleep(3.5)
+        self.assertFalse(os.path.exists(mark))
+
+    def test_cargo_normal_exit_kills_group_child_without_guard_env(self):
+        mark = self.path("cargo-stripped-guard")
+        fake = script(
+            self.path("exit-cargo"),
+            """
+            import os, subprocess, sys
+            env = dict(os.environ)
+            env.pop(%r, None)
+            child = "import time; time.sleep(2.0); open(%r, 'w').close()"
+            subprocess.Popen(
+                [sys.executable, "-c", child],
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            """
+            % (sweep.GUARD_ENV, mark),
+        )
+        old = os.environ.get("CARGO")
+        os.environ["CARGO"] = fake
+        try:
+            code, _ = sweep.cargo(["build"], self.dir, timeout=10)
+        finally:
+            if old is None:
+                os.environ.pop("CARGO", None)
+            else:
+                os.environ["CARGO"] = old
+        self.assertEqual(code, 0)
         time.sleep(2.5)
         self.assertFalse(os.path.exists(mark))
 

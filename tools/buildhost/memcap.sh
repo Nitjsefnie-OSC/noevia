@@ -44,19 +44,23 @@ if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ] && [ -S "$XDG_RUNTIME_DIR/bus" ]; then
 fi
 
 unit_args=()
+unit_name=""
 if [ -n "${PCRUN_ID:-}" ]; then
   [[ "$PCRUN_ID" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "memcap: bad PCRUN_ID '$PCRUN_ID' (use letters, digits, '.', '_', or '-')" >&2; exit 2; }
-  unit_args=(--unit="pcrun-${PCRUN_ID}")
+  stripped_id="${PCRUN_ID%.scope}"
+  [ -n "$stripped_id" ] || { echo "memcap: bad PCRUN_ID '$PCRUN_ID' (use letters, digits, '.', '_', or '-')" >&2; exit 2; }
+  unit_name="pcrun-${stripped_id}"
+  unit_args=(--unit="$unit_name")
 fi
 
 if [ "${MEMCAP_FORCE_FALLBACK:-0}" != 1 ] && command -v systemd-run >/dev/null 2>&1 \
    && timeout 10 systemd-run --user --scope --quiet -p "MemoryMax=$bytes" -p MemorySwapMax=0 true >/dev/null 2>&1; then
-  if [ -n "${PCRUN_ID:-}" ]; then
-    echo "memcap: MemoryMax=$size MemorySwapMax=0 (systemd user scope pcrun-${PCRUN_ID}.scope)" >&2
+  if [ -n "$unit_name" ]; then
+    echo "memcap: MemoryMax=$size MemorySwapMax=0 (systemd user scope ${unit_name}.scope)" >&2
   else
     echo "memcap: MemoryMax=$size MemorySwapMax=0 (systemd user scope)" >&2
   fi
-  exec systemd-run --user --scope --quiet "${unit_args[@]}" -p "MemoryMax=$bytes" -p MemorySwapMax=0 -- "$@"
+  exec systemd-run --user --scope --quiet --collect ${unit_args[@]+"${unit_args[@]}"} -p "MemoryMax=$bytes" -p MemorySwapMax=0 -- "$@"
 fi
 
 factor=${PCRUN_VMEM_FACTOR:-4}

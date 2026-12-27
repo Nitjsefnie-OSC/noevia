@@ -185,7 +185,9 @@ def write_done_file(path, run_id, rows):
 
 
 def cleanup_stale_done_file(path):
-    """Remove a stale DONE_FILE left behind by a SIGKILLed or legacy run."""
+    """Startup hygiene: remove a stale DONE_FILE left behind by a SIGKILLed or legacy run.
+    Files whose recorded PID is still alive are left alone here; collect() generates a fresh
+    run_id for each sweep and --inner validates run_id so PID reuse cannot poison a run."""
     if not os.path.exists(path):
         return False
     try:
@@ -221,6 +223,8 @@ def cargo(args, root, timeout=None):
     )
     try:
         out, _ = proc.communicate(timeout=timeout)
+        _kill_group(proc.pid, signal.SIGKILL)
+        proc.wait()
         _kill_guarded(token)
         return proc.returncode, out
     except subprocess.TimeoutExpired:
@@ -235,7 +239,10 @@ def cargo(args, root, timeout=None):
             out, _ = proc.communicate(timeout=2)
         except subprocess.TimeoutExpired:
             proc.stdout.close()
-            proc.wait(timeout=2)
+            try:
+                proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                pass
             out = ""
         msg = "sweep: cargo timed out after %.0fs" % timeout
         if leftover:
