@@ -157,7 +157,7 @@ pub enum ToolKind {
 
 /// Whether the web is open on a turn Node serves (the front relays it; Node has no web decision call).
 /// `On` is open, `Off` is closed, and an automatic turn is open only where the rules alone call for the web
-/// ([`Stage1::Yes`]), never in the Diary: what a model would have to judge ([`Stage1::Ask`]) is closed there, the
+/// ([`Stage1::Yes`]`("explicit" | "wording")`), never in the Diary: what a model would have to judge ([`Stage1::Ask`]) is closed there, the
 /// same fail-closed default as Rust's "no answer". A follow-up the rules do not open inherits the web from the
 /// recent history, newest first, over the last [`CARRY_USER_TURNS`] user messages: a user message the rules open
 /// opens it, one about the person's own data stops the carry, a Diary tool result or a tool result that is not
@@ -305,17 +305,31 @@ fn is_fresh_web(t: &str) -> bool {
     static PERSONAL_OR_LOCAL: OnceLock<Option<Regex>> = OnceLock::new();
     if PERSONAL_OR_LOCAL
         .get_or_init(|| {
-            Regex::new(r"(?i)\b(?:my|our|mine|ours|local\s+server|home\s+network)\b").ok()
+            Regex::new(r"(?i)\b(?:my|our|mine|ours|localhost|local\s+server|home\s+network)\b").ok()
         })
         .as_ref()
         .is_some_and(|r| r.is_match(t))
     {
         return false;
     }
-    // Reject historical 4-digit years (e.g. "gold price in 1980") so static lookups stay Ask.
+    // Reject historical 4-digit years (e.g. "gold price in 1890", "gold price in 1980") so static lookups stay Ask.
     static PAST_YEAR: OnceLock<Option<Regex>> = OnceLock::new();
     if PAST_YEAR
-        .get_or_init(|| Regex::new(r"(?i)\b(?:19\d\d|20[0-2][0-5])\b").ok())
+        .get_or_init(|| Regex::new(r"(?i)\b(?:1\d{3}|20[0-2][0-5])\b").ok())
+        .as_ref()
+        .is_some_and(|r| r.is_match(t))
+    {
+        return false;
+    }
+    // Exclude temperature units and non-place nouns from the "temperature ... in <place>" branch.
+    static TEMP_NON_PLACE: OnceLock<Option<Regex>> = OnceLock::new();
+    if TEMP_NON_PLACE
+        .get_or_init(|| {
+            Regex::new(
+                r"(?i)\bwhat(?:'s|\s+is)\s+the\s+(?:temperature|aqi|air\s+quality|humidity|uv\s+index)\s+in\s+(?:celsius|fahrenheit|kelvin|space|a|an|the)\b",
+            )
+            .ok()
+        })
         .as_ref()
         .is_some_and(|r| r.is_match(t))
     {
@@ -324,7 +338,7 @@ fn is_fresh_web(t: &str) -> bool {
     static R: OnceLock<Option<Regex>> = OnceLock::new();
     R.get_or_init(|| {
         Regex::new(
-            r"(?i)(?:\b(?:live|real[- ]time)\s+(?:scores?|prices?|rates?|standings?)\b|\b(?:current|today'?s|tonight'?s)\s+(?:temperature|humidity|wind|uv\s+index|air\s+quality|aqi|standings?|rankings?|mortgage\s+rates?|interest\s+rates?|inflation\s+rate)\b|\bwhat(?:'s|\s+is)\s+the\s+(?:temperature|aqi|air\s+quality|humidity|uv\s+index)\s+(?:in\s+[a-z]|outside\b|today\b|tonight\b|right\s+now\b|now\b|currently\b)|^\s*(?:(?:please\s+|can\s+you\s+|could\s+you\s+)?(?:find|get|give\s+me|show\s+me|check|what(?:'s|\s+is|\s+are)\s+(?:the\s+)?))?(?:the\s+)?up[- ]to[- ]date\s+(?:info|information|facts|stats|numbers|figures|prices?|rates?|news|status|version|docs?|documentation)\b|\bwho\s+is\s+(?:the\s+)?(?:president|prime\s+minister|chancellor|mayor|governor|ceo|cto|cfo)\s+of\b|^\s*(?:(?:is\s+it\s+(?:raining|snowing|sunny|cloudy|windy|freezing)|will\s+it\s+(?:rain|snow|storm))(?:\s+(?:in\s+[\w\s'-]{1,40}|outside|today|tonight|tomorrow|this\s+(?:morning|afternoon|evening|week|weekend)|now|right\s+now))?|will\s+it\s+freeze\s+(?:tonight|tomorrow|today|outside|in\s+[\w\s'-]{1,40}))\s*\??\s*$|^\s*(?:(?:please\s+|can\s+you\s+|could\s+you\s+)?(?:find|link|show(?:\s+me)?|what(?:'s|\s+is)|where(?:'s|\s+is)|give\s+me|get(?:\s+me)?|check)\s+)?(?:the\s+)?official\s+(?:website|site|docs|documentation|changelog|release\s+notes|pricing|status\s+page)\s+(?:for|of)\b|^\s*(?:(?:what(?:'s|\s+is|\s+are)\s+(?:the\s+)?|check\s+(?:the\s+)?|get\s+(?:the\s+)?|show\s+(?:me\s+)?(?:the\s+)?))?(?:share|crypto|bitcoin|btc|eth|ethereum|gas|fuel|gold|silver|oil)\s+prices?(?:\s+(?:today|now|currently|in\s+[\w\s'-]{1,40}))?\s*\??\s*$)",
+            r"(?i)(?:\b(?:live|real[- ]time)\s+(?:scores?|prices?|rates?|standings?)\b|\b(?:current|today'?s|tonight'?s)\s+(?:temperature|humidity|wind|uv\s+index|air\s+quality|aqi|standings?|rankings?|mortgage\s+rates?|interest\s+rates?|inflation\s+rate)\b|\bwhat(?:'s|\s+is)\s+the\s+(?:temperature|aqi|air\s+quality|humidity|uv\s+index)\s+(?:in\s+[a-z]|outside\b|today\b|tonight\b|right\s+now\b|now\b|currently\b)|^\s*(?:(?:please\s+|can\s+you\s+|could\s+you\s+)?(?:find|get|give\s+me|show\s+me|check|what(?:'s|\s+is|\s+are))\s+)?(?:the\s+)?up[- ]to[- ]date\s+(?:info|information|facts|stats|numbers|figures|prices?|rates?|news|status|version|docs?|documentation)\b|\bwho\s+is\s+(?:the\s+)?(?:president|prime\s+minister|chancellor|mayor|governor|ceo|cto|cfo)\s+of\b|^\s*(?:(?:is\s+it\s+(?:raining|snowing|sunny|cloudy|windy|freezing)|will\s+it\s+(?:rain|snow|storm))(?:\s+(?:in\s+[\w\s'-]{1,40}|outside|today|tonight|tomorrow|this\s+(?:morning|afternoon|evening|week|weekend)|now|right\s+now))?|will\s+it\s+freeze\s+(?:tonight|tomorrow|today|outside|in\s+[\w\s'-]{1,40}))\s*\??\s*$|^\s*(?:(?:please\s+|can\s+you\s+|could\s+you\s+)?(?:find|link|show(?:\s+me)?|what(?:'s|\s+is)|where(?:'s|\s+is)|give\s+me|get(?:\s+me)?|check)\s+)?(?:the\s+)?official\s+(?:website|site|docs|documentation|changelog|release\s+notes|pricing|status\s+page)\s+(?:for|of)\b|^\s*(?:(?:what(?:'s|\s+is|\s+are)\s+(?:the\s+)?|check\s+(?:the\s+)?|get\s+(?:the\s+)?|show\s+(?:me\s+)?(?:the\s+)?))?(?:share|crypto|bitcoin|btc|eth|ethereum|gas|fuel|gold|silver|oil)\s+prices?(?:\s+(?:today|now|currently|in\s+[\w\s'-]{1,40}))?\s*\??\s*$)",
         )
         .ok()
     })
@@ -572,7 +586,7 @@ pub fn stage1(message: &str) -> Stage1 {
     if is_text_task(t) {
         return Stage1::No("text-task");
     }
-    if is_fresh_web(t) {
+    if message.len() <= MAX_FRESH_WEB_BYTES && is_fresh_web(t) {
         return Stage1::Yes("fresh-web");
     }
     if is_math_expr(t) {
@@ -851,6 +865,8 @@ mod tests {
             "what is the gold price today?",
             "gas prices in Austin",
             "up-to-date info on the visa rules",
+            "find up-to-date info on the visa rules",
+            "please get the up-to-date docs for Rust",
         ] {
             assert_eq!(stage1(m), Stage1::Yes("fresh-web"), "{m:?}");
         }
@@ -875,23 +891,33 @@ mod tests {
             "Draft official release notes for v2.0 of my app",
             "I read the official docs for serde and still don't understand #[serde(flatten)]",
             "gold price in 1980",
+            "gold price in 1890",
             // Neon review Finding #2 personal/local possessives:
             "who is the CEO of my company?",
             "what is the official status page of my local server?",
+            "what is the official status page of localhost?",
             "what is my current mortgage rate?",
             "what is the temperature in my bedroom?",
             "gas prices in my spreadsheet",
+            // Neon review R2 Finding #2 & #3 counterexamples:
+            "findup-to-date info on the visa rules",
+            "What is the temperature in Celsius of boiling water?",
+            "What is the temperature in Kelvin of absolute zero?",
+            "What is the temperature in an oven when roasting chicken?",
+            "What is the temperature in space?",
         ] {
             assert_eq!(stage1(m), Stage1::Ask, "{m:?}");
         }
 
-        // Neon review Finding #1: never scan past head()'s 4,000-unit privacy window.
+        // Neon review Finding #1 (including R2 leading-whitespace case): never scan past head()'s 4,000-unit privacy window.
         let long_past_window = format!(
             "{} what is the current temperature in my diary?",
             "word ".repeat(820)
         );
         assert!(long_past_window.len() > 4000);
         assert_eq!(stage1(&long_past_window), Stage1::Ask);
+        let leading_spaces = format!("{}current temperature in diary", " ".repeat(4000));
+        assert_eq!(stage1(&leading_spaces), Stage1::Ask);
 
         // Neon review Finding #4: pasted emails, translations, and fenced code blocks never hijack to fresh-web.
         assert_eq!(
