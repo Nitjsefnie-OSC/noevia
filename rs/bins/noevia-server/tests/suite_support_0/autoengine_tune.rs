@@ -63,6 +63,15 @@ async fn rig_with(
     extra: &[(&'static str, String)],
     state: Option<&str>,
 ) -> (tempfile::TempDir, Front, Upstream, Arc<cal::Engine>) {
+    rig_with_hw(planner_body, extra, state, true).await
+}
+
+async fn rig_with_hw(
+    planner_body: Option<&str>,
+    extra: &[(&'static str, String)],
+    state: Option<&str>,
+    include_static_hw: bool,
+) -> (tempfile::TempDir, Front, Upstream, Arc<cal::Engine>) {
     let d = tempfile::tempdir().unwrap();
     seed(d.path());
     let up = upstream().await;
@@ -78,13 +87,25 @@ async fn rig_with(
         None => d.path().join("missing-ae-plan"),
     };
     env.push(("NOEVIA_RUST_AUTOENGINE_PLAN", bin.display().to_string()));
-    for (k, f) in [
-        ("NOEVIA_RUST_AUTOENGINE_HW", "hw.json"),
-        ("NOEVIA_RUST_AUTOENGINE_RULES", "rules.json"),
-    ] {
-        std::fs::write(d.path().join(f), "{}").unwrap();
-        env.push((k, d.path().join(f).display().to_string()));
+    if include_static_hw {
+        std::fs::write(d.path().join("hw.json"), "{}").unwrap();
+        env.push((
+            "NOEVIA_RUST_AUTOENGINE_HW",
+            d.path().join("hw.json").display().to_string(),
+        ));
+    } else {
+        // Explicit nonexistent path ensures `settings.hw` never picks up any host-installed
+        // `/opt/autoengine/share/planner-hw-gpu0.json` and is unavailable.
+        env.push((
+            "NOEVIA_RUST_AUTOENGINE_HW",
+            d.path().join("missing-hw.json").display().to_string(),
+        ));
     }
+    std::fs::write(d.path().join("rules.json"), "{}").unwrap();
+    env.push((
+        "NOEVIA_RUST_AUTOENGINE_RULES",
+        d.path().join("rules.json").display().to_string(),
+    ));
     env.push(("NOEVIA_RUST_AUTOENGINE_MODELS_PREFIX", "/models".into()));
     env.push(("NOEVIA_LEGACY_UPSTREAM", up.base()));
     env.push(("NOEVIA_PROJECT_STORE_TOKEN", STORE_TOKEN.into()));
@@ -641,5 +662,127 @@ async fn live_hardware_falls_back_to_hw_baseline_when_ae_plan_fails_on_unknown_m
     assert!(ini.contains("ctx-size = 131072"), "{ini}");
     assert!(ini.contains("temp = 0.6"), "{ini}");
     assert!(ini.contains("top-k = 20"), "{ini}");
+    no_bridge(&up);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn missing_static_hw_and_failed_live_hw_fails_closed_without_invoking_ae_plan() {
+    // Model management service returns 500 on `/api/v1/hardware`.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let app = axum::Router::new().route(
+        "/api/v1/hardware",
+        axum::routing::get(|| async {
+            (
+                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                "loader error",
+            )
+        }),
+    );
+    let _srv = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    // If ae-plan were ever spawned without `--hw`, it would create `ran` and probe the web host.
+    let (d, f, up, _e) = rig_with_hw(
+        Some("touch \"$(dirname \"$0\")/ran\"; cat '$PLAN'"),
+        &[("MODEL_LOADER_URL", format!("http://{addr}"))],
+        None,
+        false,
+    )
+    .await;
+    let before = cal::ini(d.path());
+    let (s, _) = write(f.addr, "POST", PATH, ADMIN, &start_body()).await;
+    assert_eq!(s, 202);
+    let v = settled(&f).await;
+    assert_eq!(v["job"]["status"], "failed", "{v}");
+    assert_eq!(
+        v["job"]["error"], "Host hardware facts are unavailable for planning.",
+        "{v}"
+    );
+    assert!(
+        !d.path().join("ran").exists(),
+        "ae-plan must NEVER be invoked without --hw"
+    );
+    assert_eq!(cal::ini(d.path()), before);
+    no_bridge(&up);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn resident_14gib_model_does_not_collapse_gpu_offload_or_ctx() {
+    // 16 GiB GPU with a 14 GiB model currently loaded at tune time.
+    let (loader_url, _srv) = mock_hardware_server(json!({
+        "supported": true,
+        "devices": [
+            {"index": 0, "id": "card0", "name": "GPU-16G", "vramTotalMib": 16384, "vramUsedMib": 14336, "pcieGen": 4, "pcieWidth": 16}
+        ],
+        "ram": {"totalMib": 65536, "availableMib": 49152, "usableForModelsMib": 49152},
+        "cpu": {"cores": 16, "threads": 32, "avx2": true}
+    }))
+    .await;
+
+    // Force hw-baseline fallback (`exit 4`) so the resulting `models.ini` reflects hw-baseline's
+    // sizing directly while a 14 GiB model is resident.
+    let (d, f, up, _e) = rig(Some("exit 4"), &[("MODEL_LOADER_URL", loader_url)]).await;
+    let gguf_path = d.path().join("models").join(cal::FILE);
+    std::fs::write(
+        &gguf_path,
+        synthetic_gguf_header("nemotron-custom", 131_072, 32, 32, 8),
+    )
+    .unwrap();
+
+    let (s, _) = write(f.addr, "POST", PATH, ADMIN, &start_body()).await;
+    assert_eq!(s, 202);
+    let v = settled(&f).await;
+    assert_eq!(v["job"]["status"], "passed", "{v}");
+    let ini = cal::ini(d.path());
+    assert!(
+        ini.contains("n-gpu-layers = 33"),
+        "expected full GPU offload, got:\n{ini}"
+    );
+    assert!(
+        !ini.contains("n-gpu-layers = 0"),
+        "must not collapse to CPU-only:\n{ini}"
+    );
+    assert!(
+        ini.contains("ctx-size = 131072"),
+        "must not crush --ctx:\n{ini}"
+    );
+    no_bridge(&up);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn output_only_card_does_not_emit_synthetic_sampling_knobs() {
+    let cards = tempfile::tempdir().unwrap();
+    let mdir = cards.path().join(cal::MODEL);
+    std::fs::create_dir_all(&mdir).unwrap();
+    std::fs::write(
+        mdir.join("revision"),
+        "0123456789abcdef0123456789abcdef01234567\n",
+    )
+    .unwrap();
+    std::fs::write(
+        mdir.join("README.md"),
+        "We recommend an output length of 4,096 tokens.\n",
+    )
+    .unwrap();
+
+    let (d, f, up, _e) = rig(
+        Some("cat '$PLAN'"),
+        &[(
+            "NOEVIA_RUST_AUTOENGINE_CARDS_DIR",
+            cards.path().display().to_string(),
+        )],
+    )
+    .await;
+    let (s, _) = write(f.addr, "POST", PATH, ADMIN, &start_body()).await;
+    assert_eq!(s, 202);
+    let v = settled(&f).await;
+    assert_eq!(v["job"]["status"], "passed", "{v}");
+    assert_eq!(v["history"][0]["sampling"], json!({}), "{v}");
+    let ini = cal::ini(d.path());
+    assert!(!ini.contains("top-p = 1"), "{ini}");
+    assert!(!ini.contains("top-k = 0"), "{ini}");
+    assert!(!ini.contains("min-p = 0"), "{ini}");
     no_bridge(&up);
 }

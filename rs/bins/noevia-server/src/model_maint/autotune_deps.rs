@@ -924,7 +924,9 @@ impl Deps for FrontDeps {
         let card = self
             .cards_dir
             .as_deref()
-            .and_then(|dir| crate::autoengine_tune::read_card_settings_from_dir(dir, model))
+            .and_then(|dir| {
+                blocking(|| crate::autoengine_tune::read_card_settings_from_dir(dir, model))
+            })
             .map(|(c, _)| c);
         quirks_with_card(model, card.as_ref())
     }
@@ -1261,24 +1263,7 @@ pub(crate) fn card_sampling_plan(
     card: &model_card_settings::CardSettings,
     revision: &str,
 ) -> Option<JValue> {
-    use model_card_settings::Knob;
-    if card.modes.is_empty() {
-        return None;
-    }
-    let rec = card.recommended();
-    let resolved = card.resolved(rec.mode);
-    let has_sampling = [
-        Knob::Temperature,
-        Knob::TopP,
-        Knob::TopK,
-        Knob::MinP,
-        Knob::RepetitionPenalty,
-    ]
-    .iter()
-    .any(|k| resolved.contains_key(k));
-    if !has_sampling {
-        return None;
-    }
+    let rec = crate::autoengine_tune::card_recommended_sampling(card)?;
     let mut vals: Vec<(String, JValue)> = Vec::new();
     if let Some(t) = rec.temperature {
         vals.push(("temperature".into(), JValue::Num(t)));
@@ -1329,7 +1314,8 @@ pub(crate) fn quirks_with_card(
     if let Some(c) = card {
         let rec = c.recommended();
         if let Some(max_out) = rec.max_output_tokens.filter(|&n| n > 0) {
-            q.quality_budget = Some(max_out.clamp(64, 4096) as u32);
+            let card_budget = max_out.clamp(64, 4096) as u32;
+            q.quality_budget = Some(card_budget.max(q.quality_budget.unwrap_or(0)));
         } else if q.quality_budget.is_none() && c.can_think() {
             q.quality_budget = Some(512);
         }
@@ -1502,5 +1488,26 @@ mod tests {
         assert!(q_gpt.harmony);
         assert_eq!(q_gpt.reasoning_effort.as_deref(), Some("low"));
         assert_eq!(q_gpt.quality_budget, Some(512));
+
+        // A card with a smaller max_output_tokens never shrinks gpt-oss's 512 family minimum.
+        let small_out = parse_card(
+            Some(b"We recommend an output length of 128 tokens."),
+            None,
+            None,
+            None,
+        );
+        let q_gpt_small = quirks_with_card("openai/gpt-oss-20b", Some(&small_out));
+        assert!(q_gpt_small.harmony);
+        assert_eq!(q_gpt_small.quality_budget, Some(512));
+
+        // A card with a larger max_output_tokens may raise the floor above 512.
+        let large_out = parse_card(
+            Some(b"We recommend an output length of 2,048 tokens."),
+            None,
+            None,
+            None,
+        );
+        let q_gpt_large = quirks_with_card("openai/gpt-oss-20b", Some(&large_out));
+        assert_eq!(q_gpt_large.quality_budget, Some(2048));
     }
 }

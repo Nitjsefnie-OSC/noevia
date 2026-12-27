@@ -742,7 +742,14 @@ fn headroom(total: u64) -> u64 {
 }
 
 /// The KV type and context for a budget, or None when not even the smallest context fits.
-fn pick_kv(sizer: &Sizer, cap: u64, useful: u64, q8_ok: bool, room: f64) -> Option<(KvType, u64)> {
+fn pick_kv(
+    sizer: &Sizer,
+    cap: u64,
+    min_useful: u64,
+    target: u64,
+    q8_ok: bool,
+    room: f64,
+) -> Option<(KvType, u64)> {
     let f16 = largest_ctx(cap, |c| sizer.kv_mib(c, KvType::F16) <= room);
     let q8 = if q8_ok {
         largest_ctx(cap, |c| sizer.kv_mib(c, KvType::Q8_0) <= room)
@@ -750,7 +757,11 @@ fn pick_kv(sizer: &Sizer, cap: u64, useful: u64, q8_ok: bool, room: f64) -> Opti
         None
     };
     match (f16, q8) {
-        (Some(a), Some(b)) if (a < useful && b >= useful) || b >= a.saturating_mul(2) => {
+        (Some(a), Some(b))
+            if (a < min_useful && b >= min_useful)
+                || (a < target && b >= target)
+                || b >= a.saturating_mul(2) =>
+        {
             Some((KvType::Q8_0, b))
         }
         (Some(a), _) => Some((KvType::F16, a)),
@@ -1042,7 +1053,7 @@ fn place(
         if room <= 0.0 {
             continue;
         }
-        if let Some((t, ctx)) = pick_kv(&sizer, cap, target, q8_ok, room) {
+        if let Some((t, ctx)) = pick_kv(&sizer, cap, min_useful, target, q8_ok, room) {
             if ctx >= min_useful {
                 chosen = Some((set.clone(), t, ctx));
                 break;
@@ -1162,10 +1173,11 @@ fn place(
         } else if !gpus.is_empty() {
             // GPU + RAM.
             let spill_cap = target.min(SPILL_CTX_CAP);
+            let spill_useful = min_useful.min(spill_cap);
             let gpu_total = usable_of(&gpus) - COMPUTE_GPU_MIB * gpus.len() as f64;
             let kv_room = gpu_total / 2.0;
             let on_gpu = if kv_room > 0.0 {
-                pick_kv(&sizer, spill_cap, spill_cap, q8_ok, kv_room)
+                pick_kv(&sizer, spill_cap, spill_useful, spill_cap, q8_ok, kv_room)
             } else {
                 None
             };
@@ -1174,7 +1186,14 @@ fn place(
                 None => {
                     // KV in RAM: the context RAM can hold beside all the weights.
                     let room = ram_usable - COMPUTE_CPU_MIB - weights;
-                    match pick_kv(&sizer, spill_cap, spill_cap, q8_ok, room.max(0.0)) {
+                    match pick_kv(
+                        &sizer,
+                        spill_cap,
+                        spill_useful,
+                        spill_cap,
+                        q8_ok,
+                        room.max(0.0),
+                    ) {
                         Some((t, ctx)) if room > 0.0 => (false, t, ctx, gpu_total),
                         _ => (false, KvType::F16, spill_cap.min(MIN_CTX), gpu_total),
                     }
@@ -1297,9 +1316,10 @@ fn place(
         } else {
             // CPU only.
             let cpu_cap = target.min(SPILL_CTX_CAP);
+            let cpu_useful = min_useful.min(cpu_cap);
             let room = ram_usable - COMPUTE_CPU_MIB - weights;
             let Some((t, ctx)) = (room > 0.0)
-                .then(|| pick_kv(&sizer, cpu_cap, cpu_cap, q8_ok, room))
+                .then(|| pick_kv(&sizer, cpu_cap, cpu_useful, cpu_cap, q8_ok, room))
                 .flatten()
             else {
                 return Baseline::cpu_safe(

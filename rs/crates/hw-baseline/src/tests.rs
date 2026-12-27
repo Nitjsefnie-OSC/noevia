@@ -802,3 +802,52 @@ fn baseline_with_target_configures_target_and_fails_closed_out_of_bounds() {
         Some("target context out of range")
     );
 }
+
+#[test]
+fn pick_kv_upgrades_to_q8_for_min_useful_preserving_single_gpu_placement() {
+    // 32 layers plain attention, 8 KV heads x dim 128 = 65536 elems/tok:
+    //   f16 @ 24576 = 3072 MiB, f16 @ 32768 = 4096 MiB
+    //   q8_0 @ 32768 = 2176 MiB, q8_0 @ 40960 = 2720 MiB, q8_0 @ 49152 = 3264 MiB
+    // GPU0 (16384 MiB, Gen4 x16): usable = 15360 MiB, minus 768 compute = 14592 MiB.
+    // Weights = 11442 MiB -> remaining KV room = 3150 MiB:
+    //   f16 max is 24576 (< 32768), q8_0 max is 40960 (>= 32768, < 2*24576 = 49152, < 131072).
+    // pick_kv MUST upgrade to q8_0 so GPU0 alone meets min_useful (32768) instead of rejecting
+    // single-GPU placement and spilling onto the slow Gen4 x4 GPU1.
+    let h = host(vec![
+        gpu(0, 16 * GIB, 16 * GIB, 4, 16),
+        gpu(1, 16 * GIB, 16 * GIB, 4, 4),
+    ]);
+    let m = ModelFacts {
+        arch: "unknown-128k-tight-kv".into(),
+        quant: "Q6_K".into(),
+        file_bytes: 11_442 * 1024 * 1024,
+        context_length: 131_072,
+        embedding_length: 4096,
+        block_count: 32,
+        head_count: 32,
+        head_count_kv: 8,
+        key_length: 128,
+        value_length: 128,
+        ..ModelFacts::default()
+    };
+    let b = baseline(&h, &m, None);
+    assert!(b.fits, "{b:?}");
+    assert_eq!(b.split, Split::Single { main_gpu: 0 }, "{b:?}");
+    assert_eq!(b.offload, Offload::Full { n_gpu_layers: 33 });
+    assert_eq!(b.kv_type, KvType::Q8_0);
+    assert_eq!(b.ctx, 40_960);
+
+    // Same 3150 MiB KV room band in CPU-only placement also upgrades from f16 @ 24576 to q8_0 @ 40960.
+    // RAM total = 20000 MiB -> headroom = max(2048, 2000) = 2048 -> usable = 17952 MiB.
+    // Subtract 512 compute + 14290 weights = 3150 MiB KV room.
+    let mut cpu_only = host(vec![]);
+    cpu_only.ram_total_mib = 20_000;
+    cpu_only.ram_free_mib = 20_000;
+    let mut m_cpu = m;
+    m_cpu.file_bytes = 14_290 * 1024 * 1024;
+    let b_cpu = baseline(&cpu_only, &m_cpu, None);
+    assert!(b_cpu.fits, "{b_cpu:?}");
+    assert_eq!(b_cpu.offload, Offload::Cpu);
+    assert_eq!(b_cpu.kv_type, KvType::Q8_0);
+    assert_eq!(b_cpu.ctx, 40_960);
+}
