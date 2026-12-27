@@ -2,7 +2,12 @@
 //! runs a planner (a fake `ae-plan` script printing a saved plan; no model is read or loaded),
 //! applies its chosen candidate through the native preset save, and every auto-tune route answers
 //! from this job. Node's auto-tune bridges are never asked.
-#![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic
+)]
 use super::calibration_support;
 use super::mcp_support as support;
 use calibration_support as cal;
@@ -476,5 +481,165 @@ async fn bulk_job_queue_progress_counts_only_passed_models() {
             ("extra-unloaded-1", "failed"),
         ]
     );
+    no_bridge(&up);
+}
+
+/// Minimal valid GGUF v3 header for an arbitrary unknown-family model with a given native context.
+fn synthetic_gguf_header(arch: &str, ctx: u32, layers: u32, heads: u32, kv_heads: u32) -> Vec<u8> {
+    let mut out = b"GGUF".to_vec();
+    out.extend(3u32.to_le_bytes()); // version 3
+    out.extend(0u64.to_le_bytes()); // tensor_count
+    out.extend(6u64.to_le_bytes()); // kv_count
+    let push_str = |buf: &mut Vec<u8>, s: &str| {
+        buf.extend((s.len() as u64).to_le_bytes());
+        buf.extend(s.as_bytes());
+    };
+    let push_kv_str = |buf: &mut Vec<u8>, k: &str, v: &str| {
+        push_str(buf, k);
+        buf.extend(8u32.to_le_bytes()); // GGUF_TYPE_STRING
+        push_str(buf, v);
+    };
+    let push_kv_u32 = |buf: &mut Vec<u8>, k: &str, v: u32| {
+        push_str(buf, k);
+        buf.extend(4u32.to_le_bytes()); // GGUF_TYPE_UINT32
+        buf.extend(v.to_le_bytes());
+    };
+    push_kv_str(&mut out, "general.architecture", arch);
+    push_kv_u32(&mut out, &format!("{arch}.context_length"), ctx);
+    push_kv_u32(&mut out, &format!("{arch}.embedding_length"), 4096);
+    push_kv_u32(&mut out, &format!("{arch}.block_count"), layers);
+    push_kv_u32(&mut out, &format!("{arch}.attention.head_count"), heads);
+    push_kv_u32(
+        &mut out,
+        &format!("{arch}.attention.head_count_kv"),
+        kv_heads,
+    );
+    out
+}
+
+/// Starts a loopback mock model-management server serving live `/api/v1/hardware`.
+async fn mock_hardware_server(body: Value) -> (String, tokio::task::JoinHandle<()>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let payload = body.to_string();
+    let app = axum::Router::new().route(
+        "/api/v1/hardware",
+        axum::routing::get(move || {
+            let payload = payload.clone();
+            async move {
+                (
+                    axum::http::StatusCode::OK,
+                    [(axum::http::header::CONTENT_TYPE, "application/json")],
+                    payload,
+                )
+            }
+        }),
+    );
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    (format!("http://{addr}"), handle)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn live_multicard_hardware_overrides_static_hw_and_passes_128k_ctx_to_planner() {
+    let (loader_url, _srv) = mock_hardware_server(json!({
+        "supported": true,
+        "devices": [
+            {"index": 0, "id": "card0", "name": "LiveGPU-A", "vramTotalMib": 24576, "vramUsedMib": 512},
+            {"index": 1, "id": "card1", "name": "LiveGPU-B", "vramTotalMib": 24576, "vramUsedMib": 512}
+        ],
+        "ram": {"totalMib": 131072, "availableMib": 98304, "usableForModelsMib": 98304},
+        "cpu": {"cores": 16, "threads": 32, "avx2": true}
+    }))
+    .await;
+
+    // Fake ae-plan records the received --hw JSON and --ctx argument, proving live 2-GPU facts
+    // override static hw.json and pass 128K context for a 262K-native unknown-family GGUF.
+    let (d, f, up, _e) = rig(
+        Some(
+            "hw=''; ctx=''; while [ $# -gt 0 ]; do case \"$1\" in --hw) hw=\"$2\"; shift 2;; --ctx) ctx=\"$2\"; shift 2;; *) shift;; esac; done\ncp \"$hw\" \"$(dirname \"$0\")/seen-hw.json\"\nprintf '%s' \"$ctx\" > \"$(dirname \"$0\")/seen-ctx.txt\"\ncat '$PLAN'",
+        ),
+        &[("MODEL_LOADER_URL", loader_url)],
+    )
+    .await;
+    // Overwrite synth's GGUF with a 262K-native unknown-family header so hw-baseline selects 128K+.
+    let gguf_path = d.path().join("models").join(cal::FILE);
+    std::fs::write(
+        &gguf_path,
+        synthetic_gguf_header("nemotron-custom", 262_144, 32, 32, 8),
+    )
+    .unwrap();
+
+    let (s, _) = write(f.addr, "POST", PATH, ADMIN, &start_body()).await;
+    assert_eq!(s, 202);
+    let v = settled(&f).await;
+    assert_eq!(v["job"]["status"], "passed", "{v}");
+
+    let seen_hw: Value =
+        serde_json::from_str(&std::fs::read_to_string(d.path().join("seen-hw.json")).unwrap())
+            .unwrap();
+    let gpus = seen_hw["gpus"].as_array().unwrap();
+    assert_eq!(gpus.len(), 2, "{seen_hw}");
+    assert_eq!(gpus[0]["name"], "LiveGPU-A");
+    assert_eq!(gpus[1]["name"], "LiveGPU-B");
+    assert_eq!(gpus[0]["vram_bytes"], 24576u64 * 1024 * 1024);
+
+    let seen_ctx: u64 = std::fs::read_to_string(d.path().join("seen-ctx.txt"))
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(seen_ctx >= 131_072, "expected >= 128K ctx, got {seen_ctx}");
+    no_bridge(&up);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn live_hardware_falls_back_to_hw_baseline_when_ae_plan_fails_on_unknown_model() {
+    let (loader_url, _srv) = mock_hardware_server(json!({
+        "supported": true,
+        "devices": [
+            {"index": 0, "id": "card0", "name": "UnknownGPU-0", "vramTotalMib": 24576, "vramUsedMib": 512},
+            {"index": 1, "id": "card1", "name": "UnknownGPU-1", "vramTotalMib": 24576, "vramUsedMib": 512}
+        ],
+        "ram": {"totalMib": 131072, "availableMib": 98304, "usableForModelsMib": 98304},
+        "cpu": {"cores": 16, "threads": 32, "avx2": true}
+    }))
+    .await;
+    let cards = tempfile::tempdir().unwrap();
+    card_dir(cards.path(), cal::MODEL);
+
+    // ae-plan fails (exit 4) as it would for an unknown GPU/model; with live hardware facts
+    // available, autoengine_tune dynamically falls back to hw-baseline + card sampling.
+    let (d, f, up, _e) = rig(
+        Some("exit 4"),
+        &[
+            ("MODEL_LOADER_URL", loader_url),
+            (
+                "NOEVIA_RUST_AUTOENGINE_CARDS_DIR",
+                cards.path().display().to_string(),
+            ),
+        ],
+    )
+    .await;
+    let gguf_path = d.path().join("models").join(cal::FILE);
+    std::fs::write(
+        &gguf_path,
+        synthetic_gguf_header("nemotron-custom", 131_072, 32, 32, 8),
+    )
+    .unwrap();
+
+    let (s, _) = write(f.addr, "POST", PATH, ADMIN, &start_body()).await;
+    assert_eq!(s, 202);
+    let v = settled(&f).await;
+    assert_eq!(v["job"]["status"], "passed", "{v}");
+    let entry = &v["history"][0];
+    assert_eq!(entry["plan"], "hw-baseline:auto", "{v}");
+    assert_eq!(entry["context"], "131072", "{v}");
+    assert_eq!(entry["sampling"]["top-k"], "20", "{v}");
+
+    let ini = cal::ini(d.path());
+    assert!(ini.contains("ctx-size = 131072"), "{ini}");
+    assert!(ini.contains("temp = 0.6"), "{ini}");
+    assert!(ini.contains("top-k = 20"), "{ini}");
     no_bridge(&up);
 }

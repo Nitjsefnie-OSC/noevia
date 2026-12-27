@@ -187,7 +187,7 @@ fn cpu_only_host_runs_in_ram() {
     assert_eq!(b.offload, Offload::Cpu);
     assert_eq!(b.split, Split::None);
     assert!(!b.kv_on_gpu);
-    assert_eq!(b.ctx, USEFUL_CTX);
+    assert_eq!(b.ctx, TARGET_CTX);
     assert_eq!((b.threads, b.threads_batch), (24, 24));
     assert_eq!((b.batch, b.ubatch), (512, 512));
     let a = b.args();
@@ -694,5 +694,111 @@ fn auto_mode_is_the_old_baseline() {
     assert_eq!(
         baseline(&hw, &model, None),
         baseline_for(&hw, &model, None, Mode::Auto, None)
+    );
+}
+
+#[test]
+fn native_128k_target_selected_for_arbitrary_unknown_family_model() {
+    // Unknown architecture with 131072 native context on a 24 GiB GPU: selects 128K natively.
+    let unknown = ModelFacts {
+        arch: "nemotron-custom".into(),
+        quant: "Q4_K_M".into(),
+        file_bytes: 12_000_000_000,
+        context_length: 131_072,
+        embedding_length: 4096,
+        block_count: 32,
+        head_count: 32,
+        head_count_kv: 8,
+        key_length: 128,
+        value_length: 128,
+        full_attention_interval: 4,
+        ..ModelFacts::default()
+    };
+    let b = baseline(&one_big_gpu(), &unknown, None);
+    assert!(b.fits, "{b:?}");
+    assert_eq!(b.ctx, TARGET_CTX);
+    assert_eq!(b.split, Split::Single { main_gpu: 0 });
+
+    // GPU+RAM spill with 262K native context targets 128K (not 32K) when VRAM KV budget allows.
+    let mut spill_host = host(vec![gpu(0, 8 * GIB, 7800, 4, 16)]);
+    spill_host.ram_free_mib = 48 * GIB;
+    let b_spill = baseline(&spill_host, &moe_35b(), None);
+    assert!(b_spill.fits, "{b_spill:?}");
+    assert_eq!(b_spill.ctx, TARGET_CTX);
+
+    // When f16 fits 98304 (< 128K) and q8_0 reaches 131072, q8_0 is picked to hit 128K.
+    // 32 layers plain attention with 4 KV heads of dim 128: 32*2*4*128 = 32768 elems/tok.
+    // f16 @ 98304 = 6144 MiB, f16 @ 131072 = 8192 MiB, q8_0 @ 131072 = 4352 MiB.
+    // With ~6600 MiB KV room: f16 stops at 98304 while q8_0 hits 131072.
+    let tight_128k_host = host(vec![gpu(0, 20 * GIB, 20 * GIB, 4, 16)]);
+    let tight_128k_model = ModelFacts {
+        arch: "unknown-arch-128k".into(),
+        quant: "Q4_K_M".into(),
+        file_bytes: 12_200_000_000,
+        context_length: 131_072,
+        embedding_length: 4096,
+        block_count: 32,
+        head_count: 32,
+        head_count_kv: 4,
+        key_length: 128,
+        value_length: 128,
+        ..ModelFacts::default()
+    };
+    let b_q8 = baseline(&tight_128k_host, &tight_128k_model, None);
+    assert!(b_q8.fits, "{b_q8:?}");
+    assert_eq!(b_q8.kv_type, KvType::Q8_0);
+    assert_eq!(b_q8.ctx, TARGET_CTX);
+}
+
+#[test]
+fn native_context_below_128k_never_uses_yarn_and_steps_down_gracefully() {
+    // Native 65536: never exceeds native context (no YaRN).
+    let b = baseline(&one_big_gpu(), &small_no_mtp(65_536), None);
+    assert!(b.fits, "{b:?}");
+    assert_eq!(b.ctx, 65_536);
+
+    // Tight VRAM where 128K does not fit in half-GPU KV room steps down gracefully without failing.
+    let mut small_vram = host(vec![gpu(0, 8 * GIB, 7800, 4, 16)]);
+    small_vram.ram_free_mib = 48 * GIB;
+    let b_step = baseline(&small_vram, &dense_27b_q4(), None);
+    assert!(b_step.fits, "{b_step:?}");
+    assert!(
+        b_step.ctx >= USEFUL_CTX && b_step.ctx < TARGET_CTX,
+        "{b_step:?}"
+    );
+}
+
+#[test]
+fn baseline_with_target_configures_target_and_fails_closed_out_of_bounds() {
+    let b = baseline_with_target(
+        &host(vec![]),
+        &dense_9b(),
+        None,
+        Mode::Auto,
+        None,
+        Some(65_536),
+    );
+    assert!(b.fits, "{b:?}");
+    assert_eq!(b.ctx, 65_536);
+
+    let zero = baseline_with_target(&one_big_gpu(), &dense_9b(), None, Mode::Auto, None, Some(0));
+    assert!(!zero.fits);
+    assert_eq!(
+        zero.fallback.as_deref(),
+        Some("target context out of range")
+    );
+
+    let huge = baseline_with_target(
+        &one_big_gpu(),
+        &dense_9b(),
+        None,
+        Mode::Auto,
+        None,
+        Some(MAX_CONTEXT + 1),
+    );
+    assert!(!huge.fits);
+    assert_eq!(
+        huge.fallback.as_deref(),
+        Some("target context out of range")
     );
 }
