@@ -22,6 +22,7 @@ mod node_skills;
 mod node_tools;
 mod node_vision;
 mod prompt_prefix_prepare;
+mod thinking_budget_a103;
 mod tools_scope_chip;
 mod web_chip_912;
 mod web_chip_924;
