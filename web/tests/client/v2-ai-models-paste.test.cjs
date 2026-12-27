@@ -56,6 +56,7 @@ function fixture({ free = 412e9, delays = {}, jobs = [], queue = [], unregistere
     if ((m = /^\/api\/model-manager\/sections\/([^/]+)\/safe-defaults$/.exec(p)) && method === 'POST') { setUps.push(decodeURIComponent(m[1])); return { ok: true }; }
     if (p === '/api/models/presets/reload' && method === 'POST') return { unloaded: [] };
     if (p === '/api/models/autotune/queue') return queue === null ? undefined : { items: queue };
+    if (p === '/api/models/autotune/untuned') return { models: [], skipped: [], skipsHandTuned: true };
     if (p === '/api/models/auto-roles') return { roles: {} };
     return undefined;
   };
