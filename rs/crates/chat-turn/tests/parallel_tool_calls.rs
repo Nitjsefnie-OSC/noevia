@@ -138,6 +138,12 @@ struct ParallelTestHost {
     planned: Mutex<Vec<Vec<String>>>,
     /// The client goes while a card is open; the card is answered all the same (#2936).
     leaves_at_the_card: bool,
+    /// What a write would change, one for each time it is asked (then nothing to show).
+    targets: Mutex<VecDeque<Target>>,
+    /// The turn is stopped during this `write_target` (from 1).
+    stopped_at_target: Option<usize>,
+    target_checks: AtomicUsize,
+    revokes: AtomicUsize,
 }
 
 impl ParallelTestHost {
@@ -171,6 +177,10 @@ impl ParallelTestHost {
             uuids: AtomicUsize::new(0),
             planned: Mutex::new(Vec::new()),
             leaves_at_the_card: false,
+            targets: Mutex::new(VecDeque::new()),
+            stopped_at_target: None,
+            target_checks: AtomicUsize::new(0),
+            revokes: AtomicUsize::new(0),
         }
     }
 
@@ -372,7 +382,12 @@ impl Host for ParallelTestHost {
     fn audit(&self, _event: &str, _details: &JValue) {}
 
     async fn write_target(&self, _name: &str, _args: &str, _chat_key: Option<&str>) -> Target {
-        Target::None
+        let n = self.target_checks.fetch_add(1, Ordering::SeqCst) + 1;
+        if self.stopped_at_target == Some(n) {
+            self.left.store(true, Ordering::SeqCst);
+        }
+        let next = self.targets.lock().unwrap().pop_front();
+        next.unwrap_or(Target::None)
     }
 
     async fn edit_target(&self, _project_id: Option<&str>, _name: &str, _args: &str) -> EditTarget {
@@ -415,7 +430,9 @@ impl Host for ParallelTestHost {
         self.approval_decision.lock().unwrap().clone()
     }
 
-    async fn revoke_grant(&self, _chat_id: Option<&str>) {}
+    async fn revoke_grant(&self, _chat_id: Option<&str>) {
+        self.revokes.fetch_add(1, Ordering::SeqCst);
+    }
 
     async fn confirm_call(&self) -> bool {
         let n = self.confirms.fetch_add(1, Ordering::SeqCst) + 1;
@@ -2180,5 +2197,57 @@ async fn a_card_answered_after_the_client_left_ends_the_reply_with_what_happened
             .iter()
             .any(|e| e.get("type").as_str() == Some("tool_result")
                 && e.get("declined") == &JValue::Bool(true)));
+    }
+}
+
+/// After his yes the write's target is looked up again. The reply says what really happened: the target is another one,
+/// it could not be looked up, or the reply was stopped meanwhile. In each case nothing runs and the grant is taken back.
+#[tokio::test]
+async fn a_write_that_does_not_run_after_a_yes_says_why() {
+    let found = |name: &str| Target::Found {
+        target: name.to_owned(),
+        kind: Some("drive".to_owned()),
+    };
+    let lost = || Target::Refused("The file this would change could not be looked up".to_owned());
+    let calls = [("c1", "drive_trash_file", r#"{"fileId":"qa-1"}"#)];
+    for (again, stopped, says) in [
+        (
+            found("QA file two"),
+            None,
+            "ERROR: the write target changed after approval; the tool was not run. Ask again.",
+        ),
+        (
+            lost(),
+            None,
+            "ERROR: The file this would change could not be looked up. drive_trash_file was not run and nothing was changed. Ask again if it is still wanted.",
+        ),
+        (
+            lost(),
+            Some(2),
+            "ERROR: the reply was stopped before drive_trash_file could run, so it was not run. Nothing was changed.",
+        ),
+        // Stopped, and the target is another one all the same: the check of the target is not skipped.
+        (
+            found("QA file two"),
+            Some(2),
+            "ERROR: the write target changed after approval; the tool was not run. Ask again.",
+        ),
+    ] {
+        let mut host = ParallelTestHost::new(
+            vec![sse_tool_calls_lines(&calls), sse_answer_lines("Done.")],
+            HashMap::new(),
+        )
+        .with_approval_decision("approve");
+        host.targets = Mutex::new(VecDeque::from([found("QA file one"), again]));
+        host.stopped_at_target = stopped;
+        host.never_signals = true;
+        let prepared = prepared_with_tools(&["drive_trash_file"], &["drive_trash_file"]);
+        native::run(&host, &Process::default(), &helpers(), &prepared).await;
+        assert_eq!(host.approvals_asked().len(), 1, "{says}");
+        assert_eq!(host.target_checks.load(Ordering::SeqCst), 2, "{says}");
+        assert!(host.records().is_empty(), "{says}: nothing ran");
+        assert_eq!(host.revokes.load(Ordering::SeqCst), 1, "{says}");
+        let results: Vec<String> = tool_results(&host).into_iter().map(|r| r.1).collect();
+        assert_eq!(results, [says]);
     }
 }

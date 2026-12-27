@@ -1403,7 +1403,17 @@ impl<'a> Tools<'a> {
                 .write_target(name, &call.args, self.chat_key.as_deref())
                 .await
             {
-                Target::Refused(_) => return self.revoked(host, TARGET_CHANGED).await,
+                // Nothing is known of the target now, so the call does not run; whether it changed is not known either.
+                Target::Refused(error) => {
+                    let (text, why) = if host.left() {
+                        (format!("ERROR: the reply was stopped before {name} could run, so it was not run. Nothing was changed."), "aborted")
+                    } else {
+                        (format!("ERROR: {} {name} was not run and nothing was changed. Ask again if it is still wanted.", sentence(&error)), "write-target")
+                    };
+                    audit_denied(host, name, why);
+                    self.not_run.insert(text.clone());
+                    return self.revoked(host, &text).await;
+                }
                 Target::Found { target, kind } if !target.is_empty() => {
                     (Some(target), kind.filter(|k| !k.is_empty()))
                 }
