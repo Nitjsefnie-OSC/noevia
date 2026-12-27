@@ -9,6 +9,7 @@ import { patchRows } from '../lib/code-diff';
 import { changesMissing } from '../lib/code-tab-model';
 import { isPipelineCard } from '../lib/pipeline-model';
 import { questionWords, isToolName } from '../lib/question-model';
+import { titleIsPath } from '../lib/question-path';
 import { hasStandingAnswer, isNoChange } from '../lib/task-model';
 import { showDirectionControls } from '../../shared/visible-controls';
 import '../i18n/common';
@@ -18,7 +19,7 @@ import { useT } from '../i18n';
 /** The server's title is the command, or a word before the path that the code and the question name anyway. */
 function saysNothingNew(approval: CodeApproval): boolean {
   const { title, command, diff } = approval;
-  if (isToolName(approval)) return true;
+  if (isToolName(approval) || titleIsPath(approval)) return true;
   const said = title.trim();
   return !said || said === command.trim() || (!!diff && said.split(' ').length === 2 && said.endsWith(` ${diff.path}`));
 }
@@ -30,11 +31,11 @@ export function AnswersMean({ approval }: { approval: CodeApproval }) {
 }
 
 /** What the question below is about, in words: the reason, a plan, a reviewer's verdict. */
-export function ActionWords({ approval }: { approval: CodeApproval }) {
+export function ActionWords({ approval, empty = false }: { approval: CodeApproval; /** The task did nothing at all. */ empty?: boolean }) {
   const t = useT();
   const review = approval.action === 'review_change';
   const plan = approval.action === 'approve_plan';
-  if (review && isNoChange(approval)) return <p>{t('projects.approval.noChange')}</p>;
+  if (review && isNoChange(approval)) return empty ? null : <p>{t('projects.approval.noChange')}</p>;
   const title = !review && !plan && !saysNothingNew(approval) ? showDirectionControls(approval.title) : '';
   if (!title && !approval.reason && !review && !plan) return null;
   return (
@@ -72,11 +73,13 @@ export function useChanges(projectId: string, task: CodeTask | undefined, wanted
 }
 
 /** Whether the lines a finished change is accepted for are on the page: all of them, not yet, some missing because there are too many, or none (a failed read, a server
- *  without it, nothing left to compare). Only `all` can be accepted. */
+ *  without it, nothing left to compare, or the lines of another commit than the one he is asked about). Only `all` can be accepted. */
 export type LinesHere = 'all' | 'reading' | 'cut' | 'none';
-export function linesHere(read: ChangesRead): LinesHere {
+export function linesHere(read: ChangesRead, asked?: unknown): LinesHere {
   if (read.state === 'loading') return 'reading';
   if (read.state !== 'ready' || !read.changes.available) return 'none';
+  const head = asked && typeof asked === 'object' ? (asked as { headSha?: unknown }).headSha : undefined;
+  if (typeof head === 'string' && head && read.changes.headSha !== head) return 'none';
   return read.changes.truncated === false && read.changes.files.length > 0 && read.changes.files.every((f) => f.truncated === false) ? 'all' : read.changes.files.length > 0 ? 'cut' : 'none';
 }
 

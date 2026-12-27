@@ -133,6 +133,14 @@ assert.strictEqual(app.factOk("The harbor is not Grey Lantern Bay.", /grey lante
 console.log("PASS: JS module exports & pure checks");
 ' "$DIR"
 
+# 4b. app-canary.cjs deletes exactly the chats it made (made-up app on loopback)
+node --test "$DIR/tests/app-canary-chats.test.cjs" >/dev/null
+echo "PASS: app-canary.cjs cleans up its own chats"
+
+# 4c. verify-npu-tool-gate.cjs is green for an app that asks the filter for the card alone and for one that does not
+node --test "$DIR/tests/npu-tool-gate.test.cjs" >/dev/null
+echo "PASS: verify-npu-tool-gate.cjs judges casual turns with and without tools"
+
 # 5. Unit check: post-stage3.sh growing-table classification helper
 grep -q "is_growing_table" "$DIR/post-stage3.sh"
 grep -q "audit_events" "$DIR/post-stage3.sh"

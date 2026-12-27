@@ -8,7 +8,7 @@ function CornerPanel({ className, ...props }: React.ComponentProps<'aside'>) {
   return (
     <aside
       data-slot="corner-panel"
-      className={cn('fixed right-4 bottom-tabbar left-4 z-overlay mb-4 flex max-h-96 flex-col overflow-y-auto rounded-lg bg-popover p-3 text-popover-foreground shadow-overlay sm:left-auto sm:w-88 md:static md:mt-2 md:mr-4 md:shrink-0 md:self-end', className)}
+      className={cn('nv-float fixed right-4 bottom-tabbar left-4 z-overlay mb-4 flex max-h-96 flex-col overflow-y-auto rounded-lg bg-popover p-3 text-popover-foreground shadow-overlay sm:left-auto sm:w-88 md:static md:mt-2 md:mr-4 md:shrink-0 md:self-end', className)}
       {...props}
     />
   );

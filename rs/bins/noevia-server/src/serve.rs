@@ -10,6 +10,9 @@
 //! - [`Limits::keep_alive_idle`]: a keep-alive connection with no request in flight and nothing
 //!   read for this long is closed (Node: keepAliveTimeout, 5 s). A streaming response (SSE)
 //!   counts as in flight until its body ends or is dropped;
+//! - [`Limits::download_stall`]: an answer marked [`Download`] whose reader takes nothing for this long is cut, and
+//!   what its body holds is freed. hyper does not poll the body of a stalled reader, so the connection's own loop
+//!   watches the writes;
 //! - [`Limits::max_connections`]: no more are accepted until one closes (they wait in the
 //!   kernel's backlog).
 
@@ -57,7 +60,18 @@ pub struct Limits {
     pub header_read: Duration,
     pub keep_alive_idle: Duration,
     pub max_connections: usize,
+    pub download_stall: Duration,
 }
+
+/// An extension of an answer whose body holds something others wait for (an export's file and place): its reader must
+/// keep taking it ([`Limits::download_stall`]).
+#[derive(Clone, Copy, Debug)]
+pub struct Download;
+
+/// The kernel's send buffer of a [`Download`]. It takes more only once a third of it is free, so with the usual
+/// megabytes a slow but steady reader would look stalled for minutes; with this, about 3 KB/s are enough.
+/// It stays for later answers on the connection: once set, the kernel no longer sizes the buffer by itself.
+const DOWNLOAD_SEND_BUFFER: usize = 256 * 1024;
 
 impl Default for Limits {
     fn default() -> Self {
@@ -65,6 +79,7 @@ impl Default for Limits {
             header_read: Duration::from_secs(30),
             keep_alive_idle: Duration::from_secs(5),
             max_connections: 4096,
+            download_stall: Duration::from_secs(60),
         }
     }
 }
@@ -75,12 +90,29 @@ struct Activity {
     in_flight: AtomicUsize,
     last_ms: AtomicU64,
     waiting_keepalive: AtomicBool,
+    /// The answer being sent is a [`Download`].
+    download: AtomicBool,
+    /// The last time the reader took something, or the answer began.
+    taken_ms: AtomicU64,
 }
 
 impl Activity {
+    fn now_ms(&self) -> u64 {
+        u64::try_from(self.start.elapsed().as_millis()).unwrap_or(u64::MAX)
+    }
     fn touch(&self) {
-        let ms = u64::try_from(self.start.elapsed().as_millis()).unwrap_or(u64::MAX);
-        self.last_ms.store(ms, Ordering::Relaxed);
+        self.last_ms.store(self.now_ms(), Ordering::Relaxed);
+    }
+    fn answer(&self, download: bool) {
+        self.taken();
+        self.download.store(download, Ordering::Relaxed);
+    }
+    fn taken(&self) {
+        self.taken_ms.store(self.now_ms(), Ordering::Relaxed);
+    }
+    fn stalled(&self, bound: Duration) -> bool {
+        let last = Duration::from_millis(self.taken_ms.load(Ordering::Relaxed));
+        self.download.load(Ordering::Relaxed) && self.start.elapsed().saturating_sub(last) >= bound
     }
     fn idle_for(&self) -> Duration {
         let last = Duration::from_millis(self.last_ms.load(Ordering::Relaxed));
@@ -125,6 +157,26 @@ impl HttpBody for TrackedBody {
 struct TrackedIo {
     inner: TcpStream,
     activity: Arc<Activity>,
+    /// The send buffer is [`DOWNLOAD_SEND_BUFFER`].
+    small: bool,
+}
+
+impl TrackedIo {
+    fn before_write(&mut self) {
+        if !self.small && self.activity.download.load(Ordering::Relaxed) {
+            self.small = true;
+            let _ = rustix::net::sockopt::set_socket_send_buffer_size(
+                &self.inner,
+                DOWNLOAD_SEND_BUFFER,
+            );
+        }
+    }
+    fn wrote(&self, result: &Poll<std::io::Result<usize>>) {
+        if matches!(result, Poll::Ready(Ok(n)) if *n > 0) {
+            self.activity.touch();
+            self.activity.taken();
+        }
+    }
 }
 
 impl AsyncRead for TrackedIo {
@@ -151,10 +203,9 @@ impl AsyncWrite for TrackedIo {
         cx: &mut Context<'_>,
         buf: &[u8],
     ) -> Poll<std::io::Result<usize>> {
+        self.before_write();
         let result = Pin::new(&mut self.inner).poll_write(cx, buf);
-        if matches!(result,Poll::Ready(Ok(n)) if n>0) {
-            self.activity.touch();
-        }
+        self.wrote(&result);
         result
     }
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
@@ -168,10 +219,9 @@ impl AsyncWrite for TrackedIo {
         cx: &mut Context<'_>,
         bufs: &[std::io::IoSlice<'_>],
     ) -> Poll<std::io::Result<usize>> {
+        self.before_write();
         let result = Pin::new(&mut self.inner).poll_write_vectored(cx, bufs);
-        if matches!(result,Poll::Ready(Ok(n)) if n>0) {
-            self.activity.touch();
-        }
+        self.wrote(&result);
         result
     }
     fn is_write_vectored(&self) -> bool {
@@ -287,17 +337,23 @@ async fn serve_connection(
         in_flight: AtomicUsize::new(0),
         last_ms: AtomicU64::new(0),
         waiting_keepalive: AtomicBool::new(false),
+        download: AtomicBool::new(false),
+        taken_ms: AtomicU64::new(0),
     });
     let io = TrackedIo {
         inner: stream,
         activity: Arc::clone(&activity),
+        small: false,
     };
     let act = Arc::clone(&activity);
     let svc = hyper::service::service_fn(move |mut req: Request<Incoming>| {
         let router = router.clone();
         act.in_flight.fetch_add(1, Ordering::Relaxed);
         act.touch();
+        // The connection may have sent a [`Download`] before; its limit is not this request's.
+        act.download.store(false, Ordering::Relaxed);
         let flight = InFlight(Arc::clone(&act));
+        let act = Arc::clone(&act);
         req.extensions_mut()
             .insert(axum::extract::ConnectInfo(conn));
         async move {
@@ -305,6 +361,7 @@ async fn serve_connection(
                 Ok(r) => r,
                 Err(e) => match e {},
             };
+            act.answer(res.extensions().get::<Download>().is_some());
             Ok::<_, Infallible>(res.map(|inner| TrackedBody {
                 inner,
                 _flight: flight,
@@ -328,6 +385,7 @@ async fn serve_connection(
             _ = connection.as_mut() => return,
             _ = tokio::time::sleep(tick) => {
                 if socket_timeout.is_some_and(|bound| activity.idle_for() >= bound) { return; }
+                if activity.stalled(limits.download_stall) { return; }
                 if !closing && (socket_timeout.is_none() || activity.waiting_keepalive.load(Ordering::Relaxed)) && activity.in_flight.load(Ordering::Relaxed) == 0
                     && activity.idle_for() >= limits.keep_alive_idle
                 {

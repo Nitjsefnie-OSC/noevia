@@ -17,7 +17,7 @@ const pkg = require('../package.json');
 const version = process.env.STAMP_VERSION || pkg.version;
 const distDir = process.argv[2] || path.join(__dirname, '..', 'dist');
 
-// Everything in a logo folder (public/v2-assets/logo/<style>/): icons, tab icon, manifest.
+// Everything in the logo folder (public/v2-assets/logo/planet/): icons, tab icon, manifest.
 const LOGO_URL = /(["'])(\/v2-assets\/logo\/[a-z]+\/[\w.-]+)\1/g;
 
 // A bare address only (no query yet), so running it again changes nothing.

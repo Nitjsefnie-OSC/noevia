@@ -124,3 +124,11 @@ test('the role is remembered per chat on this device only while the chat still h
   for (const k of ['chat.model.roles', 'chat.model.role.fast', 'chat.model.role.smart', 'chat.model.role.code', 'chat.model.role.creative']) assert.ok(de.includes(`"${k}"`), k);
   for (const f of ['lib/chat-model-choice.ts', 'components/ModelPicker.tsx']) assert.doesNotMatch(fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'v2', f), 'utf8'), /\b(?:qwen|llama|gemma|mistral|deepseek|nemotron)\b/i, `${f} names no model`);
 });
+
+test('one model for every job: only Fast stays above the models, and the job he chose; with different models all are there', async () => {
+  const same = { fast: 'synth-smart-model', smart: 'synth-smart-model', code: 'synth-smart-model', creative: 'synth-smart-model' };
+  const shown = async (roles, choice = null) => { let ids; await withDom(server, { hash: '#/', handler: world(roles) }, async (d) => { await openPicker(d, [], choice); ids = d.qa('[data-model-role]').map((r) => `${r.getAttribute('data-model-role')}${r.getAttribute('aria-checked') === 'true' ? '*' : ''}`); }); return ids; };
+  assert.deepEqual(await shown(same), ['fast']);
+  assert.deepEqual(await shown(same, { routing: 'manual', model: 'synth-smart-model', role: 'code' }), ['fast', 'code*'], 'what is chosen is never hidden');
+  assert.deepEqual(await shown({ ...same, code: 'synth-code-model' }), ['fast', 'smart', 'code', 'creative']);
+});

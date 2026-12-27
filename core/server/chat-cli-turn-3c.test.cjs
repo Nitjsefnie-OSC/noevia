@@ -23,15 +23,16 @@ const cliTurn = require('./cli-turn-client.cjs');
 
 const TOKEN = 'synthetic-store-token-0123456789abcdef';
 
-async function fakeStore(t) {
+async function fakeStore(t, pieces = ['from claude'], { frames = null, refusal = null } = {}) {
   const seen = [];
   const server = http.createServer((req, res) => {
     let body = '';
     req.on('data', (c) => { body += c; });
     req.on('end', () => {
       seen.push({ url: req.url, body });
+      if (refusal) { res.writeHead(409, { 'content-type': 'application/json' }); res.end(JSON.stringify(refusal)); return; }
       res.writeHead(200, { 'content-type': 'text/event-stream' });
-      res.end(['{"t":"turn","ev":{"type":"text","text":"from claude"}}', '{"t":"turn","ev":{"type":"result","usage":{}}}', '{"t":"end"}'].map((d) => `data: ${d}\n\n`).join(''));
+      res.end((frames ?? ['{"t":"turn","ev":{"type":"init","model":"claude-opus-5-5"}}', ...pieces.map((text) => JSON.stringify({ t: 'turn', ev: { type: 'text', text } })), '{"t":"turn","ev":{"type":"result","usage":{}}}', '{"t":"end"}']).map((d) => `data: ${d}\n\n`).join(''));
     });
   });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
@@ -83,7 +84,8 @@ test('a chat on the Claude subscription row sends only the typed message to the 
   assert.equal(seen.length, 1, JSON.stringify(r.replies));
   assert.equal(seen[0].url, '/v1/cli/turn');
   const sent = JSON.parse(seen[0].body);
-  assert.deepEqual(Object.keys(sent).sort(), ['prompt', 'userId']);
+  assert.deepEqual(Object.keys(sent).sort(), ['chatId', 'prompt', 'userId']);
+  assert.equal(sent.chatId, 'fixture-chat', 'the chat the front looks up');
   assert.equal(sent.prompt, 'What I typed for Claude');
   assert.equal(sent.userId, 'synthetic-user');
   assert.ok(JSON.stringify(r.events).includes('from claude'), JSON.stringify(r.events).slice(0, 400));
@@ -120,7 +122,7 @@ test('T2 #3997 H2: earlier turns never reach the CLI, compaction is refused, and
   ];
   const r = await run(t, { history });
   assert.equal(seen.length, 1, JSON.stringify(r.replies));
-  assert.deepEqual(JSON.parse(seen[0].body), { userId: 'synthetic-user', prompt: 'What I typed for Claude' });
+  assert.deepEqual(JSON.parse(seen[0].body), { userId: 'synthetic-user', chatId: 'fixture-chat', prompt: 'What I typed for Claude' });
   assert.ok(!seen[0].body.includes('EARLIER'), seen[0].body);
   const compact = await run(t, { compactOnly: true, message: '', history });
   assert.equal(seen.length, 1, 'compaction sent nothing');
@@ -134,7 +136,7 @@ test('a chat on the ChatGPT subscription row sends only the typed message, names
   const r = await run(t, { history }, codex);
   assert.equal(r.requests.length, 0, `no provider URL was fetched: ${JSON.stringify(r.requests)}`);
   assert.equal(seen.length, 1, JSON.stringify(r.replies));
-  assert.deepEqual(JSON.parse(seen[0].body), { userId: 'synthetic-user', prompt: 'What I typed for Claude', cli: 'codex' });
+  assert.deepEqual(JSON.parse(seen[0].body), { userId: 'synthetic-user', chatId: 'fixture-chat', prompt: 'What I typed for Claude', cli: 'codex' });
   const device = await run(t, {}, { ...codex, authn: { user: { id: 'synthetic-user', role: 'member' }, device: { id: 'service', clientName: 'service' } } });
   const diary = await run(t, { spaceId: 'diary' }, codex);
   const compact = await run(t, { compactOnly: true, message: '', history }, codex);
@@ -149,7 +151,7 @@ test('a Diary chat on the Gemini subscription row sends nothing anywhere', async
   const gemini = { project: { model: 'gemini-cli', provider: 'gemini-cli' } };
   const sent = await run(t, {}, gemini);
   assert.equal(seen.length, 1, JSON.stringify(sent.replies));
-  assert.deepEqual(JSON.parse(seen[0].body), { userId: 'synthetic-user', prompt: 'What I typed for Claude', cli: 'agy' });
+  assert.deepEqual(JSON.parse(seen[0].body), { userId: 'synthetic-user', chatId: 'fixture-chat', prompt: 'What I typed for Claude', cli: 'agy' });
   for (const [label, body, over] of [
     ['diary space', { spaceId: 'diary' }, gemini],
     ['diary project', {}, { project: { ...gemini.project, id: require('./diary-extras.cjs').PROJECT_ID } }],
@@ -166,4 +168,34 @@ test('a model saved in the project goes with the turn; the row id saved there is
   await run(t, {}, { project: { model: 'opus' } });
   await run(t, {}, { project: { model: 'claude-cli' } });
   assert.deepEqual(seen.map((s) => JSON.parse(s.body).model), ['opus', undefined]);
+});
+
+test("the answer reaches the page byte for byte (the server's receipt is for these bytes)", async (t) => {
+  const pieces = ['  \n# Tïtle\r\n', '\u{1F98A} `<b>x</b>` ', '<think>not thinking</think>\n', '```js\nlet a = "\\n";\n```\n\n', ' end \n'];
+  await fakeStore(t, pieces);
+  const r = await run(t, {});
+  const shown = r.events.filter((e) => e.type === 'delta').map((e) => e.text).join('');
+  assert.equal(shown, pieces.join(''));
+});
+
+test('the page hears which account and model answers, and gets no memory figures of the home model', async (t) => {
+  await fakeStore(t);
+  const r = await run(t, {});
+  assert.deepEqual(r.events.find((e) => e.type === 'meta')?.answeredBy, { kind: 'account', label: 'Claude', provider: 'claude-cli' });
+  const named = r.events.findIndex((e) => e.type === 'answered_by');
+  assert.deepEqual(r.events[named]?.answeredBy, { kind: 'account', label: 'Claude', provider: 'claude-cli', model: 'claude-opus-5-5' });
+  assert.ok(named < r.events.findIndex((e) => e.type === 'delta'), 'the name comes before the text');
+  assert.deepEqual(r.events.filter((e) => e.type === 'context'), []);
+});
+
+test('a turn that failed is said in the account\'s own words, without "model stream" or "backend"', async (t) => {
+  for (const [kind, words] of [['failed', 'Claude could not answer. Try again in a moment, or pick another model.'], ['usage_limit', "Claude has reached your plan's usage limit. Try again later."]]) {
+    await fakeStore(t, undefined, { frames: [JSON.stringify({ t: 'turn', ev: { type: 'error', kind } }), '{"t":"end"}'] });
+    const r = await run(t, {});
+    assert.deepEqual(r.events.filter((e) => e.type === 'error').map((e) => e.text), [words]);
+    assert.deepEqual(r.events.filter((e) => e.type === 'error').map((e) => [e.code, e.account]), [kind === 'usage_limit' ? ['sign_in_limit', 'Claude'] : [undefined, undefined]], 'what the page needs to say it in every language');
+  }
+  await fakeStore(t, undefined, { refusal: { code: 'not_signed_in' } });
+  const r = await run(t, {});
+  assert.deepEqual(r.events.filter((e) => e.type === 'error').map((e) => e.text), ['Claude is signed out. Sign in again in Settings → Providers.']);
 });

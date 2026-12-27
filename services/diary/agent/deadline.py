@@ -101,12 +101,13 @@ class ExchangeBudget:
     def remaining(self) -> float:
         return max(0.0, self._end - self._clock())
 
-    def run(self, call, *, emit=None, first_token=False, cap=None):
+    def run(self, call, *, emit=None, first_token=False, cap=None, silence=None):
         """Run call(gate, alive) and return its value, or raise ExchangeTimeout within the budget.
 
         `gate` is the emit to hand to the call: events reach `emit` only while the call is still
         waited for. `alive()` is called by the call on provider progress. With first_token=True the
         call must show progress within FIRST_TOKEN_DEADLINE_S. `cap` limits this one call further.
+        `silence`, (seconds, fn): fn is called once when nothing was heard of the call for that long at its start.
         """
         total = self.remaining() if cap is None else min(self.remaining(), cap)
         if total <= 0:
@@ -135,6 +136,8 @@ class ExchangeBudget:
 
         threading.Thread(target=target, name="diary-exchange-call", daemon=True).start()
         began = self._clock()
+        if silence is not None and not started.wait(min(silence[0], total)):
+            silence[1]()
         if first_token and not started.wait(min(self._first_token_s, total)):
             alive.abandon()
             log.warning("Diary companion sent no first token within %.0fs; giving up on it", min(self._first_token_s, total))

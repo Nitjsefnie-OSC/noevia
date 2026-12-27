@@ -113,6 +113,15 @@ pub use crate::task_authority::{
 const REVIEW_TYPES: [&str; 3] = ["review.requested", "review.completed", "review.failed"];
 const MAX_ASSISTANT_OUTPUT_EVENT_BYTES: usize = 1024;
 const MAX_ASSISTANT_OUTPUT_EVENTS: usize = 64;
+/// The rows that end a job ([`TERMINAL`]).
+const CLOSING_TYPES: [&str; 4] = [
+    "job.completed",
+    "job.failed",
+    "job.cancelled",
+    "job.interrupted",
+];
+/// Kept free in every journal for its closing row, so that a full one can still end (noevia#4688).
+const CLOSING_ROOM: u64 = 64 * 1024;
 const TERMINAL: [&str; 4] = ["completed", "failed", "cancelled", "interrupted"];
 const WAITING_REASON: &str =
     "The server restarted while waiting for approval; start again to be asked again.";
@@ -524,11 +533,23 @@ impl Store {
         }
         line.push('\n');
         let tail = journal.tail.clone()?;
-        self.write_line(id, &tail, &line, sync)?;
+        let room = if CLOSING_TYPES.contains(&kind) {
+            journals::MAX_JOURNAL_BYTES
+        } else {
+            journals::MAX_JOURNAL_BYTES - CLOSING_ROOM
+        };
+        self.write_line(id, &tail, &line, sync, room)?;
         Ok(event)
     }
 
-    fn write_line(&self, id: &str, tail: &Tail, line: &str, sync: bool) -> Result<(), Refusal> {
+    fn write_line(
+        &self,
+        id: &str,
+        tail: &Tail,
+        line: &str,
+        sync: bool,
+        room: u64,
+    ) -> Result<(), Refusal> {
         let path = self.file(id)?;
         make_dir(&self.root).map_err(|e| io(&e))?;
         let mut file = open_append(&path).map_err(|e| io(&e))?;
@@ -546,8 +567,9 @@ impl Store {
             Tail::Cut(at) => *at,
         };
         bytes.extend_from_slice(line.as_bytes());
-        // A row that would take the journal past what any reader loads would make it unreadable.
-        if kept.saturating_add(bytes.len() as u64) > journals::MAX_JOURNAL_BYTES {
+        // A row that would take the journal past what any reader loads would make it unreadable; every
+        // row but a closing one also leaves [`CLOSING_ROOM`].
+        if kept.saturating_add(bytes.len() as u64) > room {
             return Err(Refusal::new(Some(409), "The job journal is full"));
         }
         if let Tail::Cut(at) = tail {
@@ -718,7 +740,7 @@ impl Store {
     /// does not name, flagging jobs that already recorded tool activity (`tool.started`,
     /// `tool.completed`, `tool.uncertain`) or were `waiting_approval` with `needs_reconcile` so
     /// external effects are verified rather than replayed. Unreadable journals are left untouched
-    /// for review.
+    /// for review, and a Code job that rests in its journal ([`Job::rests`]) goes on resting.
     pub fn recover_reconcile(&self, live: &dyn Fn(&str) -> bool) -> Result<usize, Refusal> {
         let candidates: Vec<String> = {
             let _held = self.guard();
@@ -740,7 +762,7 @@ impl Store {
                 Ok(_) | Err(_) => continue,
             };
             let job = journals::derive(&journal.rows);
-            if finished(&job) || !self.of_kind(&job) {
+            if finished(&job) || !self.of_kind(&job) || job.rests() {
                 continue;
             }
             let had_tool = journal.rows.iter().any(|r| {

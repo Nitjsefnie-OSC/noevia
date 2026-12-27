@@ -28,7 +28,7 @@ async function resetCaches(d) {
 
 test('1.1 (#247): Composer uses @container, flex-nowrap left cluster and ModelPicker max-w + truncate; the Chat | Task switch is gone', async () => {
   const composerSrc = read('src', 'v2', 'components', 'Composer.tsx');
-  const pickerSrc = read('src', 'v2', 'components', 'ModelPicker.tsx');
+  const pickerSrc = read('src', 'v2', 'components', 'ModelMenu.tsx');
 
   assert.match(composerSrc, /@container\b/, 'Composer card establishes a CSS container');
   assert.match(composerSrc, /flex min-w-0 flex-1 flex-nowrap items-center/, 'left cluster uses flex-nowrap');

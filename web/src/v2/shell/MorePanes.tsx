@@ -103,6 +103,12 @@ export function KeybindingsPane() {
   );
 }
 
+/** A build is named by its commit, 40 characters that leave a phone no room for the words beside it: its first nine say the same. The whole one is in the title. */
+export const shortBuild = (id: string): string => (/^[0-9a-f]{40}$/.test(id) ? id.slice(0, 9) : id);
+function Build({ id, ...data }: { id: string }) {
+  return <code {...data} title={id} className="min-w-0 max-w-3/5 break-words text-end text-sm text-fg-muted">{shortBuild(id)}</code>;
+}
+
 export function AboutPane() {
   const t = useT();
   const [served, setServed] = useState<string | null>(null);
@@ -115,8 +121,8 @@ export function AboutPane() {
     <div data-about-pane="" className="flex flex-col gap-6">
       <p className="text-sm text-fg-muted">{t('settings.about.hint')}</p>
       <Section title="Noevia">
-        <Row label={t('settings.about.build')}><code data-about-build="" className="text-sm text-fg-muted">{(typeof __NOEVIA_BUILD__ !== 'undefined' && __NOEVIA_BUILD__) || t('settings.about.unknown')}</code></Row>
-        <Row label={t('settings.about.server')} hint={t('settings.about.serverHint')}><code data-about-served="" className="text-sm text-fg-muted">{served === null ? '…' : served || t('settings.about.unknown')}</code></Row>
+        <Row label={t('settings.about.build')}><Build data-about-build="" id={(typeof __NOEVIA_BUILD__ !== 'undefined' && __NOEVIA_BUILD__) || t('settings.about.unknown')} /></Row>
+        <Row label={t('settings.about.server')} hint={t('settings.about.serverHint')}><Build data-about-served="" id={served === null ? '…' : served || t('settings.about.unknown')} /></Row>
       </Section>
       <Section title={t('settings.about.licenses')} hint={t('settings.about.licensesHint')}>
         <ul data-notices="" className="flex flex-col gap-1">

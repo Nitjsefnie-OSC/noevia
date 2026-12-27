@@ -233,6 +233,9 @@ export function MarkdownPreview({ text, internalLink, wikiLink, properties = fal
     ? /(\$\$[^$\n]+\$\$|\\\([^\n]{1,500}?\\\)|\$(?!\s)(?:\\.|[^$\\\n])+?(?<!\s)\$(?!\d)|\\\*\\\*(?:(?:Me|Assistant|Claude):\*\*)?|<\\!--|\*\*[^*]+\*\*|\*[^*\n]+\*|`[^`]+`|\[\[[^\[\]\n]*\]\]|!\[[^\]]*\]\((?:[^()\s]|\([^()\s]*\))+\)|\[[^\]]+\]\((?:[^()\s]|\([^()\s]*\))+\))/g
     : /(\$\$[^$\n]+\$\$|\\\([^\n]{1,500}?\\\)|\$(?!\s)(?:\\.|[^$\\\n])+?(?<!\s)\$(?!\d)|\\\*\\\*(?:(?:Me|Assistant|Claude):\*\*)?|<\\!--|\*\*[^*]+\*\*|\*[^*\n]+\*|`[^`]+`|!\[[^\]]*\]\((?:[^()\s]|\([^()\s]*\))+\)|\[[^\]]+\]\((?:[^()\s]|\([^()\s]*\))+\))/g;
   const splitter = autolink ? new RegExp(INLINE_TOKENS.source.replace(/\)$/, () => `|${BARE_URL})`), 'g') : INLINE_TOKENS;
+  // Code inside bold: the model writes **`name()`**. Only the backticks are read there; everything else in bold stays the text it is.
+  const bold = (body: string, inCell: boolean) => body.split(/(`[^`]+`)/).map((part, i) =>
+    (i % 2 ? <code key={i}>{part.slice(1, -1)}</code> : <Fragment key={i}>{inCellBreaks(part, i, inCell)}</Fragment>));
   const inline = (line: string, inCell = false) =>
     line.split(splitter).map((part, i) => {
       // Unmatched plain-text segments occupy even indices (splitter has one capture group);
@@ -247,7 +250,7 @@ export function MarkdownPreview({ text, internalLink, wikiLink, properties = fal
       if (part.length > 2 && part.startsWith('$') && part.endsWith('$')) return <MathSpan key={i} tex={part.slice(1, -1)} />;
       if (part.startsWith('\\*\\*')) return '**' + part.slice(4);
       if (part === '<\\!--') return '<!--';
-      if (part.startsWith('**')) return <strong key={i}>{inCellBreaks(unescapeOpener(part.slice(2, -2)), i, inCell)}</strong>;
+      if (part.startsWith('**')) return <strong key={i}>{bold(unescapeOpener(part.slice(2, -2)), inCell)}</strong>;
       // Checked before the plain-link branch below: `![alt](src)` contains `[alt](src)` as a
       // substring, so without its own branch the leading "!" leaked as stray text while the rest
       // was treated as a link (#390).

@@ -23,10 +23,25 @@ pub enum LockError {
     Io(std::io::Error),
 }
 
-/// Held until dropped (closing the descriptor releases the flock; the file stays).
+/// Held until dropped (the file stays).
 #[derive(Debug)]
 pub struct FileLock {
     _file: File,
+}
+
+impl FileLock {
+    /// `file`, which the caller has locked.
+    pub(crate) fn of_locked(file: File) -> FileLock {
+        FileLock { _file: file }
+    }
+}
+
+/// Unlocked by hand, then closed: a program that is being started has a copy of every open file until it runs,
+/// and closing ours alone would leave the lock taken for that long (noevia#4754).
+impl Drop for FileLock {
+    fn drop(&mut self) {
+        let _ = self._file.unlock();
+    }
 }
 
 fn now_ms() -> i64 {
@@ -110,6 +125,26 @@ mod tests {
         }
         assert!(lock_path.exists(), "the lock file is long-lived");
         drop(acquire(&file).unwrap());
+    }
+
+    /// noevia#4754: what a program that is just being started has: a copy of the lock's open file. The lock is free the
+    /// moment its holder lets go, whatever such a copy does; while it is held, nobody else gets it.
+    #[test]
+    fn the_lock_is_free_once_let_go_whoever_still_has_a_copy_of_its_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("projects.json");
+        let at_once = || {
+            let clock = Cell::new(0);
+            acquire_with(&file, &|| clock.replace(WAIT_MS), &|_| {})
+        };
+        let held = acquire(&file).unwrap();
+        let copy = held._file.try_clone().unwrap();
+        assert!(matches!(at_once(), Err(LockError::Busy)));
+        drop(held);
+        let again = at_once().expect("free once let go");
+        drop(copy);
+        assert!(matches!(at_once(), Err(LockError::Busy)));
+        drop(again);
     }
 
     #[test]

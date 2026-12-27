@@ -13,12 +13,14 @@ export interface QueueStripProps {
   chatKey?: string;
   items: SessionQueueItem[];
   paused: boolean;
+  busyWaiting?: boolean;
   streaming: boolean;
   busy: boolean;
   status: string | null;
   error: string | null;
   onEditingChange?: (editing: boolean) => void;
   onFocusComposer?: () => void;
+  onStopWaiting?: () => void;
   onEdit: (itemId: string, text: string) => Promise<boolean> | boolean;
   onMove: (itemId: string, delta: -1 | 1) => Promise<boolean> | boolean;
   onPromote: (itemId: string) => Promise<boolean> | boolean;
@@ -33,12 +35,14 @@ export function QueueStrip({
   chatKey = '',
   items,
   paused,
+  busyWaiting = false,
   streaming,
   busy,
   status,
   error,
   onEditingChange,
   onFocusComposer,
+  onStopWaiting,
   onEdit,
   onMove,
   onPromote,
@@ -138,6 +142,7 @@ export function QueueStrip({
   }
 
   const startEdit = (item: SessionQueueItem) => {
+    if (busyWaiting) onStopWaiting?.();
     setEditingId(item.id);
     setEditText(item.text);
     onEditingChange?.(true);
@@ -203,6 +208,7 @@ export function QueueStrip({
     <section
       aria-label={t('chat.queue.region')}
       data-queue-strip="true"
+      data-queue-waiting={busyWaiting ? 'busy' : undefined}
       onFocusCapture={() => { focusInsideRef.current = true; }}
       onBlurCapture={(e) => {
         if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
@@ -218,13 +224,18 @@ export function QueueStrip({
               {paused ? t('chat.queue.pausedCount', { count: items.length }) : t('chat.queue.count', { count: items.length })}
             </span>
             <div className="flex flex-wrap items-center gap-1">
-              {!streaming && items.length > 0 && (
+              {busyWaiting && onStopWaiting && (
+                <Button type="button" variant="secondary" size="sm" className="phone:min-h-touch" onClick={onStopWaiting}>
+                  {t('chat.queue.stopWaiting')}
+                </Button>
+              )}
+              {!streaming && !busyWaiting && items.length > 0 && (
                 <Button type="button" variant="secondary" size="sm" onClick={() => void handleDrainNext()} disabled={busy || editingId !== null}>
                   {t('chat.queue.sendNext')}
                 </Button>
               )}
               {items.length > 1 && (
-                <Button type="button" variant="ghost" size="sm" onClick={() => void handleClear()} disabled={busy}>
+                <Button type="button" variant="ghost" size="sm" onClick={() => void handleClear()} disabled={busy && !busyWaiting}>
                   {t('chat.queue.clear')}
                 </Button>
               )}
@@ -234,7 +245,7 @@ export function QueueStrip({
             {items.map((item, idx) => {
               const isEditing = editingId === item.id;
               const n = idx + 1;
-              const promoteLabel = streaming ? t('chat.queue.steerNow', { n }) : t('chat.queue.sendNow', { n });
+              const promoteLabel = t('chat.queue.sendNow', { n });
               return (
                 <li
                   key={item.id}
@@ -316,20 +327,23 @@ export function QueueStrip({
                             </Button>
                           </>
                         )}
-                        <Button
-                          ref={(el) => {
-                            if (el) promoteBtnRefs.current.set(item.id, el);
-                            else promoteBtnRefs.current.delete(item.id);
-                          }}
-                          type="button"
-                          variant="ghost"
-                          size="icon-sm"
-                          aria-label={promoteLabel}
-                          disabled={busy}
-                          onClick={() => void handlePromote(idx, item.id)}
-                        >
-                          <CornerDownRight strokeWidth={1.75} />
-                        </Button>
+                        {!(busyWaiting && idx === 0) && (
+                          <Button
+                            ref={(el) => {
+                              if (el) promoteBtnRefs.current.set(item.id, el);
+                              else promoteBtnRefs.current.delete(item.id);
+                            }}
+                            type="button"
+                            variant="ghost"
+                            size="icon-sm"
+                            aria-label={promoteLabel}
+                            title={streaming ? t('chat.steer.hintPlain') : undefined}
+                            disabled={busy}
+                            onClick={() => void handlePromote(idx, item.id)}
+                          >
+                            <CornerDownRight strokeWidth={1.75} />
+                          </Button>
+                        )}
                         <Button
                           ref={(el) => {
                             if (el) editBtnRefs.current.set(item.id, el);
@@ -353,7 +367,7 @@ export function QueueStrip({
                           variant="ghost"
                           size="icon-sm"
                           aria-label={t('chat.queue.remove', { n })}
-                          disabled={busy}
+                          disabled={busy && !busyWaiting}
                           onClick={() => void handleRemove(idx, item.id)}
                         >
                           <X strokeWidth={1.75} />
@@ -372,7 +386,7 @@ export function QueueStrip({
           {error}
         </p>
       ) : status ? (
-        <p role="status" aria-live="polite" data-queue-status="ok" className="text-xs text-fg-muted">
+        <p role="status" aria-live="polite" data-queue-status={busyWaiting ? 'waiting' : 'ok'} className="text-xs text-fg-muted">
           {status}
         </p>
       ) : null}

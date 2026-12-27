@@ -5,6 +5,7 @@
 // on mousedown focus, shifting the chip out from under the pointer before mouseup/click.
 // jsdom does not run real hit-testing, so the coordinate jump is caught by qa/v2-mobile-model-picker-281.cjs,
 // while this DOM test verifies mobile drawer open/close and that focusing the chip does not rely on :focus-within collapse.
+const { mergeSaved } = require('./chat-list-stub.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { startServer, withDom, json } = require('./v2-dom-harness.cjs');
@@ -23,7 +24,7 @@ function mobileWorld() {
   w.handler = (rel, method, body) => {
     if (rel === '/api/workspace') return { projects: [], freeChats: w.free };
     if (rel === '/api/features') return { flags: { perChatModel: true } };
-    if (rel === '/api/freechats' && method === 'POST') { w.free = body.chats; return { ok: true }; }
+    if (rel === '/api/freechats' && method === 'POST') { w.free = mergeSaved(w.free, body.chats); return { ok: true }; }
     if (rel === '/api/models/installed') return MODELS;
     if (rel === '/api/providers' && method === 'GET') return { providers: [{ id: 'default', label: 'Local inference', baseUrl: 'http://engine/v1', isDefault: true, managed: true }] };
     if (rel.split('?')[0] === '/api/reasoning-settings') return { default: 'default', effort: 'default', mode: 'real', admin: false };

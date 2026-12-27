@@ -139,7 +139,8 @@ export function SetupWizard({ mode, initialUser, publicOrigin, onFinished, onSig
     setFinishing(true);
     // The step just left is recorded first (waiting at most three seconds) so the next sign-in resumes after it.
     await Promise.race([saving.current, new Promise<void>((r) => { window.setTimeout(r, 3000); })]);
-    try { await onSignOut(); } catch { setError(t('setup.signOutFailed')); setFinishing(false); }
+    try { await onSignOut(); } catch { setError(t('setup.signOutFailed')); }
+    setFinishing(false); // he may have stayed after all
   };
 
   if (resolving) return <Frame><div role="status" className="flex items-center gap-2 text-sm text-fg-muted"><NoeviaMark className="size-6 text-fg nv-mark-pulse" />{t('setup.opening')}</div></Frame>;

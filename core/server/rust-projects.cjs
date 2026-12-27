@@ -47,7 +47,7 @@
 // when the file still holds what this process last read or wrote, its list as it is; otherwise
 // the chat metas are merged per item against that base (mergeIdList: additions from both sides,
 // removals since the base from either side, a meta both changed merged per field, #1801), newest first
-// as mergeChats orders them, at most LIST_CAP. A file that is not a JSON array on either side is
+// as mergeChats orders them, never cut (#4710). A file that is not a JSON array on either side is
 // not merged: the other side's value is taken (refresh) or replaced (save), as before.
 // A chat's delete is the store's operation (#1071 slice 6): it also removes the chat's transcript,
 // context meter, brain note and partial reply under the transcript lock. The attachments project
@@ -418,9 +418,6 @@ function createProjectsFile(file, { warn = console.warn, remote } = {}) {
   }
 }
 
-// chat-lists.cjs LIST_CAP (required lazily there; equal by test).
-const FREE_LIST_CAP = 1000;
-
 /** free-chats.json as workspace.cjs readJson(file, []) reads it, through one descriptor, with its
  *  stamp: `value` is the parsed JSON, [] when the file is missing or not JSON (`invalid` set for
  *  the latter). An I/O error other than a missing file is thrown. */
@@ -435,10 +432,10 @@ function readFreeChatsFile(file) {
 }
 
 /** The free list merged with the other writer's (see the header): mergeIdList, then newest first
- *  as mergeChats orders (a stable sort on `updatedAt || 0`, a non-number counting as 0), capped. */
+ *  as mergeChats orders (a stable sort on `updatedAt || 0`, a non-number counting as 0). */
 function mergeFreeChats(ours, base, theirs) {
   const key = (c) => (c && typeof c === 'object' && typeof c.updatedAt === 'number' && !Number.isNaN(c.updatedAt) ? c.updatedAt : 0);
-  return mergeIdList(ours, base, theirs).sort((a, b) => (key(b) > key(a) ? 1 : key(b) < key(a) ? -1 : 0)).slice(0, FREE_LIST_CAP);
+  return mergeIdList(ours, base, theirs).sort((a, b) => (key(b) > key(a) ? 1 : key(b) < key(a) ? -1 : 0));
 }
 
 /**
@@ -524,5 +521,5 @@ module.exports = {
   CHAT_MOVE_PUBLIC_OWNER,
   ownedRoute, refuseOwnedRoute, warnRetired, RETIRED_SWITCHES, ROUTE_REFUSAL, merge, mergeFields, mergeIdList, createProjectsFile, readProjectsFile, replaceContents,
   createFreeChatsFile, readFreeChatsFile, mergeFreeChats,
-  OWNED_ROUTES, FREE_LIST_CAP,
+  OWNED_ROUTES,
 };

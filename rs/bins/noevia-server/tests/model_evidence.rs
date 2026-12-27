@@ -122,6 +122,21 @@ fn set_mtime(path: &Path, secs: u64) {
 async fn every_recorded_core_answer_and_evidence_log_is_the_fronts() {
     let doc: Value = serde_json::from_str(CASES).unwrap();
     let port = doc["port"].as_u64().unwrap() as u16;
+    // The port is part of what was recorded, so it cannot be a free one: a second run of this test on the
+    // machine waits here until this one has ended (the lock goes with the file).
+    let _alone = tokio::task::spawn_blocking(move || {
+        let path = std::env::temp_dir().join(format!("noevia-test-port-{port}.lock"));
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(path)
+            .unwrap();
+        file.lock().unwrap();
+        file
+    })
+    .await
+    .unwrap();
     let mtime = doc["mtime"].as_u64().unwrap();
     let mut answers_checked = 0;
     // serde_json sorts object keys; a record keeps the key order Node wrote it in, so the records are

@@ -488,7 +488,7 @@ const PHASE_B_SCREENS = [
   // Projects: the list, a project page (instructions, memory, skills, files) and the three tabs.
   { name: 'ProjectsSurface', module: '/src/v2/surfaces/Projects.tsx', workspace: true, handler: workspaceStub, keys: ['projects.lib.yours', 'projects.lib.archived', 'projects.lib.search', 'projects.lib.chats.other'] },
   { name: 'ProjectsSurface', module: '/src/v2/surfaces/Projects.tsx', workspace: true, hash: '#/projects/p1', handler: workspaceStub, keys: ['projects.cards.instructions', 'projects.cards.instrHint', 'projects.cards.onlyYou', 'projects.cards.memHint', 'projects.files.title', 'projects.files.none', 'projects.skill.title', 'projects.skill.intro', 'projects.home.chats', 'projects.home.noChats'] },
-  { name: 'CodeSurface', module: '/src/v2/surfaces/Code.tsx', workspace: true, hash: '#/code/p1', handler: CODE_WORLD, role: 'admin', keys: ['projects.code.newTask', 'projects.code.options', 'projects.code.startTask', 'projects.code.whatPlaceholder'] },
+  { name: 'CodeSurface', module: '/src/v2/surfaces/Code.tsx', workspace: true, hash: '#/code/p1', handler: CODE_WORLD, role: 'admin', keys: ['projects.code.start.title', 'projects.code.may.onlyReads', 'projects.code.startTask', 'projects.code.whatPlaceholder'] },
   { name: 'CodeSurface', label: 'CodeSurface (member, read-only)', module: '/src/v2/surfaces/Code.tsx', workspace: true, hash: '#/code/p1', handler: CODE_WORLD, role: 'member', keys: ['projects.code.repository', 'projects.code.onlyAdminActs', 'projects.code.noTasksMember'] },
   { name: 'ResearchTab', module: '/src/v2/surfaces/ProjectResearch.tsx', workspace: true, props: { project: KITCHEN, initial: { available: true, reason: null, budget: { maxWebCalls: 20, maxMs: 600000, resultsPerQuery: 5 }, jobs: [] } }, handler: EMPTY, role: 'admin', keys: ['projects.research.title', 'projects.research.intro', 'projects.research.whatFind', 'projects.research.draftFirst', 'projects.research.noJobs', 'projects.research.limits'] },
   { name: 'BrowserTab', module: '/src/v2/surfaces/ProjectBrowser.tsx', workspace: true, props: { project: KITCHEN, initial: { available: true, network: true, networkState: 'ready', tasks: [] } }, handler: EMPTY, role: 'admin', keys: ['projects.browser.title', 'projects.browser.intro', 'projects.code.sites', 'projects.browser.sitesHint', 'projects.browser.open', 'projects.browser.noTasks'] },
@@ -546,22 +546,53 @@ test('the connection, device and data helper sentences, and the import summary, 
   } finally { await lang.restore(); }
 });
 
+test('an export the server refuses for now says why in every language, as the page shows it (#4507)', async () => {
+  const lang = await languageProbe();
+  const savedFetch = globalThis.fetch;
+  try {
+    const { downloadConversations } = await ssr('/src/v2/data/account-data.ts');
+    const { plainError } = await ssr('/src/v2/lib/errors.ts');
+    const refuse = (status, body) => { globalThis.fetch = async () => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } }); };
+    const shown = async () => {
+      const saved = globalThis.document;
+      globalThis.document = { cookie: '' };
+      try { await downloadConversations(); } catch (e) { return plainError(e, 'FALLBACK'); } finally { if (saved === undefined) delete globalThis.document; else globalThis.document = saved; }
+      return assert.fail('an export');
+    };
+    const seen = new Set();
+    for (const code of ['en-GB', 'de-DE', 'es-ES', 'fr-FR', 'it-IT', 'nb-NO', 'nl-NL', 'pt-BR', 'sv-SE']) {
+      await lang.setupLanguage(code);
+      for (const [status, why] of [[429, 'exportRunning'], [503, 'exportsBusy'], [507, 'exportNoSpace']]) {
+        refuse(status, { code: why, error: 'The English sentence of the server.' });
+        const text = await shown();
+        assert.doesNotMatch(text, /FALLBACK|The English sentence|account\.data/, `${code} ${why}`);
+        seen.add(text);
+      }
+    }
+    assert.equal(seen.size, 27);
+    // A 503 that is not about exports keeps its own words.
+    refuse(503, { error: 'The server is starting up.' });
+    assert.equal(await shown(), 'The server is starting up.');
+  } finally { globalThis.fetch = savedFetch; await lang.restore(); }
+});
+
 // ── 5. The rule that keeps converted files converted ───────────────────────────────────────
 
 /** Files whose text is fully routed through t(). A new phase adds its files here when they are converted (and `node scripts/v2-i18n-todo.cjs` shows 0 for them).
  *  `only` limits the check to named top-level functions of a file converted one pane at a time. `allow` are sentences that are meant to stay English, with why. */
 const CONVERTED = [
+  { file: 'shell/MailPane.tsx' }, { file: 'lib/mail-model.ts' },
   { file: 'shell/MfaSection.tsx' }, { file: 'shell/MfaChallenge.tsx' },
-  { file: 'shell/SignIn.tsx' }, { file: 'shell/AppearancePage.tsx' }, { file: 'shell/AgentPane.tsx' }, { file: 'shell/AgentProvidersCard.tsx' }, { file: 'shell/MorePanes.tsx' }, { file: 'shell/settings-ui.tsx' }, { file: 'shell/EnvironmentsPane.tsx' }, { file: 'shell/GetIn.tsx' }, { file: 'lib/get-in-model.ts' }, { file: 'data/session.tsx' },
+  { file: 'shell/SignIn.tsx' }, { file: 'shell/AppearancePage.tsx' }, { file: 'shell/SafeColors.tsx' }, { file: 'shell/AgentPane.tsx' }, { file: 'shell/AgentProvidersCard.tsx' }, { file: 'shell/MorePanes.tsx' }, { file: 'shell/settings-ui.tsx' }, { file: 'shell/EnvironmentsPane.tsx' }, { file: 'shell/GetIn.tsx' }, { file: 'lib/get-in-model.ts' }, { file: 'data/session.tsx' },
   { file: 'shell/AppShell.tsx' }, { file: 'shell/Rail.tsx' }, { file: 'shell/CommandPalette.tsx' }, { file: 'shell/WorkspaceBar.tsx' }, { file: 'shell/SlimMenu.tsx' }, { file: 'shell/PhoneMenu.tsx' }, { file: 'shell/MenuButton.tsx' }, { file: 'surfaces/NovieChat.tsx' }, { file: 'surfaces/NovieComputer.tsx' }, { file: 'surfaces/NovieKeyboard.tsx' }, { file: 'shell/SettingsPage.tsx' }, { file: 'shell/ConstitutionPane.tsx' }, { file: 'shell/SettingsDialog.tsx' }, { file: 'shell/SurfaceLayout.tsx' }, { file: 'shell/SignedIn.tsx' }, { file: 'data/workspace.tsx' },
-  { file: 'surfaces/Chat.tsx' }, { file: 'surfaces/AgentsOff.tsx' }, { file: 'components/QueueStrip.tsx' }, { file: 'data/use-steer-queue.ts' }, { file: 'data/use-chat.ts' }, { file: 'data/chat-streams.ts' }, { file: 'data/context-meter.ts' }, { file: 'data/chat-attachments.ts' },
+  { file: 'surfaces/Chat.tsx' }, { file: 'surfaces/AgentsOff.tsx' }, { file: 'components/QueueStrip.tsx' }, { file: 'data/use-steer-queue.ts' }, { file: 'data/agents-channels.ts' }, { file: 'data/use-chat.ts' }, { file: 'data/chat-streams.ts' }, { file: 'data/context-meter.ts' }, { file: 'data/chat-attachments.ts' },
   { file: 'components/Composer.tsx' }, { file: 'components/ToolsSheet.tsx' },
-  { file: 'components/ContextMeter.tsx' }, { file: 'components/ModelPicker.tsx' }, { file: 'components/ModelTierRows.tsx' }, { file: 'components/LoopDepthSwitch.tsx' }, { file: 'components/ModelSources.tsx' },
-  { file: 'components/FrameChips.tsx' }, { file: 'components/ChatLinks.tsx' }, { file: 'components/AttachmentChips.tsx' },
+  { file: 'components/ContextMeter.tsx' }, { file: 'components/NovieSign.tsx' }, { file: 'components/LiveSteps.tsx' }, { file: 'components/ModelPicker.tsx' }, { file: 'components/ModelTierRows.tsx' }, { file: 'components/LoopDepthSwitch.tsx' }, { file: 'components/ModelSources.tsx' },
+  { file: 'components/AccountReply.tsx' }, { file: 'components/AccountEarlier.tsx' }, { file: 'components/FrameChips.tsx' }, { file: 'components/ChatLinks.tsx' }, { file: 'components/AttachmentChips.tsx' }, { file: 'components/EngineLine.tsx' },
   { file: 'components/SecretInput.tsx' }, { file: 'components/SkillPin.tsx' }, { file: 'components/RouteWhy.tsx' }, { file: 'components/QuickToggles.tsx' }, { file: 'components/ui/dialog.tsx' }, { file: 'components/ui/sheet.tsx' }, { file: 'components/ui/toast.tsx' },
-  { file: 'lib/context-model.ts' }, { file: 'lib/model-pick.ts' }, { file: 'lib/chat-attach.ts' }, { file: 'lib/route-why.ts' }, { file: 'lib/reply-stats.ts' }, { file: 'lib/sender-label.ts' },
+  { file: 'lib/context-model.ts' }, { file: 'lib/model-pick.ts' }, { file: 'lib/chat-attach.ts' }, { file: 'lib/route-why.ts' }, { file: 'lib/transcript-copy.ts' }, { file: 'lib/reply-stats.ts' }, { file: 'lib/sender-label.ts' },
   { file: 'shell/LayoutEditor.tsx' },
-  { file: 'shell/ModsPane.tsx' }, { file: 'shell/DescribeChange.tsx' }, { file: 'shell/ThemePicker.tsx' }, { file: 'shell/LogoPicker.tsx' }, { file: 'shell/ModsPreview.tsx' },
+  { file: 'shell/ModsPane.tsx' }, { file: 'shell/DescribeChange.tsx' }, { file: 'shell/ThemePicker.tsx' }, { file: 'shell/ModsPreview.tsx' },
   { file: 'shell/SettingsPanes.tsx', only: ['PreferencesSection', 'PasskeysSection', 'LanguageSection', 'AccountPane', 'PrivacyPane', 'EnginePane'] },
   // Phase B: Settings (Devices, Assistant, Memory, Your data, Members, Features, Backups, Web address, Integrations), setup and device approval.
   { file: 'shell/lazy.tsx' }, { file: 'shell/AutoRolesEditor.tsx' }, { file: 'shell/DevicesPane.tsx' }, { file: 'shell/SignedInDevices.tsx' }, { file: 'shell/AssistantPane.tsx' }, { file: 'shell/MemoryPane.tsx' }, { file: 'shell/BrainMemorySection.tsx' }, { file: 'data/memory-settings.ts' }, { file: 'shell/NovieDiarySwitch.tsx' }, { file: 'shell/DataPane.tsx' }, { file: 'shell/AdminPanes.tsx' }, { file: 'shell/FeatureRows.tsx' }, { file: 'data/server-switches.ts' }, { file: 'shell/ServiceTokensPane.tsx' }, { file: 'shell/DiaryTaintStatus.tsx' }, { file: 'shell/HermesAppCard.tsx' }, { file: 'shell/KeyExpiry.tsx' }, { file: 'shell/AccountsAiPane.tsx' },
@@ -575,11 +606,11 @@ const CONVERTED = [
   { file: 'surfaces/Projects.tsx' },
   { file: 'surfaces/ProjectCards.tsx' }, { file: 'surfaces/ProjectFiles.tsx' }, { file: 'surfaces/ProjectSkills.tsx' }, { file: 'surfaces/Code.tsx' }, { file: 'surfaces/CodeAction.tsx' }, { file: 'surfaces/CodeTalk.tsx' }, { file: 'surfaces/CodeBox.tsx' }, { file: 'surfaces/CodeChoices.tsx' }, { file: 'surfaces/ProjectCodeLine.tsx' }, { file: 'shell/CodeList.tsx' }, { file: 'components/CodeLines.tsx' }, { file: 'lib/question-model.ts' }, { file: 'surfaces/ProjectResearch.tsx' },
   { file: 'surfaces/ProjectBrowser.tsx' }, { file: 'surfaces/Make.tsx' }, { file: 'surfaces/ProjectTabs.tsx' }, { file: 'components/PipelineCards.tsx' }, { file: 'components/TaskCard.tsx' }, { file: 'components/TaskApproval.tsx' }, { file: 'components/ActionCode.tsx' }, { file: 'components/ApprovalCard.tsx' }, { file: 'surfaces/RunTimeline.tsx' }, { file: 'shell/AgentStop.tsx' },
-  { file: 'components/UploadList.tsx' }, { file: 'components/FilePreview.tsx' }, { file: 'surfaces/AssistantConversation.tsx' }, { file: 'lib/upload-words.ts' }, { file: 'lib/task-start-failure.ts' }, { file: 'components/ActiveTasksBanner.tsx' }, { file: 'lib/projects-model.ts' }, { file: 'lib/code-tab-model.ts' }, { file: 'lib/research-model.ts' }, { file: 'lib/browser-model.ts' },
+  { file: 'components/UploadList.tsx' }, { file: 'components/FilePreview.tsx' }, { file: 'surfaces/AssistantConversation.tsx' }, { file: 'lib/upload-words.ts' }, { file: 'lib/task-start-failure.ts' }, { file: 'components/WaitingLine.tsx' }, { file: 'surfaces/Waiting.tsx' }, { file: 'lib/projects-model.ts' }, { file: 'lib/code-tab-model.ts' }, { file: 'lib/research-model.ts' }, { file: 'lib/browser-model.ts' },
   { file: 'lib/skills-model.ts' }, { file: 'lib/pipeline-model.ts' }, { file: 'lib/task-model.ts' }, { file: 'data/project-uploads.ts' }, { file: 'data/active-tasks.tsx' },
   // Phase C: the Diary (all tabs), Agents, Engine (and its administrator controls), Spaces and Assistants, with their model, API and rule files.
   { file: 'surfaces/Diary.tsx' }, { file: 'surfaces/DiaryCalendar.tsx' }, { file: 'surfaces/DiaryEditor.tsx' }, { file: 'surfaces/DiaryOnThisDay.tsx' }, { file: 'surfaces/DiaryExtras.tsx' }, { file: 'surfaces/DiaryFileEditor.tsx' }, { file: 'surfaces/DiaryFiles.tsx' },
-  { file: 'surfaces/DiaryLinks.tsx' }, { file: 'surfaces/DiaryTagSuggestions.tsx' }, { file: 'surfaces/DiaryShare.tsx' }, { file: 'surfaces/DiaryStorage.tsx' }, { file: 'surfaces/DiaryTransfer.tsx' }, { file: 'surfaces/DiaryTrash.tsx' },
+  { file: 'surfaces/DiaryLinks.tsx' }, { file: 'surfaces/DiaryTagSuggestions.tsx' }, { file: 'surfaces/DiaryShare.tsx' }, { file: 'surfaces/DiaryTalk.tsx' }, { file: 'surfaces/DiaryWaiting.tsx' }, { file: 'shell/SignOutAsk.tsx' }, { file: 'surfaces/DiaryStorage.tsx' }, { file: 'surfaces/DiaryTransfer.tsx' }, { file: 'surfaces/DiaryTrash.tsx' },
   { file: 'lib/diary-model.ts' }, { file: 'lib/diary-files-model.ts' }, { file: 'lib/diary-storage-model.ts' }, { file: 'data/diary-api.ts' },
   // The Agents sample screens (run, plan, remote browser, routines, outputs, access rules, console, stream) are translated too (#328): nothing in Agents.tsx stays English.
   { file: 'surfaces/Agents.tsx' }, { file: 'surfaces/BriefingScheduleLine.tsx' }, { file: 'surfaces/RunDetail.tsx' }, { file: 'surfaces/AgentHome.tsx' }, { file: 'surfaces/AgentDraft.tsx' }, { file: 'surfaces/TasksPanel.tsx' }, { file: 'surfaces/EverythingFeed.tsx' }, { file: 'components/AgentApprovalArgs.tsx' }, { file: 'components/PreviewNote.tsx' },
@@ -594,10 +625,6 @@ const CONVERTED = [
   { file: 'surfaces/Assistants.tsx' }, { file: 'surfaces/AssistantForm.tsx' }, { file: 'lib/assistants-model.ts' },
   { file: 'data/open-approvals.ts' }, { file: 'genui/Renderer.tsx' },
   { file: 'surfaces/Ai.tsx' }, { file: 'surfaces/SlotEditor.tsx' }, { file: 'surfaces/AddProviderDialog.tsx' }, { file: 'surfaces/ProviderDetail.tsx' }, { file: 'surfaces/EngineHealth.tsx' }, { file: 'surfaces/AiModels.tsx' }, { file: 'surfaces/ModelLibrary.tsx' }, { file: 'components/AiBusyPill.tsx' }, { file: 'lib/queue-words.ts' }, { file: 'components/DownloadsTray.tsx' }, { file: 'lib/provider-status.ts', registeredBy: 'surfaces/Ai.tsx' }, { file: 'surfaces/CliProviders.tsx' }, { file: 'surfaces/OldChatGpt.tsx' }, { file: 'components/SignInGives.tsx' }, { file: 'lib/sign-in-gives.ts' }, { file: 'surfaces/EngineSubscriptions.tsx' },
-  { file: 'surfaces/Workflows.tsx' },
-  { file: 'surfaces/Missions.tsx' }, { file: 'surfaces/MissionsDrawer.tsx' },
-  { file: 'surfaces/NativeWorkflows.tsx' }, { file: 'surfaces/NativeWorkflowTriggers.tsx' },
-  { file: 'surfaces/NativeWorkflowStarters.tsx' }, { file: 'surfaces/NativeWorkflowDraft.tsx' }, { file: 'data/flow-starters.ts' }, { file: 'surfaces/native-workflow-error.ts' },
 ];
 
 test('converted files hold no English sentence in JSX text, text attributes, status setters or plainError fallbacks (the rule behind phases B and C)', () => {

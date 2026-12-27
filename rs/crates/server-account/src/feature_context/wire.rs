@@ -16,7 +16,7 @@ const MAX_SEQUENCE: u64 = 9_007_199_254_740_991;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct Facts {
-    env: [Option<bool>; 27],
+    env: [Option<bool>; 26],
     restart: [bool; 2],
     browser: Browser,
     code: bool,
@@ -327,7 +327,7 @@ mod tests {
         ))?;
         drop(db);
         let writer = Writer::open(dir.path(), RustAuth::owned())?;
-        let controller = Controller::new(Arc::new(FeatureRuntime::new()?), [None; 27]);
+        let controller = Controller::new(Arc::new(FeatureRuntime::new()?), [None; 26]);
         Ok((dir, writer, controller))
     }
     fn control(id: Uuid) -> Control {

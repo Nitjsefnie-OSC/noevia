@@ -89,7 +89,7 @@ test('a non-streamed request gets one completion; an error event is an error', a
     frames = [{ t: 'turn', ev: { type: 'error', kind: 'cancelled' } }, { t: 'end' }];
     const e = await f(`${cliTurn.BASE_URL}/chat/completions`, { method: 'POST', body: chatBody({ stream: false }) });
     assert.equal(e.status, 502);
-    assert.match((await e.json()).error.message, /cancelled/);
+    assert.match((await e.json()).error.message, /^Claude could not answer\./, 'a kind without its own sentence');
     // The front ends a turn with a reason when it ran too long or the runner stopped: an error, never a silent end.
     for (const [error, words] of [['too_long', /ran too long/], ['interrupted', /interrupted/]]) {
       frames = [{ t: 'turn', ev: { type: 'text', text: 'Hel' } }, { t: 'end', error }];
@@ -207,12 +207,29 @@ test('the ChatGPT row names its program to the front and speaks of ChatGPT; the 
     assert.equal(r.status, 200);
     assert.equal((await r.json()).choices[0].message.content, 'Hello there');
     assert.deepEqual(JSON.parse(store.seen[0].body), { userId: 'user-a', prompt: TYPED, cli: 'codex' });
-    for (const [kind, words] of [['usage_limit', /ChatGPT has reached your plan's usage limit/], ['not_signed_in', /ChatGPT is signed out/], ['failed', /ChatGPT stopped: failed/]]) {
+    for (const [kind, words] of [['usage_limit', /ChatGPT has reached your plan's usage limit/], ['not_signed_in', /ChatGPT is signed out/], ['failed', /^ChatGPT could not answer\. Try again/]]) {
       frames = [{ t: 'turn', ev: { type: 'error', kind } }, { t: 'end' }];
       const e = await ask();
       assert.equal(e.status, 502);
       assert.match((await e.json()).error.message, words);
     }
+    // A 429 may be the plan's limit or not: said so. Gemini's program never names a limit, whatever the runner calls it.
+    for (const [providerId, kind, words, code] of [
+      ['gemini-cli', 'usage_limit', "Gemini turned this message down for now. That can be your plan's limit. Try again later, or pick another model.", 'sign_in_turned_down'],
+      ['gemini-cli', 'turned_down', "Gemini turned this message down for now. That can be your plan's limit. Try again later, or pick another model.", 'sign_in_turned_down'],
+      ['codex-cli', 'turned_down', "ChatGPT turned this message down for now. That can be your plan's limit. Try again later, or pick another model.", 'sign_in_turned_down'],
+      ['claude-cli', 'usage_limit', "Claude has reached your plan's usage limit. Try again later.", 'sign_in_limit'],
+      ['codex-cli', 'usage_limit', "ChatGPT has reached your plan's usage limit. Try again later.", 'sign_in_limit'],
+      ['claude-cli', 'failed', 'Claude could not answer. Try again in a moment, or pick another model.', undefined],
+    ]) {
+      frames = [{ t: 'turn', ev: { type: 'error', kind } }, { t: 'end' }];
+      const out = await (await shim(store.env, { providerId })(`http://${providerId}.invalid/v1/chat/completions`, { method: 'POST', body: chatBody() })).text();
+      const { error } = JSON.parse(out.split('\n').find((l) => l.includes('"error"')).slice(5));
+      assert.equal(error.message, words, `${providerId} ${kind}`);
+      assert.equal(error.code, code, `${providerId} ${kind}`);
+      assert.deepEqual(cliTurn.failureCode(error), code ? { code, account: { 'claude-cli': 'Claude', 'codex-cli': 'ChatGPT', 'gemini-cli': 'Gemini' }[providerId] } : {});
+    }
+    for (const odd of [null, {}, { source: 'chatgpt', code: 'sign_in_limit', account: 'Claude' }, { source: 'account', code: 'x', account: 'Claude' }, { source: 'account', code: 'sign_in_limit', account: 'Moon' }]) assert.deepEqual(cliTurn.failureCode(odd), {});
     status = 409;
     assert.match((await (await ask()).json()).error.message, /^Codex is not installed/);
   } finally { store.server.close(); }
@@ -231,6 +248,23 @@ test('a 409 provider_disabled from the front reads "turned off in Settings", not
       assert.match(message, new RegExp(`^${name} is turned off in Settings`));
       assert.doesNotMatch(message, /not installed/);
     }
+  } finally { store.server.close(); }
+});
+
+test("a 409 diary_chat from the front says the chat used the Diary; the chat's id goes only when there is one", async () => {
+  const seen = [];
+  const store = await fakeStore((_req, body, res) => {
+    seen.push(typeof body === 'string' ? JSON.parse(body) : body);
+    res.writeHead(409, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ error: 'x', code: 'diary_chat' }));
+  });
+  try {
+    for (const chatId of ['chat-1', null, undefined, '', 7]) {
+      const r = await shim(store.env, { chatId })('http://claude-cli.invalid/v1/chat/completions', { method: 'POST', body: chatBody({ model: 'claude-cli', stream: false }) });
+      assert.equal(r.status, 409);
+      assert.equal((await r.json()).error.message, require('./chat-model-choice.cjs').PICK_DIARY_CHAT_TEXT);
+    }
+    assert.deepEqual(seen.map((b) => b.chatId), ['chat-1', undefined, undefined, undefined, undefined]);
   } finally { store.server.close(); }
 });
 
@@ -277,5 +311,157 @@ test('the picked model is named in the turn, the row id is not, and one the acco
     answer = JSON.stringify({ error: 'x', code: 'not_signed_in' });
     const out = await ask({ model: 'opus' });
     assert.equal((await out.json()).error.message, 'Claude is signed out. Sign in again in Settings → Providers.');
+  } finally { store.server.close(); }
+});
+
+test('the model the program says it runs is handed on once, before any text; an unshowable one is not', async () => {
+  for (const [model, want] of [['claude-opus-5-5', ['claude-opus-5-5']], ['', []], [7, []], ['x\u0000y', []], ['m'.repeat(81), []]]) {
+    const store = await fakeStore((req, body, res) => {
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.end(sse([{ t: 'turn', ev: { type: 'init', model } }, ...TURN.slice(1)]));
+    });
+    try {
+      const heard = [];
+      const r = await shim(store.env, { onModel: (m) => heard.push(m) })(`${cliTurn.BASE_URL}/chat/completions`, { method: 'POST', body: chatBody() });
+      assert.match(await r.text(), /Hello /);
+      assert.deepEqual(heard, want, JSON.stringify(model));
+    } finally { store.server.close(); }
+  }
+});
+
+test('who answers: the account by name, its model only when known, nobody for another provider', () => {
+  assert.deepEqual(cliTurn.answeredBy(cliTurn.providerRow('codex-cli')), { kind: 'account', label: 'ChatGPT', provider: 'codex-cli' });
+  assert.deepEqual(cliTurn.answeredBy(cliTurn.providerRow('claude-cli'), 'claude-opus-5-5'), { kind: 'account', label: 'Claude', provider: 'claude-cli', model: 'claude-opus-5-5' });
+  assert.equal(cliTurn.answeredBy({ id: 'default' }), null);
+});
+
+/** What the server's log gets while `f` runs, whatever is used to write it. */
+async function logged(f) {
+  const kept = {};
+  const lines = [];
+  for (const m of ['log', 'info', 'warn', 'error']) { kept[m] = console[m]; console[m] = (...a) => lines.push(a.map(String).join(' ')); }
+  try { await f(); } finally { Object.assign(console, kept); }
+  return lines;
+}
+
+test('a program that never started to answer is said as such, by name and in our words', async () => {
+  const store = await fakeStore((req, body, res) => { res.writeHead(200, { 'content-type': 'text/event-stream' }); res.end(sse([{ t: 'turn', ev: { type: 'error', kind: 'no_answer', message: 'its own words' } }, { t: 'end' }])); });
+  try {
+    const r = await shim(store.env, { providerId: 'gemini-cli' })('http://gemini-cli.invalid/v1/chat/completions', { method: 'POST', body: chatBody({ stream: false }) });
+    assert.equal(r.status, 502);
+    assert.equal((await r.json()).error.message, 'Gemini did not start to answer, so this was stopped. Send the message again, or pick another model.');
+  } finally { store.server.close(); }
+});
+
+test('a failed turn leaves one line: row, cause and status, streamed or not', async () => {
+  let frames = [];
+  const store = await fakeStore((req, body, res) => { res.writeHead(200, { 'content-type': 'text/event-stream' }); res.end(sse(frames)); });
+  try {
+    for (const stream of [true, false]) {
+      for (const [f, kind] of [
+        [[{ t: 'turn', ev: { type: 'error', kind: 'failed' } }, { t: 'end' }], 'failed'],
+        [[{ t: 'turn', ev: { type: 'error', kind: 'usage_limit' } }, { t: 'end', error: 'interrupted' }], 'usage_limit'],
+        [[{ t: 'turn', ev: { type: 'error', kind: 'no_answer', message: 'x' } }, { t: 'end' }], 'no_answer'],
+        [[{ t: 'end', error: 'too_long' }], 'too_long'],
+        [[{ t: 'turn', ev: { type: 'text', text: 'Hel' } }], 'no_end'],
+      ]) {
+        frames = f;
+        const lines = await logged(async () => (await shim(store.env, { providerId: 'gemini-cli' })('http://gemini-cli.invalid/v1/chat/completions', { method: 'POST', body: chatBody({ stream }) })).text());
+        assert.deepEqual(lines, [`[cli-turn] failed provider=gemini-cli kind=${kind} status=200`], `stream ${stream}`);
+      }
+      frames = TURN;
+      assert.deepEqual(await logged(async () => (await shim(store.env)(`${cliTurn.BASE_URL}/chat/completions`, { method: 'POST', body: chatBody({ stream }) })).text()), [], 'a good turn says nothing');
+    }
+  } finally { store.server.close(); }
+  // Nobody there, and a server without the way there.
+  const ask = (env) => logged(() => shim(env)(`${cliTurn.BASE_URL}/chat/completions`, { method: 'POST', body: chatBody() }));
+  assert.deepEqual(await ask(store.env), ['[cli-turn] failed provider=claude-cli kind=unreachable status=503']);
+  assert.deepEqual(await ask({}), ['[cli-turn] failed provider=claude-cli kind=not_configured status=503']);
+});
+
+test('a refusal leaves the front\'s code when it is a known one', async () => {
+  let answer = {};
+  const store = await fakeStore((req, body, res) => { res.writeHead(answer.status, { 'content-type': 'application/json' }); res.end(JSON.stringify(answer.body)); });
+  try {
+    for (const [status, body, kind] of [[409, { code: 'not_signed_in' }, 'not_signed_in'], [409, { code: 'provider_disabled' }, 'provider_disabled'], [409, { code: 'chat_unchecked' }, 'chat_unchecked'], [409, {}, 'refused'], [429, {}, 'refused'], [503, {}, 'refused']]) {
+      answer = { status, body };
+      assert.deepEqual(await logged(() => shim(store.env)(`${cliTurn.BASE_URL}/chat/completions`, { method: 'POST', body: chatBody() })), [`[cli-turn] failed provider=claude-cli kind=${kind} status=${status}`]);
+    }
+  } finally { store.server.close(); }
+});
+
+test('nothing of the program, the question, the account or a key reaches the log', async () => {
+  const SECRET = 'sk-made-up-0123456789';
+  let reply;
+  const store = await fakeStore((req, body, res) => reply(res));
+  const turn = (...evs) => (res) => { res.writeHead(200, { 'content-type': 'text/event-stream' }); res.end(sse([...evs, { t: 'end' }])); };
+  try {
+    for (const [what, r] of [
+      ['its text and message', turn({ t: 'turn', ev: { type: 'text', text: SECRET } }, { t: 'turn', ev: { type: 'error', kind: 'failed', message: SECRET, detail: { key: SECRET } } })],
+      ['its kind', turn({ t: 'turn', ev: { type: 'error', kind: SECRET } })],
+      ['a kind with a line break', turn({ t: 'turn', ev: { type: 'error', kind: `failed\n${SECRET}` } })],
+      ['the end', (res) => { res.writeHead(200); res.end(sse([{ t: 'end', error: SECRET }])); }],
+      ['a refusal', (res) => { res.writeHead(409, { 'content-type': 'application/json' }); res.end(JSON.stringify({ code: SECRET, error: SECRET })); }],
+    ]) {
+      reply = r;
+      let shown = '';
+      const lines = await logged(async () => { shown = await (await cliTurn.fetchFor(`user-${SECRET}`, { env: store.env, prompt: `ask ${SECRET}`, cookie: `s=${SECRET}`, model: SECRET })(`${cliTurn.BASE_URL}/chat/completions`, { method: 'POST', body: chatBody({ stream: true }) })).text(); });
+      if (what !== 'its text and message') assert.ok(!shown.includes(SECRET), `${what}: not on the page either`);
+      assert.equal(lines.length, 1, what);
+      assert.match(lines[0], /^\[cli-turn\] failed provider=claude-cli kind=(failed|unknown) status=\d+$/, what);
+      for (const no of [SECRET, TOKEN, 'user-', 'ask ']) assert.ok(!lines[0].includes(no), what);
+    }
+  } finally { store.server.close(); }
+});
+
+test('a turn the person stopped is no failure', async () => {
+  const store = await fakeStore((req, body, res) => { res.writeHead(200, { 'content-type': 'text/event-stream' }); res.write(sse([TURN[1]])); });
+  const stop = new AbortController();
+  try {
+    const lines = await logged(async () => {
+      const r = await shim(store.env)(`${cliTurn.BASE_URL}/chat/completions`, { method: 'POST', body: chatBody(), signal: stop.signal });
+      const reader = r.body.getReader();
+      await reader.read();
+      stop.abort();
+      await assert.rejects(async () => { for (;;) if ((await reader.read()).done) return; });
+    });
+    assert.deepEqual(lines, []);
+  } finally { store.server.closeAllConnections(); store.server.close(); }
+});
+
+test('an error kind this server does not know shows the fixed sentence, never the kind', async () => {
+  const SECRET = 'sk-made-up-0123456789';
+  const store = await fakeStore((req, body, res) => { res.writeHead(200, { 'content-type': 'text/event-stream' }); res.end(sse([{ t: 'turn', ev: { type: 'error', kind: `odd ${SECRET}`, message: SECRET } }, { t: 'end' }])); });
+  try {
+    for (const stream of [true, false]) {
+      const shown = await (await shim(store.env)(`${cliTurn.BASE_URL}/chat/completions`, { method: 'POST', body: chatBody({ stream }) })).text();
+      assert.ok(shown.includes('Claude could not answer. Try again in a moment, or pick another model.'), shown);
+      assert.ok(!shown.includes(SECRET) && !shown.includes('odd'), shown);
+    }
+  } finally { store.server.close(); }
+});
+
+test('what went along is passed on in the front\'s numbers, and only when they can be read', async () => {
+  const good = { state: 'ok', sent: 2, total: 5, tooOld: 1, unproven: 2, from: ['codex', 'claude', 'moon'] };
+  for (const [header, want] of [
+    [JSON.stringify(good), { ...good, from: ['ChatGPT', 'Claude', 'other'] }],
+    ['', null], ['{', null], [JSON.stringify({ ...good, sent: -1 }), null], [JSON.stringify({ ...good, state: 'x' }), null],
+  ]) {
+    const store = await fakeStore((req, body, res) => { res.writeHead(200, { 'content-type': 'text/event-stream', ...(header ? { 'x-noevia-earlier': header } : {}) }); res.end(sse(TURN)); });
+    try {
+      const heard = [];
+      await (await shim(store.env, { onEarlier: (n) => heard.push(n), onModel: () => heard.push('model') })(`${cliTurn.BASE_URL}/chat/completions`, { method: 'POST', body: chatBody() })).text();
+      assert.deepEqual(heard, want ? [want, 'model'] : ['model'], header);
+    } finally { store.server.close(); }
+  }
+  assert.deepEqual(cliTurn.answeredBy(cliTurn.providerRow('claude-cli'), null, good).earlier, good);
+});
+
+test('a chat that could not be checked says that, and to send it again', async () => {
+  const store = await fakeStore((req, body, res) => { res.writeHead(409, { 'content-type': 'application/json' }); res.end(JSON.stringify({ error: 'x', code: 'chat_unchecked' })); });
+  try {
+    const r = await shim(store.env)(`${cliTurn.BASE_URL}/chat/completions`, { method: 'POST', body: chatBody() });
+    assert.equal(r.status, 409);
+    assert.equal((await r.json()).error.message, 'This chat could not be checked just now, so nothing was sent. Send it again in a moment, or start a new chat.');
   } finally { store.server.close(); }
 });

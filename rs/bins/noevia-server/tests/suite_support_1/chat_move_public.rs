@@ -498,7 +498,7 @@ async fn public_move_validates_body_encoding_frame_archived_and_tagged_project_n
     }
 }
 #[tokio::test]
-async fn full_cap_and_busy_refuse_without_metadata_loss_and_busy_has_retry_header() {
+async fn a_long_list_takes_a_move_and_busy_refuses_without_metadata_loss_and_has_retry_header() {
     let f = front().await;
     seed(&f.user_dir());
     let items = (0..1000)
@@ -509,21 +509,48 @@ async fn full_cap_and_busy_refuse_without_metadata_loss_and_busy_has_retry_heade
         serde_json::json!({"projects":[{"id":"qa-p","chats":items}]}).to_string(),
     )
     .unwrap();
+    // noevia#4710: a list has no end. A move into one of 1,000, and then into one of 1,001, arrives, and both lists keep
+    // every other chat.
+    let ids = |list: &serde_json::Value| -> std::collections::BTreeSet<String> {
+        list.as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["id"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let now = || {
+        let (projects, free) = lists(&f.user_dir());
+        let projects: serde_json::Value = serde_json::from_slice(&projects).unwrap();
+        let free: serde_json::Value = serde_json::from_slice(&free).unwrap();
+        (projects["projects"][0]["chats"].clone(), free)
+    };
+    let mut want: std::collections::BTreeSet<String> =
+        (0..1000).map(|i| format!("qa-{i}")).collect();
+    let mut left = ids(&now().1);
+    for (path, id) in [("qa%20raw!", "qa raw!"), ("qa-other", "qa-other")] {
+        let (status, _, answer) = call(
+            f.addr,
+            "POST",
+            &format!("/api/chats/{path}/move"),
+            &headers(&f),
+            r#"{"projectId":"qa-p"}"#,
+        )
+        .await;
+        assert_eq!(status, 200, "{answer}");
+        want.insert(id.into());
+        left.remove(id);
+        let (project, free) = now();
+        assert_eq!((ids(&project), ids(&free)), (want.clone(), left.clone()));
+        assert_eq!(project.as_array().unwrap().len(), want.len());
+    }
+    let (project, _) = now();
+    let moved = project
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == "qa raw!");
+    assert_eq!(moved.unwrap()["title"], "kept title");
     let before = lists(&f.user_dir());
-    let (status, _, answer) = call(
-        f.addr,
-        "POST",
-        "/api/chats/qa%20raw!/move",
-        &headers(&f),
-        r#"{"projectId":"qa-p"}"#,
-    )
-    .await;
-    assert_eq!(status, 409);
-    assert_eq!(
-        serde_json::from_str::<serde_json::Value>(&answer).unwrap()["code"],
-        "CHAT_DESTINATION_FULL"
-    );
-    assert_eq!(lists(&f.user_dir()), before);
     let file = std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)

@@ -694,6 +694,7 @@ struct Rig {
     agent: Arc<Mutex<Agent>>,
     sandbox: Arc<Mutex<Sandbox>>,
     relay_logs: Arc<Mutex<Vec<Value>>>,
+    env: HashMap<&'static str, String>,
 }
 
 fn seed(data: &Path) {
@@ -780,7 +781,7 @@ async fn rig(o: Opts) -> Rig {
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let mut env: HashMap<&str, String> = HashMap::from([
+    let mut env: HashMap<&'static str, String> = HashMap::from([
         ("NOEVIA_LEGACY_UPSTREAM", format!("http://{core_addr}")),
         ("UI_PORT", "1".into()),
         ("UI_DATA_DIR", data.display().to_string()),
@@ -872,6 +873,7 @@ async fn rig(o: Opts) -> Rig {
         agent,
         sandbox: sandbox_state,
         relay_logs,
+        env,
     }
 }
 
@@ -889,6 +891,24 @@ fn dechunk(mut rest: &[u8]) -> Vec<u8> {
 }
 
 impl Rig {
+    /// A new server over the same data, as after a restart: nothing the old one held in memory.
+    async fn restart(&mut self) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        self.addr = listener.local_addr().unwrap();
+        self.env
+            .insert("PUBLIC_ORIGIN", format!("http://{}", self.addr));
+        let env = &self.env;
+        self.app = noevia_server::App::new(Config::from_lookup(|k| env.get(k).cloned()).unwrap());
+        // What main.rs does to the stored tasks at every start.
+        noevia_server::before_serving(&self.app).await;
+        tokio::spawn(serve(
+            listener,
+            Arc::clone(&self.app),
+            Limits::default(),
+            std::future::pending(),
+        ));
+    }
+
     /// Open leases currently held in the front's Code engine relay.
     fn relay_active(&self) -> usize {
         self.app
@@ -1323,7 +1343,11 @@ async fn a_direct_task_runs_cancels_and_stays_in_its_tenant() {
                 Some(decide),
             )
             .await;
-        assert_eq!((status, late), (409, answers[4]["body"].clone()));
+        assert_eq!(
+            (status, &late["error"]),
+            (409, &answers[4]["body"]["error"])
+        );
+        assert_eq!(late["code"], "ended");
         let (status, view) = r
             .call(OWNER, "POST", &r.code(&format!("/{task}/cancel")), None)
             .await;
@@ -1406,7 +1430,12 @@ async fn the_planner_plans_runs_verifies_reviews_and_is_accepted_or_cancelled() 
         // checkpoint where code-harness.cjs writes its start and identity checkpoints (so the last
         // checkpoint is compared, not every one), and the stand-in verifier no `measuredBy`
         // (code-verify.cjs adds 'verifier').
-        let ours_rows = r.journal(&task);
+        let mut ours_rows = r.journal(&task);
+        // The whole message is this port's own (noevia#4703).
+        for row in ours_rows.iter_mut().filter(|r| r["type"] == "job.started") {
+            let request = row["data"].as_object_mut().unwrap().remove("request");
+            assert!(request.is_some_and(|r| r.is_string()));
+        }
         let gate = |rows: &[Value]| rows.iter().position(|j| j["type"] == "task.stage" && j["data"]["to"] == "reviewing").unwrap();
         let (mine, theirs) = (gate(&ours_rows), gate(journal.as_slice()));
         let inputs = |rows: &[Value]| -> Vec<Value> {
@@ -1486,7 +1515,8 @@ async fn the_planner_plans_runs_verifies_reviews_and_is_accepted_or_cancelled() 
         let node_done = journal.iter().find(|j| j["type"] == "job.completed").unwrap();
         assert_eq!(norm(&r.last(&task, "job.completed"), &pairs), node_done["data"], "the result as Node's");
         let (status, late) = r.call(OWNER, "POST", &approve, Some(decide(card["id"].as_str().unwrap()))).await;
-        assert_eq!((status, late), (409, answers[8]["body"].clone()));
+        assert_eq!((status, &late["error"]), (409, &answers[8]["body"]["error"]));
+        assert_eq!(late["code"], "answered");
         r.quiet().await;
 
         // A second Planner task, cancelled on its plan card.
@@ -1504,7 +1534,8 @@ async fn the_planner_plans_runs_verifies_reviews_and_is_accepted_or_cancelled() 
         assert_eq!((status, norm(&view, &pairs)), (200, cancel_case[2]["body"].clone()));
         assert_eq!(r.ended(&task).await["status"], "cancelled");
         let late = r.call(OWNER, "POST", &r.code(&format!("/{task}/approve")), Some(decide(card["id"].as_str().unwrap()))).await;
-        assert_eq!(late, (409, cancel_case[4]["body"].clone()));
+        assert_eq!((late.0, &late.1["error"]), (409, &cancel_case[4]["body"]["error"]));
+        assert_eq!(late.1["code"], "ended");
         let (status, view) = r.call(OWNER, "POST", &r.code(&format!("/{task}/cancel")), None).await;
         assert_eq!((status, norm(&view, &pairs)), (200, cancel_case[5]["body"].clone()), "cancelled and blocked, as Node's");
         assert_eq!(r.sandbox.lock().unwrap().prompts, 1, "the cancelled plan never ran the agent");
@@ -1587,9 +1618,13 @@ async fn a_reviewed_direct_task_that_is_denied_is_not_accepted() {
         let head = card["arguments"]["headSha"].as_str().unwrap().to_string();
         assert_eq!(head, git(&r.repo, &["rev-parse", &branch]));
         let node_card = &denied["asked"][0];
-        for k in ["action", "title", "kind", "command", "reason", "diff"] {
+        for k in ["action", "title", "kind", "command", "diff"] {
             assert_eq!(card[k], node_card[k], "{k}");
         }
+        // The page names the reviewer; the reason names nobody (noevia#4702).
+        let node_reason = node_card["reason"].as_str().unwrap();
+        let reason = node_reason.strip_prefix("The Planner\u{2019}s verdict is advice. ");
+        assert_eq!(card["reason"].as_str(), reason);
         assert_eq!(card["paths"], json!(["src/qa.js"]));
         assert_eq!(keys(&card["arguments"]), keys(&node_card["arguments"]));
         assert_eq!(card["review"]["verdict"], "approve");
@@ -1627,6 +1662,161 @@ async fn a_reviewed_direct_task_that_is_denied_is_not_accepted() {
         assert_eq!(result, node, "the result as Node's");
         let node_decided = node_journal.iter().rev().find(|j| j["type"] == "approval.decided").unwrap();
         assert_eq!(r.last(&task, "approval.decided"), node_decided["data"], "the decision as Node's");
+        r.quiet().await;
+    })
+    .await;
+}
+
+/// The tests above restart a server with the steps of a real start only while that is what a real
+/// start does.
+#[test]
+fn a_real_start_does_what_the_tests_restart_does() {
+    let main = include_str!("../src/main.rs");
+    let steps = main.find("noevia_server::before_serving(&app).await;");
+    let serves = main.rfind("serve::serve(");
+    assert!(steps.is_some() && steps < serves, "{steps:?} {serves:?}");
+    assert!(!main.contains("restore_reconcile::run") && !main.contains("source_startup::run"));
+}
+
+/// He declines the only change (the live finding of release 40): the page is told that nothing was
+/// changed, there is no card to close, and the next task starts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn declining_the_only_change_frees_the_project_at_once() {
+    within(async {
+        let r = rig(Opts {
+            review: true,
+            ..Opts::default()
+        })
+        .await;
+        *r.agent.lock().unwrap() = Agent::Edit;
+        let body = json!({"repository": "qa-repo", "prompt": GREET});
+        let (status, started) = r.start(body.clone()).await;
+        assert_eq!(status, 202, "{started}");
+        let task = started["taskId"].as_str().unwrap().to_string();
+        let card = r.card(&task, "edit_file").await;
+        let no = json!({"decision": "deny", "approvalId": card["id"]});
+        let (status, _) = r
+            .call(
+                OWNER,
+                "POST",
+                &r.code(&format!("/{task}/approve")),
+                Some(no),
+            )
+            .await;
+        assert_eq!(status, 200);
+        let end = r.ended(&task).await;
+        assert_eq!(
+            (&end["status"], &end["approval"]),
+            (&json!("completed"), &Value::Null)
+        );
+        assert_eq!(end["review"]["code"], "no_change");
+        assert_eq!(end["result"]["review"]["accepted"], false);
+        assert!(
+            r.roles.lock().unwrap().is_empty(),
+            "no reviewer for nothing"
+        );
+        let (_, active) = r.call(OWNER, "GET", "/api/code/active", None).await;
+        assert_eq!(active["total"], 0);
+        let (status, next) = r.start(body).await;
+        assert_eq!(status, 202, "{next}");
+        r.card(next["taskId"].as_str().unwrap(), "edit_file").await;
+    })
+    .await;
+}
+
+/// "Accept the finished change?" needs no program: a restart changes nothing for it, the page names
+/// the same card, and the answer ends the task.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_finished_change_waits_over_a_restart_and_is_accepted_once() {
+    within(async {
+        let mut r = rig(Opts { review: true, ..Opts::default() }).await;
+        let body = json!({"repository": "qa-repo", "prompt": GREET, "capabilities": ["read_repository", "edit_file"]});
+        let (status, started) = r.start(body.clone()).await;
+        assert_eq!(status, 202, "{started}");
+        let task = started["taskId"].as_str().unwrap().to_string();
+        let card = r.card(&task, "review_change").await;
+        assert_eq!(card.get("parked"), None, "what the server notes for itself stays with it");
+        // Every lease is back and no sandbox connection is open while it waits.
+        r.quiet().await;
+
+        r.restart().await;
+        let (status, view) = r.view(OWNER, &task).await;
+        assert_eq!((status, &view["status"]), (200, &json!("waiting_approval")), "{view}");
+        assert_eq!(view["approval"], card, "the same question");
+        assert_eq!(view["holds"], false, "the next task may start");
+        let (_, active) = r.call(OWNER, "GET", "/api/code/active", None).await;
+        assert_eq!(active["tasks"][0]["approvalAction"], "review_change", "{active}");
+        assert_eq!(active["tasks"][0]["holds"], false);
+        // It holds up nobody: the project's next task starts.
+        let (status, next) = r.start(body).await;
+        assert_eq!(status, 202, "{next}");
+        r.card(next["taskId"].as_str().unwrap(), "review_change").await;
+
+        let path = r.code(&format!("/{task}/approve"));
+        let yes = json!({"decision": "approve", "approvalId": card["id"]});
+        let (status, ok) = r.call(OWNER, "POST", &path, Some(yes.clone())).await;
+        assert_eq!((status, ok), (200, json!({"ok": true})));
+        let (_, view) = r.view(OWNER, &task).await;
+        assert_eq!(view["status"], "completed");
+        assert_eq!(view["approval"], Value::Null);
+        assert_eq!(view["result"]["review"]["accepted"], true);
+        assert_eq!(view.get("holds"), None, "nothing to hold any more");
+        let (status, again) = r.call(OWNER, "POST", &path, Some(yes)).await;
+        assert_eq!((status, &again["code"]), (409, &json!("answered")), "{again}");
+    })
+    .await;
+}
+
+/// A question in the middle of a run: the program is let go, the question waits over a restart, and
+/// the answer goes on with the task as the person who gives it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_question_in_the_middle_sleeps_over_a_restart_and_the_answer_goes_on() {
+    use std::os::unix::fs::MetadataExt;
+    within(async {
+        let mut r = rig(Opts {
+            env: &[("CODE_APPROVAL_TIMEOUT_MS", "500")],
+            ..Opts::default()
+        })
+        .await;
+        // The agent's user is this one: a workspace of its own, as in a deployment.
+        let me = std::fs::metadata(&r.data).unwrap();
+        r.env
+            .insert("CODE_HARNESS_USER", format!("{}:{}", me.uid(), me.gid()));
+        r.restart().await;
+        *r.agent.lock().unwrap() = Agent::Edit;
+        let (status, started) = r
+            .start(json!({"repository": "qa-repo", "prompt": GREET}))
+            .await;
+        assert_eq!(status, 202, "{started}");
+        let task = started["taskId"].as_str().unwrap().to_string();
+        let asleep = |v: &Value| v["approval"]["asleep"] == true;
+        let card = r.until(&task, "the sleep", asleep).await["approval"].clone();
+        assert_eq!(card["action"], "edit_file");
+        assert_eq!(card.get("parked"), None);
+        r.quiet().await;
+        assert_eq!(r.sandbox.lock().unwrap().prompts, 1);
+
+        r.restart().await;
+        assert_eq!(
+            r.view(OWNER, &task).await.1["approval"],
+            card,
+            "the same question"
+        );
+        r.sandbox.lock().unwrap().answered = None;
+        let path = r.code(&format!("/{task}/approve"));
+        let yes = json!({"decision": "approve", "approvalId": card["id"]});
+        let (status, ok) = r.call(OWNER, "POST", &path, Some(yes.clone())).await;
+        assert_eq!((status, ok), (200, json!({"ok": true})));
+        let end = r.ended(&task).await;
+        assert_eq!(end["status"], "completed", "{end}");
+        assert_eq!(r.sandbox.lock().unwrap().prompts, 2, "one new turn");
+        assert_eq!(
+            r.sandbox.lock().unwrap().answered,
+            Some(json!({"outcome": {"outcome": "selected", "optionId": "allow_once"}})),
+            "the very same change is not asked again"
+        );
+        let (status, _) = r.call(OWNER, "POST", &path, Some(yes)).await;
+        assert_eq!(status, 409, "answered once");
         r.quiet().await;
     })
     .await;
@@ -2088,6 +2278,74 @@ async fn a_client_that_leaves_mid_cowork_start_leaves_its_task_on_the_code_panel
         let (gates, _) = r.gate_and_task_leases();
         assert_eq!(gates.len(), 1, "{gates:?}");
         r.cancel_and_quiet(&task).await;
+    })
+    .await;
+}
+
+/// The projects the app keeps for itself, and one whose id names the Diary.
+const NOT_FOR_CODE: [&str; 4] = [
+    "cowork-diary-extras",
+    "cowork-chat-context-qa",
+    "specialist-qa",
+    "diary-qa",
+];
+
+/// Code knows none of them, whoever asks and by whichever way: 404, and nothing is read, asked or begun.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn code_answers_for_an_internal_project_as_for_none() {
+    within(async {
+        let r = rig(cowork_rig()).await;
+        let file = r.data.join("users").join(OWNER).join("projects.json");
+        let mut doc: Value =
+            serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        for id in NOT_FOR_CODE {
+            let mut p = doc["projects"][0].clone();
+            p["id"] = json!(id);
+            p["sharedContext"] = json!({"code": true});
+            doc["projects"].as_array_mut().unwrap().push(p);
+        }
+        std::fs::write(&file, doc.to_string()).unwrap();
+        let stored = std::fs::read(&file).unwrap();
+
+        let start = json!({"repository": "qa-repo", "prompt": RUN});
+        let no = json!({"decision": "deny", "approvalId": "qa"});
+        let task = "0000000f-0000-4000-8000-00000000ffff";
+        for id in NOT_FOR_CODE {
+            for spelled in [id.to_owned(), id.replace('-', "%2D")] {
+                let code = format!("/api/projects/{spelled}/code");
+                for (method, path, body) in [
+                    ("POST", code.clone(), Some(start.clone())),
+                    ("POST", format!("{code}/{task}/approve"), Some(no.clone())),
+                    ("POST", format!("{code}/{task}/cancel"), None),
+                    ("GET", code.clone(), None),
+                    ("GET", format!("{code}/{task}"), None),
+                    ("GET", format!("{code}/{task}/changes"), None),
+                ] {
+                    let (status, v) = r.call(OWNER, method, &path, body).await;
+                    assert_eq!(status, 404, "{method} {path}: {v}");
+                    // A coworker's project is refused before Code is reached, in other words.
+                    let words = if id.starts_with("specialist-") {
+                        "no such project"
+                    } else {
+                        "project not found"
+                    };
+                    assert_eq!(v, json!({"error": words}), "{method} {path}");
+                }
+            }
+            assert_eq!(
+                r.chat(cowork(id, json!("qa-repo"), json!(RUN))).await,
+                (404, json!({"error": "project not found", "mode": "cowork"})),
+                "{id}"
+            );
+        }
+        assert_eq!(r.engine_asked(), 0, "the engine was asked nothing");
+        assert_eq!(r.sandbox.lock().unwrap().prompts, 0);
+        let home = r.data.join("users").join(OWNER);
+        assert!(!home.join("jobs").exists(), "a journal was made");
+        assert_eq!(std::fs::read(&file).unwrap(), stored);
+        // His own project works as before.
+        let (status, v) = r.call(OWNER, "GET", &r.code(""), None).await;
+        assert_eq!(status, 200, "{v}");
     })
     .await;
 }

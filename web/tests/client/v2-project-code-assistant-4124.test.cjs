@@ -11,7 +11,7 @@ let server;
 test.before(async () => { server = await startServer(); });
 test.after(async () => { await server.close(); });
 const PI = { id: 'pi', label: 'pi', version: '0.87.0' };
-const line = (d) => d.choices().find(([n]) => n === 'Coding assistant')?.[1] ?? null;
+const line = (d) => d.q('[data-code-assistant]')?.textContent ?? null;
 const write = (d) => d.setValue(d.q('textarea[aria-label="What the task should do"]'), 'Add a health check test');
 const open = (c, fn) => openCode(server, { flags: { codeHarness: true }, routes: c.routes }, fn);
 /** Back from another tab: the page reads the project once more. */
@@ -52,8 +52,7 @@ test('an assistant set up meanwhile is there on coming back; a chosen one that i
     c.harnesses = [PI, { id: 'other', label: 'Other', version: '1' }];
     await back(d);
     assert.equal(line(d), 'Coding assistant');
-    await d.choose('Coding assistant');
-    await d.choose('Other');
+    await d.open('assistant'); await d.press('Other');
     assert.equal(line(d), 'Other');
     c.harnesses = [PI];
     await back(d);

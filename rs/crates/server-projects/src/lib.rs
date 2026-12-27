@@ -16,7 +16,7 @@
 //! - [`chats`]: the second slice, a project's chat list (core routes/projects.cjs `GET` and `POST
 //!   /api/projects/{id}/chats`), with [`skills`] (instruction-skills.cjs `reconcile`, which every
 //!   save runs) and [`frame`] (chat-framing.cjs `normalizeFrame`). Untrusted input it hardens: the
-//!   project id from the URL and the JSON body (1 MiB, 1,000 metas), see the module.
+//!   project id from the URL and the JSON body (1 MiB), see the module.
 //! - [`free_chats`]: the third slice, the free-chat list (core routes/chat-lists.cjs `GET` and
 //!   `POST /api/freechats`), over `free-chats.json`, which Node's own writers (a chat's move, a free
 //!   chat's delete, the routing flags) still write: changed only under `free-chats.json.lock`
@@ -66,6 +66,7 @@ pub mod chat_delete;
 pub mod chat_download;
 pub mod chat_meta;
 pub mod chat_move;
+pub mod chat_restore;
 pub mod chats;
 pub mod cli_provider_prefs;
 pub mod config;
@@ -106,6 +107,8 @@ pub mod provider_rows;
 pub mod research_jobs;
 pub mod research_report;
 pub mod retention;
+pub mod sign_in_history;
+pub mod sign_in_receipts;
 pub mod skill_routes;
 pub mod skills;
 pub mod source_jobs;
@@ -121,6 +124,7 @@ pub mod store;
 pub mod store_api;
 pub mod sync;
 mod task_authority;
+pub mod task_failure;
 pub mod task_journals;
 pub mod task_store;
 pub mod text_write;

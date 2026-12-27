@@ -10,6 +10,7 @@
 const path = require('node:path');
 const fs = require('node:fs');
 const { spawn } = require('node:child_process');
+const { takePort } = require('./ports.cjs');
 
 const ROOT = path.join(__dirname, '..');
 const DIST = path.resolve(process.env.QA_DIST || path.join(ROOT, 'dist'));
@@ -183,12 +184,13 @@ async function phone(browser, base) {
 
 (async () => {
   if (!fs.existsSync(path.join(DIST, 'index.html'))) { console.log(`FAIL: ${DIST} has no index.html: run npm run build first`); process.exit(1); }
-  const ws = await startStub(31861, { AGENTS_BACKEND: '1', QA_AGENT_STATES: '1', QA_WORKSPACES: 'hermes,n8n' });
+  const port = takePort(), base = `http://127.0.0.1:${port}`;
+  const ws = await startStub(port, { AGENTS_BACKEND: '1', QA_AGENT_STATES: '1', QA_WORKSPACES: 'hermes,n8n' });
   let browser;
   try {
     browser = await chromium.launch(process.env.QA_CHROME_PATH ? { executablePath: process.env.QA_CHROME_PATH } : {});
-    await desktop(browser, 'http://127.0.0.1:31861');
-    await phone(browser, 'http://127.0.0.1:31861');
+    await desktop(browser, base);
+    await phone(browser, base);
   } catch (e) {
     failed++;
     console.log(`FAIL: ${String((e && e.stack) || e)}`);

@@ -121,7 +121,7 @@ test('the usage event adds the first-word time and the speed-up share; nothing t
 });
 
 const sse = (...evs) => new Response(evs.map((e) => `data: ${JSON.stringify(e)}\n\n`).join(''), { status: 200, headers: { 'content-type': 'text/event-stream' } });
-test('a reply\'s speed line shows what the stream reported, in words; the first word\'s time is saved with it, the rest is not', async () => {
+test('a reply\'s speed line shows what the stream reported, in words; what it shows is saved with it (#4713)', async () => {
   const saved = [];
   const h = (rel, method, body) => {
     if (rel === '/api/workspace') return { projects: [], freeChats: [{ id: 'c1', title: 'T', updatedAt: 1, createdAt: 1 }] };
@@ -146,9 +146,10 @@ test('a reply\'s speed line shows what the stream reported, in words; the first 
     assert.match(d.text(), /41\.2 tok\/s · 18 tokens/);
     assert.match(d.text(), /first word in 0\.80 s · speed-up guesses 60% right/);
     const last = saved[saved.length - 1];
-    assert.doesNotMatch(JSON.stringify(last), /firstWord|speed-up|replyExtras|mtpRate/, 'a session-only figure is not written into the saved chat');
+    assert.doesNotMatch(JSON.stringify(last), /firstWord|speed-up|replyExtras/, 'the saved chat holds figures, not words');
     const reply = last.history[last.history.length - 1];
     assert.equal(reply.stats.firstTokenSeconds, 0.8, 'noevia#4498: the first word\'s time is');
     assert.equal(reply.stats.completionTokens, 18);
+    assert.equal(reply.stats.mtpRate, 0.6, '#4713: and so is the speed-up');
   });
 });

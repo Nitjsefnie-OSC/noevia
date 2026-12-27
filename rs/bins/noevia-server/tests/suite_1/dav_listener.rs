@@ -400,6 +400,7 @@ async fn dedicated_socket_deadline_closes_an_active_partial_request() {
             header_read: Duration::from_millis(100),
             keep_alive_idle: Duration::from_millis(20),
             max_connections: 4,
+            ..Default::default()
         },
         Some(Duration::from_millis(60)),
         async move {
@@ -434,6 +435,7 @@ async fn first_partial_headers_use_header_deadline_not_keepalive_idle() {
             header_read: Duration::from_millis(150),
             keep_alive_idle: Duration::from_millis(20),
             max_connections: 4,
+            ..Default::default()
         },
         Some(Duration::from_secs(1)),
         async move {

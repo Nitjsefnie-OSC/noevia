@@ -24,11 +24,17 @@ export interface CodeCallChange { path: string | null; oldText: string | null; n
 
 export interface CodeApproval {
   id: string; action: CodeAction; title: string; kind: string; command: string; paths: string[];
+  /** The assistant's program has ended while the question waits; his answer starts it again (noevia#4711). */
+  asleep?: boolean;
   reason: string; arguments: unknown; diff: { path: string; oldText: string | null; newText: string | null } | null;
   /** Every change of the call, in order, and how many the call holds (noevia#4626). All is here exactly when the numbers agree and nothing is cut. `oldText` null: the
    *  agent gave no old text, for a new file or for one that is written over; which, nobody says. A block that cannot be shown has no path and is cut on both sides. Neither field: a server from before them. */
   changes?: CodeCallChange[];
   changesTotal?: number;
+  /** The task's working folder as the assistant sees it, and for each path of the question whether the server's own check finds it inside (false also for a link it can't follow; null: it can't say).
+   *  Neither field: a server from before them, and no path is shortened. */
+  workspace?: string | null;
+  placed?: { path: string; inside: boolean | null }[];
   /** What the assistant wrote beside a command. */
   notes?: { text: string; cut: boolean }[];
   /** Only on a `review_change` card: the verdict, or why there is none. */
@@ -77,6 +83,10 @@ export interface CodeTask {
   id: string; status: 'queued' | 'running' | 'waiting_approval' | 'completed' | 'failed' | 'cancelled' | 'interrupted';
   stage: string | null; error: string | null; needsReconcile?: boolean; createdAt: number; updatedAt: number;
   task: string | null; branch: string | null;
+  /** Whether this task keeps the project's next one from starting, from a server that says it: a question whose program is stopped holds nothing (noevia#4711). */
+  holds?: boolean;
+  /** The folder it works in, from a server that says it. */
+  folder?: { id: string; name: string } | null;
   capabilities: CodeAction[]; steps: { id: string; title: string; status: string }[];
   /** Latest plan event reported by the harness; entries have no completion state. */
   plan: { status: 'proposed' | 'edited' | 'skipped'; subQuestions: string[]; truncated: boolean } | null;
@@ -102,6 +112,8 @@ export interface CodeTask {
     network?: NetworkActivity;
     /** A pipeline task's own outcome (code-pipeline.cjs): `accepted` is the person's answer on its Accept card. */
     pipeline?: boolean; accepted?: boolean; decision?: string;
+    /** Its work is in the folder: the branch the next task starts from was moved to it. */
+    merged?: boolean;
     review?: { reviewed: boolean; verdict: 'approve' | 'request_changes' | null; accepted: boolean; decision: string; headSha: string | null } } | null;
 }
 export interface Harness { id: string; label: string; version: string | null }
@@ -143,7 +155,7 @@ export const fetchCode = (projectId: string) => apiFetch(base(projectId)).then(r
  *  answer every call, not a briefly-stale one. */
 export const fetchCodeAccess = (projectId: string) => cached(`noevia:code-access:${projectId}`, () => fetchCode(projectId));
 /** One row of the Code list: a row of `/api/code/active`, of a finished task too. */
-export type CodeTaskRow = Omit<ActiveTask, 'status'> & { status: CodeTask['status'] };
+export type CodeTaskRow = Omit<ActiveTask, 'status'> & { status: CodeTask['status'] } & Pick<CodeTask, 'folder'>;
 export interface CodeTaskList { tasks: CodeTaskRow[]; total: number }
 /** Every own project's code tasks, finished ones too. A server from before this route answers 404. */
 export const fetchCodeTasks = async (): Promise<CodeTaskList> => {

@@ -891,6 +891,62 @@ async fn result_order_is_stable_by_tool_call_id() {
     );
 }
 
+/// noevia#4772: two calls of one tool, the second done first: each result still goes to its own call, for the model
+/// (by the call's id) and for the page (by its index).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_calls_of_one_tool_each_keep_their_own_result() {
+    let calls = [
+        ("call-first", "drive_read_file", r#"{"fileId":"a"}"#),
+        ("call-second", "drive_read_file", r#"{"fileId":"b"}"#),
+    ];
+    let mut actions = HashMap::new();
+    for ((id, name, args), ms) in calls.iter().zip([300u64, 1]) {
+        actions.insert(
+            ((*name).to_owned(), (*args).to_owned()),
+            ToolAction::SleepOk {
+                delay: Duration::from_millis(ms),
+                text: format!("payload-for-{id}"),
+            },
+        );
+    }
+    let host = ParallelTestHost::new(
+        vec![sse_tool_calls_lines(&calls), sse_answer_lines("Read both.")],
+        actions,
+    );
+    let prepared = prepared_with_tools(&["drive_read_file"], &[]);
+    let ended = native::run(&host, &Process::default(), &helpers(), &prepared).await;
+    assert_eq!(ended, Ended::Done);
+    let done = host.completion_order();
+    assert!(
+        done.len() == 2 && done[0].contains(r#""b""#),
+        "the second call finished first: {done:?}"
+    );
+
+    let told: Vec<String> = tool_messages_from_second_request(&host)
+        .iter()
+        .map(|(id, content)| format!("{id}: {}", content.contains(&format!("payload-for-{id}"))))
+        .collect();
+    assert_eq!(told, ["call-first: true", "call-second: true"]);
+    let shown: Vec<(f64, String)> = host
+        .events()
+        .iter()
+        .filter(|e| e.get("type").as_str() == Some("tool_result"))
+        .map(|e| {
+            (
+                e.get("index").as_num().unwrap_or(-1.0),
+                e.get("text").as_str().unwrap_or("").to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            (0.0, "payload-for-call-first".to_owned()),
+            (1.0, "payload-for-call-second".to_owned())
+        ]
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn mutating_and_unknown_calls_run_serialized_with_barriers() {
     let calls = [

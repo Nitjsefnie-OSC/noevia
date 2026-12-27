@@ -7,10 +7,11 @@
 const path = require('node:path');
 const fs = require('node:fs');
 const { spawn } = require('node:child_process');
+const { takePort } = require('./ports.cjs');
 
 const DIST = path.resolve(process.env.QA_DIST || path.join(__dirname, '..', 'dist'));
 const SHOTS = process.env.QA_SHOTS || '';
-const PORT = Number(process.env.QA_PORT || 31993);
+const PORT = takePort();
 const BASE = `http://127.0.0.1:${PORT}`;
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 
@@ -68,9 +69,21 @@ const state = (p) => p.evaluate(() => {
   const m = new DOMMatrix(getComputedStyle(page).transform).m41;
   return { x: Math.round(m * 10) / 10, w: menu ? menu.offsetWidth : 0, open: !!menu && !menu.inert, out: document.querySelector('.phone-shell').hasAttribute('data-menu-out'), seen: menu ? getComputedStyle(menu).visibility : null, inert: document.querySelector('main').inert };
 });
-const settled = async (p) => { await p.waitForFunction(() => { const v = getComputedStyle(document.querySelector('.phone-page')).transform; const same = window.__last === v; window.__last = v; return same; }, null, { polling: 120, timeout: 5000 }); return state(p); };
+/** The page at rest after what was just done: the same place twice in a row, measured from now on. With `open`, that is also waited for, and the place that goes with it:
+ *  a busy machine may not have begun to move yet. What does not come within five seconds is what the check then sees. */
+const settled = async (p, open) => {
+  await p.evaluate(() => { window.__last = undefined; });
+  const rest = p.waitForFunction((want) => {
+    const v = getComputedStyle(document.querySelector('.phone-page')).transform; const same = window.__last === v; window.__last = v;
+    if (!same || want === null) return same;
+    const menu = document.querySelector('[data-phone-menu]');
+    return (!!menu && !menu.inert) === want && Math.abs(Math.abs(new DOMMatrix(v).m41) - (want ? menu.offsetWidth : 0)) < 1.5;
+  }, open ?? null, { polling: 120, timeout: 5000 });
+  await (open === undefined ? rest : rest.catch(() => undefined));
+  return state(p);
+};
 const button = (p) => p.locator('main [data-menu-button]').first();
-const openMenu = async (p) => { await button(p).tap(); const s = await settled(p); if (!s.open) throw new Error('the menu did not open'); return s; };
+const openMenu = async (p) => { await button(p).tap(); const s = await settled(p, true); if (!s.open) throw new Error('the menu did not open'); return s; };
 const rows = (p) => p.evaluate(() => [...document.querySelectorAll('[data-phone-menu] :is(button, a)')].filter((e) => e.getClientRects().length).map((e) => (e.getAttribute('aria-label') || e.textContent).trim()));
 
 async function swipes(browser) {
@@ -82,31 +95,31 @@ async function swipes(browser) {
   let mid;
   await finger(cdp, line(60, empty, 260, empty, 50), { ms: 24, during: async () => { mid = await state(p); } });
   check(mid.x > 170 && mid.x <= 200 && mid.out, `slow drag of 200: the page is under the finger (${mid.x})`);
-  let s = await settled(p);
+  let s = await settled(p, true);
   check(s.open && near(s.x, s.w) && s.inert, `and past half it opens (${JSON.stringify(s)})`);
   await finger(cdp, line(340, 400, 160, 400, 40), { ms: 24 });
-  s = await settled(p);
+  s = await settled(p, false);
   check(!s.open && s.x === 0 && !s.out && !s.inert, `a slow drag back closes it (${JSON.stringify(s)})`);
   await finger(cdp, line(60, empty, 160, empty, 40), { ms: 24, hold: 160 });
-  s = await settled(p);
+  s = await settled(p, false);
   check(!s.open && s.x === 0, 'a slow drag of less than half goes back');
   // Flicks.
   await finger(cdp, line(60, empty, 150, empty, 5), { ms: 12 });
-  s = await settled(p);
+  s = await settled(p, true);
   check(s.open, 'a short flick opens it');
   await finger(cdp, line(250, 500, 160, 500, 5), { ms: 12 });
-  s = await settled(p);
+  s = await settled(p, false);
   check(!s.open, 'a short flick on the menu itself closes it');
   // Turned round half way.
   await finger(cdp, [...line(60, empty, 280, empty, 20), ...line(280, empty, 180, empty, 9).slice(1)], { ms: 14 });
-  s = await settled(p);
+  s = await settled(p, false);
   check(!s.open, 'a drag that turns round goes back, although it was past half');
   // Caught while it is still moving.
   await finger(cdp, line(60, empty, 180, empty, 5), { ms: 10 });
   await p.waitForTimeout(70);
   const going = await state(p);
   await finger(cdp, line(300, 420, 120, 420, 8), { ms: 12 });
-  s = await settled(p);
+  s = await settled(p, false);
   check(going.x > 0 && !s.open, `a finger catches it on its way and takes it back (${going.x} of ${going.w})`);
   // Mostly up and down: the page scrolls, the menu stays.
   const top = () => p.evaluate(() => [...document.querySelectorAll('main *')].filter((e) => e.scrollHeight > e.clientHeight + 40 && /auto|scroll/.test(getComputedStyle(e).overflowY)).map((e) => e.scrollTop)[0]);
@@ -175,7 +188,7 @@ async function hands(browser) {
   const b = await button(p).boundingBox();
   check(b.width >= 44 && b.height >= 44 && await button(p).getAttribute('aria-expanded') === 'false', `the menu button is 44 px and says it is closed (${b.width}x${b.height})`);
   await button(p).focus(); await p.keyboard.press('Enter');
-  let s = await settled(p);
+  let s = await settled(p, true);
   const dlg = p.getByRole('dialog', { name: 'Chat menu' });
   check(s.open && await dlg.count() === 1 && await dlg.evaluate((e) => e.contains(document.activeElement)), 'Enter on the button opens it, and the focus is inside a dialog called "Chat menu"');
   await p.keyboard.press('Tab');
@@ -183,27 +196,27 @@ async function hands(browser) {
   for (let i = 0; i < 60; i++) { const at = await p.evaluate(() => { const a = document.activeElement; const m = document.querySelector('[data-phone-menu]'); return m.contains(a) ? (a.getAttribute('aria-label') || a.textContent).trim() : a === document.body ? null : `OUT ${a.outerHTML.slice(0, 80)}`; }); if (at) seen.push(at); if (at === 'Close menu' || at === null) break; await p.keyboard.press('Tab'); }
   check(!seen.some((x) => x.startsWith('OUT')) && seen.at(-1) === 'Close menu', `Tab stays in the menu and ends at Close menu (${seen.length} stops)`);
   await p.keyboard.press('Enter');
-  s = await settled(p);
+  s = await settled(p, false);
   check(!s.open && await button(p).evaluate((e) => e === document.activeElement), 'Close menu closes it and the focus is back on the button');
-  await p.keyboard.press('Enter'); await settled(p); await p.keyboard.press('Escape');
-  s = await settled(p);
+  await p.keyboard.press('Enter'); await settled(p, true); await p.keyboard.press('Escape');
+  s = await settled(p, false);
   check(!s.open && await button(p).evaluate((e) => e === document.activeElement), 'Escape does the same');
   // A tap on the page beside it closes it and presses nothing there.
   await openMenu(p);
   const hash = await p.evaluate(() => location.hash);
   await p.touchscreen.tap(370, 815);
-  s = await settled(p);
+  s = await settled(p, false);
   check(!s.open && await p.evaluate(() => location.hash) === hash, 'a tap on the page beside it closes it; the Settings tab under the finger is not pressed');
   // The tab you are on opens its menu; Back puts it away.
   await p.locator('[data-phone-tab="classic"]').tap();
-  s = await settled(p); check(s.open, 'a tap on the lit tab opens its menu');
+  s = await settled(p, true); check(s.open, 'a tap on the lit tab opens its menu');
   await p.locator('[data-phone-menu] [data-chat-row="c1"] a').tap();
-  s = await settled(p);
+  s = await settled(p, false);
   check(!s.open && await p.evaluate(() => location.hash) === '#/chat/c1', 'choosing a chat goes there and closes the menu');
   await openMenu(p); await p.goBack();
-  s = await settled(p); check(!s.open && s.x === 0, 'Back puts the menu away');
+  s = await settled(p, false); check(!s.open && s.x === 0, 'Back puts the menu away');
   await openMenu(p); await p.locator('[data-phone-menu] [data-rail-search]').tap(); await p.locator('[data-palette]').waitFor();
-  s = await settled(p); check(!s.open, 'Search closes the menu and opens the search box');
+  s = await settled(p, false); check(!s.open, 'Search closes the menu and opens the search box');
   check(errors.length === 0, `hands: no page errors (${errors.join(' | ') || 'none'})`);
   await ctx.close();
 }
@@ -220,18 +233,18 @@ async function nothingLost(browser) {
   const foot = await p.locator('[data-phone-menu] [data-agent-stop]').boundingBox();
   check(foot && foot.y + foot.height <= 844, 'Stop all agents is in view without scrolling');
   await p.locator('[data-phone-menu]').getByRole('button', { name: 'Make' }).tap();
-  await p.waitForFunction(() => location.hash === '#/make'); await settled(p);
+  await p.waitForFunction(() => location.hash === '#/make'); await settled(p, false);
   await openMenu(p); await p.locator('[data-phone-menu]').getByRole('button', { name: "Novie's Place" }).tap();
-  await p.waitForFunction(() => location.hash === '#/workspace/novies-place'); await settled(p);
+  await p.waitForFunction(() => location.hash === '#/workspace/novies-place'); await settled(p, false);
   await p.locator('[data-novies-place-caption]').waitFor({ timeout: 10000 }); await shot(p, 'novies-place');
   check(await p.locator('[data-workspace-new-tab]').count() === 1 && await p.locator('main [data-menu-button]').count() === 1, 'an open app has the menu button and "Open in a new tab" in its bar');
   await p.locator('[data-phone-tab="classic"]').tap(); await p.waitForTimeout(600);
   await openMenu(p); r = await rows(p);
   for (const n of ['Search', 'New chat', 'Projects', 'Assistants', 'Archived chats']) check(r.some((x) => x.startsWith(n)), `Chat's menu has ${n}`);
-  await p.keyboard.press('Escape'); await settled(p);
+  await p.keyboard.press('Escape'); await settled(p, false);
   await p.locator('[data-phone-tab="diary"]').tap(); await p.waitForTimeout(700); await openMenu(p); r = await rows(p);
   for (const n of ['Journal', 'Files', 'Search chats']) check(r.some((x) => x.startsWith(n)), `Diary's menu has ${n}`);
-  await p.keyboard.press('Escape'); await settled(p);
+  await p.keyboard.press('Escape'); await settled(p, false);
   await p.locator('[data-phone-tab="settings"]').tap(); await p.locator('[data-phone-settings-links]').waitFor({ timeout: 10000 });
   const links = await p.locator('[data-phone-link]').evaluateAll((els) => els.map((e) => e.dataset.phoneLink));
   check(links.join() === 'account,engine,hermes', `Settings starts with ${links.join(', ')}`);
@@ -300,7 +313,7 @@ async function looks(browser) {
   // Right to left: the menu is on the right and comes in with a swipe to the left.
   const rtl = await open(browser, '#/chat/c0', { rtl: true });
   await finger(rtl.cdp, line(330, 420, 130, 420, 20));
-  let s = await settled(rtl.p);
+  let s = await settled(rtl.p, true);
   check(s.open && near(s.x, -s.w), `right to left: a swipe to the left brings it in from the right (${s.x} of ${s.w})`);
   await shot(rtl.p, 'rtl-menu'); await rtl.ctx.close();
   // Reduced motion: at once, and still under the finger.
@@ -312,9 +325,9 @@ async function looks(browser) {
   await calm.ctx.close();
   // A computer showing the phone layout, with a mouse.
   const pc = await open(browser, '#/chat/c0', { w: 1280, h: 800, isMobile: false, hasTouch: false, deviceScaleFactor: 1, script: () => localStorage.setItem('noevia-layout-mode', 'mobile') });
-  await button(pc.p).click(); s = await settled(pc.p);
+  await button(pc.p).click(); s = await settled(pc.p, true);
   check(s.open && s.w > 200, 'a computer with the phone layout: a click opens the menu');
-  await shot(pc.p, 'forced-1280-menu'); await pc.p.mouse.click(800, 300); s = await settled(pc.p); check(!s.open, 'and a click on the page closes it'); await pc.ctx.close();
+  await shot(pc.p, 'forced-1280-menu'); await pc.p.mouse.click(800, 300); s = await settled(pc.p, false); check(!s.open, 'and a click on the page closes it'); await pc.ctx.close();
 }
 
 (async () => {

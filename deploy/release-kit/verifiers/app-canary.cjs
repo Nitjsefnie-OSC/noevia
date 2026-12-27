@@ -2,10 +2,11 @@
 // App canary: exercises the live web app as the QA member (synthetic QA project only).
 // Runs four real-app turns (thinking, vision best-of-3, tool read, rerank with TEI delta)
 // plus a synthetic embedding probe and web rerank-warning log check.
+// Deletes the chats it made, also when it fails halfway.
 // Prints one JSON line (no ids, no secrets); exit 0 only if all checks pass.
 "use strict";
 const { spawnSync } = require("child_process");
-const { login } = require("./app-canary-lib.cjs");
+const { login, ownChats } = require("./app-canary-lib.cjs");
 
 function usage() {
   console.log([
@@ -110,6 +111,12 @@ if (require.main === module) {
     return +m[1];
   };
 
+  let chats = null;
+  const cleanUp = async () => (chats ? chats.remove() : { made: 0, left: 0 });
+  for (const signal of ["SIGINT", "SIGTERM"]) {
+    process.once(signal, () => { cleanUp().finally(() => process.exit(1)); });
+  }
+
   (async () => {
     const s = await login({ baseUrl: opts.baseUrl, accountsEnv: opts.accountsEnv });
     const o = {};
@@ -117,6 +124,7 @@ if (require.main === module) {
     const p = ((await s.call("GET", "/api/workspace")).j?.projects || []).find((x) => x.name === opts.projectName);
     const img = (p?.assets || []).find((a) => a.name === "qa-engine1-red.png")?.id;
     if (!p || !img) throw new Error("QA project or image missing");
+    chats = ownChats(s, p.id);
     const setEffort = async (v) => {
       const r = await s.call("POST", `/api/projects/${encodeURIComponent(p.id)}/config`, { reasoningEffort: v });
       if (r.st !== 200) throw new Error("effort set " + r.st);
@@ -140,7 +148,8 @@ if (require.main === module) {
       const maxN = runOpts.attempts || 2;
       for (let n = 0; n < maxN && (runOpts.all || !o[key].pass); n++) {
         const a = await tei();
-        const t = await s.turn({ projectId: p.id, history: [], ...body }, 120000);
+        const chatId = await chats.make();
+        const t = await s.turn({ projectId: p.id, chatId, history: [], ...body }, 120000);
         const d = (await tei()) - a;
         const ans = t.text.delta || "";
         const done = (t.types.done || 0) > 0;
@@ -230,10 +239,12 @@ if (require.main === module) {
     );
     o.rerank.webRerankWarnings = rerankWarnings(since);
     if (o.rerank.webRerankWarnings !== 0) { o.rerank.pass = false; ok = false; }
+    o.chats = await cleanUp();
     console.log(JSON.stringify({ app: ok ? "PASS" : "FAIL", ...o }));
     process.exit(ok ? 0 : 1);
-  })().catch((e) => {
-    console.log(JSON.stringify({ app: "FAIL", err: String(e.message || e) }));
+  })().catch(async (e) => {
+    const left = await cleanUp();
+    console.log(JSON.stringify({ app: "FAIL", err: String(e.message || e), chats: left }));
     process.exit(1);
   });
 }

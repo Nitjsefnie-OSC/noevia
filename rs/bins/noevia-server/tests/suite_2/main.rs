@@ -14,7 +14,6 @@ mod framing_suggest_native;
 mod inference_budget;
 mod load_advisor_replay;
 mod mcp_internal_server;
-mod missions;
 mod model_state_reads;
 mod mods_describe;
 mod node_presence_eager;

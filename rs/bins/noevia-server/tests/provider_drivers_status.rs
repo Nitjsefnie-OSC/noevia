@@ -604,6 +604,30 @@ async fn ssrf_rules_hold_through_shared_probe() {
     assert_eq!(disallowed_hits.load(Ordering::SeqCst), 0);
 }
 
+/// The page words what an account sees of a chat by `signInHistory`: told only while turns on a sign-in can carry it.
+#[tokio::test]
+async fn the_page_is_told_whether_earlier_messages_go_along() {
+    let dir = tempfile::tempdir().unwrap();
+    seed(dir.path());
+    for (turns, history, told) in [("1", "1", true), ("1", "0", false), ("0", "1", false)] {
+        let env: [(&'static str, &str); 3] = [
+            ("NOEVIA_FEATURE_CLI_SIGN_IN", "1"),
+            ("NOEVIA_FEATURE_CLI_TURNS", turns),
+            ("NOEVIA_FEATURE_SIGN_IN_HISTORY", history),
+        ];
+        let f = front_env(dir.path(), true, false, &env).await;
+        let (st, feat) = call(f.addr, "GET", "/api/features", MEMBER, "").await;
+        assert_eq!(st, 200);
+        assert_eq!(
+            feat["flags"]
+                .get("signInHistory")
+                .is_some_and(|v| v == true),
+            told,
+            "turns {turns}, history {history}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn flag_off_preserves_old_responses() {
     let dir = tempfile::tempdir().unwrap();
@@ -712,9 +736,16 @@ async fn the_rows_and_chat_models_a_chat_may_pick_are_marked() {
     let on = front_env(dir.path(), true, false, &per_chat).await;
     let (st, rows) = call(on.addr, "GET", "/api/providers", MEMBER, "").await;
     assert_eq!(st, 200, "{rows}");
-    assert_eq!(by_id(&rows, "p-ready")["chatSource"], "provider:p-ready", "{rows}");
+    assert_eq!(
+        by_id(&rows, "p-ready")["chatSource"],
+        "provider:p-ready",
+        "{rows}"
+    );
     assert!(by_id(&rows, "p-off").get("chatSource").is_none(), "{rows}");
-    assert!(by_id(&rows, "default").get("chatSource").is_none(), "{rows}");
+    assert!(
+        by_id(&rows, "default").get("chatSource").is_none(),
+        "{rows}"
+    );
 
     // The first read probes, the second answers from the cache: the same marks both times.
     for _ in 0..2 {
@@ -723,11 +754,22 @@ async fn the_rows_and_chat_models_a_chat_may_pick_are_marked() {
         let models = by_id(&status, "p-ready")["models"].clone();
         assert_eq!(models[0]["id"], "vendor/m-chat", "{status}");
         assert_eq!(models[0]["pickable"], true, "{status}");
-        assert_eq!(by_id(&status, "p-ready")["chatSource"], "provider:p-ready", "{status}");
+        assert_eq!(
+            by_id(&status, "p-ready")["chatSource"],
+            "provider:p-ready",
+            "{status}"
+        );
         assert!(models[1].get("pickable").is_none(), "an embedder: {status}");
         assert!(models[2].get("pickable").is_none(), "not a pick: {status}");
-        assert_eq!((&models[3]["kind"], &models[3]["failed"]), (&"chat".into(), &true.into()), "{status}");
-        assert!(models[3].get("pickable").is_none(), "failed to load: {status}");
+        assert_eq!(
+            (&models[3]["kind"], &models[3]["failed"]),
+            (&"chat".into(), &true.into()),
+            "{status}"
+        );
+        assert!(
+            models[3].get("pickable").is_none(),
+            "failed to load: {status}"
+        );
         assert!(
             !by_id(&status, "default").to_string().contains("chatSource"),
             "{status}"
@@ -740,6 +782,9 @@ async fn the_rows_and_chat_models_a_chat_may_pick_are_marked() {
         let (st, body) = call(off.addr, "GET", path, MEMBER, "").await;
         assert_eq!(st, 200, "{body}");
         let text = body.to_string();
-        assert!(!text.contains("chatSource") && !text.contains("pickable"), "{path}: {body}");
+        assert!(
+            !text.contains("chatSource") && !text.contains("pickable"),
+            "{path}: {body}"
+        );
     }
 }

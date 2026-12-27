@@ -263,16 +263,33 @@ pub(crate) fn unreachable() -> Response<Body> {
 fn card_of(facts: &JValue, job: &journals::Job) -> JValue {
     let id = job.id.as_str().unwrap_or("");
     match facts.get("approvals").get(id) {
-        JValue::Undefined => JValue::Null,
+        // A question that waits in the journal, with no program behind it.
+        JValue::Undefined => job.waits().map_or(JValue::Null, journals::Parked::card),
         card => card.clone(),
     }
 }
 
 fn view_of(surface: Surface, job: &journals::Job, card: &JValue) -> JValue {
     match surface {
-        Surface::Code => journals::code_view(job, card),
+        Surface::Code => {
+            let mut view = with_holds(journals::code_view(job, card), job);
+            server_projects::task_failure::tell(job, &mut view);
+            view
+        }
         Surface::Browser => journals::browser_view(job, card),
     }
+}
+
+/// `holds` on an unfinished Code task: whether it keeps the project's next one from starting. One whose
+/// question waits without a program does not.
+fn with_holds(mut view: JValue, job: &journals::Job) -> JValue {
+    if let JValue::Obj(items) = &mut view {
+        if !journals::terminal(&job.status) {
+            let holds = JValue::Bool(job.waits().is_none());
+            items.push(("holds".to_owned(), holds));
+        }
+    }
+    view
 }
 
 fn failed(surface: Surface) -> Response<Body> {
@@ -338,6 +355,9 @@ pub async fn serve(
             let Some(id) = server_projects::js::decode_uri_component(&raw) else {
                 return failed(surface);
             };
+            if surface == Surface::Code && no_code_for(&id) {
+                return reply::error(StatusCode::NOT_FOUND, "project not found", true);
+            }
             match project_exists(&data_dir, &user, switch, &id) {
                 Ok(true) => state(&data_dir, &user, surface, &id, &facts),
                 Ok(false) => reply::error(StatusCode::NOT_FOUND, "project not found", true),
@@ -348,6 +368,9 @@ pub async fn serve(
             let Some(id) = server_projects::js::decode_uri_component(&raw) else {
                 return failed(surface);
             };
+            if surface == Surface::Code && no_code_for(&id) {
+                return reply::error(StatusCode::NOT_FOUND, "project not found", true);
+            }
             match project_exists(&data_dir, &user, switch, &id) {
                 Ok(true) => task_view(&data_dir, &user, surface, &id, &task, &facts),
                 Ok(false) => reply::error(StatusCode::NOT_FOUND, "project not found", true),
@@ -375,6 +398,12 @@ fn member_reads(authn: &server_auth::Identity, target: &Target) -> bool {
             target,
             Target::All | Target::State(Surface::Code, _) | Target::Task(Surface::Code, _, _)
         )
+}
+
+/// Whether Code answers for this project id as for one that isn't there: the projects the app keeps for itself (the
+/// Diary's attachments, a free chat's, a coworker's) and any id that names the Diary. Asked before the project is read.
+pub(crate) fn no_code_for(id: &str) -> bool {
+    journals::internal_project(id) || crate::chat_graph::is_diary_space(id)
 }
 
 /// The project's record, `None` when the user has no such project (code_routes.rs).
@@ -432,9 +461,12 @@ async fn changes(
         let Some(id) = server_projects::js::decode_uri_component(&raw) else {
             return failed(Surface::Code);
         };
+        if no_code_for(&id) {
+            return reply::error(StatusCode::NOT_FOUND, "project not found", true);
+        }
         match project_exists(&data_dir, &user, switch, &id) {
-            Ok(true) if !journals::internal_project(&id) => {}
-            Ok(_) => return reply::error(StatusCode::NOT_FOUND, "project not found", true),
+            Ok(true) => {}
+            Ok(false) => return reply::error(StatusCode::NOT_FOUND, "project not found", true),
             Err(()) => return failed(Surface::Code),
         }
         let dir = server_projects::store::user_dir(&data_dir, &user).ok();
@@ -491,7 +523,10 @@ fn list(
     let tasks = matching
         .iter()
         .take(limit)
-        .map(|(job, name)| journals::active_row(job, name, &card_of(facts, job)))
+        .map(|(job, name)| {
+            let row = journals::active_row(job, name, &card_of(facts, job));
+            with_holds(row, job)
+        })
         .collect();
     answer(
         StatusCode::OK,
@@ -544,6 +579,9 @@ fn task_view(
             // Only here, not in the lists.
             if let (Surface::Code, JValue::Obj(items)) = (surface, &mut view) {
                 items.push(("work".to_owned(), journals::work_view(&job)));
+                // The whole message; the lists have its start as `task`. Null in an older task.
+                let request = job.request.as_str().map_or(JValue::Null, JValue::from);
+                items.push(("request".to_owned(), request));
             }
             answer(StatusCode::OK, &view)
         }

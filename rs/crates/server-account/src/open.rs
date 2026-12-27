@@ -190,6 +190,15 @@ fn setup(acct: &Account, req: &Request, body: &JValue, now: i64) -> Handled {
         origin.clone()
     };
     let selected = chosen.strip_suffix('/').unwrap_or(&chosen).to_string();
+    if !acct.auth.config().old_cookie_names
+        && !selected.to_ascii_lowercase().starts_with("https://")
+    {
+        return Ok(Reply::error(
+            400,
+            "use https:// when NOEVIA_OLD_COOKIE_NAMES=0",
+        )
+        .into());
+    }
     if !util::acceptable_public_origin(&selected) {
         return Ok(Reply::error(
             400,

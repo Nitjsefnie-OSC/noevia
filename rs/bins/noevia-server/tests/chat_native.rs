@@ -84,6 +84,42 @@ const SKIPPED: &[(&str, &str)] = &[
 
 type UpBody = http_body_util::combinators::BoxBody<Bytes, std::io::Error>;
 
+/// The sending half of a [`sent_body`]. Dropped, it ends the body.
+struct BodySender(tokio::sync::mpsc::Sender<Bytes>);
+
+impl BodySender {
+    async fn send_data(
+        &mut self,
+        data: Bytes,
+    ) -> Result<(), tokio::sync::mpsc::error::SendError<Bytes>> {
+        self.0.send(data).await
+    }
+}
+
+struct SentBody(tokio::sync::mpsc::Receiver<Bytes>);
+
+impl http_body::Body for SentBody {
+    type Data = Bytes;
+    type Error = std::io::Error;
+
+    fn poll_frame(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Result<http_body::Frame<Bytes>, Self::Error>>> {
+        self.0
+            .poll_recv(cx)
+            .map(|got| got.map(|b| Ok(http_body::Frame::data(b))))
+    }
+}
+
+/// A body fed by hand, which ends only after everything sent was read. http-body-util's `Channel` (0.1.5) looks for data
+/// and then, separately, whether its sender is gone: sent and dropped between the two looks, the data is lost and the
+/// body reads as ended. The engine's reply was then empty, and the turn rightly asked once more (#4772).
+fn sent_body(buffer: usize) -> (BodySender, SentBody) {
+    let (tx, rx) = tokio::sync::mpsc::channel(buffer);
+    (BodySender(tx), SentBody(rx))
+}
+
 fn full(status: u16, ctype: &str, text: String) -> Response<UpBody> {
     Response::builder()
         .status(status)
@@ -182,7 +218,7 @@ struct Script {
     /// Set: the turn answers one line and then nothing; the flag is raised when the front drops it.
     quiet: Option<Arc<AtomicBool>>,
     /// Engine streams held open by a `stall` or `leave`.
-    held: Vec<http_body_util::channel::Sender<Bytes, std::io::Error>>,
+    held: Vec<BodySender>,
     leaving: Arc<Leaving>,
     /// Run once, by the fake Core, while it answers the next target check (a change in the chat during the
     /// gate's own awaits, after a card was approved).
@@ -429,7 +465,7 @@ fn handoff(sc: &Script) -> Response<UpBody> {
         js::set(&mut prepared, "chat", chat);
     }
     lines.push(format!("{}\n", js::stringify(&prepared)));
-    let (mut tx, b) = http_body_util::channel::Channel::<Bytes, std::io::Error>::new(64);
+    let (mut tx, b) = sent_body(64);
     tokio::spawn(async move {
         for l in lines {
             if tx.send_data(Bytes::from(l)).await.is_err() {
@@ -908,7 +944,26 @@ fn tool_bridge(sc: &mut Script, op: &str, sent: &JValue) -> Option<JValue> {
             .push(format!("an unrecorded {op}: {}", js::stringify(sent)));
         return None;
     }
-    let next = sc.bridge.remove(0);
+    // The front runs reads of one round side by side, so they may arrive in any order (noevia#4772): the recorded
+    // answer is the one to this call, not the one to whichever came first. Only past other such reads: a call that
+    // has its place in the turn still has to come in its place.
+    let at = sc
+        .bridge
+        .iter()
+        .take_while(|b| {
+            b.get("op").as_str() == Some("execute")
+                && b.get("name")
+                    .as_str()
+                    .is_some_and(chat_turn::parallel::is_parallel_safe_tool)
+        })
+        .position(|b| {
+            op == "execute"
+                && ["name", "args"]
+                    .iter()
+                    .all(|k| js::stringify(b.get(k)) == js::stringify(sent.get(k)))
+        })
+        .unwrap_or(0);
+    let next = sc.bridge.remove(at);
     if next.get("op").as_str() != Some(op) {
         sc.errors.push(format!(
             "{op} asked where Node asked {}",
@@ -946,6 +1001,18 @@ fn tool_bridge(sc: &mut Script, op: &str, sent: &JValue) -> Option<JValue> {
         }
     }
     Some(next)
+}
+
+/// The tools that ran, with each run of reads the front may make side by side in one fixed order: which of them
+/// core saw first says nothing (noevia#4772). Every other call keeps its place.
+fn in_any_order_reads(ran: &[String]) -> Vec<String> {
+    let mut out = ran.to_vec();
+    out.chunk_by_mut(|a, b| {
+        chat_turn::parallel::is_parallel_safe_tool(a)
+            && chat_turn::parallel::is_parallel_safe_tool(b)
+    })
+    .for_each(<[String]>::sort);
+    out
 }
 
 /// A body whose first frame waits for `wait` (noevia-rs#1034).
@@ -1058,7 +1125,7 @@ async fn core_service(
     }
     if path == "/internal/chat/gate" {
         if hold {
-            let (mut tx, b) = http_body_util::channel::Channel::<Bytes, std::io::Error>::new(1);
+            let (mut tx, b) = sent_body(1);
             tokio::spawn(async move {
                 let _ = tx.send_data(Bytes::from_static(b"held\n")).await;
                 while tx.send_data(Bytes::new()).await.is_ok() {
@@ -1284,7 +1351,7 @@ async fn core_service(
                 // The client leaves while the check is out; the answer still comes once it has gone.
                 let leaving = Arc::clone(&sc.leaving);
                 drop(sc);
-                let (mut tx, b) = http_body_util::channel::Channel::<Bytes, std::io::Error>::new(1);
+                let (mut tx, b) = sent_body(1);
                 tokio::spawn(async move {
                     leaving.leave.notify_one();
                     leaving.wait_gone().await;
@@ -1372,8 +1439,8 @@ async fn core_service(
                     next.get("fenced") == &JValue::Bool(true)
                 ));
             }
-            sc.executions
-                .push(next.get("name").as_str().unwrap_or("").to_string());
+            let name = next.get("name").as_str().unwrap_or("").to_string();
+            sc.executions.push(name);
             if let Some(message) = next.get("threw").as_str() {
                 return Ok(json(500, &js::obj([("error", js::s(message))])));
             }
@@ -1392,7 +1459,7 @@ async fn core_service(
                 // The client leaves while the tool runs; the run still finishes and answers.
                 let leaving = Arc::clone(&sc.leaving);
                 drop(sc);
-                let (mut tx, b) = http_body_util::channel::Channel::<Bytes, std::io::Error>::new(1);
+                let (mut tx, b) = sent_body(1);
                 tokio::spawn(async move {
                     leaving.leave.notify_one();
                     leaving.wait_gone().await;
@@ -1464,7 +1531,7 @@ async fn reasoner_service(s: &Shared, body: &str) -> Result<Response<UpBody>, st
         )])]),
     )]));
     if leave {
-        let (mut tx, b) = http_body_util::channel::Channel::<Bytes, std::io::Error>::new(1);
+        let (mut tx, b) = sent_body(1);
         tokio::spawn(async move {
             leaving.leave.notify_one();
             leaving.wait_gone().await;
@@ -1516,7 +1583,7 @@ async fn engine_service(
     if round.get("json").is_object() {
         return Ok(json(200, round.get("json")));
     }
-    let (mut tx, b) = http_body_util::channel::Channel::<Bytes, std::io::Error>::new(64);
+    let (mut tx, b) = sent_body(64);
     let s2 = Arc::clone(&s);
     tokio::spawn(async move {
         for c in arr(&chunks) {
@@ -2181,12 +2248,27 @@ fn settle(v: &mut JValue, user: &str, window: (f64, f64)) {
             if reply && !user.is_empty() {
                 for (k, x) in pairs.iter_mut() {
                     if let ("stats", JValue::Obj(figures)) = (k.as_str(), x) {
-                        figures.retain(|(name, _)| name != "firstTokenSeconds");
+                        figures.retain(|(name, _)| {
+                            !matches!(
+                                name.as_str(),
+                                "firstTokenSeconds" | "mtpRate" | "contextUsed" | "contextSize"
+                            )
+                        });
                     }
                 }
+                // The model's name on a saved reply (noevia#4713; asserted in chat-turn record.rs).
                 pairs.retain(|(k, x)| {
-                    k != "warning" && !(k == "stats" && matches!(x, JValue::Obj(f) if f.is_empty()))
+                    k != "warning"
+                        && !(k == "model" && x.as_str() != Some("Stopped"))
+                        && !(k == "stats" && matches!(x, JValue::Obj(f) if f.is_empty()))
                 });
+            }
+            // A usage event also says how long the turn took (noevia#4713); the recorded Node did not.
+            if pairs
+                .iter()
+                .any(|(k, x)| k == "type" && x.as_str() == Some("usage"))
+            {
+                pairs.retain(|(k, _)| k != "elapsedMs");
             }
             for (k, x) in pairs.iter_mut() {
                 if let JValue::Num(n) = x {
@@ -2772,6 +2854,18 @@ async fn run_case(
                 ));
             }
         }
+        // These answer the card after the client has left, so the front has to have noticed that: it gives the model
+        // lease back at that moment. An answer in between is one given while the page is still there, and the page's
+        // leaving then ends the turn before its call (noevia#4772). (A detached turn's variants wait below.)
+        if decision.starts_with("leave") && !decision.starts_with("leave_detached") {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+            while !model_lease_released(&script.lock().unwrap()) {
+                if tokio::time::Instant::now() >= deadline {
+                    return Err("client gone at the card: the lease is still held".into());
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        }
         if decision == "leave_approve" {
             return approved_after_leaving(&f, &script, &decided, chat_id.as_deref()).await;
         }
@@ -3231,7 +3325,7 @@ async fn run_case(
         })
         .cloned()
         .collect();
-    if ran != want {
+    if in_any_order_reads(&ran) != in_any_order_reads(&want) {
         return Err(format!(
             "tools run: front {:?} node {want:?}",
             sc.executions
@@ -4117,6 +4211,24 @@ async fn graph_page_with(root: &Path, needle: &str, secs: u64) -> Option<PathBuf
     None
 }
 
+/// Waits (at most `secs`) for a day's page under the graph's `journals/` that lists a chat.
+async fn journal_written(root: &Path, secs: u64) -> bool {
+    let deadline = std::time::Instant::now() + Duration::from_secs(secs);
+    while std::time::Instant::now() < deadline {
+        let listed = std::fs::read_dir(root.join("journals")).is_ok_and(|rd| {
+            rd.flatten().any(|e| {
+                e.path().extension().is_some_and(|x| x == "md")
+                    && std::fs::read_to_string(e.path()).is_ok_and(|t| t.contains("[["))
+            })
+        });
+        if listed {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    false
+}
+
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "run by the_chat_graph_switch_drives_a_whole_turn, once per switch state"]
 async fn chat_graph_whole_turn_inner() {
@@ -4193,7 +4305,13 @@ async fn chat_graph_whole_turn_inner() {
         .expect("chat page written after the turn");
     let text = std::fs::read_to_string(&page).unwrap();
     assert!(text.contains(GRAPH_CANARY), "{text}");
-    assert!(root.join("journals").is_dir());
+    // The journal is written right after the page, by the same background write: the page being there does not
+    // say yet that it is done.
+    assert!(
+        journal_written(&root, 20).await,
+        "the chat is in no journal under {}",
+        root.display()
+    );
     if v2 {
         // Nothing of this chat in the v1 flat folders; the global scope is not made by a project chat.
         assert!(!brain.join("pages").exists(), "v2 wrote the flat graph");

@@ -1,13 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { FEATURES_CHANGED, fetchFeatureSettings, saveFeature, type FeatureInfo } from '../../shared/features/api';
-import { t as classicT, type MessageKey } from '../../shared/i18n';
 import { plainError } from '../lib/errors';
+import { FEATURE_HOMES } from '../lib/feature-places';
 import '../i18n/account';
-import { t as tNow } from '../i18n';
+import '../i18n/settings';
+import { t as tNow, type V2Key } from '../i18n';
 
-/** The catalogue's wording for a server id, or the server's English when this build has none. */
-export const worded = (key: string, fallback: string): string => { const text = classicT(key as MessageKey); return text === key ? fallback : text; };
-export const switchName = (f: FeatureInfo): string => worded(`features.item.${f.id ?? f.name}.label`, f.label);
+/** The name in his language, or the server's English for a switch this build doesn't know. */
+export const switchName = (f: Pick<FeatureInfo, 'name' | 'label'>): string => (Object.hasOwn(FEATURE_HOMES, f.name) ? tNow(`settings.switchName.${f.name}` as V2Key) : f.label);
+/** Why a switch can't be used here, for the reasons the server names; any other in its own words. */
+const REASONS: readonly string[] = ['browserPlaywright', 'browserChromium', 'notUsed', 'trustProxy', 'codeSandbox', 'decisionUrl', 'decisionSetup', 'decisionUnsupported', 'systemOneUrl'];
+export const switchWhy = (f: Pick<FeatureInfo, 'unavailable' | 'unavailableId'>): string =>
+  (!f.unavailable ? '' : f.unavailableId && REASONS.includes(f.unavailableId) ? tNow(`settings.switchWhy.${f.unavailableId}` as V2Key) : f.unavailable);
 
 export interface ServerSwitches {
   /** Empty until the server has answered, and for anyone who isn't an administrator. */

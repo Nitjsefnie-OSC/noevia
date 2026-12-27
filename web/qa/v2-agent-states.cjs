@@ -2,6 +2,7 @@
 // Synthetic agent states: opt-in stub, real client, no production requests or inference.
 // npm run build && QA_SHOTS=<private-dir> node qa/v2-agent-states.cjs
 'use strict';
+const { steady } = require('./steady.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -47,6 +48,7 @@ async function run(browser, width, colorScheme, choice) {
     await pending.scrollIntoViewIfNeeded();
     await shot('pending');
     const button = pending.getByRole('button', { name: choice === 'approve' ? 'Approve' : 'Deny', exact: true });
+    await steady(button);
     await button.focus();
     assert.equal(await button.evaluate((el) => el === document.activeElement), true);
     await button.press('Enter');

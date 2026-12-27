@@ -112,6 +112,8 @@ let loading: Promise<AccountPreferences> | null = null;
 let loaded = false;
 // Bumped whenever the account changes, so an answer still in flight for the previous account is dropped.
 let generation = 0;
+/** The account has answered since the page was opened (or since it changed hands). */
+export function preferencesLoaded(): boolean { return loaded; }
 export function loadPreferences(): Promise<AccountPreferences> {
   const asked = generation;
   loading ??= apiFetch('/api/account/preferences').then(async (r) => {

@@ -25,9 +25,9 @@ test('ui-v2.html is installable: manifest, apple-touch icon, icon, theme colours
   assert.match(html, /<link rel="icon" [^>]*\/logo\/planet\/tab\.svg/);
   assert.match(html, /<meta name="theme-color" content="#fff8f9" media="\(prefers-color-scheme: light\)"/);
   assert.match(html, /<meta name="theme-color" content="#000000" media="\(prefers-color-scheme: dark\)"/);
-  assert.match(html, /<meta name="application-name" content="noevia"/);
-  assert.match(html, /<meta name="apple-mobile-web-app-title" content="noevia"/);
-  assert.match(html, /<title>noevia<\/title>/, 'the page is no longer called a preview');
+  assert.match(html, /<meta name="application-name" content="Noevia"/);
+  assert.match(html, /<meta name="apple-mobile-web-app-title" content="Noevia"/);
+  assert.match(html, /<title>Noevia<\/title>/, 'the page is no longer called a preview');
   for (const f of ['v2-boot.js', 'layout-mode.js']) assert.ok(fs.existsSync(path.join(ROOT, 'public', f)), `public/${f}`);
 });
 
@@ -89,7 +89,7 @@ test('before paint: a saved light theme is on the page at once, and the browser 
   assert.deepEqual(light.metas, ['#fff8f9', '#fff8f9']);
   const dark = runBoot({ theme: 'dark', appearance: { trueBlack: false }, systemLight: true });
   assert.equal(dark.root.dataset.theme, 'dark', 'a saved choice beats the device');
-  assert.deepEqual(dark.metas, ['#180609', '#180609'], 'dark with true black switched off has the theme\'s own dark page');
+  assert.deepEqual(dark.metas, ['#2a1317', '#2a1317'], 'dark with true black switched off has the theme\'s own dark page');
 });
 
 test('before paint: the browser bar has the page colour of the chosen theme, for all ten, as the stylesheet has it', () => {

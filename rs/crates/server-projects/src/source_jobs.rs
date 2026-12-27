@@ -226,7 +226,7 @@ fn with_lock<T>(
             Err(TryLockError::Error(_)) => return Err(Error::Io),
         }
     }
-    let _guard = guard;
+    let _guard = lock::FileLock::of_locked(guard);
     if !plain_dir(&p.user)? {
         return Err(Error::Gone);
     }

@@ -5,7 +5,7 @@ import hashlib
 import pytest
 
 from agent.config import Config
-from agent.corpus_store import CorpusStore
+from agent.corpus_store import CorpusStore, StorageUnread
 from agent.journal import Journal
 from agent.retrieval import Retriever
 from agent.workspace_files import file_write
@@ -169,12 +169,13 @@ def test_read_month_text_empty_daily_vault_returns_empty(tmp_path):
     assert store.read_month_text(2026, 11) == ""
 
 
-def test_read_month_text_failed_entries_listing_returns_empty(tmp_path):
-    """Review B1: a failing Entries/ listing in a daily-layout vault must degrade to "" like main."""
+def test_read_month_text_failed_entries_listing_is_a_failure(tmp_path):
+    """A failing Entries/ listing is not an empty month: his entries would look deleted."""
     store, backend = _make_store(tmp_path, entry_layout="daily")
 
     def boom(_remote_dir):
         raise OSError("listing failed")
 
     backend.list_dir = boom
-    assert store.read_month_text(2026, 11) == ""
+    with pytest.raises(StorageUnread):
+        store.read_month_text(2026, 11)

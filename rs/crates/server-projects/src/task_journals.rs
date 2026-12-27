@@ -25,9 +25,11 @@ use crate::store;
 use js_json::{to_js_string, wtf16, JValue};
 use prompt_framing::json as lifecycle_json;
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime};
 
 pub const MAX_JOURNAL_BYTES: u64 = 64 * 1024 * 1024;
@@ -65,6 +67,8 @@ pub struct Job {
     pub kind: JValue,
     pub project_id: JValue,
     pub capabilities: JValue,
+    /// The whole message the task was started with, where the journal has it (noevia#4703).
+    pub request: JValue,
     pub status: JValue,
     pub stage: JValue,
     pub steps: Vec<JValue>,
@@ -77,6 +81,8 @@ pub struct Job {
     pub uncertain: Vec<JValue>,
     pub result: JValue,
     pub error: JValue,
+    /// The id of what made it fail, where the run knew better than `error` says ([`crate::task_failure`]).
+    pub cause: JValue,
     /// `true` when `job.interrupted` carried `needsReconcile: true`.
     pub needs_reconcile: bool,
     pub created_at: JValue,
@@ -84,6 +90,72 @@ pub struct Job {
     pub review: Option<JValue>,
     /// `Some` only on a journal with lifecycle authority events.
     pub authoritative: Option<Authority>,
+    /// A Code task's question that waits in the journal itself, with no program behind it.
+    pub parked: Option<Parked>,
+}
+
+/// A question written down to wait: the `approval.requested` row that carries `parked`
+/// (code-harness writes it; `parked.id` is the card's id, `parked.kind` what the answer does).
+#[derive(Debug, Clone)]
+pub struct Parked {
+    row: JValue,
+    /// What the person answered (`approve`, `approve_all`, `deny`; `aborted` on a stop).
+    pub decision: Option<String>,
+}
+
+impl Parked {
+    pub fn id(&self) -> &str {
+        self.note().get("id").as_str().unwrap_or("")
+    }
+
+    pub fn kind(&self) -> &str {
+        self.note().get("kind").as_str().unwrap_or("")
+    }
+
+    /// Whether the answer lets the task go on; otherwise it ends the task.
+    pub fn asleep(&self) -> bool {
+        self.kind() == "asleep"
+    }
+
+    /// What code-harness noted for itself: never on a card.
+    pub fn note(&self) -> &JValue {
+        self.row.get("parked")
+    }
+
+    /// The question as the page gets it.
+    pub fn card(&self) -> JValue {
+        let mut card = vec![("id".to_owned(), s(self.id()))];
+        if let JValue::Obj(items) = &self.row {
+            card.extend(items.iter().filter(|(k, _)| k != "parked").cloned());
+        }
+        JValue::Obj(card)
+    }
+
+    /// Whether this `approval.decided` row answers this question. A question asked beside it, whose
+    /// program is gone, may still write its own refusal.
+    fn answered_by(&self, d: &JValue) -> bool {
+        if self.asleep() {
+            d.get("id").as_str() == Some(self.id())
+        } else {
+            d.get("action") == self.row.get("action")
+        }
+    }
+}
+
+impl Job {
+    /// The question that waits in the journal, if nobody has answered it and the task has not ended.
+    pub fn waits(&self) -> Option<&Parked> {
+        self.parked
+            .as_ref()
+            .filter(|p| p.decision.is_none() && !terminal(&self.status))
+    }
+
+    /// Whether a restart leaves the task as it is: its question waits in the journal, or it is a finished
+    /// change whose answer is on file and whose end is still to be written. No program is behind either.
+    pub fn rests(&self) -> bool {
+        self.waits().is_some()
+            || (!terminal(&self.status) && self.parked.as_ref().is_some_and(|p| !p.asleep()))
+    }
 }
 
 /// One tool call as the journal recorded it: numbers and times. What was not recorded is `Null`.
@@ -135,6 +207,50 @@ fn stamp_of(m: &fs::Metadata) -> Stamp {
     let ino = 0;
     Stamp(m.len(), m.modified().ok(), ino)
 }
+
+/// A file as [`list`] remembers it. The time of its last change of any kind counts too, which nobody can
+/// set back, so a file written over at the same length and with its old date is a changed one.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct Identity(Stamp, u64, i64, i64);
+
+fn identity_of(m: &fs::Metadata) -> Option<Identity> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Some(Identity(stamp_of(m), m.dev(), m.ctime(), m.ctime_nsec()))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = m;
+        None
+    }
+}
+
+/// A file changed less than this ago is not remembered: a second change within one tick of the file
+/// system's clock would look like the first.
+const AT_REST: Duration = Duration::from_secs(2);
+
+fn at_rest(i: &Identity) -> bool {
+    let now = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap_or_default();
+    let changed = Duration::from_secs(u64::try_from(i.2).unwrap_or(u64::MAX));
+    // One second more, for the part of a second left out here.
+    now.checked_sub(changed)
+        .is_some_and(|age| age > AT_REST + Duration::from_secs(1))
+}
+
+/// What [`list`] remembers of a journal it has read: every ended task of a listed kind, in the form it is
+/// handed out, by directory and id. Only for as long as the file is the same one, unchanged.
+type Kept = HashMap<String, (Identity, Arc<Job>)>;
+
+fn kept() -> &'static Mutex<HashMap<PathBuf, Kept>> {
+    static KEPT: OnceLock<Mutex<HashMap<PathBuf, Kept>>> = OnceLock::new();
+    KEPT.get_or_init(Mutex::default)
+}
+
+/// The most account directories remembered at once.
+const KEPT_DIRS: usize = 64;
 
 /// How much of an over-size journal is read to learn whose it is: the first line is its `job.created`.
 const OWNER_HEAD_BYTES: u64 = 1024 * 1024;
@@ -361,8 +477,32 @@ fn first_line_owner(raw: &[u8]) -> (Option<String>, Option<String>) {
     )
 }
 
+/// The kind in a journal's first line, when that line is a whole `job.created` near the start. Read
+/// without the rest of the file: a kind never changes.
+fn kind_at_a_glance(path: &Path) -> Option<String> {
+    let checked = fs::symlink_metadata(path).ok()?;
+    let file = open_plain(path).ok()?;
+    if !same_regular_file(&checked, &file.metadata().ok()?) {
+        return None;
+    }
+    let mut head = Vec::new();
+    file.take(GLANCE_BYTES).read_to_end(&mut head).ok()?;
+    let end = head.iter().position(|b| *b == b'\n')?;
+    first_line_owner(head.get(..end)?).0
+}
+
+const GLANCE_BYTES: u64 = 16 * 1024;
+
+#[cfg(test)]
+thread_local! {
+    /// How many whole journals this thread has read.
+    static WHOLE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Loads one journal, stable against a concurrent append.
 pub fn load(path: &Path, id: &str) -> Loaded {
+    #[cfg(test)]
+    WHOLE_READS.with(|n| n.set(n.get() + 1));
     let mut last_raw = Vec::new();
     for attempt in 0..READ_ATTEMPTS {
         if attempt > 0 {
@@ -458,6 +598,10 @@ fn stub(id: &str) -> Job {
 /// jobs.cjs `list({ projectId, kind })`, newest first. `project` of `None` is every project;
 /// `active` keeps only tasks that have not ended, and never lists an unreadable one (core's active
 /// list filters on a project id such a task does not have).
+///
+/// The page asks every few seconds while a task runs, so an ended task is read once and then remembered
+/// while its file stays as it is ([`Kept`]), and a journal of another kind is not read past its first
+/// line (noevia#4688).
 pub fn list(
     data_dir: &Path,
     user: &str,
@@ -470,6 +614,12 @@ pub fn list(
     let Some(entries) = plain.then(|| fs::read_dir(&dir).ok()).flatten() else {
         return Ok(Vec::new());
     };
+    let before = kept()
+        .lock()
+        .ok()
+        .and_then(|k| k.get(&dir).cloned())
+        .unwrap_or_default();
+    let mut now_kept = Kept::new();
     let mut out = Vec::new();
     for entry in entries.flatten() {
         let name = entry.file_name();
@@ -479,7 +629,33 @@ pub fn list(
         if !valid_id(id) {
             continue;
         }
-        match load(&entry.path(), id) {
+        let path = entry.path();
+        let identity = || {
+            let meta = fs::symlink_metadata(&path).ok()?;
+            meta.file_type()
+                .is_file()
+                .then(|| identity_of(&meta))
+                .flatten()
+        };
+        let wanted = |job: &Job| {
+            job.kind.as_str() == Some(surface.kind())
+                && project.is_none_or(|want| job.project_id.as_str() == Some(want))
+                && (!active || !terminal(&job.status))
+        };
+        let is = identity();
+        if let (Some(is), Some((was, job))) = (is, before.get(id)) {
+            if is == *was {
+                if wanted(job) {
+                    out.push(Job::clone(job));
+                }
+                now_kept.insert(id.to_owned(), (is, Arc::clone(job)));
+                continue;
+            }
+        }
+        if kind_at_a_glance(&path).is_some_and(|k| k != surface.kind()) {
+            continue;
+        }
+        match load(&path, id) {
             Loaded::Absent => {}
             Loaded::Unreadable { kind, project: own } => {
                 let kind_ok = kind.as_deref().is_none_or(|k| k == surface.kind());
@@ -491,14 +667,29 @@ pub fn list(
                 }
             }
             Loaded::Job(job) => {
-                let kept = job.kind.as_str() == Some(surface.kind())
-                    && project.is_none_or(|want| job.project_id.as_str() == Some(want))
-                    && (!active || !terminal(&job.status));
-                if kept {
-                    out.push(*job);
+                if wanted(&job) {
+                    out.push(Job::clone(&job));
+                }
+                // Remembered only when nothing touched the file from before the read until now.
+                let settled = is.filter(|i| at_rest(i) && identity() == Some(*i));
+                if let Some(is) = settled.filter(|_| terminal(&job.status)) {
+                    now_kept.insert(id.to_owned(), (is, Arc::from(job)));
                 }
             }
         }
+    }
+    if let Ok(mut all) = kept().lock() {
+        // The other kinds this directory holds stay; what is gone from it goes.
+        for (id, (is, job)) in before {
+            if job.kind.as_str() != Some(surface.kind()) && dir.join(format!("{id}.jsonl")).exists()
+            {
+                now_kept.entry(id).or_insert((is, job));
+            }
+        }
+        if !all.contains_key(&dir) && all.len() >= KEPT_DIRS {
+            all.clear();
+        }
+        all.insert(dir, now_kept);
     }
     let created = |j: &Job| j.created_at.as_num().unwrap_or(0.0);
     out.sort_by(|a, b| {
@@ -523,6 +714,7 @@ fn empty_job() -> Job {
         kind: JValue::Undefined,
         project_id: JValue::Undefined,
         capabilities: JValue::Undefined,
+        request: JValue::Undefined,
         status: JValue::Undefined,
         stage: JValue::Undefined,
         steps: Vec::new(),
@@ -534,11 +726,13 @@ fn empty_job() -> Job {
         uncertain: Vec::new(),
         result: JValue::Undefined,
         error: JValue::Undefined,
+        cause: JValue::Undefined,
         needs_reconcile: false,
         created_at: JValue::Undefined,
         updated_at: JValue::Undefined,
         review: None,
         authoritative: None,
+        parked: None,
     }
 }
 
@@ -767,6 +961,11 @@ pub fn derive(rows: &[JValue]) -> Job {
             &empty
         };
         job.updated_at = at.clone();
+        if let JValue::Str(_) = d.get("request") {
+            if matches!(e.get("type").as_str(), Some("job.started" | "job.failed")) {
+                job.request = d.get("request").clone();
+            }
+        }
         let Some(kind) = e.get("type").as_str() else {
             continue;
         };
@@ -813,9 +1012,22 @@ pub fn derive(rows: &[JValue]) -> Job {
                     wtf16::set(items, "status", s(done));
                 }
             }
-            "approval.requested" => job.status = s("waiting_approval"),
+            "approval.requested" => {
+                job.status = s("waiting_approval");
+                let own = job.kind.as_str() == Some("code") && d.get("parked").is_object();
+                job.parked = own.then(|| Parked {
+                    row: d.clone(),
+                    decision: None,
+                });
+            }
             "approval.decided" => {
-                if !terminal(&job.status) {
+                if let Some(parked) = job.parked.as_mut().filter(|p| p.decision.is_none()) {
+                    if parked.answered_by(d) {
+                        parked.decision = d.get("decision").as_str().map(str::to_owned);
+                    }
+                }
+                // Somebody else's answer does not end this wait.
+                if !terminal(&job.status) && job.waits().is_none() {
                     job.status = s("running");
                 }
             }
@@ -916,6 +1128,7 @@ pub fn derive(rows: &[JValue]) -> Job {
             "job.failed" => {
                 job.status = s("failed");
                 job.error = nullish_or(d.get("error"), s("failed"));
+                job.cause = d.get("cause").clone();
                 job.result = nullish_or(d.get("result"), JValue::Null);
             }
             "job.cancelled" => {
@@ -1150,6 +1363,16 @@ fn pipeline_view(job: &Job, stages: &[JValue]) -> Option<JValue> {
     ]))
 }
 
+/// What a task is called in a line: the checkpoint's own title, or the start of its message for a task that
+/// ended before it had one.
+fn title_of(job: &Job) -> JValue {
+    match (job.checkpoint.get("task"), job.request.as_str()) {
+        (title, _) if title.truthy() => title.clone(),
+        (_, Some(request)) if !request.is_empty() => JValue::Str(wtf16::slice(request, 120)),
+        _ => JValue::Null,
+    }
+}
+
 /// core code-service.cjs `view`; `approval` is Node's waiting card for this task, or null.
 pub fn code_view(job: &Job, approval: &JValue) -> JValue {
     let cp = &job.checkpoint;
@@ -1158,7 +1381,7 @@ pub fn code_view(job: &Job, approval: &JValue) -> JValue {
         ("status", job.status.clone()),
         ("stage", job.stage.clone()),
         ("error", job.error.clone()),
-        ("task", or_null(cp.get("task"))),
+        ("task", title_of(job)),
         ("branch", or_null(cp.get("branch"))),
         ("baseSha", or_null(cp.get("baseSha"))),
         ("headSha", or_null(cp.get("headSha"))),
@@ -1262,7 +1485,7 @@ pub fn active_row(job: &Job, project_name: &JValue, approval: &JValue) -> JValue
         ("id", job.id.clone()),
         ("projectId", job.project_id.clone()),
         ("projectName", project_name.clone()),
-        ("title", or_null(job.checkpoint.get("task"))),
+        ("title", title_of(job)),
         ("status", job.status.clone()),
         ("stage", job.stage.clone()),
         ("updatedAt", job.updated_at.clone()),
@@ -1378,5 +1601,130 @@ mod swap_tests {
             read_settled(&dir.path().join("none")),
             Bytes::Absent
         ));
+    }
+}
+
+#[cfg(all(test, unix))]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod list_tests {
+    use super::*;
+
+    const USER: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+
+    fn id(n: usize) -> String {
+        format!("00000000-0000-4000-8000-{n:012}")
+    }
+
+    fn write(dir: &Path, n: usize, kind: &str, end: Option<&str>) -> PathBuf {
+        let id = id(n);
+        let mut text = format!(
+            r#"{{"job":"{id}","seq":1,"type":"job.created","at":{n},"data":{{"kind":"{kind}","projectId":"p{}","capabilities":[]}}}}"#,
+            n % 2
+        );
+        text.push('\n');
+        if let Some(result) = end {
+            text.push_str(&format!(
+                r#"{{"job":"{id}","seq":2,"type":"job.completed","at":9,"data":{{"result":"{result}"}}}}"#
+            ));
+            text.push('\n');
+        }
+        let path = dir.join(format!("{id}.jsonl"));
+        fs::write(&path, text).unwrap();
+        path
+    }
+
+    /// Ids and results, and how many whole journals were read for them.
+    fn ask(data: &Path, project: Option<&str>, active: bool) -> (Vec<(String, String)>, usize) {
+        WHOLE_READS.with(|n| n.set(0));
+        let jobs = list(data, USER, Surface::Code, project, active).unwrap();
+        let said = |v: &JValue| v.as_str().unwrap_or("-").to_owned();
+        (
+            jobs.iter()
+                .map(|j| (said(&j.id), said(&j.result)))
+                .collect(),
+            WHOLE_READS.with(std::cell::Cell::get),
+        )
+    }
+
+    fn wait_for_rest() {
+        std::thread::sleep(AT_REST + Duration::from_millis(1100));
+    }
+
+    #[test]
+    fn an_ended_task_is_read_once_and_another_kind_never() {
+        let data = tempfile::tempdir().unwrap();
+        let dir = jobs_dir(data.path(), USER).unwrap();
+        fs::create_dir_all(&dir).unwrap();
+        for n in 1..=3 {
+            write(&dir, n, "code", Some("old"));
+        }
+        let running = write(&dir, 4, "code", None);
+        write(&dir, 5, "deep_research", Some("old"));
+        write(&dir, 6, "browser", Some("old"));
+        wait_for_rest();
+        let (first, reads) = ask(data.path(), None, false);
+        assert_eq!(first.len(), 4);
+        assert_eq!(reads, 4, "not the two of another kind");
+        let (again, reads) = ask(data.path(), None, false);
+        assert_eq!(again, first, "the same answer");
+        assert_eq!(reads, 1, "only the one that has not ended");
+        let (open, reads) = ask(data.path(), None, true);
+        assert_eq!((open, reads), (vec![(id(4), "-".into())], 1));
+        let (one, reads) = ask(data.path(), Some("p1"), false);
+        assert_eq!(one, [(id(3), "old".into()), (id(1), "old".into())]);
+        assert_eq!(reads, 1);
+        // The browser's list is its own and does not make this one forget.
+        assert_eq!(
+            list(data.path(), USER, Surface::Browser, None, false)
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(ask(data.path(), None, false).1, 1);
+        // The running one ends, one is taken away.
+        write(&dir, 4, "code", Some("end"));
+        fs::remove_file(dir.join(format!("{}.jsonl", id(2)))).unwrap();
+        let (last, _) = ask(data.path(), None, false);
+        assert_eq!(
+            last,
+            [
+                (id(4), "end".into()),
+                (id(3), "old".into()),
+                (id(1), "old".into())
+            ]
+        );
+        assert!(running.exists());
+    }
+
+    #[test]
+    fn a_remembered_task_whose_file_changed_is_read_again() {
+        let data = tempfile::tempdir().unwrap();
+        let dir = jobs_dir(data.path(), USER).unwrap();
+        fs::create_dir_all(&dir).unwrap();
+        let path = write(&dir, 1, "code", Some("old"));
+        wait_for_rest();
+        for _ in 0..2 {
+            assert_eq!(ask(data.path(), None, false).0[0].1, "old");
+        }
+        assert_eq!(ask(data.path(), None, false).1, 0, "remembered");
+        // Written over in place: the same file, length and date.
+        let was = fs::metadata(&path).unwrap();
+        write(&dir, 1, "code", Some("new"));
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(was.modified().unwrap())
+            .unwrap();
+        assert_eq!(
+            stamp_of(&fs::metadata(&path).unwrap()),
+            stamp_of(&was),
+            "size, date and number say nothing changed"
+        );
+        // Just changed, so it is not remembered yet either.
+        for _ in 0..2 {
+            let (jobs, reads) = ask(data.path(), None, false);
+            assert_eq!((jobs[0].1.as_str(), reads), ("new", 1));
+        }
     }
 }

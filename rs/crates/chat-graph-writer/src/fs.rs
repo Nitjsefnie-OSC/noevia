@@ -123,6 +123,14 @@ pub(crate) struct GraphLock {
     _file: File,
 }
 
+/// Unlocked by hand, then closed: a program that is being started has a copy of every open file until it runs,
+/// and closing ours alone would leave the lock taken for that long (noevia#4754).
+impl Drop for GraphLock {
+    fn drop(&mut self) {
+        let _ = self._file.unlock();
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct Root {
     root: PathBuf,
@@ -651,6 +659,23 @@ fn sync_dir(dir: &Path) -> Result<(), GraphError> {
 mod tests {
     #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
     use super::*;
+
+    /// noevia#4754: what a program that is just being started has: a copy of the lock's open file. The lock is free the
+    /// moment its holder lets go, whatever such a copy does; while it is held, nobody else gets it.
+    #[test]
+    fn the_lock_is_free_once_let_go_whoever_still_has_a_copy_of_its_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = Root::open(tmp.path()).unwrap();
+        let held = root.lock(Duration::ZERO).unwrap();
+        let copy = held._file.try_clone().unwrap();
+        assert!(matches!(
+            root.lock(Duration::ZERO),
+            Err(GraphError::LockTimeout)
+        ));
+        drop(held);
+        assert!(root.lock(Duration::ZERO).is_ok(), "free once let go");
+        drop(copy);
+    }
 
     fn entries(dir: &Path) -> Vec<String> {
         let mut v: Vec<String> = fs::read_dir(dir)

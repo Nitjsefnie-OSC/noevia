@@ -166,16 +166,34 @@ test('a new chat\'s first message gets a suggested project and tags; nothing is 
   });
 });
 
+test('the suggestion waits for the end of the first answer and is one line after it, with everything Accept would save', async () => {
+  const w = world(); const plain = w.handler; let out;
+  w.handler = (rel, method, body) => (rel === '/api/chat' ? new Response(new ReadableStream({ start(c) { out = c; c.enqueue(new TextEncoder().encode('data: {"type":"delta","text":"Here is"}\n\n')); } }), { status: 200, headers: { 'content-type': 'text/event-stream' } }) : plain(rel, method, body));
+  await withDom(server, { hash: '#/chat', handler: w.handler }, async (d) => {
+    await screen(d);
+    await firstMessage(d);
+    await d.waitFor(() => /Here is/.test(d.text()), { what: 'the beginning of the answer' });
+    assert.ok(d.requests.some((r) => r.url === '/api/chat-framing/suggest'));
+    assert.equal(d.q('section[aria-label="Suggested project and tags"]'), null, 'not while the answer comes');
+    await d.act(async () => { out.enqueue(new TextEncoder().encode('data: {"type":"done","model":"m"}\n\n')); out.close(); });
+    const row = await d.waitFor(() => d.q('section[aria-label="Suggested project and tags"]'), { what: 'the line' });
+    assert.ok(d.q('[data-role="assistant"]').compareDocumentPosition(row) & 4, 'after the answer');
+    assert.equal(row.querySelector('p span[dir]').textContent, 'Kitchen · Idea · #food #weekly · 1 related');
+    assert.deepEqual([...row.querySelectorAll('button')].map((b) => b.textContent), ['Accept', 'Edit', 'Dismiss']);
+  });
+});
+
 test('Edit then Accept sends the edited tags; removing the project keeps the chat where it is; Dismiss saves nothing', async () => {
   const w = world();
   await withDom(server, { hash: '#/chat', handler: w.handler }, async (d) => {
     await screen(d);
     await firstMessage(d);
+    assert.equal(d.q('button[aria-label="Remove tag food"]'), null, 'the line has no parts to take off');
+    await d.click(d.qa('section[aria-label="Suggested project and tags"] button').find((b) => b.textContent.trim() === 'Edit'));
     await d.click(d.q('button[aria-label="Remove project Kitchen"]'));
     await d.click(d.q('button[aria-label="Remove tag food"]'));
-    await d.click(d.qa('section[aria-label="Suggested project and tags"] button').find((b) => b.textContent.trim() === 'Edit'));
     const tags = d.q('input[placeholder^="#tag"]');
-    assert.equal(tags.value, '#weekly');
+    assert.equal(tags.value, '#weekly', 'one taken off is not brought back by the box');
     await d.setValue(tags, '#weekly #dinner');
     await d.click(d.byText('button', 'Accept'));
     await d.settle(250);

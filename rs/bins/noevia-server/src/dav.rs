@@ -545,6 +545,7 @@ pub async fn start(
             header_read: Duration::from_secs(15),
             keep_alive_idle: Duration::from_secs(5),
             max_connections: 4096,
+            ..serve::Limits::default()
         },
         Some(Duration::from_secs(60)),
         async move {

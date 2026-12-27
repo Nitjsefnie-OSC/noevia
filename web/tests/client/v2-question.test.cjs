@@ -190,9 +190,30 @@ test('pi: the shapes above are the ones its bridge sends', { skip: !require('nod
   for (const [toolName, input] of [['bash', { command: 'npm test' }], ['edit', TWO], ['write', { path: 'a.md', content: 'one' }], ['edit', {}]]) assert.deepEqual(toolCallFor({ toolName, toolCallId: 'c1', input }), piCall(toolName, input));
 });
 
+test('a file written empty, by the server\'s own rule: listed as a change it can be allowed, only in the call it can not, and it says why; a title that is only a word is hidden for edits alone', async () => {
+  const { questionWords, actionParts, actionLines, isToolName } = await model();
+  const EMPTY = 'The file will be empty. What was there before isn’t known.';
+  const listed = call([one('a.md', null, '')]);
+  const NOT = 'This would leave the file empty, which can’t be allowed here yet. You can only decline it; the assistant then carries on.';
+  for (const [a, can] of [[fromPi('write', { path: 'a.md', content: '' }), false], [listed, true]]) {
+    const w = questionWords(a);
+    assert.deepEqual([w.title, w.detail, w.approve, w.standing === null, w.whole], ['Change a.md?', can ? EMPTY : NOT, can ? 'Allow once' : null, !can, can]);
+    assert.deepEqual([actionParts(a).changes.map((c) => [c.path, c.rows.length, c.empty]), actionParts(a).rest, actionLines(a)], [[['a.md', 0, true]], [], 1]);
+    await openCode(server, { flags: FLAGS, task: 't1', routes: codeServer({ tasks: [task({ status: 'waiting_approval', approval: a })] }).routes }, async (d) => {
+      assert.equal(d.q('[data-action-before]').textContent, EMPTY, 'it stands where the lines would');
+      assert.equal(d.question().answers.includes('Allow once'), can); assert.ok(d.question().answers.includes('Decline'));
+    });
+  }
+  assert.equal(questionWords(fromPi('write', { content: '' })).approve, null, 'which file, nobody says');
+  assert.match(questionWords(call([one('a.md', null, ''), one('b.md', null, 'text')])).detail, /^This is the new text/, 'only one of two is empty');
+  const cut = questionWords(call([one('a.md', null, '', { newCut: true })]));
+  assert.deepEqual([cut.approve, cut.whole], [null, false], 'cut is not empty');
+  assert.deepEqual([ask({ action: 'edit_file', kind: 'edit', title: 'edit' }), ask({ action: 'edit_file', kind: 'edit', title: 'write' }), ask({ action: 'network', kind: 'fetch', title: 'fetch', command: '', arguments: null })].map(isToolName), [true, true, false]);
+});
+
 test('pi: an edit without its texts, all or one, has no Allow; what it did send is on the page', async () => {
   const { questionWords, actionParts } = await model();
-  for (const input of [{ path: 'a.js' }, { path: 'a.js', edits: [] }, { path: 'a.js', edits: [{ oldText: 'a' }] }, { path: 'a.js', edits: [TWO.edits[0], { newText: 'b' }] }, { path: 'a.js', edits: [TWO.edits[0], null] }, { path: 'a.js', content: '' }]) {
+  for (const input of [{ path: 'a.js' }, { path: 'a.js', edits: [] }, { path: 'a.js', edits: [{ oldText: 'a' }] }, { path: 'a.js', edits: [TWO.edits[0], { newText: 'b' }] }, { path: 'a.js', edits: [TWO.edits[0], null] }]) {
     const w = questionWords(fromPi('edit', input));
     assert.deepEqual([w.approve, w.standing, w.whole], [null, null, false], JSON.stringify(input));
     assert.doesNotMatch(w.detail, /0 lines/);
@@ -335,7 +356,7 @@ test('"Allow for this task" only where today\'s card offers it', async () => {
 
 test('the question stands in the place of the box, is announced, and leaves the focus where it is', async () => {
   const c = codeServer({ tasks: [task()] });
-  await openCode(server, { flags: FLAGS, task: 't1', routes: c.routes, options: false }, async (d) => {
+  await openCode(server, { flags: FLAGS, task: 't1', routes: c.routes }, async (d) => {
     assert.ok(box(d) && !d.question());
     const link = d.button('Stop this task…'); link.focus();
     c.tasks = [waiting];
@@ -350,7 +371,7 @@ test('the question stands in the place of the box, is announced, and leaves the 
 
 test('in the middle of writing it only says that it is there; it comes when he stops, and his words are back after the answer', async () => {
   const c = codeServer({ tasks: [task()] });
-  await openCode(server, { flags: FLAGS, task: 't1', routes: c.routes, options: false }, async (d) => {
+  await openCode(server, { flags: FLAGS, task: 't1', routes: c.routes }, async (d) => {
     await d.act(async () => { box(d).focus(); });
     await d.setValue(box(d), 'and then the footer');
     c.tasks = [waiting];
@@ -370,14 +391,14 @@ test('in the middle of writing it only says that it is there; it comes when he s
 test('a press in the moment it appears was meant for the box, and is no answer', async () => {
   const c = codeServer({ tasks: [waiting] });
   await openCode(server, { flags: FLAGS, task: 't1', routes: c.routes }, async (d) => {
-    const { ARM } = await d.ssr('/src/v2/components/Question.tsx');
+    const { ARM } = await d.ssr('/src/v2/lib/answer-guard.ts');
     ARM.ms = 60_000;
     try { for (const b of ['Allow once', 'Decline', 'Allow for this task']) await d.click(d.button(b)); assert.equal(c.decisions.length, 0); } finally { ARM.ms = 0; }
     await d.click(d.button('Allow for this task'));
     await d.settle(60);
     assert.deepEqual(c.decisions, [{ decision: 'approve_all', approvalId: 'a1' }]);
   });
-  assert.match(fs.readFileSync(path.join(V2, 'components', 'Question.tsx'), 'utf8'), /ARM = \{ ms: [1-9]\d{2} \}/);
+  assert.match(fs.readFileSync(path.join(V2, 'lib', 'answer-guard.ts'), 'utf8'), /ARM = \{ ms: [1-9]\d{2} \}/);
 });
 
 test('answered with the keyboard, the focus goes to the talk and not to nowhere', async () => {

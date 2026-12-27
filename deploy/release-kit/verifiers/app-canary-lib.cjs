@@ -24,7 +24,7 @@ const session = (baseUrl) => {
   const B = getBaseUrl(baseUrl);
   let jar = "";
   const hd = () => {
-    const m = /cowork_csrf=([^;]+)/.exec(jar);
+    const m = /(?:^|;\s*)__Host-noevia_csrf=([^;]+)/.exec(jar) || /(?:^|;\s*)cowork_csrf=([^;]+)/.exec(jar);
     return {
       "content-type": "application/json",
       origin: B,
@@ -116,6 +116,32 @@ const login = async (opts = {}) => {
   return s;
 };
 
+// The project chats this run makes, by ids it chooses itself, so that it can delete exactly those (noevia#4716).
+const ownChats = (s, projectId, wait = (ms) => new Promise((r) => setTimeout(r, ms))) => {
+  const list = `/api/projects/${encodeURIComponent(projectId)}/chats`;
+  const made = new Set();
+  const make = async () => {
+    const id = `p-${Date.now()}-${Math.random().toString(36).slice(2, 8).padEnd(6, "0")}`;
+    made.add(id); // before the request: a lost answer may still have listed it
+    const r = await s.call("POST", list, { chats: [{ id, title: "QA canary", updatedAt: Date.now(), preview: "" }] });
+    if (r.st !== 200) throw new Error("canary chat " + r.st);
+    return id;
+  };
+  // Never throws: how many were made and how many could not be deleted.
+  const remove = async () => {
+    const total = made.size;
+    for (let n = 0; n < 3 && made.size; n++) {
+      if (n) await wait(2000);
+      for (const id of [...made]) {
+        const r = await s.call("DELETE", `${list}/${encodeURIComponent(id)}`).catch(() => null);
+        if (r && (r.st === 200 || r.st === 404)) made.delete(id);
+      }
+    }
+    return { made: total, left: made.size };
+  };
+  return { make, remove };
+};
+
 // 64x64 solid red PNG, built here (synthetic).
 const redPng = () => {
   const w = 64, h = 64;
@@ -149,4 +175,4 @@ const redPng = () => {
   return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk("IHDR", ihdr), chunk("IDAT", zlib.deflateSync(raw)), chunk("IEND", Buffer.alloc(0))]);
 };
 
-module.exports = { session, login, redPng, loadEnv, getBaseUrl };
+module.exports = { session, login, ownChats, redPng, loadEnv, getBaseUrl };

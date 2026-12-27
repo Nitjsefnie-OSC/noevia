@@ -13,13 +13,13 @@ test.after(async () => { await server.close(); });
 const NOTE = 'Thinking reached its budget, so the answer was written without further reasoning.';
 const plain = (v) => JSON.parse(JSON.stringify(v));
 
-async function chat(answer, run) {
+async function chat(answer, run, events = []) {
   const saved = [];
   const h = (rel, method, body) => {
     if (rel === '/api/workspace') return { projects: [], freeChats: [{ id: 'c1', title: 'T', updatedAt: 1, createdAt: 1 }] };
     if (rel === '/api/chats/c1/history' && method === 'GET') return answer;
     if (rel === '/api/chats/c1/history' && method === 'POST') { saved.push(body); return { ok: true, revision: 'r2' }; }
-    if (rel === '/api/chat') return new Response([{ type: 'telemetry', timeToFirstToken: 6.61 }, { type: 'warning', text: NOTE }, { type: 'delta', text: 'Done.' }, { type: 'done', model: 'm' }].map((e) => `data: ${JSON.stringify(e)}\n\n`).join(''), { status: 200, headers: { 'content-type': 'text/event-stream' } });
+    if (rel === '/api/chat') return new Response([{ type: 'telemetry', timeToFirstToken: 6.61 }, { type: 'warning', text: NOTE }, { type: 'delta', text: 'Done.' }, ...events, { type: 'done', model: 'm' }].map((e) => `data: ${JSON.stringify(e)}\n\n`).join(''), { status: 200, headers: { 'content-type': 'text/event-stream' } });
     if (rel.startsWith('/api/tool-approvals')) return { pending: [] };
     if (rel.includes('/context-window')) return json({ error: 'none' }, 404);
     if (rel.includes('/context')) return { project: null };
@@ -52,6 +52,30 @@ test('this page saves both with the reply it watched, also when no token counts 
     assert.equal(reply.warning, NOTE);
     assert.deepEqual(plain(reply.stats), { firstTokenSeconds: 6.61 });
   });
+});
+
+test('#4713: after a reload the line reads as it did when the reply finished', async () => {
+  const { entriesFor, messageFromEntry } = await server.ssrLoadModule('/src/shared/transcript-variants.ts');
+  const { replyFooterLine, replyExtrasFromUsage } = await server.ssrLoadModule('/src/v2/lib/reply-stats.ts');
+  const usage = { timeToFirstToken: 3.52, drafted: 200, accepted: 198, contextUsed: 900, contextSize: 32768 };
+  const live = { id: 'a', role: 'assistant', content: 'One', senderLabel: 'Auto (fast) · qa-model', stats: { completionTokens: 171, tokensPerSecond: 123.6, elapsedMs: 8200 }, replyExtras: replyExtrasFromUsage(usage) };
+  const line = (m) => replyFooterLine(m, { senderLabel: m.senderLabel });
+  assert.match(line(live), /^Auto \(fast\) · qa-model · 123\.6 tok\/s · 171 tokens · 8\.2 s · first word in 3\.52 s · speed-up guesses 99% right · /);
+  const [saved] = plain(entriesFor([live]));
+  assert.equal(line(messageFromEntry(saved, '1')), line(live));
+  // The server's own copy of the reply (rs/crates/chat-turn record.rs) has the same fields.
+  assert.deepEqual(saved.stats, { completionTokens: 171, tokensPerSecond: 123.6, elapsedMs: 8200, mtpRate: 0.99, contextUsed: 900, contextSize: 32768, firstTokenSeconds: 3.52 });
+  assert.equal('replyExtras' in messageFromEntry({ role: 'assistant', content: 'A', stats: { mtpRate: 'x' } }, '1'), false);
+});
+
+test('#4713: the page shows and saves the time the server says', async () => {
+  await chat({ history: [], revision: 'r1' }, async (d, saved) => {
+    await d.setValue(d.q('textarea[aria-label="Message"]'), 'Plan Friday');
+    await d.click(d.q('button[aria-label="Send"]'));
+    await d.settle(300);
+    assert.match(d.text(), /18 tokens · 7\.4 s/);
+    assert.equal(saved[saved.length - 1].history.at(-1).stats.elapsedMs, 7400);
+  }, [{ type: 'usage', completionTokens: 18, elapsedMs: 7400 }]);
 });
 
 test('each of several answers keeps its own note and time', async () => {

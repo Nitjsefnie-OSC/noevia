@@ -101,8 +101,9 @@ export function engineMetricsLine(
 /** Full completed-reply footer line: sender label, speed/stats, and engine metrics without duplicating speculative-decoding acceptance (#4033). */
 export function replyFooterLine(
   m: Pick<Message, 'stats' | 'replyExtras' | 'contextMeter'>,
-  opts?: { senderLabel?: string; contextLimit?: number | null },
+  opts?: { senderLabel?: string; contextLimit?: number | null; /** A sign-in wrote it: the home model's memory figures say nothing about it. */ account?: boolean },
 ): string {
+  if (opts?.account) return statsLine(m);
   const replyInfo = [opts?.senderLabel ?? '', statsLine(m)].filter(Boolean).join(' · ');
   const metricsInfo = engineMetricsLine(m, {
     contextLimit: opts?.contextLimit,

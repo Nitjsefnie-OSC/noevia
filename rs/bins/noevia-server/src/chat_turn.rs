@@ -512,6 +512,8 @@ async fn turn(
     if target == TURN_PATH {
         if let Some(held) = crate::chat_prepare_native::held_pick(app, &authn.user.id, &bytes).await
         {
+            // Nothing was sent, so it takes nothing from the chat allowance (noevia#4688).
+            chat_edge::refund(app, &authn.user.id, charged.window);
             turn_guard.finish(crate::turn_log::TurnOutcome::Error);
             lease.release().await;
             return chat_model::held_response(held);
@@ -524,6 +526,7 @@ async fn turn(
                     crate::cli_provider_routes::refused_pick(app, &authn.user.id, &row, &model)
                         .await;
                 if let Some(res) = refused {
+                    chat_edge::refund(app, &authn.user.id, charged.window);
                     turn_guard.finish(crate::turn_log::TurnOutcome::Error);
                     lease.release().await;
                     return res;

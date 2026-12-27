@@ -1,6 +1,6 @@
 'use strict';
 // Settings used to list every server switch on one page, "Features". Each is now on the page it belongs to. Held here against the server's own catalogue:
-// no switch without a place, every place draws its switches (wide screen, phone, a project's Code page), one that isn't finished shows only while it is on,
+// no switch without a place, every place draws its switches (wide screen, phone), one that isn't finished shows only while it is on,
 // opening a page changes nothing, and the old addresses and the search lead to the new places. jsdom through Vite SSR, made-up answers.
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -56,7 +56,7 @@ test('every place in Settings really draws its switches, on a wide screen and on
   const { FEATURE_HOMES } = await lib();
   const { resolveSettingsRoute } = await server.ssrLoadModule('/src/v2/lib/settings-search.ts');
   const at = (pages) => Object.keys(FEATURE_HOMES).filter((id) => pages.includes(FEATURE_HOMES[id].place)).sort();
-  const places = [...new Set(Object.values(FEATURE_HOMES).map((h) => h.place))].filter((p) => p !== 'Code');
+  const places = [...new Set(Object.values(FEATURE_HOMES).map((h) => h.place))];
   const seen = [];
   for (const place of places) {
     const st = world(answer(true));
@@ -68,7 +68,7 @@ test('every place in Settings really draws its switches, on a wide screen and on
       seen.push(...drawn(d));
     });
   }
-  assert.deepEqual(seen.sort(), CATALOG.map((f) => f.id).filter((id) => FEATURE_HOMES[id].place !== 'Code').sort(), 'each of them once');
+  assert.deepEqual(seen.sort(), CATALOG.map((f) => f.id).sort(), 'each of them once');
 
   for (const group of new Set(places.map((p) => resolveSettingsRoute(slugOf(p), true).groupId))) {
     const here = places.filter((p) => resolveSettingsRoute(slugOf(p), true).groupId === group);
@@ -84,27 +84,15 @@ test('every place in Settings really draws its switches, on a wide screen and on
   }
 });
 
-test('the switches of code tasks are on the Code page: only while they are on, for an administrator only', async () => {
+test('the Code page holds no switch of the server: they stand with Code in Settings, and nobody asks for them there', async () => {
   const { FEATURE_HOMES } = await lib();
-  const code = Object.keys(FEATURE_HOMES).filter((id) => FEATURE_HOMES[id].place === 'Code').sort();
-  assert.ok(code.length > 0 && !code.includes('codeHarness'), 'Code mode itself is not on the page it opens');
-  for (const [role, on, shows] of [['admin', true, code], ['admin', false, []], ['member', true, []]]) {
-    const st = world(answer(on));
-    const c = codeServer({ tasks: [] });
-    await openCode(server, { role, flags: { codeHarness: true }, routes: (rel, method, body, requests, w) => (rel.startsWith('/api/admin/features') ? st.handler(rel, method, body) : c.routes(rel, method, body, requests, w)) }, async (d) => {
-      await d.settle(200);
-      const line = role === 'admin' ? d.q('[data-choice="server"]') : null;
-      assert.equal(!!line, shows.length > 0, 'a line of its own among the choices, while there is one to show');
-      if (line) { await d.click(line); await d.settle(60); }
-      assert.deepEqual(drawn(d), shows, `${role}, ${on ? 'on' : 'off'}`);
-      if (role === 'member') { assert.deepEqual(d.requests.filter((r) => r.url.startsWith('/api/admin/')), []); return; }
-      if (!on) return;
-      await d.click(d.q('[data-feature-switch="codeMerge"]'));
-      await d.settle();
-      assert.equal(st.features.find((f) => f.name === 'codeMerge').enabled, false);
-      assert.equal(d.q('[data-feature-switch="codeMerge"]').getAttribute('aria-checked'), 'false', 'it stays until the page is left');
-    });
-  }
+  for (const id of ['codeHarness', 'codeMerge', 'codePipeline', 'plannerReview', 'constrainedPlanDecoding', 'executorGuard']) assert.equal(FEATURE_HOMES[id].place, 'Agent', id);
+  const c = codeServer({ tasks: [] });
+  await openCode(server, { flags: { codeHarness: true }, routes: c.routes }, async (d) => {
+    await d.open('may');
+    assert.deepEqual(drawn(d), []);
+    assert.deepEqual(d.requests.filter((r) => r.url.startsWith('/api/admin/')), []);
+  });
 });
 
 test('off: a finished switch is there to switch on, an unfinished one is not; one fixed by the set-up is never shown', async () => {
@@ -120,7 +108,7 @@ test('off: a finished switch is there to switch on, an unfinished one is not; on
 test('what the set-up holds on about your data or sign-in is said without a switch; off, or about something else, it is not', async () => {
   const { fixedFor } = await lib();
   const on = answer(true).map((f) => ({ ...f, locked: true }));
-  const said = [...new Set(on.map((f) => f.name))].filter((name) => ['Assistant', 'Engine', 'Privacy', 'Memory', 'Providers', 'Devices', 'Agent', 'Code', 'Backups'].some((p) => fixedFor(p, on).some((f) => f.name === name)));
+  const said = [...new Set(on.map((f) => f.name))].filter((name) => ['Assistant', 'Engine', 'Privacy', 'Memory', 'Providers', 'Devices', 'Agent', 'Backups'].some((p) => fixedFor(p, on).some((f) => f.name === name)));
   assert.deepEqual(said.sort(), ['chatgptOAuth', 'diaryMcpWrite', 'nativeClientAuth', 'offsiteBackup', 'provenancePolicy', 'routingModes']);
   assert.deepEqual(fixedFor('Privacy', on.map((f) => ({ ...f, enabled: false }))), []);
   assert.deepEqual(fixedFor('Privacy', on.map((f) => ({ ...f, locked: false }))), [], 'one that can be changed has its switch');
@@ -266,7 +254,7 @@ test('opening a search hit on a switch goes right to the switches of that page, 
 
 test('the search finds every switch on screen by its name, at its new place; a member does not', async () => {
   const { FEATURE_HOMES } = await lib();
-  const find = [...CATALOG.filter((f) => FEATURE_HOMES[f.id].place !== 'Code').map((f) => [f.id, FEATURE_HOMES[f.id].place]), ['features', 'Assistant']];
+  const find = [...CATALOG.map((f) => [f.id, FEATURE_HOMES[f.id].place]), ['features', 'Assistant']];
   await withDom(server, { role: 'admin', hash: '#/settings/about', handler: world(answer(true)).handler }, async (d) => {
     await settings(d);
     const { switchName } = await d.ssr('/src/v2/data/server-switches.ts');

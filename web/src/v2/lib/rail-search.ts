@@ -1,4 +1,5 @@
 import type { Project } from '../../shared/types';
+import { searchText } from '../../shared/sidebar-search';
 import { LEGACY_ASSISTANTS_SEARCH_WORD } from '../../shared/legacy-assistant-names';
 import { SETTINGS_PAGES } from './entry-routes';
 import { searchSettings } from './settings-search';
@@ -43,16 +44,16 @@ export function destinationHits(query: string, visible: readonly Place[], pages:
   return [...places, ...settings].slice(0, MAX_DESTINATIONS);
 }
 
-/** Files in the person's own projects whose name holds the text (archived projects are left out). */
-export function fileHits(projects: readonly Pick<Project, 'id' | 'name' | 'files' | 'archived'>[], query: string): FileHit[] {
-  const q = query.trim().toLowerCase();
+/** Files in the person's own projects whose name holds the text (archived projects are left out), at most `max`. */
+export function fileHits(projects: readonly Pick<Project, 'id' | 'name' | 'files' | 'archived'>[], query: string, max: number = MAX_FILES): FileHit[] {
+  const q = searchText(query.trim());
   if (q.length < 2) return [];
   const out: FileHit[] = [];
   for (const p of projects) {
     if (p.archived) continue;
     for (const f of p.files ?? []) {
-      if (f && typeof f.name === 'string' && f.name.toLowerCase().includes(q)) out.push({ projectId: p.id, projectName: p.name, file: f.name });
-      if (out.length >= MAX_FILES) return out;
+      if (f && typeof f.name === 'string' && searchText(f.name).includes(q)) out.push({ projectId: p.id, projectName: p.name, file: f.name });
+      if (out.length >= max) return out;
     }
   }
   return out;

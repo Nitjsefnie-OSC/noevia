@@ -719,6 +719,10 @@ setup ct1; run env DRY=1 bash "$K/switch.sh" NOEVIA_FEATURE_CLI_TURNS 1 -
 check "CLI turns: switch.sh refuses turns while sign-in is off" '[ $rc != 0 ] && grep -qF "NOEVIA_FEATURE_CLI_TURNS>NOEVIA_FEATURE_CLI_SIGN_IN" <<<"$out"'
 setup ct2; printf 'NOEVIA_FEATURE_CLI_SIGN_IN=1\n' >>"$A/config/.env"; run env DRY=1 bash "$K/switch.sh" NOEVIA_FEATURE_CLI_TURNS 1 -
 check "CLI turns: switch.sh may plan turns when sign-in is on (DRY, nothing committed)" '[ $rc = 0 ] && grep -qF "NOEVIA_FEATURE_CLI_TURNS=1" <<<"$out"'
+# Earlier messages for a sign-in: never on without turns.
+check "Sign-in history: one front row and one config.rs code row" '[ "$(grep -cxF "NOEVIA_FEATURE_SIGN_IN_HISTORY ^1\$ front" "$kit/web-switches.txt")" = 1 ] && [ "$(grep -c "^NOEVIA_FEATURE_SIGN_IN_HISTORY " "$kit/switch-code.txt")" = 1 ]'
+setup sh1; run env DRY=1 bash "$K/switch.sh" NOEVIA_FEATURE_SIGN_IN_HISTORY 1 -
+check "Sign-in history: switch.sh refuses it while turns are off" '[ $rc != 0 ] && grep -qF "NOEVIA_FEATURE_SIGN_IN_HISTORY>NOEVIA_FEATURE_CLI_TURNS" <<<"$out"'
 for k in NOEVIA_RUST_BROWSER; do
   check "held: $k is a row in held-switches.txt (until its reviewer clears it)" 'grep -qx "'$k'" "$kit/held-switches.txt"'
   setup e2h; run env DRY=1 bash "$K/switch.sh" "$k" 1 -

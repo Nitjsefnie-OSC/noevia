@@ -38,6 +38,9 @@ export const canSignOut = (p: CliProvider) =>
   p.installed &&
   (p.state === 'signed_in' || p.state === 'needs_attention' || (p.state === 'unknown' && p.checkedAt != null));
 
+/** No account behind it yet: nothing to switch on or off, and no plan of this sign-in to measure. `unknown` is not that (Gemini's program often cannot say). */
+export const beforeSignIn = (p: Pick<CliProvider, 'state'>) => p.state === 'signed_out' || p.state === 'not_installed';
+
 /** "9:05" for the time left before a sign-in times out. */
 export function formatTimeLeft(ms: number): string {
   const s = Math.max(0, Math.ceil(ms / 1000));

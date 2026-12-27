@@ -34,6 +34,19 @@ fn world(native: bool) -> World {
 }
 
 fn world_with(native: bool, dav: server_account::DavEnv) -> World {
+    world_with_origin(native, dav, ORIGIN)
+}
+
+fn world_with_origin(native: bool, dav: server_account::DavEnv, origin: &str) -> World {
+    world_with_origins(native, dav, origin, vec![])
+}
+
+fn world_with_origins(
+    native: bool,
+    dav: server_account::DavEnv,
+    origin: &str,
+    additional_origins: Vec<String>,
+) -> World {
     let dir = tempfile::tempdir().unwrap();
     let node = Connection::open(server_store::db_path(dir.path())).unwrap();
     node.execute_batch(SCHEMA).unwrap();
@@ -50,16 +63,17 @@ fn world_with(native: bool, dav: server_account::DavEnv) -> World {
     let switch = RustAuth::owned();
     let writer = Arc::new(Writer::open(dir.path(), switch).unwrap());
     let auth = Arc::new(Authenticator::new(AuthConfig {
-        public_origin: ORIGIN.into(),
-        additional_origins: vec![],
+        public_origin: origin.into(),
+        additional_origins,
         legacy_token: String::new(),
         legacy_compat: false,
         trust_proxy: true,
         native_client_auth_env: Some(native),
         origin_from_settings: true,
+        old_cookie_names: true,
     }));
     let settings = Settings {
-        public_origin: ORIGIN.into(),
+        public_origin: origin.into(),
         webauthn_rp_id: String::new(),
         trust_proxy: true,
         data_dir: dir.path().to_path_buf(),
@@ -72,7 +86,7 @@ fn world_with(native: bool, dav: server_account::DavEnv) -> World {
         source_fingerprint, startup, BootFacts, BrowserFact, Cancellation, ContextSource, Control,
         Controller, FeatureRuntime, Registration, Snapshot,
     };
-    let mut env = [None; 27];
+    let mut env = [None; 26];
     let native_index = server_features::Feature::ALL
         .iter()
         .position(|f| *f == server_features::Feature::NativeClientAuth)
@@ -172,6 +186,9 @@ fn call(
             csrf: b.csrf.clone(),
             sec_fetch_site: b.fetch_site.clone(),
             method: method.into(),
+            sec_fetch_mode: None,
+            sec_fetch_dest: None,
+            x_forwarded_proto: None,
         },
         user_agent: "synthetic-test".into(),
         content_type: "application/json".into(),
@@ -212,13 +229,222 @@ fn setup(w: &World, b: &mut Browser) -> String {
     assert_eq!(v["user"]["role"], "admin");
     assert_eq!(v["user"]["onboarded"], false);
     assert_eq!(v["user"]["diaryEnabled"], true);
-    assert_eq!(r.cookies.len(), 2);
+    assert_eq!(r.cookies.len(), 4);
     assert!(
-        r.cookies[0].ends_with("Max-Age=2592000; Secure"),
+        r.cookies[0].starts_with("__Host-noevia_session=")
+            && r.cookies[0].ends_with("Max-Age=2592000; Secure"),
         "{}",
         r.cookies[0]
     );
+    assert!(
+        r.cookies[1].starts_with("__Host-noevia_csrf=")
+            && r.cookies[1].ends_with("Max-Age=2592000; Secure"),
+        "{}",
+        r.cookies[1]
+    );
+    assert!(
+        r.cookies[2].starts_with("cowork_session=")
+            && r.cookies[2].ends_with("Max-Age=2592000; Secure"),
+        "{}",
+        r.cookies[2]
+    );
+    assert!(
+        r.cookies[3].starts_with("cowork_csrf=")
+            && r.cookies[3].ends_with("Max-Age=2592000; Secure"),
+        "{}",
+        r.cookies[3]
+    );
     v["user"]["id"].as_str().unwrap().to_string()
+}
+
+#[test]
+fn plain_http_keeps_old_names_and_https_logout_clears_both() {
+    let w = world(false);
+    let mut owner = Browser::new("192.0.2.1");
+    let _uid = setup(&w, &mut owner);
+    let (los, _, lor) = call(&w, &mut owner, "POST", "/api/auth/logout", "", T0);
+    assert_eq!(los, 200);
+    assert_eq!(lor.cookies.len(), 4, "{:?}", lor.cookies);
+    for name in [
+        "__Host-noevia_session=;",
+        "__Host-noevia_csrf=;",
+        "cowork_session=;",
+        "cowork_csrf=;",
+    ] {
+        assert!(
+            lor.cookies
+                .iter()
+                .any(|c| c.starts_with(name) && c.contains("Max-Age=0") && c.ends_with("; Secure")),
+            "logout must clear {name}: {:?}",
+            lor.cookies
+        );
+    }
+
+    let w_http = world_with_origin(false, server_account::DavEnv::default(), "http://127.0.0.1:8021");
+    let mut http_browser = Browser::new("192.0.2.2");
+    let http_body = format!(
+        r#"{{"setupCode":"{SETUP_CODE}","publicOrigin":"http://127.0.0.1:8021","username":"HttpOwner","password":"{PASSWORD}","diaryEnabled":false}}"#
+    );
+    let http_req = Request {
+        method: "POST".into(),
+        path: "/api/setup/complete".into(),
+        creds: Creds {
+            method: "POST".into(),
+            origin: Some("http://127.0.0.1:8021".into()),
+            sec_fetch_site: Some("same-origin".into()),
+            cookie: None,
+            csrf: None,
+            authorization: None,
+            sec_fetch_mode: None,
+            sec_fetch_dest: None,
+            x_forwarded_proto: None,
+        },
+        user_agent: "Browser/1.0".into(),
+        content_type: "application/json".into(),
+        client_ip: "192.0.2.2".into(),
+        body: server_account::Body {
+            bytes: http_body.into_bytes(),
+            over: false,
+        },
+    };
+    let Outcome::Reply(hr) = w_http.acct.handle(&http_req, T0) else {
+        panic!("expected reply");
+    };
+    assert_eq!(hr.status, 201, "{}", hr.body);
+    assert_eq!(hr.cookies.len(), 2, "{:?}", hr.cookies);
+    assert!(hr.cookies[0].starts_with("cowork_session=") && !hr.cookies[0].contains("Secure"));
+    assert!(hr.cookies[1].starts_with("cowork_csrf=") && !hr.cookies[1].contains("Secure"));
+    for c in &hr.cookies {
+        let kv = c.split(';').next().unwrap();
+        let (k, v) = kv.split_once('=').unwrap();
+        match k {
+            "cowork_session" => http_browser.session = Some(v.to_string()),
+            "cowork_csrf" => http_browser.csrf = Some(v.to_string()),
+            _ => panic!("unexpected plain-http cookie {k}"),
+        }
+    }
+    let (hs, _, _) = call(&w_http, &mut http_browser, "GET", "/api/auth/session", "", T0);
+    assert_eq!(hs, 200);
+}
+
+#[test]
+fn multi_address_https_main_with_http_secondary_and_previous_origins() {
+    let prev_http = "http://192.0.2.11:8021";
+    let addl_http = "http://192.0.2.10:8021";
+    let w = world_with_origins(
+        false,
+        server_account::DavEnv::default(),
+        ORIGIN,
+        vec![addl_http.into()],
+    );
+    w.node
+        .execute(
+            "INSERT INTO settings VALUES('previous_origins', ?1)",
+            [format!(r#"["{prev_http}"]"#)],
+        )
+        .unwrap();
+    let mut owner = Browser::new("192.0.2.1");
+    let _uid = setup(&w, &mut owner);
+
+    // Helper: sign in, load, write, sign out against a given trusted origin.
+    let call_origin = |origin: &str,
+                       session: Option<&str>,
+                       csrf: Option<&str>,
+                       method: &str,
+                       path: &str,
+                       body: &str,
+                       want_secure: bool| {
+        let mut cookie_parts = Vec::new();
+        if let Some(s) = session {
+            if want_secure {
+                cookie_parts.push(format!("__Host-noevia_session={s}"));
+            }
+            cookie_parts.push(format!("cowork_session={s}"));
+        }
+        if let Some(c) = csrf {
+            if want_secure {
+                cookie_parts.push(format!("__Host-noevia_csrf={c}"));
+            }
+            cookie_parts.push(format!("cowork_csrf={c}"));
+        }
+        let req = Request {
+            method: method.into(),
+            path: path.into(),
+            creds: Creds {
+                method: method.into(),
+                origin: Some(origin.into()),
+                sec_fetch_site: Some("same-origin".into()),
+                cookie: (!cookie_parts.is_empty()).then(|| cookie_parts.join("; ")),
+                csrf: csrf.map(str::to_owned),
+                authorization: None,
+                sec_fetch_mode: None,
+                sec_fetch_dest: None,
+                x_forwarded_proto: None,
+            },
+            user_agent: "synthetic-test".into(),
+            content_type: "application/json".into(),
+            client_ip: "192.0.2.1".into(),
+            body: Body {
+                bytes: body.as_bytes().to_vec(),
+                over: false,
+            },
+        };
+        let Outcome::Reply(reply) = w.acct.handle(&req, T0 + 10) else {
+            panic!("expected reply for {origin} {method} {path}");
+        };
+        reply
+    };
+
+    for (addr, want_secure) in [(ORIGIN, true), (addl_http, false), (prev_http, false)] {
+        let login = call_origin(
+            addr,
+            None,
+            None,
+            "POST",
+            "/api/auth/login/password",
+            &format!(r#"{{"username":"Owner","password":"{PASSWORD}"}}"#),
+            want_secure,
+        );
+        assert_eq!(login.status, 200, "{addr}: {}", login.body);
+        if want_secure {
+            assert_eq!(login.cookies.len(), 4, "{addr}: {:?}", login.cookies);
+            assert!(login.cookies.iter().all(|c| c.ends_with("; Secure")));
+        } else {
+            assert_eq!(login.cookies.len(), 2, "{addr}: {:?}", login.cookies);
+            assert!(login.cookies.iter().all(|c| !c.starts_with("__Host-") && !c.contains("Secure")));
+        }
+        let mut sess = None;
+        let mut csrf = None;
+        for c in &login.cookies {
+            let (k, v) = c.split(';').next().unwrap().split_once('=').unwrap();
+            if k == "cowork_session" {
+                sess = Some(v.to_string());
+            } else if k == "cowork_csrf" {
+                csrf = Some(v.to_string());
+            }
+        }
+        let load = call_origin(addr, sess.as_deref(), csrf.as_deref(), "GET", "/api/auth/session", "", want_secure);
+        assert_eq!(load.status, 200, "{addr} load");
+        let write = call_origin(
+            addr,
+            sess.as_deref(),
+            csrf.as_deref(),
+            "PATCH",
+            "/api/profile",
+            r#"{"displayName":"QA Updated"}"#,
+            want_secure,
+        );
+        assert_eq!(write.status, 200, "{addr} write: {}", write.body);
+        let logout = call_origin(addr, sess.as_deref(), csrf.as_deref(), "POST", "/api/auth/logout", "", want_secure);
+        assert_eq!(logout.status, 200, "{addr} logout");
+        if want_secure {
+            assert_eq!(logout.cookies.len(), 4, "{addr} logout: {:?}", logout.cookies);
+            assert!(logout.cookies.iter().all(|c| c.ends_with("; Secure")));
+        } else {
+            assert_eq!(logout.cookies.len(), 2, "{addr} logout: {:?}", logout.cookies);
+            assert!(logout.cookies.iter().all(|c| !c.starts_with("__Host-") && !c.contains("Secure")));
+        }
+    }
 }
 
 #[test]
@@ -1754,6 +1980,9 @@ fn cookie_writes_without_an_origin_need_a_same_origin_fetch_site() {
             csrf: evil.csrf.take(),
             sec_fetch_site: evil.fetch_site.take(),
             method: "PATCH".into(),
+            sec_fetch_mode: None,
+            sec_fetch_dest: None,
+            x_forwarded_proto: None,
         },
         user_agent: "synthetic-test".into(),
         content_type: "application/json".into(),
@@ -1847,6 +2076,9 @@ fn a_cookie_and_a_device_token_together_are_refused() {
             csrf: None,
             sec_fetch_site: None,
             method: "GET".into(),
+            sec_fetch_mode: None,
+            sec_fetch_dest: None,
+            x_forwarded_proto: None,
         },
         user_agent: String::new(),
         content_type: String::new(),
@@ -2189,6 +2421,9 @@ fn a_device_token_is_refused_on_sharing_and_writes_nothing() {
                 csrf: None,
                 sec_fetch_site: None,
                 method: method.into(),
+                sec_fetch_mode: None,
+                sec_fetch_dest: None,
+                x_forwarded_proto: None,
             },
             user_agent: "synthetic-test".into(),
             content_type: "application/json".into(),
@@ -2267,6 +2502,9 @@ fn framing_preferences_real_device_token_reads_writes_and_respects_disablement()
             csrf: None,
             sec_fetch_site: None,
             method: method.into(),
+            sec_fetch_mode: None,
+            sec_fetch_dest: None,
+            x_forwarded_proto: None,
         },
         user_agent: "Synthetic client".into(),
         content_type: "application/json".into(),
@@ -2636,6 +2874,9 @@ fn signing_out_the_other_devices_has_the_same_gate_as_ending_one() {
             csrf: None,
             sec_fetch_site: None,
             method: "GET".into(),
+            sec_fetch_mode: None,
+            sec_fetch_dest: None,
+            x_forwarded_proto: None,
         },
         user_agent: "synthetic-test".into(),
         content_type: String::new(),
@@ -2682,6 +2923,9 @@ fn two_devices_signing_out_the_others_at_once_leave_one_signed_in() {
             csrf: Some(format!("csrf-{i}")),
             sec_fetch_site: None,
             method: "DELETE".into(),
+            sec_fetch_mode: None,
+            sec_fetch_dest: None,
+            x_forwarded_proto: None,
         },
         user_agent: "synthetic-test".into(),
         content_type: String::new(),

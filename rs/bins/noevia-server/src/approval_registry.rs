@@ -688,7 +688,8 @@ impl Registry {
 
     /// Keeps what the open question's card shows (#2936, #2490), for its owner's other or reloaded tab: the
     /// fields [`CARD_FIELDS`] of the turn's `tool_pending` event, the text ones capped at [`MAX_CARD_TEXT`]
-    /// bytes each. False when there is no such open question of `user`'s, or the card is too large.
+    /// bytes each. False when there is no such open question of `user`'s, or the card is too large, or it
+    /// has one already: what a person may be reading is never exchanged under the same question.
     pub fn show(&self, user: &str, id: &str, event: &Value) -> bool {
         let Value::Object(fields) = event else {
             return false;
@@ -710,7 +711,12 @@ impl Registry {
             return false;
         };
         match s.pending.get_mut(id) {
-            Some(p) if p.user == user && p.sender.is_some() && p.expires > Instant::now() => {
+            Some(p)
+                if p.user == user
+                    && p.sender.is_some()
+                    && p.expires > Instant::now()
+                    && p.card.is_none() =>
+            {
                 p.card = Some(Value::Object(card));
                 true
             }
@@ -1296,6 +1302,15 @@ mod tests {
         );
         let big = json!({"id": "w1", "args": "x".repeat(MAX_CARD_TEXT + 1)});
         assert!(!r.show(OWNER, "w1", &big), "too large to keep");
+        let other = json!({"id": "w1", "name": "project_write_file", "target": "other.md"});
+        assert!(
+            !r.show(OWNER, "w1", &other),
+            "a second card for one question"
+        );
+        let kept = r.open_in(OWNER, "c1").unwrap();
+        let kept = kept.first().and_then(|q| q.card.clone()).unwrap();
+        let target = kept.get("target").and_then(Value::as_str);
+        assert_eq!(target, Some("qa.md"), "the first one stays");
         let waiter = {
             let r = Arc::clone(&r);
             tokio::spawn(async move { r.wait(OWNER, "w1").await })

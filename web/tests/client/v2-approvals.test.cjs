@@ -61,6 +61,20 @@ test('after a reload the waiting question shows again and can be approved; the f
   });
 });
 
+test('other words under the same question (another try of the same call): the page shows the new ones, never the old ones with an Allow that works', async () => {
+  const w = world();
+  await withDom(server, { hash: '#/chat/c1', handler: w.handler }, async (d) => {
+    await chatScreen(d);
+    await d.settle(150);
+    const card = () => d.q('[data-approval="open"]').textContent;
+    const [first] = w.state.pending; const args = '{"path":"other.md","content":"something else"}';
+    assert.ok(!card().includes('something else'));
+    w.state.pending = [{ ...first, card: { ...first.card, args } }];
+    await d.act(async () => { await new Promise((r) => setTimeout(r, 4300)); });
+    assert.match(card(), /something else/);
+  });
+});
+
 test('a question whose content the server did not keep shows only the plain "waiting elsewhere" line', async () => {
   const { handler } = world({ pending: [{ id: 'ap9', kind: 'route' }] });
   await withDom(server, { hash: '#/chat/c1', handler }, async (d) => {
@@ -171,7 +185,7 @@ test('#2968: a reply that ended on its card says why in words; a card nobody ans
       await chatScreen(d);
       await d.waitFor(() => d.q('[data-paused]'), { what: 'the note' });
       assert.equal(d.q('[data-paused]').textContent, note);
-      const row = d.q('[data-role="assistant"] li').textContent;
+      const row = d.q('[data-role="assistant"] li[data-step-call]').textContent;
       assert.ok(row.includes(word) && !row.includes(never), row);
       assert.doesNotMatch(d.text(), /interrupted/i);
     });

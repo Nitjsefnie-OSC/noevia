@@ -1,16 +1,18 @@
 #!/usr/bin/env node
 // Playwright verification, BEFORE/AFTER benchmark, and 6-viewport polish capture for #4201:
-// Sidebar All chats list virtualization on a synthetic 1,300-chat account.
+// Sidebar All chats list virtualization on a synthetic 1,300-chat account (QA_CHATS sets another number, e.g. 5000 for #4710).
 'use strict';
 const path = require('node:path');
 const fs = require('node:fs');
-const net = require('node:net');
 const { spawn } = require('node:child_process');
+const { takePort } = require('./ports.cjs');
 
 const ROOT = path.join(__dirname, '..');
 const DIST = path.resolve(process.env.QA_DIST || path.join(ROOT, 'dist'));
 const SHOTS = process.env.QA_SHOTS || process.env.QA_OUT || '';
+const RECENT = Number(process.env.QA_CHATS || 1300) - 5;
 const ALLOW_BEFORE = process.env.QA_ALLOW_BEFORE === '1';
+const { mergeSaved } = require('../tests/client/chat-list-stub.cjs');
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 
 let failed = 0;
@@ -19,18 +21,9 @@ const check = (ok, msg) => {
   console.log(`${ok ? 'PASS' : 'FAIL'}: ${msg}`);
 };
 
-const freePort = () =>
-  new Promise((res, rej) => {
-    const s = net.createServer();
-    s.once('error', rej);
-    s.listen(0, '127.0.0.1', () => {
-      const { port } = s.address();
-      s.close(() => res(port));
-    });
-  });
 
 async function startStub() {
-  const port = await freePort();
+  const port = takePort();
   const base = `http://127.0.0.1:${port}`;
   const child = spawn(process.execPath, [path.join(__dirname, 'v2-stub-server.cjs'), String(port)], {
     env: { ...process.env, QA_DIST: DIST },
@@ -71,7 +64,7 @@ function buildSyntheticWorkspace() {
       messages: [{ role: 'user', content: `Synthetic pinned message ${num}` }],
     });
   }
-  for (let i = 1; i <= 1295; i++) {
+  for (let i = 1; i <= RECENT; i++) {
     const num = String(i).padStart(4, '0');
     chats.push({
       id: `syn-${num}`,
@@ -119,8 +112,8 @@ async function installSyntheticRoutes(ctx, state) {
       let body = {};
       try { body = route.request().postDataJSON() || {}; } catch { /* ignore */ }
       if (Array.isArray(body.chats)) {
-        ws.freeChats = body.chats;
-        ws.chats = body.chats;
+        ws.freeChats = mergeSaved(ws.freeChats, body.chats);
+        ws.chats = ws.freeChats;
       }
       await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true }) });
       return;
@@ -341,7 +334,7 @@ const VIEWPORTS = [
           check(m.mountedLinks <= 80 && m.mountedLinks >= 10, `1280x720-dark: mountedLinks virtualized (${m.mountedLinks})`);
           check(m.mountedLinksMidScroll <= 80 && m.mountedLinksMidScroll >= 10, `1280x720-dark: mid-scroll mountedLinks virtualized (${m.mountedLinksMidScroll})`);
           check(m.sectionDomNodes < 900, `1280x720-dark: sectionDomNodes bounded (${m.sectionDomNodes})`);
-          check(m.hasRoleList && m.firstSetSize === '1295' && m.firstPos === '1', `1280x720-dark: screen-reader semantics (role=list, setsize=${m.firstSetSize}, pos=${m.firstPos})`);
+          check(m.hasRoleList && m.firstSetSize === String(RECENT) && m.firstPos === '1', `1280x720-dark: screen-reader semantics (role=list, setsize=${m.firstSetSize}, pos=${m.firstPos})`);
           check(Number(m.midPos) > 100, `1280x720-dark: mid-scroll posinset advances (${m.midPos})`);
 
           // 1. Keyboard navigation: focus first recent row, press ArrowDown 5 times, End, Home.
@@ -360,7 +353,7 @@ const VIEWPORTS = [
             id: document.activeElement?.closest('[data-chat-row]')?.getAttribute('data-chat-row') || '',
             pos: document.activeElement?.closest('[role="listitem"]')?.getAttribute('aria-posinset') || '',
           }));
-          check(afterEnd.id === 'syn-1295' && afterEnd.pos === '1295', `keyboard End reaches syn-1295 pos 1295 (got ${JSON.stringify(afterEnd)})`);
+          check(afterEnd.id === `syn-${RECENT}` && afterEnd.pos === String(RECENT), `keyboard End reaches syn-${RECENT} (got ${JSON.stringify(afterEnd)})`);
 
           await p.keyboard.press('Home');
           await p.waitForTimeout(180);

@@ -350,7 +350,7 @@ test('sent messages show their files as chips; the chat screen wires attach, dro
     assert.equal(q('[aria-label="Files attached to this message"] button'), null, 'a sent message has no remove buttons');
   });
   const chat = fs.readFileSync(path.join(ROOT, 'src/v2/surfaces/Chat.tsx'), 'utf8');
-  assert.match(chat, /useChatAttachments\(chatId, attachProject, refresh\)/);
+  assert.match(chat, /useChatAttachments\(chatId, attachProject, refresh, undefined, \{ userId: user\.id, unsent: /);
   assert.equal((chat.match(/attachments=\{attachments\}/g) || []).length, 2, 'both composers (home and open chat) attach');
   assert.match(chat, /<AttachmentChips names=\{m\.files \?\? \[\]\}/);
   assert.match(chat, /\{\.\.\.\(missing \? \{\} : drop\.dropProps\)\}/);

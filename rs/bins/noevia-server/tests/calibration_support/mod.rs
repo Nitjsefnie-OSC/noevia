@@ -125,6 +125,8 @@ pub struct Engine {
     pub refuse: Mutex<Option<(u16, String, String)>>,
     /// `GET /props` answers this late (ms).
     pub props_delay_ms: AtomicU64,
+    /// The gate grants the maintenance hold this late (ms).
+    pub grant_delay_ms: AtomicU64,
     /// `GET /models?reload=1` answers this late (ms).
     pub reload_delay_ms: AtomicU64,
     /// Optional event hold, consumed by one reload; all other fixture users are unchanged.
@@ -205,6 +207,10 @@ pub async fn engine(ini: PathBuf) -> Arc<Engine> {
                             code,
                             json!({"error": {"type": "gate_error", "code": kind, "message": message, "retryable": false}}),
                         );
+                    }
+                    let delay = e.grant_delay_ms.load(Ordering::Acquire);
+                    if delay > 0 {
+                        tokio::time::sleep(Duration::from_millis(delay)).await;
                     }
                     reply(
                         201,

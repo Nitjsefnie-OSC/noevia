@@ -4,6 +4,7 @@
 // request open until the page goes (where it shows as ERR_ABORTED although the server finished).
 // R4-2: a chat unarchived from the archived list comes back to the main list, scrolled to and marked.
 // jsdom through Vite SSR with a fetch stub (not a real browser).
+const { mergeSaved } = require('./chat-list-stub.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { startServer, withDom, json } = require('./v2-dom-harness.cjs');
@@ -24,7 +25,7 @@ function world({ deleteGate } = {}) {
   w.handler = async (rel, method, body) => {
     if (rel === '/api/features') return { flags: {} };
     if (rel === '/api/workspace') return { projects: [], freeChats: w.freeChats };
-    if (rel === '/api/freechats' && method === 'POST') { w.freeChats = body.chats; return { ok: true }; }
+    if (rel === '/api/freechats' && method === 'POST') { w.freeChats = mergeSaved(w.freeChats, body.chats); return { ok: true }; }
     const del = rel.match(/^\/api\/freechats\/([^/]+)$/);
     if (del && method === 'DELETE') {
       w.deletes.push(del[1]);
@@ -68,6 +69,20 @@ test('R4-1: deleting the open chat keeps it open until the DELETE settles, then 
     release();
     await d.waitFor(() => d.w.location.hash === '#/chat', { what: 'the move to a new chat after the DELETE' });
     await d.waitFor(() => !d.q('button[aria-label="Harbour notes actions"]'), { what: 'the row to go' });
+  });
+});
+
+test('#4710: changing one chat sends that chat only, and the others stay listed', async () => {
+  const w = world();
+  await withDom(server, { hash: '#/chat', handler: w.handler }, async (d) => {
+    await rail(d);
+    await menu(d, 'Harbour notes', 'Pin');
+    const saves = () => d.requests.filter((r) => r.url === '/api/freechats' && r.method === 'POST');
+    await d.waitFor(() => saves().length === 1, { what: 'the save' });
+    assert.deepEqual(saves()[0].body.chats.map((c) => [c.id, c.pinned]), [['c1', true]]);
+    await d.settle(80);
+    assert.ok(d.q('button[aria-label="Garden plan actions"]'), 'the other chat is still there');
+    assert.equal(w.freeChats.length, 3);
   });
 });
 

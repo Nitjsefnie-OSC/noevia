@@ -5,8 +5,7 @@ use js_json::JValue;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
-// Per chat (meta and history together). Sized for the export route (#1315), whose whole payload
-// is bounded at 64 MiB and whose history files are read up to 12 MiB each (#1824, #1830).
+// Per [`render`] call, and per message in the export, which renders one message at a time ([`message`]).
 pub const MAX_INPUT_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_NODES: usize = 1_000_000;
 pub const MAX_DEPTH: usize = 32;
@@ -29,11 +28,22 @@ pub enum Error {
     UnsupportedInput,
 }
 
+/// The text of one message in the export ([`message`]).
+pub const MAX_MESSAGE_BYTES: usize = 20 * 1024 * 1024;
+
 struct Budget {
     nodes: usize,
     bytes: usize,
+    most_bytes: usize,
 }
 impl Budget {
+    fn of(most_bytes: usize) -> Self {
+        Budget {
+            nodes: 2,
+            bytes: 0,
+            most_bytes,
+        }
+    }
     fn nodes(&mut self, n: usize) -> Result<(), Error> {
         self.nodes = self.nodes.checked_add(n).ok_or(Error::Limit)?;
         if self.nodes > MAX_NODES {
@@ -43,7 +53,7 @@ impl Budget {
     }
     fn bytes(&mut self, n: usize) -> Result<(), Error> {
         self.bytes = self.bytes.checked_add(n).ok_or(Error::Limit)?;
-        if self.bytes > MAX_INPUT_BYTES {
+        if self.bytes > self.most_bytes {
             return Err(Error::Limit);
         }
         Ok(())
@@ -230,14 +240,32 @@ fn iso(v: &JValue) -> Result<[u8; 24], Error> {
 /// fields/roles, is preflight-bounded before any formatting. See README for date refusals.
 /// This is the workspace export's admission; the single-chat download uses [`render_as_node`].
 pub fn render(chat: &JValue, history: &JValue) -> Result<String, Error> {
-    let mut budget = Budget { nodes: 2, bytes: 0 };
+    let mut budget = Budget::of(MAX_INPUT_BYTES);
     preflight(chat, 0, &mut budget)?;
     preflight(history, 0, &mut budget)?;
-    write(chat, history, |v| {
-        std::str::from_utf8(&iso(v)?)
-            .map(str::to_owned)
-            .map_err(|_| Error::UnsupportedDate)
-    })
+    write(chat, history, admitted_date)
+}
+
+fn admitted_date(v: &JValue) -> Result<String, Error> {
+    std::str::from_utf8(&iso(v)?)
+        .map(str::to_owned)
+        .map_err(|_| Error::UnsupportedDate)
+}
+
+/// The start of [`render`]'s text, before the first message.
+pub fn head(chat: &JValue) -> Result<String, Error> {
+    preflight(chat, 0, &mut Budget::of(MAX_INPUT_BYTES))?;
+    let mut out = Buffer::new();
+    write_head(chat, admitted_date, &mut out)?;
+    Ok(out.0)
+}
+
+/// What [`render`] writes for one message of a history, within the same bounds but [`MAX_MESSAGE_BYTES`].
+pub fn message(message: &JValue) -> Result<String, Error> {
+    preflight(message, 1, &mut Budget::of(MAX_MESSAGE_BYTES))?;
+    let mut out = Buffer::new();
+    write_message(message, &mut out, &mut Buffer::new())?;
+    Ok(out.0)
 }
 
 /// Core's `chatMarkdown` for a parsed chat and history, as the single-chat download answers it:
@@ -1098,15 +1126,33 @@ fn write(
     history: &JValue,
     date: impl Fn(&JValue) -> Result<String, Error>,
 ) -> Result<String, Error> {
+    let mut out = Buffer::new();
+    let mut scratch = Buffer::new();
+    write_head(chat, date, &mut out)?;
+    match history {
+        JValue::Arr(items) => {
+            for message in items {
+                write_message(message, &mut out, &mut scratch)?;
+            }
+        }
+        JValue::Str(_) => {} // String's iterable characters never have user/assistant role.
+        _ => return Err(Error::Type),
+    }
+    Ok(out.0)
+}
+
+fn write_head(
+    chat: &JValue,
+    date: impl Fn(&JValue) -> Result<String, Error>,
+    out: &mut Buffer,
+) -> Result<(), Error> {
     if chat.is_nullish() {
         return Err(Error::Type);
     }
-    let mut out = Buffer::new();
-    let mut scratch = Buffer::new();
     out.push("# ")?;
     let title = chat.get("title");
     if title.truthy() {
-        coerce(title, &mut out)?;
+        coerce(title, out)?;
     } else {
         out.push("Untitled chat")?;
     }
@@ -1117,88 +1163,91 @@ fn write(
         out.push(&date(updated)?)?;
         out.push("_\n")?;
     }
-    let messages = match history {
-        JValue::Arr(items) => Some(items),
-        JValue::Str(_) => None, // String's iterable characters never have user/assistant role.
-        _ => return Err(Error::Type),
+    Ok(())
+}
+
+fn write_message(message: &JValue, out: &mut Buffer, scratch: &mut Buffer) -> Result<(), Error> {
+    if message.is_nullish() {
+        return Err(Error::Type);
+    }
+    let role = message.get("role").as_str();
+    if role != Some("user") && role != Some("assistant") {
+        return Ok(());
+    }
+    out.push(if role == Some("user") {
+        "\n## You\n\n"
+    } else {
+        "\n## Assistant\n\n"
+    })?;
+    scratch.clear();
+    let content = message.get("content");
+    if content.truthy() {
+        coerce(content, scratch)?;
+    }
+    let sanitized = if role == Some("assistant") {
+        sanitize_assistant_tool_markup(&scratch.0)?
+    } else {
+        Cow::Borrowed(scratch.0.as_str())
     };
-    if let Some(messages) = messages {
-        for message in messages {
-            if message.is_nullish() {
-                return Err(Error::Type);
-            }
-            let role = message.get("role").as_str();
-            if role != Some("user") && role != Some("assistant") {
+    let trimmed = sanitized.trim_matches(is_space);
+    // sbstndalton/noevia#2116: an assistant turn with a non-empty `failure` string is a reply that failed, not an
+    // answer. core's chatMarkdown (chat-export.cjs) says the same words.
+    let failed = role == Some("assistant")
+        && message
+            .get("failure")
+            .as_str()
+            .is_some_and(|f| !f.trim_matches(is_space).is_empty());
+    if failed {
+        if trimmed.is_empty() {
+            out.push("_(The reply failed; no answer was written.)_")?;
+        } else {
+            out.push(trimmed)?;
+            out.push("\n\n_(The reply failed before it finished.)_")?;
+        }
+    } else if role == Some("assistant") && message.get("stopped") == &JValue::Bool(true) {
+        // sbstndalton/noevia#4714: a reply that Stop cut off says so too.
+        if trimmed.is_empty() {
+            out.push("_(The reply was stopped; no answer was written.)_")?;
+        } else {
+            out.push(trimmed)?;
+            out.push("\n\n_(The reply was stopped before it finished.)_")?;
+        }
+    } else {
+        out.push(if trimmed.is_empty() {
+            "_(no text)_"
+        } else {
+            trimmed
+        })?;
+    }
+    out.push("\n")?;
+    let tools = message.get("toolCalls");
+    if tools.truthy() {
+        let JValue::Arr(items) = tools else {
+            return Err(Error::Type);
+        };
+        scratch.clear();
+        let mut any = false;
+        for tool in items {
+            if !tool.truthy() {
                 continue;
             }
-            out.push(if role == Some("user") {
-                "\n## You\n\n"
-            } else {
-                "\n## Assistant\n\n"
-            })?;
-            scratch.clear();
-            let content = message.get("content");
-            if content.truthy() {
-                coerce(content, &mut scratch)?;
+            let name = tool.get("name");
+            if !name.truthy() {
+                continue;
             }
-            let sanitized = if role == Some("assistant") {
-                sanitize_assistant_tool_markup(&scratch.0)?
-            } else {
-                Cow::Borrowed(scratch.0.as_str())
-            };
-            let trimmed = sanitized.trim_matches(is_space);
-            // sbstndalton/noevia#2116: an assistant turn with a non-empty `failure` string is a reply that failed, not an
-            // answer. core's chatMarkdown (chat-export.cjs) says the same words.
-            let failed = role == Some("assistant")
-                && message
-                    .get("failure")
-                    .as_str()
-                    .is_some_and(|f| !f.trim_matches(is_space).is_empty());
-            if failed {
-                if trimmed.is_empty() {
-                    out.push("_(The reply failed; no answer was written.)_")?;
-                } else {
-                    out.push(trimmed)?;
-                    out.push("\n\n_(The reply failed before it finished.)_")?;
-                }
-            } else {
-                out.push(if trimmed.is_empty() {
-                    "_(no text)_"
-                } else {
-                    trimmed
-                })?;
+            if any {
+                scratch.push(", ")?;
             }
-            out.push("\n")?;
-            let tools = message.get("toolCalls");
-            if tools.truthy() {
-                let JValue::Arr(items) = tools else {
-                    return Err(Error::Type);
-                };
-                scratch.clear();
-                let mut any = false;
-                for tool in items {
-                    if !tool.truthy() {
-                        continue;
-                    }
-                    let name = tool.get("name");
-                    if !name.truthy() {
-                        continue;
-                    }
-                    if any {
-                        scratch.push(", ")?;
-                    }
-                    coerce(name, &mut scratch)?;
-                    any = true;
-                }
-                if any {
-                    out.push("\n_Tools used: ")?;
-                    out.push(&scratch.0)?;
-                    out.push("_\n")?;
-                }
-            }
+            coerce(name, scratch)?;
+            any = true;
+        }
+        if any {
+            out.push("\n_Tools used: ")?;
+            out.push(&scratch.0)?;
+            out.push("_\n")?;
         }
     }
-    Ok(out.0)
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1280,6 +1329,7 @@ mod tests {
         let mut budget = Budget {
             nodes: usize::MAX,
             bytes: usize::MAX,
+            most_bytes: MAX_INPUT_BYTES,
         };
         assert_eq!(budget.nodes(1), Err(Error::Limit));
         assert_eq!(budget.bytes(1), Err(Error::Limit));

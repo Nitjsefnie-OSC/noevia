@@ -73,9 +73,8 @@ export const verdictLine = (verdict: 'approve' | 'request_changes' | undefined, 
 
 export const isPipelineCard = (a: Pick<CodeApproval, 'audit' | 'evidence' | 'verdict'>): boolean => !!(a.audit || a.evidence || a.verdict);
 
-/** The accept button's words: merging into the base branch, or accepting without a merge. */
+/** The button's words: merging into the base branch, or a yes that the server only notes down. Only a merge brings the work into the folder, so only there it is "accept". */
 export function acceptLabel(a: CodeApproval): string {
-  if (!isPipelineCard(a)) return t('projects.accept.plain');
   return a.merge ? t('projects.accept.merge', { into: a.merge.into }) : t('projects.accept.noMerge');
 }
 

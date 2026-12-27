@@ -361,7 +361,7 @@ fn the_planner_preparation_answers_as_core_recorded_it() {
         let service_logs = logs.clone();
         let hold = (sc.get("holdClaim").as_bool() == Some(true)).then(|| Arc::new(Hold::default()));
         let service = Service::new(Options {
-        turn_times: None,
+            turn_times: None,
             repos: vec![Repo {
                 id: "qa-repo".into(),
                 path: "/qa/repos/qa-repo".into(),
@@ -546,6 +546,7 @@ fn the_planner_preparation_answers_as_core_recorded_it() {
         assert_eq!(answers.len(), want.len(), "{name}");
         for t in &tasks {
             let got = journal(&dir, t).map_or(JValue::Null, JValue::Arr);
+            let got = crate::added::without_added(&got);
             assert_eq!(
                 text(&got),
                 text(sc.get("journals").get(t)),
@@ -646,4 +647,118 @@ fn a_start_that_panics_fails_its_job_and_leaves_nothing_live() {
         std::thread::sleep(Duration::from_millis(10));
     }
     assert!(ended(&dir, &next));
+}
+
+/// Counts its leases that are out.
+struct Counted(Arc<AtomicUsize>);
+
+struct Out(Arc<AtomicUsize>);
+
+impl code_harness::executor::Holding for Out {}
+
+impl Drop for Out {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+impl Inference for Counted {
+    fn enter(&self) -> Result<Lease, Fail> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Ok(Box::new(Out(self.0.clone())))
+    }
+    fn paused(&self) -> bool {
+        false
+    }
+}
+
+/// Not Node's: the plan and the finished change wait as long as it takes, and hold no lease.
+#[test]
+fn a_planned_task_waits_for_its_answers_without_a_limit_and_without_a_lease() {
+    let fixture = wtf16::parse(&std::fs::read_to_string(FIXTURE).unwrap()).unwrap();
+    let base = tempfile::tempdir().unwrap();
+    let dir = base.path().join("tenant");
+    std::fs::create_dir_all(&dir).unwrap();
+    let dir = dir.to_str().unwrap().to_string();
+    let held = Arc::new(AtomicUsize::new(0));
+    let service = Service::new(Options {
+        turn_times: None,
+        repos: vec![Repo {
+            id: "qa-repo".into(),
+            path: "/qa/repos/qa-repo".into(),
+        }],
+        harnesses: default_harnesses(Some("opencode"), Some("0.0.0-qa")),
+        sandboxed: true,
+        transport: None,
+        tree_root: None,
+        harness_user: None,
+        egress: None,
+        engine: Arc::new(code_harness::executor::Engine::default),
+        inference: Some(Arc::new(Counted(held.clone()))),
+        guard: Arc::new(|| false),
+        log: Arc::new(|_| {}),
+        now: Arc::new(|| 5000.0),
+        timeout: Duration::from_millis(50),
+        base_path: None,
+        base_lang: None,
+        new_id: Arc::new(server_projects::source_jobs::new_id),
+        epoch: "qa-epoch".into(),
+        pipeline: Some(Arc::new(QaSetup {
+            enabled: true,
+            create: true,
+            hold: None,
+            panics: Arc::new(AtomicBool::new(false)),
+            standins: fixture.get("standins").clone(),
+            logs: Arc::default(),
+        })),
+    });
+    let record = JValue::obj([("id", s("qa-project"))]);
+    let project = Project {
+        id: "qa-project",
+        record: &record,
+    };
+    let body = wtf16::parse(
+        r#"{"repository":"qa-repo","prompt":"QA: plan it.","promptPreparation":"planner","approvePlan":true}"#,
+    )
+    .unwrap();
+    let started = service
+        .start(
+            &dir,
+            Some("qa-user"),
+            &project,
+            &|| Ok(Resolved::default()),
+            &body,
+        )
+        .unwrap();
+    let task = started.get("taskId").as_str().unwrap().to_string();
+    for action in ["approve_plan", "review_change"] {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let card = loop {
+            let facts = service.facts(&dir).unwrap();
+            let card = facts.get("approvals").get(&task).clone();
+            if card.get("action").as_str() == Some(action) {
+                break card;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "no {action}: {:?}",
+                journal(&dir, &task)
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        std::thread::sleep(Duration::from_millis(400));
+        assert!(!ended(&dir, &task), "{action} still waits");
+        assert_eq!(held.load(Ordering::SeqCst), 0, "{action} holds no lease");
+        let id = card.get("id").as_str().unwrap();
+        service
+            .decide(&dir, "qa-project", &task, "approve", id)
+            .unwrap();
+    }
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !ended(&dir, &task) {
+        assert!(Instant::now() < deadline, "never ended");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let end = journal(&dir, &task).unwrap().pop().unwrap();
+    assert_eq!(end.get("type").as_str(), Some("job.completed"), "{end:?}");
 }

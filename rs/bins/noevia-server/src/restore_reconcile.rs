@@ -684,6 +684,8 @@ mod tests {
                 "running"
             );
         }
+        // Unlocked, not only closed: another test may be starting a program just now (noevia#4754).
+        rustix::fs::flock(&lock_file, rustix::fs::FlockOperation::Unlock).unwrap();
         drop(lock_file);
 
         // 4. Holding agents-handoff.lock also causes try_reconcile_store to skip.
@@ -713,6 +715,8 @@ mod tests {
                 "running"
             );
         }
+        // Unlocked, not only closed: another test may be starting a program just now (noevia#4754).
+        rustix::fs::flock(&handoff_file, rustix::fs::FlockOperation::Unlock).unwrap();
         drop(handoff_file);
 
         // 5. Symlinked agents.db is ignored without following the link.

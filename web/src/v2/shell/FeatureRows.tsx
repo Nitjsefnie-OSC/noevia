@@ -2,7 +2,7 @@ import { useRef } from 'react';
 import { Button } from '../components/ui/button';
 import { Switch } from '../components/ui/switch';
 import { useSession } from '../data/session';
-import { switchName, worded, type ServerSwitches } from '../data/server-switches';
+import { switchName, switchWhy, type ServerSwitches } from '../data/server-switches';
 import { FEATURE_HOMES, featureHome, fixedFor, switchSection, switchesFor, type FeaturePlace } from '../lib/feature-places';
 import { useUnfinishedSetting } from '../lib/unfinished';
 import { SettingCard, SettingRow } from './settings-ui';
@@ -19,14 +19,13 @@ export function FeatureRows({ place, from }: { place: FeaturePlace; from: Server
   const shown = switchesFor(place, from.list, kept.current);
   const held = fixedFor(place, from.list);
   if (shown.length === 0 && held.length === 0) return null;
-  // Some names end in "(Code mode)", for a list of everything; on the Code page that says nothing.
-  const nameOf = (f: (typeof shown)[number]) => (place === 'Code' ? switchName(f).replace(/\s*\([^)]*\)$/, '') : switchName(f));
+  const nameOf = (f: (typeof shown)[number]) => switchName(f);
   const problem = from.problem && shown.some((f) => f.name === from.problem?.name) ? from.problem.text : '';
   return (
     <div data-feature-rows={place} data-settings-section={switchSection(place)}>
       <SettingCard title={t('settings.everyone')}>
         {shown.map((f) => {
-          const why = f.unavailable ? worded(f.unavailableId === 'decisionSetup' ? 'features.unavailable.decisionSetupModels' : `features.unavailable.${f.unavailableId}`, f.unavailable) : '';
+          const why = switchWhy(f);
           // One plain sentence for the switches this build knows; the server's own words for a newer one.
           const says = Object.hasOwn(FEATURE_HOMES, f.name) ? t(`settings.switch.${f.name}` as V2Key) : f.description;
           // An unfinished one that was just switched off is here only until the page is left: said while it can still be switched on again.

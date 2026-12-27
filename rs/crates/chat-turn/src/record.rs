@@ -42,6 +42,10 @@
 //!   gave about the reply, and the seconds to its first word (`telemetry` or `usage` `timeToFirstToken`),
 //!   as the web client saves them, so a reload or a second tab shows both. Node's recorder never wrote
 //!   either. A reply that kept nothing (the Stopped placeholder) has no `warning`.
+//! - **`model` and the rest of `stats`** (sbstndalton/noevia#4713): a kept turn's reply is read back from this
+//!   entry, so it holds what the page showed when the reply finished: the model's name (`Auto (<route>) · <model>`,
+//!   as the page writes it), the `usage` event's own `elapsedMs`, `mtpRate` (the share of drafted tokens that were
+//!   accepted), `contextUsed` and `contextSize`. A meta event that names no model keeps Node's bare route.
 //! - **Sparse tool indexes cost nothing.** Node's tool list is a JS array: an `index` near 2^32
 //!   makes its `filter`/`findIndex` walk billions of holes (the turn hangs; the recording keeps
 //!   indexes small for that reason). Here the slots are a map; indexes past the last array index
@@ -203,6 +207,27 @@ impl Paused {
     }
 }
 
+/// The speed-up and context figures of a `usage` event, as the page works them out (reply-stats.ts
+/// `replyExtrasFromUsage`). Only what the engine reported.
+fn shown_figures(ev: &JValue) -> Vec<(String, JValue)> {
+    let count = |key: &str| {
+        let n = ev.get(key).as_num()?;
+        (n >= 0.0 && n.fract() == 0.0 && n <= 9_007_199_254_740_991.0).then_some(n)
+    };
+    let mut out = Vec::new();
+    if let (Some(drafted), Some(accepted)) = (count("drafted"), count("accepted")) {
+        if drafted > 0.0 && accepted <= drafted {
+            out.push(("mtpRate".to_owned(), JValue::Num(accepted / drafted)));
+        }
+    }
+    for key in ["contextUsed", "contextSize"] {
+        if let Some(n) = count(key).filter(|n| key == "contextUsed" || *n > 0.0) {
+            out.push((key.to_owned(), JValue::Num(n)));
+        }
+    }
+    out
+}
+
 /// Follows one reply's stream events and builds the transcript entry the client would have saved
 /// (`createTurnRecord`).
 pub struct TurnRecord {
@@ -267,6 +292,20 @@ impl TurnRecord {
     /// A record whose clock stands still at `now_ms` (every `elapsedMs` is then 0).
     pub fn at(now_ms: i64) -> Self {
         Self::new(move || now_ms)
+    }
+
+    /// A record whose clock began at `started_at`, when the request arrived: the same moment the time to the first
+    /// word counts from.
+    pub fn since(started_at: i64, clock: impl FnMut() -> i64 + Send + 'static) -> Self {
+        TurnRecord {
+            started_at,
+            ..Self::new(clock)
+        }
+    }
+
+    /// How long the turn has taken so far, in ms.
+    pub fn elapsed_ms(&mut self) -> i64 {
+        (self.clock)().saturating_sub(self.started_at).max(0)
     }
 
     /// Takes one event the turn sent (as `js_json::wtf16::parse` reads it). Anything that is not
@@ -335,8 +374,13 @@ impl TurnRecord {
                         }
                     }
                 }
-                let elapsed = now.saturating_sub(self.started_at).max(0);
-                stats.push(("elapsedMs".into(), elapsed.into()));
+                // The time the page was told, so that both show the same.
+                let elapsed = match ev.get("elapsedMs") {
+                    JValue::Num(n) if n.is_finite() && *n >= 0.0 => JValue::Num(*n),
+                    _ => now.saturating_sub(self.started_at).max(0).into(),
+                };
+                stats.push(("elapsedMs".into(), elapsed));
+                stats.extend(shown_figures(ev));
                 self.stats = Some(JValue::Obj(stats));
             }
             "error" => {
@@ -398,11 +442,22 @@ impl TurnRecord {
             let Ok(route) = to_js_string(route) else {
                 return;
             };
-            let mut model = "Assistant · Auto (".to_owned();
+            let named = text_of(ev, "model");
+            let mut model = if named.is_empty() {
+                "Assistant · Auto (".to_owned()
+            } else {
+                "Auto (".to_owned()
+            };
             concat(&mut model, &route);
             model.push(')');
+            if !named.is_empty() {
+                model.push_str(" · ");
+                concat(&mut model, named);
+            }
             self.model = Some(model);
             self.routing_decision = ev.get("routingDecision").clone();
+        } else if !text_of(ev, "model").is_empty() {
+            self.model = Some(text_of(ev, "model").to_owned());
         }
         let routing = ev.get("routing");
         if !routing.is_object() {
@@ -1027,6 +1082,42 @@ mod tests {
         )));
         r.observe(&ev(r#"{"type":"delta","text":"answer"}"#));
         r
+    }
+
+    /// noevia#4713: a finished reply read back from the server's copy shows what it showed live.
+    #[test]
+    fn what_was_shown_is_what_is_kept() {
+        let mut r = TurnRecord::since(1_000, || 9_200);
+        assert_eq!(r.elapsed_ms(), 8_200);
+        for e in [
+            r#"{"type":"meta","model":"qa-model","route":"fast","routingDecision":{}}"#,
+            r#"{"type":"delta","text":"answer"}"#,
+            r#"{"type":"usage","completionTokens":171,"tokensPerSecond":123.6,"timeToFirstToken":3.52,"drafted":200,"accepted":198,"contextUsed":900,"contextSize":32768,"elapsedMs":8150}"#,
+        ] {
+            r.observe(&ev(e));
+        }
+        let entry = r.assistant_entry().unwrap();
+        assert_eq!(entry.get("model").as_str(), Some("Auto (fast) · qa-model"));
+        assert_eq!(
+            wtf16::stringify(entry.get("stats")).unwrap(),
+            r#"{"completionTokens":171,"tokensPerSecond":123.6,"elapsedMs":8150,"mtpRate":0.99,"contextUsed":900,"contextSize":32768,"firstTokenSeconds":3.52}"#
+        );
+    }
+
+    #[test]
+    fn a_picked_model_is_named_and_unreported_figures_are_left_out() {
+        let mut r = TurnRecord::since(1_000, || 9_200);
+        r.observe(&ev(r#"{"type":"meta","model":"qa-model"}"#));
+        r.observe(&ev(r#"{"type":"delta","text":"answer"}"#));
+        r.observe(&ev(
+            r#"{"type":"usage","drafted":0,"accepted":0,"contextUsed":null,"contextSize":0}"#,
+        ));
+        let entry = r.assistant_entry().unwrap();
+        assert_eq!(entry.get("model").as_str(), Some("qa-model"));
+        assert_eq!(
+            wtf16::stringify(entry.get("stats")).unwrap(),
+            r#"{"elapsedMs":8200}"#
+        );
     }
 
     #[test]

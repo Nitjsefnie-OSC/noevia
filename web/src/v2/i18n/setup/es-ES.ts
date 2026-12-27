@@ -32,7 +32,7 @@ export const ES_ES_SETUP: Record<SetupKey, string> = {
   "setup.account.intro": "Esta primera cuenta es la del administrador: se ocupa del servidor y puede invitar a otras personas.",
   "setup.account.code": "Código de configuración de un solo uso",
   "setup.account.codeHint": "Se imprimió una vez en el registro del servidor la primera vez que arrancó. Quien instaló Noevia puede mostrártelo (en el registro del contenedor web).",
-  "setup.account.origin": "Dirección web de este Noevia",
+  "setup.account.origin": "Dirección web de esta app Noevia",
   "setup.account.originHint": "La dirección que tú y otras personas escribirán para abrirlo.",
   "setup.account.usernameHint": "Lo que escribes para iniciar sesión.",
   "setup.account.name": "Tu nombre (opcional)",

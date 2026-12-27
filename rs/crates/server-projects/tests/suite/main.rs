@@ -1,6 +1,7 @@
 //! Grouped integration test binary for server-projects to reduce link overhead.
 
 mod chat_context_differential;
+mod chat_lists_5000;
 mod chats_differential;
 mod free_chats_differential;
 mod legacy_claim;

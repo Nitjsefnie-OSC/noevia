@@ -31,6 +31,7 @@
 .code-problem { margin: 0; color: var(--danger); font-size: 14px; line-height: 21px; overflow-wrap: anywhere }
 .code-fold > div { display: flex; flex-direction: column; gap: var(--sp-2); padding-block: var(--sp-1) var(--sp-2) }
 .code-fold ul { margin: 0; padding-inline-start: var(--sp-4); list-style: disc }
+.code-lies { margin: 0; color: var(--text) }
 .code-about { display: flex; flex-direction: column; gap: var(--sp-2); color: var(--text-muted) }
 .code-column > .code-end-mark { margin-top: calc(-1 * var(--sp-5)) }
 .code-paper .code-head { margin-bottom: var(--sp-5) }
@@ -49,8 +50,7 @@
 .code-foot dl { max-width: 60ch }
 
 .code-note { display: flex; flex-direction: column; align-items: center; gap: var(--sp-3); padding: var(--sp-9) var(--sp-4); color: var(--text-muted); text-align: center }
-/* Before a task only what belongs over the box, and right over it. */
-[data-code-page="new"] .code-column { justify-content: flex-end; min-height: 100% }
+[data-code-page="new"] .code-column { min-height: 100% }
 
 .code-act { display: flex; flex-direction: column; gap: var(--sp-2) }
 .code-act .composer textarea { font-size: 16px }
@@ -58,47 +58,41 @@
 .code-box-note[data-warn] { color: var(--danger) }
 :is(.code-box-note, .code-box-busy) :is(a, button) { color: var(--text); text-decoration: underline; text-underline-offset: 3px }
 .code-box-busy { display: flex; flex-wrap: wrap; align-items: center; column-gap: var(--sp-2); margin: 0 0 var(--sp-1); padding-inline: var(--sp-2); color: var(--text-subtle); font-size: 14px; line-height: 21px }
-.code-pick, .code-word { color: var(--text-muted); font-size: 14px }
-.code-pick { position: relative; display: inline-flex; align-items: center; min-width: 0; height: var(--control-sm) }
-.code-pick select { width: 100%; min-width: 0; height: 100%; padding-inline: var(--sp-2) 20px; border-radius: var(--radius-md); background: transparent; color: inherit; font-size: 14px; text-overflow: ellipsis; appearance: none; cursor: pointer }
-.code-pick option { background: var(--elevated); color: var(--text) }
-.code-pick > svg { position: absolute; inset-inline-end: 4px; width: 13px; height: 13px; pointer-events: none }
-.code-pick select:disabled { cursor: default; opacity: 1 }
-.code-word { flex: none; height: var(--control-sm); padding-inline: var(--sp-2); border-radius: var(--radius-md) }
-.code-word[aria-expanded="true"] { color: var(--text) }
-/* A way out to the network is never cut short, and neither is the project's name for it: on a phone the name has a line of its own, and the word stands beside Send. */
-.code-word[data-out] { flex: 0 1 auto; min-width: 0; height: auto; min-height: var(--control-sm); color: var(--text); line-height: 1.25; text-align: start; white-space: normal; overflow-wrap: anywhere }
-[data-shell="phone"] .comp-row:has(> .code-word[data-out]) { flex-wrap: wrap }
-[data-shell="phone"] .code-pick:has(+ .code-word[data-out]) { flex: 0 1 auto; max-width: 100% }
-:is(.code-pick select, .code-word):focus-visible { outline: 2px solid var(--accent); outline-offset: -2px }
-@media (hover: hover) and (pointer: fine) { :is(.code-word, .code-stop, .code-pick:has(select:enabled)):hover { color: var(--text) } }
-[data-shell="phone"] :is(.code-pick, .code-word) { height: var(--tap) }
-[data-shell="phone"] .code-word { font-size: 16px }
-[data-shell="phone"] .code-word[data-out] { flex: 1 1 calc(100% - var(--tap) - var(--sp-4)); height: auto; min-height: var(--tap) }
+/* A choice in the box: a word and a small arrow. What is behind it opens as a sheet or a menu (ChoiceSheet.tsx). */
+.code-word { display: inline-flex; flex: 0 1 auto; align-items: center; gap: var(--sp-1); min-width: 0; min-height: var(--control-sm); padding-inline: var(--sp-2); border-radius: var(--radius-md); color: var(--text-muted); font-size: 14px; line-height: 1.25; text-align: start }
+.code-word > span { min-width: 0; overflow-wrap: anywhere }
+.code-word > svg { flex: none; width: 14px; height: 14px }
+.code-word[aria-expanded="true"], .code-word[data-out] { color: var(--text) }
+.code-word:focus-visible, .code-where:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px }
+@media (hover: hover) and (pointer: fine) { :is(.code-word, .code-stop, .code-where):hover { color: var(--text) } }
+[data-shell="phone"] .code-word { min-height: var(--tap); font-size: 15px }
+/* Send keeps its corner. A long folder name gives way first; what the task may do is always read whole. */
+.comp-row > .send { flex: none }
+.comp-row > [data-code-folder-choice] { min-width: 64px }
+.comp-row > [data-code-folder-choice] + [data-code-may] { flex-shrink: 0; max-width: calc(100% - 64px - var(--tap) - 4 * var(--sp-2)) }
+.comp-row > [data-code-folder-choice] > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 
-/* One line per choice, in the look of the list: name left, what it is now right. */
-.code-choices, .code-choice-open { display: flex; flex-direction: column; min-width: 0 }
-.code-bottom .code-choices { max-height: max(148px, calc(100dvh - 330px)); overflow: hidden auto; overscroll-behavior: contain; margin-inline: calc(-1 * var(--sp-2)) }
-.code-choices h2 { margin: 0 0 var(--sp-1); color: var(--text-subtle); font-size: 13px; font-weight: 400 }
-.code-choices button:not([data-feature-switch]) { display: flex; flex: none; align-items: center; gap: var(--sp-4); width: 100%; min-height: 40px; padding-inline: var(--sp-2); border-radius: var(--radius-lg); color: var(--text); font-size: 15px; text-align: start }
-.code-choices button > span:first-of-type { flex: 1 0 auto; max-width: 70%; min-width: 0; overflow-wrap: anywhere }
-.code-choices button > span + span { flex: 0 1 auto; min-width: 0; margin-inline-start: auto; overflow: hidden; color: var(--text-subtle); font-size: 13px; text-overflow: ellipsis; white-space: nowrap }
-.code-choices [data-may="network"] > span:first-of-type { flex-shrink: 1 }
-.code-choices [data-may="network"] > span + span { text-align: end; white-space: normal }
-.code-choices button[role="switch"][aria-checked="true"] > span + span, .code-choices button > svg { color: var(--text-muted) }
-.code-choices button > svg { flex: none; width: 18px; height: 18px }
-.code-choices button:disabled { cursor: default }
-.code-choices button:disabled > span:first-of-type { color: var(--text-subtle) }
-.code-choices button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px }
-.code-choices button[data-choice-back] { gap: var(--sp-2); color: var(--text-subtle); font-size: 13px }
-.code-choices button[data-choice-back] > svg { width: 16px; height: 16px; color: inherit }
-.code-choices .code-choice-open > input { margin: var(--sp-1) var(--sp-2) var(--sp-2); width: auto }
-.code-column > .code-choices { margin-inline: calc(-1 * var(--sp-2)) }
-.code-column > .code-choices > h2 { padding-inline: var(--sp-2) }
-[data-shell="phone"] .code-choices button:not([data-feature-switch]) { min-height: 48px; font-size: 16px }
-@media (hover: hover) and (pointer: fine) { .code-choices button:not([data-feature-switch]):enabled:hover { background: var(--hover) } }
+/* The start: one question, the folder under it. */
+.code-start { display: flex; flex: 1; flex-direction: column; align-items: center; justify-content: center; gap: var(--sp-2); min-height: 180px; text-align: center }
+.code-start h1 { margin: 0; font-family: var(--title-font, var(--display-font)); font-size: 26px; font-weight: 600; line-height: 1.25; text-wrap: balance }
+.code-where { display: inline-flex; align-items: center; gap: var(--sp-2); max-width: 100%; min-height: 44px; padding-inline: var(--sp-3); border-radius: var(--radius-lg); color: var(--text-muted); font-size: 16px }
+.code-where > span { min-width: 0; overflow-wrap: anywhere }
+.code-where > svg { flex: none; width: 17px; height: 17px }
+.code-under { max-width: 100%; min-height: 44px; padding-inline: var(--sp-3); border-radius: var(--radius-md); color: var(--text-subtle); font-size: 13px; overflow-wrap: anywhere }
+.code-under:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px }
+@media (hover: hover) and (pointer: fine) { .code-under:enabled:hover { color: var(--text) } }
+.code-box-old { min-width: 0; margin: 0 }
+.code-box-old > button { display: block; max-width: 100%; min-height: 32px; overflow: hidden; color: var(--text-muted); font-size: 14px; text-align: start; text-decoration: underline; text-overflow: ellipsis; text-underline-offset: 3px; white-space: nowrap }
+.code-where[data-empty] { color: var(--text); text-decoration: underline; text-underline-offset: 4px }
+.code-in { display: flex; align-items: center; gap: var(--sp-2) }
+.code-in > svg { flex: none; width: 15px; height: 15px }
+.code-older { display: flex; flex-direction: column }
+.code-older h2 { margin: 0 0 var(--sp-1); color: var(--text-subtle); font-size: 13px; font-weight: 400 }
+.code-older button { display: flex; align-items: center; gap: var(--sp-4); min-height: 44px; text-align: start }
+.code-older button > span:first-child { flex: 1; min-width: 0; overflow-wrap: anywhere }
+.code-older button > span + span { color: var(--text-subtle); font-size: 13px }
 @media (pointer: coarse) {
   .code-foot > details > summary, .code-did > button, .code-file { min-height: 44px }
-  :is(.code-box-note, .code-box-busy) button { min-height: 44px }
+  :is(.code-box-note, .code-box-busy, .code-box-old) button { min-height: 44px }
   :is(.code-box-note, .code-box-busy) button { margin-block: -12px }
 }

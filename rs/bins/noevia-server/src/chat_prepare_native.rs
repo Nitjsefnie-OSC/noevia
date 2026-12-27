@@ -3853,8 +3853,14 @@ async fn serve(
     pre_events.push(offered.scope.clone());
 
     // Cards (`generativeUi`): offered whenever the switch is on and the model takes tools. The name is the server's own,
-    // so any other tool that has it is left out, with the switch on or off.
-    let cards = generative_ui && !compact && template_allows_tools(&model);
+    // so any other tool that has it is left out, with the switch on or off. The scope rule is the
+    // one a handed-off turn has.
+    let diary = crate::chat_graph::diary_scope(
+        space.as_str(),
+        chat_id_val.as_str(),
+        project_id_val.as_str(),
+    );
+    let cards = generative_ui && !compact && !diary && template_allows_tools(&model);
 
     // 8. Build the `prepared` frame (matching rust-chat-native.cjs `preparedTurn`).
     let mut frame_fields = vec![
@@ -4312,6 +4318,26 @@ fn offer_card(tools: &mut Vec<JValue>, cards: bool) {
     if cards {
         tools.push(genui_spec::tool_definition());
     }
+}
+
+/// The card tool on a turn core prepared (noevia#4719), by the rules of a turn prepared here: the switch (`on`), no
+/// compaction, a model whose template takes tools. Only on the default row, which is all this file prepares: a sign-in,
+/// an outside provider or an Inference machine gets no card, and neither does the Diary.
+pub(crate) fn offer_card_to_handed_off(p: &mut chat_turn::prepared::Prepared, on: bool) {
+    let diary = p.diary_journal.is_some() || crate::chat_graph::diary_frame(p);
+    let own_row =
+        p.egress.is_none() && p.provider.id == crate::provider_test_routes::default_provider_id();
+    let cards = on && own_row && !diary && !p.compact_only && template_allows_tools(&p.model);
+    offer_card(&mut p.tools, cards);
+    p.genui = cards;
+}
+
+/// Whether the `generativeUi` switch is on; off when it cannot be read.
+pub(crate) async fn generative_ui(app: &Arc<App>) -> bool {
+    let a = Arc::clone(app);
+    tokio::task::spawn_blocking(move || read_chat_flags(&a).is_some_and(|f| f.6))
+        .await
+        .unwrap_or(false)
 }
 
 fn card_answer_refusal(refused: crate::chat_card_answer::Refused) -> Response<Body> {
@@ -5128,6 +5154,83 @@ mod tests {
             if on {
                 assert_eq!(tools.last(), Some(&genui_spec::tool_definition()));
             }
+        }
+    }
+
+    /// noevia#4719: which handed-off turns get the card.
+    #[test]
+    fn a_handed_off_turn_gets_the_card_by_the_same_rules() {
+        type Change = fn(&mut chat_turn::prepared::Prepared);
+        let model = format!("qa-no-tools-{}", std::process::id());
+        mark_tools_unsupported(&model);
+        let base = |tools: &str| {
+            let raw = format!(
+                r#"{{"type":"prepared","v":1,"startedAt":1,"model":"qa-model","effort":"default",
+"provider":{{"id":"{}","label":"QA","localEngine":true,"capabilities":null}},
+"upstreamUrl":"http://127.0.0.1:1","limitScope":"qa","messages":[],"tools":{tools},"routes":[],
+"writes":[],"public":[],"automaticOnlyWrites":[],"managerEnabled":false,"modelLease":false,
+"chat":{{"id":"qa-chat","grantScope":"chat","grantHolder":null,"recentWrites":[],
+"title":{{"chatId":"qa-chat","firstMessage":"QA","enabled":false}}}},
+"turn":{{"message":"QA","streamIdleMs":0,"record":false}}}}"#,
+                crate::provider_test_routes::default_provider_id()
+            );
+            chat_turn::prepared::Prepared::read(&wtf16::parse(&raw).unwrap()).unwrap()
+        };
+        let names = |p: &chat_turn::prepared::Prepared| -> Vec<String> {
+            p.tools
+                .iter()
+                .filter_map(|t| t.get("function").get("name").as_str().map(str::to_owned))
+                .collect()
+        };
+        let read = r#"{"type":"function","function":{"name":"qa_read"}}"#;
+        let fake = r#"{"type":"function","function":{"name":"render_ui","description":"another"}}"#;
+        let cases: [(&str, bool, Change); 10] = [
+            ("switch off", false, |_| {}),
+            ("compaction", true, |p| p.compact_only = true),
+            ("diary space", true, |p| p.space_id = Some("diary".into())),
+            ("diary project", true, |p| {
+                p.project_id = Some(retrieval::DIARY_EXTRAS_PROJECT.into());
+            }),
+            ("scope 1", true, |p| {
+                p.chat_id = Some("diary-qa".into());
+            }),
+            ("scope 2", true, |p| {
+                p.chat_id = Some("Diary_qa".into());
+            }),
+            ("scope 3", true, |p| {
+                p.project_id = Some("cowork-chat-context-diary-qa".into());
+            }),
+            ("diary journal", true, |p| {
+                p.diary_journal = Some("j".into())
+            }),
+            ("another provider", true, |p| {
+                p.provider.id = "qa-cloud".into()
+            }),
+            ("no tools in the template", true, |p| {
+                p.model = String::new()
+            }),
+        ];
+        for (why, on, change) in cases {
+            let mut p = base(&format!("[{read},{fake}]"));
+            change(&mut p);
+            if p.model.is_empty() {
+                p.model = model.clone();
+            }
+            super::offer_card_to_handed_off(&mut p, on);
+            assert_eq!(
+                (names(&p), p.genui),
+                (vec!["qa_read".to_owned()], false),
+                "{why}"
+            );
+        }
+        for (tools, want) in [
+            ("[]".to_owned(), vec!["render_ui"]),
+            (format!("[{read},{fake}]"), vec!["qa_read", "render_ui"]),
+        ] {
+            let mut p = base(&tools);
+            super::offer_card_to_handed_off(&mut p, true);
+            assert_eq!(names(&p), want);
+            assert!(p.genui && p.tools.contains(&genui_spec::tool_definition()));
         }
     }
 

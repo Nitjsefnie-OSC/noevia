@@ -3,6 +3,7 @@
 // opens Settings > Accounts & AI. Synthetic stub data only. Usage: npm run build && node qa/v2-models-page-l47.cjs
 "use strict";
 const path = require("node:path"), fs = require("node:fs"), { spawn } = require("node:child_process");
+const { takePort } = require('./ports.cjs');
 const ROOT = path.join(__dirname, ".."), DIST = process.env.QA_DIST || path.join(ROOT, "dist"), SHOTS = process.env.QA_SHOTS || "";
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || "playwright");
 const ORDER = ["roles", "models", "subscriptions", "keys", "machines", "advanced"];
@@ -10,7 +11,7 @@ let failed = 0;
 const check = (ok, label) => { console.log(`${ok ? "PASS" : "FAIL"}: ${label}`); if (!ok) failed++; };
 
 (async () => {
-  const port = 31964;
+  const port = takePort();
   const env = { ...process.env, QA_DIST: DIST, QA_AI_PANE: "1", QA_CLI_RUNNER: "1", QA_ROLES: "1" };
   const server = spawn(process.execPath, [path.join(__dirname, "v2-stub-server.cjs"), String(port)], { env, stdio: ["ignore", "ignore", "inherit"] });
   const base = `http://127.0.0.1:${port}`;

@@ -122,7 +122,7 @@ test('DiaryTaintStatus renders clean, cooldown, ready-to-clear, whole-account, c
   }, async (d) => {
     await mountDiaryLock(d);
     assert.ok(d.q('[data-diary-lock-state="clean"]'));
-    assert.match(d.w.document.body.textContent, /Per-token/);
+    assert.match(d.w.document.body.textContent, /only the key that read it, and its sessions/);
     assert.equal(d.qa('[data-diary-locked-badge]').length, 0);
   });
 
@@ -220,7 +220,7 @@ test('DiaryTaintStatus renders clean, cooldown, ready-to-clear, whole-account, c
     assert.equal(btn.disabled, false);
     await d.click(btn);
     await d.settle();
-    const confirmBtn = [...d.w.document.querySelectorAll('[role="alertdialog"] button')].find((b) => /Clear lock/i.test(b.textContent));
+    const confirmBtn = [...d.w.document.querySelectorAll('[role="alertdialog"] button')].find((b) => /Lift the lock/i.test(b.textContent));
     assert.ok(confirmBtn, 'confirm dialog button visible');
     await d.click(confirmBtn);
     await d.settle();

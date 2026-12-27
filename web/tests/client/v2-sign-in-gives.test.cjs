@@ -28,6 +28,7 @@ function world(st) {
     if (p === '/api/providers') return st.fail ? json({ error: 'boom' }, 500) : { providers: st.rows ?? LISTED };
     if (p === '/api/providers/status') return { providers: [{ id: 'prov-old', status: 'ready', checkedAt: 1, models: [], chatSource: 'provider:prov-old' }] };
     if (p === '/api/providers/drivers') return { drivers: [] };
+    if (p === '/api/cli-providers' && st.failAccounts) return json({ error: 'boom' }, 502);
     if (p === '/api/cli-providers') return { providers: st.accounts ?? [account('claude'), account('agy'), account('codex')] };
     if (p === '/api/code/harnesses') return { harnesses: st.harnesses ?? [] };
     if (p === '/api/routing-mode' && method === 'PUT') {
@@ -168,6 +169,19 @@ test('ChatGPT stands once in the picker; the old connection only where this proj
   });
 });
 
+test('with earlier messages switched on, an account whose models the server does not know says so and looks quieter; not where it lists none at all, and not while the switch is off', async () => {
+  const models = [{ id: 'm1', name: 'M 1' }];
+  const oneUnknown = [account('claude', { models }), account('codex', { models }), account('agy', { models: null })];
+  for (const [accounts, on, want] of [[oneUnknown, true, ['gemini-cli']], [oneUnknown, false, []], [[account('claude'), account('codex'), account('agy')], true, []]]) {
+    await withDom(server, { hash: '#/chat', handler: world({ accounts, flags: on ? { signInHistory: true } : {} }) }, async (d) => {
+      await picker(d, { chatModel: { choice: null, onChoose() {} } });
+      const quiet = d.qa('[data-subscription-row]').filter((r) => r.querySelector('[data-models-unknown]'));
+      assert.deepEqual(quiet.map((r) => r.getAttribute('data-subscription-row')), want);
+      for (const r of quiet) { assert.match(r.textContent, /Its models aren’t known yet/); assert.equal(r.disabled, false, 'it can still be picked'); }
+    });
+  }
+});
+
 test('a failed request is a failed request, with Try again, on the card and in the picker', async () => {
   const st = { fail: true };
   await withDom(server, { hash: '#/settings', handler: world(st) }, async (d) => {
@@ -184,6 +198,21 @@ test('a failed request is a failed request, with Try again, on the card and in t
     await d.click(d.q('[data-accounts-failed] button'));
     await d.waitFor(() => d.q('[data-subscription-row="claude-cli"]'), { what: 'the models after Try again' });
     assert.equal(d.q('[data-accounts-failed]'), null);
+  });
+});
+
+test('while nothing about the accounts could be read, the picker does not ask to sign in; once it could, it does for the one that is not', async () => {
+  const st = { fail: true, failAccounts: true, rows: [HOME, row('claude-cli'), row('codex-cli')], accounts: [account('claude'), account('codex'), account('agy', { state: 'signed_out' })] };
+  await withDom(server, { hash: '#/chat', handler: world(st) }, async (d) => {
+    await picker(d, { chatModel: { choice: null, onChoose() {} } });
+    assert.ok(d.q('[data-accounts-failed]'));
+    // Counted, not compared: a failure would print the whole element and run out of memory before it is named.
+    assert.equal(d.qa('[data-subscription-signin]').length, 0, 'nobody knows who is signed in');
+    st.fail = st.failAccounts = false;
+    await d.click(d.q('[data-accounts-failed] button'));
+    await d.waitFor(() => d.q('[data-subscription-signin]'), { what: 'the row for Gemini' });
+    assert.match(d.q('[data-subscription-signin]').textContent, /Gemini/);
+    assert.doesNotMatch(d.q('[data-subscription-signin]').textContent, /Claude|ChatGPT/);
   });
 });
 
@@ -223,7 +252,7 @@ test('old connection: names the projects, moves them on one press, each to the s
     // What moving takes away stands right above the button, before he presses.
     const loses = d.q('[data-old-loses]');
     assert.equal(loses.nextElementSibling, d.q('[data-old-move]'));
-    assert.match(loses.textContent, /only the message you type now, not what was said before, and not the project's files and instructions\. The old connection sends the whole conversation\./);
+    assert.equal(loses.textContent, "In these projects ChatGPT will then see only the message you type now, not what was said before, and not the project's files and instructions. The old connection sends the whole conversation.");
     assert.equal(d.q('[data-old-chatgpt] [class*="warning"]'), null, 'both ways work: nothing pushes');
     st.refuse = 'p2';
     await d.click(d.q('[data-old-move]'));
@@ -397,6 +426,15 @@ test('old connection: Remove looks once more first, a failed read says so, and w
   });
 });
 
+test('with earlier messages switched on, the words before a move also say what is seen after it', async () => {
+  const st = { flags: { signInHistory: true }, projects: [project('p1')], accounts: [account('codex')] };
+  await withDom(server, { hash: '#/settings', handler: world(st) }, async (d) => {
+    await cards(d, '[data-old-chatgpt]');
+    const loses = await d.waitFor(() => d.q('[data-old-loses]'), { what: 'the words above the button' });
+    assert.equal(loses.textContent, "In these projects ChatGPT then won't see what was said before, or the project's files and instructions. The old connection sends the whole conversation. After the move, it can see earlier questions your accounts answered in the same chat.");
+  });
+});
+
 test('what moving takes away is said in all nine languages, and no language says "still"', async () => {
   const seen = new Set();
   for (const [locale, still] of [['en-GB', /\bstill\b/], ['de-DE', /\bnoch\b/], ['es-ES', /\baún\b/], ['fr-FR', /\bencore\b/], ['it-IT', /\bancora\b/], ['nb-NO', /\bfortsatt\b/], ['nl-NL', /\bnog\b/], ['pt-BR', /\bainda\b/], ['sv-SE', /\bfortfarande\b/]]) {
@@ -406,4 +444,78 @@ test('what moving takes away is said in all nine languages, and no language says
     for (const k of ['projects.one', 'projects.other', 'both.one', 'both.other', 'defaultOnly']) assert.doesNotMatch(words[`ai.cli.old.${k}`], still, `${locale} ${k}`);
   }
   assert.equal(seen.size, 9);
+  const then = new Set();
+  for (const locale of ['en-GB', 'de-DE', 'es-ES', 'fr-FR', 'it-IT', 'nb-NO', 'nl-NL', 'pt-BR', 'sv-SE']) then.add(Object.values(await server.ssrLoadModule(`/src/v2/i18n/engine/${locale}.ts`)).find((v) => v && typeof v === 'object' && 'ai.cli.old.moveLoses' in v)['ai.cli.old.moveThen']);
+  assert.ok(then.size === 9 && !then.has(undefined));
+  const before = new Set();
+  for (const locale of ['en-GB', 'de-DE', 'es-ES', 'fr-FR', 'it-IT', 'nb-NO', 'nl-NL', 'pt-BR', 'sv-SE']) before.add(Object.values(await server.ssrLoadModule(`/src/v2/i18n/engine/${locale}.ts`)).find((v) => v && typeof v === 'object' && 'ai.cli.old.moveLoses' in v)['ai.cli.old.moveLosesBefore']);
+  assert.ok(before.size === 9 && !before.has(undefined));
+});
+
+test('old connection: while the account is on Local, Auto Hybrid and Cloud projects are named before clearing the default', async () => {
+  const { hybridProjects } = await server.ssrLoadModule('/src/v2/lib/old-chatgpt.ts');
+  const autoHybrid = (id) => project(id, { provider: undefined, routing: 'auto', model: undefined, routingMode: { mode: 'hybrid', whenSensitive: 'ask' } });
+  const manualHybrid = (id) => project(id, { provider: 'default', routing: 'manual', model: 'synth-one', routingMode: { mode: 'hybrid', whenSensitive: 'ask' } });
+  const autoCloud = (id) => project(id, { provider: undefined, routing: 'auto', model: undefined, routingMode: { mode: 'cloud', whenSensitive: 'ask' } });
+  const autoLocal = (id) => project(id, { provider: undefined, routing: 'auto', model: undefined, routingMode: { mode: 'local', whenSensitive: 'ask' } });
+  assert.deepEqual(
+    hybridProjects([
+      autoHybrid('p1'),
+      project('p2', { provider: undefined, routing: undefined, model: undefined, routingMode: { mode: 'hybrid', whenSensitive: 'ask' } }),
+      manualHybrid('p3'),
+      autoCloud('p4'),
+      autoLocal('p5'),
+    ]).map((p) => p.id),
+    ['p1', 'p2'],
+  );
+
+  const single = { accounts: [account('codex')], routing: routing('local'), projects: [autoHybrid('p1'), manualHybrid('p2')] };
+  await withDom(server, { hash: '#/settings', handler: world(single) }, async (d) => {
+    await cards(d, '[data-old-chatgpt]');
+    await d.waitFor(() => d.q('[data-old-clear]'), { what: 'the default on Local with one Auto Hybrid project' });
+    const note = d.q('[data-old-default]').textContent;
+    assert.doesNotMatch(note, /nothing changes/);
+    assert.match(note, /Other chats answer with your models at home already\./);
+    const hybrid = d.q('[data-old-hybrid]');
+    assert.ok(hybrid);
+    assert.match(hybrid.textContent, /This project uses Hybrid/);
+    assert.match(hybrid.textContent, /Project p1/);
+    assert.doesNotMatch(hybrid.textContent, /Project p2/);
+    await d.click(d.q('[data-old-clear]'));
+    await d.waitFor(() => d.q('[data-old-remove]'), { what: 'Remove after clearing' });
+    assert.deepEqual(single.saved, [HOME_NOW]);
+  });
+
+  const both = { accounts: [account('codex')], routing: routing('local'), projects: [autoHybrid('p1'), autoHybrid('p2'), autoCloud('p3')] };
+  await withDom(server, { hash: '#/settings', handler: world(both) }, async (d) => {
+    await cards(d, '[data-old-chatgpt]');
+    await d.waitFor(() => d.q('[data-old-clear]'), { what: 'the default on Local with Hybrid and Cloud projects' });
+    assert.doesNotMatch(d.q('[data-old-default]').textContent, /nothing changes/);
+    const hybrid = d.q('[data-old-hybrid]').textContent;
+    assert.match(hybrid, /These projects use Hybrid/);
+    assert.match(hybrid, /Project p1, Project p2/);
+    assert.match(d.q('[data-old-cloud-only]').textContent, /Project p3/);
+  });
+
+  const onHybrid = { accounts: [account('codex')], routing: routing('hybrid'), projects: [autoHybrid('p1')] };
+  await withDom(server, { hash: '#/settings', handler: world(onHybrid) }, async (d) => {
+    await cards(d, '[data-old-chatgpt]');
+    await d.waitFor(() => d.q('[data-old-clear]'), { what: 'the default on Hybrid' });
+    assert.match(d.q('[data-old-default]').textContent, /Auto sends the whole conversation/);
+    assert.equal(d.q('[data-old-hybrid]'), null);
+  });
+
+  const keys = ['ai.cli.old.defaultIdleExcept', 'ai.cli.old.hybrid.one', 'ai.cli.old.hybrid.other'];
+  const seen = Object.fromEntries(keys.map((k) => [k, new Set()]));
+  for (const locale of ['en-GB', 'de-DE', 'es-ES', 'fr-FR', 'it-IT', 'nb-NO', 'nl-NL', 'pt-BR', 'sv-SE']) {
+    const words = Object.values(await server.ssrLoadModule(`/src/v2/i18n/engine/${locale}.ts`)).find((v) => v && typeof v === 'object' && 'ai.cli.old.defaultIdleExcept' in v);
+    assert.ok(words, locale);
+    for (const k of keys) {
+      assert.equal(typeof words[k], 'string', `${locale} ${k}`);
+      seen[k].add(words[k]);
+    }
+    assert.match(words['ai.cli.old.hybrid.one'], /\{names\}/, `${locale} hybrid.one`);
+    assert.match(words['ai.cli.old.hybrid.other'], /\{names\}/, `${locale} hybrid.other`);
+  }
+  for (const k of keys) assert.equal(seen[k].size, 9, k);
 });

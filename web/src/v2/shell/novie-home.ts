@@ -2,6 +2,7 @@
 // the start page, the order of the tabs, their names and what the menu holds. AppShell asks once and hands it down.
 import { createContext, useContext, useMemo, useRef } from 'react';
 import { useFeature } from '../data/features';
+import { HOME_KEY } from '../data/first-load';
 import { readPref, writePref } from '../lib/persist';
 import { AGENT_MODE, CLASSIC_MODE, CODE_MODE, DIARY_MODE, type ModeIntent } from './mode-intent';
 
@@ -29,10 +30,9 @@ export const TAB_ORDER: Record<Home, readonly ModeIntent[]> = {
   chat: [DIARY_MODE, CLASSIC_MODE, CODE_MODE],
 };
 
-const KEY = 'startsWith.';
 /** The last answer, only for where things stand while the server is asked again: it opens nothing and names nothing. */
 export const lastHome = (userId: string): Home => {
-  const was = readPref<string>(KEY + userId, 'agents');
+  const was = readPref<string>(HOME_KEY + userId, 'agents');
   return was === 'novie' || was === 'chat' ? was : 'agents';
 };
-export const keepHome = (userId: string, home: Home): void => { if (lastHome(userId) !== home) writePref(KEY + userId, home); };
+export const keepHome = (userId: string, home: Home): void => { if (lastHome(userId) !== home) writePref(HOME_KEY + userId, home); };

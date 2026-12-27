@@ -33,12 +33,8 @@
     if (typeof appearance[key] === 'string' && /^[a-z0-9-]+$/.test(appearance[key])) root.dataset[attribute] = appearance[key];
   }
   if (appearance.reduceMotion === true) root.dataset.motion = 'reduce';
-  // The chosen logo (src/v2/lib/logo-style.ts): its drawings, the tab icon, and the icon and manifest a phone takes when the app is added.
-  const logo = read('logo') === 'phases' ? 'phases' : 'planet';
-  root.dataset.logo = logo;
-  for (const link of document.querySelectorAll('link[href*="/v2-assets/logo/"]')) {
-    if (logo !== 'planet') link.setAttribute('href', link.getAttribute('href').replace('/logo/planet/', '/logo/' + logo + '/'));
-  }
+  // Retired preference: the second logo was removed and only the planet stays.
+  try { localStorage.removeItem('noevia.v2.logo'); } catch { /* storage unavailable */ }
   // True black (dark only): tokens.css `[data-oled]` takes the page and surface colours, so picked bg/surface are not set inline.
   // On by default; an appearance saved before that default (no boolean) with custom colours keeps its own background (theme.ts resolveAppearance).
   const trueBlack = typeof appearance.trueBlack === 'boolean' ? appearance.trueBlack : !custom;
@@ -48,7 +44,7 @@
   // The page colour of each theme (tokens.css has them; the stylesheet may not be here yet, and tests/client/v2-front-door.test.cjs holds the two together).
   const pages = {
     light: { burgundy: '#fff8f9', cobalt: '#f8faff', terracotta: '#fff9f6', pine: '#f6fcf9', slate: '#f5fbfd', violet: '#faf9fe', espresso: '#fef9f4', rose: '#fef8fa', graphite: '#fafafa', matcha: '#f9fbf3' },
-    dark: { burgundy: '#180609', cobalt: '#060e1f', terracotta: '#200f09', pine: '#04110b', slate: '#101b1f', violet: '#10081d', espresso: '#100c06', rose: '#201318', graphite: '#191919', matcha: '#131708' },
+    dark: { burgundy: '#2a1317', cobalt: '#101b2f', terracotta: '#29150e', pine: '#0f1f18', slate: '#101b1f', violet: '#1e152e', espresso: '#1f1a13', rose: '#201318', graphite: '#191919', matcha: '#191d0c' },
   };
   const chrome = oled ? '#000000' : bg ? custom.bg : pages[theme][root.dataset.preset || 'burgundy'] || pages[theme].burgundy;
   for (const meta of document.querySelectorAll('meta[name="theme-color"]')) meta.setAttribute('content', chrome);

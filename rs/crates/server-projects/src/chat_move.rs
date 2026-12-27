@@ -684,16 +684,14 @@ pub fn recover(data: &Path, user: &str) -> Result<(), MoveError> {
 fn moved_list(current: &[JValue], meta: JValue) -> Result<Vec<JValue>, MoveError> {
     let merged = chats::merge_chats(current, &[meta], &HashSet::new(), &HashSet::new())
         .map_err(|_| MoveError::Store(StoreError::Corrupt))?;
-    // Never use mergeChats' cap or dedupe as an implicit eviction contract.
+    // Never use mergeChats' dedupe as an implicit eviction contract.
     let ids = |xs: &[JValue]| -> Vec<String> {
         xs.iter()
             .filter_map(|x| x.get("id").as_str().map(str::to_owned))
             .collect()
     };
-    if current.len() > chats::LIST_CAP
-        || merged.len() < current.len()
-        || ids(current).iter().any(|id| !ids(&merged).contains(id))
-    {
+    let kept: HashSet<String> = ids(&merged).into_iter().collect();
+    if merged.len() < current.len() || ids(current).iter().any(|id| !kept.contains(id)) {
         return Err(MoveError::Capacity);
     }
     Ok(merged)
@@ -786,10 +784,6 @@ pub fn move_with(
             store::set(&mut meta, "frame", value);
         }
         let source = get_list(&projects, &free, &from)?;
-        let destination = get_list(&projects, &free, &to)?;
-        if from != to && destination.len() >= chats::LIST_CAP {
-            return Err(MoveError::Capacity);
-        }
         let source = source
             .into_iter()
             .filter(|m| m.get("id").as_str() != Some(raw))
@@ -1328,10 +1322,10 @@ mod tests {
     }
 
     #[test]
-    fn full_destinations_refuse_without_evicting_old_chat_or_any_unrelated_meta() {
+    fn a_long_destination_takes_the_chat_and_keeps_every_other_one() {
         for to_free in [false, true] {
             let (root, dir) = setup();
-            let many = (0..chats::LIST_CAP)
+            let many = (0..1000)
                 .map(|i| json!({"id":format!("qa-{i}"),"updatedAt":100+i}))
                 .collect::<Vec<_>>();
             if to_free {
@@ -1348,27 +1342,28 @@ mod tests {
                 )
                 .unwrap();
             }
-            let before = texts(&dir);
-            assert!(matches!(
-                go(
-                    root.path(),
-                    if to_free {
-                        Holder::Free
-                    } else {
-                        Holder::Project("qa-p".into())
-                    }
-                ),
-                Err(MoveError::Capacity)
-            ));
-            assert_eq!(texts(&dir), before);
-            assert!(!dir.join(FILE).exists());
+            let to = if to_free {
+                Holder::Free
+            } else {
+                Holder::Project("qa-p".into())
+            };
+            go(root.path(), to).unwrap();
+            let (projects, free) = read_lists(&dir).unwrap();
+            let moved_to = if to_free {
+                free
+            } else {
+                list(projects[0].get("chats")).unwrap()
+            };
+            // #4710: the oldest chat of all arrives last, and none of the thousand leaves.
+            assert_eq!(moved_to.len(), 1001);
+            assert_eq!(moved_to[1000].get("id").as_str(), Some("qa c!"));
         }
     }
 
     #[test]
-    fn a_full_holder_can_change_frame_in_place_without_evicting_any_metadata() {
+    fn a_long_holder_can_change_frame_in_place_without_evicting_any_metadata() {
         let (root, dir) = setup();
-        let mut many = (0..chats::LIST_CAP - 1)
+        let mut many = (0..999)
             .map(|i| json!({"id":format!("qa-{i}"),"updatedAt":100+i}))
             .collect::<Vec<_>>();
         many.push(json!({"id":"qa c!","updatedAt":1,"title":"oldest"}));
@@ -1384,7 +1379,7 @@ mod tests {
         .unwrap();
         assert_eq!(got.generation, "0");
         let (_, free) = read_lists(&dir).unwrap();
-        assert_eq!(free.len(), chats::LIST_CAP);
+        assert_eq!(free.len(), 1000);
         for item in many {
             assert!(free
                 .iter()

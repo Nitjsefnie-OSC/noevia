@@ -10,9 +10,9 @@
 // - no console error, no request elsewhere
 'use strict';
 const fs = require('node:fs');
-const net = require('node:net');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
+const { takePort } = require('./ports.cjs');
 
 const DIST = path.resolve(process.env.QA_DIST || path.join(__dirname, '..', 'dist'));
 const OUT = path.resolve(process.env.QA_SHOTS || path.join(__dirname, '..', '..', 'reports', 'novie-computer'));
@@ -27,7 +27,7 @@ let failed = 0, passed = 0;
 const check = (ok, what, seen) => { if (ok) passed += 1; else failed += 1; console.log(`${ok ? 'PASS' : 'FAIL'} ${what}${ok || seen === undefined ? '' : ` ${JSON.stringify(seen)}`}`); };
 
 async function stub(mode) {
-  const port = await new Promise((r) => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => r(p)); }); });
+  const port = takePort();
   const child = spawn(process.execPath, [path.join(__dirname, 'v2-stub-server.cjs'), String(port)], { env: { ...process.env, QA_DIST: DIST, AGENTS_BACKEND: '1', QA_AGENT_STATES: '1', QA_WORKSPACES: 'novies-place', QA_NOVIE_SCREEN: mode }, stdio: 'ignore' });
   const base = `http://127.0.0.1:${port}`;
   for (let i = 0; i < 100; i += 1) { try { if ((await fetch(`${base}/api/ready`)).status < 500) return { child, base }; } catch { /* not up yet */ } await new Promise((r) => setTimeout(r, 100)); }
@@ -63,7 +63,7 @@ const look = (page) => page.evaluate(() => {
 });
 const place = (page) => page.evaluate(() => {
   const r = (q) => { const b = document.querySelector(q)?.getBoundingClientRect(); return b ? { x: b.x, y: b.y, w: b.width, h: b.height, right: b.right, bottom: b.bottom } : null; };
-  return { frame: r('.her-screen-frame'), canvas: r('.her-screen-picture canvas'), room: r('.her-screen-room'), zoom: r('.her-screen-zoom'), over: document.documentElement.scrollWidth - document.documentElement.clientWidth, w: innerWidth, h: innerHeight };
+  return { frame: r('.her-screen-frame'), canvas: r('.her-screen-picture canvas'), room: r('.her-screen-room'), zoom: r('.her-screen-zoom'), over: document.documentElement.scrollWidth - document.documentElement.clientWidth, w: innerWidth, h: innerHeight, line: (() => { const l = r('.waiting-line'); return l && l.w > l.h ? l.h : 0; })() };
 });
 const live = (page) => page.locator('[data-novie-computer="live"]').waitFor({ timeout: 20000 });
 
@@ -92,7 +92,8 @@ async function takeOver(page, ctx, on, size, at, shot) {
   const act = await page.locator('.her-screen-act button:visible').evaluateAll((all) => all.map((b) => { const r = b.getBoundingClientRect(); return { text: b.textContent.trim(), w: r.width, h: r.height, right: r.right, bottom: r.bottom, x: r.x }; }));
   check(act.map((b) => b.text).join() === (touch ? 'Give back to Novie,Keyboard,Paste' : 'Give back to Novie,Paste'), `${at}: the buttons`, act);
   check(act.every((b) => b.x >= 0 && b.right <= p.w + 1 && b.bottom <= p.h + 1 && (!size.phone || (b.h >= 44 && b.w >= 44))), `${at}: all of them on the page and big enough`, act);
-  check(p.over <= 1 && p.frame.bottom <= p.h && p.frame.w > size.width * (size.height < 400 ? 0.55 : 0.6), `${at}: the picture is all there`, p);
+  // The line that something waits stands above her page and takes its height from the picture, which is 1.6 times as wide as high.
+  check(p.over <= 1 && p.frame.bottom <= p.h && p.frame.w > size.width * (size.height < 400 ? 0.55 : 0.6) - (size.width > size.height ? p.line * 1.6 : 0), `${at}: the picture is all there`, p);
 
   await hand(on.base);
   const [cx, cy] = [p.canvas.x + p.canvas.w / 4, p.canvas.y + p.canvas.h / 2];
@@ -467,10 +468,12 @@ async function languages(browser) {
 
       if (size.phone) {
         // A finger drawn to the right over her screen is meant for her screen; the same on the page's head brings the menu in.
+        // Each touch carries the time a finger would have had it: on a busy machine the pauses between them say nothing about how fast he drew.
         const draw = async (x, y) => {
-          await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y, id: 1 }] });
-          for (let i = 1; i <= 12; i++) { await page.waitForTimeout(16); await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: x + i * 14, y, id: 1 }] }); }
-          await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+          const from = Date.now() / 1000;
+          await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', timestamp: from, touchPoints: [{ x, y, id: 1 }] });
+          for (let i = 1; i <= 12; i++) { await page.waitForTimeout(16); await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', timestamp: from + i * 0.016, touchPoints: [{ x: x + i * 14, y, id: 1 }] }); }
+          await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', timestamp: from + 13 * 0.016, touchPoints: [] });
           await page.waitForTimeout(700);
           return page.evaluate(() => { const m = document.querySelector('[data-phone-menu]'); return !!m && !m.inert; });
         };

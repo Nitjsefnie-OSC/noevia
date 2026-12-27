@@ -46,11 +46,15 @@ function codeServer(over = {}) {
       if (c.fail.start) return json({ error: c.fail.start.error || 'Stub: HTTP 500 /api/projects/p1/code' }, c.fail.start.status);
       c.tasks = [task({ id: 't1', task: body.prompt })]; return { taskId: 't1', branch: 'task/fix' };
     }
-    if (/^\/api\/projects\/p1\/code\/[^/]+\/changes$/.test(rel)) return typeof c.changes === 'function' ? c.changes() : c.changes;
+    if (/^\/api\/projects\/p1\/code\/[^/]+\/changes$/.test(rel)) {
+      // The lines of the commit the question names, as the server sends them; a test that wants another commit's names it.
+      const asked = c.tasks.find((t) => rel.includes(`/${t.id}/`))?.approval?.arguments?.headSha;
+      return Promise.resolve(typeof c.changes === 'function' ? c.changes() : c.changes).then((x) => (x?.headSha === 'b' && asked ? { ...x, headSha: asked } : x));
+    }
     const m = /^\/api\/projects\/p1\/code\/([^/]+)(?:\/(approve|cancel))?$/.exec(rel);
     if (m && m[2] === 'approve') {
       c.decisions.push(body);
-      if (c.fail.decide) return json({ error: 'x' }, c.fail.decide);
+      if (c.fail.decide) return json({ error: 'Made-up words of the server.', ...(c.fail.decide.code ? { code: c.fail.decide.code } : {}) }, c.fail.decide.status ?? c.fail.decide);
       c.tasks = c.tasks.map((t) => (t.id === m[1] ? { ...t, status: 'completed', approval: null } : t)); return { ok: true };
     }
     if (m && m[2] === 'cancel') { c.cancels++; c.tasks = c.tasks.map((t) => (t.id === m[1] ? { ...t, status: 'cancelled', approval: null } : t)); return c.tasks.find((t) => t.id === m[1]); }

@@ -21,7 +21,7 @@ import '../i18n/account';
 import '../i18n/common';
 import '../i18n/engine';
 import '../i18n/settings';
-import { cliStatusLine } from '../lib/cli-provider-status';
+import { beforeSignIn, cliStatusLine } from '../lib/cli-provider-status';
 import { givesLine } from '../lib/sign-in-gives';
 import { machineName } from '../lib/engine-machines';
 import { plainError } from '../lib/errors';
@@ -289,7 +289,7 @@ export function ProvidersModelsPane({ targetSection = null, targetNonce = 0 }: {
   );
 
   const cliStatus = (p: CliProvider): { dot: Dot; text: string } => {
-    if (!p.enabled) return { dot: 'idle', text: t('common.off') };
+    if (!p.enabled && !beforeSignIn(p)) return { dot: 'idle', text: t('common.off') };
     const given = cli.gives.of(p);
     if (given) return { dot: given.verdict === 'gives' ? 'ok' : given.verdict === 'none' ? 'warn' : 'idle', text: givesLine(t, given) };
     if (p.state === 'signed_in' && p.email) return { dot: 'idle', text: t('ai.cli.status.signedInAs', { email: p.email }) };
@@ -334,7 +334,8 @@ export function ProvidersModelsPane({ targetSection = null, targetNonce = 0 }: {
       />
     );
   } else if (selCli) {
-    const switchable = SWITCHABLE_CLI.includes(selCli.cli);
+    const signedIn = !beforeSignIn(selCli);
+    const switchable = signedIn && SWITCHABLE_CLI.includes(selCli.cli);
     detail = (
       <div data-pm-detail={effective} className="flex min-w-0 flex-col gap-4">
         <CliProviderCards only={selCli.cli} providers={cli.providers} gives={cli.gives} onProvider={cli.update} reload={cli.reload} onGone={() => cli.hide()} triggerSignIn={signInFor} onTriggerHandled={() => setSignInFor(null)} />
@@ -345,7 +346,7 @@ export function ProvidersModelsPane({ targetSection = null, targetNonce = 0 }: {
             </SettingRow>
           </SettingCard>
         )}
-        <PlanUsageCard usage={usage} cli={selCli.cli} />
+        {signedIn && <PlanUsageCard usage={usage} cli={selCli.cli} />}
         <SettingCard title={t('settings.pm.setup')}>
           <SettingRow label={t('settings.prov.runtime')} hint={t('settings.prov.runtimeHint')}>
             <span className="text-sm text-fg-muted">{selCli.installed ? [t('settings.prov.installed'), selCli.version].filter(Boolean).join(' · ') : t('settings.prov.notInstalled')}</span>
@@ -452,7 +453,7 @@ export function ProvidersModelsPane({ targetSection = null, targetNonce = 0 }: {
                           sub={words.via(p)}
                           dot={st.dot}
                           status={st.text}
-                          toggle={sw(`cli:${p.cli}`, t(SHORT_KEY[p.cli]), p.enabled, (v) => void switchCli(p, v))}
+                          toggle={beforeSignIn(p) ? undefined : sw(`cli:${p.cli}`, t(SHORT_KEY[p.cli]), p.enabled, (v) => void switchCli(p, v))}
                         />
                       );
                     })}
@@ -547,6 +548,8 @@ export function ProvidersModelsPane({ targetSection = null, targetNonce = 0 }: {
               <div className="min-w-0 p-4">
                 {detail}
                 <div hidden={effective !== 'agents'}><AgentProvidersCard refresh={tick} onReady={setReadyAgents} /></div>
+                {/* The plans the agents work with, also of an account that isn't signed in here. */}
+                {effective === 'agents' && <div className="mt-4"><PlanUsageCard usage={usage} /></div>}
               </div>
             </ScrollArea>
           </div>

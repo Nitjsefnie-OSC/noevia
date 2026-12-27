@@ -27,9 +27,11 @@ export const DE_DE_COMMON: Record<CommonKey, string> = {
   "common.boundary.body": "Diese Seite ist auf ein Problem gestoßen und angehalten. Gespeichertes geht nicht verloren. Lade neu, um weiterzumachen.",
   "common.boundary.reload": "Neu laden",
   "common.preview": "Vorschau.",
-  "common.approvalNeeded": "Zustimmung nötig",
+  "common.approvalNeeded": "Freigabe nötig",
   "common.restNotShown": "Der Rest wird nicht angezeigt.",
   "common.foldedFirst": "Ein Teil des Textes wird noch nicht angezeigt. Zuerst alles anzeigen.",
+  "common.goesOnBelow": "Es geht unten weiter",
+  "common.beginsAbove": "Es fängt weiter oben an",
   "common.showAll": "Alles anzeigen",
   "common.details": "Details",
 };

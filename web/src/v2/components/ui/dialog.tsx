@@ -42,7 +42,7 @@ function DialogContent({ className, children, onOpenAutoFocus, onCloseAutoFocus,
         data-slot="dialog-content"
         className={cn(
           'nv-dialog fixed top-overlay left-1/2 z-overlay flex max-h-overlay w-overlay max-w-lg -translate-x-1/2 -translate-y-1/2 flex-col gap-4 overflow-y-auto overscroll-contain rounded-xl p-6 text-fg *:shrink-0',
-          glass ? 'nv-glass' : 'bg-popover shadow-overlay',
+          glass ? 'nv-glass' : 'nv-float bg-popover shadow-overlay',
           className,
         )}
         style={origin ? { ...style, '--nv-origin': origin } as React.CSSProperties : style}

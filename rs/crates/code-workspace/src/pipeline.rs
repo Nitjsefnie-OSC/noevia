@@ -226,13 +226,22 @@ impl Workspaces {
                 ));
             }
             let start = start.as_str().unwrap_or("").to_string();
-            self.run(&args(&["clone", "--quiet", "--shared", &repo, &tree]), None)
-                .map_err(crate::raw)?;
-            self.run(
-                &hostile(&["checkout", "--quiet", "-B", &branch, &start]),
-                Some(&tree),
-            )
-            .map_err(crate::raw)?;
+            // The release took the copy away, so one that is there was never finished: no program had it.
+            if Path::new(&tree).exists() {
+                self.clean_tree(&tree).map_err(|e| crate::os(&e))?;
+            }
+            let made = self
+                .run(&args(&["clone", "--quiet", "--shared", &repo, &tree]), None)
+                .and_then(|_| {
+                    self.run(
+                        &hostile(&["checkout", "--quiet", "-B", &branch, &start]),
+                        Some(&tree),
+                    )
+                });
+            if let Err(e) = made {
+                let _ = self.clean_tree(&tree);
+                return Err(crate::raw(e));
+            }
         } else {
             self.run(&args(&["worktree", "add", &tree, &branch]), Some(&repo))
                 .map_err(crate::raw)?;

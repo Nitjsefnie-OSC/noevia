@@ -666,9 +666,18 @@ fn strip_web_tools(p: &mut Prepared) {
     }
 }
 
+/// Whether `t` is this server's own card tool (`genui`: the turn has one).
+fn is_card(genui: bool, t: &JValue) -> bool {
+    genui && extract_tool_name(t) == Some(chat_turn::native::RENDER_UI)
+}
+
 /// Clear all offered tools, routes, widen set, and gate prefetch when `enable_tools == false`.
+///
+/// The card tool stays (noevia#4719): it draws in the answer itself and reads, runs and sends nothing, and "no tools
+/// needed" is just what a request for a checklist looks like to the classifier.
 fn clear_all_tools(p: &mut Prepared) {
-    p.tools.clear();
+    let genui = p.genui;
+    p.tools.retain(|t| is_card(genui, t));
     p.routes.clear();
     p.widen = None;
     p.gate_tool = None;
@@ -710,12 +719,13 @@ pub async fn apply_with_allowlist(
     }
 
     // R2-L3: Narrow-only gating is a guaranteed no-op when no tools are offered or widenable.
-    // Short-circuit before disk stat (`diary_marked`) and NPU HTTP.
-    if p.tools.is_empty() && p.widen.is_none() && p.gate_tool.is_none() {
+    // Short-circuit before disk stat (`diary_marked`) and NPU HTTP. The card alone is nothing to narrow: it always stays.
+    let only_card = p.tools.iter().all(|t| is_card(p.genui, t));
+    if only_card && p.widen.is_none() && p.gate_tool.is_none() {
         return NpuToolGateOutcome::Applied {
             reason: NpuToolGateReason::NoSelectedToolboxes,
             local_only: false,
-            tools_remaining: 0,
+            tools_remaining: p.tools.len(),
         };
     }
 
@@ -1204,6 +1214,47 @@ mod tests {
         }
         assert_eq!(p_web.tools, before_web.tools);
         assert_eq!(p_web.routes, before_web.routes);
+    }
+
+    /// noevia#4719: "no tools needed" takes the tools, never the card.
+    #[tokio::test]
+    async fn a_message_that_needs_no_tools_keeps_the_card() {
+        for (genui, offered, left, asked) in [
+            // Nothing but the card: nothing to narrow, so the classifier is not asked.
+            (true, &["render_ui"][..], &["render_ui"][..], 0),
+            (
+                true,
+                &["tavily_search", "read_file", "render_ui"],
+                &["render_ui"],
+                1,
+            ),
+            // Not this server's card: a tool of that name goes with the others.
+            (false, &["read_file", "render_ui"], &[], 1),
+            (false, &["render_ui"], &[], 1),
+        ] {
+            let (url, calls) = spawn_mock(MockMode::Json(
+                r#"{"category":"chat","category_p":0.95,"flags":{"needs_tools":0.05,"needs_vision":0.0}}"#
+                    .to_string(),
+            ))
+            .await;
+            let mut p = sample_prepared(
+                "draw a checklist diagram card with tick boxes: passport, water, snacks",
+                offered,
+                None,
+            );
+            p.genui = genui;
+            if genui {
+                // This server's card never has a route.
+                p.routes.retain(|(n, _)| n != "render_ui");
+            }
+            let frame = JValue::Obj(Default::default());
+            let out = apply_with_allowlist(true, &url, &[], None, &frame, &mut p).await;
+            assert_eq!(calls.load(Ordering::SeqCst), asked);
+            assert!(matches!(out, NpuToolGateOutcome::Applied { .. }), "{out:?}");
+            let names: Vec<_> = p.tools.iter().filter_map(extract_tool_name).collect();
+            assert_eq!(names, left);
+            assert!(p.routes.is_empty());
+        }
     }
 
     #[tokio::test]

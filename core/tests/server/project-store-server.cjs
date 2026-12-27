@@ -180,7 +180,6 @@ function chatMoveOp(body, dir, moving = true) {
     meta.frame=body.frame===null?null:server('chat-framing.cjs').normalizeFrame(body.frame);
   }
   const same=JSON.stringify(from)===JSON.stringify(to);
-  if(!same&&destination.length>=1000)return[409,{error:'the move would evict chat metadata',code:'CHAT_DESTINATION_FULL'}];
   const merged=lists.mergeChats(destination,[meta]);
   if(merged.length<destination.filter(c=>c&&c.id!==body.chat).length+1)return[409,{error:'the move would evict chat metadata',code:'CHAT_DESTINATION_FULL'}];
   if(same&&JSON.stringify(meta)===JSON.stringify(owner.meta))return[200,{from,to,generation}];

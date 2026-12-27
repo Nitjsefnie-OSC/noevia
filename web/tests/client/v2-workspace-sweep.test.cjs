@@ -17,8 +17,8 @@ test('a chat write waits for a successful workspace load, so an empty pre-load l
   const ws = read('data', 'workspace.tsx');
   assert.match(ws, /const listsReady = useRef\(false\);/);
   assert.match(ws, /setError\(null\);\s*\n\s*listsReady\.current = true;/, 'only a successful GET marks the lists ready');
-  assert.match(ws, /const patchChat = useCallback\([\s\S]*?run\(chat\.projectId, async \(\) => \{\s*\n\s*await readyLists\(\);/, 'patch waits first');
-  assert.match(ws, /const upsertChat = useCallback\([\s\S]*?run\(projectId, async \(\) => \{\s*\n\s*await readyLists\(\);/, 'the send path waits first');
+  assert.match(ws, /const patchChat = useCallback\([\s\S]*?run\(chat\.projectId, chat\.id, async \(\) => \{\s*\n\s*await readyLists\(\);/, 'patch waits first');
+  assert.match(ws, /const upsertChat = useCallback\([\s\S]*?run\(projectId, chatId, async \(\) => \{\s*\n\s*await readyLists\(\);/, 'the send path waits first');
 });
 
 test('a failed initial load shows the error alone: no empty-state copy beside it (Projects and the rail)', () => {

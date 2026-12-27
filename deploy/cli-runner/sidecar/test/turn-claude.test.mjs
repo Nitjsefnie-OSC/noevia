@@ -42,7 +42,8 @@ test("a turn streams text, ends with counts, and the CLI sees a fixed environmen
   // environment: exactly the fixed list plus the account's own directories; nothing inherited, no key
   const allowed = new Set([...Object.keys(FIXED_ENV), "HOME", "CLAUDE_CONFIG_DIR", "TMPDIR", "PWD", "SHLVL", "_", "OLDPWD",
     // set by the SDK itself, not by us
-    "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_AGENT_SDK_VERSION", "CLAUDE_CODE_SDK_READS_SESSION_STATE"]);
+    "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_AGENT_SDK_VERSION", "CLAUDE_CODE_SDK_READS_SESSION_STATE", "BUN_ENABLE_CRASH_REPORTING"]);
+  assert.equal(r.env.BUN_ENABLE_CRASH_REPORTING, "0", "crash reports are off");
   const stray = Object.keys(r.env).filter((k) => !allowed.has(k));
   assert.deepEqual(stray, [], `unexpected environment variables reached the CLI: ${stray}`);
   assert.equal(r.env["HOME"], a["home"]);
@@ -131,10 +132,49 @@ test("a usage limit is a fixed sentence with the reset time; the CLI's own text 
   assert.ok(!JSON.stringify(err).includes("Claude AI usage limit reached"));
 });
 
+test("a turn without a sign of the model ends with our own sentence, and the CLI is gone; a stopped one says nothing", async () => {
+  const a = account();
+  writeFileSync(join(a["home"], "stub-mode"), "silent");
+  const begun = Date.now();
+  const events = await collect(runTurn({ prompt: "hi", ...a, executable: stub, firstSignMs: 1500 }));
+  assert.deepEqual(events.map((e) => e.kind ?? e.type), ["init", "no_answer"]);
+  assert.ok(Date.now() - begun >= 1400);
+  const gone = () => { try { process.kill(record(a).pid, 0); return false; } catch { return true; } };
+  for (let i = 0; i < 80 && !gone(); i += 1) await new Promise((r) => setTimeout(r, 100));
+  assert.ok(gone(), "the CLI still runs");
+  const abort = new AbortController();
+  setTimeout(() => abort.abort(), 1000);
+  assert.deepEqual((await collect(runTurn({ prompt: "hi", ...a, executable: stub, firstSignMs: 1500, abort }))).map((e) => e.type), ["init"]);
+  // Once the model began, this limit is over: an answer that takes longer than it comes whole.
+  writeFileSync(join(a["home"], "stub-mode"), "slow");
+  assert.equal((await collect(runTurn({ prompt: "hi", ...a, executable: stub, firstSignMs: 1500 }))).at(-1).type, "result");
+});
+
+test("an answer that is still on its way when the time is over never comes together with the sentence", async () => {
+  const a = account();
+  const events = [];
+  for await (const e of runTurn({ prompt: "hi", ...a, executable: stub, firstSignMs: 1500 })) {
+    events.push(e.kind ?? e.type);
+    // The CLI answers at once, and the turn only gets to look at it after its time.
+    if (e.type === "init") await new Promise((r) => setTimeout(r, 2000));
+  }
+  assert.deepEqual(events, ["init", "no_answer"]);
+});
+
 test("classify: sign-in problems and other failures get fixed sentences", () => {
   assert.equal(classify("Please run claude login").kind, "not_signed_in");
   assert.equal(classify("boom").kind, "failed");
-  assert.equal(classify("429 too many requests").kind, "usage_limit");
+  // A limit is said as a fact only where the program says it.
+  for (const said of ["Claude AI usage limit reached|1900000000", "You've hit your usage limit", "You've hit your weekly limit · resets 3pm", "5-hour limit reached", "You've reached your Fable limit for this week", "You're out of extra usage"]) assert.equal(classify(said).kind, "usage_limit", said);
+  assert.deepEqual(classify("API Error: 429", { status: "rejected", resetsAt: 1900000000 }), { kind: "usage_limit", message: "The subscription's usage limit is reached. Pick another provider until it resets.", resetsAt: 1900000000 });
+  for (const said of ["429 too many requests", "rate_limit_error", "API rate limit reached", "You have hit your rate limit", "quota"]) assert.equal(classify(said, { status: "allowed" }).kind, "turned_down", said);
+  assert.equal(classify("API Error", { status: "rejected", rateLimitType: "seven_day" }).kind, "usage_limit", "the window is named");
+  // The two sentences and reports Claude Code 2.1.358 gives for a 429, with the plan's limit and without.
+  assert.equal(classify("You've hit your 5-hour limit · resets 8:37pm (UTC)", { status: "rejected", resetsAt: 1798231038, rateLimitType: "five_hour" }).kind, "usage_limit");
+  for (const limit of [{ status: "rejected", isUsingOverage: false }, undefined]) assert.equal(classify("API Error: Server is temporarily limiting requests (not your usage limit) · x", limit).kind, "failed", "it says itself that it is no limit of the plan");
+  for (const said of ["API Error: 429", "success"]) assert.equal(classify(said, { status: "rejected" }).kind, "turned_down", said);
+  for (const said of ["Context limit reached · /compact or /clear to continue", "529 overloaded_error", "The request was rejected"]) assert.equal(classify(said).kind, "failed", said);
+  assert.ok(!JSON.stringify(classify("429 SECRET")).includes("SECRET"));
 });
 
 test("the MCP config file is accepted only inside the account's tmp, private, and a regular file", () => {

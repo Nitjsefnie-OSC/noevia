@@ -1,7 +1,9 @@
 // Pure grouping, status-ring classification and filtering for the collapsible right Tasks panel.
 // No DOM or i18n imports so unit tests can load it directly.
+import { searchText } from '../../shared/sidebar-search';
 import type { ActiveTask } from '../../shared/code/active-tasks';
-import { actionName } from '../lib/task-model';
+import { plainLines } from '../lib/plain-lines';
+import { actionName, engineWords, waitsForEngine } from '../lib/task-model';
 import type { AgentTask, TaskState } from '../data/agents-types';
 import type { AgentHomeFeedItem } from './AgentHome';
 
@@ -57,24 +59,34 @@ const RING_PRIORITY: Record<TaskRingKind, number> = {
 function buildExcerpt(item: AgentHomeFeedItem | undefined): TasksPanelExcerpt | undefined {
   if (!item || item.kind === 'approval') return undefined;
   if (item.kind === 'briefing') {
-    const lines = (item.points ?? []).map((p) => p.trim()).filter(Boolean).slice(0, 3);
+    const lines = (item.points ?? []).map((p) => plainLines(p).join(' ')).filter(Boolean).slice(0, 3);
     if (lines.length === 0) return undefined;
     return { kind: 'briefing', title: item.title, lines };
   }
-  const text = (item.body ?? '').trim();
-  if (!text) return undefined;
-  const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).slice(0, 3);
+  const lines = plainLines(item.body ?? '').slice(0, 3);
   if (lines.length === 0) return undefined;
   return { kind: item.kind, title: item.title, lines };
 }
 
-function matchesQuery(item: TasksPanelItem, needle: string): boolean {
+/** Everything a result says, one line each: the row shows only its first lines, the search reads all of them. */
+const resultLines = (item: AgentHomeFeedItem): string[] => [item.title, ...(item.points ?? []), ...(item.body ?? '').split(/\r?\n/)].map((l) => l.trim()).filter(Boolean);
+
+function matchesQuery(item: TasksPanelItem, needle: string, result: readonly string[]): boolean {
   if (!needle) return true;
-  if (item.title.toLowerCase().includes(needle)) return true;
-  if (item.channel.toLowerCase().includes(needle)) return true;
-  if (item.approvalDetail && item.approvalDetail.toLowerCase().includes(needle)) return true;
-  if (item.excerpt && item.excerpt.lines.some((l) => l.toLowerCase().includes(needle))) return true;
-  return false;
+  return [item.title, item.channel, item.approvalDetail ?? '', ...result].some((s) => searchText(s).includes(needle));
+}
+
+/** About how much of a line the row has room for on a phone. */
+const LINE_SHOWN = 40;
+/** A result found by a word its row does not show gets one more line: the words around the match. */
+function withMatch(item: TasksPanelItem, needle: string, result: readonly string[]): TasksPanelItem {
+  if (!needle || !item.excerpt) return item;
+  const shown = [item.title, item.channel, ...item.excerpt.lines.map((l) => l.slice(0, LINE_SHOWN))];
+  if (shown.some((s) => searchText(s).includes(needle))) return item;
+  const line = result.map((l) => l.normalize('NFC')).find((l) => searchText(l).includes(needle));
+  if (!line) return item;
+  const from = Math.max(0, searchText(line).indexOf(needle) - 12);
+  return { ...item, excerpt: { ...item.excerpt, lines: [...item.excerpt.lines, from > 0 ? `…${line.slice(from)}` : line] } };
 }
 
 function matchesFilter(item: TasksPanelItem, filter: TasksPanelFilter): boolean {
@@ -100,7 +112,9 @@ export function buildTasksPanelGroups(
 
   const openApprovalByRun = new Map<string, AgentHomeFeedItem>();
   const resultByRun = new Map<string, AgentHomeFeedItem>();
+  const linesByRun = new Map<string, string[]>();
   for (const item of activeFeed) {
+    if (item.runId && item.kind !== 'approval') linesByRun.set(item.runId, [...(linesByRun.get(item.runId) ?? []), ...resultLines(item)]);
     if (item.kind === 'approval' && item.approval?.state === 'open') {
       if (item.runId && !openApprovalByRun.has(item.runId)) openApprovalByRun.set(item.runId, item);
     } else if (item.runId && !resultByRun.has(item.runId)) {
@@ -236,8 +250,8 @@ export function buildTasksPanelGroups(
   for (const task of opts.codeTasks ?? []) {
     const waiting = task.status === 'waiting_approval';
     const detail = waiting
-      ? [task.approvalAction && actionName(task.approvalAction), task.stage].filter(Boolean).join(' · ')
-      : (task.stage ?? '');
+      ? (task.approvalAction ? actionName(task.approvalAction) : '')
+      : waitsForEngine(task) ? engineWords() : '';
     allImportant.push({
       id: `code-${task.id}`,
       runId: task.id,
@@ -256,13 +270,15 @@ export function buildTasksPanelGroups(
 
   allImportant.sort((a, b) => RING_PRIORITY[a.ring] - RING_PRIORITY[b.ring]);
 
-  const needle = (opts.query ?? '').trim().toLowerCase();
+  const needle = searchText((opts.query ?? '').trim());
   const filter = opts.filter ?? 'all';
+  const lines = (i: TasksPanelItem): readonly string[] => (i.source === 'run' ? linesByRun.get(i.runId) : undefined) ?? [];
+  const matches = (i: TasksPanelItem) => matchesQuery(i, needle, lines(i));
 
   return {
-    important: allImportant.filter((i) => matchesFilter(i, filter) && matchesQuery(i, needle)),
-    resolved: allResolved.filter((i) => (filter === 'all' ? matchesQuery(i, needle) : false)),
-    archived: allArchived.filter((i) => (filter === 'all' ? matchesQuery(i, needle) : false)),
+    important: allImportant.filter((i) => matchesFilter(i, filter) && matches(i)).map((i) => withMatch(i, needle, lines(i))),
+    resolved: allResolved.filter((i) => filter === 'all' && matches(i)),
+    archived: allArchived.filter((i) => filter === 'all' && matches(i)),
     totalCounts: {
       important: allImportant.length,
       resolved: allResolved.length,

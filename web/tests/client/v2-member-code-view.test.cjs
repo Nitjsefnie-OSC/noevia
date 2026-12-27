@@ -39,7 +39,7 @@ const openMember = (c, task, fn) => openCode(server, { role: 'member', flags: FL
 test('a member whose own project the server answers reads it: the repository, the tasks, and in a task its status, result and the edit it asks for', async () => {
   const c = memberServer();
   await openMember(c, '', async (d) => {
-    assert.match(d.text(), /Repository\s+api, web/);
+    assert.match(d.text(), /Folders:\s+api, web/);
     assert.equal(d.text().split(LINE).length - 1, 1, 'the one line, once');
     assert.equal(d.byText('p', LINE).tagName, 'P', 'a plain paragraph');
     await d.goTo('#/code/p1/t3');
@@ -82,8 +82,7 @@ test('an administrator has every control and no read-only line', async () => {
     assert.equal(d.text().includes(LINE), false);
     assert.ok(d.button('Stop this task…') && d.button('Allow once') && d.button('Decline'), 'the answers');
     await d.goTo('#/code/p1');
-    await d.click(d.button('Options'));
-    assert.deepEqual(d.choices().map(([n]) => n), ['Repository', 'How it prepares', 'What this task may do']);
+    assert.ok(d.q('[data-code-folder-choice]') && d.q('[data-code-may]') && d.button('Start task'), 'and what a new task needs');
   });
 });
 

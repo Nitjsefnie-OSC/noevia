@@ -40,9 +40,11 @@ export interface RouteFacts {
   options: { id: string; name: string; for: string; score: string; chosen: boolean }[];
   /** How long the check took, when the server said. */
   took: string | null;
-  note: string;
+  /** What the numbers mean; null when no number is shown. */
+  note: string | null;
 }
 
+const NO_SCORE = '—';
 const roleName = (id: string): string => (isRole(id) ? t(`chat.route.name.${id}` as V2Key) : id);
 
 /** The facts of one reply's routing, or null when there is nothing to show. */
@@ -64,7 +66,7 @@ export function routeFacts(decision: unknown): RouteFacts | null {
     id: o.id,
     name: roleName(o.id),
     for: t(`chat.why.for.${o.id as (typeof ROLES)[number]}` as V2Key),
-    score: Object.hasOwn(scores, o.id) && Number.isFinite(scores[o.id]) ? (Math.round(scores[o.id] * 100) / 100).toString() : '—',
+    score: Object.hasOwn(scores, o.id) && Number.isFinite(scores[o.id]) ? (Math.round(scores[o.id] * 100) / 100).toString() : NO_SCORE,
     chosen: o.id === d.effectiveRole,
   }));
   return {
@@ -74,6 +76,6 @@ export function routeFacts(decision: unknown): RouteFacts | null {
     fallbacks: fallbackNotes({ routingDecision: d }),
     options,
     took: Number.isFinite(d.latencyMs) && d.latencyMs !== null ? `${Math.max(1, Math.round(d.latencyMs))} ms` : null,
-    note: t('chat.why.note'),
+    note: options.some((o) => o.score !== NO_SCORE) ? t('chat.why.note') : null,
   };
 }

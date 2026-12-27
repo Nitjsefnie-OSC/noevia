@@ -28,6 +28,9 @@ export const autoUsesCloud = (routing: RoutingModeSettings): boolean => ['cloud'
 /** Projects set to answer through the cloud alone and with nothing chosen of their own: they use the account's cloud choice. */
 export const cloudOnlyProjects = (projects: readonly Project[]): Project[] => projects.filter((p) => p.routingMode?.mode === 'cloud' && p.routing !== 'manual');
 
+/** Projects with their own Hybrid mode and no model chosen of their own: they use the account's cloud choice even while the account itself is on Local. */
+export const hybridProjects = (projects: readonly Project[]): Project[] => projects.filter((p) => p.routingMode?.mode === 'hybrid' && p.routing !== 'manual');
+
 /** What is saved to clear it. The mode goes home with it, as cloud needs a choice; where home is not allowed there is no mode at all. */
 export function clearedRouting(routing: RoutingModeSettings): { mode: RoutingModeSettings['mode']; whenSensitive: 'ask' | 'local'; cloud: { providerId: string; fast: string; smart: string; code: string } } {
   return { mode: (routing.allowed ?? ['local']).includes('local') ? 'local' : null, whenSensitive: routing.whenSensitive ?? 'ask', cloud: { providerId: '', fast: '', smart: '', code: '' } };

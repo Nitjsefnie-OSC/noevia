@@ -1,39 +1,43 @@
-// The Code tab and the header's active-tasks line. Pure wording and rules (no React), loaded directly by
+// The Code tab. Pure wording and rules (no React), loaded directly by
 // tests/client/v2-project-code.test.cjs and v2-code-pipeline.test.cjs.
-import type { CodeAction, CodeState, CodeTask, NetworkActivity, PreparationMode } from '../../shared/code/api';
-import type { ActiveTask } from '../../shared/code/active-tasks';
+import type { CodeAction, CodeChanges, CodeState, CodeTask, NetworkActivity, PreparationMode } from '../../shared/code/api';
 import { plainError } from './errors';
-import { actionName } from './task-model';
+import { actionName, engineWords, neverBegan, waitsForEngine } from './task-model';
 export { actionName };
-import { formatSpan } from './pipeline-model';
+import { formatSpan, isPipelineCard } from './pipeline-model';
 import '../i18n/projects';
 import { t, tPlural } from '../i18n';
 import { formatCount } from '../i18n/format';
 
 export const ACTIVE_CODE = new Set<CodeTask['status']>(['queued', 'running', 'waiting_approval']);
 export const isActiveCode = (task: { status: string }): boolean => ACTIVE_CODE.has(task.status as CodeTask['status']);
+/** Whether the next task has to wait for this one. A finished change that waits for his answer holds nothing: its run is over (noevia#4711). A question in the middle of a task
+ *  keeps its program for some minutes, and only the server knows when that has ended (`holds`). A planned task holds until it ends: its state lives in the server's memory. */
+export function holdsNext(task: CodeTask): boolean {
+  if (!isActiveCode(task)) return false;
+  if (task.status !== 'waiting_approval') return true;
+  if (typeof task.holds === 'boolean') return task.holds;
+  return !(task.approval?.action === 'review_change' && !task.pipeline && !isPipelineCard(task.approval));
+}
 
-export const statusWord = (s: CodeTask['status']): string => t(`projects.code.status.${s}` as const);
 
 /** A pipeline task stopped by one of its own checks is "Blocked"; a finished task whose change nobody accepted must not read as plainly finished. */
 export function taskBlocked(task: CodeTask): boolean { return task.status === 'failed' && task.lifecycle === 'blocked'; }
 export function taskNotAccepted(task: CodeTask): boolean {
   return task.status === 'completed' && task.review?.code !== 'no_change' && (task.result?.review ? !task.result.review.accepted : task.result?.pipeline === true && task.result.accepted === false);
 }
-export function taskBadge(task: CodeTask): string {
-  return taskBlocked(task) ? t('projects.code.blocked') : taskNotAccepted(task) ? t('projects.code.notAccepted') : statusWord(task.status);
-}
 
 export function taskOutcome(task: CodeTask): string {
   const startedAgent = (task.stages || []).some((m) => m.to === 'implementing');
   if (task.status === 'waiting_approval') return task.approval ? t('projects.code.waitingFor', { action: actionName(task.approval.action) }) : t('projects.code.status.waiting_approval');
   if (taskNotAccepted(task)) return t('projects.code.finishedNotAccepted');
+  if (task.status === 'completed' && neverBegan(task)) return t('projects.code.ended');
   if (task.status === 'completed') return task.result?.tools ? tPlural('projects.code.finishedAfter', task.result.tools) : t('projects.code.status.completed');
   if (taskBlocked(task)) return startedAgent ? t('projects.code.blockedFinish') : t('projects.code.blockedBefore');
   if (task.status === 'failed') return t('projects.code.status.failed');
   if (task.status === 'cancelled') return t('projects.code.status.cancelled');
   if (task.status === 'interrupted') return t('projects.code.interruptedBefore');
-  return task.status === 'queued' ? t('projects.code.status.queued') : t('projects.code.working');
+  return waitsForEngine(task) ? engineWords() : task.status === 'queued' ? t('projects.code.status.queued') : t('projects.code.working');
 }
 export function elapsedText(task: Pick<CodeTask, 'status' | 'createdAt' | 'updatedAt'>, now = Date.now()): string {
   const end = isActiveCode(task) ? now : task.updatedAt;
@@ -68,11 +72,11 @@ export function metaLine(meta: NonNullable<CodeTask['meta']>): string {
     meta.commands ? `${tPlural('projects.code.commands', meta.commands)}${meta.failedCommands ? t('projects.code.failedCommands', { count: meta.failedCommands }) : ''}` : '',
   ].filter(Boolean).join(' · ');
 }
-export function reviewDecision(task: CodeTask): string {
+/** What he said to the reviewer's question. Without a change there was nothing to say yes to, whatever an old record holds. */
+export function reviewDecision(task: CodeTask, unchanged = false): string {
   const d = task.result?.review;
-  if (!d || !task.review) return '';
-  const first = d.accepted ? t('projects.code.accepted') : task.review.code === 'no_change' ? t('projects.code.noChange') : d.decision === 'timeout' ? t('projects.code.timeout') : t('projects.code.notAcceptedSentence');
-  return `${first} ${t('projects.code.branchStays')}`;
+  if (!d || !task.review || neverBegan(task)) return '';
+  return unchanged || task.review.code === 'no_change' ? t('projects.code.noChange') : d.accepted ? t('projects.code.accepted') : d.decision === 'timeout' ? t('projects.code.timeout') : t('projects.code.notAcceptedSentence');
 }
 
 // ── Starting a task ──────────────────────────────────────────────────────────────────────────
@@ -107,19 +111,7 @@ export function startFailure(err: unknown): string {
 }
 export function domainList(text: string): string[] { return [...new Set(text.split(/[\s,]+/).map((d) => d.trim()).filter(Boolean))]; }
 
-// ── The active-tasks line in the header (classic's ActiveCodeTasks) ──────────────────────────
-
-/** The line's summary: how many tasks are active and how many wait for the person. Null when there is nothing to say. */
-export function activeSummary(tasks: readonly ActiveTask[]): string | null {
-  if (!tasks.length) return null;
-  const waiting = tasks.filter((t) => t.status === 'waiting_approval').length;
-  if (waiting) return tPlural('projects.code.needDecision', waiting);
-  return tPlural('projects.code.running', tasks.length);
-}
-export function activeRow(task: ActiveTask): string {
-  if (task.status === 'waiting_approval') return task.approvalAction ? t('projects.code.waitingFor', { action: actionName(task.approvalAction) }) : t('projects.code.status.waiting_approval');
-  return task.stage || (task.status === 'queued' ? t('projects.code.status.queued') : t('projects.code.status.running'));
-}
+// ── Rows and ends ──────────────────────────────────────────────────────────────────────────────
 
 /** What a task that did not simply finish says on its row, in place of the project. */
 export function rowEnd(status: CodeTask['status'], project: string): string {
@@ -127,6 +119,15 @@ export function rowEnd(status: CodeTask['status'], project: string): string {
 }
 /** The server keeps the first 120 characters of a message as the task's name, and nothing more of it. */
 export const isMessageStart = (task: Pick<CodeTask, 'task'>): boolean => (task.task?.length ?? 0) >= 120;
+/** That a task has a way out to the network, and where to. */
+export const wayOut = (sites: readonly string[]): string => `${t('projects.code.may.network')}${sites.length === 0 ? '' : `: ${sites.length === 1 ? sites[0] : tPlural('projects.code.sitesCount', sites.length)}`}`;
+/** Where the work of a stopped task lies. The next one starts from the folder as it is, and only a merge puts a finished task's work into it (hub lanes/ui/PLAN-code-import.md, 7).
+ *  Nothing is said where nobody can tell whether there is work: the changes were not read, or there are none. */
+export function whereWorkLies(task: CodeTask, changes: CodeChanges | null): string {
+  if (isActiveCode(task) || !changes) return '';
+  if (task.lifecycle === 'merged' || task.result?.merged === true) return t('projects.code.workTaken');
+  return (changes.available ? changes.files.length > 0 : changes.code === 'too_large') ? t('projects.code.workStays') : '';
+}
 /** Why a stopped task shows no changes. */
 export function changesMissing(code: string): string {
   if (code === 'no_change') return t('projects.code.changesNone');

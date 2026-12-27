@@ -157,6 +157,17 @@ function RetentionSection() {
     } finally { busyNow.current = false; setBusy(false); }
   };
 
+  // The choice is off while the server counts and saves, and the question has no button of its own, so the focus would end nowhere: it goes back to what is chosen.
+  const choiceRef = useRef<HTMLDivElement>(null);
+  const owed = useRef(false);
+  const giveBack = useCallback(() => {
+    if (!owed.current || busyNow.current) return;
+    const chosen = choiceRef.current?.querySelector<HTMLButtonElement>('[role="radio"][aria-checked="true"]');
+    if (!chosen || chosen.disabled) return;
+    owed.current = false;
+    if (!document.activeElement || document.activeElement === document.body) chosen.focus();
+  }, []);
+  useEffect(() => { if (!pending) giveBack(); }, [busy, pending, state, giveBack]);
   const periods = state ? (state.days && !state.periods.includes(state.days) ? [...state.periods, state.days].sort((a, b) => a - b) : state.periods) : [];
   const options: (readonly [string, string])[] = [['0', t('common.never')], ...periods.map((d) => [String(d), t.plural('account.data.afterDays', d)] as const)];
 
@@ -169,7 +180,10 @@ function RetentionSection() {
         </div>
       )}
       {loading && !state && !loadError && <p role="status" className="text-xs text-fg-subtle">{t('common.loading')}</p>}
-      <Choice label={t('account.data.retentionChoice')} value={state ? String(state.days) : ''} disabled={!state || busy} options={options} onChange={(v) => void choose(Number(v))} />
+      <div ref={choiceRef}>
+        <Choice label={t('account.data.retentionChoice')} value={state ? String(state.days) : ''} disabled={!state || busy} options={options}
+          onChange={(v) => { owed.current = !!choiceRef.current?.contains(document.activeElement); void choose(Number(v)); }} />
+      </div>
       <p className="rounded-lg p-3 text-xs text-fg-muted bg-warning/10">
         {t('account.data.careful')}
       </p>
@@ -177,7 +191,7 @@ function RetentionSection() {
       {message && <p role={message.ok ? 'status' : 'alert'} className={message.ok ? 'text-xs text-fg-muted' : 'text-xs text-danger'}>{message.text}</p>}
 
       <AlertDialog open={!!pending} onOpenChange={(o) => { if (!o) setPending(null); }}>
-        <AlertDialogContent>
+        <AlertDialogContent onCloseAutoFocus={(e) => { e.preventDefault(); owed.current = true; giveBack(); }}>
           <AlertDialogHeader>
             <AlertDialogTitle>{t('account.data.confirmTitle')}</AlertDialogTitle>
             <AlertDialogDescription>

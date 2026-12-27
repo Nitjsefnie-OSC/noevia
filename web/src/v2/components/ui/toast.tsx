@@ -133,7 +133,7 @@ export function ToastViewport({ className }: { className?: string }) {
           data-state={item.closing ? 'closed' : 'open'}
           data-tone={item.tone ?? 'default'}
           className={cn(
-            'nv-toast pointer-events-auto flex items-center gap-3 rounded-lg px-3.5 py-2.5 text-sm shadow-overlay',
+            'nv-toast nv-float pointer-events-auto flex items-center gap-3 rounded-lg px-3.5 py-2.5 text-sm shadow-overlay',
             TONE_CLASS[item.tone ?? 'default'],
           )}
         >

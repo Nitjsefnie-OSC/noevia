@@ -101,21 +101,34 @@ export function buildOptions({ cwd, home, tmp, proxy, noProxy, allowedTools, exe
   return options;
 }
 
-const USAGE = /usage limit|rate.?limit|too many requests|\b429\b|quota|overloaded_error|rejected/i;
+// The plan's limit (not a chat that got too long, "Context limit reached") is said only where the program says so: these words, or its own report of the limit (classify).
+const USAGE = /usage limit|\b(hit|reached) your\b.{0,30}\blimit|(?<!context )\blimit reached|\bout of (extra usage|usage credits)/i;
+// A rate limit is not the plan's; taken out before USAGE looks.
+const RATE = /rate.?limit(ed)?/gi;
+// Claude Code on a 429 of a busy server: it says itself that it is not the plan's limit, so nothing may hint at one.
+const NOT_THE_PLAN = /not your usage limit/i;
+// Turned down for now; the limit may be the reason or not. An overloaded provider and a refused request are neither: "failed".
+const TURNED_DOWN = /rate.?limit|too many requests|\b429\b|quota/i;
 const AUTH = /not (logged|signed) in|\blogin\b|\b401\b|unauthori[sz]ed|invalid.*(credential|token)|authentication/i;
+
+const FAILED = Object.freeze({ kind: "failed", message: "The Claude turn failed." });
 
 /** A fixed sentence for an error; the CLI's own text is looked at, never passed on. */
 export function classify(text, limit) {
   const t = String(text ?? "");
-  if (USAGE.test(t) || limit?.status === "rejected") {
+  // Claude Code reports "rejected" for every 429. It is the plan's limit only when it also names the window or when that ends.
+  const rejected = limit?.status === "rejected";
+  if (NOT_THE_PLAN.test(t)) return FAILED;
+  if (USAGE.test(t.replace(RATE, "")) || (rejected && (limit.resetsAt || limit.rateLimitType))) {
     return {
       kind: "usage_limit",
       message: "The subscription's usage limit is reached. Pick another provider until it resets.",
       ...(limit?.resetsAt ? { resetsAt: limit.resetsAt } : {}),
     };
   }
+  if (TURNED_DOWN.test(t) || rejected) return { kind: "turned_down", message: "Claude turned this message down for now." };
   if (AUTH.test(t)) return { kind: "not_signed_in", message: "Claude is not signed in. Sign in again from Settings." };
-  return { kind: "failed", message: "The Claude turn failed." };
+  return FAILED;
 }
 
 const num = (v) => (Number.isFinite(v) ? v : 0);
@@ -178,14 +191,23 @@ async function* oneMessage(text) {
   yield { type: "user", message: { role: "user", content: text }, parent_tool_use_id: null };
 }
 
+/** The longest a turn may take to the first sign of the model, start of the program included (codex_turn.rs FIRST_SIGN). */
+export const FIRST_SIGN_MS = 90_000;
+/** Messages that are such a sign: the model's own stream (it opens before the first thought or word), or the end. */
+const SIGNS = new Set(["stream_event", "assistant", "result"]);
+
 /** Runs one turn; yields events; always ends with a `result` or an `error` event. */
-export async function* runTurn({ prompt, ...settings }) {
+export async function* runTurn({ prompt, firstSignMs = FIRST_SIGN_MS, ...settings }) {
   const state = { limit: undefined, stderr: 0 };
   const abort = settings.abort ?? new AbortController();
   const options = buildOptions({ ...settings, abort, stderr: () => { state.stderr += 1; } });
   let ended = false;
+  let silent = false;
+  const late = setTimeout(() => { silent = !abort.signal.aborted; abort.abort(); }, firstSignMs);
   try {
     for await (const message of query({ prompt: oneMessage(prompt), options })) {
+      if (silent) break; // over: what was still on its way does not come before the sentence
+      if (SIGNS.has(message.type)) clearTimeout(late);
       for (const event of events(message, state)) {
         if (event.type === "result" || event.type === "error") ended = true;
         yield event;
@@ -196,6 +218,9 @@ export async function* runTurn({ prompt, ...settings }) {
       ended = true;
       yield { type: "error", ...classify(error?.message, state.limit) };
     }
+  } finally {
+    clearTimeout(late);
   }
+  if (silent && !ended) yield { type: "error", kind: "no_answer", message: "Claude did not start to answer, so the turn was stopped." };
   if (!ended && !abort.signal.aborted) yield { type: "error", ...classify("", state.limit) };
 }

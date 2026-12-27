@@ -14,13 +14,15 @@ export interface ContextState {
   busy: boolean;
   status: string;
   failed: boolean;
-  compact: () => Promise<void>;
+  /** True when the chat was shortened. */
+  compact: () => Promise<boolean>;
 }
 
 /** C15: the server's reading of how full this chat's memory is (read when the chat opens and when a reply finishes, never on a timer),
  *  and Compact (the same `compactOnly` request classic sends). A failed read keeps the last figure and says nothing; a failed Compact
- *  says so in a fixed sentence and leaves the chat as it was. Server wording is never shown. */
-export function useContextMeter(chatId: string, projectId: string | null, messages: Message[], streaming: boolean): ContextState {
+ *  says so in a fixed sentence and leaves the chat as it was. Server wording is never shown.
+ *  `elsewhere`: one of the person's sign-ins answers here. The reading is the home model's, so nothing is shown. */
+export function useContextMeter(chatId: string, projectId: string | null, messages: Message[], streaming: boolean, elsewhere = false): ContextState {
   const [fetched, setFetched] = useState<ContextMeter | null>(null);
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState('');
@@ -39,7 +41,7 @@ export function useContextMeter(chatId: string, projectId: string | null, messag
 
   const history = messages;
   const compact = useCallback(async () => {
-    if (busy || streaming) return;
+    if (busy || streaming) return false;
     controller.current = new AbortController();
     setBusy(true); setFailed(false); setStatus(t('chat.memory.statusCompacting'));
     try {
@@ -51,13 +53,15 @@ export function useContextMeter(chatId: string, projectId: string | null, messag
       const next = await fetchContextWindow(chatId).catch(() => null);
       if (next) setFetched(next);
       setStatus(t('chat.memory.statusDone'));
+      return true;
     } catch {
       if (controller.current?.signal.aborted) { setStatus(''); }
       else { setFailed(true); setStatus(t('chat.memory.statusFailed')); }
+      return false;
     } finally { setBusy(false); }
   }, [busy, streaming, projectId, chatId, history]);
 
   const view = meterView(messages, fetched, streaming);
   const compactable = messages.length >= COMPACTABLE_MESSAGES;
-  return { view, show: !!view || compactable, compactable, busy, status, failed, compact };
+  return { view, show: !elsewhere && (!!view || compactable), compactable, busy, status, failed, compact };
 }

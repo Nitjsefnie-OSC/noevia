@@ -189,7 +189,7 @@ test('6. user turn Edit and re-run uses @container + hidden @md:inline while kee
   });
 });
 
-test('7. frame suggestion card renders once, under the first user turn it was made from (web#297 Round 1: it no longer moves down with each turn)', async () => {
+test('7. frame suggestion renders once, after the answer to the first user turn it was made from (web#297 Round 1: it no longer moves down with each turn)', async () => {
   const sse = (...evs) => new Response(evs.map((e) => `data: ${JSON.stringify(e)}\n\n`).join(''), { status: 200, headers: { 'content-type': 'text/event-stream' } });
   const handler = (rel, method) => {
     if (rel === '/api/features') return { flags: { chatFraming: true } };
@@ -225,8 +225,8 @@ test('7. frame suggestion card renders once, under the first user turn it was ma
 
     const turns = d.qa('[data-role="user"]');
     assert.equal(acceptButtons().length, 1, 'only one suggestion card renders');
-    assert.equal([...turns[0].parentElement.querySelectorAll('button')].some((b) => b.textContent.trim() === 'Accept'), true, 'the first turn keeps the suggestion card');
-    assert.equal([...turns[1].parentElement.querySelectorAll('button')].some((b) => b.textContent.trim() === 'Accept'), false, 'the latest turn does not take it');
+    const at = acceptButtons()[0];
+    assert.ok(turns[0].compareDocumentPosition(at) & 4 && at.compareDocumentPosition(turns[1]) & 4, 'it stays between the first turn and the second');
   });
 });
 

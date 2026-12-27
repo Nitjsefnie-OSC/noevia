@@ -46,3 +46,24 @@ test('the view carries no token or host path beyond the task\'s own fields', () 
   assert.ok(!JSON.stringify(v).includes('qa-secret') && !JSON.stringify(v).includes('/srv/qa'));
   assert.ok(!('review' in v) && !('lifecycle' in v) && !('pipeline' in v));
 });
+
+test('noevia#4701: a failed task\'s raw error text never reaches the model of a project\'s chat', () => {
+  const { forChat } = require('./shared-context.cjs');
+  const dir = temp();
+  const writer = createJobs({ dir, kinds: ['code'] });
+  const failed = (error) => {
+    const id = writer.create({ kind: 'code', projectId: 'qa-project' });
+    writer.append(id, 'job.started');
+    writer.append(id, 'checkpoint.created', { task: 'QA task', branch: 'noevia/task-qa' });
+    writer.append(id, 'job.failed', { error });
+  };
+  for (const raw of ['Broken pipe (os error 32)', 'connect ECONNREFUSED 192.0.2.1:8080', 'git could not read that repository: fatal: bad object at /made/up/place',
+    'The relay at 192.0.2.1:8080 did not answer.', 'Could not open /made/up/place for the task.']) failed(raw);
+  const list = createCodeTasks({ repos: '' }).list({ dir }, { id: 'qa-project' });
+  const said = forChat({ id: 'qa-project', sharedContext: { chat: true } }, list);
+  assert.equal(said.split('Something went wrong on the server, so the task stopped.').length - 1, 5, said);
+  assert.doesNotMatch(said, /os error|ECONN|192\.0\.2\.1|made\/up|fatal/);
+  // Our own sentences still say what happened, and a task that did not fail says nothing.
+  assert.equal(view({ id: 'qa', error: 'The model did not answer, so the task stopped. Try again in a moment.' }).error, 'The model did not answer, so the task stopped. Try again in a moment.');
+  assert.equal(view({ id: 'qa', error: null }).error, null);
+});

@@ -6,5 +6,6 @@ open-source repository (`effect-acp`, `effect-codex-app-server`). It is unoffici
 endorsed by its authors.
 
 ## npm dependencies
-`effect` 4.1.6 (MIT). The licences of the full dependency closure are checked when the sidecar image is built
+`effect` 4.1.6 (MIT). `@anthropic-ai/claude-agent-sdk` 0.3.358 (Anthropic's own terms, named in its README and `LICENSE.md`; used
+unmodified). The licences of the full dependency closure are checked when the sidecar image is built
 (slice 3 adds the lockfile and the image step).

@@ -23,6 +23,8 @@ const KEY = 'noevia:chat-drafts';
 // second account signing in on the same browser must never be shown (or keep around) the first
 // one's unsent text: they are cleared on sign-out and dropped on a sign-in by anyone else.
 const OWNER_KEY = 'noevia:chat-drafts-owner';
+/** What was chosen for a new chat beside its half-typed message (the model), under the account that chose it. */
+const PICK_KEY = 'noevia:chat-draft-pick';
 const MAX_CHATS = 50;
 const MAX_DRAFT_CHARS = 20_000;
 
@@ -65,13 +67,18 @@ export function readDraft(chatId: string): string {
   return readStore()[chatId]?.text ?? '';
 }
 
+/** Every draft that is held, the one touched last first. */
+export function heldDrafts(): { id: string; text: string }[] {
+  return Object.entries(readStore()).sort((a, b) => b[1].updatedAt - a[1].updatedAt).map(([id, d]) => ({ id, text: d.text }));
+}
+
 /** Save the draft for `chatId`. An empty string clears it (same as `clearDraft`)
  *  rather than storing an empty entry, so an untouched or just-sent chat never
  *  counts against the retention cap. Evicts the least-recently-touched other
  *  chat first once more than `MAX_CHATS` drafts are held. */
 export function writeDraft(chatId: string, text: string): void {
   if (!chatId) return;
-  if (!text) { clearDraft(chatId); return; }
+  if (!text) { removeDraft(chatId); return; }
   const store = readStore();
   // Re-insert so a same-millisecond tie keeps the sort below in true touch order.
   delete store[chatId];
@@ -87,15 +94,39 @@ export function writeDraft(chatId: string, text: string): void {
 /** Sent, or explicitly discarded: nothing left to restore for this chat. */
 export function clearDraft(chatId: string): void {
   if (!chatId) return;
+  if (storedPick()?.chatId === chatId) writeDraftPick(chatId, '', null);
+  removeDraft(chatId);
+}
+function removeDraft(chatId: string): void {
   const store = readStore();
   if (!(chatId in store)) return;
   delete store[chatId];
   writeStore(store);
 }
 
+function storedPick(): { chatId: string; userId: string; pick: unknown } | null {
+  try {
+    const v: unknown = JSON.parse(safeLocal.get(PICK_KEY) || 'null');
+    return v && typeof v === 'object' && typeof (v as { chatId?: unknown }).chatId === 'string' && typeof (v as { userId?: unknown }).userId === 'string' ? v as { chatId: string; userId: string; pick: unknown } : null;
+  } catch { return null; }
+}
+/** Kept beside the draft of `chatId`; null forgets it. */
+export function writeDraftPick(chatId: string, userId: string, pick: object | null): void {
+  if (writesBlocked()) return;
+  try { if (pick && userId) safeLocal.set(PICK_KEY, JSON.stringify({ chatId, userId, pick })); else safeLocal.remove(PICK_KEY); } catch { /* storage off: this session only */ }
+}
+/** What this account chose beside the draft of `chatId`. It lives as long as the words do: without a draft there is nothing, and what is left over goes. */
+export function readDraftPick(chatId: string, userId: string): unknown {
+  const kept = storedPick();
+  if (!kept || kept.chatId !== chatId) return null;
+  if (kept.userId === userId && readDraft(chatId)) return kept.pick;
+  writeDraftPick(chatId, userId, null);
+  return null;
+}
+
 /** Sign-out (#791): no unsent text from this account stays on the device. */
 export function clearAllDrafts(): void {
-  try { safeLocal.remove(KEY); safeLocal.remove(OWNER_KEY); } catch { /* storage off: nothing kept */ }
+  try { safeLocal.remove(KEY); safeLocal.remove(OWNER_KEY); safeLocal.remove(PICK_KEY); } catch { /* storage off: nothing kept */ }
 }
 
 /** Called once the signed-in account is known and before any chat renders (#791). Drafts held for
@@ -106,7 +137,7 @@ export function claimDrafts(userId: string, legacyOwner: string | null): void {
   try {
     const owner = safeLocal.get(OWNER_KEY);
     if (owner === userId) return;
-    if (owner !== null || legacyOwner !== userId) safeLocal.remove(KEY);
+    if (owner !== null || legacyOwner !== userId) { safeLocal.remove(KEY); safeLocal.remove(PICK_KEY); }
     safeLocal.set(OWNER_KEY, userId);
   } catch { /* storage off: there are no stored drafts to protect */ }
 }

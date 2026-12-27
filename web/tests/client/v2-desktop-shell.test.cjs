@@ -129,7 +129,7 @@ test('decisions that wait for you are said on Code in the slim menu, without a b
     await mountShell(d);
     await d.waitFor(() => /2/.test(entry(d, 'code')?.querySelector('.sr-only')?.textContent ?? ''), { what: 'the count', timeout: 4000 });
     assert.equal(d.q('[data-slim-menu] .slim-badge'), null);
-    assert.match(d.text(), /2 code tasks need your decision/);
+    assert.match(d.text(), /2 things wait for you/);
     assert.ok(entry(d, 'code').querySelector('.sr-only').textContent, 'and in words');
   });
 });

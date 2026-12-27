@@ -13,8 +13,9 @@
 
 use crate::added::without_added;
 use code_acp::Transport;
-use code_harness::executor::StartRequest;
+use code_actions::policy::{Known, Profile};
 use code_harness::executor::{Approvals, Deps, Egress, Engine, Executor, Fail, Jobs};
+use code_harness::executor::{PolicyLookup, StartRequest};
 use code_harness::review_gate::{self, PlannerReview, ReviewRoles, Reviewer};
 use code_harness::session::Ended;
 use code_pipeline::driver::{self, Signal};
@@ -410,7 +411,14 @@ fn run(name: &str, sc: &JValue) -> Ran {
                 context_tokens: Some(8192.0),
             }
         }),
-        transport: Some(Transport::Socket(format!("127.0.0.1:{port}"))),
+        // `unreachable`: nobody listens there.
+        transport: Some(Transport::Socket(
+            if sc.get("unreachable").as_bool() == Some(true) {
+                "127.0.0.1:1".into()
+            } else {
+                format!("127.0.0.1:{port}")
+            },
+        )),
         log: Box::new(move |e| sink.lock().unwrap().push(e)),
         now: Box::new(|| 5000.0),
         inference: None,
@@ -444,26 +452,45 @@ fn run(name: &str, sc: &JValue) -> Ran {
         }
     };
     let review = review_gate::decide(&enabled, &make);
+    let bad_folder = sc.get("badFolder").as_bool() == Some(true);
+    let repo_path = if bad_folder {
+        base.join("not-there")
+    } else {
+        repo.clone()
+    };
     assert_eq!(review.is_none(), throws, "{name}: the flag");
-    let started = executor
-        .start(StartRequest {
-            project_id: Some("qa-project".into()),
-            repo_path: repo.to_str().unwrap().to_string(),
-            prompt: sc
-                .get("prompt")
-                .as_str()
-                .unwrap_or("Write NEW.md for the QA test.")
-                .into(),
-            capabilities: strings("capabilities"),
-            domains: strings("domains"),
-            harness: "opencode".into(),
-            sandbox_kind: "sandbox".into(),
-            prompt_preparation: "direct".into(),
-            tenant_id: Some("qa-tenant".into()),
-            review,
-            ..StartRequest::default()
-        })
-        .unwrap();
+    let started = executor.start(StartRequest {
+        project_id: Some("qa-project".into()),
+        repo_path: repo_path.to_str().unwrap().to_string(),
+        prompt: sc
+            .get("prompt")
+            .as_str()
+            .unwrap_or("Write NEW.md for the QA test.")
+            .into(),
+        capabilities: strings("capabilities"),
+        domains: strings("domains"),
+        harness: "opencode".into(),
+        sandbox_kind: "sandbox".into(),
+        prompt_preparation: "direct".into(),
+        tenant_id: Some("qa-tenant".into()),
+        review,
+        // `never`: categories the person set to Never.
+        policy: sc.get("never").as_str().map(|row| -> PolicyLookup {
+            let row = row.to_string();
+            Arc::new(move || Known::Profile(Profile::from_rows([(row.as_str(), "block")])))
+        }),
+        ..StartRequest::default()
+    });
+    if bad_folder || sc.get("unreachable").as_bool() == Some(true) {
+        // Nobody else will: the sandbox waits for its one connection.
+        drop(std::net::TcpStream::connect(("127.0.0.1", port)).unwrap());
+    }
+    let started = if bad_folder {
+        started.unwrap_err();
+        JValue::Null
+    } else {
+        started.unwrap()
+    };
     let deadline = Instant::now() + Duration::from_secs(30);
     while !matches!(
         jobs.status(TASK).as_deref(),
@@ -474,7 +501,11 @@ fn run(name: &str, sc: &JValue) -> Ran {
         std::thread::sleep(Duration::from_millis(10));
     }
     let lines = agent.join().unwrap();
-    let tree = started.get("workspace").as_str().unwrap().to_string();
+    let tree = started
+        .get("workspace")
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
     let rows = fs::read_to_string(tenant.join("jobs").join(format!("{TASK}.jsonl"))).unwrap();
     let journal: Vec<JValue> = rows.lines().map(|l| wtf16::parse(l).unwrap()).collect();
     let all = |l: &Log| JValue::Arr(l.lock().unwrap().clone());
@@ -500,6 +531,9 @@ fn every_node_review_gate_run_replays() {
     assert_eq!(all.len(), 15);
     for (name, sc) in all {
         eprintln!("scenario {name}");
+        if name == NOTHING_CHANGED {
+            continue; // `a_task_that_changed_nothing_ends_without_a_question`
+        }
         replay(name, sc);
     }
 }
@@ -624,17 +658,31 @@ fn the_review_card_of_an_unread_change_says_its_files_are_missing() {
     let JValue::Obj(all) = f.get("scenarios") else {
         panic!()
     };
-    // Both list no file; only the first one hides something.
-    for (name, cut) in [
-        ("release-failed", true),
-        ("nothing-changed-card-timeout", false),
-    ] {
-        let (_, sc) = all.iter().find(|(n, _)| n == name).unwrap();
-        let ran = run(name, sc);
-        let card = row(&ran, "approval.requested").get("data");
-        assert_eq!(text(card.get("arguments").get("files")), "[]", "{name}");
-        assert_eq!(*card.get("filesCut"), JValue::Bool(cut), "{name}");
-    }
+    let (_, sc) = all.iter().find(|(n, _)| n == "release-failed").unwrap();
+    let ran = run("release-failed", sc);
+    let card = row(&ran, "approval.requested").get("data");
+    assert_eq!(text(card.get("arguments").get("files")), "[]");
+    assert_eq!(*card.get("filesCut"), JValue::Bool(true));
+}
+
+const NOTHING_CHANGED: &str = "nothing-changed-card-timeout";
+
+/// Not Node's: it put a card with nothing on it in front of the person.
+#[test]
+fn a_task_that_changed_nothing_ends_without_a_question() {
+    let f = wtf16::parse(&fs::read_to_string(FIXTURE).unwrap()).unwrap();
+    let ran = run(NOTHING_CHANGED, f.get("scenarios").get(NOTHING_CHANGED));
+    assert_eq!(text(&ran.asked), "[]", "nobody is asked");
+    let failed = row(&ran, "review.failed").get("data");
+    assert_eq!(failed.get("code").as_str(), Some("no_change"));
+    assert!(!ran
+        .journal
+        .iter()
+        .any(|r| r.get("type").as_str() == Some("approval.requested")));
+    let review = row(&ran, "job.completed").get("data").get("result");
+    let review = review.get("review");
+    assert_eq!(review.get("accepted"), &JValue::Bool(false));
+    assert_eq!(review.get("decision").as_str(), Some("none"));
 }
 
 fn row<'a>(ran: &'a Ran, kind: &str) -> &'a JValue {
@@ -727,5 +775,302 @@ fn which_requests_ask_for_a_run() {
         "Add a running total column",
     ] {
         assert!(!review_gate::asks_to_run(no), "{no}");
+    }
+}
+
+/// noevia#4687: what the sandbox answers to the prompt when the model did not answer its last call.
+const MODEL_FAILED: &str = "The model did not answer, so the task stopped. Try again in a moment.";
+
+/// The fixture's scenario `name`, but the agent's turn ends with [`MODEL_FAILED`]; `extra` steps come
+/// just before that, and `keys` are set on the scenario.
+fn failing(name: &str, extra: Vec<JValue>, keys: Vec<(&str, JValue)>) -> Ran {
+    failing_with(MODEL_FAILED, name, extra, keys)
+}
+
+/// [`failing`], with `why` as the error the turn ends with.
+fn failing_with(why: &str, name: &str, extra: Vec<JValue>, keys: Vec<(&str, JValue)>) -> Ran {
+    let f = wtf16::parse(&fs::read_to_string(FIXTURE).unwrap()).unwrap();
+    let mut sc = f.get("scenarios").get(name).clone();
+    let JValue::Obj(items) = &mut sc else {
+        panic!()
+    };
+    for (k, v) in keys {
+        wtf16::set(items, k, v);
+    }
+    let Some((_, JValue::Arr(script))) = items.iter_mut().find(|(k, _)| k == "script") else {
+        panic!()
+    };
+    let Some(at) = script.iter().position(|st| {
+        st.get("send")
+            .as_str()
+            .is_some_and(|l| l.contains("stopReason"))
+    }) else {
+        return run(name, &sc);
+    };
+    let failure = format!(
+        "{{\"jsonrpc\":\"2.0\",\"id\":3,\"error\":{{\"code\":-32010,\"message\":\"{why}\"}}}}\n"
+    );
+    script[at] = JValue::obj([("send", s(&failure))]);
+    for (i, step) in extra.into_iter().enumerate() {
+        script.insert(at + i, step);
+    }
+    run(name, &sc)
+}
+
+fn kinds(ran: &Ran) -> Vec<&str> {
+    ran.journal
+        .iter()
+        .filter_map(|r| r.get("type").as_str())
+        .collect()
+}
+
+#[test]
+fn a_failed_run_with_a_new_commit_is_still_reviewed_and_still_failed() {
+    let ran = failing("approved-and-accepted", Vec::new(), Vec::new());
+    let end = ran.journal.last().unwrap();
+    assert_eq!(end.get("type").as_str(), Some("job.failed"));
+    assert_eq!(end.get("data").get("error").as_str(), Some(MODEL_FAILED));
+    // The answer is in the failure's result, with the head he accepted.
+    let result = end.get("data").get("result");
+    let review = result.get("review");
+    assert_eq!(*review.get("accepted"), JValue::Bool(true), "{}", text(end));
+    assert_eq!(review.get("verdict").as_str(), Some("approve"));
+    let card = row(&ran, "approval.requested").get("data");
+    assert_eq!(card.get("action").as_str(), Some("review_change"));
+    assert_eq!(text(card.get("paths")), r#"["NEW.md"]"#);
+    let head = card.get("arguments").get("headSha");
+    assert!(head.as_str().is_some_and(|h| h.len() == 40));
+    assert_eq!(review.get("headSha"), head);
+    assert_ne!(head, card.get("arguments").get("baseSha"));
+    // The person and the reviewer are told that the run did not finish.
+    let reason = card.get("reason").as_str().unwrap();
+    let said = format!("The task did not finish: {MODEL_FAILED} ");
+    assert!(reason.starts_with(&said), "{reason}");
+    assert!(
+        reason.ends_with("nothing is merged automatically."),
+        "{reason}"
+    );
+    let told = format!("The run did not finish: {MODEL_FAILED}");
+    assert!(text(&ran.calls).contains(&told), "{}", text(&ran.calls));
+}
+
+#[test]
+fn a_review_that_is_declined_or_fails_leaves_the_failure_as_it_was() {
+    for (name, reviewed) in [
+        ("reviewed-and-denied", true),
+        ("pin-refused", false),
+        ("engine-throws-at-review", true),
+    ] {
+        let ran = failing(name, Vec::new(), Vec::new());
+        let end = ran.journal.last().unwrap();
+        assert_eq!(end.get("type").as_str(), Some("job.failed"), "{name}");
+        let data = end.get("data");
+        assert_eq!(data.get("error").as_str(), Some(MODEL_FAILED), "{name}");
+        let review = data.get("result").get("review");
+        assert_eq!(*review.get("reviewed"), JValue::Bool(reviewed), "{name}");
+    }
+}
+
+/// Nothing to accept, stopped by the person, or ended in a way that isn't safe to offer: no review.
+#[test]
+fn a_failed_run_without_a_commit_a_stopped_one_and_an_unsafe_one_get_no_review() {
+    let commit = || JValue::obj([("files", JValue::Num(1.0))]);
+    let step = |k: &str| JValue::obj([(k, JValue::Bool(true))]);
+    let never = JValue::obj([(
+        "send",
+        s("{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"update\":{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"m1\",\"kind\":\"other\",\"title\":\"github_create_issue\",\"status\":\"completed\",\"rawInput\":{\"title\":\"x\"}}}}\n"),
+    )]);
+    let unconfirmed = wtf16::parse(
+        r#"{"confirmed":false,"report":{"available":true,"state":"open","final":false,"partial":true,"requests":1}}"#,
+    )
+    .unwrap();
+    let cases = [
+        // It changed nothing.
+        ("nothing-changed-card-timeout", vec![], vec![], "job.failed"),
+        (
+            "approved-and-accepted",
+            vec![step("cancel")],
+            vec![],
+            "job.cancelled",
+        ),
+        // The workspace could not be given back.
+        (
+            "approved-and-accepted",
+            vec![step("lock")],
+            vec![],
+            "job.failed",
+        ),
+        // The rules ended it.
+        (
+            "approved-and-accepted",
+            vec![never],
+            vec![("never", s("code:mcp_tools"))],
+            "job.failed",
+        ),
+        // Its way out to the network may still be open.
+        (
+            "changes-requested-on-a-network-task",
+            vec![],
+            vec![("egress", unconfirmed)],
+            "job.failed",
+        ),
+    ];
+    for (i, (name, extra, keys, end)) in cases.into_iter().enumerate() {
+        let mut extra = extra;
+        if i > 0 {
+            extra.insert(0, commit());
+        }
+        let ran = failing(name, extra, keys);
+        let all = kinds(&ran);
+        assert_eq!(all.last(), Some(&end), "case {i}");
+        assert!(!all.contains(&"review.requested"), "case {i}: {all:?}");
+        assert!(!all.contains(&"approval.requested"), "case {i}: {all:?}");
+        let last = ran.journal.last().unwrap().get("data");
+        assert!(last.get("result").get("review").is_nullish(), "case {i}");
+    }
+}
+
+/// noevia#4702: one verdict, one name for who gave it, and that name is the page's.
+#[test]
+fn the_review_card_does_not_call_the_verdict_the_planners() {
+    let f = wtf16::parse(&fs::read_to_string(FIXTURE).unwrap()).unwrap();
+    let ran = run(
+        "approved-and-accepted",
+        f.get("scenarios").get("approved-and-accepted"),
+    );
+    let card = row(&ran, "approval.requested").get("data");
+    assert_eq!(
+        card.get("reason").as_str(),
+        Some("Accepting records this reviewed head as accepted; nothing is merged automatically.")
+    );
+}
+
+fn view(ran: &Ran) -> (server_projects::task_journals::Job, JValue) {
+    let job = server_projects::task_journals::derive(&ran.journal);
+    let view = server_projects::task_journals::code_view(&job, &JValue::Null);
+    (job, view)
+}
+
+/// noevia#4703: a long message is kept whole; only the title is cut.
+#[test]
+fn a_long_request_is_kept_whole() {
+    let long = format!(
+        "Write NEW.md. {} The end.",
+        "Every word counts. ".repeat(30)
+    );
+    let ran = failing(
+        "approved-and-accepted",
+        Vec::new(),
+        vec![("prompt", s(&long))],
+    );
+    let (job, seen) = view(&ran);
+    assert_eq!(job.request.as_str(), Some(long.as_str()));
+    let title = seen.get("task").as_str().unwrap();
+    assert_eq!(title.len(), 120);
+    assert!(long.starts_with(title));
+    let whole = ran
+        .journal
+        .iter()
+        .filter(|r| text(r).contains("The end."))
+        .count();
+    assert_eq!(whole, 1, "once in the journal");
+    // The agent got all of it as before.
+    assert!(ran.lines.iter().any(|l| l.contains("The end.")));
+
+    // A task that never began keeps its message too, and its title is not empty.
+    let ran = failing(
+        "approved-and-accepted",
+        Vec::new(),
+        vec![
+            ("prompt", s(&long)),
+            ("badFolder", JValue::Bool(true)),
+            ("script", JValue::Arr(Vec::new())),
+        ],
+    );
+    let (job, seen) = view(&ran);
+    assert_eq!(job.request.as_str(), Some(long.as_str()));
+    assert_eq!(seen.get("task").as_str(), Some(title));
+}
+
+/// noevia#4701: a failed task says why, by a fixed id and in a plain sentence.
+#[test]
+fn a_failed_task_says_what_really_happened() {
+    let empty = || ("script", JValue::Arr(Vec::new()));
+    let cases = [
+        (vec![], "model_unreachable", MODEL_FAILED),
+        (
+            vec![empty(), ("unreachable", JValue::Bool(true))],
+            "assistant_unreachable",
+            "The coding assistant could not be reached.",
+        ),
+        (
+            vec![empty(), ("badFolder", JValue::Bool(true))],
+            "folder_unreadable",
+            "The task's folder could not be read.",
+        ),
+    ];
+    for (keys, id, sentence) in cases {
+        let ran = failing("approved-and-accepted", Vec::new(), keys);
+        let (job, mut seen) = view(&ran);
+        server_projects::task_failure::tell(&job, &mut seen);
+        assert_eq!(seen.get("status").as_str(), Some("failed"));
+        assert_eq!(seen.get("failure").get("id").as_str(), Some(id));
+        assert_eq!(seen.get("error").as_str(), Some(sentence));
+    }
+    // A task that did not fail says nothing of the kind.
+    let f = wtf16::parse(&fs::read_to_string(FIXTURE).unwrap()).unwrap();
+    let ran = run(
+        "approved-and-accepted",
+        f.get("scenarios").get("approved-and-accepted"),
+    );
+    let (job, mut seen) = view(&ran);
+    server_projects::task_failure::tell(&job, &mut seen);
+    assert!(seen.get("failure").is_nullish() && seen.get("error").is_nullish());
+}
+
+/// noevia#4701: the raw text of a failure, with a path or an address in it, is sent to no reviewer model (it
+/// can be one in the cloud), stands on no card and in no log, and in the journal only as the task's error.
+#[test]
+fn a_raw_failure_goes_to_no_model_no_card_and_no_log() {
+    const TOLD: &str = "Something went wrong on the server, so the task stopped.";
+    for raw in [
+        "Broken pipe (os error 32)",
+        "connect ECONNREFUSED 192.0.2.1:8080 for /made/up/place/notes.md",
+    ] {
+        let ran = failing_with(raw, "approved-and-accepted", Vec::new(), Vec::new());
+        let end = ran.journal.last().unwrap();
+        assert_eq!(end.get("type").as_str(), Some("job.failed"));
+        assert_eq!(end.get("data").get("error").as_str(), Some(raw), "kept");
+        let sent = text(&ran.calls);
+        let told = format!("The run did not finish: {TOLD}");
+        assert!(sent.contains(&told), "the reviewer is told: {sent}");
+        let JValue::Arr(cards) = &ran.asked else {
+            panic!()
+        };
+        assert_eq!(cards.len(), 1);
+        let reason = cards[0].get("reason").as_str().unwrap();
+        assert!(reason.contains(TOLD), "{reason}");
+        let failure = cards[0].get("failure");
+        assert_eq!(text(failure), r#"{"id":"unknown","detail":null}"#);
+        let mut before: Vec<JValue> = ran.journal.clone();
+        let JValue::Obj(last) = before.pop().unwrap().get("data").clone() else {
+            panic!()
+        };
+        before.extend(
+            last.into_iter()
+                .filter(|(k, _)| k != "error")
+                .map(|(_, v)| v),
+        );
+        for (what, all) in [
+            ("the reviewer model", sent),
+            ("the card", text(&ran.asked)),
+            ("the log", text(&ran.logs)),
+            ("the reviewer's log", text(&ran.review_logs)),
+            ("the rest of the journal", text(&JValue::Arr(before))),
+        ] {
+            for part in [raw, "os error", "ECONN", "192.0.2.1", "/made/up"] {
+                assert!(!all.contains(part), "{what}: {part} in {all}");
+            }
+        }
     }
 }

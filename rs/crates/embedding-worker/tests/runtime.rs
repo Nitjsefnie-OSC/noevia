@@ -23,7 +23,15 @@ async fn regression_p2_transient_batch_proof_failure_resumes_without_restart() {
         embeds.clone(),
         seen_unconfirmed.clone(),
     );
+    // What the worker asked and when, for the text of a wait that runs out (noevia#3040: it did now and then,
+    // and said nothing about why).
+    let begun = std::time::Instant::now();
+    let asked = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let log = asked.clone();
     let stub = server(move |path, _| {
+        log.lock()
+            .unwrap()
+            .push(format!("{} ms {path}", begun.elapsed().as_millis()));
         if path == "/api/v1/embedding-service" {
             sr.store(true, Ordering::SeqCst);
         }
@@ -54,9 +62,14 @@ async fn regression_p2_transient_batch_proof_failure_resumes_without_restart() {
         None,
     )
     .unwrap();
-    wait_until(|| service_ready.load(Ordering::SeqCst)).await;
+    let root = dir.path().to_path_buf();
+    let told = move || {
+        let status = std::fs::read_to_string(root.join("embedding-worker-status.json"));
+        format!("status {status:?}, asked {:#?}", asked.lock().unwrap())
+    };
+    wait_until_or(&told, || service_ready.load(Ordering::SeqCst)).await;
     signal(dir.path(), 1);
-    wait_until(|| {
+    wait_until_or(&told, || {
         std::fs::read(dir.path().join("embedding-worker-status.json"))
             .ok()
             .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
@@ -68,7 +81,7 @@ async fn regression_p2_transient_batch_proof_failure_resumes_without_restart() {
     })
     .await;
     seen_unconfirmed.store(true, Ordering::SeqCst);
-    wait_until(|| {
+    wait_until_or(&told, || {
         verify
             .remaining(
                 &Index {
@@ -81,7 +94,7 @@ async fn regression_p2_transient_batch_proof_failure_resumes_without_restart() {
             == Some(0)
     })
     .await;
-    wait_until(|| {
+    wait_until_or(&told, || {
         std::fs::read(dir.path().join("embedding-worker-status.json"))
             .ok()
             .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())

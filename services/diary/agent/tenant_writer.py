@@ -60,6 +60,9 @@ from typing import Callable, Optional
 log = logging.getLogger("diary.writer")
 
 DEADLINE_S = 30.0
+# How long this context (one request, one thread) waits instead: a person who sends a message is told soon that the
+# account is busy, and the message is sent again with the same id.
+PATIENCE_S: contextvars.ContextVar = contextvars.ContextVar("writer_patience", default=None)
 ALL = "*"
 _UUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 _GUARDED_FILES = ("managed-diary.db", "managed-index.db")
@@ -354,7 +357,7 @@ def _enter(uid: str) -> Optional[Hold]:
 
 def acquire(uid: Optional[str], deadline_s: Optional[float] = None) -> Hold:
     uid = (uid or "").lower()
-    deadline_s = DEADLINE_S if deadline_s is None else deadline_s
+    deadline_s = (PATIENCE_S.get() or DEADLINE_S) if deadline_s is None else deadline_s
     hold_ = _enter(uid)
     if hold_ is not None:
         return hold_
@@ -450,6 +453,23 @@ def is_exempt(uid: Optional[str]) -> bool:
     return bool(uid) and any(e[0] == uid.lower() for e in _exempt.get())
 
 
+def acquire_in_patience(lock, tenant=None) -> None:
+    """Take a lock of this process. An account that writes through Python has no other lock than these: whoever has set
+    PATIENCE_S waits no longer here either."""
+    patience = PATIENCE_S.get()
+    if not lock.acquire(timeout=patience or -1):
+        raise WriterBusy((tenant or "").lower())
+
+
+@contextmanager
+def in_patience(lock, tenant=None):
+    acquire_in_patience(lock, tenant)
+    try:
+        yield
+    finally:
+        lock.release()
+
+
 class TenantWriteLock:
     """CorpusStore._write_lock: the tenant writer lock, then the store's RLock. `local()` is the
     RLock alone, for bookkeeping that writes nothing (closing a state)."""
@@ -462,7 +482,7 @@ class TenantWriteLock:
     def __enter__(self):
         h = acquire(self.tenant)
         try:
-            self._rlock.acquire()
+            acquire_in_patience(self._rlock, self.tenant)
         except BaseException:
             h.release()
             raise

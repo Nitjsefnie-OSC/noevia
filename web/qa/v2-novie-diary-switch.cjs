@@ -6,9 +6,10 @@
 const path = require('node:path');
 const fs = require('node:fs');
 const { spawn } = require('node:child_process');
+const { takePort } = require('./ports.cjs');
 const ROOT = path.join(__dirname, '..');
 const DIST = path.resolve(process.env.QA_DIST || path.join(ROOT, 'dist'));
-const PORT = Number(process.env.QA_PORT || 31877);
+const PORT = takePort();
 const SHOTS = process.env.QA_SHOTS || '';
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const BASE = `http://127.0.0.1:${PORT}`;
@@ -68,7 +69,7 @@ async function signIn(p) {
       check((await sw.getAttribute('aria-checked')) === 'false', `${at}: off at first`); await fits('off'); await shot(p, `off-${w}-${scheme}`);
       await press(sw);
       const ask = p.locator('[data-novie-diary-confirm]'); await ask.waitFor({ state: 'visible' });
-      check((await sw.getAttribute('aria-checked')) === 'false', `${at}: still off while it asks`); await ask.scrollIntoViewIfNeeded(); check(/pause if they use outside services, until you turn this off\. Workflows still start, .*\. Backups keep running\./.test(await ask.innerText()), `${at}: says what pauses before it is turned on`); await fits('the question'); await shot(p, `asks-${w}-${scheme}`);
+      check((await sw.getAttribute('aria-checked')) === 'false', `${at}: still off while it asks`); await ask.scrollIntoViewIfNeeded(); check(/pause if they use outside services, until you turn this off\. Backups keep running\./.test(await ask.innerText()), `${at}: says what pauses before it is turned on`); await fits('the question'); await shot(p, `asks-${w}-${scheme}`);
       await press(ask.getByRole('button', { name: 'Turn on' }));
       const alert = row.getByRole('alert'); await alert.waitFor({ timeout: 5000 });
       check((await sw.getAttribute('aria-checked')) === 'false', `${at}: a failed turn-on says so and stays off`); await fits('the failure'); await shot(p, `failed-${w}-${scheme}`);

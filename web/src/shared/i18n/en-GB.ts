@@ -8,6 +8,7 @@ export const EN_GB = {
 
   // --- account/projects/diary i18n (issue #285) ---
   'account.changedElsewhere': 'The account changed in another tab. Reloading.',
+  'api.reloadForCsrf': 'Please reload the page to continue.',
   'account.signingInElsewhere': 'Signing in on another tab. Try again in a moment.',
   'projects.modeCodeTask': "Task",
   'projects.view.saved': 'Saved',
@@ -58,6 +59,8 @@ export const EN_GB = {
   'chat.failure.engineSwitchStuck': "The local model engine is still releasing the previous model. Try again shortly.",
   'chat.failure.engineUnavailable': "The local model engine is not answering. Try again shortly.",
   'chat.failure.engineBusy': "The local model engine is busy. Try again shortly.",
+  'chat.failure.signInLimit': "{name} has reached your plan’s usage limit. Try again later.",
+  'chat.failure.signInTurnedDown': "{name} turned this message down for now. That can be your plan’s limit. Try again later, or pick another model.",
   'chat.failure.modelDeferred': "This chat's model choice can't be used right now. Switch back to Auto and try again.",
   'chat.failure.modelInvalid': "That model choice isn't valid. Switch back to Auto and try again.",
   'chat.failure.modelRefused': "This model can't answer here. Switch back to Auto, or pick another model.",

@@ -270,3 +270,56 @@ test('noevia#4039: a task reply stays out of the way of its result card and spea
     assert.equal(failed.runId, 'r9');
   });
 });
+
+test('the box over the end of the feed grows (a long draft, a file): whoever is at the end stays there, a question that comes is met, and nobody further up is moved', async () => {
+  const feed = FEED.filter((f) => f.kind !== 'approval');
+  const { handler } = makeServer({ feed });
+  await withDom(server, { role: 'admin', hash: '#/agents', handler }, async (d) => {
+    const at = { top: 0, talk: 5000, foot: 120 }, box = d.w.HTMLElement.prototype.getBoundingClientRect, was = [global.ResizeObserver, d.w.ResizeObserver];
+    const watched = []; global.ResizeObserver = d.w.ResizeObserver = class { constructor(f) { this.f = f; } observe(el) { watched.push([el, this.f]); } unobserve() {} disconnect() {} };
+    const mark = (el) => (el.hasAttribute('data-request-start') ? 5100 : el.hasAttribute('data-request-end') ? 6900 : null);
+    d.w.HTMLElement.prototype.getBoundingClientRect = function () { const y = mark(this); return y === null ? box.call(this) : { x: 0, y: y - at.top, top: y - at.top, bottom: y - at.top + 1, left: 0, right: 0, width: 0, height: 1 }; };
+    try {
+      await mountAgents(d);
+      const talk = (await d.waitFor(() => d.q('[data-everything-feed]'), { what: 'the feed' })).querySelector('.overflow-y-auto');
+      // The feed is 800 high and runs on beneath the box; what that covers is room inside the feed. A question gives the box a place of its own again.
+      const room = () => (d.q('[data-asks]') ? 0 : at.foot), high = () => 800 - at.foot + room();
+      Object.defineProperties(talk, { scrollHeight: { get: () => at.talk + room() }, clientHeight: { get: high }, scrollTop: { get: () => at.top, set: (y) => { at.top = Math.max(0, Math.min(y, at.talk + room() - high())); } } });
+      const grows = (px) => d.act(async () => { at.foot = px; talk.style.paddingBottom = `${px}px`; for (const [el, f] of watched) if (el.classList.contains('run-foot')) f([]); });
+      const scrolls = (y) => d.act(async () => { talk.scrollTop = y; talk.dispatchEvent(new d.w.Event('scroll')); });
+      const end = () => at.talk - 800 + at.foot;
+      await scrolls(1e6); await grows(120); assert.equal(at.top, 4320, 'the last line stands over the box'); await grows(260); assert.equal(at.top, 4460, 'and over a higher one');
+      await scrolls(1000); await grows(200); assert.equal(at.top, 1000, 'further up nothing moves');
+      await scrolls(1e6); await grows(320); assert.equal(at.top, end());
+      talk.style.paddingBottom = '0px'; at.talk = 7000;
+      feed.push({ ...FEED[2], arguments: { content: 'a line\n'.repeat(90) } }); await d.act(async () => { d.w.document.dispatchEvent(new d.w.Event('visibilitychange')); }); await d.waitFor(() => d.q('[data-asks]'), { what: 'the question' });
+      assert.equal(at.top, 5088, 'the question is met at its beginning');
+      await grows(400); assert.equal(at.top, 5088, 'and the box moves nobody away from it');
+    } finally { d.w.HTMLElement.prototype.getBoundingClientRect = box; [global.ResizeObserver, d.w.ResizeObserver] = was; }
+  });
+});
+
+test('a long question comes while he reads further up, and he goes to its end by himself: the next news leaves him at the end of the page, not back at its beginning', async () => {
+  const feed = FEED.filter((f) => f.kind !== 'approval');
+  const { handler } = makeServer({ feed });
+  await withDom(server, { role: 'admin', hash: '#/agents', handler }, async (d) => {
+    // jsdom lays nothing out: a page of 5000 in a window of 600, and the question from 3000 to 4900.
+    const at = { top: 0, all: 5000 }, box = d.w.HTMLElement.prototype.getBoundingClientRect;
+    const mark = (el) => (el.hasAttribute('data-request-start') ? 3000 : el.hasAttribute('data-request-end') ? 4900 : null);
+    d.w.HTMLElement.prototype.getBoundingClientRect = function () { const y = mark(this); return y === null ? box.call(this) : { x: 0, y: y - at.top, top: y - at.top, bottom: y - at.top + 1, left: 0, right: 0, width: 0, height: 1 }; };
+    await mountAgents(d);
+    const talk = (await d.waitFor(() => d.q('[data-everything-feed]'), { what: 'the feed' })).querySelector('.overflow-y-auto');
+    Object.defineProperties(talk, { scrollHeight: { get: () => at.all }, clientHeight: { get: () => 600 }, scrollTop: { get: () => at.top, set: (y) => { at.top = Math.max(0, Math.min(y, at.all - 600)); } } });
+    const comes = async (item, there) => { feed.push(item); await d.act(async () => { d.w.document.dispatchEvent(new d.w.Event('visibilitychange')); }); await d.waitFor(there, { what: item.title }); };
+    const goes = (y) => d.act(async () => { talk.scrollTop = y; talk.dispatchEvent(new d.w.Event('scroll')); });
+    await comes({ ...FEED[1], id: 'f-first', title: 'First news', createdAt: now - 500_000 }, () => d.text().includes('First news'));
+    await goes(1000);
+    await comes({ ...FEED[2], arguments: { content: 'a line\n'.repeat(90) } }, () => d.q('[data-asks]'));
+    assert.equal(at.top, 1000, 'it comes, and he stays where he reads');
+    await goes(4400);
+    at.all = 5100;
+    await comes({ ...FEED[1], id: 'f-next', title: 'Next news', createdAt: now - 1000 }, () => d.text().includes('Next news'));
+    assert.equal(at.top, 4500, 'at the end of the page');
+    d.w.HTMLElement.prototype.getBoundingClientRect = box;
+  });
+});

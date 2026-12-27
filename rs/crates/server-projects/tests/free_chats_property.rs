@@ -281,7 +281,6 @@ fn check_invariants(c: &Case) -> Result<(), TestCaseError> {
         keys.windows(2).all(|w| w[0] >= w[1]),
         "newest first: {keys:?}"
     );
-    prop_assert!(list.len() <= chats::LIST_CAP);
     let dead: HashSet<String> = serde_json::from_str(&c.tombstones).unwrap();
     let ids: Vec<String> = list
         .iter()

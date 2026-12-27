@@ -16,7 +16,7 @@ function loadCatalog({ mirror = path.join(__dirname, 'feature-catalog.json'),
     throw new Error('Generated feature catalog does not match its canonical lock');
   }
   const catalog = JSON.parse(bytes);
-  if (catalog.version !== 1 || !Array.isArray(catalog.features) || catalog.features.length !== 27) {
+  if (catalog.version !== 1 || !Array.isArray(catalog.features) || catalog.features.length !== 26) {
     throw new Error('Unsupported generated feature catalog');
   }
   return catalog;

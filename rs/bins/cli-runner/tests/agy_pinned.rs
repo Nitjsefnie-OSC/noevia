@@ -248,8 +248,16 @@ async fn run(script: Script) -> Ran {
         base.clone()
     };
     let command = agy(&dirs.cli_home, &workspace, &base, &model);
-    let mut turn = turn;
-    codex_turn::run(&mut out, command, &mut turn, &tokio::sync::Notify::new()).await;
+    let mut turn = turn.listening(None).unwrap();
+    let running = cli_runner::spawn::Running::default();
+    codex_turn::run(
+        &mut out,
+        command,
+        &running,
+        &mut turn,
+        &tokio::sync::Notify::new(),
+    )
+    .await;
     let models = turn.take_models();
     let events = String::from_utf8(out)
         .unwrap()
@@ -449,6 +457,7 @@ async fn the_pinned_agy_with_a_broken_hook_is_stopped() {
 #[tokio::test]
 #[ignore = "needs the pinned agy (NOEVIA_TEST_AGY)"]
 async fn the_pinned_agy_s_errors_become_fixed_sentences() {
+    // On 429 agy tries again for minutes and says so in its log only, so that one ends at the turn's own limit.
     for (status, word, kind) in [
         (429, "RESOURCE_EXHAUSTED", "usage_limit"),
         (401, "UNAUTHENTICATED", "not_signed_in"),

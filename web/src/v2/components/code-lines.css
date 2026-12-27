@@ -24,4 +24,9 @@
 .code-files { margin: 0; padding: 0; list-style: none; font-family: var(--mono-font); font-size: 13px; line-height: 23px; overflow-wrap: anywhere }
 /* The assistant's own words beside a command, and what the server could not hand over whole. */
 .code-words { margin: 0; color: var(--text-muted); white-space: pre-wrap; overflow-wrap: anywhere }
+.code-unplaced { color: var(--warning); font-size: 13px; font-weight: 600 }
+.code-full { color: var(--text-subtle); font-size: 13px }
+.code-full > summary { min-height: 32px; cursor: pointer; align-content: center }
+.code-full > p { margin: 0; overflow-wrap: anywhere; font-family: var(--mono-font) }
+@media (pointer: coarse) { .code-full > summary { min-height: 44px } }
 .code-missing { margin: var(--sp-2) 0 0; color: var(--text); font-weight: 500 }

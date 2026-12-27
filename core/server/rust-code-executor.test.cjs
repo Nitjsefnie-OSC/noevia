@@ -104,6 +104,18 @@ test('the engine bridge answers one start\'s facts, as that user, for that user\
   } finally { await broken.close(); }
 });
 
+test('the engine bridge knows no project the app keeps for itself and none that names the Diary, and reads nothing of it', async () => {
+  for (const projectId of ['cowork-diary-extras', 'cowork-chat-context-qa', 'specialist-qa', 'diary-qa', 'Diary']) {
+    const looked = [];
+    const s = await serve(createCodeEngineBridge({ secret: SECRET, json, readJson, log: () => {}, asUser: async (user, fn) => { looked.push(user); return fn(); },
+      getProject: (id) => { looked.push(id); return { id, name: 'QA' }; }, engine: () => null, machine: () => false, paused: () => false, context: () => 'QA PRIVATE' }));
+    try {
+      assert.deepEqual(await s.call({ user: 'qa-user', projectId }), { status: 404, body: { error: 'project not found' } }, projectId);
+      assert.deepEqual(looked, [], projectId);
+    } finally { await s.close(); }
+  }
+});
+
 test('with `role` the engine bridge also answers the role engine\'s endpoint, and nothing of the provider but its schema capability', async () => {
   const role = () => ({ baseUrl: 'http://qa-provider.invalid:8080/v1', apiKey: 'qa-provider-key', model: 'qa-model', external: false,
     provider: { id: 'qa-provider', apiKey: 'qa-provider-key', capabilities: { jsonSchemaParam: true } } });

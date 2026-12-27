@@ -16,52 +16,63 @@
 //!   || []` with every failure (an id that sanitises to nothing, a missing or unreadable file,
 //!   invalid JSON) read as `[]`.
 //!
+//! Not in Node (sbstndalton/noevia#4507): the entries a cap moved to a chat's archive
+//! (`history-<safe id>.archive.jsonl`, server-projects `transcript`) come first in its history.
+//!
 //! Tenant scope: the only directory read is the one [`server_projects::store::user_dir`] derives
 //! from the user id the request gate returned; chat ids name files only after Node's
 //! `[^a-zA-Z0-9_-]` reduction, so no id reaches another directory. Nothing is written here (the
 //! audit row is the caller's, after a successful build, as in Node).
 //!
-//! No lock is taken to read (#1824): every writer of projects.json and free-chats.json replaces
-//! the file by rename (core workspace.cjs `atomicJson`, rust-projects.cjs `save` through it,
-//! source-text.cjs's restore, server-store `write_shared_projects` for server-projects), so a
-//! reader sees the old file or the new one, never half of one. The one non-rename copy, core
-//! workspace.cjs `claimLegacy`'s `cpSync`, fills a user directory that did not exist before; a
-//! read of a half-copied file fails to parse and is refused (500), never exported.
+//! No lock is taken to read (#1824), except to open the two files of a chat with an archive: a save
+//! moves entries from one to the other, so both are opened, and the archive's length taken, under the
+//! transcript lock. They are read after it is released: a transcript is replaced by a rename, so the
+//! open file stays the old one, and an archive only grows. Every other writer, of projects.json and
+//! free-chats.json, replaces the file by rename (core workspace.cjs `atomicJson`, rust-projects.cjs
+//! `save` through it, source-text.cjs's restore, server-store `write_shared_projects` for
+//! server-projects), so a reader sees the old file or the new one, never half of one. The one
+//! non-rename copy, core workspace.cjs `claimLegacy`'s `cpSync`, fills a user directory that did not
+//! exist before; a read of a half-copied file fails to parse and is refused (500), never exported.
 //!
-//! Memory (#1824): a history file is read up to 12 MiB (#1830; 128 MiB per export), its values and depth
-//! are counted on the text before a tree is built (500,000 values, depth 40, else Node's 413), the
-//! text is moved, never copied, unless it must be decoded lossily, and the ZIP is made as chunks
-//! that are sent in order, so the payload is held once. Peak resident memory of the largest
-//! admitted export: tests/peak_memory.rs.
+//! Memory (#1824, sbstndalton/noevia#4507): the limits protect the server's memory, not the reader of
+//! the export, so none of them refuses a chat. A transcript up to [`HISTORY_READ_CAP`] (12 MiB, #1830)
+//! and [`MAX_FILE_VALUES`] is parsed as a whole, as Node does; a larger one, and every archive, is read
+//! one message at a time, each within [`MESSAGE_CAP`], [`MAX_FILE_VALUES`] and [`MAX_FILE_DEPTH`] once
+//! its versions and thinking, which are never exported, are taken out. The ZIP is made in a
+//! temporary file without a name in the data folder (in memory while it is a few MiB), readable by
+//! nobody else and gone once it is closed. Peak resident memory: tests/peak_memory.rs.
 //!
-//! Files are opened without following a symlink and without blocking on a FIFO; anything but a
-//! regular file (or a directory, Node's empty history) is refused (500).
+//! Files are opened without following a symlink and without blocking on a FIFO. A chat whose files
+//! cannot be read, or a message in one, is a [`Hole`]: the export says so in that chat's place and in
+//! README.md, and goes on (a directory in the transcript's place is Node's empty history).
 //!
 //! Narrower admission than Node, as refusals, never as different bytes:
 //! - a free-chats.json that is not JSON, or a projects.json whose `projects` is not a list or that
 //!   is not JSON (Node at load would export an empty list, or keep its earlier copy): 500;
-//! - a value this port cannot hold (js-json `Refusal::Unsupported`): 500;
-//! - a metadata file over [`META_READ_CAP`] or the value / depth bounds: 500; a history file over
-//!   [`HISTORY_READ_CAP`] or the value / depth bounds (even one that is not JSON, which Node would
-//!   read as `[]`), more than [`TOTAL_READ_CAP`] of history in one export, or a chat over the
-//!   Markdown foundation's per-chat bounds: Node's 413 (`too large to export`);
-//! - a symlinked or non-regular (FIFO, socket, device) history or store file: 500.
-use crate::assemble::{self, Limits};
+//! - a metadata file with a value this port cannot hold (js-json `Refusal::Unsupported`), over
+//!   [`META_READ_CAP`] or the value / depth bounds, symlinked or not regular: 500.
+use crate::assemble::{self, Hole, Limits, Messages};
+use crate::disk::{Disk, Space, Spool};
 use js_json::wtf16;
 use js_json::JValue;
-use std::io::Read;
+use std::fs::File;
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 /// The largest free-chats.json or projects.json read.
 pub const META_READ_CAP: u64 = 16 * 1024 * 1024;
-/// The largest single history file read (#1824).
+/// The largest transcript parsed as a whole (#1824).
 pub const HISTORY_READ_CAP: u64 = 12 * 1024 * 1024;
-/// The most history bytes read for one export (#1824).
-pub const TOTAL_READ_CAP: u64 = 128 * 1024 * 1024;
-/// The most JSON values (every array, object, string, number and literal, keys included) one
-/// file may hold, counted on the text before any tree is built (#1824).
+/// The most of one message that is read: more than the 30 MiB the app stores in a whole chat, because the versions of a
+/// message (`branches`) hold the chat that followed each of them.
+pub const MESSAGE_READ_CAP: u64 = 32 * 1024 * 1024;
+/// The most of one message that is exported, without its versions and thinking. The app stores about 16 MiB of it
+/// (server-projects `history_known`: 8 MiB of `content`, 8 MiB of `toolCalls`).
+pub const MESSAGE_CAP: usize = crate::markdown::MAX_MESSAGE_BYTES;
+/// The most JSON values (every array, object, string, number and literal, keys included) in one
+/// tree (a file, or a message of a large one), counted on the text before any tree is built (#1824).
 pub const MAX_FILE_VALUES: usize = 500_000;
-/// The deepest nesting one file may hold, counted the same way.
+/// The deepest nesting of one tree, counted the same way.
 pub const MAX_FILE_DEPTH: usize = 40;
 
 const DIARY_EXTRAS: &str = "cowork-diary-extras";
@@ -70,25 +81,17 @@ const CHAT_CONTEXT_PREFIX: &str = "cowork-chat-context-";
 const SPECIALIST_PREFIX: &str = "specialist-";
 
 /// What the route answers.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug)]
 pub enum Outcome {
-    /// 200, `application/zip`: the ZIP as the chunks it was made in (sent in order, never joined)
-    /// and their total length; `day` is `new Date(when).toISOString().slice(0, 10)`.
-    Zip {
-        chunks: Vec<Vec<u8>>,
-        len: usize,
-        day: String,
-    },
+    /// 200, `application/zip`: the ZIP, at its start, and its length; `day` is
+    /// `new Date(when).toISOString().slice(0, 10)`.
+    Zip { zip: Spool, len: u64, day: String },
     /// 413 `{"error": message}`; nothing is audited or sent.
     TooLarge(String),
+    /// The server's drive is too full for it ([`crate::disk`]); nothing is left behind, audited or sent.
+    NoSpace,
     /// 500 `{"error":"Internal error"}` (core http.cjs errorResponse for a thrown error).
     Internal,
-}
-
-#[derive(Debug)]
-enum HistoryFault {
-    TooLarge,
-    Unsupported,
 }
 
 /// Asks glibc to hand freed heap back to the OS (#1833). An export builds tens of MiB in a
@@ -101,6 +104,22 @@ pub fn return_memory() {
 
 /// The export of the user `user_id` under `data_dir` (UI_DATA_DIR) at `now_ms`.
 pub fn export(data_dir: &Path, user_id: &str, now_ms: i64) -> Outcome {
+    export_within(data_dir, user_id, now_ms, Limits::default())
+}
+
+/// [`export`] within other limits (tests).
+pub fn export_within(data_dir: &Path, user_id: &str, now_ms: i64, limits: Limits) -> Outcome {
+    export_on(data_dir, user_id, now_ms, limits, crate::disk::space())
+}
+
+/// [`export_within`] on a drive whose room `space` tells.
+pub fn export_on(
+    data_dir: &Path,
+    user_id: &str,
+    now_ms: i64,
+    limits: Limits,
+    space: Space,
+) -> Outcome {
     let Ok(dir) = server_projects::store::user_dir(data_dir, user_id) else {
         return Outcome::Internal; // workspace.cjs userDir throws
     };
@@ -115,23 +134,30 @@ pub fn export(data_dir: &Path, user_id: &str, now_ms: i64) -> Outcome {
         Ok(v) => v,
         Err(()) => return Outcome::Internal,
     };
-    let mut read_total = 0u64;
-    let limits = Limits::default();
-    let built = assemble::build_export_chunks(
+    match assemble::build_export(
         &free,
         &projects,
-        |id| read_history(&dir, id, &mut read_total),
+        |id| messages(&dir, id),
         now_ms,
         limits,
-    );
-    let too_large = || Outcome::TooLarge(assemble::too_large_message(limits));
-    match built {
-        Ok((chunks, len)) => Outcome::Zip { chunks, len, day },
-        Err(assemble::Error::TooLarge)
-        | Err(assemble::Error::History(HistoryFault::TooLarge))
-        | Err(assemble::Error::Markdown(crate::markdown::Error::Limit))
-        | Err(assemble::Error::Zip(crate::Error::Limit)) => too_large(),
-        Err(_) => Outcome::Internal,
+        &Disk::new(data_dir, space),
+    ) {
+        Ok((zip, len)) => Outcome::Zip { zip, len, day },
+        Err(assemble::Error::TooLarge | assemble::Error::Zip(crate::Error::Limit)) => {
+            Outcome::TooLarge(assemble::too_large_message(limits))
+        }
+        Err(assemble::Error::Zip(crate::Error::Io(std::io::ErrorKind::StorageFull))) => {
+            eprintln!(
+                "noevia-server: an export was stopped, the drive of the data folder is almost full"
+            );
+            Outcome::NoSpace
+        }
+        Err(e) => {
+            if let assemble::Error::Zip(crate::Error::Io(kind)) = &e {
+                eprintln!("noevia-server: the export's temporary file failed ({kind})");
+            }
+            Outcome::Internal
+        }
     }
 }
 
@@ -156,9 +182,9 @@ enum ReadFault {
     Unreadable,
 }
 
-/// The file's bytes up to `cap`; `Ok(None)` when it is missing. Opened without following a
-/// symlink and without blocking on a FIFO; only a regular file is read.
-fn read_capped(file: &Path, cap: u64) -> Result<Option<Vec<u8>>, ReadFault> {
+/// The file and its length; `Ok(None)` when it is missing. Opened without following a symlink and
+/// without blocking on a FIFO; only a regular file is opened.
+fn open(file: &Path) -> Result<Option<(File, u64)>, ReadFault> {
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
@@ -180,12 +206,17 @@ fn read_capped(file: &Path, cap: u64) -> Result<Option<Vec<u8>>, ReadFault> {
     if !meta.is_file() {
         return Err(ReadFault::NotRegular);
     }
-    if meta.len() > cap {
+    Ok(Some((f, meta.len())))
+}
+
+/// The open file's bytes, at most `cap`.
+fn bytes_of(f: impl Read, len: u64, cap: u64) -> Result<Vec<u8>, ReadFault> {
+    if len > cap {
         return Err(ReadFault::TooLarge);
     }
     let mut bytes = Vec::new();
     bytes
-        .try_reserve_exact(usize::try_from(meta.len()).unwrap_or(0))
+        .try_reserve_exact(usize::try_from(len).unwrap_or(0))
         .map_err(|_| ReadFault::TooLarge)?;
     f.take(cap.saturating_add(1))
         .read_to_end(&mut bytes)
@@ -193,12 +224,19 @@ fn read_capped(file: &Path, cap: u64) -> Result<Option<Vec<u8>>, ReadFault> {
     if bytes.len() as u64 > cap {
         return Err(ReadFault::TooLarge);
     }
-    Ok(Some(bytes))
+    Ok(bytes)
 }
 
-/// The values (every array, object, string, number and literal, keys included) and the deepest
-/// nesting in a JSON-ish text, counted without allocating; `false` past either bound. Strings
-/// are skipped as Node's parser would, so brackets inside them do not count.
+fn read_capped(file: &Path, cap: u64) -> Result<Option<Vec<u8>>, ReadFault> {
+    match open(file)? {
+        Some((f, len)) => bytes_of(f, len, cap).map(Some),
+        None => Ok(None),
+    }
+}
+
+/// Whether a JSON-ish text is within [`MAX_FILE_VALUES`] (every array, object, string, number and
+/// literal, keys included) and [`MAX_FILE_DEPTH`], counted without allocating. Strings are skipped
+/// as Node's parser would, so brackets inside them do not count.
 fn within_bounds(text: &str) -> bool {
     let (mut values, mut depth, mut in_string, mut escaped, mut in_token) =
         (0usize, 0usize, false, false, false);
@@ -345,37 +383,283 @@ pub fn history_file(dir: &Path, id: &JValue) -> Option<PathBuf> {
     Some(dir.join(format!("history-{safe}.json")))
 }
 
-fn read_history(dir: &Path, id: &JValue, total: &mut u64) -> Result<JValue, HistoryFault> {
-    let empty = || Ok(JValue::Arr(Vec::new()));
-    let Some(file) = history_file(dir, id) else {
-        return empty();
+type Opened = Result<Option<(File, u64)>, ReadFault>;
+
+/// The chat's messages, its archived ones first.
+fn messages(dir: &Path, id: &JValue) -> Messages<'static> {
+    let Some((safe, file)) = safe_chat_id(id).zip(history_file(dir, id)) else {
+        return Box::new(std::iter::empty());
     };
-    let bytes = match read_capped(&file, HISTORY_READ_CAP) {
-        Ok(Some(b)) => b,
-        Ok(None) | Err(ReadFault::Unreadable) => return empty(),
-        Err(ReadFault::TooLarge) => return Err(HistoryFault::TooLarge),
-        Err(ReadFault::NotRegular) => return Err(HistoryFault::Unsupported),
+    let archive = server_projects::history::archive_file(dir, &safe);
+    let both: Result<(Opened, Opened), _> =
+        server_projects::transcript::read_with_archive(dir, &safe, || {
+            (open(&archive), open(&file))
+        });
+    let Ok((archive, transcript)) = both else {
+        return hole(Hole::Rest); // the lock stayed taken
     };
-    *total = total.saturating_add(bytes.len() as u64);
-    if *total > TOTAL_READ_CAP {
-        return Err(HistoryFault::TooLarge);
+    let older: Messages<'static> = match archive {
+        Ok(Some((f, len))) => archived(f, len),
+        Ok(None) => Box::new(std::iter::empty()),
+        Err(_) => hole(Hole::Older),
+    };
+    let newer: Messages<'static> = match transcript {
+        Ok(Some((f, len))) => stored(f, len),
+        Ok(None) | Err(ReadFault::Unreadable) => Box::new(std::iter::empty()),
+        Err(_) => hole(Hole::Rest),
+    };
+    Box::new(older.chain(newer))
+}
+
+fn hole(h: Hole) -> Messages<'static> {
+    Box::new(std::iter::once(Err(h)))
+}
+
+/// One stored message's bytes as its value.
+fn message_of(bytes: Vec<u8>) -> Result<JValue, Hole> {
+    let text = text_of(match exported_text(&bytes) {
+        Some(less) => less,
+        None => bytes,
+    });
+    if text.len() > MESSAGE_CAP || !within_bounds(&text) {
+        return Err(Hole::Large);
     }
-    let text = text_of(bytes);
-    if !within_bounds(&text) {
-        return Err(HistoryFault::TooLarge);
+    parse(&text).ok().flatten().ok_or(Hole::Damaged)
+}
+
+/// A large message without its fields that are never exported, cut out of the text, so that they cost no tree. `None`: it
+/// is small, or not an object written as expected, and is taken as it is.
+fn exported_text(message: &[u8]) -> Option<Vec<u8>> {
+    if message.len() < 64 * 1024 {
+        return None;
     }
-    let parsed = match parse(&text) {
-        Ok(Some(v)) => v,
-        Ok(None) => return empty(),
-        Err(()) => return Err(HistoryFault::Unsupported),
+    let mut scan = Scan { from: message };
+    scan.expect(b'{')?;
+    let mut out = vec![b'{'];
+    while scan.next_byte()? != b'}' {
+        let key = scan.value()?.ok()?;
+        scan.expect(b':')?;
+        let value = scan.value()?.ok()?;
+        let name = key.trim_ascii().strip_prefix(b"\"")?.strip_suffix(b"\"")?;
+        if std::str::from_utf8(name).map_or(true, assemble::exported_field) {
+            if out.len() > 1 {
+                out.push(b',');
+            }
+            out.extend_from_slice(&key);
+            out.push(b':');
+            out.extend_from_slice(&value);
+        }
+        if scan.next_byte()? == b',' {
+            scan.expect(b',')?;
+        }
+    }
+    scan.expect(b'}')?;
+    out.push(b'}');
+    scan.next_byte().is_none().then_some(out)
+}
+
+/// The archive's messages, a line at a time; `len` is what it held when it was opened.
+fn archived(f: File, len: u64) -> Messages<'static> {
+    let mut lines = BufReader::new(f.take(len));
+    let mut over = false;
+    Box::new(std::iter::from_fn(move || loop {
+        if over {
+            return None;
+        }
+        let mut line = Vec::new();
+        match (&mut lines)
+            .take(MESSAGE_READ_CAP + 1)
+            .read_until(b'\n', &mut line)
+        {
+            Ok(0) => return None,
+            Ok(_) => {}
+            Err(_) => {
+                over = true;
+                return Some(Err(Hole::Older));
+            }
+        }
+        if line.len() as u64 > MESSAGE_READ_CAP && line.last() != Some(&b'\n') {
+            if skip_line(&mut lines).is_err() {
+                over = true;
+            }
+            return Some(Err(Hole::Large));
+        }
+        if !line.trim_ascii().is_empty() {
+            return Some(message_of(line));
+        }
+    }))
+}
+
+fn skip_line(lines: &mut impl BufRead) -> std::io::Result<()> {
+    loop {
+        let block = lines.fill_buf()?;
+        if block.is_empty() {
+            return Ok(());
+        }
+        let end = block.iter().position(|b| *b == b'\n');
+        let used = end.map_or(block.len(), |at| at + 1);
+        lines.consume(used);
+        if end.is_some() {
+            return Ok(());
+        }
+    }
+}
+
+/// The transcript's messages: core's readHistory for one parsed as a whole, `.history || []` with invalid JSON as `[]`;
+/// a larger one, or one this port cannot hold whole, message by message.
+fn stored(mut f: File, len: u64) -> Messages<'static> {
+    match bytes_of(&mut f, len, HISTORY_READ_CAP) {
+        Ok(bytes) => {
+            let text = text_of(bytes);
+            if within_bounds(&text) {
+                match parse(&text) {
+                    Ok(None) => return Box::new(std::iter::empty()),
+                    Ok(Some(parsed)) => {
+                        return match take(parsed, "history") {
+                            JValue::Arr(items) => Box::new(items.into_iter().map(Ok)),
+                            v if !v.truthy() => Box::new(std::iter::empty()),
+                            _ => hole(Hole::Rest), // not a list: Node's TypeError
+                        };
+                    }
+                    Err(()) => {}
+                }
+            }
+        }
+        Err(ReadFault::TooLarge) => {}
+        Err(_) => return Box::new(std::iter::empty()),
+    }
+    if f.seek(SeekFrom::Start(0)).is_err() {
+        return hole(Hole::Rest);
+    }
+    let mut scan = Scan {
+        from: BufReader::with_capacity(256 * 1024, f),
     };
-    drop(text);
-    // `.history || []`; `null.history` throws inside the try (also []).
-    let history = take(parsed, "history");
-    if history.truthy() {
-        Ok(history)
-    } else {
-        empty()
+    if scan.seek_history().is_none() {
+        return hole(Hole::Rest);
+    }
+    let mut over = false;
+    Box::new(std::iter::from_fn(move || {
+        if over {
+            return None;
+        }
+        match scan.message() {
+            Some(Some(m)) => Some(m.and_then(message_of)),
+            Some(None) => {
+                over = true;
+                None
+            }
+            None => {
+                over = true;
+                Some(Err(Hole::Rest))
+            }
+        }
+    }))
+}
+
+/// Finds the messages of a transcript, `{ "history": [ … ], … }`, without holding more than one. `None` from any of its
+/// steps: the file does not go on as JSON does.
+struct Scan<R> {
+    from: R,
+}
+
+impl<R: BufRead> Scan<R> {
+    fn peek(&mut self) -> Option<u8> {
+        self.from.fill_buf().ok()?.first().copied()
+    }
+
+    /// The next byte that is not a space, not taken.
+    fn next_byte(&mut self) -> Option<u8> {
+        loop {
+            let b = self.peek()?;
+            if !b.is_ascii_whitespace() {
+                return Some(b);
+            }
+            self.from.consume(1);
+        }
+    }
+
+    fn expect(&mut self, want: u8) -> Option<()> {
+        (self.next_byte()? == want).then(|| self.from.consume(1))
+    }
+
+    /// One value (or key) up to the `,`, `:`, `]` or `}` after it; its bytes, or [`Hole::Large`] past the cap.
+    fn value(&mut self) -> Option<Result<Vec<u8>, Hole>> {
+        let (mut depth, mut in_string, mut escaped) = (0usize, false, false);
+        let mut out = Vec::new();
+        let mut size = 0u64;
+        loop {
+            let block = self.from.fill_buf().ok()?;
+            if block.is_empty() {
+                return None;
+            }
+            let mut used = 0;
+            let mut end = false;
+            for b in block {
+                if in_string {
+                    if escaped {
+                        escaped = false;
+                    } else if *b == b'\\' {
+                        escaped = true;
+                    } else if *b == b'"' {
+                        in_string = false;
+                    }
+                } else {
+                    match b {
+                        b',' | b':' | b']' | b'}' if depth == 0 => {
+                            end = true;
+                            break;
+                        }
+                        b'"' => in_string = true,
+                        b'[' | b'{' => depth += 1,
+                        b']' | b'}' => depth -= 1,
+                        _ => {}
+                    }
+                }
+                used += 1;
+            }
+            size = size.saturating_add(used as u64);
+            if size <= MESSAGE_READ_CAP {
+                out.extend_from_slice(block.get(..used).unwrap_or_default());
+            } else {
+                out = Vec::new();
+            }
+            self.from.consume(used);
+            if end {
+                return Some(if size > MESSAGE_READ_CAP {
+                    Err(Hole::Large)
+                } else {
+                    Ok(out)
+                });
+            }
+        }
+    }
+
+    /// Up to the first message.
+    fn seek_history(&mut self) -> Option<()> {
+        self.expect(b'{')?;
+        loop {
+            let key = self.value()?.ok()?;
+            self.expect(b':')?;
+            if key.trim_ascii() == b"\"history\"" {
+                return self.expect(b'[');
+            }
+            let _ = self.value()?;
+            self.expect(b',')?;
+        }
+    }
+
+    /// The next message's bytes; `Some(None)` after the last.
+    fn message(&mut self) -> Option<Option<Result<Vec<u8>, Hole>>> {
+        if self.next_byte()? == b']' {
+            return Some(None);
+        }
+        let got = self.value()?;
+        match self.next_byte()? {
+            b',' => self.from.consume(1),
+            b']' => {}
+            _ => return None,
+        }
+        Some(Some(got))
     }
 }
 

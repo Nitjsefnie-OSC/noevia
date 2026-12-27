@@ -4,7 +4,7 @@
 // R5-2: the "2 / 2" pager after Regenerate is named "Answer 2 of 2" (group name and tooltip).
 // R5-3: the links a public read (web search) returned are listed as Sources under the reply.
 // Round 1: a reply stopped before any text says "Stopped before answering." and the filing suggestion does not fill that empty reply; the suggestion
-// stays under the first message instead of moving down with every turn.
+// stands after the first answer instead of moving down with every turn.
 // jsdom through Vite SSR with a fetch stub that streams server events (not a real browser). Synthetic data only.
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -149,7 +149,7 @@ test('Round 1 bug 5: Stop before any text says "Stopped before answering." and t
   });
 });
 
-test('Round 1 friction: the filing suggestion stays under the first message and does not move down with each new reply', async () => {
+test('Round 1 friction: the filing suggestion stands after the first answer and does not move down with each new reply', async () => {
   const w = world({ framing: true, freeChats: [] });
   w.replies.push([{ type: 'delta', text: 'Here is a plan.' }], [{ type: 'delta', text: 'Here is a list.' }]);
   await withDom(server, { hash: '#/chat', handler: w.handler }, async (d) => {
@@ -165,6 +165,7 @@ test('Round 1 friction: the filing suggestion stays under the first message and 
     assert.equal(cards.length, 1, 'one card');
     const users = d.qa('[data-role="user"]');
     assert.equal(users.length, 2);
-    assert.ok(cards[0].compareDocumentPosition(users[1]) & d.w.Node.DOCUMENT_POSITION_FOLLOWING, 'the card sits above the second message, under the first');
+    assert.ok(cards[0].compareDocumentPosition(users[1]) & d.w.Node.DOCUMENT_POSITION_FOLLOWING, 'above the second message');
+    assert.ok(d.qa('[data-role="assistant"]')[0].compareDocumentPosition(cards[0]) & d.w.Node.DOCUMENT_POSITION_FOLLOWING, 'after the first answer');
   });
 });

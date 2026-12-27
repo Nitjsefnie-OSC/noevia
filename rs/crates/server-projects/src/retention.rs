@@ -42,6 +42,8 @@ use std::path::Path;
 pub const PERIODS: [u32; 3] = [30, 90, 365];
 /// chat-retention.cjs `FILE`, in the user's directory.
 pub const FILE: &str = "chat-retention.json";
+/// A list entry's note of when the chat was listed again, in ms.
+pub(crate) const RESTORED_AT: &str = "restoredAt";
 const DAY_MS: f64 = 86_400_000.0;
 
 const DIARY_EXTRAS: &str = "cowork-diary-extras";
@@ -70,7 +72,8 @@ impl Due {
 pub struct Thrown;
 
 /// chat-retention.cjs `old(chat)`: a truthy chat, not pinned, with a numeric `updatedAt` before the
-/// cutoff.
+/// cutoff. A chat that was listed again (`restoredAt`, [`crate::chat_restore`]) counts as used then: the person has not
+/// seen it since, so it has the whole time from there.
 fn old(chat: &JValue, cutoff: f64) -> bool {
     chat.truthy()
         && !chat.get("pinned").truthy()
@@ -78,6 +81,10 @@ fn old(chat: &JValue, cutoff: f64) -> bool {
             .get("updatedAt")
             .as_num()
             .is_some_and(|t| t.is_finite() && t < cutoff)
+        && !chat
+            .get(RESTORED_AT)
+            .as_num()
+            .is_some_and(|t| t.is_finite() && t >= cutoff)
 }
 
 /// chat-retention.cjs `expired({ freeChats, projects, days, now })`: the free chats first, then

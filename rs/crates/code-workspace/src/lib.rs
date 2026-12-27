@@ -604,8 +604,16 @@ pub fn remove_all(target: &str) -> io::Result<()> {
 pub fn remove_child_dir_fd(parent: &rustix::fd::OwnedFd, child: &str) -> io::Result<bool> {
     use rustix::fs::{openat, unlinkat, AtFlags, Mode, OFlags};
     use rustix::io::Errno;
-    if child.is_empty() || child == "." || child == ".." || child.contains('/') || child.contains('\0') {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid child name"));
+    if child.is_empty()
+        || child == "."
+        || child == ".."
+        || child.contains('/')
+        || child.contains('\0')
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid child name",
+        ));
     }
     let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
     let dir = match openat(parent, child, flags, Mode::empty()) {
@@ -1064,7 +1072,10 @@ impl TreeWalk<'_> {
                     }
                 }
                 // In strict helper mode, FIFOs, sockets, and device nodes are refused outright.
-                FileType::Fifo | FileType::Socket | FileType::CharacterDevice | FileType::BlockDevice
+                FileType::Fifo
+                | FileType::Socket
+                | FileType::CharacterDevice
+                | FileType::BlockDevice
                     if self.strict_helper =>
                 {
                     return Err(io::Error::new(
@@ -1954,12 +1965,51 @@ impl Workspaces {
         None
     }
 
+    /// Lets the next release save work that no longer fits its branch on a new one beside it. For a task
+    /// that takes up a branch with work on it, whose host reads the branch from the released record.
+    pub fn may_save_beside(&self, task_id: &str) -> Result<(), Error> {
+        let _held = self.guard();
+        if let Some(record) = self.read(task_id)? {
+            self.write(with(&record, vec![("beside", JValue::Bool(true))]))?;
+        }
+        Ok(())
+    }
+
+    /// Saves `branch` of the clone at `path` in the source under the first name of the task's that is
+    /// free there, and says which.
+    fn save_beside(&self, path: &str, repo: &str, branch: &str, task_id: &str) -> Option<String> {
+        let own = format!("{BRANCH_PREFIX}{task_id}");
+        let names = std::iter::once(own.clone()).chain((2..100).map(|n| format!("{own}-{n}")));
+        let free = |name: &String| {
+            let rev = format!("refs/heads/{name}");
+            self.run(
+                &hostile(&["rev-parse", "--verify", "--quiet", &rev]),
+                Some(repo),
+            )
+            .is_err()
+        };
+        let name = names.into_iter().find(free)?;
+        self.run(
+            &hostile(&[
+                "-c",
+                "protocol.ext.allow=never",
+                "fetch",
+                "--quiet",
+                path,
+                &format!("{branch}:{name}"),
+            ]),
+            Some(repo),
+        )
+        .ok()
+        .map(|_| name)
+    }
+
     /// Gives the workspace back; the branch survives unless `remove_branch`. A clone's work is
     /// committed (as noevia) and fetched into the source first; anything that fails keeps the
     /// tree and marks the claim stuck. [`JValue::Null`] when the task has no record.
     pub fn release(&self, task_id: &str, remove_branch: bool) -> Result<JValue, Error> {
         let _held = self.guard();
-        let Some(record) = self.read(task_id)? else {
+        let Some(mut record) = self.read(task_id)? else {
             return Ok(JValue::Null);
         };
         if record.get("status").as_str() == Some("released") {
@@ -2053,7 +2103,14 @@ impl Workspaces {
                 Some(&repo),
             ) {
                 let lower = e.message.to_lowercase();
-                if !(lower.contains("couldn't find remote ref")
+                // The branch was there before this turn, and the turn rewrote its commits (or somebody
+                // added to it meanwhile). Nothing is forced: the work goes on a new branch beside it.
+                let beside = (*record.get("beside") == JValue::Bool(true))
+                    .then(|| self.save_beside(&path, &repo, &branch, task_id))
+                    .flatten();
+                if let Some(beside) = beside {
+                    record = with(&record, vec![("branch", s(&beside))]);
+                } else if !(lower.contains("couldn't find remote ref")
                     || lower.contains("not found in upstream"))
                 {
                     return self.stuck(

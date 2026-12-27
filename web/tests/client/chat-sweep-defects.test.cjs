@@ -71,7 +71,7 @@ test('defect 9: the stopped-reply note is a translation key, not an English lite
 });
 
 test('#173 review: Copy chat words the sender like the sender line, so a code-task reply (saved as "Task", or the old brand) reads in the interface language', () => {
-  const transcript = chat.slice(chat.indexOf('const transcript = () =>'), chat.indexOf('\n', chat.indexOf('const transcript = () =>')));
+  const transcript = fs.readFileSync(path.join(__dirname, '../../src/v2/lib/transcript-copy.ts'), 'utf8');
   assert.match(transcript, /senderLabelText\(t, m\.senderLabel\)/);
   assert.doesNotMatch(transcript, /\(\$\{m\.senderLabel\}\)/, 'the raw stored token is never copied');
 });

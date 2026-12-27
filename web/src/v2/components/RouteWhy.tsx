@@ -39,7 +39,7 @@ export function RouteWhy({ decision, noteShownBelow = false }: { decision: Routi
             ))}
           </ul>
         )}
-        <p className="text-xs text-fg-subtle">{facts.note}</p>
+        {facts.note && <p className="text-xs text-fg-subtle">{facts.note}</p>}
       </CollapsibleContent>
     </Collapsible>
   );

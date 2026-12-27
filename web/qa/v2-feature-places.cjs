@@ -4,8 +4,8 @@
 'use strict';
 const path = require('node:path');
 const fs = require('node:fs');
-const net = require('node:net');
 const { spawn } = require('node:child_process');
+const { takePort } = require('./ports.cjs');
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const DIST = path.resolve(process.env.QA_DIST || path.join(__dirname, '..', 'dist'));
 const SHOTS = process.env.QA_SHOTS || '';
@@ -13,9 +13,8 @@ if (SHOTS) fs.mkdirSync(SHOTS, { recursive: true });
 
 let failed = 0;
 const check = (ok, msg) => { if (!ok) failed += 1; console.log(`${ok ? 'PASS' : 'FAIL'}: ${msg}`); };
-const freePort = () => new Promise((res, rej) => { const s = net.createServer(); s.once('error', rej); s.listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => res(port)); }); });
 async function start(env) {
-  const port = await freePort();
+  const port = takePort();
   const child = spawn(process.execPath, [path.join(__dirname, 'v2-stub-server.cjs'), String(port)], { env: { ...process.env, QA_DIST: DIST, QA_AI_PANE: '1', QA_CLI_RUNNER: '1', QA_AGENT: '1', QA_CODE: '1', QA_MEMORY_SETTINGS: '1', ...env }, stdio: 'ignore' });
   const base = `http://127.0.0.1:${port}`;
   for (let i = 0; i < 100; i += 1) { try { if ((await fetch(`${base}/api/ready`)).status < 500) return { child, base }; } catch { /* not up yet */ } await new Promise((r) => setTimeout(r, 100)); }
@@ -59,16 +58,6 @@ const PLACES = { assistant: 'Assistant', layout: 'Layout', engine: 'Engine', pri
           check(m.wide <= 0 && m.page <= 0 && m.low === 0, `${at}: ${place} fits, rows at least 44 high (${JSON.stringify(m)})`);
           await shot(slug);
         }
-        await go('#/projects');
-        const project = await p.evaluate(async () => { const w = await (await fetch('/api/workspace')).json(); return (w.projects.find((x) => x.name === 'QA HomeLab') || w.projects[0]).id; });
-        await go(`#/projects/${project}/code`);
-        await p.locator('.code-word').click(); await p.locator('#code-choices').waitFor(); await p.waitForTimeout(400);
-        if (await p.locator('[data-choice="server"]').count()) { await p.locator('[data-choice="server"]').click(); await p.waitForTimeout(200); }
-        const code = p.locator('[data-feature-rows="Code"]');
-        const inCode = await code.locator('[data-feature-switch]').evaluateAll((all) => all.map((b) => b.getAttribute('data-feature-switch')));
-        check((inCode.length > 0) === (state === 'on'), `${at}: a project's Code page shows its switches only while they are on (${inCode.length})`);
-        if (inCode.length) { await reveal(code); await shot('code'); }
-        seen.push(...inCode);
         check(new Set(seen).size === seen.length, `${at}: no switch is there twice`);
         if (state === 'on') check(seen.length === require('../../rs/contracts/features/catalog.json').features.length, `${at}: every switch of the server is somewhere (${seen.length})`);
         check(puts.length === 0, `${at}: looking around saves nothing`);

@@ -78,7 +78,8 @@ async function fakeStore(t, { status = 200, events = [{ type: 'text', text: 'fro
 async function send(t, { user = 'alice', source, model, body = {}, device, req, chatgpt = 'connected', roles = null, deps = {}, stored, marked } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'noevia-provider-pick-')); t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const replies = [], upstream = [];
-  if (marked) require('./diary-scope.cjs').markDiaryTouched(dir, marked === true ? 'fixture-chat' : marked);
+  if (typeof marked === 'function') await marked(dir);
+  else if (marked) require('./diary-scope.cjs').markDiaryTouched(dir, marked === true ? 'fixture-chat' : marked);
   const fetch = async (url, init) => {
     upstream.push({ url: String(url), authorization: init?.headers?.Authorization, body: init?.body ? JSON.parse(init.body) : null });
     const sse = 'data: {"choices":[{"index":0,"delta":{"content":"from the provider"}}]}\n\ndata: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n';
@@ -158,7 +159,7 @@ test('a plain chat on a stub subscription sends only the typed message to the in
     assert.equal(r.upstream.length, 0, `no provider URL was fetched: ${JSON.stringify(r.upstream)}`);
     assert.equal(seen.length, 1);
     assert.equal(seen[0].url, '/v1/cli/turn');
-    assert.deepEqual(seen[0].body, { userId: 'alice', prompt: 'What I typed', ...cli });
+    assert.deepEqual(seen[0].body, { userId: 'alice', chatId: 'fixture-chat', prompt: 'What I typed', ...cli });
     assert.equal(seen[0].cookie, 'cowork_session=synthetic');
     assert.ok(r.sse.includes('from the subscription'), r.sse.slice(0, 400));
   }
@@ -171,7 +172,7 @@ test('a model picked from a subscription goes to the internal turn path; its row
     const r = await send(t, { source: `cli:${row}`, model, body: { effort: 'high' } });
     assert.equal(r.refusal, undefined, JSON.stringify(r.refusal));
     assert.equal(seen.length, 1);
-    assert.deepEqual(seen[0].body, { userId: 'alice', prompt: 'What I typed', ...sent }, `${row} ${model}`);
+    assert.deepEqual(seen[0].body, { userId: 'alice', chatId: 'fixture-chat', prompt: 'What I typed', ...sent }, `${row} ${model}`);
   }
 });
 
@@ -254,9 +255,8 @@ const STORED_DIARY_TRANSCRIPT = () => ({ history: [{ role: 'user', content: 'wha
 
 test('a chat that read the Diary refuses a pick, whatever shape its history comes back in', async (t) => {
   const seen = await fakeStore(t);
-  // The request holds only plain text: the stored transcript, the chat's mark or an unreadable transcript each refuse.
-  for (const [label, extra] of [['stored transcript', { stored: STORED_DIARY_TRANSCRIPT }], ['sticky mark', { marked: true }],
-    ['unreadable transcript', { stored: () => { throw new Error('store down'); } }]]) {
+  // The request holds only plain text: the stored transcript or the chat's mark each refuse.
+  for (const [label, extra] of [['stored transcript', { stored: STORED_DIARY_TRANSCRIPT }], ['sticky mark', { marked: true }]]) {
     for (const [source, model] of PICKS) assertDiaryRefused(await send(t, { source, model, body: { history: PLAIN_HISTORY }, ...extra }), `${label} ${source}`, choice.PICK_DIARY_CHAT_TEXT);
   }
   // A history that carries the call itself (a client replaying its tool rows or toolCalls) refuses too.
@@ -280,6 +280,51 @@ test('a chat that read the Diary refuses a pick, whatever shape its history come
   assert.ok(completions(clean).length >= 1);
 });
 
+// noevia#4670: the mark a file tool leaves, through the real executor. Made-up places.
+const FILE_READ = (at) => async (dir) => {
+  const boxes = require('./toolboxes.cjs').createToolboxes({ workspace: () => ({ dir }), serverRemote: () => false, executeMcp: async () => 'made-up text',
+    storageConnection: () => ({ kind: 'nextcloud', baseUrl: 'https://cloud.example/remote.php/dav/files/qa', corpusRoot: 'Papers/Diary' }) });
+  assert.equal(await boxes.executeToolCall(null, 'nc_webdav_read_file', JSON.stringify({ path: at }), null, undefined, {}, { chatKey: 'fixture-chat', routes: new Map([['nc_webdav_read_file', 'nc']]) }), 'made-up text');
+};
+const STORED_FILE_CALL = () => ({ history: [{ role: 'user', content: 'read it' }, { role: 'assistant', content: 'made-up answer', toolCalls: [{ name: 'nc_webdav_read_file', status: 'done' }] }] });
+
+test('a chat whose file tool read the Diary folder stays on this server, whatever a page or a second device sends along', async (t) => {
+  const seen = await fakeStore(t);
+  const inside = FILE_READ('Papers/Diary/a.md'), beside = FILE_READ('Papers/Work/a.md');
+  // Each turn has a handler and a workspace of its own: all it knows of the call is what is on disk. The transcript names a
+  // file tool only, and the page sends plain text (a reload) or nothing (another device).
+  for (const history of [PLAIN_HISTORY, []]) {
+    for (const [source, model] of PICKS) assertDiaryRefused(await send(t, { source, model, marked: inside, stored: STORED_FILE_CALL, body: { history } }), source, choice.PICK_DIARY_CHAT_TEXT);
+  }
+  assert.equal(seen.length, 0);
+  // Cloud routing keeps it here too.
+  const routingModes = { enabled: () => true, settings: () => ({ mode: 'cloud', whenSensitive: 'local', cloud: { providerId: 'alice-ext', fast: 'cloud-fast', smart: 'cloud-smart' } }),
+    sensitivity: async () => ({ flagged: false }), chunkChars: () => 1000, maxChunks: () => 1, log() {}, awaitChoice: async () => ({ choice: 'cloud' }), setChatFlags() {} };
+  const routed = async (marked) => completions(await send(t, { roles: { fast: 'synthetic-fast', smart: 'synthetic-smart' }, deps: { routingModes }, marked, stored: STORED_FILE_CALL, body: { routing: 'auto', history: PLAIN_HISTORY } })).map((u) => new URL(u.url).host);
+  assert.ok(!(await routed(inside)).includes('ext.invalid'));
+  // Controls: after a file beside it the same chat may leave, both ways.
+  assert.ok((await routed(beside)).includes('ext.invalid'));
+  const clean = await send(t, { source: 'provider:alice-api', model: 'm', marked: beside, stored: STORED_FILE_CALL, body: { history: PLAIN_HISTORY } });
+  assert.equal(clean.refusal, undefined, JSON.stringify(clean.refusal));
+  assert.ok(completions(clean).length >= 1);
+});
+
+test('a chat that cannot be read is refused a pick and a project\'s own provider too, but is not said to have used the Diary', async (t) => {
+  const seen = await fakeStore(t);
+  const project = { id: 'p1', name: 'P', files: [], chats: [], provider: 'alice-api', model: 'm' };
+  const down = { stored: () => { throw new Error('store down'); } };
+  const ways = PICKS.map(([source, model]) => [source, { source, model, body: { history: PLAIN_HISTORY }, ...down }]);
+  ways.push(['project', { body: { projectId: 'p1', routing: undefined, history: PLAIN_HISTORY }, deps: { getProject: (id) => (id === 'p1' ? project : null) }, ...down }]);
+  for (const [label, turn] of ways) {
+    const r = await send(t, turn);
+    assertDiaryRefused(r, label, 'This chat could not be checked just now, so nothing was sent. Send it again in a moment, or start a new chat.');
+    assert.equal(r.refusal.body.code, 'chat_unchecked', label);
+  }
+  // A Diary call the request itself holds is known, whatever the store says.
+  assertDiaryRefused(await send(t, { source: 'cli:claude-cli', model: 'claude-cli', body: { history: [...PLAIN_HISTORY, { role: 'tool', name: 'diary_search', content: 'x' }] }, ...down }), 'a call in the request', choice.PICK_DIARY_CHAT_TEXT);
+  assert.equal(seen.length, 0, 'nothing reached a program');
+});
+
 test('Cloud routing keeps a chat that read the Diary on this box, and a Diary chat id too', async (t) => {
   const roles = { fast: 'synthetic-fast', smart: 'synthetic-smart' };
   const routingModes = { enabled: () => true, settings: () => ({ mode: 'cloud', whenSensitive: 'local', cloud: { providerId: 'alice-ext', fast: 'cloud-fast', smart: 'cloud-smart' } }),
@@ -289,7 +334,7 @@ test('Cloud routing keeps a chat that read the Diary on this box, and a Diary ch
   const control = await turn({ stored: () => ({ history: PLAIN_HISTORY }) });
   assert.equal(control.refusal, undefined, JSON.stringify(control.replies).slice(0, 600));
   assert.ok(where(control).includes('ext.invalid'), `control: Cloud routing reaches the cloud provider: ${where(control)}`);
-  for (const [label, extra] of [['stored transcript', { stored: STORED_DIARY_TRANSCRIPT }], ['sticky mark', { marked: true }], ['Diary chat id', { body: { chatId: 'diary-abc' } }]]) {
+  for (const [label, extra] of [['stored transcript', { stored: STORED_DIARY_TRANSCRIPT }], ['sticky mark', { marked: true }], ['unreadable transcript', { stored: () => { throw new Error('store down'); } }], ['Diary chat id', { body: { chatId: 'diary-abc' } }]]) {
     const r = await turn(extra);
     assert.equal(r.refusal, undefined, `${label}: ${JSON.stringify(r.replies).slice(0, 600)}`);
     assert.ok(r.sse.includes('"routing":{"route":"local","reason":"sensitive-rule"}'), `${label}: held local by the Diary rule: ${r.sse.slice(0, 300)}`);
@@ -304,7 +349,7 @@ test('Cloud routing to a subscription row hands on no name, never the leftover o
   const project = { id: 'p-auto', name: 'Auto', files: [], chats: [], routing: 'auto', model: 'leftover-local-model' };
   const r = await send(t, { roles: { fast: 'synthetic-fast', smart: 'synthetic-smart' }, deps: { routingModes, getProject: (id) => (id === 'p-auto' ? project : null) }, body: { projectId: 'p-auto', routing: undefined } });
   assert.equal(r.refusal, undefined, JSON.stringify(r.replies).slice(0, 600));
-  assert.deepEqual(seen.map((s) => s.body), [{ userId: 'alice', prompt: 'What I typed' }]);
+  assert.deepEqual(seen.map((s) => s.body), [{ userId: 'alice', chatId: 'fixture-chat', prompt: 'What I typed' }]);
 });
 
 test('a Diary chat context is refused as a Diary scope: by its chat id, or by naming its context project', async (t) => {
@@ -457,7 +502,7 @@ test('a chat that has read the Diary is refused on its project\'s custom cloud r
   const control = await send(t, { body: { projectId: 'p1', routing: undefined, history: PLAIN_HISTORY }, deps, stored: () => ({ history: PLAIN_HISTORY }) });
   assert.equal(control.refusal, undefined, JSON.stringify(control.replies).slice(0, 300));
   assert.deepEqual(hosts(control), ['alice.invalid'], 'a clean chat still uses its project\'s provider');
-  for (const [label, extra] of [['mark', { marked: true }], ['stored transcript', { stored: STORED_DIARY_TRANSCRIPT }], ['unreadable transcript', { stored: () => { throw new Error('store down'); } }]]) {
+  for (const [label, extra] of [['mark', { marked: true }], ['stored transcript', { stored: STORED_DIARY_TRANSCRIPT }]]) {
     const r = await send(t, { body: { projectId: 'p1', routing: undefined, history: PLAIN_HISTORY }, deps, ...extra });
     assert.equal(r.refusal?.status, 409, `${label}: ${JSON.stringify(r.replies).slice(0, 300)}`);
     assert.match(r.refusal.body.error, /Diary chats only use the built-in model or your Inference machines/, label);

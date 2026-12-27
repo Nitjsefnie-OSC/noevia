@@ -18,6 +18,7 @@
 'use strict';
 const fs = require('node:fs');
 const path = require('node:path');
+const crypto = require('node:crypto');
 const { spawnSync } = require('node:child_process');
 const pkg = require('../package.json');
 
@@ -46,9 +47,22 @@ if (vite.status !== 0) process.exit(vite.status || 1);
 // falls back to dist/index.html for "/" then serves v2; /ui-v2.html keeps working for old links and the install).
 const page = path.join(outDir, 'ui-v2.html');
 if (!fs.existsSync(page)) { console.error(`build: ${page} was not written`); process.exit(1); }
+
+// The scripts that run before the first paint: under a name made of their content, beside the other hashed files. A browser that still keeps the ones of the
+// last release then never runs them with the new app. How long it keeps any of them is the server's word. The plain ones stay for pages from before.
+let html = fs.readFileSync(page, 'utf8');
+for (const name of ['v2-boot', 'layout-mode', 'viewport']) {
+  const body = fs.readFileSync(path.join(outDir, `${name}.js`));
+  const kept = `/v2-assets/${name}-${crypto.createHash('sha256').update(body).digest('hex').slice(0, 10)}.js`;
+  const before = html;
+  html = html.replace(new RegExp(`(<script[^>]* src=")/${name}\\.js(\\?[^"]*)?"`), (_all, start) => `${start}${kept}"`);
+  if (html === before) { console.error(`build: ${name}.js is not in the page`); process.exit(1); }
+  fs.writeFileSync(path.join(outDir, kept), body);
+}
+fs.writeFileSync(page, html);
 fs.copyFileSync(page, path.join(outDir, 'index.html'));
 
-// The addresses the icons had before there were logo styles, for apps installed back then: they show the default logo.
+// The addresses the icons had before they moved under v2-assets/logo/planet/, for apps installed back then.
 const logo = path.join(outDir, 'v2-assets', 'logo', 'planet');
 for (const [from, to] of [['icon.svg', 'icon.svg'], ['icon-192.png', 'icon-192.png'], ['icon-512.png', 'icon-512.png'], ['icon-maskable-512.png', 'icon-maskable-512.png'],
   ['icon.svg', 'icon-maskable.svg'], ['icon-180.png', 'apple-touch-icon.png'], ['tab-32.png', 'favicon-32.png'], ['manifest.webmanifest', 'manifest.webmanifest']]) fs.copyFileSync(path.join(logo, from), path.join(outDir, to));

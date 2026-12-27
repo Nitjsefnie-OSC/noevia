@@ -54,7 +54,11 @@ function world(over = {}) {
     if (p === '/api/providers/status') return { providers: over.status ?? PROVIDER_STATUS };
     if (p === '/api/auto-roles') return over.roles ?? { configured: false, roles: {}, machineModels: [] };
     if (p === '/api/reasoning-settings' && method === 'PUT') { puts.push(body); return { default: body.default }; }
-    if (p === '/api/reasoning-settings') return over.reasoning ?? { default: 'low', effort: 'low', mode: 'real', admin: over.admin ?? true };
+    if (p === '/api/reasoning-settings') {
+      // As the server says it: "off" at Auto, whatever the model can do.
+      const said = over.reasoning ?? { default: 'low', effort: 'low', mode: 'real', admin: over.admin ?? true };
+      return { ...said, mode: said.effort === 'default' ? 'off' : said.mode };
+    }
     if (/^\/api\/projects\/[^/]+\/config$/.test(p) && method === 'POST') { puts.push(body); return { ok: true }; }
     if (p === '/api/machines') return { machines: [] };
     if (p === '/api/cli-providers') return { providers: over.cliProviders ?? [] };
@@ -101,6 +105,17 @@ async function openPicker(d, { project = null, choice = null, onChoose = () => {
   await d.click(d.q('button[aria-label^="Model "]'));
   await d.waitFor(() => d.q(mobile ? '[data-slot="drawer-content"]' : '[data-slot="popover-content"]'), { what: 'picker surface' });
   await d.settle(200);
+}
+
+/** The thinking slider: where it stands, what may be chosen, and a choice with the keyboard. */
+const LEVELS = ['default', 'low', 'high'];
+const levelNow = (slider) => LEVELS[Number(slider.getAttribute('aria-valuenow'))];
+const mayPick = (slider, id) => slider.getAttribute('aria-disabled') === null && !slider.querySelector(`[data-step="${id}"]`).hasAttribute('data-barred');
+async function pickLevel(d, id) {
+  const press = (key) => d.act(async () => { d.q('[data-step-slider]').dispatchEvent(new d.w.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })); });
+  await press('Home');
+  for (let i = 0; i < LEVELS.length && levelNow(d.q('[data-step-slider]')) !== id; i += 1) await press('ArrowRight');
+  await d.settle(550);
 }
 
 test('pure helpers: favourites, rail entries, unavailable reasons, and modelSupportsEffort', async () => {
@@ -236,9 +251,12 @@ test('contextual thinking-level column shows for reasoning models and hides for 
     await openPicker(d, { choice: { routing: 'manual', model: 'Synth-Think-35B' } });
     const col = d.q('[data-effort-column]');
     assert.ok(col, 'effort column shown for reasoning-capable local model');
-    assert.equal(col.querySelector('[data-effort-option="high"]').getAttribute('aria-pressed'), 'true');
-    assert.ok(col.querySelector('[data-effort-option="high"] svg'), 'current level carries check');
-    await d.click(col.querySelector('[data-effort-option="low"]'));
+    assert.equal(levelNow(col.querySelector('[data-step-slider]')), 'high');
+    assert.deepEqual([...col.querySelectorAll('[data-step]')].map((e) => e.dataset.step).sort(), [...LEVELS].sort(), 'a dot for each level, Auto first');
+    assert.ok(col.querySelector('.step-apart'), 'and apart: it is no amount between Low and High');
+    assert.ok(col.querySelector('[data-step="default"] svg') && !col.querySelector('[data-step="low"] svg'), 'with the sign of the Auto row, the others are dots');
+    assert.match(col.querySelector('[data-effort-level]').textContent, /High/, 'the level in words beside the slider');
+    await pickLevel(d, 'low');
     await d.settle(150);
     assert.deepEqual(w1.puts, [{ default: 'low' }]);
   });
@@ -269,9 +287,8 @@ test('no helper prose and non-admin effort lock (#4093 parity)', async () => {
     // #4202: members get per-chat Thinking level in plain chat (capped by maxEffort, default high)
     assert.ok(pop.querySelector('[data-this-chat-effort-tag]'), 'member plain chat shows This chat effort tag');
     assert.doesNotMatch(pop.textContent, /Only an administrator can change the default effort\./);
-    const effortButtons = [...pop.querySelectorAll('[data-effort-option]')];
-    assert.equal(effortButtons.length, 3);
-    assert.ok(effortButtons.every((b) => !b.disabled), 'effort options enabled for member in plain chat when uncapped');
+    const slider = pop.querySelector('[data-step-slider]');
+    assert.ok(LEVELS.every((id) => mayPick(slider, id)), 'effort options enabled for member in plain chat when uncapped');
   });
 });
 
@@ -311,13 +328,13 @@ test('mobile bottom sheet uses vertical left icon rail, docked Options card, and
     assert.equal(opts.querySelector('[data-mobile-scope-trigger]'), null, 'project scope switch omitted outside project chats');
     const effTrigger = opts.querySelector('[data-mobile-effort-trigger]');
     assert.ok(effTrigger, 'Thinking level trigger renders inside Options card');
-    assert.equal(opts.querySelectorAll('[data-effort-option]').length, 3, '3 effort options are immediately visible on mobile open (<=2 taps from composer)');
+    assert.equal(opts.querySelectorAll('[data-step]').length, 3, '3 effort options are immediately visible on mobile open (<=2 taps from composer)');
     await d.click(effTrigger);
     await d.settle(50);
-    assert.equal(opts.querySelectorAll('[data-effort-option]').length, 0, 'tapping Thinking level collapses options');
+    assert.equal(opts.querySelectorAll('[data-step]').length, 0, 'tapping Thinking level collapses options');
     await d.click(effTrigger);
     await d.settle(50);
-    assert.equal(opts.querySelectorAll('[data-effort-option]').length, 3, 'tapping Thinking level again re-opens 3 effort options');
+    assert.equal(opts.querySelectorAll('[data-step]').length, 3, 'tapping Thinking level again re-opens 3 effort options');
     const items = [...sheet.querySelectorAll('[role="menuitemradio"]')];
     assert.ok(items.length >= 4 && items.every((r) => /min-h-11/.test(r.className)), '44px touch targets on mobile rows');
   });
@@ -368,6 +385,11 @@ test('i18n: all 9 locales + en-US overrides present, translated, no retired path
     'chat.model.projectChatsOnly',
     'chat.model.freshShort',
     'chat.model.freshNote',
+    'chat.model.freshMore',
+    'chat.model.knowsShort',
+    'chat.model.knowsNote',
+    'chat.model.knowsMore',
+    'chat.model.accountsNever',
     'chat.model.scopeAria',
     'chat.model.scopeProjectDefault',
     'chat.model.subscriptions',
@@ -579,8 +601,7 @@ test('project thinking level uses project.reasoningEffort ?? default instead of 
   const w = world({ project: projUnset, reasoning: { default: 'high', effort: 'high', mode: 'real', admin: true } });
   await withDom(server, { hash: '#/projects/p1', handler: w.handler }, async (d) => {
     await openPicker(d, { project: projUnset, onChoose: null });
-    assert.equal(d.q('[data-effort-option="default"]').getAttribute('aria-pressed'), 'true', 'unset project shows Auto even when global effort is high');
-    assert.equal(d.q('[data-effort-option="high"]').getAttribute('aria-pressed'), 'false', 'global high effort does not override unset project Auto');
+    assert.equal(levelNow(d.q('[data-step-slider]')), 'default', 'unset project shows Auto even when global effort is high');
   });
 });
 
@@ -687,8 +708,8 @@ test('LOW-1, LOW-2, LOW-3, LOW-4, LOW-5: override effort source/scope, noevia-en
     await openPicker(d, { project: projCli, choice: { routing: 'manual', model: 'Synth-Think-35B' }, onChoose: () => {}, onClear: () => {} });
     const effortCol = d.q('[data-effort-column]');
     assert.ok(effortCol, 'effort column shows when overriding a CLI project with a local reasoning model');
-    assert.match(effortCol.textContent, /Synth-Think-35B/, 'effort header shows active model short name');
-    assert.equal(effortCol.querySelectorAll('[data-effort-option]:not([disabled])').length, 3, 'effort options active in project chat');
+    assert.equal(effortCol.querySelector('[data-effort-level]').textContent, 'Auto', 'the heading says the level, not a cut model name (2-2)');
+    assert.ok(LEVELS.every((id) => mayPick(effortCol.querySelector('[data-step-slider]'), id)), 'effort options active in project chat');
     const useProj = d.q('[role="menuitem"]');
     assert.ok(useProj?.closest('[data-model-row-group]'), 'Use project button is wrapped in data-model-row-group');
   });
@@ -865,7 +886,7 @@ test('T2 MED-5 & LOW-11: This chat scope isolates effort & context from project 
     await d.click(d.q('[data-scope="project"]'));
     await d.settle(50);
     assert.ok(d.q('[data-effort-column]'), 'LOW-11: project scope shows effort for reasoning project model despite non-reasoning override');
-    assert.equal(d.q('[data-effort-option="low"]').getAttribute('aria-pressed'), 'true');
+    assert.equal(levelNow(d.q('[data-step-slider]')), 'low');
     assert.ok(d.q('[data-slot="popover-content"] [aria-label="How much it can remember"]'), 'ContextChoice visible in project scope');
   });
 
@@ -874,7 +895,7 @@ test('T2 MED-5 & LOW-11: This chat scope isolates effort & context from project 
   const picks2 = [];
   await withDom(server, { hash: '#/chat/pc1', handler: w2.handler }, async (d) => {
     await openPicker(d, { project: proj, choice: { routing: 'manual', model: 'Synth-Think-35B' }, onChoose: (c) => picks2.push(c), onClear: () => {} });
-    await d.click(d.q('[data-effort-option="high"]'));
+    await pickLevel(d, 'high');
     await d.settle(100);
     assert.equal(w2.puts.length, 0, 'MED-5: picking effort in This chat scope does not mutate project config');
     assert.deepEqual(picks2.at(-1), { routing: 'manual', model: 'Synth-Think-35B', effort: 'high' });
@@ -1321,18 +1342,18 @@ test('r2 HIGH #2 + LOW #12: pickEffort sends Content-Type, checks r.ok, sends nu
     };
     try {
       await openPicker(d, { choice: { routing: 'manual', model: 'Synth-Think-35B' } });
-      await d.click(d.q('[data-effort-option="high"]'));
+      await pickLevel(d, 'high');
       await d.settle(150);
       const hdr = seenHeaders.at(-1);
       const ct = hdr && (hdr['Content-Type'] || hdr['content-type'] || (typeof hdr.get === 'function' && hdr.get('content-type')));
       assert.equal(ct, 'application/json', 'PUT /api/reasoning-settings sends Content-Type: application/json');
-      assert.equal(d.q('[data-effort-option="high"]').getAttribute('aria-pressed'), 'true');
+      assert.equal(levelNow(d.q('[data-step-slider]')), 'high');
 
       // Now fail the PUT -> local state stays 'high' and alert displays
       failPut = true;
-      await d.click(d.q('[data-effort-option="low"]'));
+      await pickLevel(d, 'low');
       await d.settle(150);
-      assert.equal(d.q('[data-effort-option="high"]').getAttribute('aria-pressed'), 'true', 'failed PUT does not mutate local effort state');
+      assert.equal(levelNow(d.q('[data-step-slider]')), 'high', 'failed PUT does not mutate local effort state');
       assert.ok(d.q('[data-slot="popover-content"] [role="alert"]'), 'failed PUT displays inline error alert');
     } finally {
       globalThis.fetch = origFetch;
@@ -1344,7 +1365,7 @@ test('r2 HIGH #2 + LOW #12: pickEffort sends Content-Type, checks r.ok, sends nu
   const wProj = world({ project: proj });
   await withDom(server, { hash: '#/projects/p-eff', handler: wProj.handler }, async (d) => {
     await openPicker(d, { project: proj, onChoose: null });
-    await d.click(d.q('[data-effort-option="default"]'));
+    await pickLevel(d, 'default');
     await d.settle(150);
     assert.deepEqual(wProj.puts.at(-1), { reasoningEffort: null }, 'project scope sends null for default, not "default"');
   });
@@ -1356,9 +1377,8 @@ test('r2 HIGH #2 + LOW #12: pickEffort sends Content-Type, checks r.ok, sends nu
   const provsWithSource = PROVIDERS.map((p) => (p.id === 'prov-alpha' ? { ...p, chatSource: 'provider:prov-alpha' } : p));
   await withDom(server, { hash: '#/chat/pc-nl', handler: world({ project: nonLocalAutoProj, providers: provsWithSource, status: statusWithSource }).handler }, async (d) => {
     await openPicker(d, { project: nonLocalAutoProj, choice: null, onChoose: (c) => picks.push(c), onClear: () => {} });
-    const opt = d.q('[data-effort-option="high"]');
-    if (opt) {
-      await d.click(opt);
+    if (d.q('[data-step-slider]')) {
+      await pickLevel(d, 'high');
       await d.settle(100);
       assert.deepEqual(picks.at(-1), { routing: 'auto', effort: 'high' }, 'non-local auto project falls back to routing:auto without fabricating a model id');
     }
@@ -1423,7 +1443,13 @@ test('r2 MED #5-#10 + LOW #11-#12: disclosures, single Default badge on non-loca
     assert.ok(cliNote, 'CLI subscription note renders');
     assert.ok(!cliNote.className.includes('sr-only'), 'CLI subscription note is visible (not sr-only)');
     assert.equal(cliNote.textContent, 'Starts fresh with every message');
-    assert.match(d.q('[data-accounts-note]').textContent, /Earlier messages, files, project instructions and memories are not sent to them/);
+    const note = () => d.q('[data-accounts-note]');
+    assert.equal(note().textContent, 'Your accounts see only the message you type now.', 'one line, always in view');
+    assert.equal(note().getAttribute('aria-expanded'), 'false');
+    await d.click(note());
+    assert.equal(note().textContent, 'Your accounts see only the message you type now. Earlier messages, files, project instructions and memories are not sent to them. Each account uses its own plan.');
+    assert.equal(note().getAttribute('aria-expanded'), 'true');
+    assert.ok(d.q('[data-slot="popover-content"]'), 'and the menu stays open');
     assert.ok(!/truncate/.test(cliNote.className + d.q('[data-accounts-note]').className), 'said whole');
 
     // Every rail button has aria-label
@@ -1565,13 +1591,15 @@ test('#4202: member plain-chat Thinking level is per-chat and capped by admin ma
     await openPicker(d, { choice: { routing: 'manual', model: 'Synth-Think-35B' }, onChoose: (c) => picks.push(c) });
     const col = d.q('[data-effort-column]');
     assert.ok(col.querySelector('[data-this-chat-effort-tag]'), 'This chat tag shown for member');
-    assert.equal(col.querySelector('[data-effort-option="low"]').disabled, false, 'Low allowed when maxEffort=default');
-    assert.equal(col.querySelector('[data-effort-option="default"]').disabled, false, 'Auto allowed when maxEffort=default');
-    assert.equal(col.querySelector('[data-effort-option="high"]').disabled, true, 'High disabled when maxEffort=default');
+    assert.equal(mayPick(col.querySelector('[data-step-slider]'), 'low'), true, 'Low allowed when maxEffort=default');
+    assert.equal(mayPick(col.querySelector('[data-step-slider]'), 'default'), true, 'Auto allowed when maxEffort=default');
+    assert.equal(mayPick(col.querySelector('[data-step-slider]'), 'high'), false, 'High disabled when maxEffort=default');
     assert.match(col.querySelector('[data-effort-cap-note]')?.textContent ?? '', /Up to Auto/);
-    await d.click(col.querySelector('[data-effort-option="low"]'));
+    await d.act(async () => { col.querySelector('[data-step-slider]').dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true })); });
+    await d.settle(550);
+    assert.equal(col.querySelector('[data-step="high"]').hasAttribute('data-barred'), true, 'the closed level stays in sight');
     await d.settle(80);
-    assert.deepEqual(picks, [{ routing: 'manual', model: 'Synth-Think-35B', effort: 'low' }], 'member pick updates per-chat choice');
+    assert.deepEqual(picks, [{ routing: 'manual', model: 'Synth-Think-35B', effort: 'low' }], 'End goes to the last level that is allowed, and that updates the per-chat choice');
     assert.equal(wCapAuto.puts.length, 0, 'member pick never calls PUT /api/reasoning-settings');
   });
 
@@ -1581,10 +1609,10 @@ test('#4202: member plain-chat Thinking level is per-chat and capped by admin ma
     await openPicker(d, { choice: { routing: 'manual', model: 'Synth-Think-35B' }, onChoose: (c) => mobilePicks.push(c), mobile: true });
     const col = d.q('[data-mobile-options] [data-effort-column]');
     assert.ok(col.querySelector('[data-this-chat-effort-tag]'), 'phone shows This chat tag for member');
-    assert.equal(col.querySelector('[data-effort-option="low"]').disabled, false, 'phone Low immediately enabled on open');
-    assert.equal(col.querySelector('[data-effort-option="default"]').disabled, false, 'phone Auto immediately enabled on open');
-    assert.equal(col.querySelector('[data-effort-option="high"]').disabled, true, 'phone High disabled when capped at Auto');
-    await d.click(col.querySelector('[data-effort-option="low"]'));
+    assert.equal(mayPick(col.querySelector('[data-step-slider]'), 'low'), true, 'phone Low immediately enabled on open');
+    assert.equal(mayPick(col.querySelector('[data-step-slider]'), 'default'), true, 'phone Auto immediately enabled on open');
+    assert.equal(mayPick(col.querySelector('[data-step-slider]'), 'high'), false, 'phone High disabled when capped at Auto');
+    await pickLevel(d, 'low');
     await d.settle(80);
     assert.deepEqual(mobilePicks, [{ routing: 'manual', model: 'Synth-Think-35B', effort: 'low' }], 'phone member sets per-chat effort in 2 taps');
     assert.equal(wCapAuto.puts.length, 0, 'phone member pick never calls PUT /api/reasoning-settings');
@@ -1599,17 +1627,17 @@ test('#4202: member plain-chat Thinking level is per-chat and capped by admin ma
     assert.equal(trig.disabled, true, 'phone disabled effort trigger is disabled');
     assert.equal(trig.getAttribute('aria-expanded'), 'false', 'phone disabled effort starts collapsed');
     assert.match(trig.textContent ?? '', /Auto/, 'phone collapsed disabled effort shows current value');
-    assert.equal(col.querySelectorAll('[data-effort-option]').length, 0, 'phone collapsed disabled effort hides option buttons');
+    assert.equal(col.querySelectorAll('[data-step]').length, 0, 'phone collapsed disabled effort hides option buttons');
   });
 
   const wCapLow = world({ reasoning: { default: 'high', maxEffort: 'low', effort: 'low', mode: 'real', admin: false } });
   await withDom(server, { role: 'member', hash: '#/chat', handler: wCapLow.handler }, async (d) => {
     await openPicker(d, { choice: { routing: 'manual', model: 'Synth-Think-35B' }, onChoose: (c) => picks.push(c) });
     const col = d.q('[data-effort-column]');
-    assert.equal(col.querySelector('[data-effort-option="low"]').disabled, false, 'Low allowed when maxEffort=low');
-    assert.equal(col.querySelector('[data-effort-option="default"]').disabled, true, 'Auto disabled when maxEffort=low');
-    assert.equal(col.querySelector('[data-effort-option="high"]').disabled, true, 'High disabled when maxEffort=low');
-    assert.equal(col.querySelector('[data-effort-option="low"]').getAttribute('aria-pressed'), 'true', 'displayed value clamped to Low');
+    assert.equal(mayPick(col.querySelector('[data-step-slider]'), 'low'), true, 'Low allowed when maxEffort=low');
+    assert.equal(mayPick(col.querySelector('[data-step-slider]'), 'default'), false, 'Auto disabled when maxEffort=low');
+    assert.equal(mayPick(col.querySelector('[data-step-slider]'), 'high'), false, 'High disabled when maxEffort=low');
+    assert.equal(levelNow(col.querySelector('[data-step-slider]')), 'low', 'displayed value clamped to Low');
     assert.match(col.querySelector('[data-effort-cap-note]')?.textContent ?? '', /Up to Low/);
   });
 
@@ -1623,5 +1651,238 @@ test('#4202: member plain-chat Thinking level is per-chat and capped by admin ma
     assert.equal(st.clampEffort('high', 'default'), 'default');
     assert.equal(st.clampEffort('high', 'low'), 'low');
     assert.equal(st.clampEffort('low', 'high'), 'low');
+  });
+});
+
+test('the thinking slider: a level chosen with the keys is not lost when the menu closes at once', async () => {
+  const w = world({ reasoning: { default: 'default', effort: 'default', mode: 'real', admin: true } });
+  await withDom(server, { hash: '#/chat', handler: w.handler }, async (d) => {
+    await openPicker(d, { choice: { routing: 'manual', model: 'Synth-Think-35B' } });
+    const press = (el, key) => d.act(async () => { el.dispatchEvent(new d.w.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })); });
+    await press(d.q('[data-step-slider]'), 'End');
+    assert.deepEqual(w.puts, [], 'not before the short wait');
+    await press(d.q('[data-step-slider]'), 'Escape');
+    await d.waitFor(() => !d.q('[data-step-slider]'), { what: 'the menu closed' });
+    await d.settle(600);
+    assert.deepEqual(w.puts, [{ default: 'high' }], 'set, and only once');
+  });
+});
+
+test('2-1: another model keeps the thinking level he set for the chat, and back on Auto it is still his', async () => {
+  const reasoning = { default: 'low', maxEffort: 'high', effort: 'low', mode: 'real', admin: false };
+  // Every way to choose: a role, a model by name, one from an outside service, and Auto.
+  for (const [from, name, want] of [
+    [{ routing: 'auto', effort: 'high' }, 'Synth-Plain-8B', { routing: 'manual', model: 'Synth-Plain-8B', effort: 'high' }],
+    [{ routing: 'manual', model: 'Synth-Plain-8B', effort: 'high' }, 'Auto', { routing: 'auto', effort: 'high' }],
+    [{ routing: 'auto', effort: 'high' }, 'alpha-fast', { routing: 'manual', model: 'provider:prov-alpha/alpha-fast', effort: 'high' }],
+    [{ routing: 'auto' }, 'Synth-Plain-8B', { routing: 'manual', model: 'Synth-Plain-8B' }],
+  ]) {
+    const picks = [];
+    await withDom(server, { role: 'member', hash: '#/chat', handler: world({ reasoning }).handler }, async (d) => {
+      await openPicker(d, { choice: from, onChoose: (c) => picks.push(c) });
+      const row = d.qa('[role="menuitemradio"]').find((r) => r.textContent.trim().startsWith(name));
+      assert.ok(row, `${name} is offered`);
+      await d.click(row);
+      assert.deepEqual(picks, [want], `${JSON.stringify(from)} -> ${name}`);
+    });
+  }
+  const { roleChoice, withLevelOf } = await server.ssrLoadModule('/src/v2/lib/chat-model-choice.ts');
+  assert.deepEqual(withLevelOf(roleChoice('smart', 'm'), { routing: 'auto', effort: 'high' }), { routing: 'manual', model: 'm', role: 'smart', effort: 'high' });
+  // A model without levels: no slider, and the menu says that his level stays.
+  await withDom(server, { role: 'member', hash: '#/chat', handler: world({ reasoning }).handler }, async (d) => {
+    await openPicker(d, { choice: { routing: 'manual', model: 'Synth-Plain-8B', effort: 'high' } });
+    assert.ok(!d.q('[data-step-slider]'));
+    assert.equal(d.q('[data-effort-kept]').textContent, 'This model has no thinking levels of its own. Yours stays: High.');
+  });
+});
+
+test('2-4: a project chat without a choice of its own ticks the row the project answers with', async () => {
+  const project = (more) => ({ id: 'p1', name: 'Desk', goal: '', instructions: '', memories: [], files: [], chats: [], routing: 'auto', model: null, provider: 'default', reasoningEffort: null, createdAt: 1, updatedAt: 1, ...more });
+  const ticked = async (proj, choice) => {
+    let names;
+    await withDom(server, { hash: '#/chat/pc1', handler: world({ project: proj }).handler }, async (d) => {
+      await openPicker(d, { project: proj, choice, onChoose: () => {}, onClear: () => {} });
+      assert.equal(d.q('[data-scope="chat"]')?.getAttribute('aria-checked') ?? 'true', 'true');
+      names = d.qa('[role="menuitemradio"][aria-checked="true"]').map((r) => r.querySelector('span span').textContent.trim());
+    });
+    return names;
+  };
+  assert.deepEqual(await ticked(project(), null), ['Auto']);
+  assert.deepEqual(await ticked(project({ routing: 'manual', model: 'Synth-Plain-8B' }), null), ['Synth-Plain-8B']);
+  assert.deepEqual(await ticked(project({ routing: 'manual', model: 'Synth-Plain-8B' }), { routing: 'auto' }), ['Auto'], 'its own choice counts before the project');
+});
+
+test('2-5: every word of the search counts by itself, in any order', async () => {
+  const { everyWord } = await server.ssrLoadModule('/src/v2/lib/model-tiers.ts');
+  for (const [q, want] of [['qwen4 unbound', true], ['unbound qwen4', true], ['  QWEN4   35b ', true], ['qwen4 bound3', false], ['', true]]) assert.equal(everyWord('Qwen4-35B-A3B-Unbound-v1.4', q), want, q);
+  await withDom(server, { hash: '#/chat', handler: world().handler }, async (d) => {
+    await openPicker(d);
+    await d.setValue(d.q('[data-slot="popover-content"] input[type="search"]'), '35b synth');
+    await d.settle(100);
+    const names = d.qa('[data-slot="popover-content"] [role="menuitemradio"]').map((r) => r.textContent);
+    assert.ok(names.some((n) => n.includes('Synth-Think-35B')) && names.every((n) => !n.includes('Synth-Plain-8B')), names.join(' | '));
+    await d.setValue(d.q('[data-slot="popover-content"] input[type="search"]'), 'think alpha');
+    await d.settle(100);
+    assert.ok(d.qa('[data-slot="popover-content"] [role="menuitemradio"]').some((n) => n.textContent.includes('alpha-think')), 'outside models too');
+  });
+});
+
+test('a level that could not be saved: plain words, never the browser\'s own, and "only an administrator" only when that is why', async () => {
+  for (const [answer, want] of [
+    [() => { throw new TypeError('Failed to fetch'); }, 'Could not change the effort.'],
+    [() => new Response('{}', { status: 503 }), 'Could not change the effort.'],
+    [() => new Response('{}', { status: 403 }), 'Only an administrator can change the default effort.'],
+  ]) {
+    await withDom(server, { hash: '#/chat', handler: world().handler }, async (d) => {
+      const before = globalThis.fetch;
+      globalThis.fetch = async (url, init) => (String(url).includes('/api/reasoning-settings') && (init?.method || 'GET').toUpperCase() === 'PUT' ? answer() : before(url, init));
+      try {
+        await openPicker(d, { choice: { routing: 'manual', model: 'Synth-Think-35B' } });
+        await pickLevel(d, 'high');
+        await d.waitFor(() => d.q('[data-slot="popover-content"] [role="alert"]'), { what: 'the words' });
+        assert.equal(d.q('[data-slot="popover-content"] [role="alert"]').textContent, want);
+      } finally { globalThis.fetch = before; }
+    });
+  }
+});
+
+test('"Sign in" is not offered while the accounts are still being read, only when they are there and one is missing', async () => {
+  const w = world();
+  let answer;
+  const lists = new Promise((r) => { answer = r; });
+  const handler = async (p, method, body) => { if (p === '/api/cli-providers' && method === 'GET') await lists; return w.handler(p, method, body); };
+  await withDom(server, { hash: '#/chat', handler }, async (d) => {
+    await openPicker(d);
+    assert.ok(d.qa('[role="menuitemradio"]').length > 0, 'the menu is there');
+    assert.ok(!d.q('[data-subscription-signin]'), 'nobody knows yet whether he is signed in');
+    answer();
+    await d.waitFor(() => d.q('[data-subscription-signin]'), { what: 'the row, now that it is true' });
+  });
+});
+
+test('a thinking slider that is not his to change is seen and does not move', async () => {
+  const w = world({ reasoning: { default: 'low', maxEffort: 'high', effort: 'low', mode: 'real', admin: false } });
+  await withDom(server, { role: 'member', hash: '#/chat', handler: w.handler }, async (d) => {
+    await openPicker(d, { onChoose: null });
+    const slider = d.q('[data-effort-column] [data-step-slider]');
+    assert.equal(slider.getAttribute('aria-disabled'), 'true');
+    assert.equal(levelNow(slider), 'low');
+    await d.act(async () => { slider.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true })); });
+    await d.settle(550);
+    assert.equal(levelNow(d.q('[data-step-slider]')), 'low', 'the keys change nothing');
+    assert.deepEqual(w.puts, []);
+  });
+});
+
+test('a level chosen with the keys and a model right after it: both count, and the model from before does not come back', async () => {
+  const reasoning = { default: 'low', maxEffort: 'high', effort: 'low', mode: 'real', admin: false };
+  for (const way of ['press', 'alt']) {
+    const picks = [];
+    await withDom(server, { role: 'member', hash: '#/chat', handler: world({ reasoning }).handler }, async (d) => {
+      await openPicker(d, { choice: { routing: 'manual', model: 'Synth-Think-35B', effort: 'low' }, onChoose: (c) => picks.push(c) });
+      const slider = d.q('[data-step-slider]');
+      await d.act(async () => { slider.focus(); slider.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true })); });
+      const row = d.qa('[role="menuitemradio"]').find((r) => r.textContent.includes('Synth-Plain-8B'));
+      if (way === 'press') await d.act(async () => { row.focus(); row.click(); });
+      else {
+        const n = d.qa('[data-shortcut-hint]').find((k) => row.contains(k)).dataset.shortcutHint;
+        await d.act(async () => { slider.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: n, code: `Digit${n}`, altKey: true, bubbles: true, cancelable: true })); });
+      }
+      await d.settle(700);
+      if (way === 'press') assert.deepEqual(picks[0], { routing: 'manual', model: 'Synth-Think-35B', effort: 'high' }, 'the level is settled before the next thing he does');
+      const last = picks.at(-1);
+      assert.deepEqual(last, { routing: 'manual', model: 'Synth-Plain-8B', effort: 'high' }, `${way}: ${JSON.stringify(picks)}`);
+    });
+  }
+});
+
+test('"Yours stays" names no more than the maximum allows', async () => {
+  for (const [maxEffort, want] of [['high', /Yours stays: High\./], ['low', /Yours stays: Low\./], ['default', null]]) {
+    await withDom(server, { role: 'member', hash: '#/chat', handler: world({ reasoning: { default: 'default', maxEffort, effort: 'default', mode: 'real', admin: false } }).handler }, async (d) => {
+      await openPicker(d, { choice: { routing: 'manual', model: 'Synth-Plain-8B', effort: 'high' } });
+      const note = d.q('[data-effort-kept]');
+      if (want) assert.match(note.textContent, want, maxEffort); else assert.ok(!note, 'nothing of his is left to name');
+    });
+  }
+});
+
+test('an administrator in a plain chat: an old level of the chat goes with the next model, and with the next level', async () => {
+  const old = { routing: 'manual', model: 'Synth-Think-35B', effort: 'high' };
+  const w = world({ reasoning: { default: 'low', effort: 'low', mode: 'real', admin: true } });
+  const picks = [];
+  await withDom(server, { hash: '#/chat', handler: w.handler }, async (d) => {
+    await openPicker(d, { choice: old, onChoose: (c) => picks.push(c) });
+    await d.click(d.qa('[role="menuitemradio"]').find((r) => r.textContent.includes('Synth-Plain-8B')));
+    assert.deepEqual(picks, [{ routing: 'manual', model: 'Synth-Plain-8B' }]);
+  });
+  picks.length = 0;
+  await withDom(server, { hash: '#/chat', handler: w.handler }, async (d) => {
+    await openPicker(d, { choice: old, onChoose: (c) => picks.push(c) });
+    await pickLevel(d, 'default');
+    assert.deepEqual(w.puts, [{ default: 'default' }]);
+    assert.deepEqual(picks, [{ routing: 'manual', model: 'Synth-Think-35B' }], 'what the slider shows is what is sent');
+  });
+});
+
+test('on Auto the thinking level stays in the menu, on every size and in every kind of chat, or nobody gets away from Auto', async () => {
+  // The live server's list says nothing of what a model can do.
+  const models = LOCAL_MODELS.filter((m) => !m.failed).map(({ capabilities: _, ...m }) => m);
+  const project = { id: 'p1', name: 'Desk', goal: '', instructions: '', memories: [], files: [], chats: [], routing: 'auto', model: null, provider: 'default', reasoningEffort: null, createdAt: 1, updatedAt: 1 };
+  for (const mobile of [false, true]) for (const admin of [true, false]) for (const [what, open] of [
+    ['a new chat', { choice: null }], ['a chat on Auto', { choice: { routing: 'auto' } }], ['a chat with a model', { choice: { routing: 'manual', model: 'Synth-Think-35B' } }],
+    ['a project chat', { project, choice: null, onClear: () => {} }], ['the project itself', { project, onChoose: null }],
+  ]) {
+    const w = world({ models, project: open.project, reasoning: { default: 'default', maxEffort: 'high', effort: 'default', mode: 'real', admin } });
+    await withDom(server, { role: admin ? 'admin' : 'member', hash: '#/chat', handler: w.handler }, async (d) => {
+      await openPicker(d, { mobile, ...open });
+      const slider = d.q(`${mobile ? '[data-mobile-options] ' : ''}[data-effort-column] [data-step-slider]`);
+      assert.ok(slider, `${mobile ? 'phone' : 'computer'}, ${admin ? 'administrator' : 'member'}, ${what}`);
+      assert.equal(levelNow(slider), 'default');
+    });
+  }
+  // Where the list says that a model can't think there is still no slider, on Auto and on High.
+  for (const mobile of [false, true]) for (const effort of ['default', 'high']) for (const [models, choice] of [
+    [LOCAL_MODELS, { routing: 'manual', model: 'Synth-Plain-8B' }], [[LOCAL_MODELS[1]], { routing: 'auto' }],
+  ]) await withDom(server, { hash: '#/chat', handler: world({ models, reasoning: { default: effort, effort, mode: 'real', admin: true } }).handler }, async (d) => {
+    await openPicker(d, { mobile, choice });
+    assert.ok(!d.q('[data-step-slider]'), `${mobile ? 'phone' : 'computer'}, ${effort}, ${JSON.stringify(choice)}`);
+  });
+});
+
+test('a project\'s default: a level with the keys and a press on a model right after it are both saved, in that order', async () => {
+  const project = { id: 'p1', name: 'Desk', goal: '', instructions: '', memories: [], files: [], chats: [], routing: 'manual', model: 'Synth-Think-35B', provider: 'default', reasoningEffort: 'low', createdAt: 1, updatedAt: 1 };
+  const w = world({ project });
+  let letGo;
+  const held = new Promise((r) => { letGo = r; });
+  const handler = async (p, method, body) => { const out = w.handler(p, method, body); if (method === 'POST' && body?.reasoningEffort) await held; return out; };
+  await withDom(server, { hash: '#/projects/p1', handler }, async (d) => {
+    await openPicker(d, { project, onChoose: null });
+    const slider = d.q('[data-step-slider]');
+    await d.act(async () => { slider.focus(); slider.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true })); });
+    const row = d.qa('[role="option"]').find((r) => r.textContent.includes('Synth-Plain-8B'));
+    await d.act(async () => { row.focus(); });
+    assert.equal(row.disabled, false, 'the level on its way locks no row');
+    await d.act(async () => { row.click(); });
+    assert.deepEqual(w.puts, [{ reasoningEffort: 'high' }], 'one after the other');
+    await d.act(async () => { letGo(); });
+    await d.waitFor(() => w.puts.length === 2, { what: 'the model' });
+    assert.deepEqual(w.puts[1], { routing: 'manual', model: 'Synth-Plain-8B' });
+  });
+});
+
+test('small things of the menu: a touch that is taken away leaves the level as it was, and Firefox\'s own words are no message', async () => {
+  const { plainError } = await server.ssrLoadModule('/src/v2/lib/errors.ts');
+  assert.equal(plainError(new TypeError('NetworkError when attempting to fetch resource.'), 'Plain.'), 'Plain.');
+  const w = world();
+  await withDom(server, { hash: '#/chat', handler: w.handler }, async (d) => {
+    await openPicker(d, { choice: { routing: 'manual', model: 'Synth-Think-35B' } });
+    const slider = d.q('[data-step-slider]');
+    const fire = (type, init) => d.act(async () => { slider.dispatchEvent(new d.w.MouseEvent(type, { bubbles: true, cancelable: true, button: 0, ...init })); });
+    await d.act(async () => { slider.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true })); });
+    assert.equal(levelNow(slider), 'high');
+    await fire('pointerdown'); await fire('pointercancel');
+    await d.settle(600);
+    assert.equal(levelNow(d.q('[data-step-slider]')), 'low', 'what is set');
+    assert.deepEqual(w.puts, []);
   });
 });

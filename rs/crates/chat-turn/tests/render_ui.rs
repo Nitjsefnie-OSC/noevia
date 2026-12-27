@@ -582,3 +582,64 @@ fn a_name_that_streams_in_pieces_leaves_no_row() {
     assert_eq!(of(&events, "ui").len(), 1, "{events:?}");
     assert!(of(&events, "tool").is_empty(), "{events:?}");
 }
+
+/// noevia#4719: `more_tools` widens the project's tools; the card stays offered beside them.
+#[test]
+fn the_card_is_still_there_once_more_tools_were_asked_for() {
+    let mut p = prepared_with_search("qa-model", "medium");
+    p.genui = true;
+    p.public = vec!["tavily_search".to_owned()];
+    let named = |n: &str| {
+        js::obj([
+            ("type", js::s("function")),
+            ("function", js::obj([("name", js::s(n))])),
+        ])
+    };
+    p.tools.push(named("more_tools"));
+    p.tools.push(genui_spec::tool_definition());
+    p.widen = Some(chat_turn::prepared::Widen {
+        tools: vec![named("tavily_search"), named("qa_extra")],
+        routes: Vec::new(),
+        writes: Vec::new(),
+        public: Vec::new(),
+        edit_tools: Vec::new(),
+        once_tools: Vec::new(),
+        asked: Vec::new(),
+    });
+    let host = ScriptHost::new(vec![
+        vec![sse_tool_call("c1", "more_tools", "{}"), done()],
+        vec![sse_tool_call("c2", "render_ui", GOOD), done()],
+        answer("Pick one."),
+    ]);
+    let ended = block_on(native::run(&host, &Process::default(), &helpers(), &p));
+    assert!(matches!(ended, Ended::Done));
+    let widened = js::stringify(host.requests()[1].get("tools"));
+    assert!(
+        widened.contains("qa_extra") && widened.contains("render_ui"),
+        "{widened}"
+    );
+    assert_eq!(of(&host.events(), "ui").len(), 1);
+}
+
+/// A reply that only announces an action gets one more try when there is a tool to do it with. The card is not one.
+#[test]
+fn the_card_alone_is_no_tool_to_take_up_again() {
+    let run = |others: bool| {
+        let mut p = prepared_with_search("qa-model", "medium");
+        p.genui = true;
+        if !others {
+            p.tools.clear();
+        }
+        p.tools.push(genui_spec::tool_definition());
+        let host = ScriptHost::new(vec![answer("Let me check the file."), answer("Done.")]);
+        let helpers = Helpers {
+            announces_tool_action: &chat_turn::helpers::announces_tool_action,
+            announced_note: chat_turn::helpers::ANNOUNCED_NOTE,
+            ..helpers()
+        };
+        let ended = block_on(native::run(&host, &Process::default(), &helpers, &p));
+        assert!(matches!(ended, Ended::Done));
+        host.requests().len()
+    };
+    assert_eq!((run(true), run(false)), (2, 1));
+}

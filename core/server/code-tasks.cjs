@@ -21,11 +21,24 @@ function parseRepos(raw) {
   return out;
 }
 
+/** A task's recorded error can be git's or the system's own text, with a path or an address in it, and what this view
+ *  says goes to the model of a project's chat, which can be one in the cloud (noevia#4701). So only a plain sentence
+ *  passes, by the rule of the front's `task_failure.rs` `plain`; of anything else is said only that it went wrong. */
+const UNKNOWN_FAILURE = 'Something went wrong on the server, so the task stopped.';
+function plainFailure(error) {
+  if (error === null || error === undefined) return null;
+  const text = String(error), words = text.split(/\s+/).filter(Boolean);
+  const code = (word) => { const w = word.replace(/^[^a-z0-9]+|[^a-z0-9]+$/gi, ''); return /^[A-Z]{5,}$/.test(w) || w.includes(':') || w.split('.').length > 2; };
+  const plain = text.length <= 160 && /^[A-Z]/.test(text) && /[.!?]$/.test(text) && words.length >= 3
+    && !/[/\\`\n{<=]|Error:/.test(text) && !words.some(code);
+  return plain ? text : UNKNOWN_FAILURE;
+}
+
 /** Public view of a task (code-service.cjs `view`, which the front's task reads keep). No approval: cards are the front's. */
 function view(job) {
   if (!job) return null;
   return {
-    id: job.id, status: job.status, stage: job.stage, error: job.error,
+    id: job.id, status: job.status, stage: job.stage, error: plainFailure(job.error),
     task: job.checkpoint?.task || null, branch: job.checkpoint?.branch || null,
     baseSha: job.checkpoint?.baseSha || null, headSha: job.checkpoint?.headSha || null,
     meta: job.checkpoint?.meta || null, identityHash: job.checkpoint?.identityHash || null,

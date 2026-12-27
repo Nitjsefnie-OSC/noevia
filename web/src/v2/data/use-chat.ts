@@ -8,6 +8,7 @@ import { canRetry } from '../lib/reply-retry';
 import { t as sharedT } from '../../shared/i18n';
 import '../i18n/chat';
 import { t } from '../i18n';
+import { letGoOfChat } from '../../shared/new-chat-files';
 import { planRegenerate, resendOutcome } from '../../shared/regenerate';
 import { answerInFlight, declinedOnStop } from '../../shared/stop-approvals';
 import { messageFromEntry, selectAnswer, selectBranch, withStoredAnswers } from '../../shared/transcript-variants';
@@ -16,6 +17,7 @@ import { setGenUiSwitch, uiAnswerable, uiAnswerRefusal, withUiAnswers, type UiAn
 import { useFeature } from './features';
 import type { ChatModelChoice } from '../lib/chat-model-choice';
 import { useOpenApprovals } from './open-approvals';
+import { nextEngine } from '../lib/engine-line';
 import {
   adoptChatStream,
   clearKeptTurn,
@@ -29,12 +31,10 @@ import {
   markKeptTurnEnded,
   keptTurnOf,
   patchChatStreamReply,
-  persistChatStream,
   releaseChatViewer,
-  replaceChatStreamMessages,
   retainChatViewer,
-  setChatStreamRevision,
-  runTranscriptSave,
+  takeSavedCopy,
+  saveShown,
   startChatStream,
   startTaskTurn,
   stopChatStream,
@@ -200,8 +200,8 @@ export function useChat(chatId: string, chat: ChatRow | null, existing: boolean,
           if (now) setMessages((prev) => withKeptPlaceholder(prev, now));
           return;
         }
-        const { history, revision: rev } = await fetchChatHistoryRevision(chatId);
-        rememberServerCopy(chatId, history);
+        const { history, revision: rev, archived: moved } = await fetchChatHistoryRevision(chatId);
+        rememberServerCopy(chatId, history, rev, moved);
         if (stale() || history.length <= length) return;
         box.rev = rev;
         setMessages((prev) => withShownIds(prev, withStoredAnswers(history.map((h) => messageFromEntry(h, uid())), uid)));
@@ -210,7 +210,7 @@ export function useChat(chatId: string, chat: ChatRow | null, existing: boolean,
     fetchChatHistoryRevision(chatId)
       .then(({ history, revision: rev, archived: moved }) => {
         archivedCounts.set(chatId, moved);
-        rememberServerCopy(chatId, history);
+        rememberServerCopy(chatId, history, rev, moved);
         if (live) setArchived(moved);
         if (!live || hasChatStream(chatId)) return;
         box.rev = rev;
@@ -229,30 +229,19 @@ export function useChat(chatId: string, chat: ChatRow | null, existing: boolean,
   }, [chatId, existing, setMessages]);
 
   /** The kept turn's reply is in the saved chat: show that copy. A reply that finished here is already shown whole (with what only
-   *  this tab knows: its speed, its sources); only the saved copy's revision is taken, so the next save is not refused as stale.
+   *  this tab knows: its speed, its sources); of the saved copy it takes what another device added.
    *  Any other is shown as the server saved it. */
-  const showSavedKept = useCallback((history: HistoryEntry[], rev: string | null, kept: KeptTurn) => {
-    rememberServerCopy(chatId, history);
+  const showSavedKept = useCallback((history: HistoryEntry[], rev: string | null, kept: KeptTurn, moved: number) => {
+    rememberServerCopy(chatId, history, rev, moved);
     const restored = withShownIds(currentMessages(), withStoredAnswers(history.map((h) => messageFromEntry(h, uid())), uid));
-    if (hasChatStream(chatId)) { if (kept.finished) setChatStreamRevision(chatId, rev); else adoptChatStream(chatId, restored, rev); }
+    if (hasChatStream(chatId)) { if (kept.finished) takeSavedCopy(chatId, history, rev); else adoptChatStream(chatId, restored, rev); }
     else if (loadedFor.current === chatId) { revBox.current = { chatId, rev }; setMessages(restored); }
   }, [chatId, currentMessages, setMessages]);
 
   const persistLocal = useCallback((id: string, msgs: Message[]) => {
     if (historyFailedRef.current) return;
-    if (hasChatStream(id)) { persistChatStream(id, msgs); return; }
-    const box = revBox.current;
-    saves.current = saves.current
-      .then(() => runTranscriptSave({
-        chatId: id,
-        messages: msgs,
-        getRevision: () => box.rev,
-        setRevision: (rev) => { box.rev = rev; },
-        onMerged: (merged) => { if (loadedFor.current === id) setMessages(merged); },
-        onError: (err) => { if (loadedFor.current === id) setSaveError(err); },
-      }))
-      .catch(() => { if (loadedFor.current === id) setSaveError(t('chat.saveFailed')); });
-  }, [setMessages]);
+    saveShown(id, msgs, revBox.current.rev);
+  }, []);
 
   // web#301: a kept turn that ended here without its `done`, or ran on while this chat was away or the page reloaded: the
   // server saves its reply (finished, or so far and marked interrupted). Its saved copy is read until it holds that reply,
@@ -275,8 +264,9 @@ export function useChat(chatId: string, chat: ChatRow | null, existing: boolean,
       // that had not answered when the page went (noevia-rs#1034) is shown as interrupted instead, with its Retry. When even its
       // message was never saved (#340), the chat also says it did not save.
       const kept = keptTurnOf(chatId);
-      if (kept?.unsaved && !kept.elsewhere && (hasChatStream(chatId) || loadedFor.current === chatId)) {
+      if ((kept?.unsaved || kept?.finished) && !kept.elsewhere && (hasChatStream(chatId) || loadedFor.current === chatId)) {
         // noevia#4497: the server said that the stopped reply was not saved, and it never turned up: the copy here is the only one.
+        // The same for a finished reply: the server adds it only while its message is the chat's last, and another device wrote on.
         if (!hasChatStream(chatId)) setMessages(keepShownReply);
         clearKeptTurn(chatId);
         persistLocal(chatId, currentMessages());
@@ -299,7 +289,7 @@ export function useChat(chatId: string, chat: ChatRow | null, existing: boolean,
     };
     const read = () => {
       if (!alive || !keptTurnOf(chatId)) return;
-      void fetchChatHistoryRevision(chatId).then(({ history, revision: rev }) => {
+      void fetchChatHistoryRevision(chatId).then(({ history, revision: rev, archived: moved }) => {
         if (!alive) return;
         const now = keptTurnOf(chatId);
         if (!now) return;
@@ -307,14 +297,16 @@ export function useChat(chatId: string, chat: ChatRow | null, existing: boolean,
         if (keptReplyMissing(history, now)) {
           // A turn of this page is asked about by its name, so one a restart ended is not waited for as long as a running one.
           if (!now.elsewhere && (now.ended || !now.turn)) { again(); return; }
-          void chatTurnRunning(chatId, now.turn).then(({ running }) => {
+          void chatTurnRunning(chatId, now.turn).then(({ running, engine }) => {
             if (!alive || !keptTurnOf(chatId)) return;
+            // Coming back to an answer the server goes on with: its current state, at once and with each look. A server that runs it keeps it.
+            setMessages((prev) => (prev.some((m) => m.keptRunning && (engine || m.engine)) ? prev.map((m) => (m.keptRunning ? { ...m, engine: running ? nextEngine(m.engine, engine, true) : undefined } : m)) : prev));
             idleSince = running ? null : idleSince ?? Date.now();
             if (idleSince !== null && Date.now() - idleSince > KEPT_ENDED_WAIT_MS) giveUp(); else again();
           }, () => { if (alive) again(); });
           return;
         }
-        showSavedKept(history, rev, now);
+        showSavedKept(history, rev, now, moved);
         clearKeptTurn(chatId);
       }, () => { if (alive) again(); });
     };
@@ -328,6 +320,7 @@ export function useChat(chatId: string, chat: ChatRow | null, existing: boolean,
     // A chat whose history failed to load is not sent to: a save would overwrite the stored transcript.
     if (historyFailedRef.current) { setSaveError(t('chat.loadFailed')); return { started: false }; }
     loadedFor.current = chatId;
+    letGoOfChat(chatId);
     const box = revBox.current;
     return startChatStream({
       chatId,
@@ -368,11 +361,11 @@ export function useChat(chatId: string, chat: ChatRow | null, existing: boolean,
     const last = deadline - 2 * STEER_SAVE_POLL_MS;
     const until = save === undefined ? Math.min(Date.now() + STEER_SAVE_WAIT_MS, last) : save === 'pending' ? last : 0;
     for (;;) {
-      const { history, revision: rev } = await fetchChatHistoryRevision(chatId);
+      const { history, revision: rev, archived: moved } = await fetchChatHistoryRevision(chatId);
       const kept = keptTurnOf(chatId);
       // Another chat is open now, the steer was given up, or the wait above has already read the reply.
       if (loadedFor.current !== chatId || Date.now() >= deadline || !kept || kept.since !== since) return;
-      if (save === 'saved' || !keptReplyMissing(history, kept)) showSavedKept(history, rev, kept);
+      if (save === 'saved' || !keptReplyMissing(history, kept)) showSavedKept(history, rev, kept, moved);
       else if (Date.now() < until) { await new Promise((resolve) => window.setTimeout(resolve, STEER_SAVE_POLL_MS)); continue; }
       else if (save === 'pending') return;
       // The save failed: what this page has of the reply goes with the steer. A live stream's copy is already in the chat.
@@ -384,10 +377,11 @@ export function useChat(chatId: string, chat: ChatRow | null, existing: boolean,
 
   /** C27: a Task turn. Starts a code task through /api/chat (the server guards administrator, harness switch and project) and shows it as a
    *  task card in the reply. A refusal is a failed reply with Retry; it is never quietly run as a Chat turn. */
-  const sendTask = useCallback(async (text: string, repository: string, projectId: string, base?: Message[]) => {
+  const sendTask = useCallback(async (text: string, repository: string, projectId: string, base?: Message[], again?: Message) => {
     if (isChatStreaming(chatId)) return;
     if (historyFailedRef.current) { setSaveError(t('chat.loadFailed')); return; }
     loadedFor.current = chatId;
+    letGoOfChat(chatId);
     const box = revBox.current;
     await startTaskTurn({
       chatId,
@@ -395,6 +389,7 @@ export function useChat(chatId: string, chat: ChatRow | null, existing: boolean,
       text,
       repository,
       base,
+      again,
       fallbackMessages: ref.current,
       initialRevision: box.rev,
       initialSaveQueue: saves.current,
@@ -410,8 +405,8 @@ export function useChat(chatId: string, chat: ChatRow | null, existing: boolean,
     if (isChatStreaming(chatId) || index !== msgs.length - 1 || index < 1 || msgs[index - 1].role !== 'user') return;
     const prompt = msgs[index - 1];
     // A task that did not start is retried as a task, never as a chat turn.
-    if (msgs[index].coworkRepository && home) { void sendTask(prompt.content, msgs[index].coworkRepository!, home, rerunBase(msgs, index)); return; }
-    void send(prompt.content, rerunBase(msgs, index), { resend: resendOutcome('retry', msgs[index]), files: prompt.files, turnImageIds: prompt.turnImageIds, ...pinOf(prompt) });
+    if (msgs[index].coworkRepository && home) { void sendTask(prompt.content, msgs[index].coworkRepository!, home, rerunBase(msgs, index), prompt); return; }
+    void send(prompt.content, rerunBase(msgs, index), { again: prompt, resend: resendOutcome('retry', msgs[index]), files: prompt.files, turnImageIds: prompt.turnImageIds, ...pinOf(prompt) });
   }, [chatId, currentMessages, home, send, sendTask]);
 
   /** "Retry as a new task" on a task card: the same message, the same repository, a new task. */
@@ -441,14 +436,8 @@ export function useChat(chatId: string, chat: ChatRow | null, existing: boolean,
     if (isChatStreaming(chatId)) return;
     const updated = pick(currentMessages());
     if (!updated) return;
-    if (hasChatStream(chatId)) {
-      replaceChatStreamMessages(chatId, updated);
-      persistChatStream(chatId, updated);
-    } else {
-      setMessages(updated);
-      persistLocal(chatId, updated);
-    }
-  }, [chatId, currentMessages, persistLocal, setMessages]);
+    persistLocal(chatId, updated);
+  }, [chatId, currentMessages, persistLocal]);
   const chooseAnswer = useCallback((userId: string, next: number) => showVariant((msgs) => { const i = msgs.findIndex((m) => m.id === userId); return i < 0 ? null : selectAnswer(msgs, i, next); }), [showVariant]);
   const chooseVersion = useCallback((userId: string, next: number) => showVariant((msgs) => { const i = msgs.findIndex((m) => m.id === userId); return i < 0 ? null : selectBranch(msgs, i, next, uid); }), [showVariant]);
 

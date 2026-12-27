@@ -77,7 +77,7 @@ export const SV_SE_SETUP: Record<SetupKey, string> = {
   "setup.device.tooMany": "För många försök. Vänta en minut och försök igen.",
   "setup.device.wrong": "Något gick fel. Försök igen.",
   "setup.device.title": "Godkänn en inloggning",
-  "setup.device.intro": "En app på en annan enhet bad om att få logga in på din Noevia. Skriv in koden den visar för att fortsätta.",
+  "setup.device.intro": "En app på en annan enhet bad om att få logga in på din Noevia-app. Skriv in koden den visar för att fortsätta.",
   "setup.device.compare": "Kontrollera att den här koden är den som din app visar. Om inte, välj Neka.",
   "setup.device.warning": "Godkänn bara detta om du själv startade inloggningen i en app du litar på. Godkännande låter appen använda ditt konto tills du loggar ut den under Inställningar > System > Enheter.",
   "setup.device.notOn": "Inloggning av appar är inte påslaget för den här servern, så det finns inget att godkänna här.",

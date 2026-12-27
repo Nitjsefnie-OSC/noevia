@@ -8,6 +8,7 @@ import {
 } from '../components/ui/alert-dialog';
 import { Button, buttonVariants } from '../components/ui/button';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../components/ui/select';
+import { useFeature } from '../data/features';
 import { useOptionalWorkspace } from '../data/workspace';
 import { useT } from '../i18n';
 import '../i18n/chat';
@@ -15,12 +16,15 @@ import '../i18n/common';
 import '../i18n/engine';
 import { plainError } from '../lib/errors';
 import { CODEX_CLI } from '../lib/model-pick';
-import { autoUsesCloud, chatsOn, clearedRouting, cloudOnlyProjects, isCloudDefault, newModels, oldChatGptRow, projectsOn, targetFor } from '../lib/old-chatgpt';
+import { autoUsesCloud, chatsOn, clearedRouting, cloudOnlyProjects, hybridProjects, isCloudDefault, newModels, oldChatGptRow, projectsOn, targetFor } from '../lib/old-chatgpt';
 import type { SignInGives } from '../lib/sign-in-gives';
 
 export function OldChatGpt({ rows, gives, signedIn, onChanged }: { rows: readonly Provider[]; gives: SignInGives | null; signedIn: boolean; onChanged: () => void }) {
   const t = useT();
   const workspace = useOptionalWorkspace();
+  const history = useFeature('signInHistory');
+  // While the server has not said which way it is switched, only what holds either way.
+  const alwaysAlone = history.known && !history.failed && !history.on;
   const old = oldChatGptRow(rows);
   const oldId = old?.id ?? '';
   const [routing, setRouting] = useState<RoutingModeSettings | 'failed' | null>(null);
@@ -49,7 +53,12 @@ export function OldChatGpt({ rows, gives, signedIn, onChanged }: { rows: readonl
   const chats = chatsOn(old, workspace.chats);
   const read = routing !== 'failed' ? routing : null;
   const isDefault = !!read && isCloudDefault(old, read);
+  const usesCloud = isDefault && autoUsesCloud(read!);
   const cloudOnly = isDefault ? cloudOnlyProjects(workspace.projects) : [];
+  const hybrid = isDefault && !usesCloud ? hybridProjects(workspace.projects) : [];
+  const defaultNote: 'ai.cli.old.defaultClears' | 'ai.cli.old.defaultIdleExcept' | 'ai.cli.old.defaultIdle' = usesCloud
+    ? 'ai.cli.old.defaultClears'
+    : (cloudOnly.length > 0 || hybrid.length > 0 ? 'ai.cli.old.defaultIdleExcept' : 'ai.cli.old.defaultIdle');
   const nothing = !workspace.error && projects.length === 0 && !!read && !isDefault;
 
   const move = async () => {
@@ -115,8 +124,8 @@ export function OldChatGpt({ rows, gives, signedIn, onChanged }: { rows: readonl
           {usable ? (
             <>
               {!gives?.models && <p className="max-w-prose text-xs text-fg-muted">{t('ai.cli.old.noNames')}</p>}
-              {/* Moving takes something away: a turn on the new sign-in carries only the typed message (cli-turn-client.cjs). Goes when the server sends more. */}
-              <p data-old-loses="" className="max-w-prose text-xs text-fg-muted">{t('ai.cli.old.moveLoses')}</p>
+              {/* Moving takes something away: nothing said over the old connection goes along on the new one (it has no receipt). What is asked afterwards does, once the server sends it. */}
+              <p data-old-loses="" className="max-w-prose text-xs text-fg-muted">{t(alwaysAlone ? 'ai.cli.old.moveLoses' : 'ai.cli.old.moveLosesBefore')}{history.on && <> {t('ai.cli.old.moveThen')}</>}</p>
               <Button size="sm" variant="secondary" data-old-move="" className="self-start max-md:min-h-touch" disabled={busy || !ready} onClick={() => void move()}>
                 {t.plural('ai.cli.old.move', projects.length)}
               </Button>
@@ -126,7 +135,8 @@ export function OldChatGpt({ rows, gives, signedIn, onChanged }: { rows: readonl
       )}
       {isDefault && (
         <div data-old-default="" className="flex flex-col gap-2">
-          <p className="max-w-prose text-xs text-fg-muted">{t(autoUsesCloud(read!) ? 'ai.cli.old.defaultClears' : 'ai.cli.old.defaultIdle')}</p>
+          <p className="max-w-prose text-xs text-fg-muted">{t(defaultNote)}</p>
+          {hybrid.length > 0 && <p data-old-hybrid="" className="max-w-prose text-xs text-fg-muted">{t.plural('ai.cli.old.hybrid', hybrid.length, { names: hybrid.map((p) => p.name).join(', ') })}</p>}
           {cloudOnly.length > 0 && <p data-old-cloud-only="" className="max-w-prose text-xs text-fg-muted">{t('ai.cli.old.cloudOnly', { names: cloudOnly.map((p) => p.name).join(', ') })}</p>}
           <Button size="sm" variant="secondary" data-old-clear="" className="self-start max-md:min-h-touch" disabled={busy} onClick={() => void clearDefault()}>{t('ai.cli.old.clear')}</Button>
         </div>

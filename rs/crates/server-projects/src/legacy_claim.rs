@@ -119,6 +119,13 @@ fn source_fd(root: &OwnedFd, rel: &Path, flags: OFlags) -> Result<OwnedFd, Claim
 struct RootLock {
     _file: File,
 }
+/// Unlocked by hand, then closed: a program that is being started has a copy of every open file until it runs,
+/// and closing ours alone would leave the lock taken for that long (noevia#4754).
+impl Drop for RootLock {
+    fn drop(&mut self) {
+        let _ = self._file.unlock();
+    }
+}
 fn acquire_root_lock(root: &OwnedFd) -> Result<RootLock, ClaimError> {
     let name = format!("{OWNER}.lock");
     let fd = openat(
@@ -801,6 +808,22 @@ mod security_tests {
             .iter()
             .map(|item| (item.rel.clone(), item))
             .collect()
+    }
+
+    /// noevia#4754: what a program that is just being started has: a copy of the lock's open file. The lock is free
+    /// the moment its holder lets go, whatever such a copy does.
+    #[test]
+    fn the_lock_is_free_once_let_go_whoever_still_has_a_copy_of_its_file() {
+        let root = tempdir().unwrap();
+        let fd = open_root(root.path()).unwrap();
+        let held = acquire_root_lock(&fd).unwrap();
+        let copy = held._file.try_clone().unwrap();
+        let path = root.path().join(format!("{OWNER}.lock"));
+        let second = File::open(&path).unwrap();
+        assert!(second.try_lock().is_err(), "taken while it is held");
+        drop(held);
+        assert!(second.try_lock().is_ok(), "free once let go");
+        drop(copy);
     }
 
     #[test]

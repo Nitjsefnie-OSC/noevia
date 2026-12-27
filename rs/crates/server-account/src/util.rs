@@ -229,22 +229,70 @@ pub const SESSION_IDLE_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 /// recently used ones beyond this, counting the session it opens.
 pub const MAX_SESSIONS_PER_ACCOUNT: i64 = 50;
 
-/// The two Set-Cookie values of auth.cjs `issueSession`.
-pub fn session_cookies(raw: &str, csrf: &str, secure: bool) -> Vec<String> {
+/// The Set-Cookie values of `issueSession`:
+/// - Over HTTPS (`secure`): always sets `__Host-noevia_session` (HttpOnly) and
+///   `__Host-noevia_csrf` with `Secure; Path=/; SameSite=Lax` (no Domain).
+///   While `old_cookie_names` is enabled (Release A), also sets the legacy `cowork_*` cookies
+///   with the same values so a rollback signs nobody out. When disabled (Release B), clears the
+///   legacy names.
+/// - Over plain HTTP (`!secure`): never sets `__Host-` cookies (browsers refuse them); keeps
+///   the legacy names while `old_cookie_names` is enabled, or clears them when disabled.
+pub fn session_cookies(raw: &str, csrf: &str, secure: bool, old_cookie_names: bool) -> Vec<String> {
+    use server_auth::request::{
+        CSRF_COOKIE, LEGACY_CSRF_COOKIE, LEGACY_SESSION_COOKIE, SESSION_COOKIE,
+    };
     let s = if secure { "; Secure" } else { "" };
     let age = ABSOLUTE_MS / 1000;
-    vec![
-        format!("cowork_session={raw}; Path=/; HttpOnly; SameSite=Lax; Max-Age={age}{s}"),
-        format!("cowork_csrf={csrf}; Path=/; SameSite=Lax; Max-Age={age}{s}"),
-    ]
+    let mut out = Vec::with_capacity(4);
+    if secure {
+        out.push(format!(
+            "{SESSION_COOKIE}={raw}; Path=/; HttpOnly; SameSite=Lax; Max-Age={age}; Secure"
+        ));
+        out.push(format!(
+            "{CSRF_COOKIE}={csrf}; Path=/; SameSite=Lax; Max-Age={age}; Secure"
+        ));
+    }
+    if old_cookie_names {
+        out.push(format!(
+            "{LEGACY_SESSION_COOKIE}={raw}; Path=/; HttpOnly; SameSite=Lax; Max-Age={age}{s}"
+        ));
+        out.push(format!(
+            "{LEGACY_CSRF_COOKIE}={csrf}; Path=/; SameSite=Lax; Max-Age={age}{s}"
+        ));
+    } else {
+        out.push(format!(
+            "{LEGACY_SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0{s}"
+        ));
+        out.push(format!(
+            "{LEGACY_CSRF_COOKIE}=; Path=/; SameSite=Lax; Max-Age=0{s}"
+        ));
+    }
+    out
 }
 
-/// auth.cjs `logout`'s clearing cookies.
-pub fn cleared_cookies() -> Vec<String> {
-    vec![
-        "cowork_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0".into(),
-        "cowork_csrf=; Path=/; SameSite=Lax; Max-Age=0".into(),
-    ]
+/// Sign-out's clearing cookies: clears both the new `__Host-` names (when over HTTPS) and the
+/// legacy `cowork_*` names.
+pub fn cleared_cookies(secure: bool) -> Vec<String> {
+    use server_auth::request::{
+        CSRF_COOKIE, LEGACY_CSRF_COOKIE, LEGACY_SESSION_COOKIE, SESSION_COOKIE,
+    };
+    let s = if secure { "; Secure" } else { "" };
+    let mut out = Vec::with_capacity(4);
+    if secure {
+        out.push(format!(
+            "{SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0; Secure"
+        ));
+        out.push(format!(
+            "{CSRF_COOKIE}=; Path=/; SameSite=Lax; Max-Age=0; Secure"
+        ));
+    }
+    out.push(format!(
+        "{LEGACY_SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0{s}"
+    ));
+    out.push(format!(
+        "{LEGACY_CSRF_COOKIE}=; Path=/; SameSite=Lax; Max-Age=0{s}"
+    ));
+    out
 }
 
 /// `String(s).slice(0, n)` by UTF-16 units.
@@ -417,5 +465,55 @@ mod tests {
             "My Mac Pro"
         );
         assert_eq!(clean_client_name(&JValue::from(5.0)), "");
+    }
+
+    #[test]
+    fn host_cookie_matrix_for_https_http_release_a_and_b() {
+        let a_https = session_cookies("s1", "c1", true, true);
+        assert_eq!(a_https.len(), 4);
+        assert!(a_https[0].starts_with("__Host-noevia_session=s1; Path=/; HttpOnly; SameSite=Lax;"));
+        assert!(a_https[1].starts_with("__Host-noevia_csrf=c1; Path=/; SameSite=Lax;"));
+        assert!(a_https[2].starts_with("cowork_session=s1; Path=/; HttpOnly; SameSite=Lax;"));
+        assert!(a_https[3].starts_with("cowork_csrf=c1; Path=/; SameSite=Lax;"));
+        for c in &a_https {
+            assert!(c.ends_with("; Secure"), "{c}");
+            assert!(!c.contains("Domain="), "{c}");
+            assert!(!c.contains("SameSite=Strict"), "{c}");
+        }
+
+        let b_https = session_cookies("s1", "c1", true, false);
+        assert_eq!(b_https.len(), 4);
+        assert!(b_https[0].starts_with("__Host-noevia_session=s1;"));
+        assert!(b_https[1].starts_with("__Host-noevia_csrf=c1;"));
+        assert!(b_https[2].starts_with("cowork_session=;") && b_https[2].contains("Max-Age=0"));
+        assert!(b_https[3].starts_with("cowork_csrf=;") && b_https[3].contains("Max-Age=0"));
+
+        let a_http = session_cookies("s1", "c1", false, true);
+        assert_eq!(a_http.len(), 2);
+        assert!(a_http[0].starts_with("cowork_session=s1;") && !a_http[0].contains("Secure"));
+        assert!(a_http[1].starts_with("cowork_csrf=c1;") && !a_http[1].contains("Secure"));
+
+        let b_http = session_cookies("s1", "c1", false, false);
+        assert_eq!(b_http.len(), 2);
+        assert!(b_http[0].starts_with("cowork_session=;") && b_http[0].contains("Max-Age=0"));
+        assert!(b_http[1].starts_with("cowork_csrf=;") && b_http[1].contains("Max-Age=0"));
+
+        let clr_https = cleared_cookies(true);
+        assert_eq!(clr_https.len(), 4);
+        for name in [
+            "__Host-noevia_session=;",
+            "__Host-noevia_csrf=;",
+            "cowork_session=;",
+            "cowork_csrf=;",
+        ] {
+            assert!(
+                clr_https.iter().any(|c| c.starts_with(name) && c.contains("Max-Age=0") && c.ends_with("; Secure")),
+                "missing clear for {name}: {clr_https:?}"
+            );
+        }
+
+        let clr_http = cleared_cookies(false);
+        assert_eq!(clr_http.len(), 2);
+        assert!(clr_http.iter().all(|c| !c.contains("__Host-") && c.contains("Max-Age=0")));
     }
 }

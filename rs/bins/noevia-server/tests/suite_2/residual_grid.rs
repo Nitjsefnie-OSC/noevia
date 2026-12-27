@@ -265,6 +265,12 @@ fn intended_difference(id: &str, expected: &Value) -> Value {
     let mut body = expected.clone();
     if matches!(
         id,
+        "GET /api/auth/session member" | "GET /api/auth/session admin"
+    ) {
+        body["json"]["oldCookieNames"] = json!(true);
+    }
+    if matches!(
+        id,
         "GET /api/reasoning-settings member" | "GET /api/reasoning-settings admin"
     ) {
         body["json"]["maxEffort"] = json!("high");
@@ -633,6 +639,8 @@ fn expected_ids(policy: &Value) -> (BTreeSet<String>, usize) {
                     // Rust-only: tests/model_plan.rs covers its roles, CSRF, limits and refusals.
                     | "/api/models/plan"
                     // Rust-only: tests/autotune_queue.rs.
+                    // Rust-only (#4540): tests/suite_3/storage_integrations.rs.
+                    | "/api/integrations/storage/former-folder"
                     | "/api/models/autotune/queue"
                     | "/api/models/autotune/queue/{id}/start"
             )

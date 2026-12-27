@@ -148,6 +148,22 @@ fn a_failed_reply_is_rendered_as_a_failure() {
     );
 }
 
+/// sbstndalton/noevia#4714: a reply that Stop cut off says so, in the words of core's chatMarkdown.
+#[test]
+fn a_stopped_reply_says_that_it_was_stopped() {
+    let md = render_history(
+        r#"[{"role":"user","content":"Count.","stopped":true},
+            {"role":"assistant","content":" 1, 2, 3","stopped":true},
+            {"role":"assistant","content":"","model":"Stopped","stopped":true},
+            {"role":"assistant","content":"Done.","stopped":"yes"},
+            {"role":"assistant","content":"Half","stopped":true,"failure":"The model stream failed."}]"#,
+    );
+    assert_eq!(
+        md,
+        "# Failed\n\n## You\n\nCount.\n\n## Assistant\n\n1, 2, 3\n\n_(The reply was stopped before it finished.)_\n\n## Assistant\n\n_(The reply was stopped; no answer was written.)_\n\n## Assistant\n\nDone.\n\n## Assistant\n\nHalf\n\n_(The reply failed before it finished.)_\n"
+    );
+}
+
 #[test]
 fn only_a_non_empty_string_failure_on_an_assistant_turn_counts() {
     for failure in ["\"\"", "\"   \"", "5", "null", "true", "{\"x\":1}", "[]"] {

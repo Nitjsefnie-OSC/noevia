@@ -1,6 +1,7 @@
 'use strict';
 // G5 Your data: export, import, how long chats are kept, archived chats; for every member. jsdom through Vite SSR
 // with a fetch stub (not a real browser: no real file picker, no real download, no layout or focus handling).
+const { mergeSaved } = require('./chat-list-stub.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { startServer, withDom, json } = require('./v2-dom-harness.cjs');
@@ -23,7 +24,7 @@ function world(over = {}) {
   };
   const handler = (rel, method, body) => {
     if (rel === '/api/workspace') return st.failWorkspace ? json({}, 500) : { projects: [], freeChats: st.chats };
-    if (rel === '/api/freechats' && method === 'POST') { if (st.failRestore) return json({ error: 'POST /api/freechats failed: 500' }, 500); st.chats = body.chats; return { ok: true }; }
+    if (rel === '/api/freechats' && method === 'POST') { if (st.failRestore) return json({ error: 'POST /api/freechats failed: 500' }, 500); st.chats = mergeSaved(st.chats, body.chats); return { ok: true }; }
     if (rel === '/api/account/retention') {
       if (method === 'GET') {
         if (st.failRetention) return json({ error: 'GET /api/account/retention failed: 500' }, 500);

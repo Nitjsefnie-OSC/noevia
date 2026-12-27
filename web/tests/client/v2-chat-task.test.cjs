@@ -283,3 +283,15 @@ test('a task status that cannot be read says so in a fixed sentence and keeps th
     assert.ok(d.q('textarea[aria-label="Message"]'));
   });
 });
+
+test('the card in chat keeps saying why an answer was not taken, also after it has read the task again', async () => {
+  const w = world({ history: taskHistory() }); const handler = (rel, method, body) => (rel === '/api/projects/p1/code/t1/approve' ? json({ error: 'Made-up words.', code: 'busy' }, 409) : w.handler(rel, method, body));
+  await withDom(server, { role: 'admin', hash: '#/chat/c1', handler }, async (d) => {
+    const { restore } = standInView(d);
+    try {
+      await screen(d); await d.settle(100); await d.click(d.byText('button', 'Allow once')); await d.settle(2300);
+      assert.match(d.q('[data-answer-refused]').textContent, /Another task of this project is working/); assert.ok(d.byText('button', 'Allow once'), 'the question still waits');
+      w.state = task({ status: 'waiting_approval', approval: { ...APPROVAL, id: 'a2' } }); await d.settle(2200); assert.ok(!d.q('[data-answer-refused]'), 'it was about the one before');
+    } finally { restore(); }
+  });
+});

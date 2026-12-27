@@ -23,6 +23,8 @@ struct Seen {
     bodies: Vec<Value>,
     other: Vec<String>,
     script: Vec<Vec<Value>>,
+    /// Answer every request to the model with this instead: status line, headers, body.
+    refuse: Option<(&'static str, &'static str, Value)>,
 }
 
 fn serve(listener: TcpListener, seen: Arc<Mutex<Seen>>) {
@@ -54,6 +56,14 @@ fn serve(listener: TcpListener, seen: Arc<Mutex<Seen>>) {
                 return;
             }
             seen.bodies.push(serde_json::from_slice(&body).unwrap());
+            if let Some((status, headers, body)) = &seen.refuse {
+                let body = body.to_string();
+                let _ = s.write_all(
+                    format!("HTTP/1.1 {status}\r\ncontent-type: application/json\r\n{headers}content-length: {}\r\nconnection: close\r\n\r\n{body}", body.len())
+                        .as_bytes(),
+                );
+                return;
+            }
             let mut events = vec![json!({"type": "response.created", "response": {"id": "r1"}})];
             if seen.script.is_empty() {
                 let item = |content: Value| json!({"type": "message", "role": "assistant", "id": "m1", "content": content});
@@ -109,7 +119,7 @@ async fn run_as(
         prompt: "say hi".into(),
         ..TurnRequest::default()
     };
-    run_with(bin, script, plant, |work| {
+    run_with(bin, script, None, plant, |work| {
         codex_turn::Turn::new(request, work)
     })
     .await
@@ -119,6 +129,7 @@ async fn run_as(
 async fn run_with<C: codex_turn::Conversation>(
     bin: &std::path::Path,
     script: Vec<Vec<Value>>,
+    refuse: Option<(&'static str, &'static str, Value)>,
     plant: impl Fn(&std::path::Path, &std::path::Path),
     talk: impl FnOnce(&std::path::Path) -> C,
 ) -> Ran {
@@ -136,6 +147,7 @@ async fn run_with<C: codex_turn::Conversation>(
     let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
     let seen = Arc::new(Mutex::new(Seen {
         script,
+        refuse,
         ..Seen::default()
     }));
     let s2 = Arc::clone(&seen);
@@ -166,7 +178,15 @@ async fn run_with<C: codex_turn::Conversation>(
         .process_group(0);
     let turn = talk(&dirs.work);
     let mut out: Vec<u8> = Vec::new();
-    codex_turn::run(&mut out, command, turn, &tokio::sync::Notify::new()).await;
+    let running = cli_runner::spawn::Running::default();
+    codex_turn::run(
+        &mut out,
+        command,
+        &running,
+        turn,
+        &tokio::sync::Notify::new(),
+    )
+    .await;
     let events = String::from_utf8(out)
         .unwrap()
         .lines()
@@ -376,13 +396,19 @@ impl codex_turn::Conversation for ListModels {
     fn failed(&self) -> Value {
         json!({"type": "error"})
     }
+    fn alive(&self) -> bool {
+        true
+    }
+    fn silent(&self) -> Value {
+        self.failed()
+    }
 }
 
 /// The names a chat may pick for this codex (cli_runner_proto::models) are the ones the binary lists itself.
 #[tokio::test]
 #[ignore = "needs the pinned codex (NOEVIA_TEST_CODEX)"]
 async fn the_pinned_codex_lists_the_models_the_server_offers() {
-    let r = run_with(&pinned(), Vec::new(), |_, _| {}, |_| ListModels).await;
+    let r = run_with(&pinned(), Vec::new(), None, |_, _| {}, |_| ListModels).await;
     let said: Vec<(String, String)> = r.events[0]["result"]["data"]
         .as_array()
         .unwrap_or_else(|| panic!("{:?}", r.events))
@@ -400,4 +426,147 @@ async fn the_pinned_codex_lists_the_models_the_server_offers() {
             .map(|m| (m.id, m.name))
             .collect();
     assert_eq!(said, ours);
+}
+
+/// The features a turn leaves on, as recorded for 0.180.0 (codex-rs/features/src/lib.rs at the tag). One that is not here
+/// is new since then: read what it does, then add it here or to the switches a turn turns off (codex_turn.rs).
+const LEFT_ON: [&str; 66] = [
+    "analytics_plan_history",
+    "api_key_cyber_access_programs",
+    "api_key_model_discovery",
+    "auth_elicitation",
+    "bedrock_setup_wizard",
+    "browser_annotation_api",
+    "cli_daybreak",
+    "code_mode_host_output_truncation",
+    "code_mode_interrupt",
+    "collaboration_modes",
+    "command_sessions_world_state",
+    "compaction_image_budget",
+    "concurrent_reasoning_summaries",
+    "content_item_kinds",
+    "defer_async_user_messaging",
+    "defer_goal_tools",
+    "deferred_tool_world_state",
+    "enable_request_compression",
+    "fast_mode",
+    "gateway_setup_wizard",
+    "gcp_setup_wizard",
+    "guardian_approval",
+    "guardian_include_additional_context",
+    "guardian_reuse_parent_compaction",
+    "hide_model_catalog_in_context",
+    "in_app_chat",
+    "in_app_dictation",
+    "in_app_updates",
+    "in_app_voice",
+    "incremental_exec_tools",
+    "incremental_tools",
+    "incremental_tools_legacy",
+    "instant_interrupt",
+    "item_ids",
+    "mcp_connection_sharing",
+    "mcp_lazy_stdio_startup",
+    "mcp_oauth_refresh_coordination",
+    "mcp_shared_repl_cwd",
+    "mentions_v2",
+    "model_catalog_in_context",
+    "model_catalog_lookup",
+    "omit_skill_descriptions",
+    "pets",
+    "pets_creation",
+    "prediction_preserve_parent_tools",
+    "realtime_conversation",
+    "reasoning_effort_override",
+    "resize_all_images",
+    "retain_client_tool_outputs",
+    "sqlite",
+    "steer",
+    "system_proxy_fallback",
+    "terminal_resize_reflow",
+    "tool_call_mcp_elicitation",
+    "tool_search_always_defer_mcp_tools",
+    "tui_app_server",
+    "tui_extensions_statusline",
+    "tui_multi_backend",
+    "tui_workspace",
+    "ultrafast_mode",
+    "unbounded_connection_retries",
+    "unified_exec_tty",
+    "unified_image_budget",
+    "untrusted_as_tool_output",
+    "worktrees",
+    "write_stdin_approval",
+];
+
+/// Also turned off by a turn, but codex heeds only a managed policy file for these two (0.180.0: `FeaturesToml::entries`,
+/// managed_features.rs). `unified_exec` is how the shell tool runs, and there is none without `shell_tool`
+/// (spec_plan.rs `add_shell_tools`); `daemon_updates` is about the background daemon, which a turn does not start.
+const POLICY_ONLY: [&str; 2] = ["daemon_updates", "unified_exec"];
+
+/// codex's own list of its features, with the switches of a turn: nothing is on that is not recorded.
+#[test]
+#[ignore = "needs the pinned codex (NOEVIA_TEST_CODEX)"]
+fn the_pinned_codex_has_nothing_new_switched_on() {
+    let t = tempfile::tempdir().unwrap();
+    let args = codex_turn::args(t.path());
+    let off: Vec<&String> = args
+        .windows(2)
+        .filter(|w| w[0] == "--disable")
+        .flatten()
+        .collect();
+    let out = std::process::Command::new(pinned())
+        .args(off)
+        .args(["features", "list"])
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("HOME", t.path())
+        .env("CODEX_HOME", t.path())
+        .output()
+        .unwrap();
+    let said = String::from_utf8(out.stdout).unwrap();
+    let on: Vec<&str> = said
+        .lines()
+        .filter(|l| l.trim_end().ends_with("true"))
+        .filter_map(|l| l.split_whitespace().next())
+        .collect();
+    assert!(on.contains(&"fast_mode"), "not the list: {said}");
+    assert!(!on.contains(&"shell_tool") && !on.contains(&"daemon_auto_start"));
+    let new: Vec<_> = on
+        .iter()
+        .filter(|f| !LEFT_ON.contains(f) && !POLICY_ONLY.contains(f))
+        .collect();
+    assert!(new.is_empty(), "on, and not recorded: {new:?}");
+}
+
+/// What the pinned codex makes of the model API's refusals, in the runner's kinds: the plan's limit only where it is named.
+#[tokio::test]
+#[ignore = "needs the pinned codex (NOEVIA_TEST_CODEX)"]
+async fn the_pinned_codex_s_limit_is_told_from_a_passing_refusal() {
+    let used_up = "x-codex-primary-used-percent: 100\r\nx-codex-primary-window-minutes: 300\r\nx-codex-primary-reset-at: 4102444800\r\n";
+    let limit = json!({"error": {"type": "usage_limit_reached", "message": "SECRET-WORDS", "plan_type": "plus", "resets_at": 4_102_444_800_i64}});
+    let plain = json!({"error": {"type": "too_many", "message": "SECRET-WORDS"}});
+    let busy = json!({"error": {"code": "server_is_overloaded", "message": "SECRET-WORDS"}});
+    for (status, headers, body, kind) in [
+        ("429 Too Many Requests", used_up, limit, "usage_limit"),
+        ("429 Too Many Requests", "", plain, "turned_down"),
+        ("503 Service Unavailable", "", busy, "failed"),
+    ] {
+        let request = TurnRequest {
+            prompt: "say hi".into(),
+            ..TurnRequest::default()
+        };
+        let refuse = Some((status, headers, body.clone()));
+        let r = run_with(
+            &pinned(),
+            Vec::new(),
+            refuse,
+            |_, _| {},
+            |work| codex_turn::Turn::new(request, work),
+        )
+        .await;
+        let end = r.events.last().unwrap();
+        assert_eq!(end["kind"], kind, "{status} {body}: {:?}", r.events);
+        assert!(!end.to_string().contains("SECRET"), "{end}");
+    }
 }

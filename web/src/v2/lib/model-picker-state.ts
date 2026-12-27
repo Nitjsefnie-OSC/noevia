@@ -338,7 +338,8 @@ export function collectUnavailableModels(args: {
   return out;
 }
 
-/** Whether the active model/source supports the thinking-level control, using existing web capability fields. */
+/** Whether the active model/source supports the thinking-level control, using existing web capability fields.
+ *  Never by the settings' `mode`: that is "off" whenever the level is Auto, and a menu that then hides the level leaves no way out of Auto. */
 export function modelSupportsEffort(args: {
   source: ModelSource;
   selectedModelId: string | null;
@@ -346,7 +347,6 @@ export function modelSupportsEffort(args: {
   models: readonly InstalledModel[] | null;
   providers: readonly Provider[];
   activeProviderId?: string | null;
-  reasoningMode?: string | null;
 }): boolean {
   if (isCliSource(args.source)) return false;
   if (args.chatSource?.startsWith('cli:')) return false;
@@ -384,7 +384,7 @@ export function modelSupportsEffort(args: {
     if (row && Array.isArray(row.capabilities)) {
       return row.capabilities.includes('reasoning');
     }
-    return args.reasoningMode !== 'off';
+    return true;
   }
 
   if (args.source !== 'local') {
@@ -398,13 +398,13 @@ export function modelSupportsEffort(args: {
         return true;
       }
     }
-    return args.reasoningMode !== 'off';
+    return true;
   }
 
   if (args.models && args.models.length > 0 && args.models.every((m) => Array.isArray(m.capabilities))) {
     return args.models.some((m) => m.capabilities!.includes('reasoning'));
   }
-  return args.reasoningMode !== 'off';
+  return true;
 }
 
 

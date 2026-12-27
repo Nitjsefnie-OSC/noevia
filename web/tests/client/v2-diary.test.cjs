@@ -714,3 +714,388 @@ test('month search: the List view filters the loaded days with no new request, c
     assert.equal(puts(world).length, 0, 'and writes nothing');
   }, { files: SEARCH_FILES });
 });
+
+// ── The order of the page: writing first, the month under it ────────────────────────────────
+
+test('the page opens with the box for today, then the month, then "On this day"; the reading and focus order is the same', async () => {
+  await withDom(async ({ mount, screen, settle, click, q, qa, w, world }) => {
+    await mount(await screen());
+    await settle();
+    const order = (...sels) => { const all = sels.map((s) => { const e = q(s); assert.ok(e, s); return e; }); for (let i = 1; i < all.length; i += 1) assert.ok(all[i - 1].compareDocumentPosition(all[i]) & w.Node.DOCUMENT_POSITION_FOLLOWING, `${sels[i - 1]} stands before ${sels[i]}`); };
+    order('h1', '#diary-entry-box', '[data-journal-list]', '.journal-days', '#diary-other-day', '[data-diary-on-this-day]');
+    assert.equal(qa('[data-diary-section="journal"] [tabindex]').filter((e) => e.tabIndex > 0).length, 0, 'nothing jumps the order');
+    await click(q('[data-journal-list]'));
+    await settle();
+    order('h1', '#diary-entry-box', '[data-journal-list]', '[data-diary-search]', '[data-diary-on-this-day]');
+    const reads = world.requests.filter((r) => r.url === '/api/diary/file').length;
+    assert.equal(reads, 1, 'another view of the same day reads nothing again');
+  }, { files: PAST_FILE });
+});
+
+test('unsaved words stay in the box, the same box, when the view changes between month and list', async () => {
+  await withDom(async ({ mount, screen, settle, setValue, click, q, byText, world }) => {
+    await mount(await screen());
+    await settle();
+    const box = q('#diary-entry-box');
+    await setValue(box, 'Made-up words, not saved.');
+    await click(q('[data-journal-list]'));
+    await settle();
+    assert.ok(q('#diary-entry-box') === box, 'the box was not built again');
+    assert.equal(box.value, 'Made-up words, not saved.');
+    await click(byText('.journal-view button', 'Calendar'));
+    await settle();
+    assert.ok(q('#diary-entry-box') === box);
+    assert.equal(box.value, 'Made-up words, not saved.');
+    assert.equal(puts(world).length, 0, 'nothing was written');
+  });
+});
+
+test('a day chosen in the month stands first, with the way back above it; back in the month the day has the focus and today its unsaved words', async () => {
+  await withDom(async ({ mount, screen, settle, setValue, click, q, byText, w, world, act }) => {
+    await mount(await screen());
+    await settle();
+    await setValue(q('#diary-entry-box'), 'Made-up words for today.');
+    await act(async () => q(`button[data-day="${TODAY}"]`).dispatchEvent(new w.KeyboardEvent('keydown', { key: 'PageUp', bubbles: true })));
+    await settle();
+    const chosen = q('button[data-day][tabindex="0"]').dataset.day;
+    await click(q(`button[data-day="${chosen}"]`));
+    await settle();
+    assert.equal(q('.journal-filename').textContent, `${chosen}.md`);
+    const follows = (a, b) => !!(q(a).compareDocumentPosition(q(b)) & w.Node.DOCUMENT_POSITION_FOLLOWING);
+    assert.ok(follows('[data-back-month]', '[data-diary-notes]') && follows('[data-diary-notes]', '[data-diary-on-this-day]'), 'way back, the day, then the rest');
+    assert.ok(w.document.activeElement === q('[data-back-month]'), 'the way back has the focus');
+    assert.ok(byText('button', 'Back to today'), 'and a way to today');
+    const seen = [];
+    w.Element.prototype.scrollIntoView = function () { seen.push(this.dataset.day); };
+    await click(q('[data-back-month]'));
+    await settle();
+    assert.equal(w.document.activeElement.dataset.day, chosen);
+    assert.deepEqual(seen, [chosen], 'the day he came from stays in view when the box above it has grown');
+    assert.equal(q('#diary-entry-box').value, 'Made-up words for today.');
+    assert.equal(puts(world).length, 0);
+  });
+});
+
+test('when the day cannot be read the reason stands first, the month stays usable, and no box is offered', async () => {
+  await withDom(async ({ mount, screen, settle, q, w }) => {
+    const real = global.fetch;
+    global.fetch = async (input, init) => (String(input).endsWith('/api/diary/file') ? json({ error: 'The Diary is locked.', code: 'diaryUnavailable' }, 503) : real(input, init));
+    await mount(await screen());
+    await settle();
+    const alert = q('[data-diary-writing] [role=alert]');
+    assert.ok(alert, 'said where the box would be');
+    assert.ok(!q('#diary-entry-box'));
+    assert.ok(alert.compareDocumentPosition(q('.journal-days')) & w.Node.DOCUMENT_POSITION_FOLLOWING);
+  });
+});
+
+test('a chosen day: the file name stands under the date, and Edit of a first note without a time beside Notes and Whole page', async () => {
+  const files = { [`Entries/${PAST}.md`]: `# ${PAST}\n\nMade-up words.\n\n## 09:15\n\nA made-up note.\n` };
+  await withDom(async ({ mount, screen, settle, setValue, click, q, qa, byText, w, world }) => {
+    await mount(await screen());
+    await settle();
+    await setValue(q('#diary-other-day'), PAST);
+    await click(byText('button', 'Open day'));
+    await settle();
+    const name = q('.journal-filename');
+    assert.equal(name.textContent, `${PAST}.md`);
+    assert.equal(name.previousElementSibling?.tagName, 'H2', 'right under the date');
+    const edits = qa('[data-diary-writing] button[aria-label^="Edit note"]');
+    assert.deepEqual(edits.map((e) => e.getAttribute('aria-label')), ['Edit note 1', 'Edit note 2'], 'every note has its Edit, once');
+    assert.ok(edits[0].parentElement === q('[data-diary-layout]').parentElement, 'the first one shares the row of the layout');
+    assert.ok(edits[1].closest('[data-diary-note="1"]'), 'a note with a time keeps its own row');
+    await click(edits[0]);
+    await settle();
+    const box = q('textarea[aria-label="Edit note 1"]');
+    assert.equal(box.value, 'Made-up words.');
+    assert.ok(w.document.activeElement === box, 'and the cursor is in it');
+    assert.ok(!q('button[aria-label="Edit note 1"]'), 'no Edit while it is being edited');
+    await click(byText('button', 'Cancel'));
+    await click(byText('button', 'Whole page'));
+    await settle();
+    assert.ok(!q('button[aria-label^="Edit note"]'), 'the whole page has none');
+    assert.equal(puts(world).length, 0);
+  }, { files });
+});
+
+// ── A half-made note edit and the file (review of #4724) ────────────────────────────────────
+
+const TODAY_FILE = `Entries/${TODAY}.md`;
+const todayWith = (body) => ({ files: { [TODAY_FILE]: `# ${TODAY}\n\n${body}\n` } });
+const openToday = async (d) => { await d.click(d.q(`button[data-day="${TODAY}"]`)); await d.settle(); };
+/** Edit a note of today, leave it open, and go back to the month; `words`: what he typed into it. */
+const leaveEditOpen = async (d, n, words) => {
+  await d.mount(await d.screen()); await d.settle();
+  await openToday(d);
+  await d.click(d.q(`button[aria-label="Edit note ${n}"]`)); await d.settle();
+  if (words) await d.setValue(d.q(`textarea[aria-label="Edit note ${n}"]`), words);
+  await d.click(d.q('[data-back-month]')); await d.settle();
+};
+const writeInBox = async (d, body) => {
+  await d.setValue(d.q('#diary-entry-box'), body);
+  await d.click(d.byText('button', 'Save entry')); await d.settle();
+};
+const inFile = (d) => d.world.files[TODAY_FILE].content;
+
+test('a note left open for editing never comes back over words saved in the box since', async () => {
+  await withDom(async (d) => {
+    await leaveEditOpen(d, 1);
+    await writeInBox(d, 'Made-up first words. And NEWER made-up words.');
+    await openToday(d);
+    assert.ok(!d.q('textarea[aria-label="Edit note 1"]'), 'the old edit is not open');
+    assert.ok(!d.byText('button', 'Save note'));
+    assert.ok(!d.q('[data-diary-kept]'), 'he had typed nothing, so nothing is said');
+    assert.equal(inFile(d), `# ${TODAY}\n\nMade-up first words. And NEWER made-up words.\n`);
+  }, todayWith('Made-up first words.'));
+});
+
+test('his half-made words are shown beside the newer note, and as a new note they replace nothing', async () => {
+  await withDom(async (d) => {
+    await leaveEditOpen(d, 1, 'Made-up half of a thought.');
+    await writeInBox(d, 'Made-up first words. And NEWER made-up words.');
+    const before = puts(d.world).length;
+    await openToday(d);
+    assert.ok(!d.byText('button', 'Save note'), 'no way to save the old edit over it');
+    assert.match(d.q('[data-diary-note="0"]').textContent, /NEWER/, 'the note as it is now');
+    assert.match(d.q('[data-diary-kept]').textContent, /did not save it.*nothing was replaced.*Made-up half of a thought\./s);
+    await d.click(d.byText('button', 'Put into a new note')); await d.settle();
+    assert.ok(!d.q('[data-diary-kept]'));
+    assert.equal(d.q('textarea[aria-label="New note"]').value, 'Made-up half of a thought.');
+    assert.equal(puts(d.world).length, before, 'nothing is written before he adds it');
+    await d.click(d.byText('button', 'Add note')); await d.settle();
+    assert.match(inFile(d), /^# \S+\n\nMade-up first words\. And NEWER made-up words\.\n\n## \d\d:\d\d\n\nMade-up half of a thought\.\n$/);
+  }, todayWith('Made-up first words.'));
+});
+
+test('a note put in before it: the edit does not land in another note', async () => {
+  await withDom(async (d) => {
+    await leaveEditOpen(d, 2, 'Made-up second, half changed.');
+    const now = '## 08:00\n\nMade-up early note.\n\n## 09:15\n\nMade-up first.\n\n## 20:40\n\nMade-up second.';
+    await writeInBox(d, now);
+    await openToday(d);
+    assert.ok(!d.byText('button', 'Save note'));
+    assert.match(d.q('[data-diary-kept]').textContent, /Made-up second, half changed\./);
+    await d.click(d.byText('[data-diary-kept] button', 'Discard')); await d.settle();
+    assert.ok(!d.q('[data-diary-kept]'));
+    assert.equal(inFile(d), `# ${TODAY}\n\n${now}\n`);
+  }, todayWith('## 09:15\n\nMade-up first.\n\n## 20:40\n\nMade-up second.'));
+});
+
+test('while its note is unchanged the half-made edit is still there after a look at the month, and saves into that note only', async () => {
+  await withDom(async (d) => {
+    await leaveEditOpen(d, 2, 'Made-up second, changed.');
+    await writeInBox(d, '## 09:15\n\nMade-up first, longer.\n\n## 20:40\n\nMade-up second.');
+    await openToday(d);
+    assert.equal(d.q('textarea[aria-label="Edit note 2"]').value, 'Made-up second, changed.');
+    assert.ok(!d.q('[data-diary-kept]'));
+    await d.click(d.byText('button', 'Save note')); await d.settle();
+    assert.equal(inFile(d), `# ${TODAY}\n\n## 09:15\n\nMade-up first, longer.\n\n## 20:40\n\nMade-up second, changed.\n`);
+  }, todayWith('## 09:15\n\nMade-up first.\n\n## 20:40\n\nMade-up second.'));
+});
+
+test('the day changed in the whole page while a note edit was open: the same rule', async () => {
+  await withDom(async (d) => {
+    await leaveEditOpen(d, 1, 'Made-up old edit.');
+    await openToday(d);
+    await d.click(d.byText('button', 'Whole page'));
+    await d.setValue(d.q('textarea[aria-label="Diary entry"]'), 'Made-up whole page, NEWER.');
+    await d.click(d.byText('button', 'Save entry')); await d.settle();
+    await d.click(d.byText('[data-diary-layout] button', 'Notes')); await d.settle();
+    assert.ok(!d.byText('button', 'Save note'));
+    assert.match(d.q('[data-diary-kept]').textContent, /Made-up old edit\./);
+    assert.equal(inFile(d), `# ${TODAY}\n\nMade-up whole page, NEWER.\n`);
+  }, todayWith('Made-up first words.'));
+});
+
+test('a change made on another device while a note edit is open stops Save note, and his words stay', async () => {
+  await withDom(async (d) => {
+    await leaveEditOpen(d, 1, 'Made-up edit here.');
+    await openToday(d);
+    d.world.externalEdit(TODAY_FILE, `# ${TODAY}\n\nMade-up words from ELSEWHERE.\n`);
+    await d.click(d.byText('button', 'Save note')); await d.settle();
+    assert.equal(inFile(d), `# ${TODAY}\n\nMade-up words from ELSEWHERE.\n`, 'the file is as the other device left it');
+    assert.ok(d.byText('button', 'Use the saved version') || d.byText('p', 'changed'), 'he is asked');
+    assert.match(d.q('[data-diary-notes]').textContent, /Made-up edit here\./);
+  }, todayWith('Made-up first words.'));
+});
+
+test('Edit on another note keeps the words of the first edit in sight', async () => {
+  await withDom(async (d) => {
+    await leaveEditOpen(d, 1, 'Made-up first, half changed.');
+    await openToday(d);
+    await d.click(d.q('button[aria-label="Edit note 2"]')); await d.settle();
+    assert.equal(d.q('textarea[aria-label="Edit note 2"]').value, 'Made-up second.');
+    assert.match(d.q('[data-diary-kept]').textContent, /Made-up first, half changed\./);
+    assert.equal(puts(d.world).length, 0);
+  }, todayWith('## 09:15\n\nMade-up first.\n\n## 20:40\n\nMade-up second.'));
+});
+
+// ── A half-made note edit outlives another day, a reload and leaving the Diary ──────────────
+
+const PAST_NOTES = { files: { [`Entries/${PAST}.md`]: `# ${PAST}\n\n## 09:15\n\nMade-up first.\n\n## 20:40\n\nMade-up second.\n` } };
+const pastFile = (d) => d.world.files[`Entries/${PAST}.md`].content;
+const noteEditKeyOf = async (day, user = 'u-test') => (await ssr('/src/v2/lib/diary-model.ts')).noteEditKey(user, day);
+const openDay = async (d, day) => { await d.setValue(d.q('#diary-other-day'), day); await d.click(d.byText('button', 'Open day')); await d.settle(); };
+/** A past day, its second note half changed. */
+const halfChanged = async (d) => {
+  await d.mount(await d.screen()); await d.settle();
+  await openDay(d, PAST);
+  await d.click(d.q('button[aria-label="Edit note 2"]')); await d.settle();
+  await d.setValue(d.q('textarea[aria-label="Edit note 2"]'), 'Made-up second, half changed.');
+};
+const offered = (d) => d.qa('[role=note]').filter((n) => /You have unsaved writing for/.test(n.textContent));
+const continueAndSave = async (d) => {
+  assert.equal(offered(d).length, 1, 'the day is offered');
+  await d.click(d.byText('button', 'Continue it')); await d.settle();
+  assert.equal(d.q('textarea[aria-label="Edit note 2"]').value, 'Made-up second, half changed.');
+  await d.click(d.byText('button', 'Save note')); await d.settle();
+  assert.equal(pastFile(d), `# ${PAST}\n\n## 09:15\n\nMade-up first.\n\n## 20:40\n\nMade-up second, half changed.\n`);
+  assert.equal(d.w.sessionStorage.length, 0, 'saved: nothing is left in the tab');
+};
+
+test('a half-changed note of a past day is offered in the month, comes back as an edit, and saves into that note', async () => {
+  await withDom(async (d) => {
+    await halfChanged(d);
+    assert.ok(d.w.sessionStorage.getItem(await noteEditKeyOf(PAST)), 'kept as he types');
+    assert.equal(d.w.localStorage.getItem(await noteEditKeyOf(PAST)), null, 'in this tab only');
+    await d.click(d.q('[data-back-month]')); await d.settle();
+    assert.equal(puts(d.world).length, 0);
+    await continueAndSave(d);
+  }, PAST_NOTES);
+});
+
+test('the same after a look at another day, a reload, and leaving the Diary', async () => {
+  await withDom(async (d) => {
+    await halfChanged(d);
+    await openDay(d, '2026-11-21');
+    assert.equal(offered(d).length, 1, 'offered on the other day too');
+    await d.unmount(); // the page is left or read again: only the tab's storage goes on
+    await d.mount(await d.screen()); await d.settle();
+    await continueAndSave(d);
+  }, PAST_NOTES);
+});
+
+test('after a reload the edit is no edit any more when its note has changed: his words stand beside it, the file is untouched', async () => {
+  await withDom(async (d) => {
+    await halfChanged(d);
+    await d.unmount();
+    const now = `# ${PAST}\n\n## 09:15\n\nMade-up first.\n\n## 20:40\n\nMade-up second, NEWER from elsewhere.\n`;
+    d.world.externalEdit(`Entries/${PAST}.md`, now);
+    await d.mount(await d.screen()); await d.settle();
+    await d.click(d.byText('button', 'Continue it')); await d.settle();
+    assert.ok(!d.byText('button', 'Save note'));
+    assert.match(d.q('[data-diary-kept]').textContent, /Made-up second, half changed\./);
+    assert.match(d.q('[data-diary-note="1"]').textContent, /NEWER from elsewhere/);
+    assert.equal(pastFile(d), now);
+    await d.click(d.byText('[data-diary-kept] button', 'Discard')); await d.settle();
+    assert.equal(d.w.sessionStorage.length, 0, 'discarded: nothing is left in the tab');
+    assert.equal(pastFile(d), now);
+  }, PAST_NOTES);
+});
+
+test('words set aside outlive a reload as well', async () => {
+  await withDom(async (d) => {
+    await halfChanged(d);
+    await d.click(d.q('button[aria-label="Edit note 1"]')); await d.settle();
+    await d.unmount();
+    await d.mount(await d.screen()); await d.settle();
+    await d.click(d.byText('button', 'Continue it')); await d.settle();
+    assert.match(d.q('[data-diary-kept]').textContent, /Made-up second, half changed\./);
+    assert.equal(puts(d.world).length, 0);
+  }, PAST_NOTES);
+});
+
+test('Cancel, and an Edit in which nothing was changed, leave nothing in the tab and offer nothing', async () => {
+  await withDom(async (d) => {
+    await halfChanged(d);
+    await d.click(d.byText('button', 'Cancel')); await d.settle();
+    assert.equal(d.w.sessionStorage.length, 0);
+    await d.click(d.q('button[aria-label="Edit note 1"]')); await d.settle();
+    assert.equal(d.w.sessionStorage.length, 0);
+    await d.click(d.q('[data-back-month]')); await d.settle();
+    assert.equal(offered(d).length, 0);
+  }, PAST_NOTES);
+});
+
+test('Discard in the month asks, then takes every unsaved word of that day, and never the file', async () => {
+  await withDom(async (d) => {
+    await halfChanged(d);
+    await d.setValue(d.q('textarea[aria-label="New note"]'), 'Made-up new note, not added.');
+    const before = pastFile(d);
+    await d.click(d.q('[data-back-month]')); await d.settle();
+    assert.equal(d.w.sessionStorage.length, 2);
+    await d.click(d.byText('button', 'Discard')); await d.settle();
+    assert.equal(d.w.sessionStorage.length, 2, 'not before he says so');
+    await d.click(d.byText('[role=alertdialog] button', 'Discard')); await d.settle();
+    assert.equal(d.w.sessionStorage.length, 0);
+    assert.equal(offered(d).length, 0);
+    assert.equal(pastFile(d), before);
+  }, PAST_NOTES);
+});
+
+test('a new note not added yet is offered too, also one of today, which the box of the month does not show', async () => {
+  await withDom(async (d) => {
+    await d.mount(await d.screen()); await d.settle();
+    await openToday(d);
+    await d.setValue(d.q('textarea[aria-label="New note"]'), 'Made-up new note, not added.');
+    assert.equal(offered(d).length, 0, 'not while it is in front of him');
+    await d.click(d.q('[data-back-month]')); await d.settle();
+    assert.equal(offered(d).length, 1);
+    assert.equal(offered(d)[0].querySelectorAll('button').length, 1, 'today is still open: there he discards what he sees');
+    await d.click(d.byText('button', 'Continue it')); await d.settle();
+    assert.equal(d.q('textarea[aria-label="New note"]').value, 'Made-up new note, not added.');
+  }, todayWith('Made-up first words.'));
+});
+
+test('with Whole page chosen the kept words are shown there too, and lead back to the notes', async () => {
+  await withDom(async (d) => {
+    await halfChanged(d);
+    await d.click(d.byText('[data-diary-layout] button', 'Whole page')); await d.settle();
+    assert.match(d.q('[data-diary-kept]').textContent, /Made-up second, half changed\./);
+    await d.click(d.byText('[data-diary-kept] button', 'Continue it')); await d.settle();
+    assert.equal(d.q('textarea[aria-label="Edit note 2"]').value, 'Made-up second, half changed.');
+    assert.ok(!d.q('[data-diary-kept]'));
+  }, PAST_NOTES);
+});
+
+test('Save note that fails: the words are in the page draft, once, and still there after a reload', async () => {
+  await withDom(async (d) => {
+    await halfChanged(d);
+    d.world.failNext = 'unsure';
+    await d.click(d.byText('button', 'Save note')); await d.settle();
+    await d.unmount();
+    await d.mount(await d.screen()); await d.settle();
+    await d.click(d.byText('button', 'Continue it')); await d.settle();
+    assert.match(d.q('[data-diary-note="1"]').textContent, /Made-up second, half changed\./);
+    assert.ok(!d.q('[data-diary-kept]') && !d.q('textarea[aria-label="Edit note 2"]'), 'not a second time');
+  }, PAST_NOTES);
+});
+
+test('a damaged or foreign entry in the tab is no edit, and never stops the page', async () => {
+  const m = await ssr('/src/v2/lib/diary-model.ts');
+  const put = (v) => ({ getItem: () => v });
+  for (const bad of [null, '', '{', 'null', '7', '{"edit":{"index":-1,"time":null,"from":"a","text":"b"},"aside":""}', '{"edit":{"index":0,"time":3,"from":"a","text":"b"}}', '{"edit":{"index":0,"time":null,"from":"a","text":"a"},"aside":" "}']) assert.equal(m.readNoteEdit(put(bad), 'u', PAST), null, String(bad));
+  assert.deepEqual(m.readNoteEdit(put('{"edit":{"index":"x"},"aside":"Made-up words."}'), 'u', PAST), { edit: null, aside: 'Made-up words.' }, 'words set aside are not lost with a damaged edit');
+  assert.equal(m.readNoteEdit({ getItem() { throw new Error('off'); } }, 'u', PAST), null);
+  assert.doesNotThrow(() => m.writeNoteEdit({ setItem() { throw new Error('full'); }, removeItem() {} }, 'u', PAST, { edit: null, aside: 'x' }));
+});
+
+test('sign-out takes the half-changed note out of the tab, another account finds none, and the same account keeps its own', async () => {
+  await withDom(async (d) => {
+    const { claimDeviceState, clearDeviceState } = await ssr('/src/shared/account-device-state.ts');
+    const words = () => [d.w.sessionStorage, d.w.localStorage].flatMap((s) => Array.from({ length: s.length }, (_, i) => s.getItem(s.key(i)))).filter((v) => /made-up/i.test(v)).length;
+    await halfChanged(d);
+    await d.setValue(d.q('textarea[aria-label="New note"]'), 'Made-up new note, not added.');
+    await d.unmount();
+    claimDeviceState('u-test');
+    assert.equal(words(), 2, 'his own sign-in keeps them');
+    claimDeviceState('u-other');
+    assert.equal(words(), 0, 'nothing for the next account');
+    claimDeviceState('u-test');
+    await halfChanged(d);
+    await d.unmount();
+    assert.equal(words(), 1);
+    clearDeviceState();
+    assert.equal(words(), 0, 'nothing after sign-out');
+  }, PAST_NOTES);
+});

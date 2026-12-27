@@ -210,6 +210,7 @@ pub fn get(ctx: Ctx<'_>) -> Reply {
     }
     crate::chat_delete::reap_deleted(ctx, 10);
     reap_orphan_contexts(ctx, 10);
+    crate::chat_restore::restore(ctx);
     let (free, projects) = match lists(ctx) {
         Ok(v) => v,
         Err(v) => return v,
@@ -256,8 +257,18 @@ pub(crate) fn units(s: &str) -> Vec<u16> {
     }
     out
 }
+/// `text` with every letter in its one-part form (NFC): a Mac writes `ü` as `u` and two dots, which looks the
+/// same and is another text (noevia#4704). For comparing only; what is stored stays as it is.
+pub(crate) fn one_form(text: &str) -> std::borrow::Cow<'_, str> {
+    use unicode_normalization::{is_nfc_quick, IsNormalized, UnicodeNormalization};
+    if text.is_ascii() || is_nfc_quick(text.chars()) == IsNormalized::Yes {
+        return text.into();
+    }
+    text.nfc().collect::<String>().into()
+}
 pub fn search(ctx: Ctx<'_>, query: &str) -> Reply {
-    let query = crate::js::trim(query);
+    let query = one_form(query);
+    let query = crate::js::trim(&query);
     let len = wtf16::len(query);
     if len > 200 {
         return Reply::error(400, "Search for at most 200 characters.");
@@ -322,7 +333,7 @@ pub fn search(ctx: Ctx<'_>, query: &str) -> Reply {
         if history.iter().any(|m| {
             matches!(m.get("role").as_str(), Some("user" | "assistant"))
                 && m.get("content").as_str().is_some_and(|s| {
-                    prompt_framing::js::to_lower(&units(s))
+                    prompt_framing::js::to_lower(&units(&one_form(s)))
                         .windows(needle.len())
                         .any(|w| w == needle)
                 })
@@ -342,6 +353,53 @@ pub fn search(ctx: Ctx<'_>, query: &str) -> Reply {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// noevia#4704: the same word in either form of its letters finds the chat, whichever form the chat has.
+    #[test]
+    fn umlauts_in_two_parts_find_the_chat_and_the_other_way_round(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        let user = "11111111-2222-4333-8444-555555555555";
+        let dir = root.path().join("users").join(user);
+        std::fs::create_dir_all(&dir)?;
+        std::fs::write(dir.join("projects.json"), r#"{"projects":[]}"#)?;
+        std::fs::write(
+            dir.join("free-chats.json"),
+            r#"[{"id":"one","updatedAt":1},{"id":"two","updatedAt":2},{"id":"none","updatedAt":3}]"#,
+        )?;
+        for (id, said) in [
+            ("one", "Z\u{fc}rich and M\u{fc}ller"),
+            ("two", "Zu\u{308}rich and Mu\u{308}ller"),
+            ("none", "Zurich and Muller"),
+        ] {
+            std::fs::write(
+                dir.join(format!("history-{id}.json")),
+                serde_json::json!({"history":[{"role":"user","content":said}]}).to_string(),
+            )?;
+        }
+        let ctx = Ctx {
+            data_dir: root.path(),
+            user_id: user,
+            switch: server_store::RustProjects::owned(),
+            now_ms: 4,
+        };
+        for query in ["m\u{fc}ller", "Mu\u{308}ller", " ZU\u{308}RICH "] {
+            let reply = search(ctx, query);
+            let crate::Body::Json(text) = reply.body else {
+                return Err("not JSON".into());
+            };
+            let got: serde_json::Value = serde_json::from_str(&text)?;
+            let mut chats: Vec<&str> = got
+                .get("chats")
+                .and_then(serde_json::Value::as_array)
+                .ok_or("no list")?
+                .iter()
+                .filter_map(serde_json::Value::as_str)
+                .collect();
+            chats.sort_unstable();
+            assert_eq!(chats, ["one", "two"], "{query:?}");
+        }
+        Ok(())
+    }
     /// sbstndalton/noevia#2371: a chat removed by the delete-old-chats sweep takes its attachments
     /// project with it on the same workspace load; a chat the sweep keeps keeps its own.
     #[test]

@@ -21,6 +21,8 @@ function fakeLocalStorage() {
     getItem: (k) => (store.has(k) ? store.get(k) : null),
     setItem: (k, v) => { store.set(k, String(v)); },
     removeItem: (k) => { store.delete(k); },
+    key: (i) => [...store.keys()][i] ?? null,
+    get length() { return store.size; },
     peek: (k) => (store.has(k) ? store.get(k) : null),
   };
 }
@@ -80,7 +82,9 @@ async function twoTabs(fn) {
       drafts: await load('/src/shared/chat-drafts.ts'),
       cache: await load('/src/shared/request-cache.ts'),
       prefs: await load('/src/shared/user-preferences.ts'),
+      load,
       flags: await load('/src/shared/features/useFeatureFlags.ts'),
+      features: await load('/src/shared/features/api.ts'),
       // Run code "inside" a tab: the module under test reads window/document at call time.
       in(run) { globalThis.window = env.window; globalThis.document = env.document; return run(); },
     };
@@ -130,6 +134,52 @@ test('another tab signing in as a different user stops this tab: nothing sent, n
   assert.equal(sent.length, 1);
   b.in(() => b.drafts.writeDraft('chat-of-b', 'b text'));
   assert.match(storage.peek('noevia:chat-drafts'), /b text/);
+}));
+
+/** His page of the talk with Novie in one tab, as the app makes it. Nothing is asked of anybody here. */
+const novieIn = async (tab, user) => {
+  const { NovieTab } = await tab.in(() => tab.load('/src/v2/data/novie-tab.ts'));
+  return tab.in(() => new NovieTab(user, { fetch: () => { throw new Error('nobody is asked here'); }, touch: async () => null, uuid: () => 'id-1', tab: () => user, now: () => Date.now(), later: () => () => {}, visible: () => true, opening: { take: () => false, still: () => false } }));
+};
+const NOVIE_KEYS = ['noevia.v2.novieTab.draft:user-a', 'noevia.v2.novieTab.hints'];
+
+test('what account A typed to Novie is never before account B: its sign-in drops it, and B\'s page shows nothing of A\'s even if it were still there', () => twoTabs(async ({ tabs, storage }) => {
+  const { a, b } = tabs;
+  a.in(() => a.device.claimDeviceState('user-a'));
+  const his = await novieIn(a, 'user-a');
+  a.in(() => his.type('SYNTHETIC words of A to Novie'));
+  const hints = await a.load('/src/shared/novie-hints.ts');
+  a.in(() => hints.keepHint('user-a', { id: 'id-9', text: 'SYNTHETIC hint of A', since: Date.now(), run: 'r_1' }));
+  const left = NOVIE_KEYS.map((k) => storage.peek(k));
+  assert.ok(left.every((x) => /SYNTHETIC/.test(x)), 'both were written down');
+  // A's session ran out without a sign-out; B signs in in the other tab.
+  b.in(() => b.device.claimDeviceState('user-b'));
+  assert.deepEqual(NOVIE_KEYS.map((k) => storage.peek(k)), [null, null]);
+  NOVIE_KEYS.forEach((k, i) => storage.setItem(k, left[i]));
+  const other = await novieIn(b, 'user-b');
+  assert.deepEqual([other.snapshot().draft, other.snapshot().told], ['', []]);
+  b.in(() => other.close()); a.in(() => his.close());
+}));
+
+test('a tab whose account another tab replaced writes nothing more of what is typed to Novie, and leaves alone what B typed', () => twoTabs(async ({ tabs, storage }) => {
+  const { a, b } = tabs;
+  a.in(() => a.device.claimDeviceState('user-a'));
+  const his = await novieIn(a, 'user-a');
+  a.in(() => his.type('SYNTHETIC words of A to Novie'));
+  assert.match(storage.peek(NOVIE_KEYS[0]), /words of A/);
+  b.in(() => { b.device.clearDeviceState(); b.device.claimDeviceState('user-b'); });
+  const hints = await a.load('/src/shared/novie-hints.ts');
+  const more = () => a.in(() => { his.type('SYNTHETIC more words of A to Novie'); hints.keepHint('user-a', { id: 'id-9', text: 'SYNTHETIC hint of A', since: Date.now(), run: 'r_1' }); });
+  more();
+  assert.deepEqual(NOVIE_KEYS.map((k) => storage.peek(k)), [null, null]);
+  const hers = await novieIn(b, 'user-b'), HERS = 'noevia.v2.novieTab.draft:user-b';
+  b.in(() => hers.type('SYNTHETIC words of B'));
+  a.in(() => his.type('')); more(); a.in(() => his.close()); more();
+  // A new page in A's tab, before it was loaded again as B's: B's words are not picked up there either.
+  await a.in(() => hints.leftDraft('user-a', 'another', Date.now(), () => true));
+  assert.match(storage.peek(HERS), /"user":"user-b","text":"SYNTHETIC words of B"/);
+  assert.deepEqual(NOVIE_KEYS.map((k) => storage.peek(k)), [null, null]);
+  b.in(() => hers.close());
 }));
 
 test('signing out in another tab also stops this tab', () => twoTabs(async ({ tabs, sent, storageEvent }) => {
@@ -276,6 +326,88 @@ test('a refused flag read keeps the last flags and is retried once the other tab
     assert.equal(timers.length, 0, 'gives up after ten tries');
   } finally { globalThis.setTimeout = real; globalThis.clearTimeout = realClear; }
 }));
+
+// #4585. The two halves of #4587 (jay23606): what the page knows stays while the server doesn't know its switches yet, and it asks again.
+async function flagReads(tab, answers, fn) {
+  const timers = [], real = globalThis.setTimeout, realClear = globalThis.clearTimeout, realFetch = globalThis.fetch;
+  let ids = 0;
+  globalThis.setTimeout = (run, ms) => { ids += 1; timers.push({ id: ids, run, ms, cleared: false }); return ids; };
+  globalThis.clearTimeout = (id) => { if (id) timers.find((t) => t.id === id && (t.cleared = true)); };
+  let asked = 0;
+  globalThis.fetch = async (input, init) => {
+    const url = typeof input === 'string' ? input : input.url;
+    if (url !== '/api/features') return realFetch(input, init);
+    const [status, body] = answers[Math.min(asked, answers.length - 1)];
+    asked += 1;
+    return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+  };
+  const settle = () => new Promise((resolve) => real(resolve, 5));
+  const applied = [];
+  tab.cache.clearRequestCache(); // an answer kept from before would stand in for the first one here
+  try {
+    const stop = tab.in(() => tab.flags.startFlagReads(() => tab.features.fetchFeatureFlags(), (flags, failed = false) => applied.push([flags, failed])));
+    await settle();
+    await fn({ applied, timers, asked: () => asked, again: async () => { timers.shift().run(); await settle(); }, changed: async () => { tab.in(() => tab.env.window.dispatchEvent(new Event('noevia:features-changed'))); await settle(); } });
+    stop();
+  } finally { globalThis.setTimeout = real; globalThis.clearTimeout = realClear; globalThis.fetch = realFetch; }
+}
+const NOT_KNOWN = [503, { error: 'Feature runtime context is unavailable.', code: 'FEATURE_RUNTIME_CONTEXT_UNAVAILABLE' }];
+
+test('#4585: a server that does not know its switches yet turns nothing off, and is asked again until it does', () => twoTabs(({ tabs }) =>
+  flagReads(tabs.a, [[200, { flags: { previews: true } }], NOT_KNOWN, NOT_KNOWN, [200, { flags: { previews: true, toolGate: true } }], [200, { flags: {} }]], async (page) => {
+    assert.deepEqual(page.applied, [[{ previews: true }, false]]);
+    await page.changed();
+    assert.equal(page.asked(), 2);
+    assert.equal(page.applied.length, 1, 'the switches stay as they were');
+    assert.deepEqual(page.timers.map((t) => t.ms), [3000], 'and it asks again');
+    await page.again();
+    assert.equal(page.applied.length, 1);
+    await page.again();
+    assert.deepEqual(page.applied.at(-1), [{ previews: true, toolGate: true }, false], 'the answer counts at once');
+    assert.equal(page.timers.length, 0);
+    await page.changed();
+    assert.deepEqual(page.applied.at(-1), [{}, false], 'a real "off" is off');
+  })));
+
+test('#4585: a page opened right after a start knows nothing until the server does; one that never does counts as no answer', () => twoTabs(({ tabs }) =>
+  flagReads(tabs.a, [NOT_KNOWN], async (page) => {
+    for (const ms of [3000, 6000, 12000, 24000]) { assert.deepEqual(page.applied, []); assert.equal(page.timers[0].ms, ms); await page.again(); }
+    assert.deepEqual(page.applied, [[{}, true]], 'then everything is off, and marked as not the server\'s word');
+    assert.equal(page.timers.length, 1, 'and it goes on asking');
+  })));
+
+test('#4585: an answer that comes before the next planned try, good or a refusal, cancels that try', () => twoTabs(({ tabs }) => {
+  const answered = async (answer, applied) => flagReads(tabs.a, [NOT_KNOWN, answer], async (page) => {
+    assert.deepEqual(page.timers.map((t) => t.cleared), [false], 'a try is planned');
+    await page.changed(); // somebody saved a switch meanwhile, so the page reads at once
+    assert.deepEqual(page.applied, [[applied, false]]);
+    assert.deepEqual(page.timers.map((t) => t.cleared), [true], 'the planned try is off');
+  });
+  return answered([200, { flags: { previews: true } }], { previews: true }).then(() => answered([403, { error: 'no' }], {}));
+}));
+
+test('#4585: the switches of one account are gone at sign-out and when another account signs in, and stay for the same one', () => twoTabs(async ({ tabs, storage }) => {
+  const { a } = tabs;
+  const KEY = a.device.FEATURE_FLAGS_KEY;
+  assert.match(fs.readFileSync(path.join(root, 'src/shared/features/useFeatureFlags.ts'), 'utf8'), new RegExp(`const CACHE_KEY = '${KEY}';`), 'the key the page writes');
+  a.in(() => a.device.claimDeviceState('user-a'));
+  storage.setItem(KEY, '{"previews":true}');
+  a.in(() => a.device.claimDeviceState('user-a'));
+  assert.equal(storage.peek(KEY), '{"previews":true}', 'the same account keeps them');
+  a.in(() => a.device.claimDeviceState('user-b')); // the session of user-a ran out: no sign-out came before
+  assert.equal(storage.peek(KEY), null, 'another account');
+  storage.setItem(KEY, '{"previews":true}');
+  a.in(() => a.device.clearDeviceState());
+  assert.equal(storage.peek(KEY), null, 'sign-out');
+}));
+
+test('#4585: any other failure still turns everything off at once and is asked again', () => twoTabs(({ tabs }) =>
+  flagReads(tabs.a, [[200, { flags: { previews: true } }], [503, { error: 'busy' }], [200, { flags: { previews: true } }]], async (page) => {
+    await page.changed();
+    assert.deepEqual(page.applied.at(-1), [{}, true]);
+    await page.again();
+    assert.deepEqual(page.applied.at(-1), [{ previews: true }, false]);
+  })));
 
 test('a refusal says which it is: a change reloads, a sign-in in progress does not', () => twoTabs(async ({ tabs }) => {
   const { a, b } = tabs;

@@ -20,8 +20,8 @@
 //! keeps such tasks with Node.
 
 use crate::meta;
-use crate::review_gate::{self, Reviewer};
-use crate::session::{Ended, Host, Refusal, Session, Task};
+use crate::review_gate::{self, Gated, Reviewer};
+use crate::session::{Asleep, Ended, Host, Refusal, Session, Task};
 use code_acp::{Cancel, Handlers, Transport};
 use code_workspace::{Claim, Workspaces};
 use js_json::{wtf16, JValue};
@@ -33,6 +33,14 @@ use std::sync::{Arc, Mutex, PoisonError};
 /// code-service.cjs `INFERENCE_PAUSED`: what a task refused by the maintenance gate says.
 pub const INFERENCE_PAUSED: &str =
     "Coding tasks wait while noevia tunes or reconfigures models. Start this task when that finishes.";
+
+/// The answer to a sleeping task's question while models are tuned: nothing is lost, he answers later.
+pub(crate) const WAKE_PAUSED: &str =
+    "Coding tasks wait while noevia tunes or reconfigures models. Your question still waits; answer it when that finishes.";
+const BRANCH_NOT_TAKEN: &str =
+    "The task\u{2019}s work could not be taken up again, so it can\u{2019}t go on. The question still waits; you can stop the task.";
+const NOT_PUT_ASIDE: &str =
+    "The task waited for your answer, but its work so far could not be put aside safely, so it stopped.";
 
 /// A refused or failed step: Node's `Error` (`status`, `message`, `publicMessage`, `result`).
 #[derive(Debug, Clone, PartialEq)]
@@ -87,6 +95,17 @@ pub trait Egress: Send + Sync {
 /// `timeout`, or `aborted` once `ended` ends.
 pub trait Approvals: Send + Sync {
     fn ask(&self, request: &JValue, ended: &Arc<Ended>) -> String;
+    /// [`Approvals::ask`] for a task that can be put to sleep: `Err(card id)` when the program is not
+    /// to be held any longer. The card stays until [`Approvals::done`].
+    fn ask_or_sleep(&self, request: &JValue, ended: &Arc<Ended>) -> Result<String, String> {
+        Ok(self.ask(request, ended))
+    }
+    /// A new card's id, when a question that needs no program is to wait in the journal.
+    fn park(&self) -> Option<String> {
+        None
+    }
+    /// The task's run is over: none of its cards waits here any longer.
+    fn done(&self, _task_id: &str) {}
 }
 
 /// Reads the person's Always / Ask / Never profile (#4089) each time a task asks to do something.
@@ -116,6 +135,16 @@ impl std::fmt::Debug for Engine {
             .field("model", &self.model)
             .field("context_tokens", &self.context_tokens)
             .finish()
+    }
+}
+
+/// A 409 the page goes by its code.
+pub(crate) fn coded(code: &str, message: &str) -> Fail {
+    Fail {
+        status: Some(409),
+        message: message.to_string(),
+        public_message: Some(message.to_string()),
+        result: JValue::obj([("code", JValue::Str(code.to_string()))]),
     }
 }
 
@@ -234,6 +263,11 @@ pub struct StartRequest {
     pub inference: Option<Gate>,
     /// The Planner review (features.plannerReview, decided once for this task): `None` is off.
     pub review: Option<Arc<dyn Reviewer>>,
+    /// A question nobody answers puts this task to sleep instead of ending as unanswered (in a
+    /// workspace that is a clone, whose release saves the work so far).
+    pub sleeps: bool,
+    /// What a task that slept goes on with.
+    pub resume: Option<Resume>,
     /// #3867: what the requesting client said: its send time (ms) and zone, and when the server took the request.
     pub client_sent_at: Option<i64>,
     pub time_zone: Option<String>,
@@ -257,6 +291,22 @@ impl std::fmt::Debug for StartRequest {
             .finish_non_exhaustive()
     }
 }
+
+/// What a task that slept goes on with.
+#[derive(Clone, Debug, Default)]
+pub struct Resume {
+    /// Said to the agent after the request.
+    pub note: String,
+    /// Kinds of action the person allowed for the whole task.
+    pub standing: Vec<String>,
+    /// The one action the person allowed ([`crate::session::exactly`]).
+    pub once: Option<JValue>,
+    /// What the task did before ([`crate::session::Asleep::so_far`]).
+    pub so_far: Option<JValue>,
+}
+
+/// The `parked.kind` of a question whose program was stopped.
+pub(crate) const PARKED_ASLEEP: &str = "asleep";
 
 /// `claimRun(req)`'s argument: `repo_path` `None` takes a released task's workspace again on its
 /// branch (`resume: true`, code-workspace `reclaim`).
@@ -312,6 +362,53 @@ struct Handle {
     cleanup_confirmed: Mutex<bool>,
     network: Mutex<JValue>,
     last_engine_key: Mutex<Option<String>>,
+    /// What a run had made of itself when the agent's turn failed ([`Executor::review_failed`]).
+    /// Empty for any other failure: one the rules stopped, or one before the agent was asked.
+    turn_failed: Mutex<Option<JValue>>,
+    /// The agent never answered at all: its error says "stopped", which is not what happened.
+    unreachable: Mutex<bool>,
+    asleep: Mutex<Option<Asleep>>,
+}
+
+impl Handle {
+    /// The branch the task's work is on: the released record's, which may be another than the one that
+    /// was claimed.
+    fn branch(&self) -> JValue {
+        let released = self.released.lock().ok().and_then(|r| r.clone());
+        released
+            .map(|r| r.get("branch").clone())
+            .filter(|b| b.as_str().is_some())
+            .unwrap_or_else(|| self.workspace.get("branch").clone())
+    }
+
+    /// Whether the workspace came back cleanly with a commit on the task's branch that was not there before.
+    fn has_new_commit(&self) -> bool {
+        let released = self.released.lock().ok().and_then(|r| r.clone());
+        released.is_some_and(|r| {
+            let sha = |k: &str| r.get(k).as_str().filter(|v| !v.is_empty());
+            r.get("status").as_str() == Some("released")
+                && sha("baseSha").is_some()
+                && sha("headSha").is_some()
+                && sha("headSha") != sha("baseSha")
+        })
+    }
+}
+
+/// The `cause` of a run whose agent never answered at all.
+const UNREACHABLE: &str = "assistant_unreachable";
+
+/// What a failure is recorded with.
+fn said(e: &Fail) -> String {
+    let m = e
+        .public_message
+        .clone()
+        .filter(|m| !m.is_empty())
+        .unwrap_or_else(|| e.message.clone());
+    if m.is_empty() {
+        "failed".to_string()
+    } else {
+        m
+    }
 }
 
 struct TaskHost {
@@ -319,6 +416,7 @@ struct TaskHost {
     task_id: String,
     halt: Arc<Cancel>,
     policy: Option<PolicyLookup>,
+    sleeps: bool,
 }
 
 impl Host for TaskHost {
@@ -330,6 +428,13 @@ impl Host for TaskHost {
     }
     fn ask_approval(&self, request: &JValue, ended: &Arc<Ended>) -> String {
         self.deps.approvals.ask(request, ended)
+    }
+    fn ask_or_sleep(&self, request: &JValue, ended: &Arc<Ended>) -> Result<String, String> {
+        if self.sleeps {
+            self.deps.approvals.ask_or_sleep(request, ended)
+        } else {
+            Ok(self.ask_approval(request, ended))
+        }
     }
     fn contains(&self, path: &JValue) -> Option<bool> {
         match path.as_str() {
@@ -498,6 +603,9 @@ impl Executor {
             cleanup_confirmed: Mutex::new(true),
             network: Mutex::new(JValue::Undefined),
             last_engine_key: Mutex::new(None),
+            turn_failed: Mutex::new(None),
+            unreachable: Mutex::new(false),
+            asleep: Mutex::new(None),
         };
         let wants_network = req
             .capabilities
@@ -647,7 +755,10 @@ impl Executor {
         let handle = match self.claim(&task_id, &claim) {
             Ok(h) => h,
             Err((e, grant_failed)) => {
-                let data = JValue::obj([("error", s(&clip(&e.message, 500)))]);
+                let data = JValue::obj([
+                    ("error", s(&clip(&e.message, 500))),
+                    ("request", s(&req.prompt)),
+                ]);
                 let appended = self.deps.jobs.append(&task_id, "job.failed", data);
                 if !grant_failed {
                     appended?;
@@ -682,7 +793,10 @@ impl Executor {
                 let _ = self.deps.jobs.append(
                     &task_id,
                     "job.failed",
-                    JValue::obj([("error", s(&clip(&message, 500)))]),
+                    JValue::obj([
+                        ("error", s(&clip(&message, 500))),
+                        ("request", s(&req.prompt)),
+                    ]),
                 );
                 self.abandon(&task_id, &handle);
                 return Ok(started);
@@ -698,7 +812,12 @@ impl Executor {
                 && self
                     .deps
                     .jobs
-                    .append(&task_id, "job.started", JValue::Obj(Vec::new()))
+                    // The whole message, once; the checkpoints have its start as the title.
+                    .append(
+                        &task_id,
+                        "job.started",
+                        JValue::obj([("request", s(&req.prompt))]),
+                    )
                     .is_ok()
                 && live.insert(task_id.clone(), cancel.clone()).is_none()
         };
@@ -707,6 +826,94 @@ impl Executor {
             self.abandon(&task_id, &handle);
             return Ok(started);
         }
+        self.launch(&task_id, &handle, req, guarded, &cancel, lease);
+        Ok(started)
+    }
+
+    /// Goes on with a task that slept, in its own workspace again, once its question is answered:
+    /// `decided` is the answer's row. A refusal leaves the question as it was. `still` says, under the
+    /// lock a run starts and ends with, whether it still waits.
+    pub fn wake(
+        self: &Arc<Self>,
+        task_id: &str,
+        req: StartRequest,
+        guarded: bool,
+        still: &dyn Fn() -> bool,
+        decided: JValue,
+    ) -> Result<(), Fail> {
+        let claim = ClaimRequest {
+            repo_path: None,
+            harness: &req.harness,
+            capabilities: &req.capabilities,
+            domains: &req.domains,
+            grants: req.grants.as_deref(),
+        };
+        let handle = self.claim(task_id, &claim).map_err(|(e, grant_failed)| {
+            if grant_failed {
+                return e;
+            }
+            self.log(
+                task_id,
+                vec![
+                    ("event", s("code.wake_failed")),
+                    ("error", s(&clip(&e.message, 300))),
+                ],
+            );
+            coded("work_missing", BRANCH_NOT_TAKEN)
+        })?;
+        // Its branch holds the work from before the sleep; a turn may rewrite that.
+        if let Err(e) = self.deps.workspaces.may_save_beside(task_id) {
+            self.release(&handle, None);
+            return Err(Fail::new(e.status, e.message));
+        }
+        let entered = match &req.inference {
+            Some(gate) => Some(gate()),
+            None => self.deps.inference.as_ref().map(|enter| enter()),
+        };
+        let lease = match entered {
+            Some(Err(e)) => {
+                self.release(&handle, None);
+                return Err(if e.status == Some(503) {
+                    Fail::new(Some(503), WAKE_PAUSED)
+                } else {
+                    e
+                });
+            }
+            Some(Ok(lease)) => Some(lease),
+            None => None,
+        };
+        let cancel = Cancel::new();
+        let began = {
+            let mut live = self.live.lock().unwrap_or_else(PoisonError::into_inner);
+            !live.contains_key(task_id)
+                && still()
+                && self
+                    .deps
+                    .jobs
+                    .append(task_id, "approval.decided", decided)
+                    .is_ok()
+                && live.insert(task_id.to_string(), cancel.clone()).is_none()
+        };
+        if !began {
+            drop(lease);
+            self.release(&handle, None);
+            return Err(Fail::new(Some(409), "That approval is no longer waiting."));
+        }
+        self.launch(task_id, &handle, req, guarded, &cancel, lease);
+        Ok(())
+    }
+
+    /// The run on a thread of its own, once it counts as live.
+    fn launch(
+        self: &Arc<Self>,
+        task_id: &str,
+        handle: &Arc<Handle>,
+        req: StartRequest,
+        guarded: bool,
+        cancel: &Arc<Cancel>,
+        lease: Option<Lease>,
+    ) {
+        let task_id = task_id.to_string();
         // A lease that stops covering the run stops it (Node's own lease cannot end under a task;
         // the front's can, when Node restarts): the agent must not keep using the engine while a
         // tune may start.
@@ -740,14 +947,19 @@ impl Executor {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .remove(&task_id);
-            self.release(&handle, None);
+            self.release(handle, None);
             let _ = self.deps.jobs.append(
                 &task_id,
                 "job.failed",
                 JValue::obj([("error", s("Code task could not start."))]),
             );
         }
-        Ok(started)
+    }
+
+    /// Runs `f` under the lock a run starts and ends with, unless the task has a live run.
+    pub(crate) fn idle<T>(&self, task_id: &str, f: impl FnOnce() -> T) -> Option<T> {
+        let live = self.live.lock().unwrap_or_else(PoisonError::into_inner);
+        (!live.contains_key(task_id)).then(f)
     }
 
     /// `claimRun`: the workspace (or, without a repository, the released one again) and the
@@ -845,13 +1057,23 @@ impl Executor {
         cancel: &Arc<Cancel>,
     ) {
         let outcome = catch_unwind(AssertUnwindSafe(|| {
-            let result = self.execute(task_id, handle, req, &req.prompt, guarded, cancel)?;
+            let result = self.execute(task_id, handle, req, &req.prompt, guarded, cancel);
+            let asleep = handle.asleep.lock().ok().and_then(|mut a| a.take());
+            if let Some(asleep) = asleep.filter(|_| !cancel.is_cancelled()) {
+                return self
+                    .sleeping(handle, req, guarded, asleep)
+                    .map(Gated::Waits);
+            }
+            let result = match result {
+                Ok(result) => result,
+                Err(e) => return self.review_failed(task_id, handle, req, cancel, e),
+            };
             // A cancelled run is recorded as cancelled below; there is nothing to accept.
             match &req.review {
                 Some(reviewer) if !cancel.is_cancelled() => {
-                    self.review_gate(task_id, handle, req, &**reviewer, cancel, result)
+                    self.review_gate(task_id, handle, req, &**reviewer, cancel, result, None)
                 }
-                _ => Ok(result),
+                _ => Ok(Gated::Done(result)),
             }
         }))
         .unwrap_or_else(|_| Err(Fail::new(None, "failed")));
@@ -861,21 +1083,23 @@ impl Executor {
         // ends or finds the job finished.
         let mut live = self.live.lock().unwrap_or_else(PoisonError::into_inner);
         let aborted = cancel.is_cancelled();
-        let message = |e: &Fail| {
-            let m = e
-                .public_message
-                .clone()
-                .filter(|m| !m.is_empty())
-                .unwrap_or_else(|| e.message.clone());
-            if m.is_empty() {
-                "failed".to_string()
-            } else {
-                m
-            }
-        };
         // The try: the terminal row for what the work answered.
         let caught = match outcome {
-            Ok(result) => {
+            Ok(Gated::Waits(row)) if !aborted => {
+                // From here the question waits in the journal: the run and all it held are gone.
+                self.deps
+                    .jobs
+                    .append(task_id, "approval.requested", row)
+                    .err()
+            }
+            Ok(gated) => {
+                let result = match gated {
+                    Gated::Done(result) => result,
+                    Gated::Waits(row) => match row.get("parked").get("result") {
+                        JValue::Undefined => JValue::Null,
+                        result => result.clone(),
+                    },
+                };
                 let kind = if aborted {
                     "job.cancelled"
                 } else {
@@ -900,17 +1124,120 @@ impl Executor {
                 } else {
                     e.result.clone()
                 };
-                self.deps.jobs.append(
-                    task_id,
-                    "job.failed",
-                    JValue::obj([("error", s(&clip(&message(&e), 500))), ("result", result)]),
-                )
+                self.deps.jobs.append(task_id, "job.failed", {
+                    let mut data = vec![
+                        ("error".to_string(), s(&clip(&said(&e), 500))),
+                        ("result".to_string(), result),
+                    ];
+                    if handle.unreachable.lock().is_ok_and(|u| *u) {
+                        data.push(("cause".into(), s(UNREACHABLE)));
+                    }
+                    JValue::Obj(data)
+                })
             };
         }
         live.remove(task_id);
+        self.deps.approvals.done(task_id);
     }
 
-    /// `reviewGate(ctx, result)` over this run's released handle.
+    /// The row a sleeping task's question waits in: the question, and what the task goes on with. The
+    /// work so far must be safe on its branch.
+    fn sleeping(
+        &self,
+        handle: &Handle,
+        req: &StartRequest,
+        guarded: bool,
+        asleep: Asleep,
+    ) -> Result<JValue, Fail> {
+        let saved = handle.released.lock().ok().and_then(|r| {
+            r.as_ref()
+                .map(|r| r.get("status").as_str() == Some("released"))
+        });
+        let confirmed = handle.cleanup_confirmed.lock().map(|c| *c).unwrap_or(false);
+        if saved != Some(true) || !confirmed {
+            return Err(Fail::new(None, NOT_PUT_ASIDE));
+        }
+        let mut row = match asleep.request {
+            JValue::Obj(items) => items,
+            _ => Vec::new(),
+        };
+        row.push(("asleep".into(), JValue::Bool(true)));
+        let list = |v: &[String]| JValue::Arr(v.iter().map(|x| s(x)).collect());
+        row.push((
+            "parked".into(),
+            JValue::obj([
+                ("id", s(&asleep.id)),
+                ("kind", s(PARKED_ASLEEP)),
+                ("standing", list(&asleep.standing)),
+                ("canStand", JValue::Bool(asleep.can_stand)),
+                ("soFar", asleep.so_far),
+                ("prompt", s(&req.prompt)),
+                ("domains", list(&req.domains)),
+                ("harness", s(&req.harness)),
+                ("model", or_null(req.model.as_deref())),
+                ("promptPreparation", s(&req.prompt_preparation)),
+                ("timeZone", or_null(req.time_zone.as_deref())),
+                ("review", JValue::Bool(req.review.is_some())),
+                ("guarded", JValue::Bool(guarded)),
+            ]),
+        ));
+        Ok(JValue::Obj(row))
+    }
+
+    /// A run whose agent turn failed (the model did not answer the last call, say) may have done its work
+    /// by then (noevia#4687): a new commit on the task's branch is still put in front of the person, and
+    /// the answer goes into the failure's result. The failure itself stays what it was, whatever the
+    /// review does. No review: nothing committed, a stopped task, one the rules ended, a workspace that
+    /// did not come back cleanly, or a network whose end could not be confirmed.
+    fn review_failed(
+        &self,
+        task_id: &str,
+        handle: &Arc<Handle>,
+        req: &StartRequest,
+        cancel: &Arc<Cancel>,
+        mut e: Fail,
+    ) -> Result<Gated, Fail> {
+        let made = handle.turn_failed.lock().ok().and_then(|mut m| m.take());
+        let (Some(reviewer), Some(mut made)) = (&req.review, made) else {
+            return Err(e);
+        };
+        // The branch the work is on by now, which may be a new one beside the claimed one.
+        if let JValue::Obj(items) = &mut made {
+            wtf16::set(items, "branch", handle.branch());
+        }
+        let confirmed = handle.cleanup_confirmed.lock().map(|c| *c).unwrap_or(false);
+        if cancel.is_cancelled() || !confirmed || !handle.has_new_commit() {
+            return Err(e);
+        }
+        let why = clip(&said(&e), 500);
+        let unreachable = handle.unreachable.lock().is_ok_and(|u| *u);
+        let failed = review_gate::Failure {
+            error: &why,
+            cause: unreachable.then_some(UNREACHABLE),
+        };
+        let gate = catch_unwind(AssertUnwindSafe(|| {
+            self.review_gate(
+                task_id,
+                handle,
+                req,
+                &**reviewer,
+                cancel,
+                made,
+                Some(failed),
+            )
+        }));
+        match gate {
+            // The card waits in the journal, and with it the sentence the task then fails with.
+            Ok(Ok(Gated::Waits(row))) => return Ok(Gated::Waits(row)),
+            Ok(Ok(Gated::Done(result))) if result.get("review").is_object() => e.result = result,
+            _ => {}
+        }
+        Err(e)
+    }
+
+    /// `reviewGate(ctx, result)` over this run's released handle; `failed` is what ended the run, if
+    /// it did not finish.
+    #[allow(clippy::too_many_arguments)]
     fn review_gate(
         &self,
         task_id: &str,
@@ -919,7 +1246,8 @@ impl Executor {
         reviewer: &dyn Reviewer,
         cancel: &Arc<Cancel>,
         result: JValue,
-    ) -> Result<JValue, Fail> {
+        failed: Option<review_gate::Failure<'_>>,
+    ) -> Result<Gated, Fail> {
         let nullish = |v: &JValue| match v {
             JValue::Undefined => JValue::Null,
             v => v.clone(),
@@ -952,7 +1280,7 @@ impl Executor {
             prompt: &req.prompt,
             tenant_id: req.tenant_id.as_deref(),
             capabilities: &req.capabilities,
-            branch: handle.workspace.get("branch").clone(),
+            branch: handle.branch(),
             base_sha: nullish(handle.workspace.get("baseSha")),
             head_sha: nullish(released.get("headSha")),
             engine_key,
@@ -960,6 +1288,7 @@ impl Executor {
                 .grant
                 .as_ref()
                 .map_or(JValue::Undefined, |g| g.get("token").clone()),
+            failed,
             cancel,
         }
         .run(result)
@@ -1031,6 +1360,8 @@ impl Executor {
                     task_id: task_id.to_string(),
                     halt: agent_cancel.clone(),
                     policy: req.policy.clone(),
+                    // Only a clone's release saves what the agent has not committed.
+                    sleeps: req.sleeps && workspace.get("mode").as_str() == Some("clone"),
                 }),
                 Task {
                     task_id: task_id.to_string(),
@@ -1043,6 +1374,12 @@ impl Executor {
                 },
             ));
             opened = Some(session.clone());
+            if let Some(resume) = &req.resume {
+                session.grant(&resume.standing, resume.once.clone());
+                if let Some(so_far) = &resume.so_far {
+                    session.carry(so_far);
+                }
+            }
             {
                 let session = session.clone();
                 cancel.on_cancel(Box::new(move || session.end()));
@@ -1057,11 +1394,16 @@ impl Executor {
                 ]),
             )
             .inspect_err(|_| finish(&session))?;
+            // Each turn of a task that slept has a step of its own: an id is completed only once.
+            let config_step = match (&req.resume, workspace.get("rounds").as_num()) {
+                (Some(_), Some(n)) => format!("harness.config.{n}"),
+                _ => "harness.config".to_string(),
+            };
             self.deps.jobs.append(
                 task_id,
                 "step.started",
                 JValue::obj([
-                    ("id", s("harness.config")),
+                    ("id", s(&config_step)),
                     ("title", s("Pin the harness configuration")),
                 ]),
             )?;
@@ -1109,7 +1451,7 @@ impl Executor {
                         task_id,
                         "step.completed",
                         JValue::obj([
-                            ("id", s("harness.config")),
+                            ("id", s(&config_step)),
                             ("failed", JValue::Bool(true)),
                             ("error", s(&clip(&message, 300))),
                         ]),
@@ -1118,7 +1460,7 @@ impl Executor {
                     return Err(Fail::new(e.status(), message));
                 }
             };
-            let mut completed = vec![("id".to_string(), s("harness.config"))];
+            let mut completed = vec![("id".to_string(), s(&config_step))];
             if let JValue::Obj(items) = pinned {
                 for (k, v) in items {
                     wtf16::set(&mut completed, &k, v);
@@ -1177,6 +1519,9 @@ impl Executor {
                 Ok(a) => a,
                 Err(e) => {
                     finish(&session);
+                    if let (None, Ok(mut unreachable)) = (e.status, handle.unreachable.lock()) {
+                        *unreachable = true;
+                    }
                     return Err(Fail {
                         status: e.status,
                         message: e.message,
@@ -1196,6 +1541,10 @@ impl Executor {
                 req.prompt.clone()
             } else {
                 format!("{}\n\nTask:\n{}", req.context, req.prompt)
+            };
+            let text = match &req.resume {
+                Some(resume) => format!("{text}\n\n{}", resume.note),
+                None => text,
             };
             // #3867: sent, received and processing-started in front of the prompt, in the requester's zone.
             let text = run_prompt(
@@ -1218,6 +1567,17 @@ impl Executor {
                             public_message: Some(blocked.public_message),
                             result: blocked.result,
                         });
+                    }
+                    if let Ok(mut made) = handle.turn_failed.lock() {
+                        let meta = session.meta(agent.agent(), &JValue::Null);
+                        let mut so_far = vec![
+                            ("branch".to_string(), branch.clone()),
+                            ("meta".to_string(), meta),
+                        ];
+                        if let JValue::Obj(items) = session.summary() {
+                            so_far.extend(items);
+                        }
+                        *made = Some(JValue::Obj(so_far));
                     }
                     return Err(Fail {
                         status: e.status,
@@ -1298,9 +1658,16 @@ impl Executor {
         // corrected with the head the source repository holds.
         if let Some(session) = &opened {
             session.end();
+            if let (None, Ok(mut asleep)) = (session.blocked(), handle.asleep.lock()) {
+                *asleep = session.asleep();
+            }
         }
         let released = self.release(handle, Some(()));
         let mut outcome = outcome;
+        let branch = handle.branch();
+        if let Ok(JValue::Obj(items)) = &mut outcome {
+            wtf16::set(items, "branch", branch.clone());
+        }
         if let (Ok(JValue::Obj(items)), Some(_)) = (&mut outcome, handle.grant.as_ref()) {
             let network = handle
                 .network
@@ -1309,22 +1676,24 @@ impl Executor {
                 .unwrap_or(JValue::Undefined);
             wtf16::set(items, "network", network);
         }
-        if let Some(identity) = &scope {
-            let corrected = JValue::obj([
-                ("branch", branch.clone()),
-                ("task", s(&title)),
-                ("identityHash", identity.get("identityHash").clone()),
-                ("identity", identity.get("identity").clone()),
-                ("meta", meta_seen.clone()),
-                ("baseSha", base_sha.clone()),
-                (
-                    "headSha",
-                    match released.get("headSha") {
-                        JValue::Undefined => JValue::Null,
-                        v => v.clone(),
-                    },
-                ),
-            ]);
+        // Also after a stop, a failure or a sleep, where the work is on another branch than the claimed one:
+        // the row must name the branch it is on.
+        let moved = branch != *workspace.get("branch");
+        if scope.is_some() || moved {
+            let mut corrected = vec![("branch", branch.clone()), ("task", s(&title))];
+            if let Some(identity) = &scope {
+                corrected.extend([
+                    ("identityHash", identity.get("identityHash").clone()),
+                    ("identity", identity.get("identity").clone()),
+                    ("meta", meta_seen.clone()),
+                ]);
+            }
+            let head = match released.get("headSha") {
+                JValue::Undefined => JValue::Null,
+                v => v.clone(),
+            };
+            corrected.extend([("baseSha", base_sha.clone()), ("headSha", head)]);
+            let corrected = JValue::obj(corrected);
             if let Err(e) = self.checkpoint(task_id, corrected) {
                 self.log(
                     task_id,

@@ -10,7 +10,7 @@ const { createInferenceMachines } = require('../tests/reference/inference-machin
 const { createContextCollector, createFeatureRuntime } = require('./feature-runtime.cjs');
 const { createClient } = require('./project-store-client.cjs');
 const START = '1'.repeat(32), INC = '2'.repeat(32), NEXT = '3'.repeat(32);
-const facts = () => ({ env: Array(27).fill(null), restart: [false, true], browser: 'playwright', code: false, trustProxy: true });
+const facts = () => ({ env: Array(26).fill(null), restart: [false, true], browser: 'playwright', code: false, trustProxy: true });
 function deferred() { let resolve; const promise = new Promise(r => { resolve = r; }); return { promise, resolve }; }
 function fixture(t, behavior = () => {}) {
   const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
@@ -200,7 +200,7 @@ test('1024-session budget retains real boot identity and refuses another recover
   assert.equal(f.calls.filter(c => c.payload.op === 'register').length, 1024);
 });
 test('sparse or malformed boot facts cannot be serialized into invented construction values', () => {
-  for (const bootFacts of [{ ...facts(), env: Array(27) }, { ...facts(), restart: Array(2) },
+  for (const bootFacts of [{ ...facts(), env: Array(26) }, { ...facts(), restart: Array(2) },
     { ...facts(), browser: 'private unknown reason' }, { ...facts(), extra: true }]) {
     assert.throws(() => createFeatureRuntime({ db: null, storeClient: { featureContext() {} },
       collector: null, bootFacts, start: START }), { status: 503 });
