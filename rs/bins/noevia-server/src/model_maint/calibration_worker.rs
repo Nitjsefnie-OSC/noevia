@@ -1960,7 +1960,8 @@ impl Worker {
                         "model": model, "temperature": 0, "stream": false,
                         "chat_template_kwargs": { "enable_thinking": false },
                         "messages": [{ "role": "user", "content": "Reply with the single word OK." }],
-                        "max_tokens": 16
+                        // Token 1 comes from prefill logits; 2 forces a real decode step without checking text.
+                        "max_tokens": 2
                     })),
                     self.limits.smoke,
                     Some(abort),
@@ -7143,5 +7144,97 @@ mod tests {
             .lock()
             .unwrap()
             .retain(|(p, _)| p != &ini);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn load_smoke_probe_requests_two_tokens_and_accepts_thinking_reply() {
+        use axum::body::Body;
+        use axum::http::{Request, Response};
+        use http_body_util::BodyExt;
+
+        let d = tempfile::tempdir().unwrap();
+        let ini = d.path().join("models.ini");
+        std::fs::write(&ini, INI).unwrap();
+        let captured = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let cap = Arc::clone(&captured);
+        let status = Arc::new(Mutex::new("unloaded".to_owned()));
+        let app = axum::Router::new().fallback(move |req: Request<Body>| {
+            let (cap, status) = (Arc::clone(&cap), Arc::clone(&status));
+            async move {
+                let (parts, body) = req.into_parts();
+                let path = parts.uri.path().to_owned();
+                let body = body.collect().await.map(|b| b.to_bytes()).unwrap_or_default();
+                let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+                let json = |code: u16, v: Value| {
+                    Response::builder()
+                        .status(code)
+                        .header("content-type", "application/json")
+                        .body(Body::from(v.to_string()))
+                        .unwrap()
+                };
+                match (parts.method.as_str(), path.as_str()) {
+                    ("POST", "/internal/model-maintenance/load-refusal") => {
+                        json(200, json!({"refusal": null}))
+                    }
+                    ("POST", "/gate/v1/maintenance") => {
+                        json(201, json!({"hold": "0123456789abcdef0123456789abcdef", "idle_ttl_ms": 60000}))
+                    }
+                    ("GET", "/gate/v1/status") => json(200, json!({"maintenance": {"held": false}})),
+                    (_, p) if p.starts_with("/gate/") => json(200, json!({})),
+                    ("GET", "/models") => {
+                        let v = status.lock().unwrap().clone();
+                        json(200, json!({"data": [{"id": "synthetic", "status": {"value": v, "failed": false}}]}))
+                    }
+                    ("POST", "/models/unload") => {
+                        *status.lock().unwrap() = "unloaded".into();
+                        json(200, json!({"success": true}))
+                    }
+                    ("POST", "/models/load") => {
+                        *status.lock().unwrap() = "loaded".into();
+                        json(200, json!({"success": true}))
+                    }
+                    ("POST", "/v1/chat/completions") => {
+                        cap.lock().unwrap().push(body);
+                        // Thinking-model style answer: empty content, reasoning_content present.
+                        json(200, json!({"choices": [{"message": {"content": "", "reasoning_content": "ok"}, "finish_reason": "length"}]}))
+                    }
+                    _ => json(404, json!({"error": "not found"})),
+                }
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move { axum::serve(listener, app).await });
+
+        let w = worker(d.path(), port);
+        w.launch("synthetic", plan(8192.0, 120.0)).await.unwrap();
+        let _ = tokio::time::timeout(WATCHDOG, settled(&w)).await.unwrap();
+
+        let probes = captured.lock().unwrap();
+        let smoke_probes: Vec<&Value> = probes
+            .iter()
+            .filter(|b| b.get("stream").and_then(Value::as_bool) == Some(false))
+            .collect();
+        assert!(
+            !smoke_probes.is_empty(),
+            "expected at least one load smoke probe"
+        );
+        for body in smoke_probes {
+            assert_eq!(body.get("max_tokens").and_then(Value::as_u64), Some(2));
+            assert_eq!(
+                body.pointer("/chat_template_kwargs/enable_thinking")
+                    .and_then(Value::as_bool),
+                Some(false)
+            );
+        }
+        let job = w.job();
+        let JValue::Arr(steps) = job.get("steps") else {
+            panic!("steps")
+        };
+        let load_step = steps
+            .iter()
+            .find(|s| s.get("kind").as_str() == Some("load"))
+            .expect("load step recorded");
+        assert_eq!(load_step.get("status").as_str(), Some("passed"));
     }
 }
