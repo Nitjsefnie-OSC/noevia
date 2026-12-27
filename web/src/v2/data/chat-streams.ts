@@ -32,6 +32,7 @@ import {
 } from '../../shared/transcript-variants';
 import type { ChatMeta, HistoryEntry, Message, ReplyPause, ToolCallView } from '../../shared/types';
 import { metaFields, requestFields, type ChatModelChoice } from '../lib/chat-model-choice';
+import { canRetryBusyAfterStop, isSignInBusyError, isSignInSource } from '../lib/signin-busy-retry';
 import { loopDepthRequest } from '../../shared/loop-adapter';
 import { clientTimeFields } from '../../shared/turn-time';
 import { loopDepthForTurn } from './loop-depth';
@@ -108,12 +109,12 @@ export function clearGeneratedTitle(chatId: string): void {
 }
 
 /** `files` and `turnImageIds` are the message's attachments (shown on it, and the pictures the model looks at). */
-export interface Turn { /** The same message sent again (Retry): it keeps its mark, so another device's copy of it is known as this one. */ again?: Message; resend?: ResendOutcome; variantOf?: VariantSource; files?: string[]; turnImageIds?: string[]; /** C27: a one-line note shown with the reply (a Task that fell back to Chat). */ notice?: string | null; /** C28: one reviewed skill version for this message (`skill_<id>@<sha256>`); Retry, Regenerate and Edit send the same one again. */ skill?: SkillPin; /** This turn answers a card (plan §5); its text is the readable line. */ uiAnswer?: UiAnswer }
+export interface Turn { /** The same message sent again (Retry): it keeps its mark, so another device's copy of it is known as this one. */ again?: Message; resend?: ResendOutcome; variantOf?: VariantSource; files?: string[]; turnImageIds?: string[]; /** C27: a one-line note shown with the reply (a Task that fell back to Chat). */ notice?: string | null; /** C28: one reviewed skill version for this message (`skill_<id>@<sha256>`); Retry, Regenerate and Edit send the same one again. */ skill?: SkillPin; /** This turn answers a card (plan §5); its text is the readable line. */ uiAnswer?: UiAnswer; /** Steer/queue caller opts in to post-stop 429 busy retry for sign-in turns. */ busyRetry?: boolean; /** Retry index (0-based): attempts > 0 keep transcript untouched until accepted so retries never flicker. */ busyAttempt?: number; onBusyDeferred?: () => void; onAccepted?: () => void; onBusyRetry?: (message: string) => void; onFailed?: () => void }
 
 /** What became of a send. `started` is false when nothing was sent (a reply was already streaming, or the chat takes no more messages).
  *  `refused`: a card answer the server refused, or that never reached it, before any reply began. The turn is then taken back out of
  *  the chat (nothing of it was saved), so the card can be answered again or shows why not. */
-export interface StreamOutcome { started: boolean; refused?: { code?: string; message: string } }
+export interface StreamOutcome { started: boolean; busyRetry?: boolean; refused?: { code?: string; message: string } }
 
 export interface ChatStreamSnapshot {
   messages: Message[];
@@ -124,7 +125,7 @@ export interface ChatStreamSnapshot {
 /** web#301: one chat turn as the server answered it. `kept` (the stream's 'detach' event) means the server runs the turn to
  *  its end and saves its reply itself, so this page never saves that reply. `stopping` is a kept turn's Stop on its way:
  *  the fetch is aborted only after it. */
-interface Run { kept: boolean; stopping: Promise<void> | null; keptSince: number | null; /** noevia-rs#1034: the turn's name, whether its request has gone out and whether any of its answer has arrived. */ turnId: string; sent: boolean; answered: boolean; /** #3546: true while the SSE loop is still reading post-done events (such as `title`). */ readingStream: boolean }
+interface Run { kept: boolean; stopping: Promise<void> | null; keptSince: number | null; /** noevia-rs#1034: the turn's name, whether its request has gone out and whether any of its answer has arrived. */ turnId: string; sent: boolean; answered: boolean; /** #3546: true while the SSE loop is still reading post-done events (such as `title`). */ readingStream: boolean; /** #4074: chat source sent for this turn, used to detect own sign-in stops. */ source?: string }
 
 interface ChatStreamEntry {
   chatId: string;
@@ -151,6 +152,13 @@ const viewers = new Map<string, number>();
 // #311: chats the server refused to save more of (413). Nothing more is saved or sent in them for the rest of
 // this page's life; the chat view offers a new chat instead. A reload forgets this, and the next save is refused again.
 const tooLong = new Set<string>();
+// Tracks chats where this tab stopped a non-kept / sign-in turn, so an immediate 429 busy refusal can be waited out.
+const ownStops = new Map<string, { at: number; source?: string }>();
+
+/** Clears the recorded own-stop marker for `chatId` (e.g., when the user clicks Stop during a busy wait). */
+export function clearOwnStop(chatId: string): void {
+  ownStops.delete(chatId);
+}
 
 // web#301: chats whose last turn the server kept (noevia-rs#931) and has not been read back from its saved copy yet. Kept in
 // sessionStorage too, so a reload of this tab knows the turn may still be running and waits for the server's save.
@@ -608,8 +616,15 @@ export async function startChatStream(opts: {
   const replyId = uid();
   const controller = new AbortController();
   const runToken = Symbol('chat-stream');
-  const run: Run = { kept: false, stopping: null, keptSince: null, turnId: uid(), sent: false, answered: false, readingStream: false };
-  const initialMessages: Message[] = [...before, userMsg, { id: replyId, role: 'assistant', content: '', at: Date.now(), reasoning: '', toolCalls: [], ...(turn.notice ? { warning: turn.notice } : {}) }];
+  const modelPick = opts.modelChoice;
+  const ownStop = ownStops.get(chatId);
+  const isBusyRetryAttempt = (turn.busyAttempt ?? 0) > 0;
+  const canDeferForBusy = Boolean(turn.busyRetry && !turn.uiAnswer && (isBusyRetryAttempt || canRetryBusyAfterStop(ownStop?.at, Date.now(), modelPick?.source)));
+  const hideUntilAccepted = canDeferForBusy && isBusyRetryAttempt;
+  const run: Run = { kept: false, stopping: null, keptSince: null, turnId: uid(), sent: false, answered: false, readingStream: false, source: modelPick?.source };
+  const initialMessages: Message[] = hideUntilAccepted
+    ? [...before]
+    : [...before, userMsg, { id: replyId, role: 'assistant', content: '', at: Date.now(), reasoning: '', toolCalls: [], ...(turn.notice ? { warning: turn.notice } : {}) }];
   const entry = acquireEntry(chatId, initialMessages, controller, runToken, run, replyId, opts.initialRevision, opts.initialSaveQueue);
   if (!existingEntry && opts.getLatestInitialRevision) {
     const getRev = opts.getLatestInitialRevision;
@@ -621,18 +636,38 @@ export async function startChatStream(opts: {
   }
   markChatStreaming(chatId, true);
   emitEntry(entry);
+  if (canDeferForBusy) turn.onBusyDeferred?.();
   // A card answer is saved once the server has taken it (its first event): the server checks the answer against the saved chat (B6),
-  // and a refused answer must leave no turn behind.
-  let accepted = !turn.uiAnswer;
+  // and a refused answer must leave no turn behind. Likewise a post-stop sign-in busy-retry turn waits until accepted so a 429 busy
+  // never writes a duplicate user message to server history.
+  let accepted = !turn.uiAnswer && !canDeferForBusy;
+  let sawAnyOutput = false;
+  let upserted = false;
+  const ensureShown = () => {
+    if (!entry.messages.some((m) => m.id === userMsg.id)) {
+      entry.messages = [...before, userMsg, { id: replyId, role: 'assistant', content: '', at: Date.now(), reasoning: '', toolCalls: [], ...(turn.notice ? { warning: turn.notice } : {}) }];
+    }
+  };
+  const doUpsert = () => {
+    if (upserted) return;
+    upserted = true;
+    return opts.upsertChat(home, chatId, (meta) => meta
+      ? (() => {
+        const nextTitle = titleAfterSend(meta.title, prior, opts.base, text, getGeneratedTitle(chatId), home !== null);
+        if (nextTitle !== meta.title) clearGeneratedTitle(chatId);
+        return { ...meta, ...(modelPick ? metaFields(modelPick, meta) : {}), title: nextTitle, preview: text.slice(0, 200), updatedAt: sentAt };
+      })()
+      : { id: chatId, title: deriveChatTitle(text), preview: text.slice(0, 200), updatedAt: sentAt, createdAt: sentAt, ...(modelPick ? metaFields(modelPick, undefined) : {}) }).catch(() => undefined);
+  };
   if (accepted) persistEntry(entry, [...before, userMsg]);
   // noevia-rs#1034: the server keeps a turn whose page goes before any answer, so the reloaded page is told at once to wait
   // for it. Not a card answer: its message is not saved until the server takes it.
   if (accepted) writeKeptTurn(chatId, { message: text, partial: '', finished: false, ended: false, since: Date.now(), turn: run.turnId, unanswered: true });
   let refused: StreamOutcome['refused'];
+  let busyRetry = false;
   const isCurrentRun = (): boolean => entries.get(chatId) === entry && entry.runToken === runToken;
   const sentAt = Date.now();
   // #223: the chat's own model choice, read now so a pick made while an earlier turn streams applies from this turn.
-  const modelPick = opts.modelChoice;
   const startedAt = Date.now();
   let acc = '';
   let reasoning = '';
@@ -640,6 +675,23 @@ export async function startChatStream(opts: {
   const tools: ToolCallView[] = [];
   const log = createStepLog();
   const stepped = () => ({ steps: log.marks(tools) });
+  const markAccepted = () => {
+    if (accepted) return;
+    accepted = true;
+    ownStops.delete(chatId);
+    ensureShown();
+    if (turn.uiAnswer) {
+      entry.messages = entry.messages.map((m) => (m.id === userMsg.id ? { ...m, uiAnswerPending: undefined } : m));
+      emitEntry(entry);
+      persistEntry(entry, entry.messages.filter((m) => m.id !== replyId));
+    } else {
+      emitEntry(entry);
+      persistEntry(entry, [...before, userMsg]);
+      writeKeptTurn(chatId, { message: text, partial: '', finished: false, ended: false, since: Date.now(), turn: run.turnId, unanswered: true });
+      void doUpsert();
+    }
+    turn.onAccepted?.();
+  };
   const settle = () => {
     if (settled || !isCurrentRun()) return;
     settled = true;
@@ -661,13 +713,7 @@ export async function startChatStream(opts: {
     else maybeDropEntry(chatId, entry);
   };
   try {
-    await opts.upsertChat(home, chatId, (meta) => meta
-      ? (() => {
-        const nextTitle = titleAfterSend(meta.title, prior, opts.base, text, getGeneratedTitle(chatId), home !== null);
-        if (nextTitle !== meta.title) clearGeneratedTitle(chatId);
-        return { ...meta, ...(modelPick ? metaFields(modelPick, meta) : {}), title: nextTitle, preview: text.slice(0, 200), updatedAt: sentAt };
-      })()
-      : { id: chatId, title: deriveChatTitle(text), preview: text.slice(0, 200), updatedAt: sentAt, createdAt: sentAt, ...(modelPick ? metaFields(modelPick, undefined) : {}) }).catch(() => undefined);
+    if (!canDeferForBusy) await doUpsert();
     if (!isCurrentRun()) return { started: true };
     if (controller.signal.aborted) throw Object.assign(new Error('aborted'), { name: 'AbortError' });
 
@@ -691,11 +737,11 @@ export async function startChatStream(opts: {
         run.answered = true;
         if (ev.type !== 'detach') dropUnanswered(chatId, run.turnId);
       }
-      if (!accepted) {
-        accepted = true;
-        entry.messages = entry.messages.map((m) => (m.id === userMsg.id ? { ...m, uiAnswerPending: undefined } : m));
-        emitEntry(entry);
-        persistEntry(entry, entry.messages.filter((m) => m.id !== replyId));
+      if (!accepted && (turn.uiAnswer || (ev.type !== 'detach' && ev.type !== 'error'))) {
+        markAccepted();
+      }
+      if (ev.type === 'delta' || ev.type === 'reasoning' || ev.type === 'tool' || ev.type === 'tool_result' || ev.type === 'ui') {
+        sawAnyOutput = true;
       }
       if (ev.type === 'detach') {
         run.kept = ev.kept === true;
@@ -824,7 +870,21 @@ export async function startChatStream(opts: {
     // No end mark here: streamChat throws when a stream closes without `done` or `error` (a proxy timeout looks the same as a real
     // end), so that lands in `catch` and keeps the long wait; the loop ends normally only after a `done`, which already marked it.
   } catch (err) {
-    if (!settled && isCurrentRun() && !accepted && !pageUnloading && !controller.signal.aborted) {
+    if (!settled && isCurrentRun() && !accepted && !sawAnyOutput && canDeferForBusy && !pageUnloading && !controller.signal.aborted && isSignInBusyError(err)) {
+      const msg = err instanceof Error ? err.message : '';
+      busyRetry = true;
+      refused = { code: 'busy', message: msg };
+      settled = true;
+      entry.streaming = false;
+      if (entry.controller === controller) entry.controller = null;
+      if (entry.streamingReplyId === replyId) entry.streamingReplyId = null;
+      markChatStreaming(chatId, false);
+      dropUnanswered(chatId, run.turnId);
+      entry.messages = before;
+      emitEntry(entry);
+      maybeDropEntry(chatId, entry);
+      turn.onBusyRetry?.(msg);
+    } else if (!settled && isCurrentRun() && !accepted && !pageUnloading && !controller.signal.aborted && turn.uiAnswer) {
       // A card answer the server refused (409, 400, 403) or that never reached it: the turn is taken back out, nothing was saved.
       const code = (err as { code?: unknown } | null)?.code;
       // #342: with no refusal code the connection may have dropped after the server took the answer: read the saved chat first,
@@ -857,6 +917,12 @@ export async function startChatStream(opts: {
         // The stored sender stays the language-neutral token; the sender line words it when drawn (senderLabelText).
         patchEntryReply(entry, replyId, (m) => (m.content ? { ...m, stopped: true } : { ...m, stopped: true, senderLabel: STOPPED_SENDER }));
       } else {
+        if (canDeferForBusy && !accepted) {
+          ownStops.delete(chatId);
+          ensureShown();
+          void doUpsert();
+          turn.onFailed?.();
+        }
         // #3505: the 409 `auto_roles_stale` (every Automatic role names a model that is gone) is worded here, in the interface language, with a way to the roles.
         const stale = staleRolesOf(err);
         patchEntryReply(entry, replyId, (m) => (stale ? failedReply(m, staleRolesSentence(stale.missing), 'auto-roles') : failedReply(m, failureCopy(err, sharedT, Boolean(m.content.trim())), isChatModelRefusal(err) && modelPick ? 'chat-model' : undefined)));
@@ -868,7 +934,7 @@ export async function startChatStream(opts: {
     settle();
     maybeDropEntry(chatId, entry);
   }
-  return { started: true, ...(refused ? { refused } : {}) };
+  return { started: true, ...(busyRetry ? { busyRetry: true } : {}), ...(refused ? { refused } : {}) };
 }
 
 /** #342: the saved chat, when it already holds the user turn answering card `uiId`; null when it does not or cannot be read. */
@@ -924,6 +990,9 @@ function stopChatStreamInternal(chatId: string): Promise<Stopped> {
     });
   }
   emitEntry(entry);
+  if (run && (!run.kept || isSignInSource(run.source))) {
+    ownStops.set(chatId, { at: Date.now(), source: run.source });
+  }
   if (run?.kept) {
     // web#301: aborting no longer ends a kept turn. Stop is asked for first, and the server saves the reply so far.
     // Once the server has answered the Stop, the turn has ended: the short wait applies (it may have saved nothing). A Stop that
@@ -1051,6 +1120,7 @@ export async function startTaskTurn(opts: {
 /** Cancel and remove a single chat's stream/entry (used when a chat is deleted mid-stream). */
 export function cancelChatStream(chatId: string): void {
   tooLong.delete(chatId);
+  ownStops.delete(chatId);
   // noevia-rs#1034: a deleted chat's turn that has not answered yet is stopped, not left to run.
   const waiting = keptTurnOf(chatId);
   if (waiting?.unanswered && waiting.turn) void stopChatTurn(chatId, waiting.turn).catch(() => undefined);
@@ -1083,6 +1153,7 @@ export function clearChatStreams(): void {
   entries.clear();
   snapshots.clear();
   tooLong.clear();
+  ownStops.clear();
   forgetServerCopies();
   autoTitles.clear();
   safeSession.remove(AUTO_TITLES_KEY);

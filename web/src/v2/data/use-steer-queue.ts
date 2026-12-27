@@ -2,7 +2,8 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from '
 import { useT } from '../i18n';
 import '../i18n/chat';
 import { safeSession } from '../../shared/safe-storage';
-import type { SteerStop } from './chat-streams';
+import { clearOwnStop, type SteerStop } from './chat-streams';
+import { nextBusyDelayMs } from '../lib/signin-busy-retry';
 import { QUEUE_STORE_PREFIX, registerQueueClearer } from './streaming-state';
 import {
   clearSessionQueue,
@@ -27,6 +28,7 @@ const MAX_STORED_QUEUE_CHARS = 200_000;
 export interface ChatQueueRecord {
   items: SessionQueueItem[];
   paused: boolean;
+  busyWaiting: boolean;
   inFlightCount: number;
   draining: boolean;
   editing: boolean;
@@ -39,6 +41,7 @@ export interface ChatQueueRecord {
 const EMPTY_RECORD: ChatQueueRecord = Object.freeze({
   items: [],
   paused: false,
+  busyWaiting: false,
   inFlightCount: 0,
   draining: false,
   editing: false,
@@ -48,12 +51,35 @@ const EMPTY_RECORD: ChatQueueRecord = Object.freeze({
   error: null,
 });
 
+interface BusyWaitMeta {
+  seq: number;
+  startedAt: number;
+  attempt: number;
+  itemId: string | null;
+  kind: 'steer' | 'promote' | 'drain';
+  inFlight: boolean;
+}
+
 // Per-chat store keyed by scope (`chat:<chatId>` for /api/chat or `hermes:<sessionId>` for Hermes sessions)
 // so queue items, busy counters, paused state, and pending auto-drain never leak or stick across chat switches.
 const records = new Map<string, ChatQueueRecord>();
 const prevStreamingByScope = new Map<string, boolean>();
 const scopeListeners = new Map<string, Set<() => void>>();
+const busyWaitTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const busyWaitMeta = new Map<string, BusyWaitMeta>();
+let busyWaitSeq = 0;
 let localSeq = 0;
+
+function cancelBusyWait(key: string): boolean {
+  const timer = busyWaitTimers.get(key);
+  if (timer !== undefined) {
+    clearTimeout(timer);
+    busyWaitTimers.delete(key);
+  }
+  return busyWaitMeta.delete(key);
+}
+
+const chatIdOfScope = (key: string): string | null => (key.startsWith('chat:') ? key.slice('chat:'.length) : null);
 
 function emitScope(key: string): void {
   const subs = scopeListeners.get(key);
@@ -159,7 +185,10 @@ function reindexItems(list: SessionQueueItem[]): SessionQueueItem[] {
 }
 
 function forgetRecords(): Set<string> {
-  const keys = new Set([...records.keys(), ...scopeListeners.keys()]);
+  const keys = new Set([...records.keys(), ...scopeListeners.keys(), ...busyWaitMeta.keys()]);
+  for (const timer of busyWaitTimers.values()) clearTimeout(timer);
+  busyWaitTimers.clear();
+  busyWaitMeta.clear();
   records.clear();
   prevStreamingByScope.clear();
   localSeq = 0;
@@ -208,10 +237,20 @@ function isAbortError(err: unknown): boolean {
   return Boolean(err && typeof err === 'object' && 'name' in err && (err as { name?: unknown }).name === 'AbortError');
 }
 
+export interface QueueSendHooks {
+  busyRetry?: boolean;
+  busyAttempt?: number;
+  onBusyDeferred?: () => void;
+  onAccepted?: () => void;
+  onBusyRetry?: (message: string) => void;
+  onFailed?: () => void;
+}
+
 export interface SteerQueueController {
   active: boolean;
   items: SessionQueueItem[];
   paused: boolean;
+  busyWaiting: boolean;
   busy: boolean;
   editing: boolean;
   status: string | null;
@@ -246,7 +285,7 @@ export function useSteerQueue({
   loading?: boolean;
   canAutoDrain: boolean;
   turnKey?: string;
-  onSendPrompt: (text: string) => boolean;
+  onSendPrompt: (text: string, hooks?: QueueSendHooks) => boolean;
   onStopForSteer: () => Promise<SteerStop>;
   hermesSessionId?: string | null;
   hermesSteerCapable?: boolean;
@@ -336,8 +375,10 @@ export function useSteerQueue({
         error: null,
       }));
     } else if (!streaming && prev) {
+      // A post-stop busy retry toggling streaming true -> false handles its own retry/pause state.
+      if (busyWaitMeta.get(scopeKey)?.inFlight) return;
       patchRecord(scopeKey, (cur) => {
-        const shouldPause = !latestRef.current.canAutoDrain && cur.items.length > 0 && !cur.paused;
+        const shouldPause = !latestRef.current.canAutoDrain && cur.items.length > 0 && !cur.paused && !cur.busyWaiting;
         const nextStatus = noteAfter(cur);
         if (!shouldPause && nextStatus === cur.status) return cur;
         return {
@@ -353,8 +394,14 @@ export function useSteerQueue({
 
   const pauseDrain = useCallback(() => {
     if (!active || !scopeKey) return;
+    const hadWait = cancelBusyWait(scopeKey);
+    if (hadWait) {
+      const cid = chatIdOfScope(scopeKey);
+      if (cid) clearOwnStop(cid);
+    }
     patchRecord(scopeKey, (cur) => ({
       ...cur,
+      busyWaiting: false,
       // Nothing queued, nothing to hold: a pause left on an empty queue would silently hold the next one.
       paused: cur.items.length > 0 || cur.inFlightCount > 0,
       armedForDrain: false,
@@ -364,8 +411,193 @@ export function useSteerQueue({
 
   const setEditing = useCallback((editing: boolean) => {
     if (!active || !scopeKey) return;
+    if (editing && cancelBusyWait(scopeKey)) {
+      patchRecord(scopeKey, (cur) => ({
+        ...cur,
+        editing,
+        busyWaiting: false,
+        paused: cur.items.length > 0,
+        armedForDrain: false,
+        ...(cur.items.length > 0 ? { status: t('chat.queue.pausedNotice') } : {}),
+      }));
+      return;
+    }
     patchRecord(scopeKey, (cur) => (cur.editing === editing ? cur : { ...cur, editing }));
-  }, [active, scopeKey]);
+  }, [active, scopeKey, t]);
+
+  const sendWithBusyRetry = useCallback((
+    key: string,
+    kind: BusyWaitMeta['kind'],
+    text: string,
+    existingItemId: string | null,
+    successStatus: string,
+    turnKeyAtStart: string | null,
+  ): { started: boolean; deferred: boolean } => {
+    cancelBusyWait(key);
+    const seq = ++busyWaitSeq;
+    let deferred = false;
+    let itemId = existingItemId;
+    const meta: BusyWaitMeta = { seq, startedAt: 0, attempt: 0, itemId, kind, inFlight: true };
+
+    const pauseHere = (status: string | null) => {
+      cancelBusyWait(key);
+      const cid = chatIdOfScope(key);
+      if (cid) clearOwnStop(cid);
+      patchRecord(key, (cur) => ({
+        ...cur,
+        busyWaiting: false,
+        paused: cur.items.length > 0,
+        armedForDrain: false,
+        error: null,
+        status: cur.items.length > 0 ? status : null,
+      }));
+    };
+
+    const ensureItemAtHead = (cur: ChatQueueRecord): { items: SessionQueueItem[]; id: string } => {
+      if (itemId) {
+        const existing = cur.items.find((x) => x.id === itemId);
+        if (existing) {
+          const rest = cur.items.filter((x) => x.id !== itemId);
+          return { items: reindexItems([existing, ...rest]), id: itemId };
+        }
+      }
+      const now = Date.now();
+      const created: SessionQueueItem = {
+        id: nextLocalQueueId(),
+        text,
+        position: 0,
+        created_at_ms: now,
+        updated_at_ms: now,
+      };
+      itemId = created.id;
+      meta.itemId = created.id;
+      return { items: reindexItems([created, ...cur.items]), id: created.id };
+    };
+
+    const makeHooks = (attempt: number): QueueSendHooks => ({
+      busyRetry: true,
+      busyAttempt: attempt,
+      onBusyDeferred: () => {
+        deferred = true;
+        busyWaitMeta.set(key, meta);
+      },
+      onAccepted: () => {
+        if (busyWaitMeta.get(key)?.seq !== seq) return;
+        cancelBusyWait(key);
+        patchRecord(key, (cur) => {
+          const remaining = itemId ? reindexItems(cur.items.filter((x) => x.id !== itemId)) : cur.items;
+          return {
+            ...cur,
+            items: remaining,
+            busyWaiting: false,
+            paused: false,
+            drainedForTurnKey: turnKeyAtStart,
+            armedForDrain: kind === 'drain' ? remaining.length > 0 : true,
+            error: null,
+            status: successStatus,
+          };
+        });
+      },
+      onFailed: () => {
+        if (busyWaitMeta.get(key)?.seq !== seq) return;
+        cancelBusyWait(key);
+        patchRecord(key, (cur) => {
+          const remaining = itemId ? reindexItems(cur.items.filter((x) => x.id !== itemId)) : cur.items;
+          return {
+            ...cur,
+            items: remaining,
+            busyWaiting: false,
+            paused: remaining.length > 0,
+            armedForDrain: false,
+            status: null,
+          };
+        });
+      },
+      onBusyRetry: () => {
+        if (busyWaitMeta.get(key)?.seq !== seq) return;
+        const now = Date.now();
+        if (!meta.startedAt) meta.startedAt = now;
+        meta.inFlight = false;
+        const delay = nextBusyDelayMs(attempt, now - meta.startedAt);
+        // Never keep retrying silently if the user navigated away from this chat.
+        if (latestRef.current.scopeKey !== key) {
+          patchRecord(key, (cur) => {
+            const ensured = ensureItemAtHead(cur);
+            return {
+              ...cur,
+              items: ensured.items,
+              busyWaiting: false,
+              paused: true,
+              armedForDrain: false,
+              error: null,
+              status: t('chat.queue.busyPaused'),
+            };
+          });
+          cancelBusyWait(key);
+          return;
+        }
+        if (delay === null) {
+          patchRecord(key, (cur) => {
+            const ensured = ensureItemAtHead(cur);
+            return {
+              ...cur,
+              items: ensured.items,
+              busyWaiting: false,
+              paused: true,
+              armedForDrain: false,
+              error: null,
+              status: t('chat.queue.busyPaused'),
+            };
+          });
+          cancelBusyWait(key);
+          const cid = chatIdOfScope(key);
+          if (cid) clearOwnStop(cid);
+          return;
+        }
+        meta.attempt = attempt + 1;
+        patchRecord(key, (cur) => {
+          const ensured = ensureItemAtHead(cur);
+          return {
+            ...cur,
+            items: ensured.items,
+            busyWaiting: true,
+            paused: false,
+            armedForDrain: true,
+            error: null,
+            status: t('chat.queue.waitingBusy'),
+          };
+        });
+        const timer = setTimeout(() => {
+          const curMeta = busyWaitMeta.get(key);
+          if (!curMeta || curMeta.seq !== seq) return;
+          busyWaitTimers.delete(key);
+          const cur = getRecord(key);
+          if (
+            cur.paused
+            || cur.editing
+            || cur.items.length === 0
+            || latestRef.current.scopeKey !== key
+            || (curMeta.itemId && cur.items[0]?.id !== curMeta.itemId)
+          ) {
+            pauseHere(t('chat.queue.pausedNotice'));
+            return;
+          }
+          const head = cur.items[0];
+          curMeta.inFlight = true;
+          const started = latestRef.current.onSendPrompt(head.text, makeHooks(curMeta.attempt));
+          if (!started) {
+            curMeta.inFlight = false;
+            pauseHere(t('chat.queue.pausedNotice'));
+          }
+        }, delay);
+        busyWaitTimers.set(key, timer);
+      },
+    });
+
+    const started = latestRef.current.onSendPrompt(text, makeHooks(0));
+    if (!started && deferred) cancelBusyWait(key);
+    return { started, deferred };
+  }, [t]);
 
   const enqueue = useCallback(async (raw: string): Promise<boolean> => {
     const text = raw.trim();
@@ -433,10 +665,23 @@ export function useSteerQueue({
           }
         }
         // Another chat was opened during the stop: nothing is sent, and this chat says so when it is opened again.
-        if (latestRef.current.scopeKey !== key || !latestRef.current.onSendPrompt(text)) {
+        if (latestRef.current.scopeKey !== key) {
           holdQueue(key, t('chat.steer.failedError'));
           return false;
         }
+        const sent = sendWithBusyRetry(
+          key,
+          'steer',
+          text,
+          null,
+          t(wasStreaming ? 'chat.steer.stoppedStatus' : 'chat.steer.startedStatus'),
+          null,
+        );
+        if (!sent.started) {
+          holdQueue(key, t('chat.steer.failedError'));
+          return false;
+        }
+        if (sent.deferred) return true;
         patchRecord(key, (cur) => ({
           ...cur,
           drainedForTurnKey: null,
@@ -520,13 +765,19 @@ export function useSteerQueue({
     if (idx < 0 || targetIdx < 0 || targetIdx >= current.length) return false;
 
     if (!latestRef.current.useHermes) {
+      const waitMovedHead = (idx === 0 || targetIdx === 0) && cancelBusyWait(key);
       patchRecord(key, (cur) => {
         const list = [...cur.items];
         const curIdx = list.findIndex((x) => x.id === itemId);
         const curTarget = curIdx + delta;
         if (curIdx < 0 || curTarget < 0 || curTarget >= list.length) return cur;
         [list[curIdx], list[curTarget]] = [list[curTarget], list[curIdx]];
-        return { ...cur, items: reindexItems(list), error: null };
+        return {
+          ...cur,
+          items: reindexItems(list),
+          ...(waitMovedHead ? { busyWaiting: false, paused: true, armedForDrain: false, status: t('chat.queue.pausedNotice') } : {}),
+          error: null,
+        };
       });
       return true;
     }
@@ -568,10 +819,23 @@ export function useSteerQueue({
           }
         }
         const freshTarget = getRecord(key).items.find((x) => x.id === itemId) ?? target;
-        if (latestRef.current.scopeKey !== key || !latestRef.current.onSendPrompt(freshTarget.text)) {
+        if (latestRef.current.scopeKey !== key) {
           holdQueue(key, t('chat.queue.actionFailedError'));
           return false;
         }
+        const sent = sendWithBusyRetry(
+          key,
+          'promote',
+          freshTarget.text,
+          itemId,
+          t(wasStreaming ? 'chat.steer.stoppedStatus' : 'chat.steer.startedStatus'),
+          null,
+        );
+        if (!sent.started) {
+          holdQueue(key, t('chat.queue.actionFailedError'));
+          return false;
+        }
+        if (sent.deferred) return true;
         patchRecord(key, (cur) => {
           const remaining = reindexItems(cur.items.filter((x) => x.id !== itemId));
           return {
@@ -620,13 +884,27 @@ export function useSteerQueue({
     if (!active || !scopeKey) return false;
     const key = scopeKey;
     if (!latestRef.current.useHermes) {
+      const removedWaitingHead = busyWaitMeta.get(key)?.itemId === itemId && cancelBusyWait(key);
+      if (removedWaitingHead) {
+        const cid = chatIdOfScope(key);
+        if (cid) clearOwnStop(cid);
+      }
       patchRecord(key, (cur) => {
         const remaining = reindexItems(cur.items.filter((x) => x.id !== itemId));
         return {
           ...cur,
           items: remaining,
-          status: noteAfter(cur, remaining),
-          ...(remaining.length === 0 ? { paused: false, armedForDrain: false } : {}),
+          ...(removedWaitingHead
+            ? {
+              busyWaiting: false,
+              paused: remaining.length > 0,
+              armedForDrain: false,
+              status: remaining.length > 0 ? t('chat.queue.pausedNotice') : null,
+            }
+            : {
+              status: noteAfter(cur, remaining),
+              ...(remaining.length === 0 ? { paused: false, armedForDrain: false } : {}),
+            }),
           error: null,
         };
       });
@@ -672,9 +950,13 @@ export function useSteerQueue({
     if (!active || !scopeKey) return false;
     const key = scopeKey;
     if (!latestRef.current.useHermes) {
+      cancelBusyWait(key);
+      const cid = chatIdOfScope(key);
+      if (cid) clearOwnStop(cid);
       patchRecord(key, (cur) => ({
         ...cur,
         items: [],
+        busyWaiting: false,
         paused: false,
         armedForDrain: false,
         status: null,
@@ -716,8 +998,15 @@ export function useSteerQueue({
       try {
         const head = getRecord(key).items[0];
         if (!head) return false;
-        const started = latestRef.current.onSendPrompt(head.text);
-        if (!started) {
+        const sent = sendWithBusyRetry(
+          key,
+          'drain',
+          head.text,
+          head.id,
+          t('chat.queue.drainedStatus'),
+          turnKeyAtStart,
+        );
+        if (!sent.started) {
           patchRecord(key, (cur) => ({
             ...cur,
             paused: true,
@@ -727,6 +1016,7 @@ export function useSteerQueue({
           }));
           return false;
         }
+        if (sent.deferred) return true;
         patchRecord(key, (cur) => {
           const remaining = reindexItems(cur.items.filter((x) => x.id !== head.id));
           return {
@@ -798,6 +1088,7 @@ export function useSteerQueue({
     if (!active || !scopeKey || settledKey !== scopeKey || loading || streaming || !canAutoDrain) return;
     if (
       record.paused
+      || record.busyWaiting
       || record.editing
       || record.inFlightCount > 0
       || record.draining
@@ -814,6 +1105,7 @@ export function useSteerQueue({
     drainNext,
     loading,
     record.armedForDrain,
+    record.busyWaiting,
     record.drainedForTurnKey,
     record.draining,
     record.editing,
@@ -831,6 +1123,7 @@ export function useSteerQueue({
       active: false,
       items: [],
       paused: false,
+      busyWaiting: false,
       busy: false,
       editing: false,
       status: null,
@@ -852,6 +1145,7 @@ export function useSteerQueue({
     active: true,
     items: record.items,
     paused: record.paused,
+    busyWaiting: record.busyWaiting,
     busy: record.inFlightCount > 0,
     editing: record.editing,
     status: record.status,

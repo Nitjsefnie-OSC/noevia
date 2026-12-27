@@ -8,7 +8,7 @@ import { cn } from '../lib/utils';
 import { staggerStyle } from '../lib/motion';
 import { Composer } from '../components/Composer';
 import { QueueStrip } from '../components/QueueStrip';
-import { useSteerQueue } from '../data/use-steer-queue';
+import { useSteerQueue, type QueueSendHooks } from '../data/use-steer-queue';
 import { isChatStreaming } from '../data/chat-streams';
 import { AttachmentChips } from '../components/AttachmentChips';
 import { ContextMeter } from '../components/ContextMeter';
@@ -669,7 +669,7 @@ function ChatScreen() {
   const empty = messages.length === 0 && !chat.loading && !chat.historyFailed;
   const composerTextareaRef = useRef<HTMLTextAreaElement>(null);
   const focusComposer = useCallback(() => { composerTextareaRef.current?.focus(); }, []);
-  const queueSendRef = useRef<(text: string) => boolean>(() => false);
+  const queueSendRef = useRef<(text: string, hooks?: QueueSendHooks) => boolean>(() => false);
   const steerQueueOn = useFeature('steerQueue').on;
   const lastReply = messages[messages.length - 1];
   const hasOpenUiCard = Boolean(chat.genUi && lastReply?.ui?.v === 1 && lastReply.ui.spec !== undefined && !lastReply.uiAnswered && !lastReply.uiClosed);
@@ -682,7 +682,7 @@ function ChatScreen() {
     loading: chat.loading,
     canAutoDrain,
     turnKey: steerTurnKey,
-    onSendPrompt: useCallback((text: string) => queueSendRef.current(text), []),
+    onSendPrompt: useCallback((text: string, hooks?: QueueSendHooks) => queueSendRef.current(text, hooks), []),
     onStopForSteer: chat.stopForSteer,
   });
   const steerQueueActive = steerQueue.active;
@@ -863,20 +863,22 @@ function ChatScreen() {
     return () => window.removeEventListener('resize', onResize);
   }, []);
 
-  const send = (text: string, turn?: { files: string[]; turnImageIds: string[] }) => {
+  const send = (text: string, turn?: { files: string[]; turnImageIds: string[] }, hooks?: QueueSendHooks) => {
+    // A manual send during a post-stop busy wait pauses the waiting item first so queue order stays intact.
+    if (!hooks && steerQueueActive && steerQueue.busyWaiting) steerQueue.pauseDrain();
     // A new chat gets its address now, without a remount, so its reply keeps streaming.
     if (!sub) window.history.replaceState(window.history.state, '', `#/chat/${chatId}`);
     stick.current = true;
     away.current = false;
     // C17: a new chat's first message also asks for a suggested project and tags; it never delays the reply.
     if (messages.length === 0) void frame.suggest(chatId, text, project?.id ?? started?.projectId ?? null);
-    void chat.send(text, undefined, { ...turn, ...(skillPin ? { skill: skillPin as SkillPin } : {}) });
+    void chat.send(text, undefined, { ...turn, ...(skillPin ? { skill: skillPin as SkillPin } : {}), ...(hooks ?? {}) });
     setSkillPin('');
   };
   // The queue's own sends go through send() too, and are told whether a turn actually began (so nothing leaves the queue unsent).
-  queueSendRef.current = (text: string) => {
+  queueSendRef.current = (text: string, hooks?: QueueSendHooks) => {
     if (isChatStreaming(chatId) || chat.historyFailed || chat.tooLong) return false;
-    send(text);
+    send(text, undefined, hooks);
     return isChatStreaming(chatId);
   };
 
@@ -1064,7 +1066,7 @@ function ChatScreen() {
             {healthBanner && <div className="mb-2">{healthBanner}</div>}
             {earlier && accountName && <AccountEarlier earlier={earlier} name={accountName} onNewChat={newChatWithAccount} />}
             <div inert={chat.historyFailed || chat.tooLong} className={chat.historyFailed || chat.tooLong ? 'opacity-50' : undefined}>
-              <ContextMeter state={context} /><Composer onSend={send} streaming={chat.streaming} onStop={chat.stop} textareaRef={composerTextareaRef} onBeforeStop={steerQueueActive ? steerQueue.pauseDrain : undefined} onQueue={steerQueueActive ? steerQueue.enqueue : undefined} onSteer={steerQueueActive ? steerQueue.steer : undefined} steerQueueBusy={steerQueueActive ? steerQueue.busy : false} aboveBox={steerQueueActive ? <QueueStrip enabled={steerQueueActive} chatKey={chatId} items={steerQueue.items} paused={steerQueue.paused} streaming={chat.streaming} busy={steerQueue.busy} status={steerQueue.status} error={steerQueue.error} onEditingChange={steerQueue.setEditing} onFocusComposer={focusComposer} onEdit={steerQueue.editItem} onMove={steerQueue.moveItem} onPromote={steerQueue.promoteItem} onRemove={steerQueue.removeItem} onClear={steerQueue.clearAll} onDrainNext={steerQueue.drainNext} /> : undefined} busy={context.busy} project={project} chatModel={chatModelProp} attachments={attachments} draftKey={draftKey} toolsChat={{ chatId, home: chatHome }} skillPin={{ options: skillOptions, value: skillPin, onChange: setSkillPin }} />
+              <ContextMeter state={context} /><Composer onSend={send} streaming={chat.streaming} onStop={chat.stop} textareaRef={composerTextareaRef} onBeforeStop={steerQueueActive ? steerQueue.pauseDrain : undefined} onQueue={steerQueueActive ? steerQueue.enqueue : undefined} onSteer={steerQueueActive ? steerQueue.steer : undefined} steerQueueBusy={steerQueueActive ? steerQueue.busy : false} aboveBox={steerQueueActive ? <QueueStrip enabled={steerQueueActive} chatKey={chatId} items={steerQueue.items} paused={steerQueue.paused} busyWaiting={steerQueue.busyWaiting} streaming={chat.streaming} busy={steerQueue.busy} status={steerQueue.status} error={steerQueue.error} onEditingChange={steerQueue.setEditing} onFocusComposer={focusComposer} onStopWaiting={steerQueue.pauseDrain} onEdit={steerQueue.editItem} onMove={steerQueue.moveItem} onPromote={steerQueue.promoteItem} onRemove={steerQueue.removeItem} onClear={steerQueue.clearAll} onDrainNext={steerQueue.drainNext} /> : undefined} busy={context.busy} project={project} chatModel={chatModelProp} attachments={attachments} draftKey={draftKey} toolsChat={{ chatId, home: chatHome }} skillPin={{ options: skillOptions, value: skillPin, onChange: setSkillPin }} />
             </div>
           </div>
           </div>
