@@ -1016,3 +1016,69 @@ test('round 2: when GET sections (unregistered) fails once, says it could not be
     assert.deepEqual(setups, ['Retry-Check-Q4_K_M']);
   });
 });
+
+// Round 3: the shared function itself, update by update. `sections` answers GET sections; `steps.update(jobs)` is one reading of the download list by one watcher.
+async function reconciling(sections, fn, installed = []) {
+  const setups = [], notices = []; let asked = 0;
+  await withDom(server, { role: 'admin', hash: '#/chat', handler: (rel, method, body) => {
+    if (method === 'GET' && /^\/api\/model-manager\/sections(\?|$)/.test(rel)) { asked += 1; return sections(asked); }
+    if (rel === '/api/models/installed') return installed;
+    return makeFixture({ jobs: [], onSafeDefaults: (n) => setups.push(n) })(rel, method, body);
+  } }, async (d) => {
+    const m = await d.ssr('/src/v2/data/download-setup.ts'), watcher = m.createDownloadWatcher();
+    const update = (jobs, who = watcher) => m.reconcileDownloads(jobs, who, { onNotice: (n) => notices.push(n), onChanged: () => {} });
+    await fn({ d, m, update, setups, notices, asked: () => asked, says: () => notices.map((n) => `${n.name} ${n.key.split('.').at(-1)}`) });
+  });
+}
+const job = (id, name, status, x = {}) => ({ id, repo: 'pub/x', filename: `${name}.gguf`, status, error: null, pct: 0, speedH: '', etaH: '', bytes: 4e9, done: 0, ...x });
+const held = () => { let open; const wait = new Promise((r) => { open = r; }); return { wait, open }; };
+
+test('round 3: a file that finishes while the list is being read for another one gets a reading of its own', async () => {
+  const slow = held();
+  await reconciling((n) => (n === 1 ? slow.wait.then(() => ({ unregistered: ['Alpha-Q4'] })) : { unregistered: ['Alpha-Q4', 'Beta-Q4'] }), async (t) => {
+    t.update([job('a', 'Alpha-Q4', 'downloading'), job('b', 'Beta-Q4', 'downloading')]);
+    t.update([job('a', 'Alpha-Q4', 'done'), job('b', 'Beta-Q4', 'downloading')]); await t.d.settle(20);
+    t.update([job('a', 'Alpha-Q4', 'done'), job('b', 'Beta-Q4', 'done')]); await t.d.settle(20); slow.open();
+    await t.d.waitFor(() => t.setups.length === 2); await t.d.settle(50); assert.deepEqual([...t.setups].sort(), ['Alpha-Q4', 'Beta-Q4']); assert.equal(t.asked(), 2);
+  });
+  await reconciling(() => ({ unregistered: [] }), async (t) => { t.update(['A', 'B', 'C', 'D'].map((n) => job(n, `${n}-Q4`, 'done'))); await t.d.settle(50); assert.equal(t.asked(), 1, 'what was finished already is one question'); });
+});
+
+test('round 3: the list cannot be read for long: asked again ever later, said once, and set up in the end', async () => {
+  let down = true; const realNow = Date.now; let ahead = 0;
+  await reconciling(() => (down ? json({ error: 'x' }, 503) : { unregistered: ['Gamma-Q4'] }), async (t) => {
+    const list = (pct) => [job('g', 'Gamma-Q4', 'done'), job('big', 'Big-Q4', 'downloading', { pct })];
+    t.update([job('g', 'Gamma-Q4', 'downloading'), job('big', 'Big-Q4', 'downloading')]);
+    try {
+      Date.now = () => realNow() + ahead;
+      for (let i = 1; i <= 8; i += 1) { t.update(list(i)); await t.d.settle(20); }
+      assert.equal(t.asked(), 2, 'at once with the next update, then not every two seconds'); assert.deepEqual(t.says(), ['Gamma-Q4.gguf setUpCheckFailed']);
+      down = false; ahead = 11_000; t.update(list(50)); await t.d.waitFor(() => t.setups.length === 1); await t.d.settle(50);
+      assert.deepEqual(t.says(), ['Gamma-Q4.gguf setUpCheckFailed', 'Gamma-Q4.gguf setUpReady']); t.update(list(60)); await t.d.settle(20); assert.equal(t.asked(), 3);
+    } finally { Date.now = realNow; }
+  });
+});
+
+test('round 3: removed while the list is being read, or while it is set up: nothing more is done or said', async () => {
+  const slow = held();
+  await reconciling(() => slow.wait.then(() => ({ unregistered: ['Gone-Q4'] })), async (t) => {
+    t.update([job('x', 'Gone-Q4', 'downloading')]); t.update([job('x', 'Gone-Q4', 'done')]); await t.d.settle(20);
+    t.m.forgetDownloadSetup('Gone-Q4'); slow.open(); await t.d.settle(80); assert.deepEqual([t.setups, t.says()], [[], []]);
+  });
+  const listing = held();
+  await reconciling(() => ({ unregistered: [] }), async (t) => {
+    t.update([job('y', 'Late-Q4', 'downloading')]); t.update([job('y', 'Late-Q4', 'done')]); await t.d.waitFor(() => t.d.requests.some((r) => r.url === '/api/models/installed'));
+    t.m.forgetDownloadSetup('Late-Q4'); listing.open(); await t.d.settle(80); assert.deepEqual(t.says(), []);
+  }, listing.wait.then(() => [{ name: 'Late-Q4', sizeGB: 4, loaded: false, labels: [], maxContext: null, suggested: false }]));
+});
+
+test('round 3: jobs without any time: the attempt that began last counts, in every later update too', async () => {
+  await reconciling(() => ({ unregistered: ['Parts-Q4'] }), async (t) => {
+    const p = (n) => `Parts-Q4-0000${n}-of-00002`, one = job('p1', p(1), 'done'), old = job('p2-old', p(2), 'done');
+    t.update([one, old, job('p2-new', p(2), 'downloading')]);
+    for (let i = 0; i < 4; i += 1) { t.update([one, old, job('p2-new', p(2), 'error')]); await t.d.settle(20); }
+    assert.deepEqual([t.setups, t.says()], [[], ['Parts-Q4 partsIncomplete']]);
+    t.update([one, old, job('p2-new', p(2), 'error'), job('p2-third', p(2), 'downloading')]); t.update([one, old, job('p2-new', p(2), 'error'), job('p2-third', p(2), 'done')]);
+    await t.d.waitFor(() => t.setups.length === 1); assert.deepEqual(t.setups, ['Parts-Q4']);
+  });
+});

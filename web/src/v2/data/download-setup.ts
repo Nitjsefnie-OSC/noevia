@@ -11,14 +11,20 @@ export interface ReconcileCallbacks {
   onWatchedFailed?: () => void;
 }
 type Outcome = { notice: SetupNotice | null; changed: boolean; watchedFailed: boolean };
-type WinState = { watching: Set<string>; handled: Map<string, { section: string; promise: Promise<Outcome> }>; unregInFlight: Promise<string[]> | null };
+/** One finished attempt. `failed`: how often the server's list couldn't be read for it; `again`: from when it may be asked for once more. */
+interface Entry { section: string; watchedIds: readonly string[]; promise: Promise<Outcome>; failed: number; again: number }
+/** `begun`: in which order this window saw downloads begin, for jobs that carry no time. */
+type WinState = { watching: Set<string>; handled: Map<string, Entry>; begun: Map<string, number> };
+const NOTHING: Outcome = { notice: null, changed: false, watchedFailed: false };
+/** After a list that couldn't be read: at once with the next update, then ever later. The jobs are read every two seconds while anything downloads. */
+const AGAIN_MS = [0, 10_000, 60_000, 300_000];
 
 const byWindow = new WeakMap<Window, WinState>();
 let fallback: WinState | null = null;
 const winState = (): WinState => {
-  if (typeof window === 'undefined') return (fallback ??= { watching: new Set(), handled: new Map(), unregInFlight: null });
+  if (typeof window === 'undefined') return (fallback ??= { watching: new Set(), handled: new Map(), begun: new Map() });
   let s = byWindow.get(window);
-  if (!s) { s = { watching: new Set(), handled: new Map(), unregInFlight: null }; byWindow.set(window, s); }
+  if (!s) { s = { watching: new Set(), handled: new Map(), begun: new Map() }; byWindow.set(window, s); }
   return s;
 };
 
@@ -34,10 +40,11 @@ export function forgetDownloadSetup(section: string): void {
   for (const [k, entry] of handled) if (entry.section === section) handled.delete(k);
 }
 
-function isNewer(cand: DownloadJob, cur: DownloadJob, watching: ReadonlySet<string>): boolean {
+function isNewer(cand: DownloadJob, cur: DownloadJob, begun: ReadonlyMap<string, number>): boolean {
   if (isRunning(cand) !== isRunning(cur)) return isRunning(cand);
   if (jobTime(cand) !== jobTime(cur)) return jobTime(cand) > jobTime(cur);
-  if (watching.has(cand.id) !== watching.has(cur.id)) return watching.has(cand.id);
+  const a = begun.get(cand.id) ?? 0, b = begun.get(cur.id) ?? 0;
+  if (a !== b) return a > b;
   return cand.status === 'done' || cur.status !== 'done';
 }
 
@@ -65,10 +72,9 @@ export type DownloadWatcher = WeakSet<object>;
 export const createDownloadWatcher = (): DownloadWatcher => new WeakSet();
 
 async function resolveFinished(
-  state: WinState, attemptKey: string, section: string, doneFiles: readonly DownloadJob[],
-  watchedIds: readonly string[], watchedFailed: boolean, self: () => Promise<Outcome>,
+  entry: Entry, doneFiles: readonly DownloadJob[], watchedFailed: boolean, ask: () => Promise<string[]>, current: () => boolean,
 ): Promise<Outcome> {
-  const watched = watchedIds.length > 0;
+  const { section } = entry, watched = entry.watchedIds.length > 0;
   const primary = firstPartFilename(doneFiles);
   const name = baseName(primary);
   if (isAlwaysCompanion(primary)) {
@@ -76,15 +82,20 @@ async function resolveFinished(
   }
   let unregistered: string[];
   try {
-    unregistered = await (state.unregInFlight ??= fetchUnregistered().finally(() => { state.unregInFlight = null; }));
+    unregistered = await ask();
   } catch {
-    if (state.handled.get(attemptKey)?.promise === self()) state.handled.delete(attemptKey);
-    for (const id of watchedIds) state.watching.add(id);
-    return { notice: notice(false, 'engine.get.setUpCheckFailed', name, watched), changed: false, watchedFailed };
+    if (!current()) return NOTHING;
+    entry.again = Date.now() + AGAIN_MS[Math.min(entry.failed, AGAIN_MS.length - 1)]!;
+    entry.failed += 1;
+    // Said once: a tray he has closed stays closed.
+    return { notice: entry.failed === 1 ? notice(false, 'engine.get.setUpCheckFailed', name, watched) : null, changed: false, watchedFailed };
   }
+  // Removed or downloaded again meanwhile: nothing is set up for it, and nothing is said about it.
+  if (!current()) return NOTHING;
   const serverName = unregistered.find((n) => n === section);
   if (serverName) {
     const res = await setUpDownloaded(serverName);
+    if (!current()) return { ...NOTHING, changed: true };
     if (!watched && (res === 'existsReady' || res === 'exists')) return { notice: null, changed: true, watchedFailed };
     const m = setUpMessageKey(res);
     return { notice: notice(m.ok, m.key, name, m.needsAttention), changed: true, watchedFailed };
@@ -92,6 +103,7 @@ async function resolveFinished(
   if (!watched) return { notice: null, changed: false, watchedFailed };
   invalidateModelReads();
   const installed = await fetchInstalledModels().catch(() => null);
+  if (!current()) return NOTHING;
   if (installed?.some((m) => m.name === section && !m.missingFile)) {
     return { notice: notice(true, 'engine.get.setUpReady', name), changed: true, watchedFailed };
   }
@@ -107,6 +119,7 @@ export function reconcileDownloads(jobs: readonly DownloadJob[], watcher: Downlo
   const newestByFile = new Map<string, DownloadJob>();
   for (const j of jobs) {
     if (isRunning(j)) {
+      if (!state.watching.has(j.id)) state.begun.set(j.id, state.begun.size ? Math.max(...state.begun.values()) + 1 : 1);
       state.watching.add(j.id);
       const sec = sectionFor(j.filename);
       if (sec) forgetDownloadSetup(sec);
@@ -115,13 +128,16 @@ export function reconcileDownloads(jobs: readonly DownloadJob[], watcher: Downlo
     if (!/\.gguf$/i.test(j.filename)) continue;
     const fk = baseName(j.filename).toLowerCase();
     const prev = newestByFile.get(fk);
-    if (!prev || isNewer(j, prev, state.watching)) newestByFile.set(fk, j);
+    if (!prev || isNewer(j, prev, state.begun)) newestByFile.set(fk, j);
   }
   const bySection = new Map<string, DownloadJob[]>();
   for (const j of newestByFile.values()) {
     const sec = sectionFor(j.filename);
     if (sec) (bySection.get(sec) ?? bySection.set(sec, []).get(sec)!).push(j);
   }
+  // One question for all that is finished in this update. Never the answer to an earlier one: it wouldn't know a file that finished since.
+  let asked: Promise<string[]> | null = null;
+  const ask = () => (asked ??= fetchUnregistered());
   const deliver = (promise: Promise<Outcome>) => {
     if (watcher.has(promise)) return;
     watcher.add(promise);
@@ -134,21 +150,21 @@ export function reconcileDownloads(jobs: readonly DownloadJob[], watcher: Downlo
     const anyFail = files.some(isFail);
     const attemptKey = `${section}\0${((isMultiPart && anyFail) || !doneFiles.length ? files : doneFiles).map((j) => `${j.id}:${j.status}`).sort().join('\0')}`;
     const existing = state.handled.get(attemptKey);
-    if (existing) { for (const j of files) state.watching.delete(j.id); deliver(existing.promise); continue; }
+    if (existing && !(existing.again && Date.now() >= existing.again)) { for (const j of files) state.watching.delete(j.id); deliver(existing.promise); continue; }
 
-    const watchedIds = files.filter((j) => state.watching.has(j.id)).map((j) => j.id);
+    const watchedIds = existing?.watchedIds ?? files.filter((j) => state.watching.has(j.id)).map((j) => j.id);
     for (const id of watchedIds) state.watching.delete(id);
-    const watchedFailed = watchedIds.length > 0 && files.some((j) => j.status === 'error');
+    const watchedFailed = !existing && watchedIds.length > 0 && files.some((j) => j.status === 'error');
 
-    let promise!: Promise<Outcome>;
+    const entry: Entry = { section, watchedIds, promise: Promise.resolve(NOTHING), failed: existing?.failed ?? 0, again: 0 };
+    state.handled.set(attemptKey, entry);
     if (isMultiPart && anyFail) {
-      promise = Promise.resolve({ notice: watchedIds.length ? notice(false, 'engine.get.partsIncomplete', section, true) : null, changed: watchedIds.length > 0, watchedFailed });
+      entry.promise = Promise.resolve({ notice: watchedIds.length ? notice(false, 'engine.get.partsIncomplete', section, true) : null, changed: watchedIds.length > 0, watchedFailed });
     } else if (!doneFiles.length) {
-      promise = Promise.resolve({ notice: null, changed: false, watchedFailed });
+      entry.promise = Promise.resolve({ ...NOTHING, watchedFailed });
     } else {
-      promise = resolveFinished(state, attemptKey, section, doneFiles, watchedIds, watchedFailed, () => promise);
+      entry.promise = resolveFinished(entry, doneFiles, watchedFailed, ask, () => state.handled.get(attemptKey) === entry);
     }
-    state.handled.set(attemptKey, { section, promise });
-    deliver(promise);
+    deliver(entry.promise);
   }
 }
