@@ -1045,17 +1045,17 @@ test('round 3: a file that finishes while the list is being read for another one
 });
 
 test('round 3: the list cannot be read for long: asked again ever later, said once, and set up in the end', async () => {
-  let down = true; const realNow = Date.now; let ahead = 0;
+  let down = true; const realNow = performance.now.bind(performance); let ahead = 0;
   await reconciling(() => (down ? json({ error: 'x' }, 503) : { unregistered: ['Gamma-Q4'] }), async (t) => {
     const list = (pct) => [job('g', 'Gamma-Q4', 'done'), job('big', 'Big-Q4', 'downloading', { pct })];
     t.update([job('g', 'Gamma-Q4', 'downloading'), job('big', 'Big-Q4', 'downloading')]);
     try {
-      Date.now = () => realNow() + ahead;
+      performance.now = () => realNow() + ahead;
       for (let i = 1; i <= 8; i += 1) { t.update(list(i)); await t.d.settle(20); }
       assert.equal(t.asked(), 2, 'at once with the next update, then not every two seconds'); assert.deepEqual(t.says(), ['Gamma-Q4.gguf setUpCheckFailed']);
       down = false; ahead = 11_000; t.update(list(50)); await t.d.waitFor(() => t.setups.length === 1); await t.d.settle(50);
       assert.deepEqual(t.says(), ['Gamma-Q4.gguf setUpCheckFailed', 'Gamma-Q4.gguf setUpReady']); t.update(list(60)); await t.d.settle(20); assert.equal(t.asked(), 3);
-    } finally { Date.now = realNow; }
+    } finally { delete performance.now; }
   });
 });
 
@@ -1080,5 +1080,22 @@ test('round 3: jobs without any time: the attempt that began last counts, in eve
     assert.deepEqual([t.setups, t.says()], [[], ['Parts-Q4 partsIncomplete']]);
     t.update([one, old, job('p2-new', p(2), 'error'), job('p2-third', p(2), 'downloading')]); t.update([one, old, job('p2-new', p(2), 'error'), job('p2-third', p(2), 'done')]);
     await t.d.waitFor(() => t.setups.length === 1); assert.deepEqual(t.setups, ['Parts-Q4']);
+  });
+});
+
+test('round 4: a good try nobody watched beats an older failed one; the list failing is said once by each of two watchers, also when one is slower', async () => {
+  await reconciling(() => ({ unregistered: ['Delta-Q4'] }), async (t) => {
+    t.update([job('f', 'Delta-Q4', 'downloading')]); t.update([job('f', 'Delta-Q4', 'error')]); await t.d.settle(20); assert.deepEqual(t.setups, []);
+    t.update([job('f', 'Delta-Q4', 'error'), job('ok', 'Delta-Q4', 'done')]); await t.d.waitFor(() => t.setups.length === 1);
+  });
+  await reconciling(() => json({ error: 'x' }, 503), async (t) => {
+    const other = t.m.createDownloadWatcher(), told = [], second = (jobs) => t.m.reconcileDownloads(jobs, other, { onNotice: (n) => told.push(n.key), onChanged: () => {} });
+    t.update([job('e', 'Eps-Q4', 'downloading')]); second([job('e', 'Eps-Q4', 'downloading')]); const done = [job('e', 'Eps-Q4', 'done')];
+    t.update(done); await t.d.settle(20); second(done); await t.d.settle(20); assert.equal(t.asked(), 1, 'the second one shares the answer'); assert.deepEqual([t.says().length, told.length], [1, 1]);
+    for (let i = 0; i < 4; i += 1) { t.update(done); await t.d.settle(20); second(done); await t.d.settle(20); } assert.deepEqual([t.says().length, told.length, t.asked()], [1, 1, 2]);
+  });
+  await reconciling(() => json({ error: 'x' }, 503), async (t) => {
+    const late = t.m.createDownloadWatcher(), told = []; t.update([job('z', 'Zeta-Q4', 'downloading')]); const done = [job('z', 'Zeta-Q4', 'done')];
+    for (let i = 0; i < 3; i += 1) { t.update(done); await t.d.settle(20); } t.m.reconcileDownloads(done, late, { onNotice: (n) => told.push(n.key), onChanged: () => {} }); await t.d.settle(20); assert.equal(told.length, 1, 'also one that only came after the second try');
   });
 });

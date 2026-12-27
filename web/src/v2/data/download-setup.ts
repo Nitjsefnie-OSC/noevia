@@ -11,9 +11,10 @@ export interface ReconcileCallbacks {
   onWatchedFailed?: () => void;
 }
 type Outcome = { notice: SetupNotice | null; changed: boolean; watchedFailed: boolean };
-/** One finished attempt. `failed`: how often the server's list couldn't be read for it; `again`: from when it may be asked for once more. */
-interface Entry { section: string; watchedIds: readonly string[]; promise: Promise<Outcome>; failed: number; again: number }
-/** `begun`: in which order this window saw downloads begin, for jobs that carry no time. */
+/** One finished attempt. `failed`: how often the server's list couldn't be read for it; `again`: from when it may be asked for once more
+ *  (on the clock that never jumps). `told`: whoever holds it has said that already. */
+interface Entry { section: string; watchedIds: readonly string[]; promise: Promise<Outcome>; failed: number; again: number | null; told: object }
+/** `begun`: in which order this window came to know the attempts, for jobs that carry no time. */
 type WinState = { watching: Set<string>; handled: Map<string, Entry>; begun: Map<string, number> };
 const NOTHING: Outcome = { notice: null, changed: false, watchedFailed: false };
 /** After a list that couldn't be read: at once with the next update, then ever later. The jobs are read every two seconds while anything downloads. */
@@ -85,10 +86,9 @@ async function resolveFinished(
     unregistered = await ask();
   } catch {
     if (!current()) return NOTHING;
-    entry.again = Date.now() + AGAIN_MS[Math.min(entry.failed, AGAIN_MS.length - 1)]!;
+    entry.again = performance.now() + AGAIN_MS[Math.min(entry.failed, AGAIN_MS.length - 1)]!;
     entry.failed += 1;
-    // Said once: a tray he has closed stays closed.
-    return { notice: entry.failed === 1 ? notice(false, 'engine.get.setUpCheckFailed', name, watched) : null, changed: false, watchedFailed };
+    return { notice: notice(false, 'engine.get.setUpCheckFailed', name, watched), changed: false, watchedFailed };
   }
   // Removed or downloaded again meanwhile: nothing is set up for it, and nothing is said about it.
   if (!current()) return NOTHING;
@@ -117,9 +117,11 @@ async function resolveFinished(
 export function reconcileDownloads(jobs: readonly DownloadJob[], watcher: DownloadWatcher, cb: ReconcileCallbacks): void {
   const state = winState();
   const newestByFile = new Map<string, DownloadJob>();
+  // Known for the first time, or running again: newer than all before. What runs now is newer than what had ended when this window first looked.
+  const next = Math.max(0, ...state.begun.values()) + 1;
+  for (const j of jobs) if (isRunning(j) ? !state.watching.has(j.id) : !state.begun.has(j.id)) state.begun.set(j.id, isRunning(j) ? next + 1 : next);
   for (const j of jobs) {
     if (isRunning(j)) {
-      if (!state.watching.has(j.id)) state.begun.set(j.id, state.begun.size ? Math.max(...state.begun.values()) + 1 : 1);
       state.watching.add(j.id);
       const sec = sectionFor(j.filename);
       if (sec) forgetDownloadSetup(sec);
@@ -138,10 +140,10 @@ export function reconcileDownloads(jobs: readonly DownloadJob[], watcher: Downlo
   // One question for all that is finished in this update. Never the answer to an earlier one: it wouldn't know a file that finished since.
   let asked: Promise<string[]> | null = null;
   const ask = () => (asked ??= fetchUnregistered());
-  const deliver = (promise: Promise<Outcome>) => {
+  const deliver = ({ promise, told }: Entry) => {
     if (watcher.has(promise)) return;
     watcher.add(promise);
-    void promise.then((o) => { if (o.watchedFailed) cb.onWatchedFailed?.(); if (o.notice) cb.onNotice(o.notice); if (o.changed) cb.onChanged(); });
+    void promise.then((o) => { if (o.watchedFailed) cb.onWatchedFailed?.(); if (o.notice && !(o.notice.key === 'engine.get.setUpCheckFailed' && watcher.has(told))) cb.onNotice(o.notice); if (o.notice) watcher.add(told); if (o.changed) cb.onChanged(); });
   };
   for (const [section, files] of bySection) {
     if (files.some(isRunning)) continue;
@@ -150,13 +152,14 @@ export function reconcileDownloads(jobs: readonly DownloadJob[], watcher: Downlo
     const anyFail = files.some(isFail);
     const attemptKey = `${section}\0${((isMultiPart && anyFail) || !doneFiles.length ? files : doneFiles).map((j) => `${j.id}:${j.status}`).sort().join('\0')}`;
     const existing = state.handled.get(attemptKey);
-    if (existing && !(existing.again && Date.now() >= existing.again)) { for (const j of files) state.watching.delete(j.id); deliver(existing.promise); continue; }
+    // Asked again only by one who has had the last answer: two that watch the same download share it. That it failed, each says once: a tray he has closed stays closed.
+    if (existing && !(existing.again !== null && watcher.has(existing.promise) && performance.now() >= existing.again)) { for (const j of files) state.watching.delete(j.id); deliver(existing); continue; }
 
     const watchedIds = existing?.watchedIds ?? files.filter((j) => state.watching.has(j.id)).map((j) => j.id);
     for (const id of watchedIds) state.watching.delete(id);
     const watchedFailed = !existing && watchedIds.length > 0 && files.some((j) => j.status === 'error');
 
-    const entry: Entry = { section, watchedIds, promise: Promise.resolve(NOTHING), failed: existing?.failed ?? 0, again: 0 };
+    const entry: Entry = { section, watchedIds, promise: Promise.resolve(NOTHING), failed: existing?.failed ?? 0, again: null, told: existing?.told ?? {} };
     state.handled.set(attemptKey, entry);
     if (isMultiPart && anyFail) {
       entry.promise = Promise.resolve({ notice: watchedIds.length ? notice(false, 'engine.get.partsIncomplete', section, true) : null, changed: watchedIds.length > 0, watchedFailed });
@@ -165,6 +168,6 @@ export function reconcileDownloads(jobs: readonly DownloadJob[], watcher: Downlo
     } else {
       entry.promise = resolveFinished(entry, doneFiles, watchedFailed, ask, () => state.handled.get(attemptKey) === entry);
     }
-    deliver(entry.promise);
+    deliver(entry);
   }
 }
