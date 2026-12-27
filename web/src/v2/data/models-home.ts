@@ -52,9 +52,10 @@ export function useModelsHome(on: boolean): { home: Home; reload: () => void } {
       if (!installed) { failed(); return; }
       const groups = modelKinds(installed, services.services, helpers);
       const roles = groups.flatMap((g) => g.roles), brain = groups[0]!.roles[0]!.models, up = brain.filter((m) => m.state === 'ready' || m.state === 'waiting');
+      const awake = up.filter((m) => m.state === 'ready');
       const lost = (helpers ?? []).filter((h) => WRONG.has(h.state) && !roles.some((r) => h.roles.includes(r.id))).map((h) => h.name);
       const allFine = !!helpers && up.length > 0 && !lost.length && !helpers.some((h) => h.state === 'unknown') && !roles.some((r) => WRONG.has(r.state) || r.state === 'switching' || r.state === 'loading' || (r.state === 'unknown' && r.id !== 'draft'));
-      setHome({ state: 'ready', seen: Date.now(), stale: false, groups, helpers, room, lost, allFine, asleep: up.length > 0 && up.every((m) => m.state === 'waiting'), loaded: up.map((m) => m.name), count: installed.filter((m) => !m.missingFile).length + (helpers?.length ?? 0) });
+      setHome({ state: 'ready', seen: Date.now(), stale: false, groups, helpers, room, lost, allFine, asleep: up.length > 0 && !awake.length, loaded: (awake.length ? awake : up).map((m) => m.name), count: installed.filter((m) => !m.missingFile).length + (helpers?.length ?? 0) });
     })();
   }, [on]);
   useEffect(() => { if (on) reload(); return () => { asked.current += 1; }; }, [on, reload]);

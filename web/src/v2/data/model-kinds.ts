@@ -81,7 +81,7 @@ export function modelKinds(installed: readonly InstalledModel[], services: reado
     const main = [...new Set(lead.flatMap((r) => r.models.filter((m) => m.state !== 'off').slice(0, 2).map((m) => m.name)))].filter(Boolean).slice(0, 3);
     const wrong = roles.find((r) => WRONG.has(r.state)), some = roles.find((r) => r.models.length);
     const states = lead.map((r) => r.state), moving = roles.map((r) => r.state).find((x) => x === 'switching' || x === 'loading') ?? states.find((x) => x === 'unknown');
-    return { id, roles, main, state: wrong?.state ?? moving ?? states[0] ?? some?.state ?? (roles.every((r) => r.state === 'none') ? 'none' : 'unknown') };
+    return { id, roles, main, state: wrong?.state ?? moving ?? states[0] ?? some?.state ?? (['unknown', 'off', 'rules'] as const).find((x) => roles.some((r) => r.state === x)) ?? 'none' };
   };
   return [
     group('talks', [
