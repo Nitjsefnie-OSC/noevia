@@ -827,5 +827,7 @@ export const EN_GB_ACCOUNT = {
   "account.storage.newFolderFailed": "That folder could not be created. Try again.",
   "account.storage.newFolderCreated": "Created “{name}”.",
   "account.storage.newFolderExisted": "“{name}” already exists here.",
+  "account.storage.newFolderPathTooLong": "That folder path is too long. Shorten the name or create it higher up.",
+  "account.storage.newFolderNoPermission": "This account does not have permission to create a folder here.",
 };
 export type AccountKey = keyof typeof EN_GB_ACCOUNT;

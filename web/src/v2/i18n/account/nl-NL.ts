@@ -828,4 +828,6 @@ export const NL_NL_ACCOUNT: Record<AccountKey, string> = {
   "account.storage.newFolderFailed": "Die map kon niet worden aangemaakt. Probeer het opnieuw.",
   "account.storage.newFolderCreated": "“{name}” is aangemaakt.",
   "account.storage.newFolderExisted": "“{name}” bestaat hier al.",
+  "account.storage.newFolderPathTooLong": "Dat mappad is te lang. Kort de naam in of maak de map hogerop aan.",
+  "account.storage.newFolderNoPermission": "Dit account heeft geen toestemming om hier een map aan te maken.",
 };

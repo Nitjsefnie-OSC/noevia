@@ -8,6 +8,7 @@ import '../i18n/common';
 import '../i18n/account';
 import { useT } from '../i18n';
 import { folderNotThere, parentFolder, storageProblem } from '../lib/connections-model';
+import { stripUnsafeNameChars } from '../lib/storage-picker-model';
 import { DEFAULT_DIARY_FOLDER } from '../../shared/legacy-wire-names';
 
 // Settings > Integrations > Storage: change the Diary folder by picking it. The list is the connected storage's own (GET /api/integrations/
@@ -21,6 +22,7 @@ export function StorageFolder({ storage, onSaved, onCancel }: { storage: Storage
   const t = useT();
   const current = tidy(storage.corpusRoot);
   const canList = storage.kind !== 's3';
+  const canCreateFolder = storage.kind === 'webdav' || storage.kind === 'nextcloud';
   const [typing, setTyping] = useState(!canList);
   const [typed, setTyped] = useState(storage.corpusRoot);
   const [path, setPath] = useState(() => parentFolder(current));
@@ -95,7 +97,7 @@ export function StorageFolder({ storage, onSaved, onCancel }: { storage: Storage
                     className="flex min-h-touch w-full min-w-0 items-center gap-2 rounded-md px-2 py-1 text-left text-sm text-fg outline-none hover:bg-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:opacity-50">
                     <Folder aria-hidden className="size-4 shrink-0 text-fg-subtle" strokeWidth={1.75} />
                     <div className="min-w-0 flex-1">
-                      <span className="block truncate"><bdi>{f.name}</bdi></span>
+                      <span className="block truncate"><bdi>{stripUnsafeNameChars(f.name) || f.name}</bdi></span>
                       {f.path === current && <span className="block truncate text-xs text-fg-subtle">{t('account.storage.folderInUse')}</span>}
                     </div>
                     <ChevronRight aria-hidden className="size-4 shrink-0 text-fg-subtle" strokeWidth={1.75} />
@@ -106,7 +108,7 @@ export function StorageFolder({ storage, onSaved, onCancel }: { storage: Storage
           )}
           {/* The top itself is never offered: a Diary spread over the whole storage could not be told apart from everything else in it. */}
           {(!path || !moved) && !!folders?.length && <p className="text-xs text-fg-subtle">{t('account.storage.folderOpenOne')}</p>}
-          {folders !== null && !listProblem && (
+          {folders !== null && !listProblem && canCreateFolder && (
             <NewFolderControl
               parentPath={path}
               disabled={busy}

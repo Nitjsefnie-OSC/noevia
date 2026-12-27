@@ -1485,12 +1485,19 @@ http.createServer(async (req, res) => {
       if (Array.isArray(b.sourceFolders)) pr.sourceFolders = b.sourceFolders.filter((x) => typeof x === 'string' && x.trim()).map((x) => x.trim()).slice(0, 10);
       if (Array.isArray(b.files)) {
         const fromFolders = prevFiles.filter((f) => f && f.source);
-        const own = b.files.flatMap((f) => {
-          if (!f || typeof f.name !== 'string' || f.source) return [];
+        const room = Math.max(0, 1000 - fromFolders.length);
+        const own = [];
+        for (const f of b.files) {
+          if (own.length >= room) break;
+          if (!f || typeof f.name !== 'string' || f.source) continue;
           const existing = prevFiles.find((p0) => p0 && !p0.source && p0.name === f.name);
-          if (typeof f.content === 'string') return [{ name: f.name.slice(0, 200), content: f.content.slice(0, 200000) }];
-          return existing ? [existing] : [];
-        });
+          if (typeof f.content === 'string') {
+            if (existing && (existing.document || existing.attachment)) continue;
+            own.push({ name: f.name.slice(0, 200), content: f.content.slice(0, 200000) });
+          } else if (existing) {
+            own.push(existing);
+          }
+        }
         pr.files = [...fromFolders, ...own];
       }
       if (b.model === null) delete pr.model;
@@ -1502,18 +1509,22 @@ http.createServer(async (req, res) => {
     const pr = state.projects.find((x) => x.id === m[1]) || Object.values(state.contexts).find((x) => x.id === m[1]);
     if (!pr) return json({ error: 'No such project.' }, 404);
     const folder = `QA/Projects/${pr.id}`;
-    const stored = b.relativePath ? `${folder}/${b.relativePath}` : `${folder}/Text/${b.name}`;
-    if (!b.relativePath && pr.files.some((f) => f.name === stored)) return json({ error: 'A source with that name already exists.', code: 'sourceExists' }, 409);
+    const reqName = String(b.name || '');
+    const stored = b.relativePath ? `${folder}/${b.relativePath}` : `${folder}/Text/${reqName}`;
+    if (!b.relativePath && pr.files.some((f) => (!f.source || f.source === folder) && (f.name.split('/').pop() || f.name).toLowerCase() === reqName.toLowerCase())) {
+      return json({ error: 'A source with that name already exists.', code: 'sourceExists' }, 409);
+    }
+    if (pr.files.length >= 1000) return json({ error: 'This project has reached the source limit.' }, 400);
     const bytes = Buffer.from(String(b.dataBase64 || ''), 'base64').length;
     pr.projectFolder = folder;
     pr.files = pr.files.filter((f) => f.name !== stored);
     // A picture is kept as a vision asset with an id the chat sends as turnImageIds; anything else is read as text.
-    const picture = /\.(png|jpe?g|gif|webp)$/i.test(String(b.name));
+    const picture = /\.(png|jpe?g|gif|webp)$/i.test(reqName);
     const assetId = picture ? `asset-${Date.now()}-${pr.files.length}` : undefined;
     pr.files.push({ name: stored, source: folder, attachment: { id: `att-${Date.now()}`, bytes, group: picture ? 'Image' : 'Text', state: picture ? 'vision' : 'extracted' } });
     state.jobs = state.jobs || {};
     const jid = `job-${Date.now()}-${Object.keys(state.jobs).length}`;
-    state.jobs[jid] = { done: true, status: 200, body: { name: b.name, path: stored, bytes, attachment: { state: picture ? 'vision' : 'extracted', group: picture ? 'Image' : 'Text', ...(assetId ? { assetId } : {}) } } };
+    state.jobs[jid] = { done: true, status: 200, body: { name: reqName, path: stored, bytes, attachment: { state: picture ? 'vision' : 'extracted', group: picture ? 'Image' : 'Text', ...(assetId ? { assetId } : {}) } } };
     return json({ poll: `/api/jobs/${jid}` });
   }
   // A free chat's own storage ("attachments project"): made on first use, never listed with the projects.
@@ -2534,7 +2545,7 @@ http.createServer(async (req, res) => {
           'Notes/readme.md': { name: 'readme.md', content: 'Second readme from Notes folder.', truncated: false },
           'Notes/big-log.txt': { name: 'big-log.txt', content: 'First 200000 units of a long synthetic log...', truncated: true },
         },
-        failReadPaths: { 'Notes/broken.txt': { status: 404, error: 'WebDAV returned 404' } },
+        failReadPaths: { 'Notes/broken.txt': { status: 502, error: 'storage returned 404' } },
       };
     }
     return state.a83;
@@ -2579,9 +2590,11 @@ http.createServer(async (req, res) => {
     const a83 = ensureA83();
     if (failWrite) return json({ error: 'boom' }, 500);
     if (a83.ncPolicyFailStatus) return json({ error: 'raw server policy failure' }, a83.ncPolicyFailStatus);
-    const wanted = Array.isArray(b.tools) ? b.tools : [];
+    const offered = new Set(state.ncTools.map((t) => t.name));
+    const wanted = (Array.isArray(b.tools) ? b.tools : []).filter((name) => offered.has(name));
     const mode = b.mode;
-    if (!['allow', 'ask', 'block'].includes(mode) || wanted.length === 0) return json({ error: 'invalid policy' }, 400);
+    if (!['allow', 'ask', 'block'].includes(mode)) return json({ error: 'invalid policy' }, 400);
+    if (wanted.length === 0) return json({ error: 'Choose a tool.' }, 400);
     if (mode === 'allow' && state.ncTools.some((t) => wanted.includes(t.name) && t.write)) return json({ error: 'Write tools cannot be allowed.' }, 400);
     const appliedMode = a83.ncPolicyOverride || mode;
     state.ncTools = state.ncTools.map((t) => (wanted.includes(t.name) ? { ...t, mode: appliedMode } : t));
@@ -2608,11 +2621,14 @@ http.createServer(async (req, res) => {
   if (p === '/api/integrations/storage/folder' && req.method === 'POST') {
     const a83 = ensureA83();
     if (failWrite) return json({ error: 'the storage server could not be reached' }, 502);
-    if (a83.folderFailStatus) return json({ error: `could not create "${String(b.path || '')}" (${a83.folderFailStatus})` }, a83.folderFailStatus);
+    if (a83.folderFailStatus) {
+      const httpStatus = a83.folderFailStatus === 409 ? 400 : 502;
+      return json({ error: `could not create "${String(b.path || '')}" (${a83.folderFailStatus})` }, httpStatus);
+    }
     if (state.storage.kind === 'local') return json({ error: 'no browsable storage connected' }, 400);
-    if (state.storage.kind === 's3') return json({ error: 'S3 does not support folders' }, 400);
+    if (state.storage.kind === 's3') return json({ error: 'S3 has no folders — a prefix appears once a file is stored under it' }, 400);
     const raw = String(b.path || '').trim().replace(/^\/+|\/+$/g, '');
-    if (!raw || raw.includes('..') || raw === '.' || /\\|\x00/.test(raw)) return json({ error: 'invalid folder path' }, 400);
+    if (!raw || raw.length > 500 || raw.includes('..') || raw === '.' || /\\|\x00/.test(raw)) return json({ error: 'invalid folder path' }, 400);
     const segs = raw.split('/').filter(Boolean);
     const name = segs[segs.length - 1];
     const parent = segs.slice(0, -1).join('/');
@@ -2635,7 +2651,7 @@ http.createServer(async (req, res) => {
     const found = a83.fileContents[rel];
     if (!found) {
       if (/\.(png|jpg|pdf|zip)$/i.test(rel)) return json({ error: `"${rel}" is not a supported text file` }, 400);
-      return json({ error: 'WebDAV returned 404' }, 404);
+      return json({ error: 'storage returned 404' }, 502);
     }
     return json(found);
   }

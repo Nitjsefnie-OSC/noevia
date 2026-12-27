@@ -758,4 +758,12 @@ export const NB_NO_PROJECTS: Record<ProjectsKey, string> = {
   "projects.storageCopy.errTooLarge": "Den filen er for stor til å lagres i dette prosjektet.",
   "projects.storageCopy.errProjectGone": "Dette prosjektet er ikke tilgjengelig lenger.",
   "projects.storageCopy.errSaveFailed": "Kunne ikke lagre den filen i dette prosjektet.",
+  "projects.storageCopy.longFileHint": "Bare første del får plass",
+  "projects.storageCopy.firstPartTag": "første del",
+  "projects.storageCopy.stopBtn": "Stopp",
+  "projects.storageCopy.stoppingBtn": "Stopper…",
+  "projects.storageCopy.stoppedNote": "Stoppet etter filen som var i gang. Det som allerede ble kopiert blir værende i dette prosjektet.",
+  "projects.storageCopy.errUnreachable": "Kunne ikke nå lagringen. Sjekk tilkoblingen og prøv igjen.",
+  "projects.storageCopy.errNoFreeName": "Det finnes allerede for mange kopier med det navnet i dette prosjektet.",
+  "projects.storageCopy.errProjectFull": "Dette prosjektet har nådd filgrensen. Fjern en fil først, og prøv igjen.",
 };

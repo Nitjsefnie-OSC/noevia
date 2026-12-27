@@ -828,4 +828,6 @@ export const PT_BR_ACCOUNT: Record<AccountKey, string> = {
   "account.storage.newFolderFailed": "Não foi possível criar essa pasta. Tente novamente.",
   "account.storage.newFolderCreated": "“{name}” foi criada.",
   "account.storage.newFolderExisted": "“{name}” já existe aqui.",
+  "account.storage.newFolderPathTooLong": "Esse caminho de pasta é longo demais. Encurte o nome ou crie a pasta mais acima.",
+  "account.storage.newFolderNoPermission": "Esta conta não tem permissão para criar uma pasta aqui.",
 };

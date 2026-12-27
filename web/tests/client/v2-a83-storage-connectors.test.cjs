@@ -1,8 +1,11 @@
 'use strict';
-// A83 Piece A tests:
+// A83 Piece A tests (including all 10 reviewer adversarial attacks):
 // (6) Nextcloud per-tool permissions (PUT /api/connectors/nextcloud/policy) reusing Google Drive's ToolPermissions component
-// (7) Copy single files from connected storage into a project (POST /api/integrations/storage/file -> POST /api/projects/:id/config)
-// (8) Create a new folder in the folder pickers (POST /api/integrations/storage/folder)
+// (7) Copy single files from connected storage into a project via additive POST /api/projects/:id/upload
+//     (uploadProjectFile + uploadUnderFreeName; never sends project.files back; long-file warning + localized first-part name;
+//      untrusted names; Done + Try again; Stop + unmount abort; two-tab concurrent add/rename/delete)
+// (8) Create a new folder in the folder pickers (POST /api/integrations/storage/folder; allow-list webdav/nextcloud only;
+//     bidi/control/500-char/403/offline handling; double-submit guard; Escape scoped to inline form)
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { startServer, withDom, json } = require('./v2-dom-harness.cjs');
@@ -16,9 +19,33 @@ async function fresh(d) {
   d.w.localStorage.clear();
 }
 
-// ── 1. Item 6: Nextcloud per-tool permissions ────────────────────────────────────────────────
+/** In-memory simulation of Rust POST /api/projects/:id/upload with case-insensitive 409 sourceExists and source cap. */
+function makeUploadServer(projectFilesRef, { folder = 'QA/Projects/p1', maxSources = 1000, serverRename = null, omitName = false } = {}) {
+  const uploads = [];
+  const upload = async (projectId, body) => {
+    uploads.push({ projectId, name: body.name, dataBase64: body.dataBase64 });
+    const list = projectFilesRef.files;
+    if (list.length >= maxSources) {
+      throw Object.assign(new Error('This project has reached the source limit.'), { status: 400 });
+    }
+    const collision = list.some((f) => (!f.source || f.source === folder) && (f.name.split('/').pop() || f.name).toLowerCase() === body.name.toLowerCase());
+    if (collision) {
+      throw Object.assign(new Error('A source with that name already exists.'), { status: 409, code: 'sourceExists' });
+    }
+    const finalName = serverRename ? serverRename(body.name) : body.name;
+    const storedPath = `${folder}/Text/${finalName}`;
+    const bytes = Buffer.from(body.dataBase64 || '', 'base64').length;
+    projectFilesRef.projectFolder = folder;
+    list.push({ name: storedPath, source: folder, attachment: { bytes, group: 'Text', state: 'extracted' } });
+    if (omitName) return { bytes };
+    return { name: finalName, path: storedPath, bytes, attachment: { state: 'extracted', group: 'Text' } };
+  };
+  return { upload, uploads, plan: async () => { throw new Error('unused'); } };
+}
 
-test('Item 6: Nextcloud renders per-tool permissions using the same component as Drive and shows strictly what the server returns after saving', async () => {
+// ── 1. Item 6: Nextcloud per-tool permissions (Attack 9 included) ────────────────────────────
+
+test('Item 6 (Attack 9): Nextcloud renders per-tool permissions using Drive component, shows server truth, guards double-click, and never leaks raw errors', async () => {
   let nc = {
     id: 'nextcloud',
     name: 'Nextcloud',
@@ -35,16 +62,21 @@ test('Item 6: Nextcloud renders per-tool permissions using the same component as
   };
   let serverOverrideMode = null;
   let failStatus = 0;
+  let holdPut = null;
 
   const handler = (rel, method, body) => {
     if (rel === '/api/connectors' && method === 'GET') {
       return { connectors: [{ id: 'gdrive', state: 'disconnected', email: null, tools: [], backup: null }, nc] };
     }
     if (rel === '/api/connectors/nextcloud/policy' && method === 'PUT') {
-      if (failStatus) return json({ error: 'RAW_INTERNAL_ERROR_DO_NOT_SHOW' }, failStatus);
-      const nextMode = serverOverrideMode || body.mode;
-      nc = { ...nc, tools: nc.tools.map((t) => (body.tools.includes(t.name) ? { ...t, mode: nextMode } : t)) };
-      return nc;
+      const finish = () => {
+        if (failStatus) return json({ error: 'RAW_INTERNAL_ERROR_DO_NOT_SHOW' }, failStatus);
+        const nextMode = serverOverrideMode || body.mode;
+        nc = { ...nc, tools: nc.tools.map((t) => (body.tools.includes(t.name) ? { ...t, mode: nextMode } : t)) };
+        return nc;
+      };
+      if (holdPut) return new Promise((resolve) => { holdPut.push(() => resolve(json(finish()))); });
+      return finish();
     }
     return undefined;
   };
@@ -71,25 +103,34 @@ test('Item 6: Nextcloud renders per-tool permissions using the same component as
     // Read tool click sends PUT /api/connectors/nextcloud/policy and displays what server returns
     // Even if server decides a different mode than requested (e.g. 'ask' instead of 'block'), UI displays server truth
     serverOverrideMode = 'ask';
-    const readGroup = [...card.querySelectorAll('[role="radiogroup"]')].find((g) => g.getAttribute('aria-label').includes('List folders'));
-    await d.click([...readGroup.querySelectorAll('[role="radio"]')].find((b) => b.textContent === 'Block'));
+    const readGroup = () => [...card.querySelectorAll('[role="radiogroup"]')].find((g) => g.getAttribute('aria-label').includes('List folders'));
+    await d.click([...readGroup().querySelectorAll('[role="radio"]')].find((b) => b.textContent === 'Block'));
     await d.settle();
 
     const put = d.requests.find((r) => r.url === '/api/connectors/nextcloud/policy' && r.method === 'PUT');
     assert.deepEqual(put.body, { tools: ['nc_list'], mode: 'block' });
-    const askBtn = [...card.querySelectorAll('[role="radiogroup"]')].find((g) => g.getAttribute('aria-label').includes('List folders'))
-      .querySelectorAll('[role="radio"]')[1];
-    assert.equal(askBtn.getAttribute('aria-checked'), 'true', 'displays what server returned (ask), not what was clicked (block)');
+    assert.equal(readGroup().querySelectorAll('[role="radio"]')[1].getAttribute('aria-checked'), 'true', 'displays server-returned mode (ask), not clicked mode (block)');
 
-    // 503 busy shows plain sentence and never raw server words
+    // Double-click while PUT is in flight sends only 1 PUT
     serverOverrideMode = null;
+    holdPut = [];
+    const blockBtn = [...readGroup().querySelectorAll('[role="radio"]')].find((b) => b.textContent === 'Block');
+    await d.act(() => { blockBtn.click(); blockBtn.click(); });
+    assert.equal(holdPut.length, 1, 'double-click while saving only fires one PUT');
+    holdPut.shift()();
+    holdPut = null;
+    await d.settle();
+    assert.equal(readGroup().querySelectorAll('[role="radio"]')[2].getAttribute('aria-checked'), 'true');
+
+    // 503 busy shows plain sentence and never raw server words, and does NOT mutate checked radio
     failStatus = 503;
-    await d.click([...readGroup.querySelectorAll('[role="radio"]')].find((b) => b.textContent === 'Block'));
+    await d.click([...readGroup().querySelectorAll('[role="radio"]')].find((b) => b.textContent === 'Allow'));
     await d.settle();
     const alert = card.querySelector('[role="alert"]');
     assert.ok(alert, 'error alert shown on 503');
     assert.match(alert.textContent, /still getting ready/);
     assert.ok(!alert.textContent.includes('RAW_INTERNAL_ERROR_DO_NOT_SHOW'), 'never shows raw server error');
+    assert.equal(readGroup().querySelectorAll('[role="radio"]')[2].getAttribute('aria-checked'), 'true', 'mode unchanged after 503 failure');
   });
 });
 
@@ -119,71 +160,126 @@ test('Item 6: Nextcloud disconnected, origin-blocked, and preparing states show 
   }
 });
 
-// ── 2. Item 7: Copy single files from connected storage into a project ───────────────────────
+// ── 2. Item 7: Untrusted names, truncation, and offline wording (Attacks 4, 5, 8) ────────────
 
-test('Item 7 pure rules: uniqueProjectFileName handles duplicates, RTL, odd chars, and >200-unit names without colliding', async () => {
+test('Item 7 pure rules (Attacks 4 & 5): strips bidi/control marks, rejects . and .., never splits UTF-16 surrogate pairs, treats case-only duplicates as same name, tags truncated files', async () => {
   const m = await server.ssrLoadModule('/src/v2/lib/storage-picker-model.ts');
+  const cm = await server.ssrLoadModule('/src/v2/lib/connections-model.ts');
+
+  // Basic + RTL + odd chars
   assert.equal(m.uniqueProjectFileName('notes.md', []), 'notes.md');
   assert.equal(m.uniqueProjectFileName('notes.md', ['notes.md']), 'notes (2).md');
   assert.equal(m.uniqueProjectFileName('notes.md', ['notes.md', 'notes (2).md']), 'notes (3).md');
   assert.equal(m.uniqueProjectFileName('מחשבות_2026.md', ['מחשבות_2026.md']), 'מחשבות_2026 (2).md');
   assert.equal(m.uniqueProjectFileName('weird <tag> & "q".txt', []), 'weird <tag> & "q".txt');
 
-  // Very long name (> 200 UTF-16 units) must stay <= 200 units even when numbered (2), (3)
-  const huge = `${'a'.repeat(230)}.md`;
-  const first = m.uniqueProjectFileName(huge, []);
-  const second = m.uniqueProjectFileName(huge, [first]);
-  assert.ok(first.length <= 200, `first <= 200 (${first.length})`);
-  assert.ok(second.length <= 200, `second <= 200 (${second.length})`);
-  assert.notEqual(first, second, 'two huge names never collide after 200-unit truncation');
-  assert.ok(second.endsWith(' (2).md'));
+  // Attack 5a: Bidi RLO/isolate/mark and C1 control characters stripped from file names & rejected in folder names
+  const spoofed = 'invoice\u202Etxt.sh';
+  assert.equal(m.uniqueProjectFileName(spoofed, []), 'invoicetxt.sh', 'RLO U+202E removed');
+  assert.equal(m.uniqueProjectFileName('a\u2066b\u2069c\u200Ed\u061Ce\u0085f\u009Fg.txt', []), 'abcdefg.txt', 'all bidi and C1 controls removed');
+  assert.ok(cm.validateFolderName('dir\u202Ename'), 'validateFolderName rejects bidi RLO');
+  assert.ok(cm.validateFolderName('dir\u0085name'), 'validateFolderName rejects C1 control');
 
-  assert.equal(m.isSupportedStorageFile({ name: 'a.md', ext: '.md', isDir: false }), true);
-  assert.equal(m.isSupportedStorageFile({ name: 'pic.png', ext: '.png', isDir: false }), false);
-  assert.equal(m.isSupportedStorageFile({ name: 'folder', ext: '', isDir: true }), false);
+  // Attack 5b: "." and ".." never pass through
+  assert.equal(m.uniqueProjectFileName('.', []), 'file.txt');
+  assert.equal(m.uniqueProjectFileName('..', []), 'file.txt');
+  assert.equal(m.uniqueProjectFileName('../..', []), 'file.txt');
+  assert.equal(m.uniqueProjectFileName('  \u202E..\u202C  ', []), 'file.txt');
+
+  // Attack 5c: UTF-16 surrogate pair at 200-unit boundary is never split into a lone high surrogate
+  const emojiEdge = `${'a'.repeat(195)}😀.txt`; // 195 + 2 + 4 = 201 UTF-16 units
+  const safe = m.uniqueProjectFileName(emojiEdge, []);
+  assert.ok(safe.length <= 200, `safe <= 200 (${safe.length})`);
+  for (let i = 0; i < safe.length; i++) {
+    const code = safe.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = safe.charCodeAt(i + 1);
+      assert.ok(next >= 0xdc00 && next <= 0xdfff, `no lone high surrogate at index ${i}`);
+      i += 1;
+    } else {
+      assert.ok(!(code >= 0xdc00 && code <= 0xdfff), `no lone low surrogate at index ${i}`);
+    }
+  }
+  const safe2 = m.uniqueProjectFileName(emojiEdge, [safe]);
+  assert.ok(safe2.length <= 200);
+  assert.notEqual(safe2, safe);
+
+  // Attack 5d: Case-only duplicates count as the same name (in both directions)
+  assert.equal(m.uniqueProjectFileName('Notes.md', ['notes.md']), 'Notes (2).md');
+  assert.equal(m.uniqueProjectFileName('notes.md', ['NOTES.MD']), 'notes (2).md');
+  assert.equal(m.uniqueProjectFileName('README.MD', ['readme.md', 'README (2).md']), 'README (3).MD');
+
+  // Attack 4: Truncated long files carry "(first part)" in name (in any language) and stay <= 200 units
+  assert.equal(m.isLongStorageFile({ isDir: false, size: 950000 }), true);
+  assert.equal(m.isLongStorageFile({ isDir: false, size: 1200 }), false);
+  assert.equal(m.uniqueProjectFileName('big-log.txt', [], { truncated: true, firstPartTag: 'first part' }), 'big-log (first part).txt');
+  assert.equal(m.uniqueProjectFileName('big-log.txt', [], { truncated: true, firstPartTag: 'erster Teil' }), 'big-log (erster Teil).txt');
+  assert.equal(m.uniqueProjectFileName('big-log.txt', ['big-log (first part).txt'], { truncated: true, firstPartTag: 'first part' }), 'big-log (first part) (2).txt');
+
+  // Smaller note: 500-char combined folder path rejected client-side
+  const deepParent = `${'p'.repeat(180)}/${'q'.repeat(180)}`;
+  assert.ok(cm.validateFolderName('r'.repeat(150), deepParent), 'combined path > 500 units rejected');
+  assert.equal(cm.validateFolderName('short', 'a/b'), null);
+
+  // Attack 8 / smaller notes: browser offline messages + MKCOL 403 wording
+  for (const msg of ['Failed to fetch', 'Load failed', 'NetworkError when attempting to fetch resource.', 'fetch failed']) {
+    assert.match(cm.storageProblem(new Error(msg), 'createFolder'), /could not be reached|unreachable/i, `folder offline: ${msg}`);
+    assert.match(m.storageReadProblem(new Error(msg)), /could not be reached|connection/i, `read offline: ${msg}`);
+  }
+  assert.match(cm.storageProblem({ status: 502, message: 'could not create "a/b" (403)' }, 'createFolder'), /permission to create a folder here/i);
 });
 
-test('Item 7: partial copy failure says exactly which files are in and which are not, never touches storage, and handles same name twice + RTL + odd chars', async () => {
-  let projectFiles = [{ name: 'existing.md', content: 'keep me' }, { name: 'linked/synced.md', source: 'linked', content: 'synced' }];
-  const savedPayloads = [];
-  const tree = {
-    '': [
-      { name: 'Notes', path: 'Notes', isDir: true, size: null, ext: '' },
-      { name: 'readme.md', path: 'readme.md', isDir: false, size: 120, ext: '.md' },
-      { name: 'מחשבות_2026.md', path: 'מחשבות_2026.md', isDir: false, size: 90, ext: '.md' },
-      { name: 'photo.png', path: 'photo.png', isDir: false, size: 5000, ext: '.png' },
-    ],
-    'Notes': [
-      { name: 'readme.md', path: 'Notes/readme.md', isDir: false, size: 140, ext: '.md' },
-      { name: 'broken.txt', path: 'Notes/broken.txt', isDir: false, size: 80, ext: '.txt' },
+// ── 3. Attacks 1 & 2: Two-tab race (add, rename, delete meanwhile) + server cap + server-given name ──
+
+test('Item 7 (Attacks 1 & 2): copies via POST /upload only (never /config), preserves second tab adds/renames/deletes, uses server name, and reports cap refusals as Not copied', async () => {
+  const serverState = {
+    projectFolder: 'QA/Projects/p1',
+    files: [
+      { name: 'QA/Projects/p1/Text/existing.md', source: 'QA/Projects/p1', attachment: { bytes: 20, group: 'Text', state: 'extracted' } },
+      { name: 'QA/Projects/p1/Text/old.md', source: 'QA/Projects/p1', attachment: { bytes: 10, group: 'Text', state: 'extracted' } },
+      { name: 'linked/synced.md', source: 'linked', content: 'synced' },
     ],
   };
-  const project = () => ({ id: 'p1', name: 'QA Project', goal: '', instructions: '', memories: [], files: [...projectFiles], sourceFolders: ['linked'], routing: 'auto', chats: [] });
+  let tabBMutated = false;
+  let configPosts = 0;
+  let workspaceRefreshes = 0;
+  const uploadSrv = makeUploadServer(serverState, {
+    // Simulate server returning its own normalized name for one file
+    serverRename: (n) => (n === 'server-pick.txt' ? 'server-pick-normalized.txt' : n),
+  });
+
+  const tree = {
+    '': [
+      { name: 'readme.md', path: 'readme.md', isDir: false, size: 120, ext: '.md' },
+      { name: 'server-pick.txt', path: 'server-pick.txt', isDir: false, size: 60, ext: '.txt' },
+    ],
+  };
+  const projectSnapshot = () => ({
+    id: 'p1', name: 'QA Project', goal: '', instructions: '', memories: [],
+    projectFolder: serverState.projectFolder,
+    files: serverState.files.map((f) => ({ ...f })),
+    sourceFolders: ['linked'], routing: 'auto', chats: [],
+  });
 
   const handler = (rel, method, body) => {
-    if (rel === '/api/workspace') return { projects: [project()], freeChats: [] };
-    if (rel === '/api/integrations/storage' && method === 'GET') {
-      return { kind: 'nextcloud', baseUrl: 'https://cloud.invalid/dav', username: 'qa', corpusRoot: 'Noevia/Diary', secretConfigured: true, secretNeedsReauth: false };
-    }
-    if (rel.startsWith('/api/integrations/storage/files') && method === 'GET') {
-      const sub = decodeURIComponent(rel.slice('/api/integrations/storage/files'.length)).replace(/^\/+/, '');
-      return { entries: tree[sub] || [] };
-    }
+    if (rel === '/api/workspace') { workspaceRefreshes++; return { projects: [projectSnapshot()], freeChats: [] }; }
+    if (rel === '/api/integrations/storage') return { kind: 'nextcloud', baseUrl: 'https://cloud.invalid/dav', username: 'qa', corpusRoot: 'Noevia/Diary', secretConfigured: true, secretNeedsReauth: false };
+    if (rel.startsWith('/api/integrations/storage/files')) return { entries: tree[''] };
     if (rel === '/api/integrations/storage/file' && method === 'POST') {
-      if (body.path === 'readme.md') return { name: 'readme.md', content: 'root readme', truncated: false };
-      if (body.path === 'מחשבות_2026.md') return { name: 'מחשבות_2026.md', content: 'rtl text', truncated: true };
-      if (body.path === 'Notes/readme.md') return { name: 'readme.md', content: 'notes readme', truncated: false };
-      if (body.path === 'Notes/broken.txt') return json({ error: 'WebDAV returned 404' }, 404);
-      return json({ error: 'WebDAV returned 404' }, 404);
+      // Simulate Tab B adding a new file, adding a same-named readme.md, renaming existing.md, and deleting old.md WHILE Tab A is copying!
+      if (!tabBMutated) {
+        tabBMutated = true;
+        serverState.files = serverState.files.filter((f) => !f.name.endsWith('/old.md'));
+        for (const f of serverState.files) {
+          if (f.name.endsWith('/existing.md')) f.name = 'QA/Projects/p1/Text/existing-renamed-by-tab-b.md';
+        }
+        serverState.files.push({ name: 'QA/Projects/p1/Text/tab-b-only.md', source: 'QA/Projects/p1', attachment: { bytes: 50, group: 'Text', state: 'extracted' } });
+        serverState.files.push({ name: 'QA/Projects/p1/Text/readme.md', source: 'QA/Projects/p1', attachment: { bytes: 99, group: 'Text', state: 'extracted' } });
+      }
+      return { name: body.path, content: `content of ${body.path}`, truncated: false };
     }
     if (rel === '/api/projects/p1/config' && method === 'POST') {
-      savedPayloads.push(body);
-      const fromFolders = projectFiles.filter((f) => f.source);
-      const own = body.files.map((f) => {
-        if (typeof f.content === 'string') return { name: f.name, content: f.content };
-        return projectFiles.find((p0) => !p0.source && p0.name === f.name) || f;
-      });
-      projectFiles = [...fromFolders, ...own];
+      configPosts++;
       return { ok: true };
     }
     return undefined;
@@ -194,47 +290,246 @@ test('Item 7: partial copy failure says exactly which files are in and which are
     const { FilesCard } = await d.ssr('/src/v2/surfaces/ProjectFiles.tsx');
     const { WorkspaceProvider } = await d.ssr('/src/v2/data/workspace.tsx');
     const E = d.React.createElement;
-    await d.mount(E(WorkspaceProvider, null, E(FilesCard, { project: project() })));
+    // Tab A mounts with the STALE snapshot from before Tab B's edits
+    const staleProject = projectSnapshot();
+    await d.mount(E(WorkspaceProvider, null, E(FilesCard, { project: staleProject, api: uploadSrv })));
+    await d.waitFor(() => d.q('[data-storage-file-pick]'));
+    const refreshesBefore = workspaceRefreshes;
+
+    await d.click(d.q('[data-storage-file-pick]'));
+    await d.waitFor(() => d.q('[data-storage-copy-file="readme.md"]'));
+    await d.click(d.q('[data-storage-copy-file="readme.md"]'));
+    await d.click(d.q('[data-storage-copy-file="server-pick.txt"]'));
+    await d.click(d.q('[data-storage-copy-submit]'));
+    await d.waitFor(() => d.q('[data-storage-copy-result]'));
+
+    // ZERO calls to /config!
+    assert.equal(configPosts, 0, 'never sends project.files back via POST /config');
+    // Tab B's files are 100% intact (add, rename, delete respected, readme.md NOT overwritten)
+    const names = serverState.files.map((f) => f.name.split('/').pop());
+    assert.ok(names.includes('tab-b-only.md'), 'Tab B new file preserved');
+    assert.ok(names.includes('existing-renamed-by-tab-b.md'), 'Tab B rename preserved');
+    assert.ok(!names.includes('old.md'), 'Tab B delete preserved (not resurrected)');
+    assert.ok(names.includes('readme.md'), 'Tab B readme.md kept');
+    assert.ok(names.includes('readme (2).md'), 'Tab A readme uploaded as readme (2).md after server 409 sourceExists');
+    assert.ok(names.includes('server-pick-normalized.txt'), 'server-normalized file stored');
+
+    // UI "Copied" shows strictly the names the server gave
+    const inBox = d.q('[data-storage-copy-in]');
+    assert.match(inBox.textContent, /readme \(2\)\.md/);
+    assert.match(inBox.textContent, /server-pick-normalized\.txt/);
+    assert.ok(workspaceRefreshes > refreshesBefore, 'reloads project from server after copying');
+  });
+
+  // Server at source cap (Attack 2) or omitting confirmed name must NEVER say "Copied"
+  const m = await server.ssrLoadModule('/src/v2/lib/storage-picker-model.ts');
+  const fullState = { projectFolder: 'QA/Projects/p1', files: [{ name: 'QA/Projects/p1/Text/a.md', source: 'QA/Projects/p1' }] };
+  const fullApi = makeUploadServer(fullState, { maxSources: 1 });
+  const capRes = await m.copyStorageFilesToProject({
+    project: { id: 'p1', files: fullState.files, projectFolder: fullState.projectFolder },
+    selected: [{ path: 'b.md', name: 'b.md' }],
+    readFile: async () => ({ name: 'b.md', content: 'hi', truncated: false }),
+    uploadFile: fullApi.upload,
+  });
+  assert.equal(capRes.copied.length, 0, 'at cap: not falsely marked Copied');
+  assert.equal(capRes.notCopied.length, 1);
+  assert.match(capRes.notCopied[0].reason, /file limit/i);
+
+  const emptyRespApi = makeUploadServer({ projectFolder: 'QA/Projects/p1', files: [] }, { omitName: true });
+  const noNameRes = await m.copyStorageFilesToProject({
+    project: { id: 'p1', files: [], projectFolder: 'QA/Projects/p1' },
+    selected: [{ path: 'c.md', name: 'c.md' }],
+    readFile: async () => ({ name: 'c.md', content: 'hi', truncated: false }),
+    uploadFile: emptyRespApi.upload,
+  });
+  assert.equal(noNameRes.copied.length, 0, 'missing server name is never marked Copied');
+  assert.equal(noNameRes.notCopied.length, 1);
+});
+
+// ── 4. Attacks 3, 4 & 10: Partial failure -> Done + Try again, pre-copy long warning + "(first part)" name, archived project, read-only storage ──
+
+test('Item 7 (Attacks 3, 4 & 10): pre-copy long warning, "(first part)" filename, Done + Try again on partial failure, archived project, read-only storage', async () => {
+  const serverState = {
+    projectFolder: 'QA/Projects/p1',
+    files: [{ name: 'QA/Projects/p1/Text/existing.md', source: 'QA/Projects/p1', attachment: { bytes: 10, group: 'Text', state: 'extracted' } }],
+  };
+  const uploadSrv = makeUploadServer(serverState);
+  let brokenFixed = false;
+  const tree = {
+    '': [
+      { name: 'Notes', path: 'Notes', isDir: true, size: null, ext: '' },
+      { name: 'readme.md', path: 'readme.md', isDir: false, size: 120, ext: '.md' },
+      { name: 'photo.png', path: 'photo.png', isDir: false, size: 5000, ext: '.png' },
+    ],
+    'Notes': [
+      { name: 'big-log.txt', path: 'Notes/big-log.txt', isDir: false, size: 950000, ext: '.txt' },
+      { name: 'broken.txt', path: 'Notes/broken.txt', isDir: false, size: 80, ext: '.txt' },
+    ],
+  };
+  const project = () => ({ id: 'p1', name: 'Archived QA', archived: true, goal: '', instructions: '', memories: [], projectFolder: serverState.projectFolder, files: [...serverState.files], sourceFolders: [], routing: 'auto', chats: [] });
+
+  const handler = (rel, method, body) => {
+    if (rel === '/api/workspace') return { projects: [project()], freeChats: [] };
+    if (rel === '/api/integrations/storage') return { kind: 'nextcloud', baseUrl: 'https://cloud.invalid/dav', username: 'qa', corpusRoot: 'Noevia/Diary', secretConfigured: true, secretNeedsReauth: false };
+    if (rel.startsWith('/api/integrations/storage/files')) {
+      const sub = decodeURIComponent(rel.slice('/api/integrations/storage/files'.length)).replace(/^\/+/, '');
+      return { entries: tree[sub] || [] };
+    }
+    if (rel === '/api/integrations/storage/file' && method === 'POST') {
+      if (body.path === 'readme.md') return { name: 'readme.md', content: 'root readme', truncated: false };
+      if (body.path === 'Notes/big-log.txt') return { name: 'big-log.txt', content: 'first part of log', truncated: true };
+      if (body.path === 'Notes/broken.txt') {
+        if (brokenFixed) return { name: 'broken.txt', content: 'now available', truncated: false };
+        return json({ error: 'storage returned 404' }, 502);
+      }
+      return json({ error: 'storage returned 404' }, 502);
+    }
+    return undefined;
+  };
+
+  await withDom(server, { handler }, async (d) => {
+    await fresh(d);
+    const { FilesCard } = await d.ssr('/src/v2/surfaces/ProjectFiles.tsx');
+    const { WorkspaceProvider } = await d.ssr('/src/v2/data/workspace.tsx');
+    const E = d.React.createElement;
+    await d.mount(E(WorkspaceProvider, null, E(FilesCard, { project: project(), api: uploadSrv })));
     await d.waitFor(() => d.q('[data-storage-file-pick]'));
 
     await d.click(d.q('[data-storage-file-pick]'));
     await d.waitFor(() => d.q('[data-storage-copy-file="readme.md"]'));
+    assert.equal(d.q('[data-storage-copy-file="photo.png"]').disabled, true);
 
-    // Unsupported binary file is disabled
-    const pngBtn = d.q('[data-storage-copy-file="photo.png"]');
-    assert.equal(pngBtn.disabled, true, 'non-text files cannot be selected');
-    assert.match(pngBtn.textContent, /Text files only/);
-
-    // Select root readme.md + RTL file, then navigate into Notes and select Notes/readme.md (same basename!) + Notes/broken.txt
     await d.click(d.q('[data-storage-copy-file="readme.md"]'));
-    await d.click(d.q('[data-storage-copy-file="מחשבות_2026.md"]'));
     await d.click(d.q('[data-storage-copy-dir="Notes"]'));
-    await d.waitFor(() => d.q('[data-storage-copy-file="Notes/readme.md"]'));
-    await d.click(d.q('[data-storage-copy-file="Notes/readme.md"]'));
-    await d.click(d.q('[data-storage-copy-file="Notes/broken.txt"]'));
+    await d.waitFor(() => d.q('[data-storage-copy-file="Notes/big-log.txt"]'));
 
-    assert.match(d.q('[data-storage-copy-submit]').textContent, /Copy 4 files/);
+    // Attack 4: pre-copy warning shown before copying big-log.txt
+    assert.match(d.q('[data-storage-copy-file="Notes/big-log.txt"]').textContent, /Only the first part fits/);
+
+    await d.click(d.q('[data-storage-copy-file="Notes/big-log.txt"]'));
+    await d.click(d.q('[data-storage-copy-file="Notes/broken.txt"]'));
     await d.click(d.q('[data-storage-copy-submit]'));
     await d.waitFor(() => d.q('[data-storage-copy-result]'));
 
-    const inBox = d.q('[data-storage-copy-in]');
-    const failBox = d.q('[data-storage-copy-failed]');
-    assert.ok(inBox, 'copied list shown');
-    assert.ok(failBox, 'failed list shown');
-    assert.match(inBox.textContent, /Copied into this project \(3\)/);
-    assert.match(inBox.textContent, /readme\.md/);
-    assert.match(inBox.textContent, /readme \(2\)\.md/, 'same basename twice gets numbered copy');
-    assert.match(inBox.textContent, /מחשבות_2026\.md/);
-    assert.match(inBox.textContent, /Only the first part was copied/, 'truncated flag is reported');
-    assert.match(failBox.textContent, /Not copied \(1\)/);
-    assert.match(failBox.textContent, /broken\.txt/);
-    assert.match(failBox.textContent, /no longer in storage/);
-    assert.ok(!failBox.textContent.includes('WebDAV returned 404'), 'never shows raw server error');
+    // Truncated file uploaded under "(first part)" name
+    assert.match(d.q('[data-storage-copy-in]').textContent, /big-log \(first part\)\.txt/);
+    assert.ok(serverState.files.some((f) => f.name.endsWith('/big-log (first part).txt')), 'project list permanently keeps (first part) name');
+    assert.match(d.q('[data-storage-copy-failed]').textContent, /broken\.txt/);
+    assert.ok(!d.q('[data-storage-copy-failed]').textContent.includes('storage returned 404'));
 
-    // Verify existing project file was preserved, and NO delete/write was ever sent to storage
-    assert.ok(projectFiles.some((f) => f.name === 'existing.md'), 'existing own file preserved');
-    assert.ok(projectFiles.some((f) => f.name === 'linked/synced.md'), 'linked folder file preserved');
-    assert.equal(d.requests.filter((r) => r.url.startsWith('/api/integrations/storage') && (r.method === 'DELETE' || r.method === 'PUT')).length, 0, 'storage is read-only');
+    // Attack 3: after partial copy, close button is "Done", failed file stays ticked, primary button is "Try again"
+    assert.equal(d.q('[data-storage-copy-close]').textContent.trim(), 'Done');
+    assert.equal(d.q('[data-storage-copy-submit]').textContent.trim(), 'Try again');
+    assert.equal(d.q('[data-storage-copy-file="Notes/broken.txt"]').getAttribute('aria-checked'), 'true');
+
+    // Clicking "Try again" retries only broken.txt
+    brokenFixed = true;
+    await d.click(d.q('[data-storage-copy-submit]'));
+    await d.waitFor(() => d.q('[data-storage-copy-in]') && d.q('[data-storage-copy-in]').textContent.includes('broken.txt'));
+    assert.equal(d.q('[data-storage-copy-failed]'), null, 'failed list gone after retry succeeds');
+    assert.equal(d.q('[data-storage-copy-close]').textContent.trim(), 'Done');
+
+    // Read-only storage invariant
+    assert.equal(d.requests.filter((r) => r.url.startsWith('/api/integrations/storage') && (r.method === 'DELETE' || r.method === 'PUT')).length, 0);
+  });
+});
+
+// ── 5. Attack 6: Stop button AND unmount abort mid-copy ──────────────────────────────────────
+
+test('Item 7 (Attack 6): pressing Stop ends copying after current file and tells what is in; unmounting stops remaining reads/uploads', async () => {
+  const makeFixture = () => {
+    const serverState = { projectFolder: 'QA/Projects/p1', files: [] };
+    const uploadSrv = makeUploadServer(serverState);
+    const readCalls = [];
+    let releaseFirst = null;
+    const tree = {
+      '': [
+        { name: 'one.txt', path: 'one.txt', isDir: false, size: 10, ext: '.txt' },
+        { name: 'two.txt', path: 'two.txt', isDir: false, size: 10, ext: '.txt' },
+        { name: 'three.txt', path: 'three.txt', isDir: false, size: 10, ext: '.txt' },
+      ],
+    };
+    const project = { id: 'p1', name: 'Stop QA', goal: '', instructions: '', memories: [], projectFolder: 'QA/Projects/p1', files: [], sourceFolders: [], routing: 'auto', chats: [] };
+    const handler = (rel, method, body) => {
+      if (rel === '/api/workspace') return { projects: [project], freeChats: [] };
+      if (rel === '/api/integrations/storage') return { kind: 'nextcloud', baseUrl: 'https://cloud.invalid/dav', username: 'qa', corpusRoot: 'Noevia/Diary', secretConfigured: true, secretNeedsReauth: false };
+      if (rel.startsWith('/api/integrations/storage/files')) return { entries: tree[''] };
+      if (rel === '/api/integrations/storage/file' && method === 'POST') {
+        readCalls.push(body.path);
+        if (body.path === 'one.txt') {
+          return new Promise((resolve) => { releaseFirst = () => resolve(json({ name: 'one.txt', content: 'first', truncated: false })); });
+        }
+        return { name: body.path, content: body.path, truncated: false };
+      }
+      return undefined;
+    };
+    return { serverState, uploadSrv, readCalls, getReleaseFirst: () => releaseFirst, project, handler };
+  };
+
+  // Part A: Pressing Stop during file 1 upload finishes file 1 and never reads file 2 or 3
+  const f1 = makeFixture();
+  let releaseUpload1 = null;
+  const slowUpload = {
+    plan: async () => { throw new Error('unused'); },
+    upload: async (projectId, body) => {
+      const res = await f1.uploadSrv.upload(projectId, body);
+      if (body.name === 'one.txt') {
+        await new Promise((resolve) => { releaseUpload1 = resolve; });
+      }
+      return res;
+    },
+  };
+  await withDom(server, { handler: f1.handler }, async (d) => {
+    await fresh(d);
+    const { FilesCard } = await d.ssr('/src/v2/surfaces/ProjectFiles.tsx');
+    const { WorkspaceProvider } = await d.ssr('/src/v2/data/workspace.tsx');
+    const E = d.React.createElement;
+    await d.mount(E(WorkspaceProvider, null, E(FilesCard, { project: f1.project, api: slowUpload })));
+    await d.waitFor(() => d.q('[data-storage-file-pick]'));
+    await d.click(d.q('[data-storage-file-pick]'));
+    await d.waitFor(() => d.q('[data-storage-copy-file="one.txt"]'));
+    await d.click(d.q('[data-storage-copy-file="one.txt"]'));
+    await d.click(d.q('[data-storage-copy-file="two.txt"]'));
+    await d.click(d.q('[data-storage-copy-file="three.txt"]'));
+
+    await d.act(() => { d.q('[data-storage-copy-submit]').click(); });
+    await d.waitFor(() => f1.getReleaseFirst() && d.q('[data-storage-copy-stop]'));
+    f1.getReleaseFirst()();
+    await d.waitFor(() => releaseUpload1);
+
+    // Press Stop while one.txt is uploading -> one.txt finishes and is reported in Copied, two.txt & three.txt are never read
+    await d.click(d.q('[data-storage-copy-stop]'));
+    releaseUpload1();
+    await d.waitFor(() => d.q('[data-storage-copy-stopped]'));
+
+    assert.deepEqual(f1.readCalls, ['one.txt'], 'never reads two.txt or three.txt after Stop');
+    assert.match(d.q('[data-storage-copy-in]').textContent, /one\.txt/);
+    assert.equal(d.q('[data-storage-copy-close]').textContent.trim(), 'Done');
+    assert.equal(d.q('[data-storage-copy-file="two.txt"]').getAttribute('aria-checked'), 'true', 'uncopied file stays ticked');
+  });
+
+  // Part B: Unmounting mid-copy aborts cleanly (never uploads file 1 if still reading, never reads file 2 or 3)
+  const f2 = makeFixture();
+  await withDom(server, { handler: f2.handler }, async (d) => {
+    await fresh(d);
+    const { FilesCard } = await d.ssr('/src/v2/surfaces/ProjectFiles.tsx');
+    const { WorkspaceProvider } = await d.ssr('/src/v2/data/workspace.tsx');
+    const E = d.React.createElement;
+    await d.mount(E(WorkspaceProvider, null, E(FilesCard, { project: f2.project, api: f2.uploadSrv })));
+    await d.waitFor(() => d.q('[data-storage-file-pick]'));
+    await d.click(d.q('[data-storage-file-pick]'));
+    await d.waitFor(() => d.q('[data-storage-copy-file="one.txt"]'));
+    await d.click(d.q('[data-storage-copy-file="one.txt"]'));
+    await d.click(d.q('[data-storage-copy-file="two.txt"]'));
+    await d.act(() => { d.q('[data-storage-copy-submit]').click(); });
+    await d.waitFor(() => f2.getReleaseFirst());
+
+    // Navigate away / unmount before file 1 read completes
+    await d.mount(E('div', null, 'left page'));
+    f2.getReleaseFirst()();
+    await d.settle();
+    assert.deepEqual(f2.readCalls, ['one.txt'], 'unmount stops remaining storage reads');
+    assert.equal(f2.uploadSrv.uploads.length, 0, 'unmount skips upload after read aborted');
   });
 });
 
@@ -259,29 +554,34 @@ test('Item 7: local storage shows a clear plain sentence and no copy button', as
   });
 });
 
-// ── 3. Item 8: Create a new folder in the folder picker ──────────────────────────────────────
+// ── 6. Item 8: New folder (Attacks 7 & 8 included) ───────────────────────────────────────────
 
-test('Item 8: StorageFolder creates a new folder via POST /api/integrations/storage/folder, reloads from server, and handles existed/invalid/error states', async () => {
+test('Item 8 (Attack 8): StorageFolder creates a folder, reloads from server, guards double-submit, validates slashes/bidi/500-char, and maps 403/503/offline', async () => {
   const tree = {
     '': [{ name: 'Noevia', path: 'Noevia', isDir: true, size: null, ext: '' }],
     'Noevia': [{ name: 'Diary', path: 'Noevia/Diary', isDir: true, size: null, ext: '' }],
   };
   let failFolder = null;
+  let holdCreate = null;
   const handler = (rel, method, body) => {
     if (rel.startsWith('/api/integrations/storage/files') && method === 'GET') {
       const sub = decodeURIComponent(rel.slice('/api/integrations/storage/files'.length)).replace(/^\/+/, '');
       return { entries: tree[sub] || [] };
     }
     if (rel === '/api/integrations/storage/folder' && method === 'POST') {
-      if (failFolder) return json({ error: failFolder.error }, failFolder.status);
-      const clean = body.path.replace(/^\/+|\/+$/g, '');
-      const parts = clean.split('/');
-      const name = parts[parts.length - 1];
-      const parent = parts.slice(0, -1).join('/');
-      const list = tree[parent] || (tree[parent] = []);
-      const existed = list.some((e) => e.name === name);
-      if (!existed) list.push({ name, path: clean, isDir: true, size: null, ext: '' });
-      return { path: clean, existed };
+      const finish = () => {
+        if (failFolder) return json({ error: failFolder.error }, failFolder.status);
+        const clean = body.path.replace(/^\/+|\/+$/g, '');
+        const parts = clean.split('/');
+        const name = parts[parts.length - 1];
+        const parent = parts.slice(0, -1).join('/');
+        const list = tree[parent] || (tree[parent] = []);
+        const existed = list.some((e) => e.name === name);
+        if (!existed) list.push({ name, path: clean, isDir: true, size: null, ext: '' });
+        return json({ path: clean, existed });
+      };
+      if (holdCreate) return new Promise((resolve) => { holdCreate.push(() => resolve(finish())); });
+      return finish();
     }
     return undefined;
   };
@@ -300,38 +600,78 @@ test('Item 8: StorageFolder creates a new folder via POST /api/integrations/stor
     assert.match(d.q('[data-new-folder-error]').textContent, /cannot be used/);
     assert.equal(d.requests.filter((r) => r.url === '/api/integrations/storage/folder').length, 0);
 
-    // Create a new folder with RTL + odd chars inside Noevia
+    // Double-submit guard while creating RTL + odd chars folder
+    holdCreate = [];
     await d.setValue(d.q('[data-new-folder-input]'), 'תיקייה <2027>');
-    await d.click(d.q('[data-new-folder-submit]'));
+    const submitBtn = d.q('[data-new-folder-submit]');
+    await d.act(() => { submitBtn.click(); submitBtn.click(); });
+    assert.equal(holdCreate.length, 1, 'double-click only sends one MKCOL request');
+    holdCreate.shift()();
+    holdCreate = null;
     await d.waitFor(() => d.q('[data-new-folder-status]') && d.text().includes('תיקייה <2027>'));
     assert.match(d.q('[data-new-folder-status]').textContent, /Created “תיקייה <2027>”/);
     const createdReq = d.requests.find((r) => r.url === '/api/integrations/storage/folder');
     assert.deepEqual(createdReq.body, { path: 'Noevia/תיקייה <2027>' });
 
-    // Creating an already-existing folder reports existed cleanly and overwrites nothing
+    // Existing folder reports existed cleanly and overwrites nothing
     await d.click(d.q('[data-new-folder-open]'));
     await d.setValue(d.q('[data-new-folder-input]'), 'Diary');
     await d.click(d.q('[data-new-folder-submit]'));
     await d.waitFor(() => /already exists here/.test(d.q('[data-new-folder-status]')?.textContent || ''));
     assert.equal(tree.Noevia.filter((e) => e.name === 'Diary').length, 1, 'existing folder untouched');
 
-    // Server busy 503 shows plain sentence
-    failFolder = { status: 503, error: 'RAW_503_MSG' };
+    // Remote 403 wrapped in 502 (matching Rust) shows create-permission wording
+    failFolder = { status: 502, error: 'could not create "Noevia/Denied" (403)' };
     await d.click(d.q('[data-new-folder-open]'));
-    await d.setValue(d.q('[data-new-folder-input]'), 'Another');
+    await d.setValue(d.q('[data-new-folder-input]'), 'Denied');
     await d.click(d.q('[data-new-folder-submit]'));
     await d.waitFor(() => d.q('[data-new-folder-error]'));
-    assert.match(d.q('[data-new-folder-error]').textContent, /busy right now/);
+    assert.match(d.q('[data-new-folder-error]').textContent, /permission to create a folder here/i);
+
+    // Server busy 503 shows plain sentence without raw text
+    failFolder = { status: 503, error: 'RAW_503_MSG' };
+    await d.setValue(d.q('[data-new-folder-input]'), 'Another');
+    await d.click(d.q('[data-new-folder-submit]'));
+    await d.waitFor(() => /busy right now/.test(d.q('[data-new-folder-error]')?.textContent || ''));
     assert.ok(!d.q('[data-new-folder-error]').textContent.includes('RAW_503_MSG'));
   });
 });
 
-test('Item 8: Project LinkedFoldersSection also supports New folder and Escape closes only the input, not the dialog', async () => {
+test('Item 8 (Attack 7): New folder is shown ONLY for webdav and nextcloud (never while kind is unknown, S3, or local), and Escape closes only the input', async () => {
   const tree = { '': [{ name: 'Notes', path: 'Notes', isDir: true, size: null, ext: '' }] };
   const project = { id: 'p1', name: 'Test', goal: '', instructions: '', memories: [], files: [], sourceFolders: [], routing: 'auto', chats: [] };
+
+  // Part A: While fetchStorage is pending (kind unknown) or resolves to s3/local or fails -> NO New folder button
+  for (const mode of ['pending', 's3', 'local', 'error']) {
+    let releaseStorage = null;
+    const handler = (rel) => {
+      if (rel === '/api/workspace') return { projects: [project], freeChats: [] };
+      if (rel === '/api/integrations/storage') {
+        if (mode === 'pending') return new Promise((resolve) => { releaseStorage = () => resolve(json({ kind: 's3', baseUrl: 'https://s3.invalid', username: 'k', corpusRoot: '' })); });
+        if (mode === 'error') return json({ error: 'boom' }, 500);
+        return { kind: mode, baseUrl: 'https://s.invalid', username: 'qa', corpusRoot: '' };
+      }
+      if (rel.startsWith('/api/integrations/storage/files')) return { entries: tree[''] };
+      return undefined;
+    };
+    await withDom(server, { handler }, async (d) => {
+      await fresh(d);
+      const { FilesCard } = await d.ssr('/src/v2/surfaces/ProjectFiles.tsx');
+      const { WorkspaceProvider } = await d.ssr('/src/v2/data/workspace.tsx');
+      const E = d.React.createElement;
+      await d.mount(E(WorkspaceProvider, null, E(FilesCard, { project })));
+      await d.waitFor(() => d.q('[data-linked-folder-add]'));
+      await d.click(d.q('[data-linked-folder-add]'));
+      await d.waitFor(() => d.q('[data-browse-link="Notes"]'));
+      assert.equal(d.q('[data-new-folder-open]'), null, `New folder hidden when storageKind is ${mode}`);
+      if (releaseStorage) { releaseStorage(); await d.settle(); assert.equal(d.q('[data-new-folder-open]'), null); }
+    });
+  }
+
+  // Part B: On nextcloud/webdav, New folder appears, Escape closes only the inline form, and created folder appears ready to link
   const handler = (rel, method, body) => {
     if (rel === '/api/workspace') return { projects: [project], freeChats: [] };
-    if (rel === '/api/integrations/storage') return { kind: 'nextcloud', baseUrl: 'https://cloud.invalid/dav', username: 'qa', corpusRoot: 'Noevia/Diary', secretConfigured: true };
+    if (rel === '/api/integrations/storage') return { kind: 'webdav', baseUrl: 'https://cloud.invalid/dav', username: 'qa', corpusRoot: 'Noevia/Diary', secretConfigured: true };
     if (rel.startsWith('/api/integrations/storage/files')) return { entries: tree[''] };
     if (rel === '/api/integrations/storage/folder' && method === 'POST') {
       tree[''].push({ name: body.path, path: body.path, isDir: true, size: null, ext: '' });
@@ -349,7 +689,7 @@ test('Item 8: Project LinkedFoldersSection also supports New folder and Escape c
     await d.click(d.q('[data-linked-folder-add]'));
     await d.waitFor(() => d.q('[data-new-folder-open]'));
 
-    // Open New folder, press Escape -> closes only the inline form, dialog stays open
+    // Escape closes only the inline form, dialog stays open
     await d.click(d.q('[data-new-folder-open]'));
     const input = d.q('[data-new-folder-input]');
     assert.ok(input);
@@ -360,7 +700,7 @@ test('Item 8: Project LinkedFoldersSection also supports New folder and Escape c
     assert.equal(d.q('[data-new-folder-form]'), null, 'Escape closes inline form');
     assert.ok(d.q('[data-new-folder-open]'), 'dialog stays open');
 
-    // Actually create a new folder and see it appear in the list ready to link
+    // Create folder and see it ready to link
     await d.click(d.q('[data-new-folder-open]'));
     await d.setValue(d.q('[data-new-folder-input]'), 'Research 2027');
     await d.click(d.q('[data-new-folder-submit]'));

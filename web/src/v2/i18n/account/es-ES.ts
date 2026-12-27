@@ -828,4 +828,6 @@ export const ES_ES_ACCOUNT: Record<AccountKey, string> = {
   "account.storage.newFolderFailed": "No se pudo crear esa carpeta. Inténtalo de nuevo.",
   "account.storage.newFolderCreated": "Se creó «{name}».",
   "account.storage.newFolderExisted": "«{name}» ya existe aquí.",
+  "account.storage.newFolderPathTooLong": "Esa ruta de carpeta es demasiado larga. Acorta el nombre o créala más arriba.",
+  "account.storage.newFolderNoPermission": "Esta cuenta no tiene permiso para crear una carpeta aquí.",
 };

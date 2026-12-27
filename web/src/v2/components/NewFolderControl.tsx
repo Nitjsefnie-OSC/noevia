@@ -50,7 +50,7 @@ export function NewFolderControl({
   const submit = async (e?: FormEvent) => {
     e?.preventDefault();
     if (disabled || busy || submitting.current) return;
-    const check = validateFolderName(draft);
+    const check = validateFolderName(draft, parentPath);
     if (check) { setProblem(check); return; }
     const trimmed = draft.trim();
     const targetPath = parentPath ? `${parentPath}/${trimmed}` : trimmed;

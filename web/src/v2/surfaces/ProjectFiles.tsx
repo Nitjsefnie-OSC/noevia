@@ -25,6 +25,7 @@ import { useT } from '../i18n';
 import { FilePreview, canPreview } from '../components/FilePreview';
 import { NewFolderControl } from '../components/NewFolderControl';
 import { StorageFilePicker } from '../components/StorageFilePicker';
+import { stripUnsafeNameChars } from '../lib/storage-picker-model';
 
 export { UploadList } from '../components/UploadList';
 import { UploadList } from '../components/UploadList';
@@ -163,7 +164,7 @@ export function FilesCard({ project, api = realUploadApi, skillFiles = [] }: { p
         </div>
       )}
       <LinkedFoldersSection project={project} onChanged={refresh} />
-      <StorageFilePicker open={pickingStorage} project={project} onOpenChange={setPickingStorage} onCopied={refresh} />
+      <StorageFilePicker open={pickingStorage} project={project} uploadFile={api.upload} onOpenChange={setPickingStorage} onCopied={refresh} />
       <FilePreview projectId={project.id} row={viewing ?? (linked && canPreview(linked) ? linked : null)} onClose={() => { setViewing(null); if (asked !== null) plainAddress(); }} />
       <AlertDialog open={!!asking} onOpenChange={(o) => { if (!o && !removing) setAsking(null); }}>
         <AlertDialogContent>
@@ -215,6 +216,7 @@ function LinkedFoldersSection({ project, onChanged }: { project: Project; onChan
   const openPicker = () => {
     setPickerOpen(true);
     setFolderNote('');
+    setStorageKind(null);
     void fetchStorage().then((c) => setStorageKind(c.kind)).catch(() => setStorageKind(null));
     void loadFolder('');
   };
@@ -345,7 +347,7 @@ function LinkedFoldersSection({ project, onChanged }: { project: Project; onChan
                     <li key={entry.path} className="flex min-w-0 items-center justify-between gap-2 rounded-md px-2 py-1 hover:bg-hover">
                       <button type="button" onClick={() => void loadFolder(entry.path)} className="flex min-h-touch min-w-0 flex-1 items-center gap-2 text-left text-sm">
                         <Folder className="size-4 shrink-0 text-fg-subtle" strokeWidth={1.75} />
-                        <bdi className="min-w-0 flex-1 wrap-anywhere">{entry.name}</bdi>
+                        <span className="min-w-0 flex-1 text-left wrap-anywhere"><bdi>{stripUnsafeNameChars(entry.name) || entry.name}</bdi></span>
                       </button>
                       <Button variant="ghost" size="sm" className="shrink-0 phone:min-h-touch" data-browse-link={entry.path} disabled={busy || already} onClick={() => void linkFolder(entry.path)}>
                         {already ? t('projects.files.linkedAlready') : t('projects.files.linkedSelect')}
@@ -355,7 +357,7 @@ function LinkedFoldersSection({ project, onChanged }: { project: Project; onChan
                 })}
               </ul>
             )}
-            {!loadingBrowse && !browseErr && storageKind !== 's3' && (
+            {!loadingBrowse && !browseErr && (storageKind === 'webdav' || storageKind === 'nextcloud') && (
               <div className="flex flex-col gap-2 border-t border-border pt-2">
                 <NewFolderControl
                   parentPath={browsePath}

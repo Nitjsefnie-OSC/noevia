@@ -828,4 +828,6 @@ export const NB_NO_ACCOUNT: Record<AccountKey, string> = {
   "account.storage.newFolderFailed": "Kunne ikke opprette den mappen. Prøv igjen.",
   "account.storage.newFolderCreated": "Opprettet «{name}».",
   "account.storage.newFolderExisted": "«{name}» finnes allerede her.",
+  "account.storage.newFolderPathTooLong": "Den mappebanen er for lang. Forkort navnet eller opprett den høyere opp.",
+  "account.storage.newFolderNoPermission": "Denne kontoen har ikke tillatelse til å opprette en mappe her.",
 };

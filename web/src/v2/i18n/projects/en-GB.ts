@@ -757,5 +757,13 @@ export const EN_GB_PROJECTS = {
   "projects.storageCopy.errTooLarge": "That file is too large to save in this project.",
   "projects.storageCopy.errProjectGone": "This project is no longer available.",
   "projects.storageCopy.errSaveFailed": "Could not save that file into this project.",
+  "projects.storageCopy.longFileHint": "Only the first part fits",
+  "projects.storageCopy.firstPartTag": "first part",
+  "projects.storageCopy.stopBtn": "Stop",
+  "projects.storageCopy.stoppingBtn": "Stopping…",
+  "projects.storageCopy.stoppedNote": "Stopped after the file in progress. Anything already copied stays in this project.",
+  "projects.storageCopy.errUnreachable": "Storage could not be reached. Check your connection and try again.",
+  "projects.storageCopy.errNoFreeName": "Too many copies with that name already exist in this project.",
+  "projects.storageCopy.errProjectFull": "This project has reached its file limit. Remove a file first, then try again.",
 };
 export type ProjectsKey = keyof typeof EN_GB_PROJECTS;

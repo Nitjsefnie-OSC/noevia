@@ -828,4 +828,6 @@ export const SV_SE_ACCOUNT: Record<AccountKey, string> = {
   "account.storage.newFolderFailed": "Mappen kunde inte skapas. Försök igen.",
   "account.storage.newFolderCreated": "Skapade ”{name}”.",
   "account.storage.newFolderExisted": "”{name}” finns redan här.",
+  "account.storage.newFolderPathTooLong": "Den mappsökvägen är för lång. Korta namnet eller skapa mappen högre upp.",
+  "account.storage.newFolderNoPermission": "Det här kontot har inte behörighet att skapa en mapp här.",
 };

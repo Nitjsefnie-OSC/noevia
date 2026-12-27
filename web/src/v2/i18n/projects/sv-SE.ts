@@ -758,4 +758,12 @@ export const SV_SE_PROJECTS: Record<ProjectsKey, string> = {
   "projects.storageCopy.errTooLarge": "Den filen är för stor för det här projektet.",
   "projects.storageCopy.errProjectGone": "Det här projektet är inte längre tillgängligt.",
   "projects.storageCopy.errSaveFailed": "Det gick inte att spara den filen i det här projektet.",
+  "projects.storageCopy.longFileHint": "Bara första delen får plats",
+  "projects.storageCopy.firstPartTag": "första delen",
+  "projects.storageCopy.stopBtn": "Stoppa",
+  "projects.storageCopy.stoppingBtn": "Stoppar…",
+  "projects.storageCopy.stoppedNote": "Stoppad efter den pågående filen. Det som redan kopierats finns kvar i det här projektet.",
+  "projects.storageCopy.errUnreachable": "Det gick inte att nå lagringen. Kontrollera anslutningen och försök igen.",
+  "projects.storageCopy.errNoFreeName": "Det finns redan för många kopior med det namnet i det här projektet.",
+  "projects.storageCopy.errProjectFull": "Det här projektet har nått sin filgräns. Ta bort en fil först och försök igen.",
 };

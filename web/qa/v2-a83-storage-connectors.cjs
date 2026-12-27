@@ -156,12 +156,15 @@ async function runScenario(browser, name, { viewport, isMobile = false, theme = 
     await p.locator(`[data-storage-copy-file="${longFile}"]`).click();
     await checkLayout('3-storage-file-picker', '[data-storage-file-picker]');
 
-    // Go into Notes, select duplicate readme.md + truncated big-log.txt + broken.txt
+    // Go into Notes, verify pre-copy long-file warning on big-log.txt, select duplicate readme.md + truncated big-log.txt + broken.txt
     await p.locator('[data-storage-copy-dir="Notes"]').scrollIntoViewIfNeeded();
     await p.locator('[data-storage-copy-dir="Notes"]').click();
     await p.locator('[data-storage-copy-file="Notes/readme.md"]').waitFor({ timeout: 10000 });
+    const bigLogRow = p.locator('[data-storage-copy-file="Notes/big-log.txt"]');
+    const bigLogLong = await bigLogRow.locator('[data-storage-copy-long]').innerText();
+    check(/Only the first part fits|Nur der erste Teil passt/i.test(bigLogLong), `${name}: big-log.txt warns before copying (${bigLogLong})`);
     await p.locator('[data-storage-copy-file="Notes/readme.md"]').click();
-    await p.locator('[data-storage-copy-file="Notes/big-log.txt"]').click();
+    await bigLogRow.click();
     await p.locator('[data-storage-copy-file="Notes/broken.txt"]').click();
     await p.locator('[data-storage-copy-submit]').click();
     await p.locator('[data-storage-copy-result]').waitFor({ timeout: 15000 });
@@ -171,12 +174,21 @@ async function runScenario(browser, name, { viewport, isMobile = false, theme = 
 
     const inText = await p.locator('[data-storage-copy-in]').innerText();
     const failText = await p.locator('[data-storage-copy-failed]').innerText();
-    check(inText.includes('readme (2).md') && inText.includes('מחשבות_2026.md') && inText.includes('big-log.txt') && inText.includes('synthetic_very_long_quarterly_report'), `${name}: copied list names all 5 files including duplicate, RTL & long name`);
-    check(failText.includes('broken.txt') && !failText.includes('WebDAV returned'), `${name}: failed list names broken.txt with plain sentence`);
+    const expectedFirstPart = locale.startsWith('de') ? 'big-log (erster Teil).txt' : 'big-log (first part).txt';
+    check(inText.includes('readme (2).md') && inText.includes('מחשבות_2026.md') && inText.includes(expectedFirstPart) && inText.includes('synthetic_very_long_quarterly_report'), `${name}: copied list names all 5 files including duplicate, RTL, long & first-part name (${expectedFirstPart})`);
+    check(failText.includes('broken.txt') && !failText.includes('storage returned') && !failText.includes('WebDAV returned'), `${name}: failed list names broken.txt with plain sentence`);
+    const closeLabel = (await p.locator('[data-storage-copy-close]').innerText()).trim();
+    const retryLabel = (await p.locator('[data-storage-copy-submit]').innerText()).trim();
+    check(/^(Done|Fertig)$/i.test(closeLabel), `${name}: close button reads Done after partial copy (${closeLabel})`);
+    check(/^(Try again|Erneut versuchen|Nochmal versuchen)$/i.test(retryLabel), `${name}: primary button reads Try again for ticked failed file (${retryLabel})`);
 
-    // Close picker and open Link folder picker -> create new folder
-    await p.keyboard.press('Escape');
-    await p.waitForTimeout(200);
+    // Close picker via Done button and confirm the project's Files list keeps the "(first part)" name
+    await p.locator('[data-storage-copy-close]').click();
+    await p.waitForTimeout(250);
+    const projectFilesText = await p.locator('ul[aria-label]').filter({ hasText: expectedFirstPart }).first().innerText();
+    check(projectFilesText.includes(expectedFirstPart), `${name}: project Files list persistently shows ${expectedFirstPart}`);
+
+    // Open Link folder picker -> create new folder
     await p.locator('[data-linked-folder-add]').click();
     await p.locator('[data-new-folder-open]').waitFor({ timeout: 10000 });
     await p.locator('[data-new-folder-open]').click();

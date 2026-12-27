@@ -758,4 +758,12 @@ export const NL_NL_PROJECTS: Record<ProjectsKey, string> = {
   "projects.storageCopy.errTooLarge": "Dat bestand is te groot voor dit project.",
   "projects.storageCopy.errProjectGone": "Dit project is niet meer beschikbaar.",
   "projects.storageCopy.errSaveFailed": "Dat bestand kon niet in dit project worden opgeslagen.",
+  "projects.storageCopy.longFileHint": "Alleen het eerste deel past",
+  "projects.storageCopy.firstPartTag": "eerste deel",
+  "projects.storageCopy.stopBtn": "Stoppen",
+  "projects.storageCopy.stoppingBtn": "Stoppen…",
+  "projects.storageCopy.stoppedNote": "Gestopt na het bestand dat bezig was. Wat al is gekopieerd blijft in dit project.",
+  "projects.storageCopy.errUnreachable": "De opslag was niet bereikbaar. Controleer je verbinding en probeer het opnieuw.",
+  "projects.storageCopy.errNoFreeName": "Er zijn al te veel kopieën met die naam in dit project.",
+  "projects.storageCopy.errProjectFull": "Dit project heeft de bestandslimiet bereikt. Verwijder eerst een bestand en probeer het opnieuw.",
 };

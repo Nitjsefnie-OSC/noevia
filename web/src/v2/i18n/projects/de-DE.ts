@@ -758,4 +758,12 @@ export const DE_DE_PROJECTS: Record<ProjectsKey, string> = {
   "projects.storageCopy.errTooLarge": "Diese Datei ist zu groß für dieses Projekt.",
   "projects.storageCopy.errProjectGone": "Dieses Projekt ist nicht mehr verfügbar.",
   "projects.storageCopy.errSaveFailed": "Diese Datei konnte nicht in diesem Projekt gespeichert werden.",
+  "projects.storageCopy.longFileHint": "Nur der erste Teil passt",
+  "projects.storageCopy.firstPartTag": "erster Teil",
+  "projects.storageCopy.stopBtn": "Stoppen",
+  "projects.storageCopy.stoppingBtn": "Wird gestoppt…",
+  "projects.storageCopy.stoppedNote": "Nach der laufenden Datei gestoppt. Bereits kopierte Dateien bleiben in diesem Projekt.",
+  "projects.storageCopy.errUnreachable": "Der Speicher war nicht erreichbar. Prüfe deine Verbindung und versuche es erneut.",
+  "projects.storageCopy.errNoFreeName": "In diesem Projekt gibt es bereits zu viele Kopien mit diesem Namen.",
+  "projects.storageCopy.errProjectFull": "Dieses Projekt hat sein Dateilimit erreicht. Entferne zuerst eine Datei und versuche es erneut.",
 };

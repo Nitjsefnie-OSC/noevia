@@ -1,27 +1,33 @@
 import { useEffect, useRef, useState } from 'react';
 import { ArrowUp, Check, ChevronRight, FileText, Folder } from 'lucide-react';
-import { fetchStorage, listStorageFiles, readStorageFile, saveProjectConfig, type StorageBrowseEntry, type StorageConnection } from '../../shared/api';
+import { fetchStorage, listStorageFiles, readStorageFile, uploadProjectFile, type StorageBrowseEntry, type StorageConnection } from '../../shared/api';
 import type { Project } from '../../shared/types';
 import { Button } from './ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from './ui/dialog';
 import { cn } from '../lib/utils';
 import { storageProblem } from '../lib/connections-model';
-import { copyStorageFilesToProject, isSupportedStorageFile, type CopyBatchResult, type StoragePickItem } from '../lib/storage-picker-model';
+import {
+  copyStorageFilesToProject, isLongStorageFile, isSupportedStorageFile, stripUnsafeNameChars,
+  type CopyBatchResult, type StoragePickItem, type StorageProjectUploader,
+} from '../lib/storage-picker-model';
 import { sizeText } from '../lib/upload-words';
 import '../i18n/common';
 import '../i18n/projects';
 import { useT } from '../i18n';
 
 /** Pick single text files from connected storage and copy them into a project.
- *  Read-only on storage: nothing in connected storage is overwritten or deleted. */
+ *  Read-only on storage: nothing in connected storage is overwritten or deleted.
+ *  Adds files one by one via POST /api/projects/:id/upload so concurrent tabs' files are never overwritten or deleted. */
 export function StorageFilePicker({
   open,
   project,
+  uploadFile = uploadProjectFile,
   onOpenChange,
   onCopied,
 }: {
   open: boolean;
   project: Project;
+  uploadFile?: StorageProjectUploader;
   onOpenChange: (open: boolean) => void;
   onCopied: () => Promise<void>;
 }) {
@@ -38,13 +44,25 @@ export function StorageFilePicker({
 
   const [selected, setSelected] = useState<Map<string, StoragePickItem>>(() => new Map());
   const [copying, setCopying] = useState(false);
+  const [stopping, setStopping] = useState(false);
   const [progress, setProgress] = useState<{ index: number; total: number; name: string } | null>(null);
   const [result, setResult] = useState<CopyBatchResult | null>(null);
   const copyingRef = useRef(false);
+  const abortRef = useRef<AbortController | null>(null);
+  const mountedRef = useRef(true);
   const latestProject = useRef(project);
   latestProject.current = project;
   const heading = useRef<HTMLParagraphElement>(null);
   const [moved, setMoved] = useState(false);
+
+  // Abort any in-flight multi-file copy when leaving the page (unmount).
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      abortRef.current?.abort();
+    };
+  }, []);
 
   // Reset browse and result state cleanly whenever the dialog opens.
   useEffect(() => {
@@ -54,6 +72,7 @@ export function StorageFilePicker({
     setSelected(new Map());
     setResult(null);
     setProgress(null);
+    setStopping(false);
     setBrowseError('');
     setEntries(null);
   }, [open]);
@@ -105,10 +124,19 @@ export function StorageFilePicker({
     });
   };
 
+  const stopCopying = () => {
+    if (!copyingRef.current) return;
+    setStopping(true);
+    abortRef.current?.abort();
+  };
+
   const copySelected = async () => {
     if (copyingRef.current || selected.size === 0) return;
     copyingRef.current = true;
+    const controller = new AbortController();
+    abortRef.current = controller;
     setCopying(true);
+    setStopping(false);
     setResult(null);
     const items = [...selected.values()];
     try {
@@ -116,23 +144,34 @@ export function StorageFilePicker({
         project: latestProject.current,
         selected: items,
         readFile: readStorageFile,
-        saveFiles: (projectId, files) => saveProjectConfig(projectId, { files }),
-        onProgress: (index, total, name) => setProgress({ index, total, name }),
+        uploadFile,
+        onProgress: (index, total, name) => {
+          if (mountedRef.current) setProgress({ index, total, name });
+        },
+        signal: controller.signal,
       });
-      setResult(outcome);
+      if (mountedRef.current) {
+        setResult(outcome);
+        if (outcome.copied.length > 0) {
+          const donePaths = new Set(outcome.copied.map((c) => c.path));
+          setSelected((prev) => {
+            const next = new Map(prev);
+            for (const p of donePaths) next.delete(p);
+            return next;
+          });
+        }
+      }
       if (outcome.copied.length > 0) {
-        const donePaths = new Set(outcome.copied.map((c) => c.path));
-        setSelected((prev) => {
-          const next = new Map(prev);
-          for (const p of donePaths) next.delete(p);
-          return next;
-        });
         await onCopied();
       }
     } finally {
+      if (abortRef.current === controller) abortRef.current = null;
       copyingRef.current = false;
-      setCopying(false);
-      setProgress(null);
+      if (mountedRef.current) {
+        setCopying(false);
+        setStopping(false);
+        setProgress(null);
+      }
     }
   };
 
@@ -141,6 +180,9 @@ export function StorageFilePicker({
   const dirs = (entries ?? []).filter((e) => e.isDir);
   const files = (entries ?? []).filter((e) => !e.isDir);
   const selectedCount = selected.size;
+  const failedPaths = new Set(result?.notCopied.map((item) => item.path) ?? []);
+  const retryingFailed = !copying && !!result && selectedCount > 0 && failedPaths.size > 0
+    && [...selected.keys()].every((p) => failedPaths.has(p));
 
   return (
     <Dialog open={open} onOpenChange={(next) => { if (!copying) onOpenChange(next); }}>
@@ -209,11 +251,12 @@ export function StorageFilePicker({
                   {segments.map((seg, i) => {
                     const target = segments.slice(0, i + 1).join('/');
                     const last = i === segments.length - 1;
+                    const safeSeg = stripUnsafeNameChars(seg) || seg;
                     return (
                       <span key={target} className="inline-flex max-w-full items-center">
                         <span aria-hidden className="px-0.5 text-fg-subtle">/</span>
                         {last ? (
-                          <span className="max-w-full px-1 py-1 font-medium text-fg wrap-anywhere"><bdi>{seg}</bdi></span>
+                          <span className="max-w-full px-1 py-1 font-medium text-fg wrap-anywhere"><bdi>{safeSeg}</bdi></span>
                         ) : (
                           <button
                             type="button"
@@ -221,7 +264,7 @@ export function StorageFilePicker({
                             onClick={() => navigate(target)}
                             className="max-w-full rounded-sm px-1 py-0.5 text-left text-brand hover:underline wrap-anywhere phone:min-h-touch"
                           >
-                            <bdi>{seg}</bdi>
+                            <bdi>{safeSeg}</bdi>
                           </button>
                         )}
                       </span>
@@ -261,7 +304,7 @@ export function StorageFilePicker({
                             className="flex min-h-touch w-full min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm text-fg outline-none hover:bg-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:opacity-50"
                           >
                             <Folder className="size-4 shrink-0 text-fg-subtle" aria-hidden strokeWidth={1.75} />
-                            <bdi className="min-w-0 flex-1 wrap-anywhere">{dir.name}</bdi>
+                            <span className="min-w-0 flex-1 text-left wrap-anywhere"><bdi>{stripUnsafeNameChars(dir.name) || dir.name}</bdi></span>
                             <ChevronRight className="size-4 shrink-0 text-fg-subtle" aria-hidden strokeWidth={1.75} />
                           </button>
                         </li>
@@ -274,6 +317,8 @@ export function StorageFilePicker({
                       {files.map((file) => {
                         const supported = isSupportedStorageFile(file);
                         const checked = selected.has(file.path);
+                        const longFile = supported && isLongStorageFile(file);
+                        const safeName = stripUnsafeNameChars(file.name) || file.name;
                         return (
                           <li key={file.path}>
                             <button
@@ -303,11 +348,20 @@ export function StorageFilePicker({
                               </span>
                               <FileText className="size-4 shrink-0 text-fg-subtle" aria-hidden strokeWidth={1.75} />
                               <span className="flex min-w-0 flex-1 flex-col text-left">
-                                <span className="wrap-anywhere"><bdi>{file.name}</bdi></span>
-                                <span className="text-xs text-fg-subtle">
-                                  {supported
-                                    ? (file.size != null ? sizeText(file.size) : '')
-                                    : t('projects.storageCopy.textOnly')}
+                                <span className="wrap-anywhere"><bdi>{safeName}</bdi></span>
+                                <span className="flex flex-wrap items-center gap-x-1.5 text-xs text-fg-subtle">
+                                  {supported ? (
+                                    <>
+                                      {file.size != null && <span>{sizeText(file.size)}</span>}
+                                      {longFile && (
+                                        <span data-storage-copy-long="" className="text-warning">
+                                          {file.size != null ? `· ${t('projects.storageCopy.longFileHint')}` : t('projects.storageCopy.longFileHint')}
+                                        </span>
+                                      )}
+                                    </>
+                                  ) : (
+                                    <span>{t('projects.storageCopy.textOnly')}</span>
+                                  )}
                                 </span>
                               </span>
                             </button>
@@ -335,8 +389,13 @@ export function StorageFilePicker({
                   role={result.notCopied.length > 0 ? 'alert' : 'status'}
                   className="flex min-w-0 flex-col gap-2.5 rounded-lg bg-field p-3 text-xs"
                 >
+                  {result.stopped && (
+                    <p data-storage-copy-stopped="" className="font-medium text-warning">
+                      {t('projects.storageCopy.stoppedNote')}
+                    </p>
+                  )}
                   {result.copied.length > 0 && (
-                    <div data-storage-copy-in="" className="flex min-w-0 flex-col gap-1.5">
+                    <div data-storage-copy-in="" className={cn('flex min-w-0 flex-col gap-1.5', result.stopped && 'border-t border-border pt-2')}>
                       <span className="font-medium text-fg">{t.plural('projects.storageCopy.copiedHeading', result.copied.length)}</span>
                       <ul className="flex flex-col gap-1.5">
                         {result.copied.map((item) => (
@@ -350,7 +409,7 @@ export function StorageFilePicker({
                     </div>
                   )}
                   {result.notCopied.length > 0 && (
-                    <div data-storage-copy-failed="" className={cn('flex min-w-0 flex-col gap-1.5', result.copied.length > 0 && 'border-t border-border pt-2')}>
+                    <div data-storage-copy-failed="" className={cn('flex min-w-0 flex-col gap-1.5', (result.copied.length > 0 || result.stopped) && 'border-t border-border pt-2')}>
                       <span className="font-medium text-danger">{t.plural('projects.storageCopy.failedHeading', result.notCopied.length)}</span>
                       <ul className="flex flex-col gap-1.5">
                         {result.notCopied.map((item) => (
@@ -372,16 +431,30 @@ export function StorageFilePicker({
               {selectedCount > 0 ? t.plural('projects.storageCopy.selectedCount', selectedCount) : ''}
             </span>
             <div className="flex flex-wrap items-center gap-2">
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                className="phone:min-h-touch"
-                disabled={copying}
-                onClick={() => onOpenChange(false)}
-              >
-                {result && selectedCount === 0 ? t('common.done') : t('common.cancel')}
-              </Button>
+              {copying ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="phone:min-h-touch"
+                  data-storage-copy-stop=""
+                  disabled={stopping}
+                  onClick={stopCopying}
+                >
+                  {stopping ? t('projects.storageCopy.stoppingBtn') : t('projects.storageCopy.stopBtn')}
+                </Button>
+              ) : (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="phone:min-h-touch"
+                  data-storage-copy-close=""
+                  onClick={() => onOpenChange(false)}
+                >
+                  {result ? t('common.done') : t('common.cancel')}
+                </Button>
+              )}
               {canBrowse && (
                 <Button
                   type="button"
@@ -394,9 +467,11 @@ export function StorageFilePicker({
                 >
                   {copying
                     ? t('projects.storageCopy.copyingBtn')
-                    : selectedCount > 0
-                      ? t.plural('projects.storageCopy.copyAction', selectedCount)
-                      : t('projects.storageCopy.copyEmptyBtn')}
+                    : retryingFailed
+                      ? t('common.tryAgain')
+                      : selectedCount > 0
+                        ? t.plural('projects.storageCopy.copyAction', selectedCount)
+                        : t('projects.storageCopy.copyEmptyBtn')}
                 </Button>
               )}
             </div>

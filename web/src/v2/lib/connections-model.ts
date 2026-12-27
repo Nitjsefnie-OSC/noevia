@@ -58,13 +58,21 @@ export function savedNote(saved: StorageSaveResult, ok: string, folder = false):
 }
 
 export const FOLDER_NAME_MAX = 200;
+export const FOLDER_PATH_MAX = 500;
+/** Bidi format/override/isolate/mark controls plus C0/DEL/C1 control characters. */
+export const UNSAFE_FOLDER_CHARS = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/;
+/** Offline/network error messages across Node, Chromium, Safari, and Firefox. */
+export const OFFLINE_ERROR_RE = /could not be reached|^fetch failed$|failed to fetch|load failed|networkerror|network request failed/i;
 
-/** Plain validation for a single new folder name before anything is sent to the server. */
-export function validateFolderName(raw: string): string | null {
+/** Plain validation for a single new folder name (and combined path length <= 500 units) before sending anything. */
+export function validateFolderName(raw: string, parentPath = ''): string | null {
   const name = raw.trim();
   if (!name) return t('account.storage.newFolderEmpty');
   if (name.length > FOLDER_NAME_MAX) return t('account.storage.newFolderTooLong');
-  if (name === '.' || name === '..' || /[/\\\x00-\x1f\x7f]/.test(name)) return t('account.storage.newFolderBadName');
+  if (name === '.' || name === '..' || /[/\\]/.test(name) || UNSAFE_FOLDER_CHARS.test(name)) return t('account.storage.newFolderBadName');
+  const cleanParent = parentPath.trim().replace(/^\/+|\/+$/g, '');
+  const fullPath = cleanParent ? `${cleanParent}/${name}` : name;
+  if (fullPath.length > FOLDER_PATH_MAX) return t('account.storage.newFolderPathTooLong');
   return null;
 }
 
@@ -89,12 +97,12 @@ export function storageProblem(e: unknown, action: 'save' | 'test' | 'browse' | 
     const mkcol = /could not create ".*" \((\d{3})\)/.exec(message);
     const codeNum = mkcol ? Number(mkcol[1]) : 0;
     if (codeNum === 401 || httpStatus === 401) return rejected();
-    if (codeNum === 403 || httpStatus === 403) return t('account.conn.stNoPermission');
+    if (codeNum === 403 || httpStatus === 403) return t('account.storage.newFolderNoPermission');
     if (codeNum === 409) return t('account.storage.newFolderNoParent');
     if (codeNum === 429 || httpStatus === 429) return t('account.conn.stThrottled');
     if (httpStatus === 503) return t('account.storage.newFolderBusy');
     if (httpStatus === 504 || /did not answer in time|aborted due to timeout/.test(message)) return t('account.conn.stTimeout');
-    if (/could not be reached|^fetch failed$/.test(message)) return t('account.conn.stUnreachable');
+    if (OFFLINE_ERROR_RE.test(message)) return t('account.conn.stUnreachable');
     if (httpStatus === 400 || /invalid folder path|storage path could not be checked/i.test(message)) return t('account.storage.newFolderBadName');
     return t('account.storage.newFolderFailed');
   }
@@ -108,7 +116,7 @@ export function storageProblem(e: unknown, action: 'save' | 'test' | 'browse' | 
     if (status >= 500) return t('account.conn.stServerTrouble');
   }
   if (/did not answer in time|aborted due to timeout/.test(message)) return t('account.conn.stTimeout');
-  if (/could not be reached|^fetch failed$/.test(message)) return t('account.conn.stUnreachable');
+  if (OFFLINE_ERROR_RE.test(message)) return t('account.conn.stUnreachable');
   if (/not approved for member connections/.test(message)) return t('account.conn.stNotAllowed');
   // Finding an address can be answered with the server's own sentences (a list too long, a connection changed elsewhere): never shown.
   if (action === 'find') return t('account.storage.findFailed');
