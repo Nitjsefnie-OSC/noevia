@@ -19,13 +19,15 @@ ARG NOEVIA_RS_SHA256=7c0a089fd08e0a136430f92d2834d6ace584b13a10aac420bdc6468ac5c
 ARG NOEVIA_RS_SUBTREE=rs
 # The source's rust-toolchain.toml names 1.99.0 plus clippy/rustfmt; pin to the image's own
 # toolchain so the build never downloads components it does not need.
-ENV RUSTUP_TOOLCHAIN=1.99.0 CARGO_TERM_COLOR=never CARGO_BUILD_JOBS=8
+ARG CARGO_BUILD_JOBS=4
+ENV RUSTUP_TOOLCHAIN=1.99.0 CARGO_TERM_COLOR=never CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS}
 WORKDIR /src
 # The noevia-rs snapshot comes from this repo's own history, never from GitHub: deploy/tools/stage-rs-pins.sh
 # (assemble-release.sh runs it for every release tree) writes `git archive --prefix=noevia-rs-<ref>/ <ref>` of
 # NOEVIA_RS_REF to rs-pins/<ref>.tar in this build context; NOEVIA_RS_SHA256 is that tar's sha256, checked before
 # anything is built. No token or secret is involved.
 RUN --mount=type=bind,source=rs-pins,target=/pins \
+    --mount=type=cache,id=noevia-cargo-registry,target=/usr/local/cargo/registry,sharing=shared \
     echo "${NOEVIA_RS_SHA256}  /pins/${NOEVIA_RS_REF}.tar" | sha256sum -c - \
  && tar -xf "/pins/${NOEVIA_RS_REF}.tar" --strip-components=1 \
  && printf '%s\n' "${NOEVIA_RS_REF}" > /src/.noevia-rs-ref \
@@ -72,13 +74,15 @@ RUN --mount=type=bind,source=rs-pins,target=/pins \
 FROM rust:1.99-slim-bookworm@sha256:2c3a22f0a5533ea2dd5a16627bc841228151faa2d4de2644ac9987e4a2f1f2fa AS legacy-builder
 ARG LEGACY_ORACLE_REF=76a8e682a8cb0f02f9df5363281bbe0ede381d5b
 ARG LEGACY_ORACLE_SHA256=495ffc48a345f689ccb7cdf7decc308c1d8486470bd2cbd2fbba86097318d2a8
-ENV RUSTUP_TOOLCHAIN=1.99.0 CARGO_TERM_COLOR=never CARGO_BUILD_JOBS=8
+ARG CARGO_BUILD_JOBS=4
+ENV RUSTUP_TOOLCHAIN=1.99.0 CARGO_TERM_COLOR=never CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS}
 WORKDIR /src
 # The noevia-rs snapshot comes from this repo's own history, never from GitHub: deploy/tools/stage-rs-pins.sh
 # (assemble-release.sh runs it for every release tree) writes `git archive --prefix=noevia-rs-<ref>/ <ref>` of
 # LEGACY_ORACLE_REF to rs-pins/<ref>.tar in this build context; LEGACY_ORACLE_SHA256 is that tar's sha256, checked before
 # anything is built. No token or secret is involved.
 RUN --mount=type=bind,source=rs-pins,target=/pins \
+    --mount=type=cache,id=noevia-cargo-registry,target=/usr/local/cargo/registry,sharing=shared \
     echo "${LEGACY_ORACLE_SHA256}  /pins/${LEGACY_ORACLE_REF}.tar" | sha256sum -c - \
  && tar -xf "/pins/${LEGACY_ORACLE_REF}.tar" --strip-components=1 \
  && cargo build --release --locked -p gguf-meta -p model-files-cli -p model-autoconfig-cli -p noevia-model-manager --features noevia-model-manager/native-host,noevia-model-manager/native-sections,noevia-model-manager/native-prompts,noevia-model-manager/native-diagnose

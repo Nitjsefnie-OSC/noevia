@@ -12,9 +12,11 @@ FROM rust:1.99-slim-bookworm@sha256:2c3a22f0a5533ea2dd5a16627bc841228151faa2d4de
 ARG NOEVIA_RS_REF=9b9580af33d51a40ae938f03dc73c84cd17aca26
 ARG NOEVIA_RS_SUBTREE=rs
 ARG NOEVIA_RS_SHA256=f19f93764b71f06b6378ae5d4552036dbe372cdcc02237ed1d8c947074952f3e
-ENV RUSTUP_TOOLCHAIN=1.99.0 CARGO_TERM_COLOR=never CARGO_BUILD_JOBS=2
+ARG CARGO_BUILD_JOBS=2
+ENV RUSTUP_TOOLCHAIN=1.99.0 CARGO_TERM_COLOR=never CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS}
 WORKDIR /src
 RUN --mount=type=bind,source=rs-pins,target=/pins \
+    --mount=type=cache,id=noevia-cargo-registry,target=/usr/local/cargo/registry,sharing=shared \
     echo "${NOEVIA_RS_SHA256}  /pins/${NOEVIA_RS_REF}.tar" | sha256sum -c - \
  && tar -xf "/pins/${NOEVIA_RS_REF}.tar" --strip-components=1 \
  && cargo build --release --locked -p cli-runner
@@ -53,7 +55,8 @@ COPY sidecar/package.json sidecar/package-lock.json ./
 # the sidecar runs only the pinned /opt/noevia-cli/bin/claude (pathToClaudeCodeExecutable), so none of them is installed.
 # Then the build fails if any copy of Claude Code is in node_modules anyway (a future SDK moving one out of its optional
 # packages), and node_modules/.bin (package helper links, never on PATH) is removed.
-RUN npm ci --ignore-scripts --omit=dev --omit=optional --no-audit --no-fund \
+RUN --mount=type=cache,id=noevia-npm,target=/root/.npm,sharing=shared \
+    npm ci --ignore-scripts --omit=dev --omit=optional --no-audit --no-fund \
  && stray="$(find node_modules \( -path 'node_modules/@anthropic-ai/claude-agent-sdk-*' -o -type f -name claude -o -path 'node_modules/@anthropic-ai/*' -name cli.js \) -print)" \
  && if [ -n "$stray" ]; then echo "stray Claude Code in the sidecar: $stray" >&2; exit 1; fi \
  && rm -rf node_modules/.bin
