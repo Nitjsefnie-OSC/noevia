@@ -158,9 +158,13 @@ async function runMain(browser) {
       check(/read in again/i.test(dlgBody) && /weaker/i.test(dlgBody), '10: confirmation warns about re-indexing and weaker search');
       await shot(p, 'a83c-embed-confirm-dark-1280.png');
       await p.locator('[role="alertdialog"] button').last().click();
+      await p.locator('[role="alertdialog"]').waitFor({ state: 'hidden', timeout: 5000 });
       await p.locator('[data-embedding-progress]').waitFor({ state: 'visible', timeout: 10000 });
+      await p.waitForTimeout(250);
       const pct = await p.locator('[data-embedding-pct]').textContent();
       check(/42/.test(pct), `10: shows real server progress (${pct})`);
+      const countsText = await p.locator('[data-embedding-counts]').textContent();
+      check(/2 indexes\./.test(countsText) && !/index\(es\)/i.test(countsText), `10: clean plural index count (${countsText})`);
       check(await p.locator('[data-embedding-switch]').isDisabled(), '10: switch button disabled while re-indexing');
       await shot(p, 'a83c-embed-reindexing-dark-1280.png');
 
@@ -171,7 +175,9 @@ async function runMain(browser) {
       check(!(await p.locator('[data-embedding-switch]').isDisabled()), '10: switch enabled when server reports ready');
       await p.locator('[data-embedding-switch]').click();
       await p.locator('[role="alertdialog"] button').last().click();
+      await p.locator('[role="alertdialog"]').waitFor({ state: 'hidden', timeout: 5000 });
       await p.locator('[data-embedding-previous]').waitFor({ state: 'visible', timeout: 10000 });
+      await p.waitForTimeout(250);
       await shot(p, 'a83c-embed-switched-dark-1280.png');
 
       // Finish switch
@@ -247,13 +253,15 @@ async function runMain(browser) {
       await ctx.close();
     }
 
-    // 3. Light theme + Standard dark 1280px checks
+    // 3. Light theme + Standard dark 1280px checks (reset stub state so Embedding is active)
     for (const [label, theme, oled] of [['light', 'light', false], ['dark', 'dark', false]]) {
       const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 }, colorScheme: theme });
       const p = await ctx.newPage();
       await signInAs(p, 'qa-v2', theme, oled);
+      await p.evaluate(() => fetch('/api/qa-a83c', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ reset: true }) }));
       await p.goto(BASE + '/#/settings/engine');
       await p.locator('[data-admin-embedding]').waitFor({ state: 'visible', timeout: 15000 });
+      await p.locator('[data-admin-decision]').waitFor({ state: 'visible', timeout: 15000 });
       await p.locator('[data-admin-decision]').scrollIntoViewIfNeeded();
       await p.waitForTimeout(400);
       await checkNoOverflow(p, `admin-engine-${label}-1280`);
@@ -268,10 +276,15 @@ async function runMain(browser) {
       const errors = [];
       p.on('pageerror', (e) => errors.push(e.message));
       await signInAs(p, 'qa-v2', 'dark', true);
+      await p.evaluate(() => fetch('/api/qa-a83c', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ reset: true }) }));
       await openMobileEngine(p);
       await p.locator('[data-admin-embedding]').waitFor({ state: 'visible', timeout: 15000 });
-      await p.locator('[data-admin-embedding]').scrollIntoViewIfNeeded();
+      await p.locator('[data-admin-decision]').waitFor({ state: 'visible', timeout: 15000 });
       await p.waitForTimeout(400);
+      await p.locator('[data-admin-embedding]').evaluate((el) => el.scrollIntoView({ behavior: 'instant', block: 'start' }));
+      await p.waitForTimeout(300);
+      const embedTop = await p.locator('[data-admin-embedding]').evaluate((el) => Math.round(el.getBoundingClientRect().top));
+      check(embedTop >= 0 && embedTop < 400, `de-${width}: embedding card scrolled into view (top=${embedTop})`);
       const deText = await p.locator('[data-admin-embedding]').textContent();
       check(/Aktives Modell/i.test(deText), `de-${width}: German embedding labels rendered (${deText.slice(0, 60)})`);
       await checkNoOverflow(p, `de-engine-${width}`);
@@ -280,9 +293,13 @@ async function runMain(browser) {
       await checkTouchTargets(p, '[data-admin-decision]', `de-decision-touch-${width}`);
       await shot(p, `a83c-engine-de-${width}.png`);
 
+      await p.locator('[data-admin-decision]').evaluate((el) => el.scrollIntoView({ behavior: 'instant', block: 'start' }));
+      await p.waitForTimeout(300);
+      await shot(p, `a83c-decision-de-${width}.png`);
+
       await p.goto(BASE + '/#/settings/privacy-data');
       await p.locator('[data-admin-routing-allowed]').waitFor({ state: 'visible', timeout: 15000 });
-      await p.locator('[data-admin-routing-allowed]').scrollIntoViewIfNeeded();
+      await p.locator('[data-admin-routing-allowed]').evaluate((el) => el.scrollIntoView({ behavior: 'instant', block: 'start' }));
       await p.waitForTimeout(400);
       await checkNoOverflow(p, `de-privacy-${width}`);
       await checkTouchTargets(p, '[data-admin-routing-allowed]', `de-routing-touch-${width}`);

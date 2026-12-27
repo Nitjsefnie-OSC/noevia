@@ -61,6 +61,7 @@ function AllowedRoutingModesBody({
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
   const [confirmImpact, setConfirmImpact] = useState<RoutingPolicyImpact | null>(null);
+  const [dialogOpen, setDialogOpen] = useState(false);
   const [feedback, setFeedback] = useState<{ ok: boolean; key: V2Key } | null>(null);
 
   const allowedKey = normalized.join(',');
@@ -106,6 +107,7 @@ function AllowedRoutingModesBody({
     const impact = routingChangeImpact(normalized, draft);
     if (impact !== 'none') {
       setConfirmImpact(impact);
+      setDialogOpen(true);
       return;
     }
     void commit();
@@ -184,7 +186,7 @@ function AllowedRoutingModesBody({
         )}
       </fieldset>
 
-      <AlertDialog open={confirmBodyKey !== null} onOpenChange={(open) => { if (!open) setConfirmImpact(null); }}>
+      <AlertDialog open={dialogOpen && confirmBodyKey !== null} onOpenChange={setDialogOpen}>
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>{t('settings.routingAllowed.confirmTitle')}</AlertDialogTitle>
@@ -199,7 +201,7 @@ function AllowedRoutingModesBody({
                   : undefined,
                 'min-h-touch',
               )}
-              onClick={() => { setConfirmImpact(null); void commit(); }}
+              onClick={() => { setDialogOpen(false); void commit(); }}
             >
               {t('settings.routingAllowed.confirmAction')}
             </AlertDialogAction>

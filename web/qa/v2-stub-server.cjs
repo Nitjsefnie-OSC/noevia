@@ -1599,8 +1599,8 @@ http.createServer(async (req, res) => {
         if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password || (parsed.pathname && parsed.pathname !== '/') || parsed.search || parsed.hash) {
           return { err: { status: 400, body: { error: 'Invalid URL.', errorId: 'invalidUrl' } } };
         }
-        const model = typeof input.model === 'string' ? input.model.trim().toLowerCase() : '';
-        if (model && !['laya', 'kev-0.8b'].includes(model)) {
+        const model = typeof input.model === 'string' ? input.model.trim() : '';
+        if (model && !['Synthetic-Decision-Fast', 'Synthetic-Decision-Standard'].includes(model)) {
           return { err: { status: 400, body: { error: 'Invalid model.', errorId: 'invalidModel' } } };
         }
         return { ok: { url: parsed.origin, timeoutMs, model } };
@@ -2484,10 +2484,10 @@ http.createServer(async (req, res) => {
         },
         {
           id: 'decision',
-          model: state.a83cDecision.model || 'laya',
+          model: state.a83cDecision.model || 'Synthetic-Decision-Fast',
           state: 'active',
           canChange: false,
-          ...(isAdmin ? { source: state.a83cDecision.source, models: ['laya', 'kev-0.8b'], deploymentModel: 'laya' } : {}),
+          ...(isAdmin ? { source: state.a83cDecision.source, models: ['Synthetic-Decision-Fast', 'Synthetic-Decision-Standard'], deploymentModel: 'Synthetic-Decision-Fast' } : {}),
         },
         { id: 'sensitivity', model: null, state: 'active', canChange: false, shared: true },
       ],
@@ -2611,6 +2611,13 @@ http.createServer(async (req, res) => {
     }
   }
   if (p === '/api/qa-a83c' && req.method === 'POST') {
+    if (b.reset === true) {
+      state.a83cEmbed = null;
+      state.a83cReranker = null;
+      state.a83cDecision = null;
+      ensureA83cState();
+      if (state.routingMode) state.routingMode.allowed = (process.env.QA_ROUTING_ALLOWED || 'local,hybrid').split(',').filter(Boolean);
+    }
     if (state.a83cEmbed && typeof b.ready === 'boolean') {
       state.a83cEmbed.ready = b.ready;
       if (b.ready) state.a83cEmbed.vectors = state.a83cEmbed.chunks;

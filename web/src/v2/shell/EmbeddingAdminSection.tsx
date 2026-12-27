@@ -70,8 +70,14 @@ function EmbeddingAdminBody() {
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
   const [confirm, setConfirm] = useState<ConfirmAction | null>(null);
+  const [dialogOpen, setDialogOpen] = useState(false);
   const [feedback, setFeedback] = useState<{ ok: boolean; key: V2Key } | null>(null);
   const seqRef = useRef(0);
+
+  const openConfirm = (action: ConfirmAction) => {
+    setConfirm(action);
+    setDialogOpen(true);
+  };
 
   const load = useCallback(async (quiet = false) => {
     const mine = ++seqRef.current;
@@ -140,7 +146,7 @@ function EmbeddingAdminBody() {
 
   const executeConfirm = () => {
     const action = confirm;
-    setConfirm(null);
+    setDialogOpen(false);
     if (!action || !status) return;
     const managed = Boolean(status.service?.managed || assignment?.managed);
     if (action.kind === 'start') {
@@ -285,7 +291,7 @@ function EmbeddingAdminBody() {
 
         {/* Active re-indexing state (projects.next is set) */}
         {projects.next && (
-          <div data-embedding-progress="" className="flex min-w-0 flex-col gap-2.5 rounded-md bg-field p-3">
+          <div data-embedding-progress="" className="flex min-w-0 flex-col gap-2.5 rounded-md border border-border bg-field p-3">
             <div className="flex min-w-0 flex-wrap items-baseline justify-between gap-2">
               <span className="break-words text-sm font-medium text-fg">
                 {t('settings.embed.nextTarget', { model: modelDisplayName(projects.next.model) })}
@@ -308,10 +314,9 @@ function EmbeddingAdminBody() {
             <p data-embedding-counts="" className="break-words text-xs text-fg-muted">
               {nextCov
                 ? nextCov.chunks > 0
-                  ? t('settings.embed.progressCounts', {
+                  ? t.plural('settings.embed.progressCounts', nextCov.indexes, {
                       done: formatCount(nextCov.vectors, t.locale, 0),
                       total: formatCount(nextCov.chunks, t.locale, 0),
-                      indexes: formatCount(nextCov.indexes, t.locale, 0),
                     })
                   : nextCov.ready
                     ? t('settings.embed.progressReadyEmpty')
@@ -337,7 +342,7 @@ function EmbeddingAdminBody() {
                 className="min-h-touch"
                 disabled={!canSwitchNow}
                 data-embedding-switch=""
-                onClick={() => setConfirm({ kind: 'switch', nextModel: projects.next!.model })}
+                onClick={() => openConfirm({ kind: 'switch', nextModel: projects.next!.model })}
               >
                 {t('settings.embed.switchBtn')}
               </Button>
@@ -345,10 +350,10 @@ function EmbeddingAdminBody() {
                 type="button"
                 size="sm"
                 variant="outline"
-                className="min-h-touch"
+                className="min-h-touch border border-border bg-surface text-fg hover:bg-hover"
                 disabled={busy || locked || damaged}
                 data-embedding-cancel=""
-                onClick={() => setConfirm({ kind: 'cancel', nextModel: projects.next!.model })}
+                onClick={() => openConfirm({ kind: 'cancel', nextModel: projects.next!.model })}
               >
                 {t('settings.embed.cancelNextBtn')}
               </Button>
@@ -361,7 +366,7 @@ function EmbeddingAdminBody() {
 
         {/* Post-switch rollback / finish state (projects.previous is kept) */}
         {!projects.next && projects.previous && (
-          <div data-embedding-previous="" className="flex min-w-0 flex-col gap-2.5 rounded-md bg-field p-3">
+          <div data-embedding-previous="" className="flex min-w-0 flex-col gap-2.5 rounded-md border border-border bg-field p-3">
             <p className="break-words text-sm text-fg">
               {t('settings.embed.previousKept', { model: modelDisplayName(projects.previous.model) })}
             </p>
@@ -373,7 +378,7 @@ function EmbeddingAdminBody() {
                 className="min-h-touch"
                 disabled={busy || locked || damaged}
                 data-embedding-finish=""
-                onClick={() => setConfirm({ kind: 'finish', previousModel: projects.previous!.model })}
+                onClick={() => openConfirm({ kind: 'finish', previousModel: projects.previous!.model })}
               >
                 {t('settings.embed.finishBtn')}
               </Button>
@@ -381,10 +386,10 @@ function EmbeddingAdminBody() {
                 type="button"
                 size="sm"
                 variant="outline"
-                className="min-h-touch"
+                className="min-h-touch border border-border bg-surface text-fg hover:bg-hover"
                 disabled={busy || locked || damaged}
                 data-embedding-rollback=""
-                onClick={() => setConfirm({ kind: 'rollback', previousModel: projects.previous!.model })}
+                onClick={() => openConfirm({ kind: 'rollback', previousModel: projects.previous!.model })}
               >
                 {t('settings.embed.rollbackBtn')}
               </Button>
@@ -421,7 +426,7 @@ function EmbeddingAdminBody() {
                     className="min-h-touch"
                     disabled={!canStart}
                     data-embedding-start=""
-                    onClick={() => { if (chosenOption) setConfirm({ kind: 'start', option: chosenOption, fromOff: isOff }); }}
+                    onClick={() => { if (chosenOption) openConfirm({ kind: 'start', option: chosenOption, fromOff: isOff }); }}
                   >
                     {busy ? t('settings.embed.working') : t(isOff ? 'settings.embed.turnOnBtn' : 'settings.embed.chooseNextBtn')}
                   </Button>
@@ -437,10 +442,10 @@ function EmbeddingAdminBody() {
                   type="button"
                   size="sm"
                   variant="outline"
-                  className="min-h-touch bg-danger/10 text-danger hover:bg-hover"
+                  className="min-h-touch border border-danger/30 bg-danger/10 text-danger hover:bg-danger/20"
                   disabled={busy}
                   data-embedding-off=""
-                  onClick={() => setConfirm({ kind: 'off' })}
+                  onClick={() => openConfirm({ kind: 'off' })}
                 >
                   {t('settings.embed.turnOffBtn')}
                 </Button>
@@ -460,7 +465,7 @@ function EmbeddingAdminBody() {
         )}
       </div>
 
-      <AlertDialog open={dlg !== null} onOpenChange={(open) => { if (!open) setConfirm(null); }}>
+      <AlertDialog open={dialogOpen && dlg !== null} onOpenChange={setDialogOpen}>
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>{dlg?.title}</AlertDialogTitle>

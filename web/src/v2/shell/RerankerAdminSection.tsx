@@ -41,8 +41,14 @@ function RerankerAdminBody() {
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
   const [confirm, setConfirm] = useState<ConfirmKind>(null);
+  const [dialogOpen, setDialogOpen] = useState(false);
   const [feedback, setFeedback] = useState<{ ok: boolean; key: V2Key } | null>(null);
   const seqRef = useRef(0);
+
+  const openConfirm = (kind: Exclude<ConfirmKind, null>) => {
+    setConfirm(kind);
+    setDialogOpen(true);
+  };
 
   const applyServer = useCallback((cfg: RerankerConfig) => {
     setSaved(cfg);
@@ -144,11 +150,11 @@ function RerankerAdminBody() {
   const requestSave = () => {
     if (busy || !dirty || needsChoice) return;
     if (saved.enabled && !enabled) {
-      setConfirm('turnOff');
+      openConfirm('turnOff');
       return;
     }
     if (saved.enabled && enabled && savedChoice && effectiveChoice !== savedChoice) {
-      setConfirm('switchModel');
+      openConfirm('switchModel');
       return;
     }
     void doSave();
@@ -248,7 +254,7 @@ function RerankerAdminBody() {
               className="min-h-touch"
               disabled={busy}
               data-reranker-reset=""
-              onClick={() => setConfirm('reset')}
+              onClick={() => openConfirm('reset')}
             >
               {t('settings.reranker.resetBtn')}
             </Button>
@@ -266,7 +272,7 @@ function RerankerAdminBody() {
         )}
       </div>
 
-      <AlertDialog open={confirmText !== null} onOpenChange={(open) => { if (!open) setConfirm(null); }}>
+      <AlertDialog open={dialogOpen && confirmText !== null} onOpenChange={setDialogOpen}>
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>{confirmText?.title}</AlertDialogTitle>
@@ -278,7 +284,7 @@ function RerankerAdminBody() {
               className={cn(confirmText?.destructive ? buttonVariants({ variant: 'destructive' }) : undefined, 'min-h-touch')}
               onClick={() => {
                 const action = confirm;
-                setConfirm(null);
+                setDialogOpen(false);
                 if (action === 'reset') void doReset();
                 else if (action === 'turnOff' || action === 'switchModel') void doSave();
               }}
