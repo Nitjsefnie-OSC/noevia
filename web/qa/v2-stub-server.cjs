@@ -1515,13 +1515,15 @@ http.createServer(async (req, res) => {
       return json({ error: 'A source with that name already exists.', code: 'sourceExists' }, 409);
     }
     if (pr.files.length >= 1000) return json({ error: 'A project holds at most 1000 sources.', code: 'projectLimit' }, 400);
-    const bytes = Buffer.from(String(b.dataBase64 || ''), 'base64').length;
+    const rawBuf = Buffer.from(String(b.dataBase64 || ''), 'base64');
+    const bytes = rawBuf.length;
+    const shaId = require('node:crypto').createHash('sha256').update(rawBuf).digest('hex');
     pr.projectFolder = folder;
     pr.files = pr.files.filter((f) => f.name !== stored);
     // A picture is kept as a vision asset with an id the chat sends as turnImageIds; anything else is read as text.
     const picture = /\.(png|jpe?g|gif|webp)$/i.test(reqName);
     const assetId = picture ? `asset-${Date.now()}-${pr.files.length}` : undefined;
-    pr.files.push({ name: stored, source: folder, attachment: { id: `att-${Date.now()}`, bytes, group: picture ? 'Image' : 'Text', state: picture ? 'vision' : 'extracted' } });
+    pr.files.push({ name: stored, source: folder, attachment: { id: shaId, bytes, group: picture ? 'Image' : 'Text', state: picture ? 'vision' : 'extracted' } });
     state.jobs = state.jobs || {};
     const jid = `job-${Date.now()}-${Object.keys(state.jobs).length}`;
     state.jobs[jid] = { done: true, status: 200, body: { name: reqName, path: stored, bytes, attachment: { state: picture ? 'vision' : 'extracted', group: picture ? 'Image' : 'Text', ...(assetId ? { assetId } : {}) } } };

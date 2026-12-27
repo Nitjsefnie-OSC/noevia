@@ -8,7 +8,10 @@
 //     bidi/control/500-char/403/offline handling; double-submit guard; Escape scoped to inline form)
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
 const { startServer, withDom, json } = require('./v2-dom-harness.cjs');
+
+const sha256Buf = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
 
 let server;
 test.before(async () => { server = await startServer(); });
@@ -34,9 +37,11 @@ function makeUploadServer(projectFilesRef, { folder = 'QA/Projects/p1', maxSourc
     }
     const finalName = serverRename ? serverRename(body.name) : body.name;
     const storedPath = `${folder}/Text/${finalName}`;
-    const bytes = Buffer.from(body.dataBase64 || '', 'base64').length;
+    const rawBuf = Buffer.from(body.dataBase64 || '', 'base64');
+    const bytes = rawBuf.length;
+    const shaId = sha256Buf(rawBuf);
     projectFilesRef.projectFolder = folder;
-    list.push({ name: storedPath, source: folder, attachment: { bytes, group: 'Text', state: 'extracted' } });
+    list.push({ name: storedPath, source: folder, attachment: { id: shaId, bytes, group: 'Text', state: 'extracted' } });
     if (omitName) return { bytes };
     return { name: finalName, path: storedPath, bytes, attachment: { state: 'extracted', group: 'Text' } };
   };
@@ -724,8 +729,8 @@ test('Item 7 (Attack 11 / R2-B1): ambiguous upload is "unknown" (blaming project
     readFile: async () => ({ name: 'report.md', content: 'hello world', truncated: false }),
     uploadFile: async (_id, body) => {
       uploadCallsA++;
-      const bytes = Buffer.from(body.dataBase64, 'base64').length;
-      srvFilesA.push({ name: `QA/Projects/p1/Text/${body.name}`, source: 'QA/Projects/p1', attachment: { bytes, group: 'Text', state: 'extracted' } });
+      const rawBuf = Buffer.from(body.dataBase64, 'base64');
+      srvFilesA.push({ name: `QA/Projects/p1/Text/${body.name}`, source: 'QA/Projects/p1', attachment: { id: sha256Buf(rawBuf), bytes: rawBuf.length, group: 'Text', state: 'extracted' } });
       throw new TypeError('Failed to fetch');
     },
     loadProject: async () => ({ id: 'p1', projectFolder: 'QA/Projects/p1', files: [...srvFilesA] }),
@@ -746,9 +751,9 @@ test('Item 7 (Attack 11 / R2-B1): ambiguous upload is "unknown" (blaming project
     plan: async () => { throw new Error('unused'); },
     upload: async (_id, body) => {
       uploadCallsB++;
-      const bytes = Buffer.from(body.dataBase64, 'base64').length;
+      const rawBuf = Buffer.from(body.dataBase64, 'base64');
       if (dropPhase) {
-        serverState.files.push({ name: `QA/Projects/p1/Text/${body.name}`, source: 'QA/Projects/p1', attachment: { bytes, group: 'Text', state: 'extracted' } });
+        serverState.files.push({ name: `QA/Projects/p1/Text/${body.name}`, source: 'QA/Projects/p1', attachment: { id: sha256Buf(rawBuf), bytes: rawBuf.length, group: 'Text', state: 'extracted' } });
         throw new Error('Upload timed out; retry.');
       }
       throw new Error('SHOULD NOT UPLOAD A SECOND TIME');
@@ -993,4 +998,144 @@ test('Item 7 (Attacks 16 & 17 / R2-B5): two-tier pre-copy length hint (>800k vs 
     assert.ok(saved.includes('small (first part).txt'), 'server truncated:true adds (first part) even if listed <200k');
     assert.ok(saved.includes('hebrew-350k.txt'), 'server truncated:false keeps plain name even if listed 350k');
   });
+});
+
+// ── 8. Round 3 Review Attacks (R3-B1 & R3-B2) ───────────────────────────────────────────────
+
+test('Item 7 (R3-B1): "Already there" requires matching 64-hex SHA-256 attachment.id; different content, non-64-hex id, or missing crypto.subtle stay Status unclear', async () => {
+  const m = await server.ssrLoadModule('/src/v2/lib/storage-picker-model.ts');
+
+  // 1. Same name + exact same byte length (10 bytes), DIFFERENT content from Tab B -> NOT matched as Copied; stays Status unclear!
+  const tabBBytes = Buffer.from('Tab B text', 'utf8');
+  const tabBState = {
+    projectFolder: 'QA/Projects/p1',
+    files: [{ name: 'QA/Projects/p1/Text/notes.md', source: 'QA/Projects/p1', attachment: { id: sha256Buf(tabBBytes), bytes: tabBBytes.length, group: 'Text', state: 'extracted' } }],
+  };
+  const rDiff = await m.copyStorageFilesToProject({
+    project: { id: 'p1', projectFolder: 'QA/Projects/p1', files: [] },
+    selected: [{ path: 'notes.md', name: 'notes.md' }],
+    readFile: async () => ({ name: 'notes.md', content: 'Tab A text', truncated: false }),
+    uploadFile: async () => { throw new TypeError('Failed to fetch'); },
+    loadProject: async () => ({ id: 'p1', projectFolder: tabBState.projectFolder, files: [...tabBState.files] }),
+  });
+  assert.equal(rDiff.copied.length, 0, 'different SHA-256 never falsely marked Copied');
+  assert.equal(rDiff.unknown.length, 1, 'stays Status unclear');
+
+  // On Try again: because both hashes are 64-hex and DIFFER, Tab A knows notes.md is Tab B's file and uploads Tab A's as notes (2).md!
+  const upSrv = makeUploadServer(tabBState);
+  const pendingDiff = new Map([[rDiff.unknown[0].path, rDiff.unknown[0].pending]]);
+  const rRetryDiff = await m.copyStorageFilesToProject({
+    project: { id: 'p1', projectFolder: 'QA/Projects/p1', files: [] },
+    selected: [{ path: 'notes.md', name: 'notes.md' }],
+    readFile: async () => ({ name: 'notes.md', content: 'Tab A text', truncated: false }),
+    uploadFile: upSrv.upload,
+    loadProject: async () => ({ id: 'p1', projectFolder: tabBState.projectFolder, files: [...tabBState.files] }),
+    pendingChecks: pendingDiff,
+  });
+  assert.equal(rRetryDiff.copied.length, 1, 'Tab A uploads its own file on Try again without losing it');
+  assert.equal(rRetryDiff.copied[0].savedName, 'notes (2).md', 'Tab B file preserved; Tab A gets notes (2).md');
+
+  // 2. Non-64-hex attachment.id -> stays Status unclear, NEVER Copied (both initially and on Try again)
+  const nonHexProject = {
+    id: 'p1',
+    projectFolder: 'QA/Projects/p1',
+    files: [{ name: 'QA/Projects/p1/Text/notes.md', source: 'QA/Projects/p1', attachment: { id: 'att-not-64-hex', bytes: 10, group: 'Text', state: 'extracted' } }],
+  };
+  const rNonHex = await m.copyStorageFilesToProject({
+    project: { id: 'p1', projectFolder: 'QA/Projects/p1', files: [] },
+    selected: [{ path: 'notes.md', name: 'notes.md' }],
+    readFile: async () => ({ name: 'notes.md', content: 'Tab A text', truncated: false }),
+    uploadFile: async () => { throw new Error('Upload timed out; retry.'); },
+    loadProject: async () => nonHexProject,
+  });
+  assert.equal(rNonHex.copied.length, 0, 'non-64-hex attachment.id never counts as Copied');
+  assert.equal(rNonHex.unknown.length, 1, 'stays Status unclear');
+  let retryUploadCalls = 0;
+  const rNonHexRetry = await m.copyStorageFilesToProject({
+    project: { id: 'p1', projectFolder: 'QA/Projects/p1', files: [] },
+    selected: [{ path: 'notes.md', name: 'notes.md' }],
+    readFile: async () => ({ name: 'notes.md', content: 'Tab A text', truncated: false }),
+    uploadFile: async () => { retryUploadCalls++; throw new Error('should not upload'); },
+    loadProject: async () => nonHexProject,
+    pendingChecks: new Map([[rNonHex.unknown[0].path, rNonHex.unknown[0].pending]]),
+  });
+  assert.equal(rNonHexRetry.copied.length, 0, 'Try again still never falsely marks Copied');
+  assert.equal(rNonHexRetry.unknown.length, 1, 'Try again keeps Status unclear');
+  assert.equal(retryUploadCalls, 0, 'Try again does not silently duplicate when id is unverifiable');
+
+  // 3. Browser without crypto.subtle (plain http) -> stays Status unclear, NEVER Copied
+  const origCryptoDesc = Object.getOwnPropertyDescriptor(globalThis, 'crypto');
+  Object.defineProperty(globalThis, 'crypto', { value: {}, configurable: true, writable: true });
+  try {
+    const tabABytes = Buffer.from('Tab A text', 'utf8');
+    const sameProject = {
+      id: 'p1',
+      projectFolder: 'QA/Projects/p1',
+      files: [{ name: 'QA/Projects/p1/Text/notes.md', source: 'QA/Projects/p1', attachment: { id: sha256Buf(tabABytes), bytes: tabABytes.length, group: 'Text', state: 'extracted' } }],
+    };
+    const rNoSubtle = await m.copyStorageFilesToProject({
+      project: { id: 'p1', projectFolder: 'QA/Projects/p1', files: [] },
+      selected: [{ path: 'notes.md', name: 'notes.md' }],
+      readFile: async () => ({ name: 'notes.md', content: 'Tab A text', truncated: false }),
+      uploadFile: async () => { throw new Error('Upload timed out; retry.'); },
+      loadProject: async () => sameProject,
+    });
+    assert.equal(rNoSubtle.copied.length, 0, 'without crypto.subtle, never counts as Copied');
+    assert.equal(rNoSubtle.unknown.length, 1, 'without crypto.subtle, stays Status unclear');
+    assert.equal(rNoSubtle.unknown[0].pending.expectedSha256, '');
+  } finally {
+    if (origCryptoDesc) Object.defineProperty(globalThis, 'crypto', origCryptoDesc);
+  }
+});
+
+test('Item 7 (R3-B2): names ending in "(2026)" or "(2)" arrive unchanged into an empty project, and get " (2)" only on real collision', async () => {
+  const m = await server.ssrLoadModule('/src/v2/lib/storage-picker-model.ts');
+
+  // 1. Empty project: "budget (2026).csv" and "notes (2).md" arrive UNCHANGED, renamed: false
+  const emptyState = { projectFolder: 'QA/Projects/p1', files: [] };
+  const upEmpty = makeUploadServer(emptyState);
+  const resEmpty = await m.copyStorageFilesToProject({
+    project: { id: 'p1', projectFolder: 'QA/Projects/p1', files: [] },
+    selected: [
+      { path: 'budget (2026).csv', name: 'budget (2026).csv' },
+      { path: 'notes (2).md', name: 'notes (2).md' },
+    ],
+    readFile: async (p) => ({ name: p, content: `data:${p}`, truncated: false }),
+    uploadFile: upEmpty.upload,
+  });
+  assert.equal(resEmpty.copied.length, 2);
+  assert.equal(resEmpty.copied[0].savedName, 'budget (2026).csv', 'budget (2026).csv unchanged in empty project');
+  assert.equal(resEmpty.copied[0].renamed, false, 'budget (2026).csv not reported as renamed');
+  assert.equal(resEmpty.copied[1].savedName, 'notes (2).md', 'notes (2).md unchanged in empty project');
+  assert.equal(resEmpty.copied[1].renamed, false, 'notes (2).md not reported as renamed');
+
+  // 2. Project that ALREADY has them (known locally): gets " (2)" cleanly
+  const resTaken = await m.copyStorageFilesToProject({
+    project: { id: 'p1', projectFolder: emptyState.projectFolder, files: [...emptyState.files] },
+    selected: [
+      { path: 'budget (2026).csv', name: 'budget (2026).csv' },
+      { path: 'notes (2).md', name: 'notes (2).md' },
+    ],
+    readFile: async (p) => ({ name: p, content: `data2:${p}`, truncated: false }),
+    uploadFile: upEmpty.upload,
+  });
+  assert.equal(resTaken.copied.length, 2);
+  assert.equal(resTaken.copied[0].savedName, 'budget (2026) (2).csv', 'collision gets (2)');
+  assert.equal(resTaken.copied[0].renamed, true);
+  assert.equal(resTaken.copied[1].savedName, 'notes (2) (2).md', 'collision gets (2)');
+  assert.equal(resTaken.copied[1].renamed, true);
+
+  // 3. Stale Tab A hitting live server 409 sourceExists on "budget (2026).csv" and "notes (2).md": gets " (3)" cleanly
+  const resStale = await m.copyStorageFilesToProject({
+    project: { id: 'p1', projectFolder: 'QA/Projects/p1', files: [] },
+    selected: [
+      { path: 'budget (2026).csv', name: 'budget (2026).csv' },
+      { path: 'notes (2).md', name: 'notes (2).md' },
+    ],
+    readFile: async (p) => ({ name: p, content: `data3:${p}`, truncated: false }),
+    uploadFile: upEmpty.upload,
+  });
+  assert.equal(resStale.copied.length, 2);
+  assert.equal(resStale.copied[0].savedName, 'budget (2026) (3).csv', 'live 409 retry increments cleanly');
+  assert.equal(resStale.copied[1].savedName, 'notes (2) (3).md', 'live 409 retry increments cleanly');
 });

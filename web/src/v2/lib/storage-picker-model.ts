@@ -136,14 +136,27 @@ export function uniqueProjectFileName(
   }
 }
 
-/** Encodes a UTF-8 string to base64 and reports its exact UTF-8 byte count. */
-export function utf8ToBase64WithBytes(text: string): { dataBase64: string; bytes: number } {
+/** Encodes a UTF-8 string to base64 and reports its exact UTF-8 bytes. */
+export function utf8ToBase64WithBytes(text: string): { dataBase64: string; bytes: number; encoded: Uint8Array } {
   const encoded = new TextEncoder().encode(text);
   let bin = '';
   for (let i = 0; i < encoded.length; i += 0x8000) {
     bin += String.fromCharCode(...encoded.subarray(i, i + 0x8000));
   }
-  return { dataBase64: btoa(bin), bytes: encoded.length };
+  return { dataBase64: btoa(bin), bytes: encoded.length, encoded };
+}
+
+const SHA256_HEX_RE = /^[0-9a-f]{64}$/i;
+
+/** Lowercase 64-hex SHA-256 of `bytes`, or '' when SubtleCrypto is unavailable (e.g. plain http). */
+export async function sha256Hex(bytes: Uint8Array): Promise<string> {
+  if (!globalThis.crypto?.subtle) return '';
+  try {
+    const digest = await globalThis.crypto.subtle.digest('SHA-256', bytes as BufferSource);
+    return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+  } catch {
+    return '';
+  }
 }
 
 export function utf8ToBase64(text: string): string {
@@ -230,7 +243,7 @@ export interface PendingUnknownCheck {
   askedName: string;
   baseName: string;
   expectedBytes: number;
-  expectedChars: number;
+  expectedSha256: string;
   truncated: boolean;
 }
 export interface CopiedFileOutcome { path: string; originalName: string; savedName: string; renamed: boolean; truncated: boolean }
@@ -261,30 +274,60 @@ export type StorageProjectUploader = (
 
 export type ProjectSnapshot = Pick<Project, 'id' | 'files' | 'projectFolder'>;
 
-/** Finds an own uploaded file in `freshProject` matching the asked name (case-insensitively) and exact size. */
+/** Verifies whether an own uploaded file in `freshProject` matches the asked name (case-insensitively), exact byte size,
+ *  AND exact 64-hex SHA-256 (`attachment.id`). Returns:
+ *  - `{ status: 'match', name }` ONLY when `expectedSha256` and `attachment.id` are both 64-hex and identical;
+ *  - `{ status: 'unverifiable' }` when a file exists at `askedName` but content identity cannot be proven (no `crypto.subtle`
+ *    over plain http, or `attachment.id` is missing / not 64 hex chars) -> caller keeps "Status unclear", never "Copied";
+ *  - `{ status: 'none' }` when no matching file exists, or every file at `askedName` has a different 64-hex SHA-256. */
+export function verifyProjectUploadMatch(
+  freshProject: ProjectSnapshot | null,
+  askedName: string,
+  expectedBytes: number,
+  expectedSha256: string,
+  knownBefore: ReadonlySet<string>,
+): { status: 'match'; name: string } | { status: 'unverifiable' } | { status: 'none' } {
+  if (!freshProject) return { status: 'none' };
+  const want = askedName.toLowerCase();
+  const candidates = (freshProject.files || []).filter((f: ProjectFile) => {
+    if (f.source && f.source !== freshProject.projectFolder) return false;
+    const base = f.name.split('/').pop() || f.name;
+    if (base.toLowerCase() !== want) return false;
+    if (knownBefore.has(base.toLowerCase())) return false;
+    return true;
+  });
+  if (candidates.length === 0) return { status: 'none' };
+
+  const haveLocalHash = SHA256_HEX_RE.test(expectedSha256);
+  const wantHash = expectedSha256.toLowerCase();
+  let sawUnverifiable = false;
+
+  for (let i = candidates.length - 1; i >= 0; i--) {
+    const f = candidates[i];
+    const id = typeof f.attachment?.id === 'string' ? f.attachment.id.trim() : '';
+    const haveRemoteHash = SHA256_HEX_RE.test(id);
+    if (!haveLocalHash || !haveRemoteHash) {
+      sawUnverifiable = true;
+      continue;
+    }
+    if (id.toLowerCase() === wantHash && typeof f.attachment?.bytes === 'number' && f.attachment.bytes === expectedBytes) {
+      const base = f.name.split('/').pop() || f.name;
+      return { status: 'match', name: stripUnsafeNameChars(base).trim() || base };
+    }
+  }
+  return sawUnverifiable ? { status: 'unverifiable' } : { status: 'none' };
+}
+
+/** Convenience wrapper returning the verified name only when name, byte size, and 64-hex SHA-256 all match. */
 export function findMatchingProjectUpload(
   freshProject: ProjectSnapshot | null,
   askedName: string,
   expectedBytes: number,
-  expectedChars: number,
+  expectedSha256: string,
   knownBefore: ReadonlySet<string>,
 ): string | null {
-  if (!freshProject) return null;
-  const want = askedName.toLowerCase();
-  const matches = (freshProject.files || []).filter((f: ProjectFile) => {
-    if (f.source && f.source !== freshProject.projectFolder) return false;
-    const base = (f.name.split('/').pop() || f.name);
-    if (base.toLowerCase() !== want) return false;
-    if (knownBefore.has(base.toLowerCase())) return false;
-    if (typeof f.attachment?.bytes === 'number') return f.attachment.bytes === expectedBytes;
-    if (typeof f.chars === 'number') return f.chars === expectedChars;
-    if (typeof f.content === 'string') return f.content.length === expectedChars;
-    return false;
-  });
-  if (matches.length === 0) return null;
-  const hit = matches[matches.length - 1];
-  const base = hit.name.split('/').pop() || hit.name;
-  return stripUnsafeNameChars(base).trim() || base;
+  const check = verifyProjectUploadMatch(freshProject, askedName, expectedBytes, expectedSha256, knownBefore);
+  return check.status === 'match' ? check.name : null;
 }
 
 class CopyAbortedError extends Error {
@@ -371,21 +414,31 @@ export async function copyStorageFilesToProject({
         });
         continue;
       }
-      const alreadyThere = findMatchingProjectUpload(
+      const check = verifyProjectUploadMatch(
         currentProject,
         prior.askedName,
         prior.expectedBytes,
-        prior.expectedChars,
+        prior.expectedSha256,
         new Set(),
       );
-      if (alreadyThere) {
-        takenEntries.push({ name: alreadyThere });
+      if (check.status === 'match') {
+        takenEntries.push({ name: check.name });
         copied.push({
           path: item.path,
           originalName: displayOriginal,
-          savedName: alreadyThere,
-          renamed: alreadyThere.toLowerCase() !== prior.baseName.toLowerCase(),
+          savedName: check.name,
+          renamed: check.name.toLowerCase() !== prior.baseName.toLowerCase(),
           truncated: prior.truncated,
+        });
+        continue;
+      }
+      if (check.status === 'unverifiable') {
+        unknown.push({
+          path: item.path,
+          originalName: displayOriginal,
+          askedName: prior.askedName,
+          reason: t('projects.storageCopy.errUploadUnknown'),
+          pending: prior,
         });
         continue;
       }
@@ -424,19 +477,22 @@ export async function copyStorageFilesToProject({
     }
 
     const textContent = preview.content ?? '';
-    const { dataBase64, bytes: expectedBytes } = utf8ToBase64WithBytes(textContent);
-    const expectedChars = textContent.length;
+    const { dataBase64, bytes: expectedBytes, encoded } = utf8ToBase64WithBytes(textContent);
+    const expectedSha256 = await sha256Hex(encoded);
     let lastAskedName = baseName;
     let uploaded: { name: string; result: StorageProjectUploadResult };
 
     try {
       uploaded = await uploadUnderFreeName(baseName, takenForFile, async (candidate) => {
         if (signal?.aborted) throw new CopyAbortedError();
-        // Extract trailing copy number from uploadUnderFreeName's candidate and fit through our ONE name formatter
-        // so extension, "(first part)", and " (N)" are always preserved intact within 200 UTF-16 units.
-        const { stem } = splitFileName(candidate);
-        const numMatch = /\s\((\d+)\)$/.exec(stem);
-        const copyNumber = numMatch ? Number(numMatch[1]) : undefined;
+        // Only treat a trailing " (N)" as a collision copyNumber when uploadUnderFreeName actually added it
+        // after a collision (candidate !== baseName); names like "budget (2026).csv" or "notes (2).md" stay untouched.
+        let copyNumber: number | undefined;
+        if (candidate !== baseName) {
+          const { stem } = splitFileName(candidate);
+          const numMatch = /\s\((\d+)\)$/.exec(stem);
+          if (numMatch) copyNumber = Number(numMatch[1]);
+        }
         const fitted = formatProjectFileName(rawName, { truncated, copyNumber, firstPartTag });
         lastAskedName = fitted;
         return uploadFile(project.id, { name: fitted, dataBase64 });
@@ -459,7 +515,7 @@ export async function copyStorageFilesToProject({
         break;
       }
 
-      // Ambiguous upload failure (timeout, dropped connection, invalid response, 502/504): reload project and check!
+      // Ambiguous upload failure (timeout, dropped connection, invalid response, 502/504): reload project and check SHA-256!
       if (isAmbiguousUploadError(e)) {
         let verifiedName: string | null = null;
         if (loadProject && !signal?.aborted) {
@@ -468,7 +524,7 @@ export async function copyStorageFilesToProject({
             if (fresh) {
               currentProject = fresh;
               takenEntries = uploadTakenNames(fresh);
-              verifiedName = findMatchingProjectUpload(fresh, lastAskedName, expectedBytes, expectedChars, knownBefore);
+              verifiedName = findMatchingProjectUpload(fresh, lastAskedName, expectedBytes, expectedSha256, knownBefore);
             }
           } catch {
             // Still unreachable; report as unknown below.
@@ -497,7 +553,7 @@ export async function copyStorageFilesToProject({
             askedName: lastAskedName,
             baseName,
             expectedBytes,
-            expectedChars,
+            expectedSha256,
             truncated,
           },
         });
