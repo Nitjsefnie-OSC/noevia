@@ -5,7 +5,8 @@
 .mh-hero > p:first-child { display: flex; gap: var(--sp-3); font-size: 17px; font-weight: 500; line-height: 1.4 }
 .mh-hero > p + p { margin: var(--sp-1) 0 0 20px; color: var(--text-muted); font-size: 14px }
 .mh-hero i, .mh-state > i { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--text-subtle) }
-.mh-hero i { margin-top: 8px; background: var(--danger) }
+.mh-hero i { margin-top: 8px }
+.mh-hero[data-wrong] i { background: var(--danger) }
 .mh-hero[data-ok] i, .mh-state[data-state="ready"] > i { background: var(--success) }
 .mh-state:is([data-state="missing"], [data-state="failed"]) > i { background: var(--danger) }
 .mh-state:is([data-state="switching"], [data-state="loading"]) > i { background: var(--warning) }

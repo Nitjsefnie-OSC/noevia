@@ -1328,6 +1328,7 @@ export const IT_IT_ENGINE: Record<EngineKey, string> = {
   "engine.home.acts": "Cosa puoi fare",
   "engine.home.kinds": "Tipi di modelli",
   "engine.home.fine": "Va tutto bene.",
+  "engine.home.stale": "Non è stato possibile rileggere. Quello che vedi è delle {time}.",
   "engine.home.answers": "{model} è caricato e risponde qui.",
   "engine.home.asleep": "{model} riposa e si sveglia con il prossimo messaggio.",
   "engine.home.state.failed": "Non si è potuto caricare",

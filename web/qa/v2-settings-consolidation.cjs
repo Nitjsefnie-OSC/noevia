@@ -220,7 +220,7 @@ async function openAt(browser, base, size, hash, user = 'qa-v2') {
 
       // Check Ai.tsx live-status link card (no duplicates)
       await p.goto(`${base}/#/ai`);
-      await p.waitForTimeout(800);
+      await p.locator('[data-ai-accounts-link]').waitFor({ timeout: 10000 }).catch(() => {});
       check(await p.locator('[data-ai-accounts-link]').isVisible(), 'desktop 1440: Ai.tsx shows live sign-in status link card');
       check((await p.locator('[data-cli-row]').count()) === 0, 'desktop 1440: Ai.tsx has zero duplicate CLI sign-in rows');
       check(errors.length === 0, `desktop 1440: zero page errors (${errors.join('; ')})`);

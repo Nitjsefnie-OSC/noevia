@@ -22,7 +22,7 @@ export interface Helper { name: string; roles: string[]; state: RoleState; where
 
 const NOISE = /^(v\d+(\.\d+)*[a-z]*|unbound|uncensored|abliterated|preview|instruct|chat|it|gguf|gsq|rco|ud|base|hf|i?q\d.*|bf16|f16|fp16|int\d+|mxfp.*|a\d+(\.\d+)?b)$/i;
 const SIZE = /^e?\d+(\.\d+)?b$/i;
-const partsOf = (full: string): string[] => full.replace(/\.gguf$/i, '').split(/[-\s]+/).filter(Boolean);
+const partsOf = (full: string): string[] => full.replace(/\.gguf$/i, '').replace(/\.(?=i?q\d)/gi, '-').split(/[-\s]+/).filter(Boolean);
 /** The words of a name before its size and its technical part; with the size, if wanted. Numbers of a version ("3.1") belong to the name. */
 function plain(full: string, withSize: boolean): string {
   const out: string[] = [];
@@ -52,7 +52,7 @@ export const WRONG: ReadonlySet<RoleState> = new Set(['missing', 'failed']);
 
 /** What the server says of one chat model. Asleep: it is there, and the next message wakes it. */
 function chatState(m: InstalledModel): RoleState {
-  if (m.failed || m.status === 'failed' || m.loadProblem) return 'failed';
+  if (m.failed || m.status === 'failed' || m.loadProblem?.trim() || m.exitCode || m.exit_code) return 'failed';
   if (m.status === 'loading') return 'loading';
   if (isSleeping(m)) return 'waiting';
   return isResident(m) ? 'ready' : 'idle';
@@ -80,7 +80,7 @@ export function modelKinds(installed: readonly InstalledModel[], services: reado
     const lead = first.map((r) => roles.find((x) => x.id === r)!).filter((r) => r.models.some((m) => m.state !== 'off'));
     const main = [...new Set(lead.flatMap((r) => r.models.filter((m) => m.state !== 'off').slice(0, 2).map((m) => m.name)))].filter(Boolean).slice(0, 3);
     const wrong = roles.find((r) => WRONG.has(r.state)), some = roles.find((r) => r.models.length);
-    const states = lead.map((r) => r.state), moving = states.find((x) => x === 'switching' || x === 'loading' || x === 'unknown');
+    const states = lead.map((r) => r.state), moving = roles.map((r) => r.state).find((x) => x === 'switching' || x === 'loading') ?? states.find((x) => x === 'unknown');
     return { id, roles, main, state: wrong?.state ?? moving ?? states[0] ?? some?.state ?? (roles.every((r) => r.state === 'none') ? 'none' : 'unknown') };
   };
   return [

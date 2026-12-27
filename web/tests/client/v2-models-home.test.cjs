@@ -44,6 +44,7 @@ test('names are short, and two models are never called the same', async () => {
     assert.deepEqual([helperName('Synth4-35B-A3B-DFlash2-tap1-Q8_0', BRAIN), helperName(BRAIN, BRAIN)], ['DFlash2 tap1', 'Synth4']);
     assert.deepEqual([BRAIN, 'pebble-4-26B-A4B-it-abliterated-Q4_K', 'pebble-4-E4B-it-Q4_K', 'Synth3.8-Flash-Next-GSQ-RCO-abliterated-IQ3_XXS', 'Chonk-Nano-95B-A7B-Preview-MXFP4_MOE', 'Ink-2-Mini-Unbound-v3.1-Q4_K_M', 'sorter-multilingual-base'].map((n) => shortName(n, all)),
       ['Synth4', 'pebble 4 26B', 'pebble 4 E4B', 'Synth3.8 Flash Next', 'Chonk Nano', 'Ink 2 Mini', 'sorter multilingual']);
+    assert.equal(shortName('findembed-text-v1.Q8_0'), 'findembed text');
     const real = [BRAIN, 'Synth4-35B-A3B-Unbound-Q4_K_M', 'Chonk-Nano-95B-A7B-Preview-MXFP4_MOE', 'Chonk-Nano-95B-A7B-Preview-UD-IQ3_XXS', 'Lama-3.1-8B-Instruct', 'Lama-3.2-3B-Instruct', 'Muse-Glimmer-1.5-30B-INT4', 'Muse-Glimmer-1.5-8B', 'Mist-7B', 'Mist-7B-it'];
     const called = real.map((n) => shortName(n, real)); assert.equal(new Set(called).size, real.length, called.join(' | '));
     assert.deepEqual(called.slice(0, 8), ['Synth4 35B (v1.4)', 'Synth4-35B-A3B-Unbound-Q4_K_M', 'Chonk Nano 95B (MXFP4_MOE)', 'Chonk Nano 95B (UD IQ3_XXS)', 'Lama 3.1', 'Lama 3.2', 'Muse Glimmer 1.5 30B', 'Muse Glimmer 1.5 8B']);
@@ -89,7 +90,7 @@ test('what each model says of itself, and "Everything is fine" only when everyth
   await page({}, async (t) => { await t.home(); assert.equal(hero(t), 'Synth4 is loaded and answers here.', 'without the list of helpers nobody knows whether everything is'); });
   await page({ helpers: HELPERS, installed: brain({ status: 'sleeping' }) }, async (t) => { await t.home(); assert.equal(hero(t), 'Everything is fine. Synth4 is resting and wakes with the next message.'); assert.match(t.say(t.row('talks')), /Synth4Starts when needed$/); });
   await page({ helpers: HELPERS, installed: brain({ status: 'loading' }) }, async (t) => { await t.home(); assert.match(hero(t), /^No model is loaded/); assert.match(t.say(t.row('talks')), /Synth4Being loaded$/); });
-  for (const x of [{ loaded: false, status: 'failed' }, { loaded: false, failed: true }, { loaded: false, loadProblem: 'engine_unsupported' }]) await page({ helpers: HELPERS, installed: brain(x) }, async (t) => { await t.home(); assert.match(hero(t), /^This needs a look: Others you can load/); assert.match(t.say(t.row('talks')), /Could not be loaded$/); });
+  for (const x of [{ loaded: false, status: 'failed' }, { loaded: false, failed: true }, { loaded: false, loadProblem: 'engine_unsupported' }, { loaded: false, exitCode: 1 }]) await page({ helpers: HELPERS, installed: brain(x) }, async (t) => { await t.home(); assert.match(hero(t), /^This needs a look: Others you can load/); assert.match(t.say(t.row('talks')), /Could not be loaded$/); });
   await page({ helpers: HELPERS, installed: brain({ loaded: false, status: 'unloaded' }) }, async (t) => { await t.home(); await t.click(t.row('sees')); assert.match(t.say(t.role('pictures')), /Synth4Not loaded$/, 'it is here, only not loaded'); });
   await page({ helpers: { helpers: [...HELPERS.helpers, { name: 'Notebook', roles: ['memory'], state: 'missing', usedBy: ['novie'] }] } }, async (t) => { await t.home(); assert.match(hero(t), /^This needs a look: Notebook\.$/); });
   for (const state of ['odd', undefined]) await page({ helpers: { helpers: [{ ...HELPERS.helpers[0], state }] } }, async (t) => { await t.home(); assert.doesNotMatch(hero(t), /Everything is fine/); assert.match(t.say(t.row('hears')), /can.t say yet$/); });
@@ -130,6 +131,17 @@ test('a change of the models is followed here, and asks nothing where the home i
     await t.waitFor(() => t.q(more ? '[data-models-home]' : '[data-engine-unified]')); const n = asks(t);
     const { notifyModelsChanged } = await t.ssr('/src/shared/models-changed.ts'); await t.act(async () => { notifyModelsChanged(); }); await t.settle(120); assert.equal(asks(t) - n, more, `${role} ${section}`);
   }, role, section);
+});
+
+test('reading again fails: the page says from when it is, instead of looking new', async () => {
+  let down = false; const answer = net({ helpers: HELPERS });
+  await withDom(server, { role: 'admin', hash: '#/settings/engine', handler: (rel) => (down && rel === '/api/models/assignments' ? json({ error: 'x' }, 502) : answer(rel)) }, async (d) => {
+    (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache(); const { EngineSurface } = await d.ssr('/src/v2/surfaces/Engine.tsx');
+    await d.mount(d.React.createElement(EngineSurface, { embedded: { section: '', lead: null } })); await d.waitFor(() => d.q('.mh-hero[data-ok]')); await d.click(d.q('[data-home-act=room]'));
+    down = true; const n = d.requests.length; await d.click(d.q('[data-home-again]')); await d.waitFor(() => /could not be read again\. What you see is from/.test(d.q('.mh-hero').textContent)); assert.equal(d.q('.mh-hero[data-ok]'), null);
+    assert.equal(d.requests.slice(n).filter((r) => r.url !== '/api/models/assignments').length, 0, 'and nothing else is asked for');
+    down = false; await d.click(d.q('[data-home-again]')); await d.waitFor(() => d.q('.mh-hero[data-ok]'));
+  });
 });
 
 test('everything else stays: an address with a part, a member, and a server that can\'t say it get the whole page', async () => {

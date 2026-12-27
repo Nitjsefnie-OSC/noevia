@@ -1327,6 +1327,7 @@ export const EN_GB_ENGINE = {
   "engine.home.acts": "What you can do",
   "engine.home.kinds": "Kinds of models",
   "engine.home.fine": "Everything is fine.",
+  "engine.home.stale": "This could not be read again. What you see is from {time}.",
   "engine.home.answers": "{model} is loaded and answers here.",
   "engine.home.asleep": "{model} is resting and wakes with the next message.",
   "engine.home.state.failed": "Could not be loaded",

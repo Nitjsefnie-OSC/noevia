@@ -10,7 +10,7 @@ import { WRONG, modelKinds, parseHelpers, type Helper, type KindGroup } from './
 
 export interface Share { used: number | null; total: number | null }
 export interface Room { cards: (Share & { name: string })[]; ram: Share | null; drive: { free: number | null; total: number | null } | null; speed: number | null; at: string | null }
-export interface HomeFacts { groups: KindGroup[]; /** What answers here: loaded, or asleep until the next message. */ loaded: string[]; asleep: boolean; /** Everything the page speaks of was answered for, and nothing is wrong. */ allFine: boolean; /** Helpers of no kind on this page that are wrong. */ lost: string[]; helpers: Helper[] | null; room: Room; count: number }
+export interface HomeFacts { groups: KindGroup[]; /** What answers here: loaded, or asleep until the next message. */ loaded: string[]; asleep: boolean; /** Everything the page speaks of was answered for, and nothing is wrong. */ allFine: boolean; /** Helpers of no kind on this page that are wrong. */ lost: string[]; /** When this was read; `stale`: reading it again failed since. */ seen: number; stale: boolean; helpers: Helper[] | null; room: Room; count: number }
 /** `absent`: this server doesn't say what its services use, so there is no such page. */
 export type Home = { state: 'reading' } | { state: 'absent' } | { state: 'failed' } | ({ state: 'ready' } & HomeFacts);
 
@@ -45,14 +45,16 @@ export function useModelsHome(on: boolean): { home: Home; reload: () => void } {
       const services = await fetchAssignments().catch((e: Error) => (/HTTP 40[0-9]/.test(e.message) ? 'absent' as const : 'failed' as const));
       if (mine !== asked.current) return;
       if (services === 'absent' || (services !== 'failed' && services.available === false)) { setHome({ state: 'absent' }); return; }
+      const failed = () => setHome((h) => (h.state === 'ready' ? { ...h, stale: true } : { state: 'failed' }));
+      if (services === 'failed') { failed(); return; }
       const [installed, helpers, room] = await Promise.all([fetchInstalledModels().catch(() => null as InstalledModel[] | null), readHelpers(), readRoom()]);
       if (mine !== asked.current) return;
-      if (services === 'failed' || !installed) { setHome((h) => (h.state === 'ready' ? h : { state: 'failed' })); return; }
+      if (!installed) { failed(); return; }
       const groups = modelKinds(installed, services.services, helpers);
       const roles = groups.flatMap((g) => g.roles), brain = groups[0]!.roles[0]!.models, up = brain.filter((m) => m.state === 'ready' || m.state === 'waiting');
       const lost = (helpers ?? []).filter((h) => WRONG.has(h.state) && !roles.some((r) => h.roles.includes(r.id))).map((h) => h.name);
-      const allFine = !!helpers && up.length > 0 && !lost.length && !helpers.some((h) => h.state === 'unknown') && !roles.some((r) => WRONG.has(r.state) || (r.state === 'unknown' && r.id !== 'draft'));
-      setHome({ state: 'ready', groups, helpers, room, lost, allFine, asleep: up.length > 0 && up.every((m) => m.state === 'waiting'), loaded: up.map((m) => m.name), count: installed.filter((m) => !m.missingFile).length + (helpers?.length ?? 0) });
+      const allFine = !!helpers && up.length > 0 && !lost.length && !helpers.some((h) => h.state === 'unknown') && !roles.some((r) => WRONG.has(r.state) || r.state === 'switching' || r.state === 'loading' || (r.state === 'unknown' && r.id !== 'draft'));
+      setHome({ state: 'ready', seen: Date.now(), stale: false, groups, helpers, room, lost, allFine, asleep: up.length > 0 && up.every((m) => m.state === 'waiting'), loaded: up.map((m) => m.name), count: installed.filter((m) => !m.missingFile).length + (helpers?.length ?? 0) });
     })();
   }, [on]);
   useEffect(() => { if (on) reload(); return () => { asked.current += 1; }; }, [on, reload]);

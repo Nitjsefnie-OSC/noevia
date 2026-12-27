@@ -1328,6 +1328,7 @@ export const SV_SE_ENGINE: Record<EngineKey, string> = {
   "engine.home.acts": "Vad du kan göra",
   "engine.home.kinds": "Sorters modeller",
   "engine.home.fine": "Allt är bra.",
+  "engine.home.stale": "Det gick inte att läsa igen. Det du ser är från {time}.",
   "engine.home.answers": "{model} är laddad och svarar här.",
   "engine.home.asleep": "{model} vilar och vaknar med nästa meddelande.",
   "engine.home.state.failed": "Kunde inte laddas",

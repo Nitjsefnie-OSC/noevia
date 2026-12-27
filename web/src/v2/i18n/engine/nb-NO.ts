@@ -1328,6 +1328,7 @@ export const NB_NO_ENGINE: Record<EngineKey, string> = {
   "engine.home.acts": "Hva du kan gjøre",
   "engine.home.kinds": "Slags modeller",
   "engine.home.fine": "Alt er i orden.",
+  "engine.home.stale": "Dette kunne ikke leses på nytt. Det du ser er fra {time}.",
   "engine.home.answers": "{model} er lastet og svarer her.",
   "engine.home.asleep": "{model} hviler og våkner med neste melding.",
   "engine.home.state.failed": "Kunne ikke lastes",

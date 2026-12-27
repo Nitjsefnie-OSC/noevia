@@ -1328,6 +1328,7 @@ export const NL_NL_ENGINE: Record<EngineKey, string> = {
   "engine.home.acts": "Wat je kunt doen",
   "engine.home.kinds": "Soorten modellen",
   "engine.home.fine": "Alles is in orde.",
+  "engine.home.stale": "Dit kon niet opnieuw gelezen worden. Wat je ziet is van {time}.",
   "engine.home.answers": "{model} is geladen en antwoordt hier.",
   "engine.home.asleep": "{model} rust en wordt wakker met het volgende bericht.",
   "engine.home.state.failed": "Kon niet geladen worden",

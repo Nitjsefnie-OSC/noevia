@@ -24,11 +24,11 @@ export function ModelsHome({ facts, onAdd, onFree, onAll, onCloud, onAgain, onLi
   const flip = (id: GroupId) => setOpen((o) => { const n = new Set(o); if (!n.delete(id)) n.add(id); return n; });
   const { cards, drive } = facts.room;
   const free = cards.length && cards.every((c) => c.used !== null && c.total !== null) ? cards.reduce((n, c) => n + c.total! - c.used!, 0) : null;
-  const says = broken.length ? t('engine.home.broken', { what: broken.join(', ') })
+  const says = facts.stale ? t('engine.home.stale', { time: formatTime(new Date(facts.seen)) }) : broken.length ? t('engine.home.broken', { what: broken.join(', ') })
     : facts.loaded.length ? `${facts.allFine ? `${t('engine.home.fine')} ` : ''}${t(facts.asleep ? 'engine.home.asleep' : 'engine.home.answers', { model: facts.loaded.join(', ') })}` : t('engine.home.noneLoaded');
   return (
     <div data-models-home="" className="flex flex-col gap-3">
-      <section className="mh-hero" data-ok={broken.length ? undefined : ''}>
+      <section className="mh-hero" data-ok={facts.allFine && !facts.stale ? '' : undefined} data-wrong={broken.length && !facts.stale ? '' : undefined}>
         <p role="status"><i aria-hidden />{says}</p>
         <p>{[free !== null ? t('engine.home.cardsFree', { free: gb(free) }) : null, drive?.free != null ? t('engine.home.driveFree', { free: gb(drive.free) }) : null].filter(Boolean).join(' ') || t('engine.home.roomUnknown')}</p>
       </section>
