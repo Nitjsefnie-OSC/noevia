@@ -287,8 +287,82 @@ test('detects interaction failure when halves pass solo but fail combined', asyn
   assert.equal(receipt.ok, false);
   assert.equal(receipt.status, 'interaction');
   assert.deepEqual(receipt.culprits, []);
+  assert.deepEqual(receipt.passed, []);
   assert.deepEqual(receipt.interactions, [{ refs: ['feat/pair-a', 'feat/pair-b'] }]);
   assert.equal(receipt.runs, 3);
+  const byRef = Object.fromEntries(receipt.candidates.map((c) => [c.ref, c.status]));
+  assert.deepEqual(byRef, { 'feat/pair-a': 'interaction', 'feat/pair-b': 'interaction' });
+});
+
+test('marks base-fail without blaming candidates when base itself fails', async (t) => {
+  const repo = makeTempRepo(t);
+  fs.writeFileSync(path.join(repo, 'broken-base.txt'), 'FAIL\n', 'utf8');
+  git(repo, ['add', 'broken-base.txt']);
+  git(repo, ['commit', '-q', '-m', 'break base']);
+  addBranch(repo, 'feat/innocent-1', { 'i1.txt': 'ok\n' });
+  addBranch(repo, 'feat/innocent-2', { 'i2.txt': 'ok\n' });
+
+  const receipt = await runBatch({
+    repo,
+    base: 'main',
+    refs: ['feat/innocent-1', 'feat/innocent-2'],
+    cmd: 'node check.js',
+  });
+
+  assert.equal(receipt.ok, false);
+  assert.equal(receipt.status, 'base-fail');
+  assert.equal(receipt.baseFailed, true);
+  assert.deepEqual(receipt.culprits, []);
+  assert.deepEqual(receipt.passed, []);
+  const byRef = Object.fromEntries(receipt.candidates.map((c) => [c.ref, c.status]));
+  assert.deepEqual(byRef, { 'feat/innocent-1': 'base-fail', 'feat/innocent-2': 'base-fail' });
+});
+
+test('verify-tree returns mismatch (exit 1 + valid JSON) for missing cross-machine/post-GC tree SHA', async (t) => {
+  const repo = makeTempRepo(t);
+  const absentTreeSha = 'deadbeef'.repeat(5);
+
+  const apiRes = verifyTree({ repo, testedTree: absentTreeSha, target: 'main' });
+  assert.equal(apiRes.ok, false);
+  assert.equal(apiRes.status, 'mismatch');
+  assert.equal(apiRes.testedTree, absentTreeSha);
+
+  const cliRes = spawnSync(
+    process.execPath,
+    [CLI, '--verify-tree', '--repo', repo, '--tested-tree', absentTreeSha, '--target', 'main', '--json'],
+    { encoding: 'utf8' }
+  );
+  assert.equal(cliRes.status, 1, cliRes.stderr);
+  const parsed = JSON.parse(cliRes.stdout);
+  assert.equal(parsed.ok, false);
+  assert.equal(parsed.status, 'mismatch');
+  assert.equal(parsed.testedTree, absentTreeSha);
+});
+
+test('detaches signal handlers cleanly across repeated programmatic runs', async (t) => {
+  const repo = makeTempRepo(t);
+  addBranch(repo, 'feat/sig-1', { 's1.txt': 'ok\n' });
+  const beforeSigint = process.listenerCount('SIGINT');
+  const beforeSigterm = process.listenerCount('SIGTERM');
+
+  const r1 = await runBatch({
+    repo,
+    base: 'main',
+    refs: ['feat/sig-1'],
+    cmd: 'node check.js',
+    installSignals: true,
+  });
+  const r2 = await runBatch({
+    repo,
+    base: 'main',
+    refs: ['feat/sig-1'],
+    cmd: 'node check.js',
+    installSignals: true,
+  });
+  assert.equal(r1.ok, true);
+  assert.equal(r2.ok, true);
+  assert.equal(process.listenerCount('SIGINT'), beforeSigint);
+  assert.equal(process.listenerCount('SIGTERM'), beforeSigterm);
 });
 
 test('CLI emits valid JSON and expected exit codes', async (t) => {

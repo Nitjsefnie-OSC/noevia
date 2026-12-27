@@ -14,7 +14,6 @@ const GIT_IDENTITY_ARGS = [
 ];
 
 let activeChildPid = null;
-let signalHandlersInstalled = false;
 
 function usageError(message) {
   const err = new Error(message);
@@ -91,6 +90,17 @@ function resolveTree(repoDir, ref) {
   return res.stdout.toLowerCase();
 }
 
+function resolveExpectedTree(repoDir, ref) {
+  const res = gitSafe(repoDir, ['rev-parse', '--verify', `${ref}^{tree}`]);
+  if (res.ok) {
+    return res.stdout.toLowerCase();
+  }
+  if (/^([0-9a-f]{40}|[0-9a-f]{64})$/i.test(ref)) {
+    return ref.toLowerCase();
+  }
+  throw usageError(`Cannot resolve tree for ref "${ref}": ${res.stderr || 'not found'}`);
+}
+
 function resetWorktree(wtDir, baseSha) {
   const abortRes = gitSafe(wtDir, ['merge', '--abort']);
   void abortRes;
@@ -160,6 +170,7 @@ function runTestCommand(wtDir, cmd, timeoutSeconds) {
     let timedOut = false;
     let settled = false;
     let timer = null;
+    let closeFallbackTimer = null;
 
     const child = spawn('/bin/sh', ['-c', cmd], {
       cwd: wtDir,
@@ -176,6 +187,10 @@ function runTestCommand(wtDir, cmd, timeoutSeconds) {
       if (timer) {
         clearTimeout(timer);
         timer = null;
+      }
+      if (closeFallbackTimer) {
+        clearTimeout(closeFallbackTimer);
+        closeFallbackTimer = null;
       }
       killProcessGroup(child.pid);
       if (activeChildPid === child.pid) {
@@ -217,11 +232,16 @@ function runTestCommand(wtDir, cmd, timeoutSeconds) {
       finish(1, null);
     });
 
-    // Reap background descendants immediately when the shell exits so pipes cannot hang.
+    // Reap background descendants immediately when the shell exits so pipes cannot hang,
+    // while letting 'close' drain buffered stdio before finalizing (with a bounded fallback).
     child.on('exit', (code, signal) => {
       killProcessGroup(child.pid);
-      // Defer slightly to flush buffered stdio data events before closing streams.
-      setImmediate(() => finish(code, signal));
+      if (!settled && !closeFallbackTimer) {
+        closeFallbackTimer = setTimeout(() => finish(code, signal), 250);
+        if (typeof closeFallbackTimer.unref === 'function') {
+          closeFallbackTimer.unref();
+        }
+      }
     });
 
     child.on('close', (code, signal) => {
@@ -262,8 +282,6 @@ function createTempWorktree(repoDir, baseSha) {
 }
 
 function installSignalHandlers(cleanupFn) {
-  if (signalHandlersInstalled) return;
-  signalHandlersInstalled = true;
   const handler = (sig) => {
     if (activeChildPid) {
       killProcessGroup(activeChildPid);
@@ -278,6 +296,10 @@ function installSignalHandlers(cleanupFn) {
   };
   process.once('SIGINT', handler);
   process.once('SIGTERM', handler);
+  return () => {
+    process.off('SIGINT', handler);
+    process.off('SIGTERM', handler);
+  };
 }
 
 async function runBatch(options) {
@@ -338,9 +360,7 @@ async function runBatch(options) {
     worktreeRemoved = removeTempWorktree(repoDir, tempRoot, wtDir);
   };
 
-  if (options.installSignals) {
-    installSignalHandlers(cleanup);
-  }
+  const detachSignals = options.installSignals ? installSignalHandlers(cleanup) : null;
 
   const bisectSteps = [];
   const memo = new Map();
@@ -520,6 +540,7 @@ async function runBatch(options) {
             if (leftRes.ok && rightRes.ok) {
               interactions.push({ refs: subset.map((c) => c.ref) });
               for (const c of subset) {
+                passed.delete(c.ref);
                 if (!culprits.has(c.ref)) {
                   candidateState.get(c.ref).status = 'interaction';
                 }
@@ -546,6 +567,13 @@ async function runBatch(options) {
               durationMs: baseTest.durationMs,
               treeSha: baseTree,
             });
+            if (baseFailed) {
+              culprits.clear();
+              passed.clear();
+              for (const c of included) {
+                candidateState.get(c.ref).status = 'base-fail';
+              }
+            }
           }
 
           // If caller asked to keep the worktree, restore the full joined commit for inspection.
@@ -554,8 +582,12 @@ async function runBatch(options) {
           }
         }
 
-        const culpritList = included.map((c) => c.ref).filter((r) => culprits.has(r));
-        const passedList = included.map((c) => c.ref).filter((r) => passed.has(r));
+        const culpritList = baseFailed
+          ? []
+          : included.map((c) => c.ref).filter((r) => culprits.has(r));
+        const passedList = baseFailed
+          ? []
+          : included.map((c) => c.ref).filter((r) => candidateState.get(r).status === 'pass');
 
         let overallStatus = batchTest.timedOut ? 'timeout' : 'fail';
         if (baseFailed) {
@@ -590,6 +622,7 @@ async function runBatch(options) {
       }
     }
   } finally {
+    if (detachSignals) detachSignals();
     cleanup();
   }
 
@@ -612,7 +645,7 @@ function verifyTree(options) {
     throw usageError('Missing --target <ref>.');
   }
 
-  const testedTree = resolveTree(repoDir, options.testedTree);
+  const testedTree = resolveExpectedTree(repoDir, options.testedTree);
   const targetCommit = resolveCommit(repoDir, options.target);
   const targetTree = resolveTree(repoDir, targetCommit);
   const ok = testedTree === targetTree;
