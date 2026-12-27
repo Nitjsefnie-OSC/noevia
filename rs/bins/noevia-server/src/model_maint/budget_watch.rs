@@ -53,6 +53,9 @@ pub const LOG_PREFIX: &str = "[inference-budget] ";
 pub const BRIDGE_PATH: &str = "/internal/budget-watch";
 /// The Core facts call the budget comes from.
 pub const FACTS_PATH: &str = "/internal/models/facts";
+/// Optional static idle GPU memory baseline in GiB (`INFERENCE_BUDGET_IDLE_BASELINE_GIB`), used to
+/// seed `baseline_gib` across restarts when the pinned brain stays resident and the GPU is never empty.
+pub const IDLE_BASELINE_GIB_ENV: &str = "INFERENCE_BUDGET_IDLE_BASELINE_GIB";
 const GIB: f64 = 1_073_741_824.0;
 /// `engineReaderFromModelLoader`: `fetchJson(..., 4000)`.
 const LOADER_TIMEOUT: Duration = Duration::from_millis(4000);
@@ -159,6 +162,29 @@ pub struct Settings {
     pub overshoot: f64,
     pub strikes_needed: u32,
     pub cooldown_ms: f64,
+    /// Optional finite non-negative idle GPU baseline (GiB) from `INFERENCE_BUDGET_IDLE_BASELINE_GIB`.
+    pub idle_baseline_gib: Option<f64>,
+    /// Optional pinned brain model id (`NOEVIA_PINNED_BRAIN_MODEL`, trimmed; `None` = off).
+    pub pinned_brain_model: Option<String>,
+}
+
+/// Parse optional `INFERENCE_BUDGET_IDLE_BASELINE_GIB` (finite non-negative `f64`).
+/// Unset/blank silently returns `None`; malformed/NaN/Inf/negative values fail closed with a warning.
+fn parse_idle_baseline_gib(raw: Option<&str>) -> Option<f64> {
+    let raw = raw?;
+    let trimmed = js_trim(raw);
+    if trimmed.is_empty() {
+        return None;
+    }
+    match trimmed.parse::<f64>() {
+        Ok(n) if n.is_finite() && n >= 0.0 && !n.is_sign_negative() => Some(n),
+        _ => {
+            eprintln!(
+                "{LOG_PREFIX}ignoring invalid {IDLE_BASELINE_GIB_ENV} (expected finite non-negative number)"
+            );
+            None
+        }
+    }
 }
 
 /// `num(v, d)`: `Number(v)` when finite and not negative, else `d` (`undefined` is NaN).
@@ -197,6 +223,8 @@ impl Settings {
             overshoot,
             strikes_needed: 2,
             cooldown_ms: 60000.0,
+            idle_baseline_gib: parse_idle_baseline_gib(get(IDLE_BASELINE_GIB_ENV).as_deref()),
+            pinned_brain_model: super::parse_pinned_brain_model(get),
         }
     }
 }
@@ -507,10 +535,14 @@ pub struct Watch<I: Io> {
 
 impl<I: Io> Watch<I> {
     pub fn new(settings: Settings, io: I) -> Watch<I> {
+        let initial_baseline = settings.idle_baseline_gib;
         Watch {
             settings,
             io,
-            state: tokio::sync::Mutex::new(State::default()),
+            state: tokio::sync::Mutex::new(State {
+                baseline_gib: initial_baseline,
+                ..State::default()
+            }),
             last: Mutex::new(None),
         }
     }
@@ -599,13 +631,40 @@ impl<I: Io> Watch<I> {
                 sample,
             });
         }
+        let targets: Vec<Value> = if let Some(pinned) = self.settings.pinned_brain_model.as_deref()
+        {
+            let non_pinned: Vec<Value> = loaded
+                .iter()
+                .filter(|m| m.as_str().map(str::trim) != Some(pinned))
+                .cloned()
+                .collect();
+            if non_pinned.is_empty() {
+                let strikes = st.strikes;
+                st.strikes = 0;
+                st.cooldown_until = self.io.now_ms() + self.settings.cooldown_ms;
+                let mut pairs: Vec<(&str, JValue)> = vec![
+                    (
+                        "event",
+                        JValue::Str("budget_watch.pinned_brain_over_budget".into()),
+                    ),
+                    ("model", JValue::Str(pinned.to_owned())),
+                ];
+                pairs.extend(sample.pairs());
+                let line = js_json::stringify(&JValue::obj(pairs)).unwrap_or_default();
+                self.io.log(&format!("{LOG_PREFIX}{line}"));
+                return self.remember(Status::Over { strikes, sample });
+            }
+            non_pinned
+        } else {
+            loaded
+        };
         let mut unloaded: Vec<Value> = Vec::new();
-        for model in &loaded {
+        for model in &targets {
             if self.io.unload(model, budget).await != Some(false) {
                 unloaded.push(model.clone());
             }
         }
-        let failed = loaded
+        let failed = targets
             .iter()
             .filter(|m| !unloaded.contains(m))
             .cloned()

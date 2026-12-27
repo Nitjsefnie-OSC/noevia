@@ -26,13 +26,15 @@ pub const PATH: &str = "/api/models/delete";
 const SYSTEM_MODEL_DELETE_REASON: &str = "System routing model — not deleted";
 const SIDECAR_MODEL_DELETE_REASON: &str =
     "A running sidecar (embedding or reranking) depends on this model — not deleted";
+pub(crate) const PINNED_MODEL_CODE: &str = "pinned_model_protected";
+const PINNED_MODEL_DELETE_REASON: &str = "The pinned brain model is protected from deletion.";
 const PRESETS_BUSY: &str = "Models are busy, so nothing was changed. Try again shortly.";
 const NOT_CONFIRMED: &str = "Could not confirm this is not a system model. Try again.";
 const FILE_NOT_DELETABLE_CODE: &str = "fileNotDeletable";
 const FILE_NOT_DELETABLE_MSG: &str = "This model's file cannot be deleted from here.";
 const REASON_FILE_NOT_FOUND: &str = "fileNotFound";
 const REASON_OUTSIDE_MODELS_FOLDER: &str = "outsideModelsFolder";
-const GATE_CODES: [&str; 12] = [
+const GATE_CODES: [&str; 13] = [
     "inference_queue_full",
     "inference_queue_timeout",
     "engine_unavailable",
@@ -45,6 +47,7 @@ const GATE_CODES: [&str; 12] = [
     "admin_required",
     "maintenance_held",
     "automated_load_denied",
+    PINNED_MODEL_CODE,
 ];
 const ENGINE_WAIT: Duration = Duration::from_secs(60);
 
@@ -98,6 +101,17 @@ fn sidecar_refusal(app: &App, name: &str) -> Answer {
             ("error", json!(SIDECAR_MODEL_DELETE_REASON)),
             ("errorId", json!("modelInUse")),
             ("service", json!(service_of(app, name))),
+        ],
+    )
+}
+
+fn pinned_refusal() -> Answer {
+    answer(
+        409,
+        &[
+            ("error", json!(PINNED_MODEL_DELETE_REASON)),
+            ("code", json!(PINNED_MODEL_CODE)),
+            ("retryable", json!(false)),
         ],
     )
 }
@@ -630,6 +644,9 @@ pub async fn run(app: &Arc<App>, user: &str, raw: &str) -> Answer {
     if crate::model_kind::is_system_model(&roles, name) && !confirm_system {
         return system_refusal();
     }
+    if app.config.maint.is_pinned_brain(name) {
+        return pinned_refusal();
+    }
     // The sidecar names are Core's; when it cannot say, nothing is deleted.
     let Some(sidecars) = crate::model_state_routes::sidecar_names(app).await else {
         return sidecar_refusal(app, name);
@@ -869,5 +886,109 @@ mod tests {
         let other = Some(json!({ "error": "internal failure" }));
         assert!(!body_mentions_not_removable(&other));
         assert!(!body_mentions_not_removable(&None));
+    }
+
+    #[tokio::test]
+    #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+    async fn delete_model_refuses_pinned_brain_and_leaves_unset_unchanged() {
+        use axum::{body::Body, http::Request, http::Response};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let engine_calls = Arc::new(AtomicUsize::new(0));
+        let engine_calls_srv = Arc::clone(&engine_calls);
+        let engine_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let engine_base = format!("http://{}", engine_listener.local_addr().unwrap());
+        let engine_router = axum::Router::new().fallback(move |req: Request<Body>| {
+            let calls = Arc::clone(&engine_calls_srv);
+            async move {
+                calls.fetch_add(1, Ordering::SeqCst);
+                let path = req.uri().path().to_owned();
+                let body = if path == "/models" && req.method() == "GET" {
+                    r#"{"data":[{"id":"synthetic-brain","source":"cache","status":{"value":"loaded"}}]}"#
+                } else {
+                    r#"{"success":true}"#
+                };
+                Response::builder()
+                    .status(200)
+                    .header("content-type", "application/json")
+                    .body(Body::from(body))
+                    .unwrap()
+            }
+        });
+        let engine_srv = crate::egress::spawn_in_context(async move {
+            axum::serve(engine_listener, engine_router).await.unwrap();
+        });
+
+        let core_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let core_base = format!("http://{}", core_listener.local_addr().unwrap());
+        let core_router = axum::Router::new().fallback(move |req: Request<Body>| async move {
+            let path = req.uri().path().to_owned();
+            let body = if path == "/internal/models/facts" {
+                r#"{"sidecarNames":[]}"#
+            } else {
+                r#"{"ok":true}"#
+            };
+            Response::builder()
+                .status(200)
+                .header("content-type", "application/json")
+                .body(Body::from(body))
+                .unwrap()
+        });
+        let core_srv = crate::egress::spawn_in_context(async move {
+            axum::serve(core_listener, core_router).await.unwrap();
+        });
+
+        let make_app = |pinned: Option<&str>| {
+            let dir = tempfile::tempdir().unwrap();
+            let db = server_store::rusqlite::Connection::open(server_store::db_path(dir.path()))
+                .unwrap();
+            db.execute_batch(include_str!(
+                "../../../crates/server-store/tests/fixtures/node-schema.sql"
+            ))
+            .unwrap();
+            drop(db);
+            let data = dir.path().to_string_lossy().into_owned();
+            let cfg = crate::config::Config::from_lookup(|k| match k {
+                "NOEVIA_LEGACY_UPSTREAM" => Some(core_base.clone()),
+                "NOEVIA_PROJECT_STORE_TOKEN" => {
+                    Some("synthetic-store-token-0123456789abcdef".into())
+                }
+                "UI_DATA_DIR" => Some(data.clone()),
+                "MODEL_MANAGER_KIND" => Some("llamacpp".into()),
+                "MODEL_MANAGER_BASE_URL" => Some(engine_base.clone()),
+                "NOEVIA_PINNED_BRAIN_MODEL" => pinned.map(str::to_owned),
+                _ => None,
+            })
+            .unwrap();
+            (dir, App::new(cfg))
+        };
+
+        // 1. Pinned brain set: delete is refused 409 pinned_model_protected even if allowPinnedUnload is sent,
+        //    with ZERO calls to the engine router (neither unload nor delete).
+        let (_dir_pinned, app_pinned) = make_app(Some("  synthetic-brain  "));
+        for raw in [
+            r#"{"name":"synthetic-brain"}"#,
+            r#"{"name":"synthetic-brain","allowPinnedUnload":true}"#,
+        ] {
+            let reply = run(&app_pinned, "admin-1", raw).await;
+            assert_eq!(reply.status, 409);
+            let parsed: Value = serde_json::from_str(&reply.body).unwrap();
+            assert_eq!(parsed["code"], "pinned_model_protected");
+            assert_eq!(parsed["retryable"], false);
+        }
+        assert_eq!(
+            engine_calls.load(Ordering::SeqCst),
+            0,
+            "pinned delete must never call router unload or delete"
+        );
+
+        // 2. Unset NOEVIA_PINNED_BRAIN_MODEL: exact baseline delete behavior proceeds to router.
+        let (_dir_unset, app_unset) = make_app(None);
+        let reply = run(&app_unset, "admin-1", r#"{"name":"synthetic-brain"}"#).await;
+        assert_eq!(reply.status, 200);
+        assert!(engine_calls.load(Ordering::SeqCst) > 0);
+
+        engine_srv.abort();
+        core_srv.abort();
     }
 }

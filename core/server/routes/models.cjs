@@ -28,12 +28,15 @@ const PATH_OPTION_ALIASES = Object.fromEntries([
   ['model-draft', ['model-draft', 'md', 'LLAMA_ARG_MODEL_DRAFT']],
 ].flatMap(([canonical, names]) => names.map(n => [n, canonical])));
 const { isSystemModel, modelPathFromArgs, SYSTEM_MODEL_DELETE_REASON, SYSTEM_MODEL_LOAD_REASON, SIDECAR_MODEL_LOAD_REASON, MISSING_MODEL_FILE_REASON, rerankModelNames, isSidecarModel, SIDECAR_MODEL_DELETE_REASON } = require('../model-system.cjs');
+const { pinnedBrainModel } = require('../route-preload.cjs');
+const PINNED_MODEL_UNLOAD_REASON = 'The pinned brain model is protected from unloads unless allowPinnedUnload is set.';
+const PINNED_MODEL_DELETE_REASON = 'The pinned brain model is protected from deletion.';
 
 // noevia#2115: a refusal from the inference gate, as { status, code, error, retryable }, or null. The gate answers in
 // the router's error shape; the model manager passes on a refusal it got while asking for a lease in its own shape.
 // Other failures (the memory budget, for one) keep their answers.
 const GATE_CODES = new Set(['inference_queue_full', 'inference_queue_timeout', 'engine_unavailable', 'engine_switch_stuck', 'lease_unknown',
-  'model_in_use', 'engine_busy', 'gate_busy', 'model_not_found', 'admin_required', 'maintenance_held', 'automated_load_denied']);
+  'model_in_use', 'engine_busy', 'gate_busy', 'model_not_found', 'admin_required', 'maintenance_held', 'automated_load_denied', 'pinned_model_protected']);
 function refusalOf(r) {
   const b = r?.body, e = b?.error;
   if (!Number.isInteger(r?.status) || r.status < 400 || r.status > 599) return null;
@@ -292,6 +295,10 @@ function createModelRoutes({ json, readBody, readJson, fetchJson, env, modelMana
         if(keys.length){
           const blocked=keys.some(key=>{const entry=scanned.find(f=>f.key===key);return entry&&(isSystemModel(entry.modelId)||(entry.sections||[]).some(s=>isSystemModel(s)));});
           if(blocked)return json(res,400,{error:SYSTEM_MODEL_DELETE_REASON,errorId:'systemModel',service:'decision'});
+          const pinned=pinnedBrainModel(env);
+          if(pinned&&keys.some(key=>{const entry=scanned.find(f=>f.key===key);return entry&&(String(entry.modelId||'').trim()===pinned||(entry.sections||[]).some(s=>String(s||'').trim()===pinned));})){
+            return json(res,409,{error:PINNED_MODEL_DELETE_REASON,code:'pinned_model_protected',retryable:false});
+          }
           // #336: the folder-scan delete removes files directly, bypassing the /api/models/delete
           // guard below entirely — without this, canDelete:false on the installed list (models.cjs)
           // is cosmetic, since the client falls back to this very endpoint whenever canDelete is false.
@@ -312,6 +319,10 @@ function createModelRoutes({ json, readBody, readJson, fetchJson, env, modelMana
         const cachedEntry = Array.isArray(scanned) ? scanned.find(f => (f.sections||[]).includes(name)) : null;
         if (isSystemModel(name) || (cachedEntry && isSystemModel(cachedEntry.modelId))) {
           return json(res,400,{error:SYSTEM_MODEL_DELETE_REASON,errorId:'systemModel',service:'decision'});
+        }
+        const pinned = pinnedBrainModel(env);
+        if (method === 'DELETE' && pinned && (String(name).trim() === pinned || (cachedEntry && String(cachedEntry.modelId || '').trim() === pinned))) {
+          return json(res, 409, { error: PINNED_MODEL_DELETE_REASON, code: 'pinned_model_protected', retryable: false });
         }
         // Delete-only guard (#336): removing the section for a model a live sidecar depends on
         // leaves that sidecar pointed at nothing. Rename is left alone — out of scope here.
@@ -532,6 +543,8 @@ function createModelRoutes({ json, readBody, readJson, fetchJson, env, modelMana
       // client's confirm names the Decision service); without it the old refusal stands.
       const confirmSystem = body.confirmSystem === true;
       if (isSystemModel(body.name) && !confirmSystem) return json(res, 400, { error: SYSTEM_MODEL_DELETE_REASON, errorId: 'systemModel', service: 'decision' });
+      const pinned = pinnedBrainModel(env);
+      if (pinned && String(body.name).trim() === pinned) return json(res, 409, { error: PINNED_MODEL_DELETE_REASON, code: 'pinned_model_protected', retryable: false });
       // #336: the embedding model was deleted through this route while the embed sidecar was
       // still pointed at it, which crash-loops that sidecar with nothing to fall back to.
       // 409 (not 400): the name is a perfectly valid model, just not deletable right now.
@@ -617,6 +630,12 @@ function createModelRoutes({ json, readBody, readJson, fetchJson, env, modelMana
         // 400: a valid model, just not one this route may touch.
         if (isSystemModel(body.name)) return json(res, 409, { error: SYSTEM_MODEL_LOAD_REASON });
         if (isSidecarModel(body.name, env)) return json(res, 409, { error: SIDECAR_MODEL_LOAD_REASON });
+        const pinned = pinnedBrainModel(env);
+        const isPinnedUnload = verb === 'unload' && !!pinned && String(body.name).trim() === pinned;
+        const allowPinnedUnload = body.allowPinnedUnload === true;
+        if (isPinnedUnload && !allowPinnedUnload) {
+          return json(res, 409, { error: PINNED_MODEL_UNLOAD_REASON, code: 'pinned_model_protected', retryable: false });
+        }
         // #545: a preset whose GGUF is gone can only fail to load. Unloading it stays allowed.
         if (verb === 'load') {
           let installed = null;
@@ -641,7 +660,9 @@ function createModelRoutes({ json, readBody, readJson, fetchJson, env, modelMana
         // The admin may then unload it anyway (`force: true`), which ends what it is answering; the gate logs it.
         if (verb === 'unload' && body.force === true) {
           if (typeof modelManager.unloadAnyway !== 'function') return json(res, 400, { error: 'This model engine cannot unload a model in use.' });
-          const forced = await modelManager.unloadAnyway(body.name);
+          const forced = isPinnedUnload && allowPinnedUnload
+            ? await modelManager.unloadAnyway(body.name, { allowPinnedUnload: true })
+            : await modelManager.unloadAnyway(body.name);
           if (forced.ok) return json(res, 200, { ok: true, forced: true });
           const refusal = refusalOf(forced);
           return refusal ? json(res, refusal.status, { error: refusal.error, code: refusal.code, retryable: refusal.retryable }) : json(res, 502, { error: `unload failed: ${forced.status}` });
@@ -652,7 +673,13 @@ function createModelRoutes({ json, readBody, readJson, fetchJson, env, modelMana
         const onClose = () => { if (!res.writableEnded) gone.abort(); };
         res.once?.('close', onClose);
         let r;
-        try { r = verb === 'load' ? await modelManager.load(body.name, {}, gone.signal) : await modelManager[verb](body.name); }
+        try {
+          r = verb === 'load'
+            ? await modelManager.load(body.name, {}, gone.signal)
+            : (isPinnedUnload && allowPinnedUnload
+                ? await modelManager.unload(body.name, { allowPinnedUnload: true })
+                : await modelManager[verb](body.name));
+        }
         catch (error) { if (gone.signal.aborted) return true; throw error; }
         finally { res.off?.('close', onClose); }
         if (r.ok) return json(res, 200, { ok: true });

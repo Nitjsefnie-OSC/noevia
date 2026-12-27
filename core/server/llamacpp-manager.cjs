@@ -31,6 +31,7 @@ function keepAlongside(env = process.env) {
   return [...String(e || '').split('\u0000').filter((m) => m && m !== 'default'), ...(r ? [r] : [])];
 }
 
+const { pinnedBrainModel } = require('./route-preload.cjs');
 // #1758: a model llama.cpp put to sleep (--sleep-idle-seconds) is available: its process is
 // running, and the next request wakes it (the router's is_running() counts it, so POST
 // /models/load answers 400 "already running"). Its weights are freed, so it is NOT resident for
@@ -115,7 +116,7 @@ function createLlamaCppManager({ budgetWatchDir = null, baseUrl, apiKey, fetchJs
   }
   const post = (path, body, timeout = 120000, signal) => request(path, { method: 'POST', body: JSON.stringify(body), signal }, timeout);
   // An unload that may end a request in progress: the admin header, and `force` for the gate.
-  const forcedUnload = (model, timeout) => request('/models/unload', { method: 'POST', body: JSON.stringify({ model, force: true }), headers: gateClient.adminHeaders() || {} }, timeout);
+  const forcedUnload = (model, timeout, extra = null) => request('/models/unload', { method: 'POST', body: JSON.stringify(extra ? { model, force: true, ...extra } : { model, force: true }), headers: gateClient.adminHeaders() || {} }, timeout);
   const unsupported = operation => Promise.resolve({ ok: false, status: 501, body: { error: `${operation} is not exposed by this llama.cpp adapter` } });
   const modelQuery = model => '?model=' + encodeURIComponent(model) + '&autoload=false';
   const rawModels = signal => request('/models', {signal});
@@ -149,7 +150,8 @@ function createLlamaCppManager({ budgetWatchDir = null, baseUrl, apiKey, fetchJs
     for(;;){
       const listing=await rawModels();
       if(!listing.ok||!Array.isArray(listing.body?.data))throw Error('The model server did not answer.');
-      const live=listing.body.data.filter(m=>['loaded','loading','sleeping','unloading'].includes(m.status?.value));
+      const pinned=pinnedBrainModel();
+      const live=listing.body.data.filter(m=>['loaded','loading','sleeping','unloading'].includes(m.status?.value)&&!(pinned&&String(m.id||'').trim()===pinned));
       if(!live.length)return;
       for(const m of live)if(['loaded','sleeping'].includes(m.status.value))await forcedUnload(m.id,60000).catch(e=>{if(e?.coverageLost)throw e;});
       if(Date.now()>=deadline)throw Error('The model server did not confirm every model stopped.');
@@ -878,9 +880,11 @@ function createLlamaCppManager({ budgetWatchDir = null, baseUrl, apiKey, fetchJs
     autotune: null,
     // noevia#2115: the gate refuses to unload a model in use (409 `model_in_use`); `unloadAnyway` is the
     // admin's choice to end what it is answering, and needs INFERENCE_GATE_ADMIN_TOKEN.
-    unload: model => mutate(()=>post('/models/unload', { model })),
-    unloadAnyway: model => gateClient.hasAdmin()
-      ? mutate(()=>forcedUnload(model, 60000))
+    unload: (model, opts) => mutate(() => opts?.allowPinnedUnload === true
+      ? request('/models/unload', { method: 'POST', body: JSON.stringify({ model, allow_pinned_unload: true }), headers: gateClient.adminHeaders() || {} }, 120000)
+      : post('/models/unload', { model })),
+    unloadAnyway: (model, opts) => gateClient.hasAdmin()
+      ? mutate(() => forcedUnload(model, 60000, opts?.allowPinnedUnload === true ? { allow_pinned_unload: true } : null))
       : Promise.resolve({ ok: false, status: 403, body: { error: 'Unloading a model in use is not set up on this server.', code: 'admin_required' } }),
     gateAdmin: () => gateClient.hasAdmin(),
     // A shutdown: every lease still held is given back (best effort; the gate ends the rest by idle time).

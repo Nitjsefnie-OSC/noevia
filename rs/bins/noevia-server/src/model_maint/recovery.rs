@@ -375,7 +375,10 @@ impl Env for FrontEnv {
                     matches!(
                         status(r),
                         Some("loaded" | "loading" | "sleeping" | "unloading")
-                    )
+                    ) && !r
+                        .get("id")
+                        .and_then(serde_json::Value::as_str)
+                        .is_some_and(|id| self.maint.is_pinned_brain(id))
                 })
                 .collect();
             if live.is_empty() {
@@ -705,5 +708,161 @@ mod tests {
         assert!(keys[1].1.is_some(), "a later bare require keeps the repair");
         r.discharge();
         assert_eq!(r.entries().len(), 1, "only the bare settle is discharged");
+    }
+
+    #[tokio::test]
+    #[allow(clippy::expect_used)]
+    async fn settle_skips_pinned_brain_unloads_non_pinned_and_terminates_cleanly() {
+        use axum::{body::Body, http::Request, http::Response};
+
+        let states: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(vec![
+            ("synthetic-brain".into(), "loaded".into()),
+            ("side-model".into(), "loaded".into()),
+        ]));
+        let unloaded: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let states_srv = Arc::clone(&states);
+        let unloaded_srv = Arc::clone(&unloaded);
+
+        let router_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let router_base = format!("http://{}", router_listener.local_addr().unwrap());
+        let router_app = axum::Router::new().fallback(move |req: Request<Body>| {
+            let states = Arc::clone(&states_srv);
+            let unloaded = Arc::clone(&unloaded_srv);
+            async move {
+                let path = req.uri().path().to_owned();
+                if path == "/models/unload" {
+                    let bytes = axum::body::to_bytes(req.into_body(), 4096).await.unwrap();
+                    let parsed: serde_json::Value =
+                        serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null);
+                    if let Some(id) = parsed.get("model").and_then(serde_json::Value::as_str) {
+                        unloaded.lock().unwrap().push(id.to_owned());
+                        for (m, st) in states.lock().unwrap().iter_mut() {
+                            if m == id {
+                                *st = "unloaded".into();
+                            }
+                        }
+                    }
+                    return Response::builder()
+                        .status(200)
+                        .header("content-type", "application/json")
+                        .body(Body::from(r#"{"success":true}"#))
+                        .unwrap();
+                }
+                let data: Vec<serde_json::Value> = states
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .map(|(id, st)| serde_json::json!({ "id": id, "status": { "value": st } }))
+                    .collect();
+                Response::builder()
+                    .status(200)
+                    .header("content-type", "application/json")
+                    .body(Body::from(serde_json::json!({ "data": data }).to_string()))
+                    .unwrap()
+            }
+        });
+        let router_srv = crate::egress::spawn_in_context(async move {
+            axum::serve(router_listener, router_app).await.unwrap();
+        });
+
+        let node_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let node_port = node_listener.local_addr().unwrap().port();
+        let node_app = axum::Router::new().fallback(move |r: Request<Body>| async move {
+            let path = r.uri().path().to_owned();
+            let (status, body) = if path.contains("/recovery/") || r.method() == "DELETE" {
+                (204, String::new())
+            } else if path == "/internal/model-maintenance/lease" {
+                (201, r#"{"lease":"0123456789abcdef0123456789abcdef","generation":1,"ttlMs":120000,"renewMs":30000,"hardMs":3600000}"#.into())
+            } else {
+                (200, "{}".into())
+            };
+            Response::builder().status(status).body(Body::from(body)).unwrap()
+        });
+        let node_srv = crate::egress::spawn_in_context(async move {
+            axum::serve(node_listener, node_app).await.unwrap();
+        });
+
+        let make_maint = |pinned: Option<&str>| {
+            let env = [
+                ("MODEL_MANAGER_KIND", "llamacpp".to_owned()),
+                ("MODEL_MANAGER_BASE_URL", router_base.clone()),
+                (
+                    "NOEVIA_LEGACY_UPSTREAM",
+                    format!("http://127.0.0.1:{node_port}"),
+                ),
+                (
+                    "NOEVIA_PROJECT_STORE_TOKEN",
+                    "synthetic-store-token-0123456789abcdef".to_owned(),
+                ),
+            ];
+            let get = |k: &str| {
+                if k == super::super::PINNED_BRAIN_MODEL_ENV {
+                    return pinned.map(str::to_owned);
+                }
+                env.iter().find(|(n, _)| *n == k).map(|(_, v)| v.clone())
+            };
+            let engine = Arc::new(server_stats::Engine::from_lookup(&get).unwrap());
+            let sizing = Arc::new(crate::model_sizing::Sizing::from_lookup(
+                engine.kind(),
+                Arc::clone(&engine),
+                &get,
+            ));
+            Arc::new(
+                super::super::Maint::from_lookup(engine.kind(), &engine, sizing, &get).unwrap(),
+            )
+        };
+
+        // 1. With NOEVIA_PINNED_BRAIN_MODEL set: settle unloads ONLY side-model and terminates cleanly
+        //    even though synthetic-brain remains loaded (no spin!).
+        let m_pinned = make_maint(Some(" synthetic-brain "));
+        m_pinned.authority.require_recovery();
+        let env_pinned = FrontEnv {
+            maint: Arc::clone(&m_pinned),
+        };
+        let fresh = env_pinned.hold().await.unwrap();
+        tokio::time::timeout(Duration::from_secs(5), env_pinned.settle(&fresh))
+            .await
+            .expect("pinned settle must terminate quickly without spinning")
+            .expect("pinned settle must succeed");
+        env_pinned.release(fresh).await;
+        assert_eq!(*unloaded.lock().unwrap(), vec!["side-model".to_owned()]);
+        assert_eq!(
+            *states.lock().unwrap(),
+            vec![
+                ("synthetic-brain".into(), "loaded".into()),
+                ("side-model".into(), "unloaded".into()),
+            ]
+        );
+
+        // 2. When ONLY the pinned brain is loaded, settle returns immediately with zero unloads.
+        unloaded.lock().unwrap().clear();
+        m_pinned.authority.require_recovery();
+        let fresh2 = env_pinned.hold().await.unwrap();
+        tokio::time::timeout(Duration::from_secs(5), env_pinned.settle(&fresh2))
+            .await
+            .expect("pinned-only settle must terminate immediately")
+            .expect("pinned-only settle must succeed");
+        env_pinned.release(fresh2).await;
+        assert!(unloaded.lock().unwrap().is_empty());
+
+        // 3. Unset NOEVIA_PINNED_BRAIN_MODEL: exact baseline behavior unloads synthetic-brain too.
+        let m_unset = make_maint(None);
+        m_unset.authority.require_recovery();
+        let env_unset = FrontEnv {
+            maint: Arc::clone(&m_unset),
+        };
+        let fresh3 = env_unset.hold().await.unwrap();
+        tokio::time::timeout(Duration::from_secs(5), env_unset.settle(&fresh3))
+            .await
+            .expect("unset settle must complete")
+            .expect("unset settle must succeed");
+        env_unset.release(fresh3).await;
+        assert_eq!(
+            *unloaded.lock().unwrap(),
+            vec!["synthetic-brain".to_owned()]
+        );
+
+        router_srv.abort();
+        node_srv.abort();
     }
 }

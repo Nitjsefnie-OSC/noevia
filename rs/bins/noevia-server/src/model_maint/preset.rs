@@ -661,6 +661,9 @@ impl Maint {
                 .iter()
                 .filter_map(|m| {
                     let id = m.get("id")?.as_str()?.to_owned();
+                    if self.is_pinned_brain(&id) {
+                        return None;
+                    }
                     let status = m.get("status")?.get("value")?.as_str()?.to_owned();
                     matches!(
                         status.as_str(),
@@ -1104,5 +1107,120 @@ mod tests {
         );
         assert!(field(&JValue::Null, "id").is_err());
         assert_eq!(field(&JValue::Num(7.0), "id"), Ok(&JValue::Undefined));
+    }
+
+    #[tokio::test]
+    #[allow(clippy::unwrap_used, clippy::expect_used)]
+    async fn settle_engine_skips_pinned_brain_and_unloads_non_pinned() {
+        use axum::{body::Body, http::Request, http::Response};
+        use std::sync::{Arc, Mutex};
+
+        let states: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(vec![
+            ("synthetic-brain".into(), "loaded".into()),
+            ("side-model".into(), "sleeping".into()),
+        ]));
+        let unloaded: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let states_srv = Arc::clone(&states);
+        let unloaded_srv = Arc::clone(&unloaded);
+
+        let router_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let router_base = format!("http://{}", router_listener.local_addr().unwrap());
+        let router_app = axum::Router::new().fallback(move |req: Request<Body>| {
+            let states = Arc::clone(&states_srv);
+            let unloaded = Arc::clone(&unloaded_srv);
+            async move {
+                let path = req.uri().path().to_owned();
+                if path == "/models/unload" {
+                    let bytes = axum::body::to_bytes(req.into_body(), 4096).await.unwrap();
+                    let parsed: serde_json::Value =
+                        serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null);
+                    if let Some(id) = parsed.get("model").and_then(serde_json::Value::as_str) {
+                        unloaded.lock().unwrap().push(id.to_owned());
+                        for (m, st) in states.lock().unwrap().iter_mut() {
+                            if m == id {
+                                *st = "unloaded".into();
+                            }
+                        }
+                    }
+                    return Response::builder()
+                        .status(200)
+                        .header("content-type", "application/json")
+                        .body(Body::from(r#"{"success":true}"#))
+                        .unwrap();
+                }
+                let data: Vec<serde_json::Value> = states
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .map(|(id, st)| serde_json::json!({ "id": id, "status": { "value": st } }))
+                    .collect();
+                Response::builder()
+                    .status(200)
+                    .header("content-type", "application/json")
+                    .body(Body::from(serde_json::json!({ "data": data }).to_string()))
+                    .unwrap()
+            }
+        });
+        let router_srv = crate::egress::spawn_in_context(async move {
+            axum::serve(router_listener, router_app).await.unwrap();
+        });
+
+        let node_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let node_port = node_listener.local_addr().unwrap().port();
+        let node_app = axum::Router::new().fallback(move |r: Request<Body>| async move {
+            let path = r.uri().path().to_owned();
+            let (status, body) = if path.contains("/recovery/") || r.method() == "DELETE" {
+                (204, String::new())
+            } else if path == "/internal/model-maintenance/lease" {
+                (201, r#"{"lease":"0123456789abcdef0123456789abcdef","generation":1,"ttlMs":120000,"renewMs":30000,"hardMs":3600000}"#.into())
+            } else {
+                (200, "{}".into())
+            };
+            Response::builder().status(status).body(Body::from(body)).unwrap()
+        });
+        let node_srv = crate::egress::spawn_in_context(async move {
+            axum::serve(node_listener, node_app).await.unwrap();
+        });
+
+        let env = [
+            ("MODEL_MANAGER_KIND", "llamacpp".to_owned()),
+            ("MODEL_MANAGER_BASE_URL", router_base.clone()),
+            (
+                "NOEVIA_LEGACY_UPSTREAM",
+                format!("http://127.0.0.1:{node_port}"),
+            ),
+            (
+                "NOEVIA_PROJECT_STORE_TOKEN",
+                "synthetic-store-token-0123456789abcdef".to_owned(),
+            ),
+            ("NOEVIA_PINNED_BRAIN_MODEL", "synthetic-brain".to_owned()),
+        ];
+        let get = |k: &str| env.iter().find(|(n, _)| *n == k).map(|(_, v)| v.clone());
+        let engine = Arc::new(server_stats::Engine::from_lookup(&get).unwrap());
+        let sizing = Arc::new(crate::model_sizing::Sizing::from_lookup(
+            engine.kind(),
+            Arc::clone(&engine),
+            &get,
+        ));
+        let maint = Arc::new(
+            super::super::Maint::from_lookup(engine.kind(), &engine, sizing, &get).unwrap(),
+        );
+        maint.authority.require_recovery();
+        let hold = maint
+            .acquire_recovery("qa preset settle", Duration::from_secs(60))
+            .await
+            .unwrap();
+        let ok = tokio::time::timeout(
+            Duration::from_secs(5),
+            maint.settle_engine(&hold, hold.token().as_deref()),
+        )
+        .await
+        .expect("preset settle_engine must not spin on pinned brain");
+        assert!(ok);
+        hold.release().await;
+        assert_eq!(*unloaded.lock().unwrap(), vec!["side-model".to_owned()]);
+
+        router_srv.abort();
+        node_srv.abort();
     }
 }

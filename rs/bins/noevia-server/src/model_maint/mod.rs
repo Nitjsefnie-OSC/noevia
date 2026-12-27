@@ -74,6 +74,15 @@ pub const LOAD: &str = crate::load_model::LOAD;
 pub const UNLOAD: &str = crate::load_model::UNLOAD;
 pub const EVIDENCE: &str = "/api/models/evidence";
 pub const EVIDENCE_IMPORT: &str = "/api/models/evidence/import";
+/// Optional pinned brain model id (`NOEVIA_PINNED_BRAIN_MODEL`, trimmed; default unset = off).
+pub const PINNED_BRAIN_MODEL_ENV: &str = "NOEVIA_PINNED_BRAIN_MODEL";
+
+/// Parse optional `NOEVIA_PINNED_BRAIN_MODEL` (trimmed; `None` when unset or blank).
+pub fn parse_pinned_brain_model(get: &impl Fn(&str) -> Option<String>) -> Option<String> {
+    get(PINNED_BRAIN_MODEL_ENV)
+        .map(|v| v.trim().to_owned())
+        .filter(|v| !v.is_empty())
+}
 
 /// The maintenance routes this front answers.
 pub const ROUTES: &[&str] = &[
@@ -252,6 +261,8 @@ pub struct Maint {
     /// noevia#3575: the model architectures the engine cannot run (the operator's list and what a
     /// failed load taught), checked before the router is touched.
     pub(crate) architectures: Arc<crate::engine_architectures::Verdicts>,
+    /// Optional pinned brain model id (`NOEVIA_PINNED_BRAIN_MODEL`, trimmed; `None` = off).
+    pub pinned_brain_model: Option<String>,
 }
 
 impl std::fmt::Debug for Maint {
@@ -490,7 +501,15 @@ impl Maint {
             loads: load_refusal::Loads::from_lookup(get)?,
             inference_budget,
             architectures,
+            pinned_brain_model: parse_pinned_brain_model(get),
         })
+    }
+
+    /// Whether `model` matches the configured `NOEVIA_PINNED_BRAIN_MODEL` (trimmed exact match).
+    pub fn is_pinned_brain(&self, model: &str) -> bool {
+        self.pinned_brain_model
+            .as_deref()
+            .is_some_and(|pinned| model.trim() == pinned)
     }
 
     /// A maintenance hold for work of up to `max`. The gate's when it grants one. Otherwise (no admin

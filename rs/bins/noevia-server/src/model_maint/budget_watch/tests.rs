@@ -720,3 +720,162 @@ fn a_fence_must_explicitly_carry_its_nullable_revision() {
     )
     .is_ok());
 }
+
+#[test]
+fn idle_baseline_and_pinned_brain_settings_are_strictly_opt_in_and_fail_closed() {
+    let default_cfg = settings(&[]);
+    assert_eq!(default_cfg.idle_baseline_gib, None);
+    assert_eq!(default_cfg.pinned_brain_model, None);
+
+    // Valid non-negative finite baseline values (trimmed) and pinned brain model (trimmed).
+    let valid = settings(&[
+        ("INFERENCE_BUDGET_IDLE_BASELINE_GIB", " 2.25 "),
+        ("NOEVIA_PINNED_BRAIN_MODEL", "  synthetic-brain-35b\t"),
+    ]);
+    assert_eq!(valid.idle_baseline_gib, Some(2.25));
+    assert_eq!(
+        valid.pinned_brain_model.as_deref(),
+        Some("synthetic-brain-35b")
+    );
+    assert_eq!(
+        settings(&[("INFERENCE_BUDGET_IDLE_BASELINE_GIB", "0")]).idle_baseline_gib,
+        Some(0.0)
+    );
+
+    // Empty/whitespace or invalid values (NaN, Inf, -Inf, negative, -0, garbage) fail closed to None.
+    for bad in [
+        "",
+        "   ",
+        "NaN",
+        "nan",
+        "Infinity",
+        "-Infinity",
+        "inf",
+        "-inf",
+        "-1",
+        "-0.5",
+        "-0",
+        "abc",
+        "0x10",
+    ] {
+        assert_eq!(
+            settings(&[("INFERENCE_BUDGET_IDLE_BASELINE_GIB", bad)]).idle_baseline_gib,
+            None,
+            "expected invalid baseline {bad:?} to be rejected fail-closed"
+        );
+    }
+    for blank in ["", "   \t\n "] {
+        assert_eq!(
+            settings(&[("NOEVIA_PINNED_BRAIN_MODEL", blank)]).pinned_brain_model,
+            None,
+            "expected blank pinned model {blank:?} to be None"
+        );
+    }
+}
+
+#[tokio::test]
+async fn idle_baseline_env_prevents_false_positive_strikes_after_restart_when_gpu_never_empty() {
+    // Without INFERENCE_BUDGET_IDLE_BASELINE_GIB, a restart while the brain is already loaded sees
+    // baseline_gib = 0.0 -> 14.5 > 13.2 triggers strikes and unloads.
+    let without = watch(Fake::new(
+        12.0,
+        gpu(14.0, 0.5),
+        engine(0.0),
+        &["synthetic-brain"],
+    ));
+    assert_eq!(state(&without).await, "over");
+    assert_eq!(state(&without).await, "unloaded");
+    assert_eq!(without.io().unloaded(), vec![json!("synthetic-brain")]);
+
+    // With INFERENCE_BUDGET_IDLE_BASELINE_GIB=2.0, baseline_gib starts at 2.0 even though the GPU
+    // is never empty after restart: 14.5 - 2.0 = 12.5 <= 13.2 -> stays "ok" with zero strikes/unloads.
+    let with_baseline = Watch::new(
+        settings(&[("INFERENCE_BUDGET_IDLE_BASELINE_GIB", "2.0")]),
+        Fake::new(12.0, gpu(14.0, 0.5), engine(0.0), &["synthetic-brain"]),
+    );
+    for _ in 0..4 {
+        let r = with_baseline.tick().await.unwrap();
+        assert_eq!(r.state(), "ok");
+        assert_eq!(sample(&r).baseline_gib, 2.0);
+        assert_eq!(sample(&r).used_gib, 12.5);
+    }
+    assert!(with_baseline.io().unloaded().is_empty());
+    assert!(with_baseline.io().quarantined.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn pinned_brain_is_spared_while_non_pinned_models_are_unloaded_first() {
+    let w = Watch::new(
+        settings(&[("NOEVIA_PINNED_BRAIN_MODEL", " synthetic-brain ")]),
+        Fake::new(
+            12.0,
+            gpu(20.0, 0.0),
+            engine(0.0),
+            &["synthetic-brain", "side-model-a", "side-model-b"],
+        ),
+    );
+    assert_eq!(state(&w).await, "over");
+    let r = w.tick().await.unwrap();
+    assert_eq!(r.state(), "unloaded");
+    assert_eq!(
+        w.io().unloaded(),
+        vec![json!("side-model-a"), json!("side-model-b")]
+    );
+    assert_eq!(
+        *w.io().quarantined.lock().unwrap(),
+        vec![(json!("side-model-a"), 12.0), (json!("side-model-b"), 12.0)]
+    );
+    let logs = w.io().log.lock().unwrap().clone();
+    assert_eq!(logs.len(), 1);
+    assert!(
+        logs[0].contains(r#""event":"unload""#) && !logs[0].contains("synthetic-brain"),
+        "expected only non-pinned models in unload log: {}",
+        logs[0]
+    );
+}
+
+#[tokio::test]
+async fn pinned_brain_alone_over_budget_emits_structured_warning_without_unloading_or_quarantining()
+{
+    let w = Watch::new(
+        settings(&[("NOEVIA_PINNED_BRAIN_MODEL", "synthetic-brain")]),
+        Fake::new(12.0, gpu(20.0, 0.0), engine(1.5), &["synthetic-brain"]),
+    );
+    // Strike 1: normal over-budget warning-free accumulation.
+    assert!(matches!(
+        w.tick().await,
+        Some(Status::Over { strikes: 1, .. })
+    ));
+    assert!(w.io().log.lock().unwrap().is_empty());
+
+    // Strike 2: structured warning emitted; zero unloads, zero quarantines.
+    let r = w.tick().await.unwrap();
+    assert!(matches!(r, Status::Over { strikes: 2, .. }));
+    assert!(w.io().unloaded().is_empty());
+    assert!(w.io().quarantined.lock().unwrap().is_empty());
+    let logs = w.io().log.lock().unwrap().clone();
+    assert_eq!(logs.len(), 1);
+    assert_eq!(
+        logs[0],
+        r#"[inference-budget] {"event":"budget_watch.pinned_brain_over_budget","model":"synthetic-brain","usedGib":21.5,"gttGib":20,"vramGib":0,"baselineGib":0,"containerGib":1.5,"budgetGib":12,"limitGib":13.2}"#
+    );
+
+    // Cooldown suppresses repeated warning logs until cooldown_ms elapses.
+    assert!(matches!(
+        w.tick().await,
+        Some(Status::Over { strikes: 1, .. })
+    ));
+    assert!(matches!(
+        w.tick().await,
+        Some(Status::Over { strikes: 2, .. })
+    ));
+    assert_eq!(w.io().log.lock().unwrap().len(), 1);
+    *w.io().now.lock().unwrap() = 61000.0;
+    assert!(matches!(
+        w.tick().await,
+        Some(Status::Over { strikes: 3, .. })
+    ));
+    assert_eq!(w.io().log.lock().unwrap().len(), 2);
+    assert!(w.io().unloaded().is_empty());
+    assert!(w.io().quarantined.lock().unwrap().is_empty());
+}
