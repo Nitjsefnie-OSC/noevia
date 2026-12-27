@@ -274,8 +274,7 @@ export function PrivacyPane({ onOpenData }: { onOpenData?: () => void } = {}) {
   const effectiveAllowed = allowed.includes(mode);
   const fellBackToAllowed =
     effectiveAllowed &&
-    Boolean(routing?.storedMode) &&
-    !allowed.includes(routing.storedMode!) &&
+    Boolean(routing?.storedMode && !allowed.includes(routing.storedMode)) &&
     storedMode !== mode;
   const noAllowedChoice = !effectiveAllowed;
   const cloudProviderId = isAdmin && routing?.enabled && (mode === 'cloud' || mode === 'hybrid') ? routing.cloud?.providerId ?? '' : '';
