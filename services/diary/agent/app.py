@@ -2825,6 +2825,7 @@ READ_ENTRY_POINTS = {
 BACKGROUND_ENTRY_POINTS = {
     "app:_reindex_today": "store",
     "app:_index_words": "store (_reindex_dirty: drain and apply under it, embedding without it)",
+    "app:_index_older": "store (_index_older_once: apply under it, reading and embedding without it)",
     "app:_reindex_recovered": "store (_reindex_dirty: drain and apply under it, embedding without it)",
     "app:_model_startup_check": "no tenant writes (model listing)",
     "app:_start_embedding": "starts EmbeddingMigration: hold per index file",
