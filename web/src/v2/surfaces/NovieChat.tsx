@@ -56,9 +56,10 @@ export function NovieChat({ tab: given }: { tab?: NovieTab }) {
   const up = at === 'open' && state.mood === 'awake' && !state.live && !state.card ? upTo(tab.doing(), t) : null;
   const line = at === 'locked' ? t('novie.locked') : at === 'checking' ? t('novie.checking')
     : at === 'unreachable' ? t('novie.away')
+    : state.live?.lost ? t('novie.noLine')
     : state.mood === 'away' && awayAt ? t('novie.awayShort', { time: awayAt })
     : state.mood === 'away' ? t('novie.away')
-    : state.live?.lost ? t('novie.noLine') : state.card ? t('novie.waitsForYou')
+    : state.card ? t('novie.waitsForYou')
     : state.live && !state.live.run && !state.live.asleepUntil ? t('novie.sending')
     : state.live && !state.live.asleepUntil ? t('novie.answering')
     : !tab.sure() ? t('novie.checking')

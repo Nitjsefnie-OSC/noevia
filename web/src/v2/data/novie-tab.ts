@@ -43,6 +43,11 @@ const AT_ONCE = 1000;
 /** How long to wait before asking again: while nothing gets through, and while she is not there. */
 const RETRY_MS = [2000, 5000, 10_000, 30_000] as const;
 const AWAY_MS = 30_000;
+const validIso = (v: unknown): string | null => (typeof v === 'string' && v.trim() && Number.isFinite(Date.parse(v)) ? v : null);
+const futureIso = (v: unknown, nowMs: number): string | null => {
+  const iso = validIso(v);
+  return iso && Date.parse(iso) > nowMs ? iso : null;
+};
 /** Her door takes five at once: the one she is at, and what waits behind it. */
 export const MOST = 5;
 /** Of a hint she hasn't read her door tells other devices 4 KB. A longer one would come back there without its end, so it can't be told now: it waits as a message. */
@@ -105,6 +110,8 @@ export interface NovieState {
   why: Code | null;
   mood: Mood;
   wakes: string | null;
+  /** Set ONLY by a fresh `status` message with `novie: 'away'` and a future `wakes`. Cleared on every other path to `away`/loss/lock. */
+  awayUntil: string | null;
   lines: Line[];
   older: string | null;
   loadingOlder: boolean;
@@ -202,7 +209,7 @@ interface Mine { id: string; text: string; since?: number }
 interface Unsent { userId: string; draft: string; kept: Mine | null }
 
 const START: NovieState = {
-  at: 'checking', why: null, mood: 'awake', wakes: null, lines: [], older: null, loadingOlder: false, begins: false, doing: null, live: null, sent: null, steers: false, told: [], waiting: [], tookBack: null, more: 0, unread: [], card: null, cardEnds: 0, cardBusy: false, cardWhy: null,
+  at: 'checking', why: null, mood: 'awake', wakes: null, awayUntil: null, lines: [], older: null, loadingOlder: false, begins: false, doing: null, live: null, sent: null, steers: false, told: [], waiting: [], tookBack: null, more: 0, unread: [], card: null, cardEnds: 0, cardBusy: false, cardWhy: null,
   unlocking: false, unlockWhy: null, draft: '', note: null,
 };
 const newLive = (over: Partial<Live> = {}): Live => ({ run: null, text: '', aside: '', tool: null, asleepUntil: null, began: false, stopping: false, attached: true, lost: false, ...over });
@@ -399,14 +406,13 @@ export class NovieTab {
   clock(): number { return this.deps.now() + this.skew; }
   /** When she is back from a planned away window (`novie: 'away'` with a future `wakes`), or null. Never reads `until` (that is his unlock). */
   awayUntil(): string | null {
-    if (this.state.at !== 'open' || this.state.mood !== 'away' || !this.state.wakes) return null;
-    const at = Date.parse(this.state.wakes);
-    return Number.isFinite(at) && at > this.clock() ? this.state.wakes : null;
+    if (this.state.at !== 'open' || this.state.mood !== 'away' || this.state.live?.lost || !this.sure()) return null;
+    return futureIso(this.state.awayUntil, this.clock());
   }
   private drawn = '';
   /** Draws again when something has become too old to stand there. */
   private age(): void {
-    const now = `${!!this.doing()} ${this.sure()}`;
+    const now = `${!!this.doing()} ${this.sure()} ${!!this.awayUntil()}`;
     if (this.state.at !== 'open' || now === this.drawn) return;
     this.drawn = now;
     this.set({});
@@ -443,7 +449,12 @@ export class NovieTab {
       this.adopt(status.waiting ?? []);
       const live = this.state.live;
       const followed = !!live && !run;
-      const page = whole || this.gap || this.unknown || this.owed.some((o) => o.looks) || this.told.some((h) => !h.stream) || this.state.at !== 'open' || !run !== !live || (run && run !== live?.run) || this.isNew(status) ? await this.ask<HistoryPage>('GET', `/history?limit=${PAGE}`) : null;
+      const mood = status.novie ?? 'awake';
+      const wakes = validIso(status.wakes);
+      const awayUntil = mood === 'away' ? futureIso(wakes, answered + this.skew) : null;
+      const waitingOnReturn = (mood === 'away' && !!awayUntil) || (mood === 'asleep' && !!futureIso(wakes, answered + this.skew));
+      const returned = (this.state.mood === 'away' || this.state.mood === 'asleep') && mood !== this.state.mood && this.owed.length > 0;
+      const page = whole || this.gap || this.unknown || returned || (!waitingOnReturn && this.owed.some((o) => o.looks)) || this.told.some((h) => !h.stream) || this.state.at !== 'open' || !run !== !live || (run && run !== live?.run) || this.isNew(status) ? await this.ask<HistoryPage>('GET', `/history?limit=${PAGE}`) : null;
       if (late()) return;
       // A question of hers doesn't wait for more pages.
       if (page && status.approval && this.state.at === 'open') this.show(status.approval);
@@ -453,13 +464,12 @@ export class NovieTab {
       if (late()) return;
       this.asking = false;
       this.fails = 0;
-      const mood = status.novie ?? 'awake', wakes = status.wakes ?? null;
       const before = this.state.lines;
       this.sort(runs);
       const older = fresh ? this.join(fresh) : null;
       this.looked = answered;
-      this.set({ at: 'open', why: null, mood, wakes, doing: status.doing ?? null, steers: status.steer === true, ...(quiet || this.state.note?.cameBack ? {} : { note: null }), ...(fresh ? { lines: this.marked(this.withMine(this.withOwed(this.known, !!older, mood !== 'away'))), older, begins: !older && this.deep } : {}) });
-      this.drawn = `${!!this.doing()} ${this.sure()}`;
+      this.set({ at: 'open', why: null, mood, wakes, awayUntil, doing: status.doing ?? null, steers: status.steer === true, ...(quiet || this.state.note?.cameBack ? {} : { note: null }), ...(fresh ? { lines: this.marked(this.withMine(this.withOwed(this.known, !!older, mood !== 'away', waitingOnReturn))), older, begins: !older && this.deep } : {}) });
+      this.drawn = `${!!this.doing()} ${this.sure()} ${!!this.awayUntil()}`;
       if (fresh) { this.gap = false; this.settle(before, !!run); this.sortHints(status, this.known); }
       this.wroteFirst(status);
       this.show(status.approval ?? null);
@@ -484,9 +494,9 @@ export class NovieTab {
       const first = this.fails === 0;
       this.fails += 1;
       if (this.unknown && !this.unknown.back) this.giveBack(this.unknown, code, retryAfter);
-      if (this.state.at !== 'open') this.set({ at: 'unreachable', why: code });
-      else if (this.state.live) { this.gap = true; this.set({ live: { ...this.state.live, attached: false, lost: true } }); }
-      else { this.set({ mood: 'away', wakes: null }); if (first && !this.unknown) this.set({ note: { code, cameBack: false, retryAfter } }); }
+      if (this.state.at !== 'open') this.set({ at: 'unreachable', why: code, awayUntil: null });
+      else if (this.state.live) { this.gap = true; this.set({ awayUntil: null, live: { ...this.state.live, attached: false, lost: true } }); }
+      else { this.set({ mood: 'away', wakes: null, awayUntil: null }); if (first && !this.unknown) this.set({ note: { code, cameBack: false, retryAfter } }); }
       if (code !== 'update') this.again(RETRY_MS[Math.min(this.fails, RETRY_MS.length) - 1]!);
     }
   }
@@ -576,21 +586,23 @@ export class NovieTab {
 
   /** When to ask next: soon while she is at it, when she wakes, now and then while she is not there, and otherwise not at all. */
   private askLater(running: boolean, missing: boolean): void {
-    const { mood, wakes } = this.state;
-    const left = wakes ? Date.parse(wakes) - (this.deps.now() + this.skew) : NaN;
+    const { mood, wakes, awayUntil } = this.state;
+    const target = mood === 'asleep' ? wakes : mood === 'away' ? awayUntil : null;
+    const left = target ? Date.parse(target) - this.clock() : NaN;
     if (running && (mood !== 'asleep' || this.state.live?.stopping)) { this.again(this.polls < 10 ? 2000 : 5000); this.polls += 1; }
-    else if (mood === 'asleep') this.again(running ? Math.min(Math.max(left + 1000, 5000) || 60_000, 60_000) : left > 0 ? left + 2000 : AWAY_MS);
+    else if (mood === 'asleep') this.again(running ? Math.min(Math.max(left + 1000, 5000) || 60_000, 60_000) : left > 0 ? Math.min(left + 2000, AN_HOUR) : AWAY_MS);
     else if (missing && this.polls < 13) { this.again(2000); this.polls += 1; }
-    else { const ms = Math.min(this.owedMs(), mood === 'away' ? (left > 0 ? left + 2000 : AWAY_MS) : Infinity); if (ms < Infinity) this.again(ms); }
+    else { const ms = Math.min(this.owedMs(), mood === 'away' ? (left > 0 ? Math.min(left + 2000, AN_HOUR) : AWAY_MS) : Infinity); if (ms < Infinity) this.again(ms); }
   }
 
   /** What ended badly stays in its place until she has answered it: the history doesn't say that it failed, and a message she keeps may not be in it yet. */
-  private withOwed(history: Said[], more: boolean, there: boolean): Line[] {
+  private withOwed(history: Said[], more: boolean, there: boolean, waitingOnReturn = false): Line[] {
     const lines: Line[] = [...history], found = new Set<string>();
     this.owed = this.owed.filter((o) => {
       // It must not say that she is restarting when she is long there, or that an answer is coming when none has come for an hour.
+      // While she is due back from a planned away/sleep window, looks don't burn down yet (the hour counts from her return at the earliest).
       if (there && o.line.why === 'kept') o.line = { ...o.line, why: 'back' };
-      if (o.looks) { o.looks -= 1; if (!o.looks) o.line = { ...o.line, why: o.kept ? 'silent' : 'gone' }; }
+      if (o.looks && !waitingOnReturn) { o.looks -= 1; if (!o.looks) o.line = { ...o.line, why: o.kept ? 'silent' : 'gone' }; }
       const at = history.findIndex((l) => !found.has(l.id) && isIt(l, { id: o.mine.id, text: o.mine.text, since: o.since }));
       if (at === -1) {
         const after = lines.findIndex((l) => l.kind === 'said' && Date.parse(l.at) > o.since);
@@ -610,8 +622,9 @@ export class NovieTab {
   }
   /** When to look for an answer that is still to come: at once, in a while, or never. */
   private owedMs(): number {
+    const plannedWait = !!this.awayUntil() || (this.state.mood === 'asleep' && !!futureIso(this.state.wakes, this.clock()));
     return Math.min(Infinity, ...this.owed.filter((o) => o.looks).map((o) => {
-      if (o.kept) return AWAY_MS;
+      if (o.kept) return plannedWait ? Infinity : AWAY_MS;
       const looked = LOOKS.away - o.looks;
       return looked ? RETRY_MS[Math.min(looked, RETRY_MS.length) - 1]! : 0;
     }));
@@ -640,7 +653,7 @@ export class NovieTab {
     this.hush();
     if (this.unknown && !this.unknown.back) this.giveBack(this.unknown, 'locked');
     if (!this.state.live?.attached) { this.known = []; this.deep = false; }
-    this.set({ at: 'locked', doing: null, note: null, unread: [], ...(this.state.live?.attached ? {} : { live: null, lines: [], older: null, begins: false }) });
+    this.set({ at: 'locked', doing: null, awayUntil: null, note: null, unread: [], ...(this.state.live?.attached ? {} : { live: null, lines: [], older: null, begins: false }) });
   }
 
   // ── What she writes first ────────────────────────────────────────────────────────────────
@@ -1103,7 +1116,7 @@ export class NovieTab {
     }
     this.giveBack(talk, code, retryAfter);
     if (code === 'locked') { this.lock(); return; }
-    if (code === 'away') this.set({ mood: 'away' });
+    if (code === 'away') this.set({ mood: 'away', wakes: null, awayUntil: null });
     if (this.now || this.state.live || await this.next()) return;
     // Sending called off the wait for an earlier answer.
     const ms = Math.min(this.owedMs(), code === 'away' ? AWAY_MS : Infinity, this.gap ? 2000 : Infinity);
@@ -1200,7 +1213,7 @@ export class NovieTab {
     if (e.event === 'text' || e.event === 'aside' || e.event === 'approval' || (e.event === 'tool' && e.state === 'started')) this.goesOn();
     switch (e.event) {
       case 'accepted': this.set({ mood: 'answering', live: { ...live, run: String(e.run) } }); return;
-      case 'asleep': this.set({ mood: 'asleep', wakes: String(e.until), live: { ...live, asleepUntil: String(e.until) } }); return;
+      case 'asleep': this.set({ mood: 'asleep', wakes: validIso(e.until), awayUntil: null, live: { ...live, asleepUntil: validIso(e.until) } }); return;
       case 'text': this.set({ mood: 'answering', live: { ...live, began: true, text: live.text + String(e.add), tool: null, asleepUntil: null } }); return;
       case 'aside': this.set({ mood: 'answering', live: { ...live, began: true, aside: String(e.text), asleepUntil: null } }); return;
       case 'tool': this.set({ mood: 'answering', live: { ...live, began: true, tool: e.state === 'started' ? String(e.name) : null, asleepUntil: null } }); return;
@@ -1217,7 +1230,7 @@ export class NovieTab {
         // The history can have been quicker.
         const last = this.state.lines.at(-1);
         const seen = last?.kind === 'said' && last.who === 'novie' && !last.result && last.text.trim() === line.text.trim() ? this.state.lines.slice(0, -1) : this.state.lines;
-        this.set({ mood: line.why === 'kept' || line.why === 'away' ? 'away' : 'awake', live: null, card: null, lines: this.marked([...seen, ...read.filter((h) => !h.next).map((h) => h.line), line, ...read.filter((h) => h.next).map((h) => h.line)]) });
+        this.set({ mood: line.why === 'kept' || line.why === 'away' ? 'away' : 'awake', awayUntil: null, ...(line.why === 'kept' || line.why === 'away' ? { wakes: null } : {}), live: null, card: null, lines: this.marked([...seen, ...read.filter((h) => !h.next).map((h) => h.line), line, ...read.filter((h) => h.next).map((h) => h.line)]) });
         return;
       }
       default: // `alive`, or something newer than this page
