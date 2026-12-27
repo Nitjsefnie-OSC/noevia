@@ -240,7 +240,7 @@ fn re_day_range_prefixed() -> Option<&'static Regex> {
     static CELL: OnceLock<Option<Regex>> = OnceLock::new();
     CELL.get_or_init(|| {
         Regex::new(&format!(
-            r"\b(?:every\s+week\s+on|each\s+week\s+on|weekly\s+on|once\s+(?:a|per)\s+week\s+on|every|each|on)\s+({DAY})(?:\s*(?:-|–)\s*|\s+(?:to|through|thru)\s+)({DAY})\b"
+            r"\b(?:(?:every\s+week|each\s+week|weekly|once\s+(?:a|per)\s+week)(?:\s+on)?|every|each|on)\s+({DAY})(?:\s*(?:-|–)\s*|\s+(?:to|through|thru)\s+)({DAY})\b"
         ))
         .ok()
     })
@@ -648,6 +648,8 @@ fn find_times(lower: &str, has_hourly: bool) -> Vec<Time> {
                 );
             }
         }
+    }
+    if out.is_empty() && !has_hourly {
         if let Some(re) = re_time_word_bare() {
             for c in re.captures_iter(lower) {
                 let (Some(all), Some(h)) = (
@@ -930,11 +932,23 @@ fn find_frequencies(lower: &str) -> Result<Vec<FreqHit>, PhraseError> {
             }
         }
     }
-    for re in [re_weekly_days(), re_days(), re_plural_days()]
-        .into_iter()
-        .flatten()
-    {
+    let bare_range_spans: Vec<Span> = re_day_range_bare()
+        .map(|re| re.find_iter(lower).map(|m| (m.start(), m.end())).collect())
+        .unwrap_or_default();
+    for (is_plural, re) in [
+        (false, re_weekly_days()),
+        (false, re_days()),
+        (true, re_plural_days()),
+    ] {
+        let Some(re) = re else { continue };
         for m in re.find_iter(lower) {
+            if is_plural
+                && bare_range_spans
+                    .iter()
+                    .any(|r| r.0 <= m.start() && m.end() <= r.1)
+            {
+                continue;
+            }
             let days = day_list(m.as_str());
             if !days.is_empty() {
                 add(
@@ -1025,7 +1039,7 @@ fn find_frequencies(lower: &str) -> Result<Vec<FreqHit>, PhraseError> {
                 // Collect candidate day-of-month clauses, preferring explicit "on ..." clauses
                 // and requiring cadence context (adjacent to monthly or followed by time/end)
                 // so task ordinals like "the 2nd floor", "the first server", or "day 14 metrics" are ignored.
-                let mut candidates: Vec<(bool, Span, String)> = Vec::new();
+                let mut candidates: Vec<(bool, bool, Span, String)> = Vec::new();
                 for c in dre.captures_iter(lower) {
                     let Some(all) = c.get(0) else { continue };
                     let d_span = (all.start(), all.end());
@@ -1041,17 +1055,18 @@ fn find_frequencies(lower: &str) -> Result<Vec<FreqHit>, PhraseError> {
                             .is_some_and(|gap| gap.trim().is_empty());
                     let boundary_ok =
                         re_month_day_after_ok().is_some_and(|br| br.is_match(after));
+                    let is_ctx = adjacent || boundary_ok;
                     let is_word_ord = c
                         .get(1)
-                        .is_some_and(|x| x.as_str().bytes().all(|b| b.is_ascii_alphabetic()));
+                        .is_some_and(|x| !x.as_str().bytes().any(|b| b.is_ascii_digit()));
                     let is_day_n = c.get(4).is_some();
                     let has_on_day = c.get(3).is_some();
                     let accepted = if is_day_n {
-                        has_on_day || adjacent || boundary_ok
+                        has_on_day || is_ctx
                     } else if is_word_ord {
-                        is_on && (adjacent || boundary_ok)
+                        is_on && is_ctx
                     } else {
-                        is_on || adjacent || boundary_ok
+                        is_on || is_ctx
                     };
                     if !accepted {
                         continue;
@@ -1063,13 +1078,14 @@ fn find_frequencies(lower: &str) -> Result<Vec<FreqHit>, PhraseError> {
                         .map(|x| x.as_str())
                         .unwrap_or("")
                         .to_owned();
-                    candidates.push((is_on, d_span, list_text));
+                    candidates.push((is_on, is_ctx, d_span, list_text));
                 }
                 let chosen = candidates
                     .iter()
-                    .find(|(is_on, _, _)| *is_on)
+                    .find(|(is_on, is_ctx, _, _)| *is_on && *is_ctx)
+                    .or_else(|| candidates.iter().find(|(is_on, _, _, _)| *is_on))
                     .or_else(|| candidates.first());
-                if let Some((_, d_span, list_text)) = chosen {
+                if let Some((_, _, d_span, list_text)) = chosen {
                     days = parse_month_days(list_text)?;
                     if !days.is_empty() {
                         extra_spans.push(*d_span);

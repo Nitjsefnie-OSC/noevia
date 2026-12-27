@@ -456,6 +456,48 @@ const OK: &[(&str, &str, Kind, Option<&str>)] = &[
         Kind::Task,
         Some("review the 2nd floor cameras"),
     ),
+    // Round 2 review regression cases (NEON R2 review of #4897).
+    ("weekly mon-fri at 8", "0 8 * * 1-5", Kind::Task, None),
+    (
+        "every week mon-thu at 9",
+        "0 9 * * 1,2,3,4",
+        Kind::Task,
+        None,
+    ),
+    (
+        "weekly monday to friday at 8am",
+        "0 8 * * 1-5",
+        Kind::Task,
+        None,
+    ),
+    ("mondays-fridays at 8", "0 8 * * 1-5", Kind::Task, None),
+    ("mondays to fridays at 8", "0 8 * * 1-5", Kind::Task, None),
+    (
+        "tuesdays through thursdays at 8:30",
+        "30 8 * * 2,3,4",
+        Kind::Task,
+        None,
+    ),
+    ("mondays-friday at 8", "0 8 * * 1-5", Kind::Task, None),
+    ("monday-fridays at 8", "0 8 * * 1-5", Kind::Task, None),
+    (
+        "fridays at 5pm export Mon to Thu logs",
+        "0 17 * * 5",
+        Kind::Task,
+        Some("export Mon to Thu logs"),
+    ),
+    (
+        "every weekday at 1730 check at two locations",
+        "30 17 * * 1-5",
+        Kind::Task,
+        Some("check at two locations"),
+    ),
+    (
+        "every month check on the 2nd floor cameras on the 15th at 9am",
+        "0 9 15 * *",
+        Kind::Task,
+        Some("check on the 2nd floor cameras"),
+    ),
     // A bare rule passes through.
     ("0 8 * * 1-5", "0 8 * * 1-5", Kind::Task, None),
     ("0 9-17 * * mon-fri", "0 9-17 * * mon-fri", Kind::Task, None),
@@ -621,6 +663,8 @@ fn task_words_are_left_alone() {
     let p = parse_phrase("every day at 1945").unwrap_err();
     assert_eq!(p.code(), "ambiguous");
     let p = parse_phrase("suntomon at 9").unwrap_err();
+    assert_eq!(p.code(), "ambiguous");
+    let p = parse_phrase("every month at 9am check on the first and second servers").unwrap_err();
     assert_eq!(p.code(), "ambiguous");
     let p = parse_phrase("every day at 8 summarise quiet evenings").unwrap();
     assert_eq!(p.rule.as_str(), "0 8 * * *");
