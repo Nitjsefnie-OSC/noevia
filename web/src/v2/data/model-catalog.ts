@@ -10,10 +10,32 @@ import type { Placement } from './model-fit';
 export const DOWNLOADS_CHANGED = 'noevia:downloads-changed';
 export const notifyDownloadsChanged = () => window.dispatchEvent(new Event(DOWNLOADS_CHANGED));
 
-/** One repository the search found: its id, how often it was downloaded, the files of it already in the models folder, and its smallest file's size. */
-export interface HubResult { repo: string; downloads: number; have: string[]; smallest: number | null; smallestFit: string | null }
+/** One repository the search found: its id, publisher, how often it was downloaded, the files of it already in the models folder, its smallest file's size,
+ *  and whether its publisher is on the server's trusted list (null when the server did not say). Fit is NEVER taken from the search's fixed 6 GB budget. */
+export interface HubResult {
+  repo: string;
+  owner: string;
+  downloads: number;
+  have: string[];
+  smallest: number | null;
+  trusted: boolean | null;
+}
+
+/** Search answer from GET /api/model-manager/search, keeping counts and trusted publishers so nothing is hidden without a word. */
+export interface HubSearchResult {
+  results: HubResult[];
+  found: number;
+  shown: number;
+  hiddenUntrusted: number;
+  trustedList: string[];
+}
 
 const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
+const ownerOf = (repo: string, raw: unknown): string => {
+  if (typeof raw === 'string' && raw.trim()) return raw.trim();
+  const slash = repo.indexOf('/');
+  return slash > 0 ? repo.slice(0, slash) : '';
+};
 
 /** The hub's own search page for these words (GGUF repositories only): the way out when the person would rather look there and paste a link back. */
 export const hubSearchUrl = (q: string): string => {
@@ -21,29 +43,53 @@ export const hubSearchUrl = (q: string): string => {
   return `https://huggingface.co/models?library=gguf${words ? `&search=${encodeURIComponent(words)}` : ''}`;
 };
 
-/** `signal` stops a search the person has typed past: it then rejects with an AbortError, which is not a failure to show. */
-export async function searchHub(q: string, signal?: AbortSignal): Promise<HubResult[]> {
-  let v: { results?: unknown; error?: unknown };
-  // showUnsuitable: every result comes back, and the "only show models that fit" switch decides here, from the engine machine's own readings.
-  try { v = await mm(`search?q=${encodeURIComponent(q)}&limit=20&showUnsuitable=true`, { signal }); } catch (e) {
+/** `signal` stops a search the person has typed past or stopped: it then rejects with an AbortError, which is not a failure to show.
+ *  Asks for all publishers by default (`trustedOnly=false`) so nothing is hidden silently; untrusted publishers are marked in the list. */
+export async function searchHub(q: string, signal?: AbortSignal, options?: { trustedOnly?: boolean }): Promise<HubSearchResult> {
+  const trustedOnly = options?.trustedOnly === true;
+  let v: { results?: unknown; counts?: unknown; trusted?: unknown; error?: unknown };
+  // showUnsuitable + trustedOnly=false: every result comes back, fit is judged here from real hardware/plan (never search's 6 GB),
+  // and untrusted publishers are clearly marked with an extra confirmation before downloading.
+  try {
+    v = await mm(`search?q=${encodeURIComponent(q)}&limit=20&showUnsuitable=true&trustedOnly=${trustedOnly ? 'true' : 'false'}`, { signal });
+  } catch (e) {
     if (signal?.aborted) throw e;
     const status = (e as { status?: number })?.status ?? 0;
     throw new GetModelError(status, status === 429 ? 'rateLimited' : undefined);
   }
   if (typeof v.error === 'string' && v.error) throw new GetModelError(502, hubRefusal(v.error));
+  const trustedList = Array.isArray(v.trusted)
+    ? v.trusted.filter((s): s is string => typeof s === 'string' && s.trim().length > 0).map((s) => s.toLowerCase())
+    : [];
+  const trustedSet = new Set(trustedList);
   const rows = Array.isArray(v.results) ? v.results : [];
-  return rows.filter((r): r is Record<string, unknown> => !!r && typeof r === 'object' && typeof (r as { id?: unknown }).id === 'string').map((r) => {
-    const options = (Array.isArray(r.options) ? r.options : []) as { bytes?: unknown; fits?: unknown }[];
-    const sized = options.filter((o) => num(o.bytes) > 0).sort((a, b) => num(a.bytes) - num(b.bytes));
-    const smallest = sized[0];
-    return {
-      repo: r.id as string,
-      downloads: num(r.downloads),
-      have: Array.isArray(r.downloaded) ? r.downloaded.filter((f): f is string => typeof f === 'string') : [],
-      smallest: smallest ? num(smallest.bytes) : null,
-      smallestFit: smallest && typeof smallest.fits === 'boolean' ? (smallest.fits ? 'fits' : 'oom') : null,
-    };
-  });
+  const results: HubResult[] = rows
+    .filter((r): r is Record<string, unknown> => !!r && typeof r === 'object' && typeof (r as { id?: unknown }).id === 'string')
+    .map((r) => {
+      const repo = r.id as string;
+      const owner = ownerOf(repo, r.owner);
+      const optionsList = (Array.isArray(r.options) ? r.options : []) as { bytes?: unknown }[];
+      const sized = optionsList.filter((o) => num(o.bytes) > 0).sort((a, b) => num(a.bytes) - num(b.bytes));
+      const smallest = sized[0];
+      const trusted: boolean | null = typeof r.trusted === 'boolean'
+        ? r.trusted
+        : trustedSet.size > 0 && owner
+          ? trustedSet.has(owner.toLowerCase())
+          : null;
+      return {
+        repo,
+        owner,
+        downloads: num(r.downloads),
+        have: Array.isArray(r.downloaded) ? r.downloaded.filter((f): f is string => typeof f === 'string') : [],
+        smallest: smallest ? num(smallest.bytes) : null,
+        trusted,
+      };
+    });
+  const counts = (v.counts && typeof v.counts === 'object' ? v.counts : null) as Record<string, unknown> | null;
+  const hiddenUntrusted = counts ? Math.max(0, Math.floor(num(counts.hiddenUntrusted))) : 0;
+  const shown = counts && typeof counts.shown === 'number' && Number.isFinite(counts.shown) ? Math.max(0, Math.floor(counts.shown)) : results.length;
+  const found = counts && typeof counts.found === 'number' && Number.isFinite(counts.found) ? Math.max(results.length, Math.floor(counts.found)) : results.length + hiddenUntrusted;
+  return { results, found, shown, hiddenUntrusted, trustedList };
 }
 
 /** What the server read from a finished model's card (its README, generation_config.json and chat template): the sampling it recommends, its kind. */

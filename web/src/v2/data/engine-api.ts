@@ -260,18 +260,32 @@ export async function fetchUnregistered(): Promise<string[]> {
   return Array.isArray(v.unregistered) ? v.unregistered.filter((n): n is string => typeof n === 'string') : [];
 }
 
-export type SetUpResult = 'ready' | 'afterUnload' | 'savedNoReload' | 'exists' | 'removed' | 'failed';
-/** Give a finished download safe starting settings once, then have the engine re-read its model list without unloading anything. */
-export async function setUpDownloaded(filename: string): Promise<SetUpResult> {
-  try { await mm(`sections/${encodeURIComponent(sectionFor(filename))}/safe-defaults`, { body: {} }); }
-  catch (e) {
-    const err = e as { status?: number; code?: string };
-    if (err?.status === 409) return err?.code === 'operator_removed' ? 'removed' : 'exists';
-    return 'failed';
-  }
-  try {
-    const r = await apiFetch('/api/models/presets/reload', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ unload: false }) });
-    if (r.status === 409) return 'afterUnload';
-    return r.ok ? 'ready' : 'savedNoReload';
-  } catch { return 'savedNoReload'; }
+export type SetUpResult = 'ready' | 'afterUnload' | 'savedNoReload' | 'exists' | 'removed' | 'busy' | 'failed';
+const setupInFlight = new Map<string, Promise<SetUpResult>>();
+
+/** Give a finished download safe starting settings once, then have the engine re-read its model list without unloading anything.
+ *  Deduplicated per section name while in flight so both Engine's download panel and the global DownloadsTray share one request. */
+export function setUpDownloaded(filename: string): Promise<SetUpResult> {
+  const section = sectionFor(filename);
+  const existing = setupInFlight.get(section);
+  if (existing) return existing;
+  const run = (async (): Promise<SetUpResult> => {
+    try { await mm(`sections/${encodeURIComponent(section)}/safe-defaults`, { body: {} }); }
+    catch (e) {
+      const err = e as { status?: number; code?: string };
+      if (err?.status === 409) {
+        if (err?.code === 'operator_removed') return 'removed';
+        if (err?.code === 'modelsBusy') return 'busy';
+        return 'exists';
+      }
+      return 'failed';
+    }
+    try {
+      const r = await apiFetch('/api/models/presets/reload', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ unload: false }) });
+      if (r.status === 409) return 'afterUnload';
+      return r.ok ? 'ready' : 'savedNoReload';
+    } catch { return 'savedNoReload'; }
+  })();
+  setupInFlight.set(section, run);
+  return run.finally(() => { if (setupInFlight.get(section) === run) setupInFlight.delete(section); });
 }

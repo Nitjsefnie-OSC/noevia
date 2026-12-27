@@ -178,7 +178,7 @@ test('a repository the hub refuses says which refusal it was, never the service\
 });
 
 test('only the newest search or paste answers, even when an older search comes back later', async () => {
-  await withDom(server, { role: 'admin', hash: '#/ai/models', handler: fixture({ delays: { 'GET /api/model-manager/search?q=slow&limit=20&showUnsuitable=true': 400 } }) }, async (d) => {
+  await withDom(server, { role: 'admin', hash: '#/ai/models', handler: fixture({ delays: { 'GET /api/model-manager/search?q=slow&limit=20&showUnsuitable=true&trustedOnly=false': 400 } }) }, async (d) => {
     await openAvailable(d);
     await submit(d, 'slow');
     await submit(d, 'synthetic/Paste-GGUF');

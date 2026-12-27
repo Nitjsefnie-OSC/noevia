@@ -5,11 +5,12 @@ import { safeLocal } from '../../shared/safe-storage';
 import { Button } from './ui/button';
 import { CornerPanel } from './ui/corner-panel';
 import { Progress } from './ui/progress';
-import { cancelDownloadJob, HandTunedError, fetchDownloadJobs, setUpDownloaded, type DownloadJob } from '../data/engine-api';
+import { cancelDownloadJob, fetchDownloadJobs, fetchUnregistered, HandTunedError, setUpDownloaded, type DownloadJob } from '../data/engine-api';
+import { downloadErrorKey } from '../data/download-errors';
 import { useFeature } from '../data/features';
 import { DOWNLOADS_CHANGED, fetchTuneQueue, startQueuedTune, type QueuedTune } from '../data/model-catalog';
 import { useMayTune } from '../data/tune-guard';
-import { isModelFile } from '../data/hf-paste';
+import { isModelFile, sectionFor } from '../data/hf-paste';
 import { usePolled } from '../data/poll';
 import { SessionContext } from '../data/session';
 import { useT } from '../i18n';
@@ -47,7 +48,7 @@ export function DownloadsTray({ inDialog = false }: { inDialog?: boolean } = {})
 
 function Tray({ inDialog }: { inDialog: boolean }) {
   const t = useT();
-  const { data: jobs, reload } = usePolled(fetchDownloadJobs, 2000, (v) => v.some(running), { keepRetrying: true });
+  const { data: jobs, error: jobsError, reload } = usePolled(fetchDownloadJobs, 2000, (v) => v.some(running), { keepRetrying: true });
   // The queue answer is `{ items: null }` when the server has no queue route (404); `data` itself is null only until the first answer.
   const { data: queueAnswer, reload: readQueue } = usePolled(async () => ({ items: await fetchTuneQueue() }), 5000, (v) => !!v.items?.some((q) => q.state === 'running'), { keepRetrying: true });
   // A tune that may not be started (tune-guard.ts) isn't shown as waiting for him either: there is nothing to press.
@@ -55,6 +56,7 @@ function Tray({ inDialog }: { inDialog: boolean }) {
   const queue: QueuedTune[] | null = queueAnswer?.items?.filter((q) => q.state !== 'waiting' || may([q.model])) ?? null;
   const [hidden, setHidden] = useState<string[]>(readHidden);
   const [failure, setFailure] = useState('');
+  const [setUpNote, setSetUpNote] = useState<{ ok: boolean; text: string } | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   // Folded on a phone by default, so the tray never covers the page it sits on; the header unfolds it. Elsewhere `null` until the first answers decide it.
   const [phone] = useState(() => typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 767px)').matches);
@@ -79,17 +81,54 @@ function Tray({ inDialog }: { inDialog: boolean }) {
     return () => window.removeEventListener(DOWNLOADS_CHANGED, reload);
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // A download this tray watched finish: the model list changes, and the server queues its auto-tune (read the queue again). A server without the queue gets
-  // the safe starting settings the Engine page gives a finished download, as before.
+  // A download this tray watched finish (or one that finished before reload and is still unregistered): give it safe starting settings once and
+  // tell the engine to re-read its list, then refresh every list and the auto-tune queue. Surface every outcome so nothing ends silently.
   const watching = useRef(new Set<string>());
+  const seen = useRef(new Set<string>());
   useEffect(() => {
     if (!jobs) return;
+    const setUpJob = (j: DownloadJob, watched: boolean) => {
+      const name = j.filename.split('/').pop() ?? j.filename;
+      void setUpDownloaded(j.filename).then((r) => {
+        if (!watched && r === 'exists') return;
+        const ok = r === 'ready' || r === 'exists' || r === 'afterUnload' || r === 'savedNoReload';
+        const text = r === 'ready' || r === 'exists'
+          ? t('engine.get.setUpReady', { name })
+          : r === 'afterUnload'
+            ? t('engine.get.setUpLater', { name })
+            : r === 'savedNoReload'
+              ? t('engine.get.setUpNoReload', { name })
+              : r === 'busy'
+                ? t('engine.get.setUpBusy', { name })
+                : r === 'removed'
+                  ? t('engine.get.setUpRemoved', { name })
+                  : t('engine.get.setUpFailed', { name });
+        setSetUpNote({ ok, text });
+        if (!phone && (r === 'afterUnload' || r === 'savedNoReload' || r === 'busy' || r === 'removed' || r === 'failed')) setOpen(true);
+      }).finally(() => {
+        notifyModelsChanged();
+        readQueue();
+      });
+    };
+    const unwatched: DownloadJob[] = [];
     for (const j of jobs) {
-      if (running(j)) { watching.current.add(j.id); continue; }
-      if (!watching.current.delete(j.id) || j.status !== 'done' || !isModelFile(j.filename)) continue;
-      if (queueAnswer && queueAnswer.items === null) void setUpDownloaded(j.filename).finally(notifyModelsChanged);
-      else notifyModelsChanged();
-      readQueue();
+      if (running(j)) { watching.current.add(j.id); seen.current.add(j.id); continue; }
+      if (watching.current.has(j.id)) {
+        watching.current.delete(j.id);
+        seen.current.add(j.id);
+        if (j.status === 'error' && !phone) setOpen(true);
+        if (j.status === 'done' && isModelFile(j.filename)) setUpJob(j, true);
+        else { notifyModelsChanged(); readQueue(); }
+        continue;
+      }
+      if (seen.current.has(j.id)) continue;
+      seen.current.add(j.id);
+      if (j.status === 'done' && isModelFile(j.filename)) unwatched.push(j);
+    }
+    if (unwatched.length) {
+      void fetchUnregistered().then((names) => {
+        for (const j of unwatched) if (names.includes(sectionFor(j.filename))) setUpJob(j, false);
+      }).catch(() => undefined);
     }
   }, [jobs]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -101,11 +140,11 @@ function Tray({ inDialog }: { inDialog: boolean }) {
   };
   const shownJobs = (jobs ?? []).filter((j) => running(j) || !hidden.includes(j.id)).slice(0, 4);
   const shownTunes = (queue ?? []).filter((q) => !hidden.includes(`tune:${q.id}`)).slice(0, 3);
-  if (shownJobs.length === 0 && shownTunes.length === 0) return null;
+  if (shownJobs.length === 0 && shownTunes.length === 0 && !setUpNote) return null;
 
   const jobLine = (j: DownloadJob) => j.status === 'queued' ? t('ai.dl.waiting')
     : j.status === 'downloading' ? (j.bytes ? t('ai.dl.progress', { done: size(j.done ?? 0), total: size(j.bytes) }) : t('ai.dl.soFar', { done: size(j.done ?? 0) }))
-      : j.status === 'done' ? t('ai.dl.done') : j.status === 'error' ? t('ai.dl.failed') : t('ai.dl.cancelled');
+      : j.status === 'done' ? t('ai.dl.done') : j.status === 'error' ? t(downloadErrorKey(j.error)) : t('ai.dl.cancelled');
   return (
     <CornerPanel data-downloads-tray aria-label={t('ai.dl.title')} className={cn('gap-3', inDialog && 'md:m-0 md:max-h-48 md:w-auto md:self-stretch md:rounded-none md:border-t md:border-border md:bg-transparent md:px-6 md:shadow-none')}>
       <h2 className="text-xs font-medium text-fg-subtle">
@@ -115,6 +154,8 @@ function Tray({ inDialog }: { inDialog: boolean }) {
         </button>
       </h2>
       {open && (<>
+      {jobsError && <p role="alert" data-tray-poll-error className="text-xs text-danger">{t('ai.dl.pollLost')}</p>}
+      {setUpNote && <p role={setUpNote.ok ? 'status' : 'alert'} data-tray-setup className={cn('text-xs break-words', setUpNote.ok ? 'text-fg-muted' : 'text-danger')}>{setUpNote.text}</p>}
       {failure && <p role="alert" className="text-xs text-danger">{failure}</p>}
       {shownJobs.map((j, i) => {
         const name = j.filename.split('/').pop() || j.repo;
@@ -124,12 +165,12 @@ function Tray({ inDialog }: { inDialog: boolean }) {
               <span className="min-w-0 flex-1 truncate text-fg" title={j.repo}>{name}</span>
               {running(j) ? (
                 <Button size="sm" variant="ghost" data-tray-cancel disabled={busy !== null} aria-label={t('ai.dl.cancelName', { name })}
-                  onClick={() => act(j.id, () => cancelDownloadJob(j.id), t('ai.dl.cancelFailed'), reload)}>{t('common.cancel')}</Button>
+                  onClick={() => act(j.id, () => cancelDownloadJob(j.id), t('ai.dl.cancelFailed'), reload)}>{busy === j.id ? t('engine.dl.cancelling') : t('common.cancel')}</Button>
               ) : (
                 <Button size="icon-sm" variant="ghost" aria-label={t('ai.dl.hide', { name })} onClick={() => hide(j.id)}><X /></Button>
               )}
             </div>
-            <span data-tray-bytes className={cn('text-xs tabular-nums', j.status === 'error' ? 'text-danger' : 'text-fg-muted')}>{jobLine(j)}</span>
+            <span data-tray-bytes className={cn('text-xs tabular-nums break-words', j.status === 'error' ? 'text-danger' : 'text-fg-muted')}>{jobLine(j)}</span>
             {j.status === 'downloading' && (j.bytes
               ? <Progress value={Math.min(100, ((j.done ?? 0) / j.bytes) * 100)} aria-label={t('engine.dl.progressName', { name })} />
               : <div data-indeterminate role="progressbar" aria-label={t('engine.dl.progressName', { name })} className="relative h-1.5 w-full overflow-hidden rounded-full bg-selected"><div className="nv-shimmer-bar absolute inset-y-0 left-0 w-2/5 rounded-full bg-brand" /></div>)}

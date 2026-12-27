@@ -36,8 +36,9 @@ import { useNavFacts } from '../shell/nav-facts';
 import { surfaceVisible } from '../lib/unfinished-model';
 import { SessionContext } from '../data/session';
 import { cancelDownloadJob, HandTunedError, fetchDownloadJobs, fetchUnregistered, setUpDownloaded, type DownloadJob } from '../data/engine-api';
+import { downloadErrorKey } from '../data/download-errors';
 import { isModelFile, sectionFor } from '../data/hf-paste';
-import { fetchTuneQueue, startQueuedTune } from '../data/model-catalog';
+import { fetchTuneQueue, notifyDownloadsChanged, startQueuedTune } from '../data/model-catalog';
 import { useMayTune } from '../data/tune-guard';
 import { compactCount, usageGrid } from '../data/usage-grid';
 import { EngineAutoTune } from './EngineAutoTune';
@@ -352,8 +353,8 @@ function RealDownloads({ onFinished, refreshKey = 0 }: { onFinished?: () => void
       void setUpDownloaded(j.filename).then((r) => {
         // One nobody watched that turns out to be set up already (409) needs no message: nothing changed.
         if (!watched && r === 'exists') return;
-        setSetUp({ ok: r !== 'failed' && r !== 'removed', text: r === 'ready' || r === 'exists' ? t('engine.get.setUpReady', { name }) : r === 'afterUnload' ? t('engine.get.setUpLater', { name }) : r === 'savedNoReload' ? t('engine.get.setUpNoReload', { name }) : r === 'removed' ? t('engine.get.setUpRemoved', { name }) : t('engine.get.setUpFailed', { name }) });
-        notifyModelsChanged(); onFinished?.();
+        setSetUp({ ok: r !== 'failed' && r !== 'removed' && r !== 'busy', text: r === 'ready' || r === 'exists' ? t('engine.get.setUpReady', { name }) : r === 'afterUnload' ? t('engine.get.setUpLater', { name }) : r === 'savedNoReload' ? t('engine.get.setUpNoReload', { name }) : r === 'busy' ? t('engine.get.setUpBusy', { name }) : r === 'removed' ? t('engine.get.setUpRemoved', { name }) : t('engine.get.setUpFailed', { name }) });
+        notifyDownloadsChanged(); notifyModelsChanged(); onFinished?.();
       });
     };
     const unwatched: DownloadJob[] = [];
@@ -381,14 +382,15 @@ function RealDownloads({ onFinished, refreshKey = 0 }: { onFinished?: () => void
     <div className="flex flex-col gap-4">
       <h2 className="text-sm font-medium">{t('engine.dl.title')}</h2>
       {shown.length === 0 && <p className="text-sm text-fg-subtle">{t('engine.dl.none')}</p>}
+      {error && <p role="alert" data-dl-poll-error className="text-sm text-danger">{t('ai.dl.pollLost')}</p>}
       {setUp && <p role={setUp.ok ? 'status' : 'alert'} className={cn('text-sm', setUp.ok ? 'text-fg-muted' : 'text-danger')}>{setUp.text}</p>}
       {failure && <p role="alert" className="text-sm text-danger">{failure}</p>}
       {shown.map((j) => (
         <div key={j.id} className="flex flex-col gap-1.5">
           <div className="flex items-center gap-2 text-sm">
             <span className="flex-1 truncate" title={j.repo}>{jobName(j)}</span>
-            <span className="text-xs text-fg-subtle">
-              {j.status === 'downloading' ? `${Math.round(j.pct)}%${j.etaH ? ` · ${j.etaH}` : ''}` : j.status === 'error' ? (j.error ? t('engine.job.failedWhy', { why: plainError(new Error(j.error), t('engine.job.didNotFinish')) }) : t('engine.job.failed')) : jobStatus(j.status)}
+            <span className={cn('text-xs', j.status === 'error' ? 'text-danger' : 'text-fg-subtle')}>
+              {j.status === 'downloading' ? `${Math.round(j.pct)}%${j.etaH ? ` · ${j.etaH}` : ''}` : j.status === 'error' ? t(downloadErrorKey(j.error)) : jobStatus(j.status)}
             </span>
             {running(j) && <Button size="icon-sm" variant="ghost" disabled={cancelling !== null} aria-label={t('engine.dl.cancelName', { name: jobName(j) })} onClick={() => { setFailure(''); setAsking(j); }}><X /></Button>}
           </div>

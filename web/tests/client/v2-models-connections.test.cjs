@@ -425,8 +425,8 @@ test('Get a model: a Hugging Face link shows the files with size, quant and fit 
     await paste(d, 'https://huggingface.co/owner/model-8B-GGUF');
     assert.equal(d.requests.filter((r) => r.url.startsWith('/api/model-manager/search/repo?repo=owner%2Fmodel-8B-GGUF')).length, 1);
     assert.equal(d.qa('[data-quant-row]').length, 3, 'the vision projector is not offered on its own');
-    assert.match(quantRow(d, 'Q4_K_M').textContent, /Q4_K_M[\s\S]*5\.0 GB[\s\S]*Fits[\s\S]*As the model service checked it/);
-    assert.match(quantRow(d, 'BF16').textContent, /BF16[\s\S]*16\.4 GB[\s\S]*2 parts[\s\S]*Too big/);
+    assert.match(quantRow(d, 'Q4_K_M').textContent, /Q4_K_M[\s\S]*5\.0 GB[\s\S]*Not checked yet[\s\S]*No memory reading for the engine machine/);
+    assert.match(quantRow(d, 'BF16').textContent, /BF16[\s\S]*16\.4 GB[\s\S]*2 parts[\s\S]*Not checked yet/);
     assert.ok(radio(d, 'Q4_K_M').checked, 'the file that fits is suggested');
     assert.equal(queued(d).length, 0, 'nothing downloaded yet');
     // The id form with a tag preselects that quant.
@@ -742,7 +742,7 @@ test('Get a model: the "not in this repository" warning follows what was pasted,
     await d.click(radio(d, 'Q8_0'));
     assert.match(d.text(), /Q2_K is not in this repository/, 'still missing after a pick');
     const chip = quantRow(d, 'BF16').querySelector('[data-fit-chip]');
-    assert.equal(chip.textContent, 'Too big');
+    assert.equal(chip.textContent, 'Not checked yet');
     assert.doesNotMatch(chip.className, /(^|\s)hidden(\s|$)/, 'not hidden below the sm breakpoint');
   });
 });

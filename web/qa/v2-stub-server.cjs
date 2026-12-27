@@ -155,7 +155,9 @@ const CATALOG_REPOS = {
   'synthetic/Big-GGUF': [catGroup('Q4_K_M', 'Big-Q4_K_M.gguf', 20e9), catGroup('Q8_0', 'Big-Q8_0.gguf', 38e9), catGroup('F16', 'Big-F16.gguf', 75e9)],
   'synthetic/Huge-GGUF': [catGroup('Q4_K_M', 'Huge-Q4_K_M.gguf', 120e9)],
   'synthetic/Nosize-GGUF': [catGroup('Q4_K_M', 'Nosize-Q4_K_M.gguf', 0)],
+  'community-lab/Whisper-Tiny-GGUF': [catGroup('Q4_K_M', 'Whisper-Tiny-Q4_K_M.gguf', 0.45e9)],
 };
+const CATALOG_TRUSTED = new Set(['synthetic']);
 /** Moves each running synthetic download on by the clock; one that reaches its size is done, lands in the models folder and queues its auto-tune (waiting). */
 function catalogAdvance() {
   for (const j of state.dlJobs) {
@@ -2270,9 +2272,57 @@ http.createServer(async (req, res) => {
   if (p === '/api/model-manager/overview' && req.method === 'GET') return json({ modelsDir: { path: '/models', disk: { free: 412e9 } } });
   if (CATALOG && (p === '/api/model-manager/search' || p.startsWith('/api/model-manager/downloads') || p.startsWith('/api/models/autotune/queue')) && USER.role !== 'admin') return json({ error: 'Administrator access is required.' }, 403);
   if (CATALOG && p === '/api/model-manager/search' && req.method === 'GET') {
+    const delayMs = Number(process.env.QA_SEARCH_DELAY_MS || 0);
+    if (delayMs > 0 && url.searchParams.get('q') === 'slow') await new Promise((r) => setTimeout(r, delayMs));
     const q = (url.searchParams.get('q') || '').toLowerCase();
-    return json({ results: Object.entries(CATALOG_REPOS).filter(([id]) => id.toLowerCase().includes(q) || q === 'synthetic').map(([id, groups]) => ({ id, owner: 'synthetic', downloads: 1200, likes: 3,
-      options: groups.filter((g) => g.bytes > 0).map((g) => ({ path: g.files[0].path, bytes: g.bytes, quant: g.quant, fits: true })), downloaded: (state.catalogHave || []).filter((f) => groups.some((g) => g.files[0].path === f)) })) });
+    const trustedOnlyRaw = (url.searchParams.get('trustedOnly') ?? 'true').toLowerCase();
+    const trustedOnly = !['false', '0', 'no', 'off', 'f', 'n'].includes(trustedOnlyRaw);
+    const matched = Object.entries(CATALOG_REPOS).filter(([id]) => id.toLowerCase().includes(q) || (q === 'synthetic' && id.startsWith('synthetic/')));
+    const all = matched.map(([id, groups]) => {
+      const owner = id.split('/')[0] || '';
+      const trusted = CATALOG_TRUSTED.has(owner.toLowerCase());
+      const options = groups.filter((g) => g.bytes > 0).map((g) => ({
+        path: g.files[0].path,
+        bytes: g.bytes,
+        shards: 1,
+        gb: Number((g.bytes / 1e9).toFixed(2)),
+        quant: g.quant,
+        // Match real search.rs: fixed 6 GB -> 3.9 GB budget so UI tests prove smallest.fits is ignored.
+        fits: g.bytes <= 3.9e9,
+        reasons: g.bytes <= 3.9e9 ? [] : [`${(g.bytes / 1e9).toFixed(1)} GB does not fit the 3.9 GB the GPU can hold`],
+      }));
+      return {
+        id, owner, downloads: 1200, likes: 3, trusted,
+        options,
+        best: options.find((o) => o.fits) || null,
+        suitable: options.some((o) => o.fits),
+        downloaded: (state.catalogHave || []).filter((f) => groups.some((g) => g.files[0].path === f)),
+      };
+    });
+    const hiddenUntrusted = trustedOnly ? all.filter((r) => !r.trusted).length : 0;
+    const results = trustedOnly ? all.filter((r) => r.trusted) : all;
+    return json({
+      budgetGb: 3.9,
+      hubUrl: `https://huggingface.co/models?filter=gguf&search=${encodeURIComponent(q)}&sort=trending`,
+      counts: { found: all.length, shown: results.length, hiddenUntrusted, hiddenUnsuitable: 0 },
+      trusted: [...CATALOG_TRUSTED],
+      results,
+    });
+  }
+  if (p === '/api/model-manager/sections' && req.method === 'GET') {
+    if (USER.role !== 'admin') return json({ error: 'Administrator access is required.' }, 403);
+    const haveNames = new Set(state.models.map((x) => x.name));
+    const unregistered = (state.catalogHave || [])
+      .map((f) => String(f).split('/').pop().replace(/\.gguf$/i, '').replace(/-\d{5}-of-\d{5}$/, ''))
+      .filter((name) => name && !haveNames.has(name));
+    return json({ revision: 'r0', unregistered });
+  }
+  if ((m = /^\/api\/model-manager\/sections\/([^/]+)\/safe-defaults$/.exec(p)) && req.method === 'POST') {
+    if (USER.role !== 'admin') return json({ error: 'Administrator access is required.' }, 403);
+    const name = decodeURIComponent(m[1]);
+    if (state.models.some((x) => x.name === name)) return json({ error: 'Section already exists.' }, 409);
+    state.models.push({ name, sizeGB: 0.45, loaded: false, servable: true, chatCapable: true, kind: 'chat', labels: [], maxContext: 8192, suggested: false });
+    return json({ ok: true, section: name });
   }
   if (CATALOG) catalogAdvance();
   if (CATALOG && (m = /^\/api\/model-manager\/downloads\/([^/]+)\/cancel$/.exec(p)) && req.method === 'POST') {
