@@ -293,12 +293,10 @@ export function StorageFilePicker({
                               <span
                                 aria-hidden
                                 className={cn(
-                                  'flex size-4 shrink-0 items-center justify-center rounded-sm border',
+                                  'flex size-4 shrink-0 items-center justify-center rounded-sm transition-colors duration-fast',
                                   supported
-                                    ? (checked
-                                      ? 'border-brand bg-brand text-brand-fg'
-                                      : 'border-fg-subtle/50 bg-field')
-                                    : 'border-border/50 bg-transparent',
+                                    ? (checked ? 'bg-brand text-brand-fg' : 'bg-selected')
+                                    : 'bg-field opacity-45',
                                 )}
                               >
                                 {checked && <Check className="size-3" strokeWidth={2.5} />}
@@ -335,7 +333,7 @@ export function StorageFilePicker({
                 <div
                   data-storage-copy-result=""
                   role={result.notCopied.length > 0 ? 'alert' : 'status'}
-                  className="flex min-w-0 flex-col gap-2.5 rounded-lg border border-border/60 bg-field p-3 text-xs"
+                  className="flex min-w-0 flex-col gap-2.5 rounded-lg bg-field p-3 text-xs"
                 >
                   {result.copied.length > 0 && (
                     <div data-storage-copy-in="" className="flex min-w-0 flex-col gap-1.5">
