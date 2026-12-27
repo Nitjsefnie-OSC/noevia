@@ -46,7 +46,7 @@ async function addPasskey(ctx, page, base) {
   });
   await cdp.send('WebAuthn.addCredential', {
     authenticatorId,
-    credential: { credentialId: key.id, isResidentCredential: true, rpId: 'localhost', privateKey: key.privateKey, userHandle: Buffer.from('qa').toString('base64'), signCount: 1 },
+    credential: { credentialId: Buffer.from(key.id, 'base64url').toString('base64'), isResidentCredential: false, rpId: 'localhost', privateKey: key.privateKey, signCount: 0 },
   });
 }
 
@@ -68,6 +68,7 @@ async function runCase({ browser, base, name, width, height, locale, colorScheme
     if (!login.ok()) throw new Error(`login failed: ${login.status()}`);
     await setLanguage(ctx, base, locale);
     const page = await ctx.newPage();
+    await ctx.addInitScript(() => { Document.prototype.hasFocus = () => false; });
     await addPasskey(ctx, page, base);
 
     const state = { novie: 'away', wakes: new Date(Date.now() + wakesOffsetMs).toISOString() };
