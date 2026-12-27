@@ -346,6 +346,11 @@ async fn unload(gate: &Arc<Gate>, model: &str, token: &str) -> bool {
     let Ok(mut request) = request else {
         return false;
     };
+    // Mark as internal clear-kept privacy-hygiene unload so INFERENCE_GATE_PINNED_MODEL does not
+    // block /gate/v1/clear-kept (#4875) while external callers still require explicit break-glass.
+    request
+        .extensions_mut()
+        .insert(crate::forward::InternalClearKeptUnload);
     // Strict token mode asks every unload for a token; the gate has its own.
     if let Some(Ok(admin)) = gate.cfg.admin_token.as_deref().map(HeaderValue::from_str) {
         request.headers_mut().insert("x-noevia-gate-admin", admin);

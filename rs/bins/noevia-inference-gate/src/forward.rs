@@ -47,6 +47,12 @@ const GATE_HEADERS: &[&str] = &[
     "x-noevia-wake-token",
 ];
 
+/// Crate-internal request extension set only by [`crate::clear_kept`] so its privacy-hygiene
+/// unload-and-reload cycle continues working when `INFERENCE_GATE_PINNED_MODEL` is enabled.
+/// External HTTP callers can never supply Axum request extensions.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct InternalClearKeptUnload;
+
 enum Outgoing {
     Buffered(Bytes),
     /// GET, HEAD and DELETE: the gate reads no body of theirs, so it sends none.
@@ -252,6 +258,18 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
                         ("class", meta.class.as_str().into()),
                     ],
                 );
+            }
+            // Opt-in pinned brain protection (A97 G1): when INFERENCE_GATE_PINNED_MODEL is set,
+            // refuse any chat/model request naming a DIFFERENT chat model BEFORE admission can
+            // queue a switch or emit Action::Unload on the pinned brain. Requests for the pinned
+            // model itself (from User, HermesAgent, etc.) and non-chat/exempt models proceed
+            // completely unimpeded.
+            if gate.cfg.admission.pinned_model.is_some() && following.is_none() {
+                let _ = gate.known(&model).await;
+                let blocked = gate.with(|inner, _| inner.sched.blocks_model_for_pinned(&model));
+                if blocked {
+                    return refuse(&gate, &parts, Refusal::PinnedModelProtected);
+                }
             }
             // Binding owner rule: automated/background callers (non-user, non-Hermes, non-hold,
             // non-User-lease, plus any caller explicitly asking for `x-noevia-class: background`)
@@ -534,7 +552,12 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
                 Err(refusal) => refuse(&gate, &parts, refusal),
             }
         }
-        Class::Unload { model, force, .. } => {
+        Class::Unload {
+            model,
+            force,
+            allow_pinned_unload,
+            ..
+        } => {
             let admin = gate.admin(&parts.headers);
             if force && !admin {
                 log(
@@ -542,6 +565,38 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
                     &[
                         ("model", model.as_str().into()),
                         ("code", Refusal::AdminRequired.code().into()),
+                    ],
+                );
+                return refuse(&gate, &parts, Refusal::AdminRequired);
+            }
+            if gate.cfg.admission.pinned_model.is_some() {
+                let _ = gate.known(&model).await;
+            }
+            let clear_kept_internal = parts.extensions.get::<InternalClearKeptUnload>().is_some();
+            let allow_pinned = clear_kept_internal || allow_pinned_unload;
+            let (canonical, is_pinned) = gate.with(|inner, _| {
+                let canon = inner.sched.canon(&model);
+                let pinned = inner.sched.is_pinned_model(&canon);
+                (canon, pinned)
+            });
+            if is_pinned && !allow_pinned {
+                log(
+                    "gate.unload_refused",
+                    &[
+                        ("model", canonical.as_str().into()),
+                        ("code", Refusal::PinnedModelProtected.code().into()),
+                        ("client", crate::client_label(&parts.headers).into()),
+                    ],
+                );
+                return refuse(&gate, &parts, Refusal::PinnedModelProtected);
+            }
+            if is_pinned && allow_pinned_unload && !clear_kept_internal && !admin {
+                log(
+                    "gate.unload_refused",
+                    &[
+                        ("model", canonical.as_str().into()),
+                        ("code", Refusal::AdminRequired.code().into()),
+                        ("client", crate::client_label(&parts.headers).into()),
                     ],
                 );
                 return refuse(&gate, &parts, Refusal::AdminRequired);
@@ -554,9 +609,15 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
             } else {
                 outgoing
             };
-            let canonical = gate.lock().sched.canon(&model);
-            let allowed =
-                gate.with(|inner, now| inner.sched.admin_unload_by(now, &model, force, by_hold));
+            let outgoing = match strip_allow_pinned_unload(outgoing) {
+                Ok(o) => o,
+                Err(_) => return refuse(&gate, &parts, Refusal::InvalidJson),
+            };
+            let allowed = gate.with(|inner, now| {
+                inner
+                    .sched
+                    .admin_unload_with_break_glass(now, &model, force, by_hold, allow_pinned)
+            });
             if let Err(refusal) = allowed {
                 log(
                     "gate.unload_refused",
@@ -568,6 +629,17 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
                 );
                 emit_refused(&gate, &parts, refusal);
                 return respond::refusal(refusal);
+            }
+            if is_pinned && allow_pinned_unload && !clear_kept_internal {
+                gate.emit_log(
+                    "gate.pinned_unload_break_glass",
+                    &[
+                        ("model", canonical.as_str().into()),
+                        ("force", force.into()),
+                        ("admin", admin.into()),
+                        ("client", crate::client_label(&parts.headers).into()),
+                    ],
+                );
             }
             log(
                 if force {
@@ -2081,6 +2153,24 @@ fn rewrite_body_model(outgoing: Outgoing, target_model: &str) -> Result<Outgoing
     Ok(Outgoing::Buffered(Bytes::from(encoded)))
 }
 
+/// Strips the gate-only break-glass field `allow_pinned_unload` from `POST /models/unload`
+/// bodies before forwarding to the upstream router (for both `true` and `false`, on pinned and
+/// non-pinned unloads alike, so the gate-only key never leaks upstream).
+fn strip_allow_pinned_unload(outgoing: Outgoing) -> Result<Outgoing, ()> {
+    let Outgoing::Buffered(raw) = outgoing else {
+        return Ok(outgoing);
+    };
+    let mut val: serde_json::Value = serde_json::from_slice(&raw).map_err(|_| ())?;
+    let removed = val
+        .as_object_mut()
+        .is_some_and(|obj| obj.remove("allow_pinned_unload").is_some());
+    if !removed {
+        return Ok(Outgoing::Buffered(raw));
+    }
+    let encoded = crate::body_json::encode(&raw, &val).map_err(|_| ())?;
+    Ok(Outgoing::Buffered(Bytes::from(encoded)))
+}
+
 /// Whether `model` is the configured active-model alias. A model the router really lists under
 /// that name is never hidden: the name then means that model.
 async fn is_active_alias(gate: &Arc<Gate>, model: &str) -> bool {
@@ -3026,6 +3116,28 @@ mod body_order_tests {
             sent.unwrap_or_default(),
             br#"{"tools":[{"b":1,"a":2}],"prompt":"x"}"#.as_slice()
         );
+    }
+
+    #[test]
+    fn strip_allow_pinned_unload_removes_key_for_true_and_false_and_preserves_absent() {
+        for raw in [
+            &br#"{"model":"other","allow_pinned_unload":true,"force":false}"#[..],
+            &br#"{"model":"other","allow_pinned_unload":false,"force":false}"#[..],
+        ] {
+            let Ok(Outgoing::Buffered(sent)) =
+                strip_allow_pinned_unload(Outgoing::Buffered(Bytes::copy_from_slice(raw)))
+            else {
+                unreachable!("buffered unload body");
+            };
+            assert_eq!(sent, br#"{"model":"other","force":false}"#.as_slice());
+        }
+        let untouched = Bytes::from_static(br#"{"model":"other","force":false}"#);
+        let Ok(Outgoing::Buffered(sent)) =
+            strip_allow_pinned_unload(Outgoing::Buffered(untouched.clone()))
+        else {
+            unreachable!("buffered unload body");
+        };
+        assert_eq!(sent, untouched);
     }
 
     #[test]

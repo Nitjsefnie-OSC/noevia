@@ -143,6 +143,8 @@ pub fn parse_strict_bool_env_os(
 
 /// Strict env flag name controlling the peer EOF/RST watcher poll interval (ms). `0` = disabled.
 pub const EOF_WATCH_MS_FLAG: &str = "INFERENCE_GATE_EOF_WATCH_MS";
+/// Optional pinned brain model ID (A97 G1/G3). Empty/unset = disabled (0 behavior change).
+pub const PINNED_MODEL_ENV: &str = "INFERENCE_GATE_PINNED_MODEL";
 /// Minimum enabled poll interval in milliseconds for [`EOF_WATCH_MS_FLAG`].
 pub const EOF_WATCH_MIN_MS: u64 = 50;
 /// Maximum enabled poll interval in milliseconds for [`EOF_WATCH_MS_FLAG`].
@@ -403,6 +405,27 @@ pub fn from_env_os_with_writer(
     };
     let exempt = models("GATE_EXEMPT_MODELS");
     let not_chat = models("INFERENCE_GATE_NON_CHAT_MODELS");
+    let pinned_model = match get(PINNED_MODEL_ENV) {
+        None => None,
+        Some(os) => {
+            let Some(s) = os.to_str() else {
+                return Err("INFERENCE_GATE_PINNED_MODEL must be valid UTF-8".into());
+            };
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                None
+            } else if !inference_admission::config::valid_model_id(trimmed) {
+                return Err("INFERENCE_GATE_PINNED_MODEL must be a valid model name".into());
+            } else if not_chat.contains(trimmed) || exempt.contains(trimmed) {
+                return Err(
+                    "INFERENCE_GATE_PINNED_MODEL must not be listed in GATE_EXEMPT_MODELS or INFERENCE_GATE_NON_CHAT_MODELS"
+                        .into(),
+                );
+            } else {
+                Some(trimmed.to_owned())
+            }
+        }
+    };
     let grace = match read("GATE_RESIDENCY_GRACE_SECONDS") {
         None => 20,
         Some(v) => v
@@ -451,6 +474,7 @@ pub fn from_env_os_with_writer(
     let admission = Config {
         exempt,
         not_chat: not_chat.clone(),
+        pinned_model,
         max_waiters: usize::try_from(count("GATE_MAX_WAITERS", 64, 10_000)?).unwrap_or(64),
         max_leases: usize::try_from(count("GATE_MAX_LEASES", 64, 10_000)?).unwrap_or(64),
         max_wait_ms: seconds("GATE_MAX_WAIT_SECONDS", 600, 3600)? * 1000,
@@ -584,6 +608,12 @@ pub fn from_env_os_with_writer(
             if not_chat.contains(&alias) || admission.exempt.contains(&alias) {
                 return Err(
                     "INFERENCE_GATE_ACTIVE_MODEL_ALIAS must not be the name of a real model".into(),
+                );
+            }
+            if admission.pinned_model.as_deref() == Some(alias.as_str()) {
+                return Err(
+                    "INFERENCE_GATE_PINNED_MODEL must not equal INFERENCE_GATE_ACTIVE_MODEL_ALIAS"
+                        .into(),
                 );
             }
             Some(alias)
@@ -1907,6 +1937,77 @@ mod tests {
                     )
                 );
             }
+        }
+    }
+
+    #[test]
+    fn pinned_model_env_is_opt_in_trimmed_and_fail_closed() {
+        let base = ("GATE_UPSTREAM", "http://router:8080");
+        // Unset, empty, or whitespace-only -> None (0 behavior change).
+        assert_eq!(from_env(env(&[base])).unwrap().admission.pinned_model, None);
+        for blank in ["", "   ", "\t "] {
+            assert_eq!(
+                from_env(env(&[base, (PINNED_MODEL_ENV, blank)]))
+                    .unwrap()
+                    .admission
+                    .pinned_model,
+                None,
+                "{blank:?}"
+            );
+        }
+        // Valid model ID is trimmed.
+        let cfg = from_env(env(&[base, (PINNED_MODEL_ENV, "  synthetic-brain-35b  ")])).unwrap();
+        assert_eq!(
+            cfg.admission.pinned_model.as_deref(),
+            Some("synthetic-brain-35b")
+        );
+        // Invalid model IDs (control chars or >256 bytes) fail closed without echoing the value.
+        let too_long = "a".repeat(257);
+        for bad in ["bad\nmodel", "bad\x00model", too_long.as_str()] {
+            let err = from_env(env(&[base, (PINNED_MODEL_ENV, bad)])).unwrap_err();
+            assert!(err.contains(PINNED_MODEL_ENV), "{err}");
+            assert!(!err.contains(bad), "{err}");
+        }
+        // Collisions with exempt/not_chat/active alias are rejected.
+        let err = from_env(env(&[
+            base,
+            ("INFERENCE_GATE_NON_CHAT_MODELS", "embed-a"),
+            (PINNED_MODEL_ENV, "embed-a"),
+        ]))
+        .unwrap_err();
+        assert!(err.contains(PINNED_MODEL_ENV), "{err}");
+        let err = from_env(env(&[
+            base,
+            ("GATE_EXEMPT_MODELS", "embed-a"),
+            (PINNED_MODEL_ENV, "embed-a"),
+        ]))
+        .unwrap_err();
+        assert!(err.contains(PINNED_MODEL_ENV), "{err}");
+        let err = from_env(env(&[
+            base,
+            ("INFERENCE_GATE_NON_CHAT_MODELS", "embed-a"),
+            ("INFERENCE_GATE_ACTIVE_MODEL_ALIAS", "active-chat"),
+            (PINNED_MODEL_ENV, "active-chat"),
+        ]))
+        .unwrap_err();
+        assert!(err.contains(PINNED_MODEL_ENV), "{err}");
+
+        #[cfg(unix)]
+        {
+            use std::ffi::OsStr;
+            use std::os::unix::ffi::OsStrExt;
+            let mut out = Vec::new();
+            let err = from_env_os_with_writer(
+                |k| match k {
+                    "GATE_UPSTREAM" => Some(OsString::from("http://router:8080")),
+                    PINNED_MODEL_ENV => Some(OsStr::from_bytes(b"brain\xff").to_os_string()),
+                    _ => None,
+                },
+                &mut out,
+            )
+            .unwrap_err();
+            assert!(err.contains(PINNED_MODEL_ENV), "{err}");
+            assert!(err.contains("UTF-8"), "{err}");
         }
     }
 }

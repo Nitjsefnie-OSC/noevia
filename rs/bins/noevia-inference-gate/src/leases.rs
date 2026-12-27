@@ -206,6 +206,23 @@ async fn acquire(gate: Arc<Gate>, request: Request) -> Response {
     let explicit_class = crate::queue::explicit_class_of(&headers);
     let meta = crate::queue::meta_of(&gate, &headers);
     let client = crate::client_label(&headers);
+    if gate.with(|inner, _| inner.sched.blocks_model_for_pinned(&model)) {
+        gate.count_refusal(Refusal::PinnedModelProtected);
+        let (client_label, client_source) = crate::client_label_with_source(&headers);
+        gate.emit_log(
+            "gate.refused",
+            &[
+                ("code", Refusal::PinnedModelProtected.code().into()),
+                ("method", "POST".into()),
+                ("path", "/gate/v1/leases".into()),
+                ("client", client_label.into()),
+                ("client_source", client_source.as_str().into()),
+                ("lane", lane.label().into()),
+                ("class", meta.class.as_str().into()),
+            ],
+        );
+        return respond::refusal(Refusal::PinnedModelProtected);
+    }
     let mut turn = gate
         .live
         .as_ref()

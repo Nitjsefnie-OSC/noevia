@@ -42,10 +42,13 @@ pub enum Class {
     Stop { conv_id: String },
     /// Ends `model`'s process: `POST /models/unload`, or `DELETE /models?model=` (`delete`).
     /// `force` asks to end it even while it is in use (admin only).
+    /// `allow_pinned_unload` is the explicit break-glass opt-in (`"allow_pinned_unload": true`)
+    /// required to unload the configured pinned brain model (`INFERENCE_GATE_PINNED_MODEL`).
     Unload {
         model: String,
         force: bool,
         delete: bool,
+        allow_pinned_unload: bool,
     },
     /// The router re-reads its presets (`GET /models?reload=...` or `/v1/models?reload=...`).
     Reload,
@@ -62,6 +65,8 @@ struct BodyFields<'a> {
     model: Option<&'a RawValue>,
     #[serde(borrow, default, deserialize_with = "present")]
     force: Option<&'a RawValue>,
+    #[serde(borrow, default, deserialize_with = "present")]
+    allow_pinned_unload: Option<&'a RawValue>,
 }
 
 /// A field that is present, even as `null`, is `Some` (a `null` model is refused, not ignored).
@@ -142,6 +147,7 @@ pub fn classify(method: &str, path: &str, query: Option<&str>, body: Option<&[u8
                 model: model.to_owned(),
                 force: matches!(param("force"), Some("true" | "1")),
                 delete: true,
+                allow_pinned_unload: false,
             },
             _ => Class::Invalid(Refusal::InvalidModel),
         },
@@ -207,10 +213,18 @@ fn classify_body(path: &str, body: &[u8], autoload: bool) -> Class {
                     Err(_) => return Class::Invalid(Refusal::InvalidJson),
                 },
             };
+            let allow_pinned_unload = match fields.allow_pinned_unload {
+                None => false,
+                Some(raw) => match serde_json::from_str::<bool>(raw.get()) {
+                    Ok(allow) => allow,
+                    Err(_) => return Class::Invalid(Refusal::InvalidJson),
+                },
+            };
             Class::Unload {
                 model,
                 force,
                 delete: false,
+                allow_pinned_unload,
             }
         }
         "/models" => {

@@ -63,6 +63,9 @@ pub enum Refusal {
     TokenRequired,
     /// Automated or background caller cannot trigger a GPU model load when no GPU model is loaded.
     AutomatedLoadDenied,
+    /// Opt-in pinned brain protection (`INFERENCE_GATE_PINNED_MODEL`) refused a switch to another
+    /// chat model or an unload of the pinned brain without break-glass approval.
+    PinnedModelProtected,
 }
 
 impl Refusal {
@@ -94,6 +97,7 @@ impl Refusal {
             Self::PathNotAllowed => "path_not_allowed",
             Self::TokenRequired => "token_required",
             Self::AutomatedLoadDenied => "automated_load_denied",
+            Self::PinnedModelProtected => "pinned_model_protected",
         }
     }
 
@@ -120,7 +124,7 @@ impl Refusal {
             Self::BodyTimeout => 408,
             Self::AdminRequired | Self::PathNotAllowed => 403,
             Self::TokenRequired => 401,
-            Self::AutomatedLoadDenied => 409,
+            Self::AutomatedLoadDenied | Self::PinnedModelProtected => 409,
         }
     }
 
@@ -169,6 +173,7 @@ impl Refusal {
             Self::PathNotAllowed => "This endpoint is not exposed through the inference gate.",
             Self::TokenRequired => "A valid inference lane token is required.",
             Self::AutomatedLoadDenied => "Automated callers cannot load or switch GPU models when no GPU model is resident.",
+            Self::PinnedModelProtected => "The pinned brain model is protected from model switches and unloads.",
         }
     }
 }
@@ -625,6 +630,35 @@ impl Scheduler {
 
     pub fn config(&self) -> &Config {
         &self.cfg
+    }
+
+    /// The configured opt-in pinned brain model (`INFERENCE_GATE_PINNED_MODEL`), if any.
+    pub fn pinned_model(&self) -> Option<&str> {
+        self.cfg.pinned_model.as_deref()
+    }
+
+    /// Whether `model` (resolving router aliases) is the configured pinned brain model.
+    pub fn is_pinned_model(&self, model: &str) -> bool {
+        self.cfg
+            .pinned_model
+            .as_deref()
+            .is_some_and(|p| self.canon(p) == self.canon(model))
+    }
+
+    /// True when `pinned_model` is enabled and `model` names a DIFFERENT non-exempt model
+    /// (neither the pinned brain nor an exempt model via `GATE_EXEMPT_MODELS` / router
+    /// `--embedding`/`--rerank`). Non-exempt `INFERENCE_GATE_NON_CHAT_MODELS` are intentionally
+    /// NOT bypassed here because on a `--models-max 1` router they still consume the chat slot
+    /// and would cause `llama-server` LRU eviction of the pinned brain.
+    pub fn blocks_model_for_pinned(&self, model: &str) -> bool {
+        let Some(pinned) = self.cfg.pinned_model.as_deref() else {
+            return false;
+        };
+        let id = self.canon(model);
+        if self.canon(pinned) == id || self.exempt(&id) {
+            return false;
+        }
+        true
     }
 
     /// The id the router resolves `name` to (an alias names its model); `name` itself when the
@@ -1276,6 +1310,9 @@ impl Scheduler {
             held.active += 1;
             held.last = now;
             return self.admit_request(now, model, Some(key), class, ticket, false);
+        }
+        if self.blocks_model_for_pinned(model) {
+            return self.refuse(Refusal::PinnedModelProtected);
         }
         if self.router_down() {
             return self.refuse(Refusal::EngineUnavailable);
@@ -2187,6 +2224,24 @@ impl Scheduler {
         force: bool,
         hold_key: Option<HoldKey>,
     ) -> Result<(), Refusal> {
+        self.admin_unload_with_break_glass(now, model, force, hold_key, false)
+    }
+
+    /// Like [`Scheduler::admin_unload_by`], with explicit `allow_pinned` break-glass control for
+    /// unloading the configured pinned brain model (`INFERENCE_GATE_PINNED_MODEL`).
+    pub fn admin_unload_with_break_glass(
+        &mut self,
+        now: u64,
+        model: &str,
+        force: bool,
+        hold_key: Option<HoldKey>,
+        allow_pinned: bool,
+    ) -> Result<(), Refusal> {
+        if !allow_pinned && self.is_pinned_model(model) {
+            self.counters.unloads_refused += 1;
+            self.reject_count(Refusal::PinnedModelProtected);
+            return Err(Refusal::PinnedModelProtected);
+        }
         // The hold the request names counts only while it is the one held now.
         let by_hold = self.is_holder(hold_key);
         if self.hold.is_some() {
@@ -2623,6 +2678,14 @@ impl Scheduler {
             None => self.grant_group(now, index),
             Some(holder) if holder == front => self.grant_group(now, index),
             Some(holder) => {
+                if self.is_pinned_model(&holder) {
+                    if let Some(group) = self.queue.get(index).cloned() {
+                        for key in group.waiters {
+                            self.reject(now, key, Refusal::PinnedModelProtected);
+                        }
+                    }
+                    return;
+                }
                 if self.active(&holder)
                     || self.in_grace(&holder, now)
                     || now < self.switch_backoff_until
@@ -3140,5 +3203,91 @@ mod arrive_lease_check_tests {
             s.arrive_lease_no_load(70_040, "nemo", None, a_meta),
             Arrival::Admitted(Admission::Lease(_))
         ));
+    }
+
+    #[test]
+    fn pinned_model_blocks_other_chat_models_and_protects_unload_without_break_glass() {
+        assert_eq!(Refusal::PinnedModelProtected.http_status(), 409);
+        assert_eq!(
+            Refusal::PinnedModelProtected.code(),
+            "pinned_model_protected"
+        );
+        assert!(!Refusal::PinnedModelProtected.retryable());
+
+        let cfg = Config {
+            pinned_model: Some("brain".into()),
+            exempt: ["embed-side".into()].into_iter().collect(),
+            not_chat: ["non-chat-only".into()].into_iter().collect(),
+            ..Config::default()
+        };
+        let mut s = Scheduler::new(cfg);
+        s.observe(listing(&[
+            ("brain", crate::RowStatus::Loaded),
+            ("other", crate::RowStatus::Unloaded),
+            ("embed-side", crate::RowStatus::Loaded),
+            ("non-chat-only", crate::RowStatus::Unloaded),
+        ]));
+
+        // Requests and leases for another chat model are refused before queueing or emitting Action::Unload.
+        assert_eq!(
+            s.arrive(10, "other", WaitKind::Request, None, 1000),
+            Arrival::Refused(Refusal::PinnedModelProtected)
+        );
+        assert_eq!(
+            s.arrive(11, "other", WaitKind::Lease, None, 1000),
+            Arrival::Refused(Refusal::PinnedModelProtected)
+        );
+        // Non-exempt `not_chat` models are ALSO refused so they cannot slip past `--models-max 1`
+        // and LRU-evict the pinned brain or fail lease residency checks.
+        assert_eq!(
+            s.arrive(12, "non-chat-only", WaitKind::Request, None, 1000),
+            Arrival::Refused(Refusal::PinnedModelProtected)
+        );
+        assert_eq!(
+            s.arrive(13, "non-chat-only", WaitKind::Lease, None, 1000),
+            Arrival::Refused(Refusal::PinnedModelProtected)
+        );
+        assert!(s.poll(14).is_empty());
+
+        // Requests for the pinned brain succeed unimpeded.
+        let Arrival::Admitted(Admission::Request(t)) =
+            s.arrive(15, "brain", WaitKind::Request, None, 1000)
+        else {
+            panic!("pinned model request must admit");
+        };
+        s.finish(20, &t);
+
+        // Truly exempt models pass cleanly (requests AND leases) without evicting the pinned brain.
+        let Arrival::Admitted(Admission::Request(et)) =
+            s.arrive(25, "embed-side", WaitKind::Request, None, 1000)
+        else {
+            panic!("exempt model request must admit");
+        };
+        s.finish(26, &et);
+        let Arrival::Admitted(Admission::Lease(el)) =
+            s.arrive(27, "embed-side", WaitKind::Lease, None, 1000)
+        else {
+            panic!("exempt model lease must admit");
+        };
+        let Arrival::Admitted(Admission::Request(elt)) =
+            s.arrive(28, "embed-side", WaitKind::Request, Some(el), 1000)
+        else {
+            panic!("exempt model leased request must admit without lease_unknown");
+        };
+        s.finish(29, &elt);
+        s.release_lease(el);
+        assert_eq!(s.holder(), Some("brain"));
+        assert!(s.poll(29).is_empty());
+
+        // Admin unload without break-glass is refused even with force=true.
+        assert_eq!(
+            s.admin_unload(30, "brain", true),
+            Err(Refusal::PinnedModelProtected)
+        );
+        // Break-glass unload is permitted.
+        assert_eq!(
+            s.admin_unload_with_break_glass(31, "brain", true, None, true),
+            Ok(())
+        );
     }
 }

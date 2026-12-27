@@ -11,6 +11,11 @@ pub struct Config {
     /// Models a request for "the loaded chat model" never stands for
     /// ([`crate::Scheduler::arrive_following`]), besides the exempt ones. Nothing else changes for them.
     pub not_chat: BTreeSet<String>,
+    /// Opt-in pinned brain model (`INFERENCE_GATE_PINNED_MODEL`, default `None` = off). When set,
+    /// chat requests or leases targeting a different chat model are refused with
+    /// [`crate::Refusal::PinnedModelProtected`] before admission can unload the pinned model, and
+    /// admin unloads of the pinned model require explicit break-glass approval.
+    pub pinned_model: Option<String>,
     /// Most requests and lease requests waiting at once; more are refused (`inference_queue_full`).
     pub max_waiters: usize,
     /// Most live leases at once; more are refused (`inference_queue_full`).
@@ -65,6 +70,7 @@ impl Default for Config {
         Self {
             exempt: BTreeSet::new(),
             not_chat: BTreeSet::new(),
+            pinned_model: None,
             max_waiters: 64,
             max_leases: 64,
             max_wait_ms: 600_000,
@@ -125,6 +131,11 @@ impl Config {
         for model in self.exempt.iter().chain(&self.not_chat) {
             if !valid_model_id(model) {
                 return Err(ConfigError("a listed model id is not valid".into()));
+            }
+        }
+        if let Some(ref pinned) = self.pinned_model {
+            if !valid_model_id(pinned) {
+                return Err(ConfigError("pinned model id is not valid".into()));
             }
         }
         Ok(())

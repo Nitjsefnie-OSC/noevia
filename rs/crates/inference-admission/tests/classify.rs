@@ -312,7 +312,8 @@ fn unloads_deletes_and_reloads_are_recognised() {
         Class::Unload {
             model: "route-code".into(),
             force: false,
-            delete: false
+            delete: false,
+            allow_pinned_unload: false,
         }
     );
     assert_eq!(
@@ -325,15 +326,40 @@ fn unloads_deletes_and_reloads_are_recognised() {
         Class::Unload {
             model: "route-code".into(),
             force: true,
-            delete: false
+            delete: false,
+            allow_pinned_unload: false,
         }
+    );
+    assert_eq!(
+        classify(
+            "POST",
+            "/models/unload",
+            None,
+            Some(br#"{"model":"route-code","allow_pinned_unload":true}"#)
+        ),
+        Class::Unload {
+            model: "route-code".into(),
+            force: false,
+            delete: false,
+            allow_pinned_unload: true,
+        }
+    );
+    assert_eq!(
+        classify(
+            "POST",
+            "/models/unload",
+            None,
+            Some(br#"{"model":"route-code","allow_pinned_unload":"yes"}"#)
+        ),
+        Class::Invalid(Refusal::InvalidJson)
     );
     assert_eq!(
         classify("DELETE", "/models", Some("model=route-code"), None),
         Class::Unload {
             model: "route-code".into(),
             force: false,
-            delete: true
+            delete: true,
+            allow_pinned_unload: false,
         }
     );
     assert_eq!(
