@@ -269,15 +269,19 @@ impl Gate {
         self
     }
 
-    /// The class, class-secret and ticket headers for `lane`, shared by web interactive chat
-    /// leases (`queue_headers`) and inbound gateway calls (`chat_completions`) so both follow the
-    /// exact same gate header contract. Each lane carries only its own secret.
+    /// The class, client-label, class-secret and ticket headers for `lane`, shared by web
+    /// interactive chat leases (`queue_headers`), user-lane local callers (`user_lane_headers`),
+    /// and inbound gateway calls (`chat_completions`) so every caller follows the exact same gate
+    /// header contract. Each lane carries only its own secret.
     fn lane_headers(
         &self,
         lane: crate::inference_queue::Lane,
         ticket: &str,
     ) -> Vec<(&'static str, HeaderValue)> {
-        let mut out = vec![("x-noevia-class", HeaderValue::from_static(lane.as_str()))];
+        let mut out = vec![
+            ("x-noevia-class", HeaderValue::from_static(lane.as_str())),
+            (CLIENT_HEADER, HeaderValue::from_static("front")),
+        ];
         let secret = match lane {
             crate::inference_queue::Lane::User => self.user_token.as_deref(),
             crate::inference_queue::Lane::Agent => self.agent_token.as_deref(),
@@ -306,8 +310,7 @@ impl Gate {
         let mut req = self
             .client
             .post(format!("{}/v1/chat/completions", self.base))
-            .header(CONTENT_TYPE, "application/json")
-            .header(CLIENT_HEADER, "front");
+            .header(CONTENT_TYPE, "application/json");
         for (name, value) in self.lane_headers(lane, ticket) {
             req = req.header(name, value);
         }
@@ -371,7 +374,6 @@ impl Gate {
         let mut request = self
             .client
             .get(format!("{}/gate/v1/events", self.base))
-            .header(CLIENT_HEADER, "front")
             .header(reqwest::header::ACCEPT, "text/event-stream");
         for (name, value) in self.user_lane_headers(ticket) {
             request = request.header(name, value);
@@ -686,12 +688,15 @@ impl Gate {
     /// address (404 without a refusal), so the work runs without a lease. Dropping this future leaves the queue (the
     /// stream is closed), which is how a client that goes away starts no switch.
     pub async fn lease(self: &Arc<Self>, model: &str) -> Result<Option<Lease>, LeaseRefusal> {
+        let queue_headers = self.queue_headers();
         let mut asking = self
             .client
             .post(format!("{}/gate/v1/leases", self.base))
-            .header(CONTENT_TYPE, "application/json")
-            .header(CLIENT_HEADER, "front");
-        for (name, value) in self.queue_headers() {
+            .header(CONTENT_TYPE, "application/json");
+        if !queue_headers.iter().any(|(name, _)| *name == CLIENT_HEADER) {
+            asking = asking.header(CLIENT_HEADER, "front");
+        }
+        for (name, value) in queue_headers {
             asking = asking.header(name, value);
         }
         let mut res = asking
@@ -3068,5 +3073,47 @@ newline",
             message: "busy".into(),
         };
         assert!(busy_409.busy());
+    }
+
+    #[tokio::test]
+    async fn lane_headers_and_gate_requests_emit_single_x_noevia_client_front() {
+        let (base, seen) = fake_gate(200).await;
+        let gate = Arc::new(Gate::new(&base, None).unwrap().with_lane_tokens(
+            Some("synthetic-user-secret"),
+            Some("synthetic-agent-secret"),
+        ));
+
+        let user_hdrs = gate.user_lane_headers("t-user");
+        let client_hdrs: Vec<_> = user_hdrs
+            .iter()
+            .filter(|(k, _)| *k == CLIENT_HEADER)
+            .map(|(_, v)| v.to_str().unwrap())
+            .collect();
+        assert_eq!(client_hdrs, vec!["front"]);
+
+        let queued = Queued {
+            lane: Lane::User,
+            ticket: "t-lease".into(),
+        };
+        let _ = QUEUED.scope(queued, gate.lease("model-a")).await;
+        let _ = gate.lease("model-a").await;
+        let _ = gate
+            .chat_completions(b"{}".to_vec(), Lane::User, "t-chat")
+            .await;
+
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 3);
+        for req in seen.iter() {
+            let values: Vec<_> = req
+                .iter()
+                .filter(|(k, _)| k == CLIENT_HEADER)
+                .map(|(_, v)| v.as_str())
+                .collect();
+            assert_eq!(
+                values,
+                vec!["front"],
+                "expected exactly one x-noevia-client header, got {req:?}"
+            );
+        }
     }
 }

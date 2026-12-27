@@ -300,6 +300,14 @@ mod tests {
         assert!(local
             .iter()
             .any(|(k, v)| *k == "x-noevia-class-token" && v == "synthetic-classifier-user-tok"));
+        assert_eq!(
+            local
+                .iter()
+                .filter(|(k, _)| *k == "x-noevia-client")
+                .map(|(_, v)| v.to_str().unwrap())
+                .collect::<Vec<_>>(),
+            vec!["front"]
+        );
 
         assert!(local_gate_user_headers(
             Some(&gate),

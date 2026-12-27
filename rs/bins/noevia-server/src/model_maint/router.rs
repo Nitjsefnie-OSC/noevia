@@ -39,6 +39,8 @@ pub struct Fault;
 const ADMIN_HEADER: &str = "x-noevia-gate-admin";
 const CLASS_HEADER: &str = "x-noevia-class";
 const CLASS_TOKEN_HEADER: &str = "x-noevia-class-token";
+const CLIENT_HEADER: &str = "x-noevia-client";
+const CLIENT_LABEL: &str = "model-maint";
 
 fn credential(token: Option<&str>) -> Option<Zeroizing<String>> {
     token
@@ -140,15 +142,18 @@ impl Router {
     }
 
     fn lane_headers(&self) -> Vec<(HeaderName, HeaderValue)> {
-        sensitive_header(self.gate_lane.as_ref()).map_or_else(Vec::new, |token| {
-            vec![
-                (
-                    HeaderName::from_static(CLASS_HEADER),
-                    HeaderValue::from_static("background"),
-                ),
-                (HeaderName::from_static(CLASS_TOKEN_HEADER), token),
-            ]
-        })
+        let mut out = vec![(
+            HeaderName::from_static(CLIENT_HEADER),
+            HeaderValue::from_static(CLIENT_LABEL),
+        )];
+        if let Some(token) = sensitive_header(self.gate_lane.as_ref()) {
+            out.push((
+                HeaderName::from_static(CLASS_HEADER),
+                HeaderValue::from_static("background"),
+            ));
+            out.push((HeaderName::from_static(CLASS_TOKEN_HEADER), token));
+        }
+        out
     }
 
     pub fn base(&self) -> &str {
@@ -157,7 +162,10 @@ impl Router {
 
     /// SSE stream request to `${base}/models/sse` (download tracker, no redirects/proxy).
     pub(crate) fn sse_request(&self) -> crate::egress::RequestBuilder {
-        let mut request = self.client.get(format!("{}/models/sse", self.base));
+        let mut request = self
+            .client
+            .get(format!("{}/models/sse", self.base))
+            .header(CLIENT_HEADER, CLIENT_LABEL);
         if let Some(authorization) = &self.authorization {
             request = request.header(AUTHORIZATION, authorization.clone());
         }
@@ -179,6 +187,12 @@ impl Router {
             .post(format!("{}/v1/chat/completions", self.base))
             .header(CONTENT_TYPE, "application/json")
             .body(body.to_string());
+        if !lease_headers
+            .iter()
+            .any(|(name, _)| name.eq_ignore_ascii_case(CLIENT_HEADER))
+        {
+            request = request.header(CLIENT_HEADER, CLIENT_LABEL);
+        }
         if let Some(authorization) = &self.authorization {
             request = request.header(AUTHORIZATION, authorization.clone());
         }
@@ -352,6 +366,10 @@ impl Router {
     ) -> Result<RawReply, Fault> {
         let mut headers = HeaderMap::new();
         headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+        headers.insert(
+            HeaderName::from_static(CLIENT_HEADER),
+            HeaderValue::from_static(CLIENT_LABEL),
+        );
         if let Some(a) = &self.authorization {
             headers.insert(AUTHORIZATION, a.clone());
         }
@@ -377,7 +395,9 @@ impl Router {
                     ("POST", "/models/load" | "/models/unload" | "/tokenize")
                 ))
         {
-            headers.extend(self.lane_headers());
+            for (name, value) in self.lane_headers() {
+                headers.insert(name, value);
+            }
         }
         for (name, value) in extra {
             if name == ADMIN_HEADER && !forced_unload {
@@ -438,6 +458,10 @@ impl Router {
     ) -> Result<reqwest::Response, Fault> {
         let mut headers = HeaderMap::new();
         headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+        headers.insert(
+            HeaderName::from_static(CLIENT_HEADER),
+            HeaderValue::from_static(CLIENT_LABEL),
+        );
         if let Some(a) = &self.authorization {
             headers.insert(AUTHORIZATION, a.clone());
         }
@@ -447,7 +471,9 @@ impl Router {
         if path != "/v1/chat/completions" {
             return Err(Fault);
         }
-        headers.extend(self.lane_headers());
+        for (name, value) in self.lane_headers() {
+            headers.insert(name, value);
+        }
         self.client
             .post(format!("{}{path}", self.base))
             .headers(headers)
@@ -535,6 +561,7 @@ mod tests {
                 Some("synthetic-user"),
             );
             let lane: HeaderMap = router.lane_headers().into_iter().collect();
+            assert_eq!(lane[CLIENT_HEADER], CLIENT_LABEL);
             assert_eq!(lane[CLASS_HEADER], "background");
             assert_eq!(lane[CLASS_TOKEN_HEADER], expected);
             assert!(lane[CLASS_TOKEN_HEADER].is_sensitive());
@@ -600,6 +627,12 @@ mod tests {
                         .ok
                 );
                 let headers = rx.try_recv().unwrap();
+                let client_vals: Vec<_> = headers
+                    .get_all(CLIENT_HEADER)
+                    .iter()
+                    .filter_map(|v| v.to_str().ok())
+                    .collect();
+                assert_eq!(client_vals, vec![CLIENT_LABEL], "{path}");
                 assert_eq!(
                     headers.get(ADMIN_HEADER).and_then(|v| v.to_str().ok()),
                     want_admin,
@@ -629,6 +662,12 @@ mod tests {
                 .is_success());
             for _ in 0..2 {
                 let headers = rx.try_recv().unwrap();
+                let client_vals: Vec<_> = headers
+                    .get_all(CLIENT_HEADER)
+                    .iter()
+                    .filter_map(|v| v.to_str().ok())
+                    .collect();
+                assert_eq!(client_vals, vec![CLIENT_LABEL]);
                 assert_eq!(
                     headers
                         .get(CLASS_TOKEN_HEADER)
@@ -642,6 +681,27 @@ mod tests {
                 assert!(!headers.contains_key(ADMIN_HEADER));
             }
         }
+        // SSE and image probe requests also carry a single x-noevia-client header.
+        let sse_req = configured.sse_request().build().unwrap();
+        assert_eq!(
+            sse_req
+                .headers()
+                .get_all(CLIENT_HEADER)
+                .iter()
+                .filter_map(|v| v.to_str().ok())
+                .collect::<Vec<_>>(),
+            vec![CLIENT_LABEL]
+        );
+        let probe_req = configured.image_probe_request(&body, &[]).build().unwrap();
+        assert_eq!(
+            probe_req
+                .headers()
+                .get_all(CLIENT_HEADER)
+                .iter()
+                .filter_map(|v| v.to_str().ok())
+                .collect::<Vec<_>>(),
+            vec![CLIENT_LABEL]
+        );
         // Even a credential-bearing delete stops at the first response.
         let redirect = configured
             .request(

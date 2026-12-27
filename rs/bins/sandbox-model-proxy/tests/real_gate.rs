@@ -333,3 +333,68 @@ fn duplicate_valid_gate_identity_headers_are_rejected() {
         &dup_sig
     ));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn gate_calls_send_x_noevia_client_sandbox_proxy() {
+    use std::sync::{Arc, Mutex};
+
+    let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let seen_srv = Arc::clone(&seen);
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let mut buf = [0u8; 4096];
+            let n = socket.read(&mut buf).await.unwrap_or(0);
+            let req = String::from_utf8_lossy(buf.get(..n).unwrap_or_default()).into_owned();
+            seen_srv.lock().unwrap().push(req.clone());
+            let (status, body) = if req.starts_with("GET /gate/v1/health ") {
+                ("200 OK", r#"{"ok":true,"router_up":true}"#)
+            } else if req.to_ascii_lowercase().contains(&format!(
+                "{}: {AGENT}",
+                sandbox_model_proxy::GATE_TOKEN_HEADER
+            )) {
+                ("200 OK", r#"{"userActive":false}"#)
+            } else if req
+                .to_ascii_lowercase()
+                .contains(sandbox_model_proxy::GATE_TOKEN_HEADER)
+            {
+                ("403 Forbidden", r#"{"error":{"code":"forbidden"}}"#)
+            } else {
+                ("401 Unauthorized", r#"{"error":{"code":"token_required"}}"#)
+            };
+            let answer = format!(
+                "HTTP/1.1 {status}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = socket.write_all(answer.as_bytes()).await;
+        }
+    });
+
+    assert_eq!(verify_gate(&config(addr, AGENT)).await, Ok(()));
+    let requests = seen.lock().unwrap().clone();
+    assert_eq!(
+        requests.len(),
+        4,
+        "expected health + user-active + 2 probes"
+    );
+    for req in &requests {
+        let client_lines: Vec<String> = req
+            .lines()
+            .filter(|l| {
+                l.to_ascii_lowercase()
+                    .starts_with(&format!("{}:", sandbox_model_proxy::GATE_CLIENT_HEADER))
+            })
+            .map(str::to_ascii_lowercase)
+            .collect();
+        assert_eq!(
+            client_lines,
+            vec![format!(
+                "{}: {}",
+                sandbox_model_proxy::GATE_CLIENT_HEADER,
+                sandbox_model_proxy::GATE_CLIENT_LABEL
+            )],
+            "expected exactly one x-noevia-client header in {req}"
+        );
+    }
+}

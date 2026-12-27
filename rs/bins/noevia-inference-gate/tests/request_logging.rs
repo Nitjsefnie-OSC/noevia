@@ -894,8 +894,107 @@ async fn a_refused_request_is_logged() {
     assert_eq!(refused.headers()["x-noevia-gate-refusal"], "engine_busy");
     let line = wait_for_event(&logs, "gate.refused", |e| e["client"] == "code-task").await;
     assert_eq!(line["code"], "engine_busy");
+    assert_eq!(line["method"], "POST");
+    assert_eq!(line["path"], "/v1/chat/completions");
+    assert_eq!(line["client_source"], "header");
+    assert_eq!(line["lane"], "none");
     assert!(line.get("model").is_none(), "{line}");
     long.await.unwrap();
     assert_eq!(events(&logs, "gate.refused").len(), 1);
     assert_no_secrets_or_prompt(&logs, &[]);
+}
+
+/// D26a: `403 path_not_allowed` and `401 token_required` emit structured `gate.refused` with
+/// code, method, sanitized bounded path (query strings stripped), client, client_source, and
+/// lane — never leaking query secrets, auth tokens, headers, or request bodies.
+#[tokio::test]
+async fn blocked_path_and_unauthenticated_refusals_emit_structured_gate_refused() {
+    let router = FakeRouter::start(&[(MODEL, St::Loaded, false)], FakeConfig::default()).await;
+    let mut cfg = test_config(router.url());
+    cfg.user_token = Some(USER_SECRET.into());
+    cfg.agent_token = Some(AGENT_SECRET.into());
+    cfg.hermes_agent_token = Some("synthetic-hermes-secret".into());
+    cfg.require_token = true;
+    let logs: Logs = Arc::default();
+    let sink = Arc::clone(&logs);
+    cfg.log_sink = Some(Arc::new(move |ev| sink.lock().unwrap().push(ev.clone())));
+    let gate = Arc::new(start_gate(cfg).await);
+
+    let query_secret = "QUERY_SECRET_SENTINEL_7c9a";
+
+    // 1. Blocked path with valid X-Noevia-Client + agent token + secret query string
+    let blocked = client()
+        .get(gate.url(&format!("/slots?token={query_secret}&debug=1")))
+        .header("x-noevia-client", "slot-probe")
+        .header("x-noevia-class-token", AGENT_SECRET)
+        .header("x-custom-secret", OTHER_HEADER_SENTINEL)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(blocked.status().as_u16(), 403);
+    assert_eq!(
+        blocked.headers()["x-noevia-gate-refusal"],
+        "path_not_allowed"
+    );
+
+    let ev1 = wait_for_event(&logs, "gate.refused", |e| {
+        e["code"] == "path_not_allowed" && e["client"] == "slot-probe"
+    })
+    .await;
+    assert_eq!(ev1["method"], "GET");
+    assert_eq!(ev1["path"], "/slots");
+    assert_eq!(ev1["client"], "slot-probe");
+    assert_eq!(ev1["client_source"], "header");
+    assert_eq!(ev1["lane"], "agent");
+
+    // 2. Overlong blocked path without X-Noevia-Client (falls back to relay/default) & capped <= 128
+    let long_path = format!("/blocked/{}?secret={query_secret}", "x".repeat(200));
+    let blocked_long = client()
+        .post(gate.url(&long_path))
+        .header("content-type", "application/json")
+        .body(chat_body_with_prompt(MODEL, 1, 10, PROMPT_SENTINEL))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(blocked_long.status().as_u16(), 403);
+    let ev2 = wait_for_event(&logs, "gate.refused", |e| {
+        e["code"] == "path_not_allowed" && e["client"] == "relay"
+    })
+    .await;
+    assert_eq!(ev2["method"], "POST");
+    let logged_path = ev2["path"].as_str().unwrap();
+    assert_eq!(logged_path.len(), 128);
+    assert!(logged_path.starts_with("/blocked/xxxx"));
+    assert_eq!(ev2["client_source"], "default");
+    assert_eq!(ev2["lane"], "none");
+
+    // 3. Unauthenticated POST /v1/chat/completions in require_token mode -> 401 token_required
+    let unauth = client()
+        .post(gate.url("/v1/chat/completions"))
+        .header("content-type", "application/json")
+        .header("x-noevia-client", "anon-caller")
+        .header("x-noevia-class-token", "WRONG_SECRET_SENTINEL_1122")
+        .body(chat_body_with_prompt(MODEL, 1, 10, PROMPT_SENTINEL))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unauth.status().as_u16(), 401);
+    assert_eq!(unauth.headers()["x-noevia-gate-refusal"], "token_required");
+    let ev3 = wait_for_event(&logs, "gate.refused", |e| {
+        e["code"] == "token_required" && e["client"] == "anon-caller"
+    })
+    .await;
+    assert_eq!(ev3["method"], "POST");
+    assert_eq!(ev3["path"], "/v1/chat/completions");
+    assert_eq!(ev3["client_source"], "header");
+    assert_eq!(ev3["lane"], "none");
+
+    assert_no_secrets_or_prompt(
+        &logs,
+        &[
+            query_secret,
+            "WRONG_SECRET_SENTINEL_1122",
+            "synthetic-hermes-secret",
+        ],
+    );
 }

@@ -564,3 +564,26 @@ test('an invalid configured maintenance lane refuses dispatch even with a valid 
   await assert.rejects(manager.unload('synthetic'), { message: 'Invalid inference gate credential configuration' });
   assert.equal(dispatched, 0);
 });
+
+test('llamacpp manager attaches X-Noevia-Client: model-mgr on gate requests and respects caller override', async () => {
+  const seen = [];
+  const manager = createModelManager({
+    kind: 'llamacpp',
+    baseUrl: 'http://synthetic-router',
+    gateAgentToken: 'synthetic-agent-0001',
+    fetchJson: async (url, options) => {
+      seen.push({ url, headers: options.headers });
+      return { ok: true, status: 200, body: { data: [] } };
+    },
+  });
+  await manager.request('/models');
+  await manager.request('/models/load', { method: 'POST', body: JSON.stringify({ model: 'alpha' }) });
+  await manager.request('/models', { headers: { 'x-noevia-client': 'custom-mgr' } });
+
+  assert.equal(seen.length, 3);
+  assert.equal(seen[0].headers['X-Noevia-Client'], 'model-mgr');
+  assert.equal(seen[1].headers['X-Noevia-Client'], 'model-mgr');
+  assert.equal(seen[1].headers['X-Noevia-Class'], 'background');
+  assert.equal(seen[2].headers['x-noevia-client'], 'custom-mgr');
+  assert.equal(seen[2].headers['X-Noevia-Client'], undefined);
+});

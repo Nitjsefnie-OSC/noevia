@@ -26,6 +26,7 @@ use tokio::sync::mpsc;
 const MODEL: &str = "route-code";
 const USER_SECRET: &str = "synthetic-user-secret";
 const AGENT_SECRET: &str = "synthetic-agent-secret";
+const HERMES_SECRET: &str = "synthetic-hermes-secret";
 
 type SseBoxBody = http_body_util::combinators::BoxBody<Bytes, std::io::Error>;
 
@@ -360,6 +361,7 @@ async fn setup_gate(
     cfg.policy.slots = 1;
     cfg.user_token = Some(USER_SECRET.into());
     cfg.agent_token = Some(AGENT_SECRET.into());
+    cfg.hermes_agent_token = Some(HERMES_SECRET.into());
     cfg.admin_token = Some(ADMIN.into());
     cfg.user_queued_decode_budget_secs = budget_secs;
     cfg.user_queued_decode_budget_tokens = budget_tokens;
@@ -923,4 +925,204 @@ async fn content_length_sse_response_is_chunked_and_preempts_cleanly() {
     })
     .await
     .expect("upstream agent stream should be dropped immediately");
+}
+
+/// D10: `Lane::HermesAgent` (Novie) is NEVER soft-preempted when
+/// `INFERENCE_GATE_USER_QUEUED_DECODE_BUDGET_SECS > 0` and a user request queues.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn hermes_agent_stream_is_never_preempted_when_user_queues() {
+    let router = ScriptRouter::start(Script::Content {
+        chunks: 16,
+        interval: Duration::from_millis(80),
+    })
+    .await;
+    let (gate, logs) = setup_gate(router.url(), 1, 2, 0).await;
+    let gate = Arc::new(gate);
+
+    let hermes_gate = Arc::clone(&gate);
+    let hermes = tokio::spawn(async move {
+        client()
+            .post(hermes_gate.url("/v1/chat/completions"))
+            .header("content-type", "application/json")
+            .header("x-noevia-class", "agent")
+            .header("x-noevia-class-token", HERMES_SECRET)
+            .header("x-noevia-client", "novie-hermes")
+            .body(req_body("HERMES"))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap()
+    });
+
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    let user_start = Instant::now();
+    let user_text = client()
+        .post(gate.url("/v1/chat/completions"))
+        .header("content-type", "application/json")
+        .header("x-noevia-class", "user")
+        .header("x-noevia-class-token", USER_SECRET)
+        .body(req_body("USER"))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    let user_wait = user_start.elapsed();
+
+    let hermes_text = hermes.await.unwrap();
+    assert_eq!(count_content_chunks(&hermes_text), 16, "{hermes_text}");
+    assert!(hermes_text.contains("\"finish_reason\":\"stop\""));
+    assert!(!hermes_text.contains("\"finish_reason\":\"length\""));
+    assert!(user_text.contains("user-ok"));
+    assert!(
+        user_wait >= Duration::from_millis(900),
+        "user must wait for HermesAgent reply to finish without preemption, waited {user_wait:?}"
+    );
+    let done = wait_for_done(&logs, "agent").await;
+    assert_eq!(done["client"], "novie-hermes");
+    assert_eq!(done["client_gone"], false);
+    assert!(done.get("yielded_for_user").is_none());
+}
+
+/// D10: A `Lane::HermesAgent`-leased stream without repeated class/token headers is also never
+/// soft-preempted when a user queues.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn hermes_agent_leased_stream_without_token_header_is_never_preempted() {
+    let router = ScriptRouter::start(Script::Content {
+        chunks: 14,
+        interval: Duration::from_millis(80),
+    })
+    .await;
+    let (gate, logs) = setup_gate(router.url(), 1, 1, 0).await;
+    let gate = Arc::new(gate);
+
+    let lease_resp = client()
+        .post(gate.url("/gate/v1/leases"))
+        .header("content-type", "application/json")
+        .header("x-noevia-class", "agent")
+        .header("x-noevia-class-token", HERMES_SECRET)
+        .header("x-noevia-ticket", "t-hermes-lease")
+        .body(
+            serde_json::json!({ "model": MODEL, "holder": "novie", "max_wait_ms": 5000 })
+                .to_string(),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(lease_resp.status().as_u16(), 200);
+    let lease_sse = lease_resp.text().await.unwrap();
+    let lease_token = lease_sse
+        .lines()
+        .find_map(|l| l.strip_prefix("data: "))
+        .and_then(|d| serde_json::from_str::<serde_json::Value>(d).ok())
+        .and_then(|v| v["lease"].as_str().map(str::to_owned))
+        .unwrap();
+
+    let leased_gate = Arc::clone(&gate);
+    let leased = tokio::spawn(async move {
+        client()
+            .post(leased_gate.url("/v1/chat/completions"))
+            .header("content-type", "application/json")
+            .header("x-noevia-lease", &lease_token)
+            .header("x-noevia-ticket", "t-hermes-lease")
+            .body(req_body("HERMES"))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap()
+    });
+
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    let user_text = client()
+        .post(gate.url("/v1/chat/completions"))
+        .header("content-type", "application/json")
+        .header("x-noevia-class", "user")
+        .header("x-noevia-class-token", USER_SECRET)
+        .body(req_body("USER"))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+
+    let leased_text = leased.await.unwrap();
+    assert_eq!(count_content_chunks(&leased_text), 14, "{leased_text}");
+    assert!(leased_text.contains("\"finish_reason\":\"stop\""));
+    assert!(!leased_text.contains("\"finish_reason\":\"length\""));
+    assert!(user_text.contains("user-ok"));
+    let done = wait_for_done(&logs, "agent").await;
+    assert_eq!(done["client_gone"], false);
+    assert!(done.get("yielded_for_user").is_none());
+}
+
+/// D10: `Background` lane IS soft-preempted when `INFERENCE_GATE_USER_QUEUED_DECODE_BUDGET_SECS > 0`
+/// and a user request queues.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn background_stream_is_soft_preempted_when_user_queues() {
+    let router = ScriptRouter::start(Script::Content {
+        chunks: 50,
+        interval: Duration::from_millis(100),
+    })
+    .await;
+    let (gate, logs) = setup_gate(router.url(), 30, 3, 1).await;
+    let gate = Arc::new(gate);
+
+    let bg_gate = Arc::clone(&gate);
+    let bg = tokio::spawn(async move {
+        client()
+            .post(bg_gate.url("/v1/chat/completions"))
+            .header("content-type", "application/json")
+            .header("x-noevia-class", "background")
+            .header("x-noevia-client", "bg-worker")
+            .body(req_body("BACKGROUND"))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap()
+    });
+
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    let user_start = Instant::now();
+    let user_text = client()
+        .post(gate.url("/v1/chat/completions"))
+        .header("content-type", "application/json")
+        .header("x-noevia-class", "user")
+        .header("x-noevia-class-token", USER_SECRET)
+        .body(req_body("USER"))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    let user_wait = user_start.elapsed();
+
+    let bg_text = bg.await.unwrap();
+    let emitted = count_content_chunks(&bg_text);
+    assert!(
+        emitted < 15,
+        "background should yield early, emitted {emitted}"
+    );
+    assert!(
+        bg_text.contains("\"finish_reason\":\"length\""),
+        "{bg_text}"
+    );
+    assert!(bg_text.ends_with("data: [DONE]\n\n"), "{bg_text}");
+    assert!(user_text.contains("user-ok"));
+    assert!(
+        user_wait < Duration::from_millis(1500),
+        "user should be admitted promptly after background yield, waited {user_wait:?}"
+    );
+    let done = wait_for_done(&logs, "background").await;
+    assert_eq!(done["client"], "bg-worker");
+    assert_eq!(done["client_gone"], false);
+    assert_eq!(done["yielded_for_user"], true);
 }
