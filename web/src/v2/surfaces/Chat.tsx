@@ -672,7 +672,8 @@ function ChatScreen() {
   const queueSendRef = useRef<(text: string) => boolean>(() => false);
   const steerQueueOn = useFeature('steerQueue').on;
   const lastReply = messages[messages.length - 1];
-  const canAutoDrain = !chat.historyFailed && !chat.tooLong && lastReply?.role === 'assistant' && !lastReply.stopped && !lastReply.error && !lastReply.failure && !lastReply.interrupted && !lastReply.paused;
+  const hasOpenUiCard = Boolean(chat.genUi && lastReply?.ui?.v === 1 && lastReply.ui.spec !== undefined && !lastReply.uiAnswered && !lastReply.uiClosed);
+  const canAutoDrain = !chat.historyFailed && !chat.tooLong && lastReply?.role === 'assistant' && !lastReply.stopped && !lastReply.error && !lastReply.failure && !lastReply.interrupted && !lastReply.paused && !hasOpenUiCard;
   const steerTurnKey = `${chatId}:${messages.length}:${lastReply?.id ?? ''}`;
   const steerQueue = useSteerQueue({
     chatId,

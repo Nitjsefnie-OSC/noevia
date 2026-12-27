@@ -270,6 +270,7 @@ export function useSteerQueue({
     useHermes,
     hermesSessionId,
     streaming,
+    canAutoDrain,
     turnKey,
     onSendPrompt,
     onStopForSteer,
@@ -280,6 +281,7 @@ export function useSteerQueue({
     useHermes,
     hermesSessionId,
     streaming,
+    canAutoDrain,
     turnKey,
     onSendPrompt,
     onStopForSteer,
@@ -334,7 +336,16 @@ export function useSteerQueue({
         error: null,
       }));
     } else if (!streaming && prev) {
-      patchRecord(scopeKey, (cur) => (noteAfter(cur) === cur.status ? cur : { ...cur, status: noteAfter(cur) }));
+      patchRecord(scopeKey, (cur) => {
+        const shouldPause = !latestRef.current.canAutoDrain && cur.items.length > 0 && !cur.paused;
+        const nextStatus = noteAfter(cur);
+        if (!shouldPause && nextStatus === cur.status) return cur;
+        return {
+          ...cur,
+          ...(shouldPause ? { paused: true, armedForDrain: false } : {}),
+          status: nextStatus,
+        };
+      });
     } else if (streaming && !getRecord(scopeKey).armedForDrain) {
       patchRecord(scopeKey, (cur) => ({ ...cur, armedForDrain: true }));
     }
