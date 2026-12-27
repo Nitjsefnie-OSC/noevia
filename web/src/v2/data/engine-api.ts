@@ -1,24 +1,46 @@
 import { apiFetch } from '../../shared/api';
-import { parseAutotune, type TuneStatus } from './autotune-parse';
+import {
+  parseAutotune, parseTuneJob, parseUntuned,
+  type TuneJob, type TuneMode, type TuneStatus, type UntunedScan,
+} from './autotune-parse';
+import { parseModelEstimate, type EstimateInputs } from './model-estimate';
 import { mm } from '../../shared/models/mm';
 import { repoChoices, sectionFor, type RepoChoice } from './hf-paste';
 import { t } from '../i18n';
 import '../i18n/engine';
 
-// Engine tabs on the existing routes (the classic Models page proves them): download jobs
-// (/api/model-manager/downloads, administrators), auto-tune status (/api/models/autotune) and the
-// inference machines (/api/models/machines, administrators). Reads only here; changes stay in the
-// classic Models page until v2 gets its own confirm flows.
+// Engine tabs on the existing routes: download jobs (/api/model-manager/downloads, administrators),
+// auto-tune (/api/models/autotune*, administrators), model memory estimate (/api/models/estimate,
+// administrators), and inference machines (/api/models/machines, administrators).
 
 export class EngineAccessError extends Error {
-  constructor(readonly status: number) { super(status === 403 || status === 401 ? t('engine.api.adminOnly') : t('engine.api.answered', { status: String(status) })); }
+  constructor(readonly status: number, readonly code?: string) {
+    super(status === 403 || status === 401 ? t('engine.api.adminOnly') : t('engine.api.answered', { status: String(status) }));
+  }
 }
 
-/** `absent`: a status that means "this server has no such route", thrown as an EngineAccessError whatever the body says. */
-async function readJson(path: string, init?: RequestInit, absent?: number): Promise<Record<string, unknown>> {
+/** `absent`: statuses that mean "this server has no such route", thrown as EngineAccessError whatever the body says. */
+async function readJson(path: string, init?: RequestInit, absent?: number | readonly number[]): Promise<Record<string, unknown>> {
   const r = await apiFetch(path, init);
   const v = (await r.json().catch(() => ({}))) as Record<string, unknown>;
-  if (!r.ok) throw typeof v.error === 'string' && r.status !== 403 && r.status !== 401 && r.status !== absent ? new Error(v.error) : new EngineAccessError(r.status);
+  const absentList = absent == null ? [] : (Array.isArray(absent) ? absent : [absent]);
+  if (!r.ok) {
+    const code = typeof v.code === 'string' ? v.code : undefined;
+    throw typeof v.error === 'string' && r.status !== 403 && r.status !== 401 && !absentList.includes(r.status)
+      ? Object.assign(new Error(v.error), { status: r.status, code })
+      : new EngineAccessError(r.status, code);
+  }
+  return v;
+}
+
+/** POST helper for autotune & estimate routes: always throws EngineAccessError (status + stable code, never raw server words). */
+async function callEngineRoute(path: string, init?: RequestInit): Promise<Record<string, unknown>> {
+  const r = await apiFetch(path, init);
+  const v = (await r.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!r.ok) {
+    const code = typeof v.code === 'string' ? v.code : undefined;
+    throw new EngineAccessError(r.status, code);
+  }
   return v;
 }
 
@@ -42,12 +64,92 @@ export async function cancelDownloadJob(id: string): Promise<void> {
   await readJson(`/api/model-manager/downloads/${encodeURIComponent(id)}/cancel`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
 }
 
-export type { TuneStep, TuneStatus } from './autotune-parse';
+export type { TuneJob, TuneMode, TuneModes, TuneSettings, TuneStep, TuneStatus, UntunedScan } from './autotune-parse';
+export type { EstimateInputs } from './model-estimate';
 
 /** Null when the server has no auto-tune route (404): the page says it is not available yet. */
 export async function fetchAutotuneStatus(model: string): Promise<TuneStatus | null> {
   try { return parseAutotune(await readJson(`/api/models/autotune?model=${encodeURIComponent(model)}`, undefined, 404)); }
   catch (e) { if (e instanceof EngineAccessError && e.status === 404) return null; throw e; }
+}
+
+/** Untuned chat models and skipped models (GET /api/models/autotune/untuned). Null on 404. */
+export async function fetchUntunedModels(): Promise<UntunedScan | null> {
+  try { return parseUntuned(await callEngineRoute('/api/models/autotune/untuned')); }
+  catch (e) { if (e instanceof EngineAccessError && e.status === 404) return null; throw e; }
+}
+
+/** Start an auto-tune for one model or all untuned chat models (POST /api/models/autotune). */
+export async function startAutotune(body: {
+  model?: string;
+  untuned?: boolean;
+  confirmPause: true;
+  mode?: TuneMode;
+  promptBudgetSeconds?: number;
+}): Promise<TuneJob> {
+  const v = await callEngineRoute('/api/models/autotune', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  const job = parseTuneJob(v);
+  if (!job) throw new EngineAccessError(502);
+  return job;
+}
+
+/** Save per-model auto-tune settings (POST /api/models/autotune/settings); returns server-confirmed TuneStatus. */
+export async function saveAutotuneSettings(model: string, allowQ5Kv: boolean): Promise<TuneStatus> {
+  const v = await callEngineRoute('/api/models/autotune/settings', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ model, allowQ5Kv }),
+  });
+  return parseAutotune(v);
+}
+
+/** Cancel the running auto-tune (POST /api/models/autotune/cancel). */
+export async function cancelAutotune(): Promise<TuneJob> {
+  const v = await callEngineRoute('/api/models/autotune/cancel', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: '{}',
+  });
+  const job = parseTuneJob(v);
+  if (!job) throw new EngineAccessError(502);
+  return job;
+}
+
+/** Resume an interrupted, cancelled, or failed auto-tune (POST /api/models/autotune/resume). */
+export async function resumeAutotune(): Promise<TuneJob> {
+  const v = await callEngineRoute('/api/models/autotune/resume', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ confirmPause: true }),
+  });
+  const job = parseTuneJob(v);
+  if (!job) throw new EngineAccessError(502);
+  return job;
+}
+
+/** Dismiss a finished auto-tune result (POST /api/models/autotune/clear). */
+export async function clearAutotune(): Promise<{ cleared: boolean }> {
+  const v = await callEngineRoute('/api/models/autotune/clear', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: '{}',
+  });
+  return { cleared: v.cleared === true };
+}
+
+/** Server-backed "Will it fit?" memory estimate inputs (GET /api/models/estimate?model=). Null on 404 or 501. */
+export async function fetchModelEstimate(model: string): Promise<EstimateInputs | null> {
+  try {
+    const v = await callEngineRoute(`/api/models/estimate?model=${encodeURIComponent(model)}`);
+    return parseModelEstimate(v);
+  } catch (e) {
+    if (e instanceof EngineAccessError && (e.status === 404 || e.status === 501)) return null;
+    throw e;
+  }
 }
 
 // ---------- Get a model: a pasted repository, its files, and starting the download ----------

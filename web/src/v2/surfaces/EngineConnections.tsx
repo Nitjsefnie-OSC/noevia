@@ -21,6 +21,7 @@ import { connectProvider, ProviderKept, ProvidersSection } from '../shell/Provid
 import { SlotEditor } from './SlotEditor';
 import { Subscriptions } from './EngineSubscriptions';
 import { ChatGptCard } from '../shell/ChatGptSection';
+import { MachineRemoteControls, MachineTuneRunningBanner, TUNABLE_MACHINE_SERVICES, useRemoteMachineTune } from './EngineMachineControls';
 import { useFeature } from '../data/features';
 import { useChatGptAccountModels } from '../data/chatgpt-models';
 import { isEngineHost, machineDisplayName, machineTitleTipKey, mergeDuplicateMachines, serviceHostLabel, servicesOnMachine } from '../lib/machines-view';
@@ -320,6 +321,11 @@ function MachinesPanel({ onChanged, onFailed }: { onChanged: (v: MachinesView) =
     fetchMachines({ health: true }).then((v) => { setView(v); setError(''); onFailed?.(false); onChanged(v); }).catch((e: unknown) => { setError(plainError(e, t('engine.mach.failed'))); onFailed?.(true); });
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { load(); }, [load]);
+  const merged = view ? mergeDuplicateMachines(view) : null;
+  const hasRemoteTunable = !!merged && merged.machines.some(
+    (m) => !m.builtIn && servicesOnMachine(m, merged.services, merged.idMap).some((sv) => TUNABLE_MACHINE_SERVICES.includes(sv.id)),
+  );
+  const remoteTune = useRemoteMachineTune(load, hasRemoteTunable);
   const add = async () => {
     if (busy || !name.trim() || !address.trim()) return;
     setBusy(true); setStatus(null);
@@ -336,7 +342,6 @@ function MachinesPanel({ onChanged, onFailed }: { onChanged: (v: MachinesView) =
     try { const v = await machineAction({ action: 'remove', id: m.id }); setView(v); onChanged(v); setStatus({ ok: true, text: t('engine.mach.removed', { name: m.name }) }); }
     catch (e) { setStatus({ ok: false, text: plainError(e, t('engine.mach.removeFailed')) }); } finally { setBusy(false); setRemoving(null); }
   };
-  const merged = view ? mergeDuplicateMachines(view) : null;
   const health = (id: string) => merged?.health?.machines?.[id];
   return (
     <section aria-labelledby="v2-conn-machines" className="flex flex-col gap-3">
@@ -346,6 +351,10 @@ function MachinesPanel({ onChanged, onFailed }: { onChanged: (v: MachinesView) =
       </div>
       {error && !view && <p role="alert" className="text-xs text-danger">{error} <Button size="sm" variant="ghost" onClick={load}>{t('common.tryAgain')}</Button></p>}
       {!error && !view && <p className={note}>{t('engine.mach.reading')}</p>}
+      {remoteTune.running && remoteTune.tune && (
+        <MachineTuneRunningBanner tune={remoteTune.tune} busy={remoteTune.busy} onAbort={() => void remoteTune.abort()} />
+      )}
+      {remoteTune.error && <p role="alert" className="text-xs text-danger">{remoteTune.error}</p>}
       {merged && (
         <div className="@container">
         <ul className="grid gap-2 md:@lg:grid-cols-2">
@@ -370,6 +379,18 @@ function MachinesPanel({ onChanged, onFailed }: { onChanged: (v: MachinesView) =
                   <p data-machine-jobs="" className="text-xs text-fg-muted">
                     {here.map((sv, i) => <span key={sv.id} title={sv.model ?? undefined}>{i > 0 && ' · '}{t(SERVICE_KEY[sv.id] ?? 'engine.svc.chatFast')}</span>)}
                   </p>
+                )}
+                {!m.builtIn && (
+                  <MachineRemoteControls
+                    machine={m}
+                    label={label}
+                    services={here}
+                    measured={merged.health?.measured}
+                    tune={remoteTune.tune}
+                    tuneRunning={remoteTune.running}
+                    tuneBusy={remoteTune.busy}
+                    onStartTune={remoteTune.start}
+                  />
                 )}
               </li>
             );

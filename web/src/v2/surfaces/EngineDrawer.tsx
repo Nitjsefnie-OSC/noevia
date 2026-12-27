@@ -8,6 +8,7 @@ import { Sheet, SheetClose, SheetContent, SheetDescription, SheetTitle } from '.
 import { Drawer, DrawerClose, DrawerContent, DrawerDescription, DrawerTitle } from '../components/ui/drawer';
 import { StatusDot } from '../components/StatusDot';
 import { EngineAnimation } from './EngineAnimation';
+import { EngineModelEstimate } from './EngineModelEstimate';
 import { EngineSlots } from './EngineSlots';
 import { modelErrorText } from './EngineAdmin';
 import { useDevicesStream } from '../data/engine-devices-stream';
@@ -678,6 +679,7 @@ export function EngineDrawer({ open, onOpenChange }: { open: boolean; onOpenChan
                           </Badge>
                         )}
                       </div>
+                      {isAdmin && <EngineModelEstimate model={m.name} compact />}
                       {inUsePrompt && inUsePrompt.name === m.name && (
                         <div role="alert" className="flex flex-col gap-2 rounded-md bg-danger/10 p-2 text-xs text-fg">
                           <p>{t('engine.drawer.inUse')}</p>

@@ -1,6 +1,6 @@
 import { useCallback, useContext, useEffect, useId, useRef, useState } from 'react';
 import { plainError } from '../lib/errors';
-import { Activity, CheckCircle2, ChevronDown, ChevronRight, Circle, Loader2, Plus, TriangleAlert, X } from 'lucide-react';
+import { Activity, ChevronDown, ChevronRight, Plus, TriangleAlert, X } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { Button, buttonVariants } from '../components/ui/button';
 import { Badge } from '../components/ui/badge';
@@ -24,7 +24,7 @@ import { isResident, isSleeping } from '../../shared/model-residency';
 import { drafterTargetOf, helperKindOf, isChatKindRow, isChatModelRow } from '../../shared/model-kind';
 import { engineHostName, machineDisplayName, machineTitleTipKey, mergeDuplicateMachines, servicesOnMachine } from '../lib/machines-view';
 import { t, useT, type V2Key } from '../i18n';
-import { formatDay, formatFixed, formatSizeGB } from '../i18n/format';
+import { formatFixed, formatSizeGB } from '../i18n/format';
 import '../i18n/engine';
 import '../i18n/common';
 import { notifyModelsChanged, useModelsChanged } from '../../shared/models-changed';
@@ -35,11 +35,13 @@ import { AiSurface } from './Ai';
 import { useNavFacts } from '../shell/nav-facts';
 import { surfaceVisible } from '../lib/unfinished-model';
 import { SessionContext } from '../data/session';
-import { cancelDownloadJob, fetchAutotuneStatus, fetchDownloadJobs, fetchUnregistered, setUpDownloaded, type DownloadJob, type TuneStatus } from '../data/engine-api';
+import { cancelDownloadJob, fetchDownloadJobs, fetchUnregistered, setUpDownloaded, type DownloadJob } from '../data/engine-api';
 import { isModelFile, sectionFor } from '../data/hf-paste';
 import { fetchTuneQueue, startQueuedTune } from '../data/model-catalog';
 import { compactCount, usageGrid } from '../data/usage-grid';
+import { EngineAutoTune } from './EngineAutoTune';
 import { EngineCalibration } from './EngineCalibration';
+import { EngineModelEstimate } from './EngineModelEstimate';
 import { useEngineStatsState } from '../data/engine-status';
 import { fetchDevices } from '../data/engine-devices';
 import type { DevicesReading } from '../data/engine-devices-parse';
@@ -237,6 +239,7 @@ function ModelRow({ model, roles, admin, open, helper = false, onToggle, onChang
           {loadFailed && <p role="alert" className="text-xs text-danger">{failedReasonText(model, t)}</p>}
           {model.labels.length > 0 && <p className="text-xs text-fg-subtle">{t('engine.row.reported', { labels: model.labels.join(', ') })}</p>}
           {admin && <ModelAdminControls model={model} onChanged={onChanged} onNotice={onNotice} />}
+          {admin && canHold && <EngineModelEstimate model={model.name} />}
           {admin && canHold && <RolePicker model={model} roles={roles} onSaved={() => { notifyModelsChanged(); onChanged(); }} />}
         </div>
       )}
@@ -408,51 +411,7 @@ function RealDownloads({ onFinished, refreshKey = 0 }: { onFinished?: () => void
 }
 
 function RealAutoTune({ model }: { model: string }) {
-  const t = useT();
-  // `{ status: null }`: the server has no auto-tune route (404).
-  const { data: answer, error } = usePolled<{ status: TuneStatus | null }>(async () => ({ status: await fetchAutotuneStatus(model) }), 3000, (v) => v.status?.job?.status === 'running');
-  if (error && !answer) return <p role="alert" className="rounded-lg px-3 py-4 text-sm text-fg-muted bg-surface">{error}</p>;
-  if (!answer) return <p className="px-1 py-4 text-sm text-fg-subtle">{t('engine.tune.reading')}</p>;
-  const data = answer.status;
-  if (!data) return <p data-tune-unavailable className="px-1 py-4 text-sm text-fg-subtle">{t('engine.tune.notAvailable')}</p>;
-  const { history } = data;
-  // A tune for another model is not this model's: the same ownership rule the classic Models page uses.
-  const job = data.job && (!model || data.job.models.some((m) => m.model === model || m.base === model) || (data.job.models.length === 0 && data.job.model === model)) ? data.job : null;
-  const otherRunning = !job && !!data.job && data.job.status === 'running';
-  const running = job?.status === 'running';
-  return (
-    <div className="flex flex-col gap-4">
-      <h2 className="text-sm font-medium">{t('engine.tune.title')}{model ? ` · ${model}` : ''}</h2>
-      {!job && <p className="text-sm text-fg-subtle">{otherRunning ? t('engine.tune.otherModel') : t('engine.tune.none')}</p>}
-      {job && (
-        <>
-          <p className="text-sm text-fg-muted">{running ? t('engine.tune.running') : job.status === 'passed' || job.status === 'done' ? t('engine.tune.finished') : job.status === 'failed' ? t('engine.job.failed') : job.status === 'interrupted' ? t('engine.tune.interrupted') : job.status === 'cancelled' || job.status === 'canceled' ? t('engine.job.cancelled') : t('engine.tune.unknown')}{job.phase ? ` · ${job.phase}` : ''}</p>
-          {job.error && <p role="alert" className="text-sm text-danger">{plainError(new Error(job.error), t('engine.tune.problem'))}</p>}
-          <div className="flex flex-col gap-2">
-            {job.steps.map((st, i) => (
-              <div key={`${i}-${st.id}`} className="flex items-center gap-2 text-sm">
-                {st.status === 'done' ? <CheckCircle2 className="size-4 shrink-0 text-success" />
-                  : st.status === 'running' ? <Loader2 className="size-4 shrink-0 text-brand motion-safe:animate-spin" />
-                  : <Circle className="size-4 shrink-0 text-fg-subtle" />}
-                <span className={cn(st.status === 'pending' && 'text-fg-muted')}>{st.label}</span>
-              </div>
-            ))}
-          </div>
-        </>
-      )}
-      {history.length > 0 && (
-        <div className="flex flex-col gap-1">
-          <h3 className="text-xs text-fg-subtle">{t('engine.tune.earlier')}</h3>
-          {history.slice(0, 3).map((h) => (
-            <span key={h.at} className="flex items-center justify-between gap-2 text-sm text-fg-muted">
-              <span className="truncate">{h.specLabel || t('engine.tune.fallback')}</span>
-              <span className="shrink-0 font-mono text-xs tabular-nums">{h.generation != null ? t('engine.tune.tokS', { n: formatFixed(h.generation, 1) }) : ''}{h.at ? ` · ${formatDay(h.at)}` : ''}</span>
-            </span>
-          ))}
-        </div>
-      )}
-    </div>
-  );
+  return <EngineAutoTune model={model} />;
 }
 
 /** The auto-tunes waiting for the owner's OK. A server without the queue route (404) says so; nothing here starts a run by itself. */
