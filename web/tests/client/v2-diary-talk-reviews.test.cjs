@@ -45,7 +45,8 @@ test('B5 only the summary came while he was changing his words, then a reload: h
     const talk = t.data.diaryTalkOf('u1', localDay()); await t.act(async () => { await talk.read(); }); await t.device();
     await t.waitFor(() => t.bubbles().length === 1); await t.settle(100);
     const b = t.q('[data-turn-menu]'); await t.act(async () => { b.dispatchEvent(new t.w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); });
-    const e = await t.waitFor(() => t.byText('[role=menuitem]', 'Copy')) && t.byText('[role=menuitem]', 'Edit'); if (!e) return; await t.click(e); await t.setValue(t.q('[data-turn-edit] textarea'), 'My change.');
+    // "Edit" is there once the day has been read whole. Without it this must fail, not end quietly with the summary held back for good.
+    const e = await t.waitFor(() => t.byText('[role=menuitem]', 'Edit'), { what: '"Edit" in the menu' }); await t.click(e); await t.setValue(t.q('[data-turn-edit] textarea'), 'My change.');
     s.open(); await t.settle(200); await t.reload(); await t.waitFor(() => t.bubbles().length === 1 || t.q('[data-turn-edit]')); await t.settle(300);
     assert.ok(t.q('[data-turn-edit]'), 'SAYS: ' + t.q('[data-set-aside]')?.textContent);
   });
