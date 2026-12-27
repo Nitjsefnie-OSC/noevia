@@ -159,6 +159,7 @@ export function EngineAutoTune({ model }: { model: string }) {
       setLongSnapshot(null);
       return;
     }
+    setLongSnapshot((prev) => (prev?.model === targetLongId ? prev : null)); // a copy of another long version is not this one's
     try {
       const list = await fetchAutotuneSnapshots();
       if (!mountedRef.current || reqId !== longSnapReqRef.current) return;
@@ -236,7 +237,7 @@ export function EngineAutoTune({ model }: { model: string }) {
   const stillAllowed = !confirming || (
     confirming.kind === 'restore'
       ? (confirming.isLong
-        ? !!longSnapshot && longSnapshot.model === confirming.model && !anyRunning
+        ? !!longSnapshot && longSnapshot.model === confirming.model && longSnapshot.model === status?.longId && !anyRunning
         : status?.hasPreTuneSnapshot === true && !anyRunning)
       : confirming.kind === 'resume'
         ? canResume
@@ -664,7 +665,7 @@ export function EngineAutoTune({ model }: { model: string }) {
           </div>
         )}
         {/* Quiet pre-tune snapshot row for the separate long version (`longId`) */}
-        {model && longSnapshot && (
+        {model && longSnapshot && longSnapshot.model === status?.longId && (
           <div
             data-autotune-restore-long-row=""
             className="flex flex-col items-start gap-2 rounded-lg bg-field/60 px-3 py-2.5 text-xs sm:flex-row sm:items-center sm:justify-between"

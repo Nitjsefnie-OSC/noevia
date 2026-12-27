@@ -1621,3 +1621,24 @@ test('Round 2 B3 (PROBE-3): Long mode shows separate-version note (never keptBef
     assert.equal(d.w.document.querySelector('[data-autotune-restore-long-row]'), null, 'long row disappears at once and stays gone after 503 refresh');
   });
 });
+
+test('Put-back: the long version is another one now and its copies cannot be read: the old copy is neither shown nor put back', async () => {
+  let longId = 'Synthetic-27B-long'; const sent = [];
+  const handler = (rel, method, body) => {
+    if (rel.startsWith('/api/models/autotune/untuned')) return { models: ['Synthetic-27B'], skipped: [], skipsHandTuned: true };
+    if (rel === '/api/models/autotune/snapshots') return longId === 'Synthetic-27B-long' ? { snapshots: [{ model: longId, savedAt: 1765600000000, iniRevision: 'r' }] } : json({ error: 'reloading' }, 503);
+    if (rel.startsWith('/api/models/autotune?')) return { job: null, history: [], longId, longHistory: [], settings: { allowQ5Kv: false }, kvCandidates: ['q8_0'], hasPreTuneSnapshot: false };
+    if (rel === '/api/models/autotune/restore') { sent.push(body.model); longId = 'Synthetic-27B-other-long'; return json({ error: 'busy' }, 409); }
+    return undefined;
+  };
+  await withDom(server, { handler }, async (d) => {
+    const { EngineAutoTune } = await d.ssr('/src/v2/surfaces/EngineAutoTune.tsx');
+    await d.mount(d.React.createElement(EngineAutoTune, { model: 'Synthetic-27B' }));
+    const row = () => d.w.document.querySelector('[data-autotune-restore-long-row]');
+    await d.waitFor(row); await d.click(d.w.document.querySelector('[data-autotune-restore-long]'));
+    const go = await d.waitFor(() => [...d.w.document.querySelectorAll('[role=dialog] button, [role=alertdialog] button')].find((b) => b.textContent.trim() === 'Put back'));
+    await d.click(go); await d.waitFor(() => sent.length === 1);
+    await d.waitFor(() => !row(), { what: 'the old copy goes when the long version is another one' }); await d.settle(50);
+    assert.equal(row(), null); assert.deepEqual(sent, ['Synthetic-27B-long']);
+  });
+});
