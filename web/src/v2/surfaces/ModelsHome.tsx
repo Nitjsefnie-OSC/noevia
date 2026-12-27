@@ -15,7 +15,7 @@ const gb = (n: number): string => (n / GIB >= 10 ? String(Math.round(n / GIB)) :
 const State = ({ state }: { state: RoleState }) => { const t = useT(); return <span className="mh-state" data-state={state}><i aria-hidden /><span>{t(`engine.home.state.${state}` as V2Key)}</span></span>; };
 
 /** The Models page (owner, Dec 27, 2026): one plain sentence, four things to do, then every kind of model with what really does it here. */
-export function ModelsHome({ facts, onAdd, onFree, onAll, onCloud, onAgain }: { facts: HomeFacts; onAdd: (kind?: string) => void; onFree: () => void; onAll: () => void; onCloud: () => void; onAgain: () => void }) {
+export function ModelsHome({ facts, onAdd, onFree, onAll, onCloud, onAgain, onLive }: { facts: HomeFacts; onAdd: (kind?: string) => void; onFree: () => void; onAll: () => void; onCloud: () => void; onAgain: () => void; /** Unset: this server has no live view. */ onLive?: () => void }) {
   const t = useT();
   const [open, setOpen] = useState<ReadonlySet<GroupId>>(new Set());
   const [panel, setPanel] = useState<'room' | 'novie' | null>(null);
@@ -38,7 +38,7 @@ export function ModelsHome({ facts, onAdd, onFree, onAll, onCloud, onAgain }: { 
         <Act icon={Trash2} id="free" title={t('engine.home.free')} says={t('engine.home.freeSays')} onClick={onFree} />
         {hers.length > 0 && <Act icon={Sparkles} id="novie" title={t('engine.home.novie')} says={t('engine.home.novieSays')} open={panel === 'novie'} onClick={() => setPanel(panel === 'novie' ? null : 'novie')} />}
       </section>
-      {panel === 'room' && <RoomPanel room={facts.room} onAgain={onAgain} />}
+      {panel === 'room' && <RoomPanel room={facts.room} onAgain={onAgain} onLive={onLive} />}
       {panel === 'novie' && <section className="mh-panel mh-pad" data-home-novie=""><ul>{hers.map((h) => <li key={h.name} className="mh-line"><span>{h.name}{h.where && <small>{h.where}</small>}</span><State state={h.state} /></li>)}</ul></section>}
       <section className="mh-panel" aria-label={t('engine.home.kinds')}>
         {facts.groups.map((g) => <Group key={g.id} group={g} open={open.has(g.id)} onFlip={() => flip(g.id)} onAdd={onAdd} />)}
@@ -98,7 +98,7 @@ function Bar({ label, share }: { label: string; share: Share }) {
 }
 
 /** Only what was measured, with the time it was measured at. */
-function RoomPanel({ room, onAgain }: { room: Room; onAgain: () => void }) {
+function RoomPanel({ room, onAgain, onLive }: { room: Room; onAgain: () => void; onLive?: () => void }) {
   const t = useT();
   const { drive } = room;
   return (
@@ -109,7 +109,7 @@ function RoomPanel({ room, onAgain }: { room: Room; onAgain: () => void }) {
         {drive && <Bar label={t('engine.home.drive')} share={{ total: drive.total, used: drive.total !== null && drive.free !== null ? drive.total - drive.free : null }} />}
         <li className="mh-bar"><span>{t('engine.home.speed')}</span><span className="tabular-nums">{room.speed !== null ? t('engine.home.speedIs', { n: String(Math.round(room.speed)) }) : t('engine.home.speedNone')}</span></li>
       </ul>
-      <p className="mh-when">{room.at && t('engine.home.readAt', { time: formatTime(new Date(room.at)) })}<Button variant="link" size="sm" className="h-auto px-0" data-home-again="" onClick={onAgain}><RotateCcw className="size-3.5" aria-hidden /> {t('engine.home.again')}</Button></p>
+      <p className="mh-when"><span>{room.at && t('engine.home.readAt', { time: formatTime(new Date(room.at)) })}</span>{onLive && <Button variant="link" size="sm" className="mh-find h-auto px-0" data-engine-open-live="" onClick={onLive}>{t('engine.home.live')}</Button>}<Button variant="link" size="sm" className="mh-find h-auto px-0" data-home-again="" onClick={onAgain}><RotateCcw className="size-3.5" aria-hidden /> {t('engine.home.again')}</Button></p>
     </section>
   );
 }

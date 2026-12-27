@@ -1357,6 +1357,7 @@ export const NL_NL_ENGINE: Record<EngineKey, string> = {
   "engine.home.usedOf": "{used} van {total} GB in gebruik",
   "engine.home.readAt": "Gelezen om {time}",
   "engine.home.again": "Opnieuw lezen",
+  "engine.home.live": "Live bekijken",
   "engine.home.state.ready": "Klaar",
   "engine.home.state.waiting": "Start als het nodig is",
   "engine.home.state.idle": "Niet geladen",

@@ -1357,6 +1357,7 @@ export const NB_NO_ENGINE: Record<EngineKey, string> = {
   "engine.home.usedOf": "{used} av {total} GB i bruk",
   "engine.home.readAt": "Lest {time}",
   "engine.home.again": "Les igjen",
+  "engine.home.live": "Se direkte",
   "engine.home.state.ready": "Klar",
   "engine.home.state.waiting": "Starter ved behov",
   "engine.home.state.idle": "Ikke lastet",

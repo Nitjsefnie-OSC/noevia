@@ -1357,6 +1357,7 @@ export const SV_SE_ENGINE: Record<EngineKey, string> = {
   "engine.home.usedOf": "{used} av {total} GB används",
   "engine.home.readAt": "Läst {time}",
   "engine.home.again": "Läs igen",
+  "engine.home.live": "Se live",
   "engine.home.state.ready": "Klar",
   "engine.home.state.waiting": "Startar vid behov",
   "engine.home.state.idle": "Inte laddad",

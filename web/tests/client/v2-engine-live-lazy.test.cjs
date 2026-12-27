@@ -55,7 +55,7 @@ test('switch off: the Live chunk is never requested, and the Engine page is stil
 
 test('switch on: the chunk is requested only when Live is opened, and the section then renders', async () => {
   // This runs after the switch-off test above on the same server, so a request here is one made for this page.
-  await withDom(server, { role: 'admin', hash: '#/engine', handler: handler(true) }, async (d) => {
+  await withDom(server, { role: 'admin', hash: '#/engine/all', handler: handler(true) }, async (d) => {
     const { clearRequestCache } = await d.ssr('/src/shared/request-cache.ts');
     clearRequestCache();
     const { EngineSurface } = await d.ssr('/src/v2/surfaces/Engine.tsx');

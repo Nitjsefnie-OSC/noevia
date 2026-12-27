@@ -21,7 +21,7 @@ export interface Helper { name: string; roles: string[]; state: RoleState; where
 
 const NOISE = /^(v?\d+(\.\d+)+[a-z]*|v\d+|unbound|uncensored|abliterated|preview|instruct|chat|it|gguf|gsq|rco|ud|base|hf|i?q\d.*|bf16|f16|fp16|int\d+|mxfp.*|a\d+(\.\d+)?b)$/i;
 const SIZE = /^e?\d+(\.\d+)?b$/i;
-/** "Qwen4-35B-A3B-Unbound-v1.4-Q4_K_M" → "Qwen4"; the size stays only where two models would be called the same (`others`). */
+/** "Name4-35B-A3B-v1.4-Q4_K_M" → "Name4"; the size stays only where two models would be called the same (`others`). */
 export function shortName(full: string, others: readonly string[] = []): string {
   const parts = full.replace(/\.gguf$/i, '').split(/[-\s]+/);
   const plain = (all: string[], withSize: boolean): string => {
@@ -33,7 +33,7 @@ export function shortName(full: string, others: readonly string[] = []): string 
   return others.some((o) => o !== full && plain(o.replace(/\.gguf$/i, '').split(/[-\s]+/), false) === short) ? plain(parts, true) : short;
 }
 
-/** A helper of one model is called by what it has beyond that model's name: "Qwen4-35B-A3B-DFlash2-tap1-Q8_0" → "DFlash2 tap1". */
+/** A helper of one model is called by what it has beyond that model's name: "Name4-35B-A3B-Helper2-tap1-Q8_0" → "Helper2 tap1". */
 export function helperName(full: string, target: string): string {
   const theirs = new Set(target.toLowerCase().split(/[-\s]+/));
   return full.replace(/\.gguf$/i, '').split(/[-\s]+/).filter((p) => !theirs.has(p.toLowerCase()) && !NOISE.test(p) && !SIZE.test(p)).join(' ') || shortName(full);

@@ -883,10 +883,11 @@ export function EngineSurface(props: { defaultTab?: string; embedded?: EngineEmb
   const part = props.defaultTab || (props.embedded ? props.embedded.section : sub);
   const wanted = session?.user.role === 'admin' && !part;
   const { home, reload } = useModelsHome(wanted);
+  const liveOn = useFeature('engineView').on;
   useModelsChanged(reload);
   if (!wanted || home.state === 'absent' || home.state === 'failed') return <EngineEverything {...props} />;
   const body = home.state === 'reading' ? <p role="status" className="text-sm text-fg-subtle">{t('engine.loadingModels')}</p>
-    : <ModelsHome facts={home} onAgain={reload} onAdd={() => go('engine', 'get')} onFree={() => go('engine', 'models')} onAll={() => go('engine', 'all')} onCloud={() => { window.location.hash = '/settings/accounts-ai'; }} />;
+    : <ModelsHome facts={home} onAgain={reload} onLive={liveOn ? () => go('engine', 'live') : undefined} onAdd={() => go('engine', 'get')} onFree={() => go('engine', 'models')} onAll={() => go('engine', 'all')} onCloud={() => { window.location.hash = '/settings/accounts-ai'; }} />;
   return props.embedded ? body : <SurfaceLayout title={t('engine.page.title')}><Column width="page" className="py-10 max-sm:py-4">{body}</Column></SurfaceLayout>;
 }
 

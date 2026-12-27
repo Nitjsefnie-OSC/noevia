@@ -1357,6 +1357,7 @@ export const FR_FR_ENGINE: Record<EngineKey, string> = {
   "engine.home.usedOf": "{used} sur {total} Go utilisés",
   "engine.home.readAt": "Lu à {time}",
   "engine.home.again": "Relire",
+  "engine.home.live": "Voir en direct",
   "engine.home.state.ready": "Prêt",
   "engine.home.state.waiting": "Démarre au besoin",
   "engine.home.state.idle": "Non chargé",

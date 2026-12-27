@@ -1357,6 +1357,7 @@ export const IT_IT_ENGINE: Record<EngineKey, string> = {
   "engine.home.usedOf": "{used} di {total} GB in uso",
   "engine.home.readAt": "Letto alle {time}",
   "engine.home.again": "Leggi di nuovo",
+  "engine.home.live": "Guarda dal vivo",
   "engine.home.state.ready": "Pronto",
   "engine.home.state.waiting": "Parte quando serve",
   "engine.home.state.idle": "Non caricato",

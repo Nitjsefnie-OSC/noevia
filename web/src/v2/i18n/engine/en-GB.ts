@@ -1356,6 +1356,7 @@ export const EN_GB_ENGINE = {
   "engine.home.usedOf": "{used} of {total} GB used",
   "engine.home.readAt": "Read at {time}",
   "engine.home.again": "Read again",
+  "engine.home.live": "Watch it live",
   "engine.home.state.ready": "Ready",
   "engine.home.state.waiting": "Starts when needed",
   "engine.home.state.idle": "Not loaded",
