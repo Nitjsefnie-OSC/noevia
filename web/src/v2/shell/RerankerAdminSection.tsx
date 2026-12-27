@@ -54,7 +54,7 @@ function RerankerAdminBody() {
   const applyServer = useCallback((cfg: RerankerConfig) => {
     setSaved(cfg);
     setEnabled(cfg.enabled);
-    setChoice(cfg.choice ?? cfg.options[0]?.id ?? '');
+    setChoice(cfg.choice ?? '');
   }, []);
 
   const load = useCallback(async () => {
@@ -93,6 +93,7 @@ function RerankerAdminBody() {
       setFeedback({ ok: true, key: 'settings.reranker.saved' });
     } catch (err) {
       setFeedback({ ok: false, key: rerankerErrorKey(err) });
+      void fetchRerankerConfig().then(applyServer).catch(() => undefined);
     } finally {
       busyRef.current = false;
       setBusy(false);
@@ -111,6 +112,7 @@ function RerankerAdminBody() {
       setFeedback({ ok: true, key: 'settings.reranker.resetDone' });
     } catch (err) {
       setFeedback({ ok: false, key: rerankerErrorKey(err) });
+      void fetchRerankerConfig().then(applyServer).catch(() => undefined);
     } finally {
       busyRef.current = false;
       setBusy(false);

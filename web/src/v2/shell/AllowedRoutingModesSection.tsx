@@ -39,21 +39,25 @@ const sameModes = (a: readonly RoutingModeId[], b: readonly RoutingModeId[]): bo
 export function AllowedRoutingModesSection({
   allowed,
   onSaved,
+  onErrorRefresh,
 }: {
   allowed: readonly RoutingModeId[];
   onSaved: (nextAllowed: RoutingModeId[]) => void;
+  onErrorRefresh?: () => void;
 }) {
   const session = useContext(SessionContext);
   if (!session || session.user.role !== 'admin') return null;
-  return <AllowedRoutingModesBody allowed={allowed} onSaved={onSaved} />;
+  return <AllowedRoutingModesBody allowed={allowed} onSaved={onSaved} onErrorRefresh={onErrorRefresh} />;
 }
 
 function AllowedRoutingModesBody({
   allowed,
   onSaved,
+  onErrorRefresh,
 }: {
   allowed: readonly RoutingModeId[];
   onSaved: (nextAllowed: RoutingModeId[]) => void;
+  onErrorRefresh?: () => void;
 }) {
   const t = useT();
   const normalized = ROUTING_MODES.filter((m) => allowed.includes(m));
@@ -96,6 +100,7 @@ function AllowedRoutingModesBody({
       setFeedback({ ok: true, key: 'settings.routingAllowed.saved' });
     } catch (err) {
       setFeedback({ ok: false, key: routingAllowedErrorKey(err) });
+      onErrorRefresh?.();
     } finally {
       busyRef.current = false;
       setBusy(false);

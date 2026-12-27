@@ -1,10 +1,12 @@
 // Settings > Engine > Embedding model (admin only, Piece C #10).
-// Covers choosing a next model (set-next / service-switch), tracking real server-reported
-// re-index progress, switching, rolling back / cancelling, finishing, and turning off a managed service.
-// Never touches Diary embedding state (all non-service actions use scope: 'projects') and never
-// reads or displays the Diary half of /api/embedding.
+// - When the embedding service is managed (shared with the Diary) or has no dedicated external
+//   address, this section is read-only: it shows the active model, whether it answers, and why it
+//   cannot be changed here. No switch and no turn-off are offered.
+// - When projects has its own external embedding address (not managed), offers the projects-only
+//   choose / re-index / switch / cancel / rollback / finish flow (scope: 'projects' only), backed
+//   by useServerJob so lost connections are reported while polling and Cancel stay available.
 
-import { useCallback, useContext, useEffect, useId, useRef, useState } from 'react';
+import { useCallback, useContext, useEffect, useId, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
 import { fetchAssignments, type ServiceAssignment } from '../../shared/models/assignments';
 import { modelDisplayName } from '../../shared/model-display-name';
@@ -17,10 +19,12 @@ import {
   AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from '../components/ui/alert-dialog';
 import {
-  cancelEmbeddingNext, embeddingErrorKey, embeddingServedOptions, fetchEmbeddingStatus,
-  finishEmbeddingMigration, rollbackEmbeddingSwitch, startEmbeddingNext, switchEmbeddingToNext,
-  turnOffEmbeddingService, type EmbeddingAdminStatus, type EmbeddingOption,
+  cancelEmbeddingNext, embeddingErrorKey, embeddingProgressPct, embeddingServedOptions,
+  externalEmbeddingBaseUrl, fetchEmbeddingStatus, finishEmbeddingMigration, rollbackEmbeddingSwitch,
+  startEmbeddingNext, switchEmbeddingToNext, type EmbeddingAdminStatus, type EmbeddingHeldCode,
+  type EmbeddingLastPass, type EmbeddingOption,
 } from '../data/admin-services-api';
+import { useServerJob } from '../data/server-job';
 import { SessionContext } from '../data/session';
 import { useT, type V2Key } from '../i18n';
 import { formatCount, formatPct } from '../i18n/format';
@@ -29,15 +33,20 @@ import '../i18n/settings';
 import { cn } from '../lib/utils';
 import { Section } from './settings-ui';
 
-const POLL_MS = 4000;
+const POLL_MS = 3000;
+const HIDDEN_POLL_MS = 12000;
+
+interface LoadedEmbedding {
+  status: EmbeddingAdminStatus;
+  assignment: ServiceAssignment | undefined;
+}
 
 type ConfirmAction =
-  | { kind: 'start'; option: EmbeddingOption; fromOff: boolean }
+  | { kind: 'start'; option: EmbeddingOption; baseUrl: string }
   | { kind: 'switch'; nextModel: string }
   | { kind: 'cancel'; nextModel: string }
   | { kind: 'rollback'; previousModel: string }
-  | { kind: 'finish'; previousModel: string }
-  | { kind: 'off' };
+  | { kind: 'finish'; previousModel: string };
 
 export function EmbeddingAdminSection() {
   const session = useContext(SessionContext);
@@ -48,126 +57,134 @@ export function EmbeddingAdminSection() {
 function stateBadge(
   status: EmbeddingAdminStatus,
   assignment: ServiceAssignment | undefined,
+  readOnly: boolean,
 ): { key: V2Key; variant: 'default' | 'success' | 'brand' | 'destructive' | 'outline' | 'warning' } {
   const managedOff = status.service?.managed && !status.service.enabled;
   if (status.projects.damaged) return { key: 'settings.embed.stateDamaged', variant: 'destructive' };
+  if (readOnly) {
+    if (status.service?.stale) return { key: 'settings.embed.stateNotAnswering', variant: 'warning' };
+    if (managedOff || assignment?.state === 'off') return { key: 'settings.embed.stateOff', variant: 'outline' };
+    if (assignment?.state === 'missing') return { key: 'settings.embed.stateMissing', variant: 'warning' };
+    if (assignment?.state === 'unloaded') return { key: 'settings.embed.stateUnloaded', variant: 'outline' };
+    return { key: 'settings.embed.stateAnswering', variant: 'success' };
+  }
   if (status.projects.next) return { key: 'settings.embed.stateReindexing', variant: 'warning' };
   if (status.projects.previous) return { key: 'settings.embed.stateSwitched', variant: 'brand' };
-  if (managedOff || assignment?.state === 'off') return { key: 'settings.embed.stateOff', variant: 'outline' };
+  if (assignment?.state === 'off') return { key: 'settings.embed.stateOff', variant: 'outline' };
   if (assignment?.state === 'missing') return { key: 'settings.embed.stateMissing', variant: 'warning' };
   if (assignment?.state === 'unloaded') return { key: 'settings.embed.stateUnloaded', variant: 'outline' };
   return { key: 'settings.embed.stateActive', variant: 'success' };
 }
 
+function heldReasonKey(code: EmbeddingHeldCode): V2Key {
+  if (code === 'modelNotServed') return 'settings.embed.heldNotServed';
+  if (code === 'endpointUnverified') return 'settings.embed.heldUnverified';
+  return 'settings.embed.heldOther';
+}
+
+function lastPassNoteKey(pass: EmbeddingLastPass | null): V2Key | null {
+  if (!pass) return null;
+  if (pass.hasError || pass.failed > 0) return 'settings.embed.lastPassError';
+  if (pass.aborted) return 'settings.embed.lastPassAborted';
+  if (pass.refused > 0) return 'settings.embed.lastPassRefused';
+  return null;
+}
+
 function EmbeddingAdminBody() {
   const t = useT();
   const uid = useId();
-  const [status, setStatus] = useState<EmbeddingAdminStatus | null>(null);
-  const [assignment, setAssignment] = useState<ServiceAssignment | undefined>(undefined);
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState<V2Key | null>(null);
   const [selected, setSelected] = useState('');
-  const [busy, setBusy] = useState(false);
-  const busyRef = useRef(false);
   const [confirm, setConfirm] = useState<ConfirmAction | null>(null);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [feedback, setFeedback] = useState<{ ok: boolean; key: V2Key } | null>(null);
-  const seqRef = useRef(0);
+
+  const readState = useCallback(async (): Promise<LoadedEmbedding> => {
+    const [status, assign] = await Promise.all([
+      fetchEmbeddingStatus(),
+      fetchAssignments().catch(() => null),
+    ]);
+    const assignment = assign?.services.find((s) => s.id === 'embedding');
+    return { status, assignment };
+  }, []);
+
+  const isRunning = useCallback((loaded: LoadedEmbedding | null): boolean => {
+    if (!loaded) return false;
+    const ext = externalEmbeddingBaseUrl(loaded.status, loaded.assignment);
+    if (!ext) return false;
+    return Boolean(loaded.status.projects.next && !loaded.status.projects.coverage.next?.ready);
+  }, []);
+
+  const job = useServerJob<LoadedEmbedding>({
+    read: readState,
+    isRunning,
+    pollMs: POLL_MS,
+    hiddenPollMs: HIDDEN_POLL_MS,
+  });
+
+  const loaded = job.data;
+  const activeModel = loaded?.status.projects.active?.model ?? loaded?.assignment?.model ?? null;
+  const options = embeddingServedOptions(loaded?.assignment, activeModel);
+
+  useEffect(() => {
+    setSelected((prev) => (prev && options.some((o) => o.model === prev) ? prev : options[0]?.model ?? ''));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loaded?.assignment, activeModel]);
 
   const openConfirm = (action: ConfirmAction) => {
     setConfirm(action);
     setDialogOpen(true);
   };
 
-  const load = useCallback(async (quiet = false) => {
-    const mine = ++seqRef.current;
-    if (!quiet) { setLoading(true); setLoadError(null); }
-    try {
-      const [emb, assign] = await Promise.all([
-        fetchEmbeddingStatus(),
-        fetchAssignments().catch(() => null),
-      ]);
-      if (mine !== seqRef.current) return;
-      setStatus(emb);
-      const row = assign?.services.find((s) => s.id === 'embedding');
-      setAssignment(row);
-      const opts = embeddingServedOptions(row);
-      setSelected((prev) => (prev && opts.some((o) => o.model === prev) ? prev : opts[0]?.model ?? ''));
-      setLoadError(null);
-    } catch (err) {
-      if (mine !== seqRef.current) return;
-      if (!quiet) setLoadError(embeddingErrorKey(err));
-    } finally {
-      if (mine === seqRef.current && !quiet) setLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    void load(false);
-    return () => { seqRef.current += 1; };
-  }, [load]);
-
-  // Gently poll real server progress while a re-index is active and not yet ready.
-  const polling = Boolean(status?.projects.next && !status.projects.coverage.next?.ready);
-  useEffect(() => {
-    if (!polling) return;
-    const id = window.setInterval(() => {
-      if (typeof document !== 'undefined' && document.hidden) return;
-      if (!busyRef.current) void load(true);
-    }, POLL_MS);
-    return () => window.clearInterval(id);
-  }, [polling, load]);
-
-  const runAction = async (fn: () => Promise<Partial<EmbeddingAdminStatus>>, okKey: V2Key) => {
-    if (busyRef.current) return;
-    busyRef.current = true;
-    setBusy(true);
+  const runMutation = async (
+    fn: () => Promise<Partial<EmbeddingAdminStatus>>,
+    okKey: V2Key,
+  ) => {
+    if (job.mutating) return;
     setFeedback(null);
     try {
-      const reply = await fn();
-      // Apply what the server returned immediately, then refresh full state from server.
-      setStatus((prev) => (prev
-        ? {
-            projects: reply.projects ?? prev.projects,
-            service: 'service' in reply ? (reply.service ?? null) : prev.service,
-          }
-        : prev));
-      notifyModelsChanged();
-      await load(true);
+      await job.runAction(async () => {
+        const reply = await fn();
+        notifyModelsChanged();
+        const fresh = await readState().catch(() => {
+          if (!loaded) return null;
+          return {
+            status: {
+              projects: reply.projects ?? loaded.status.projects,
+              service: 'service' in reply ? (reply.service ?? null) : loaded.status.service,
+            },
+            assignment: loaded.assignment,
+          };
+        });
+        return { result: reply, next: fresh ?? undefined };
+      });
       setFeedback({ ok: true, key: okKey });
     } catch (err) {
       setFeedback({ ok: false, key: embeddingErrorKey(err) });
-      await load(true);
-    } finally {
-      busyRef.current = false;
-      setBusy(false);
+      void job.refresh();
     }
   };
 
   const executeConfirm = () => {
     const action = confirm;
     setDialogOpen(false);
-    if (!action || !status) return;
-    const managed = Boolean(status.service?.managed || assignment?.managed);
+    if (!action || !loaded) return;
     if (action.kind === 'start') {
-      void runAction(
-        () => startEmbeddingNext(action.option, { managed, baseUrl: assignment?.baseUrl ?? status.projects.active?.baseUrl }),
-        action.fromOff ? 'settings.embed.doneTurnedOn' : 'settings.embed.doneStarted',
+      void runMutation(
+        () => startEmbeddingNext(action.option, action.baseUrl),
+        'settings.embed.doneStarted',
       );
     } else if (action.kind === 'switch') {
-      void runAction(() => switchEmbeddingToNext(), 'settings.embed.doneSwitched');
+      void runMutation(() => switchEmbeddingToNext(), 'settings.embed.doneSwitched');
     } else if (action.kind === 'cancel') {
-      void runAction(() => cancelEmbeddingNext(), 'settings.embed.doneCancelled');
+      void runMutation(() => cancelEmbeddingNext(), 'settings.embed.doneCancelled');
     } else if (action.kind === 'rollback') {
-      void runAction(() => rollbackEmbeddingSwitch(), 'settings.embed.doneRolledBack');
+      void runMutation(() => rollbackEmbeddingSwitch(), 'settings.embed.doneRolledBack');
     } else if (action.kind === 'finish') {
-      void runAction(() => finishEmbeddingMigration(), 'settings.embed.doneFinished');
-    } else if (action.kind === 'off') {
-      void runAction(() => turnOffEmbeddingService(), 'settings.embed.doneTurnedOff');
+      void runMutation(() => finishEmbeddingMigration(), 'settings.embed.doneFinished');
     }
   };
 
-  if (loading && !status) {
+  if (job.loading && !loaded) {
     return (
       <Section title={t('settings.embed.title')} hint={t('settings.embed.hint')}>
         <p role="status" className="text-xs text-fg-muted">{t('common.loading')}</p>
@@ -175,12 +192,12 @@ function EmbeddingAdminBody() {
     );
   }
 
-  if (loadError && !status) {
+  if (job.initialError && !loaded) {
     return (
       <Section title={t('settings.embed.title')} hint={t('settings.embed.hint')}>
         <div className="flex flex-wrap items-center gap-2">
-          <p role="alert" className="text-xs text-danger">{t(loadError)}</p>
-          <Button type="button" size="sm" variant="secondary" className="min-h-touch" onClick={() => void load(false)}>
+          <p role="alert" className="text-xs text-danger">{t(embeddingErrorKey(job.initialError))}</p>
+          <Button type="button" size="sm" variant="secondary" className="min-h-touch" onClick={() => void job.refresh({ showLoading: true })}>
             {t('common.tryAgain')}
           </Button>
         </div>
@@ -188,31 +205,41 @@ function EmbeddingAdminBody() {
     );
   }
 
-  if (!status) return null;
+  if (!loaded) return null;
 
+  const { status, assignment } = loaded;
   const { projects, service } = status;
-  const managed = Boolean(service?.managed || assignment?.managed);
+  const externalBaseUrl = externalEmbeddingBaseUrl(status, assignment);
+  const readOnly = externalBaseUrl === null;
   const isOff = Boolean(service?.managed && !service.enabled) || assignment?.state === 'off';
   const locked = projects.source === 'locked';
   const damaged = projects.damaged;
-  const badge = stateBadge(status, assignment);
-  const options = embeddingServedOptions(assignment);
+  const badge = stateBadge(status, assignment, readOnly);
+  const busy = job.mutating;
   const chosenOption = options.find((o) => o.model === selected) ?? null;
-  const canStart = !busy && !locked && !damaged && !projects.next && !projects.previous && chosenOption !== null;
-  const canTurnOff = managed && !isOff && !projects.next && !projects.previous && !damaged && !locked;
+  const canStart = !readOnly && !busy && !locked && !damaged && !projects.next && !projects.previous && chosenOption !== null;
   const nextCov = projects.coverage.next;
-  const pct = nextCov && nextCov.chunks > 0 ? Math.min(100, Math.round((nextCov.vectors / nextCov.chunks) * 100)) : 0;
-  const canSwitchNow = Boolean(projects.next && nextCov?.ready && !busy && !damaged && !locked);
+  const pct = embeddingProgressPct(nextCov);
+  const canSwitchNow = Boolean(!readOnly && projects.next && nextCov?.ready && !busy && !damaged && !locked);
   const selectId = `${uid}-embedding-next`;
+  const lastPassKey = lastPassNoteKey(projects.lastPass);
+  const isStalled = Boolean(
+    projects.next &&
+    !nextCov?.ready &&
+    !projects.running &&
+    !projects.stale &&
+    !projects.nextHeldCode &&
+    projects.nextServed !== false,
+  );
 
   const confirmCopy = (): { title: string; body: string; cta: string; destructive: boolean } | null => {
     if (!confirm) return null;
     switch (confirm.kind) {
       case 'start':
         return {
-          title: t(confirm.fromOff ? 'settings.embed.confirmOnTitle' : 'settings.embed.confirmStartTitle', { model: modelDisplayName(confirm.option.model) }),
-          body: t(confirm.fromOff ? 'settings.embed.confirmOnBody' : 'settings.embed.confirmStartBody'),
-          cta: t(confirm.fromOff ? 'settings.embed.confirmOnAction' : 'settings.embed.confirmStartAction'),
+          title: t('settings.embed.confirmStartTitle', { model: modelDisplayName(confirm.option.model) }),
+          body: t('settings.embed.confirmStartBody'),
+          cta: t('settings.embed.confirmStartAction'),
           destructive: false,
         };
       case 'switch':
@@ -243,13 +270,6 @@ function EmbeddingAdminBody() {
           cta: t('settings.embed.finishBtn'),
           destructive: true,
         };
-      case 'off':
-        return {
-          title: t('settings.embed.confirmOffTitle'),
-          body: t('settings.embed.confirmOffBody'),
-          cta: t('settings.embed.turnOffBtn'),
-          destructive: true,
-        };
     }
   };
   const dlg = confirmCopy();
@@ -263,8 +283,8 @@ function EmbeddingAdminBody() {
             <span data-embedding-active="" className="break-words text-sm font-medium text-fg">
               {isOff
                 ? t('settings.embed.offValue')
-                : projects.active?.model
-                  ? modelDisplayName(projects.active.model)
+                : activeModel
+                  ? modelDisplayName(activeModel)
                   : t('settings.embed.noneActive')}
             </span>
           </div>
@@ -278,7 +298,7 @@ function EmbeddingAdminBody() {
               disabled={busy}
               data-embedding-refresh=""
               aria-label={t('settings.embed.refresh')}
-              onClick={() => void load(false)}
+              onClick={() => void job.refresh()}
             >
               <RefreshCw aria-hidden strokeWidth={1.75} className="size-4" />
               {t('settings.embed.refresh')}
@@ -286,11 +306,25 @@ function EmbeddingAdminBody() {
           </div>
         </div>
 
-        {damaged && <p role="alert" className="rounded-md bg-danger/10 p-2.5 text-xs text-danger">{t('settings.embed.errDamaged')}</p>}
-        {locked && <p className="text-xs text-fg-muted">{t('settings.embed.lockedNote')}</p>}
+        {job.connectionLost && (
+          <p role="status" data-embedding-connection-lost="" className="rounded-md bg-warning/10 p-2.5 text-xs text-warning">
+            {t('settings.embed.connectionLost')}
+          </p>
+        )}
 
-        {/* Active re-indexing state (projects.next is set) */}
-        {projects.next && (
+        {damaged && <p role="alert" className="rounded-md bg-danger/10 p-2.5 text-xs text-danger">{t('settings.embed.errDamaged')}</p>}
+
+        {/* Managed or shared embedding service: read-only status + plain explanation */}
+        {readOnly && (
+          <p data-embedding-managed-note="" className="break-words text-xs text-fg-muted">
+            {t('settings.embed.managedSharedNote')}
+          </p>
+        )}
+
+        {!readOnly && locked && <p className="text-xs text-fg-muted">{t('settings.embed.lockedNote')}</p>}
+
+        {/* External projects-only re-indexing state (projects.next is set) */}
+        {!readOnly && projects.next && (
           <div data-embedding-progress="" className="flex min-w-0 flex-col gap-2.5 rounded-md bg-field p-3">
             <div className="flex min-w-0 flex-wrap items-baseline justify-between gap-2">
               <span className="break-words text-sm font-medium text-fg">
@@ -305,8 +339,8 @@ function EmbeddingAdminBody() {
 
             {nextCov && nextCov.chunks > 0 && (
               <Progress
-                value={nextCov.vectors}
-                max={nextCov.chunks}
+                value={pct}
+                max={100}
                 aria-label={t('settings.embed.progressAria')}
               />
             )}
@@ -329,10 +363,25 @@ function EmbeddingAdminBody() {
                 {t.plural('settings.embed.unavailableIndexes', nextCov.unavailable)}
               </p>
             )}
-            {projects.running && <p className="text-xs text-fg-subtle">{t('settings.embed.workerRunning')}</p>}
-            {projects.stale && <p className="text-xs text-fg-subtle">{t('settings.embed.workerStale')}</p>}
-            {projects.nextServed === false && (
+            {projects.running && <p className="text-xs text-fg-muted">{t('settings.embed.workerRunning')}</p>}
+            {projects.stale && <p role="status" data-embedding-stale="" className="text-xs text-fg-muted">{t('settings.embed.workerStale')}</p>}
+            {projects.nextHeldCode && (
+              <p role="status" data-embedding-held="" className="text-xs text-warning">
+                {t(heldReasonKey(projects.nextHeldCode))}
+              </p>
+            )}
+            {projects.nextServed === false && !projects.nextHeldCode && (
               <p role="alert" className="text-xs text-warning">{t('settings.embed.nextNotServed')}</p>
+            )}
+            {isStalled && (
+              <p role="status" data-embedding-stalled="" className="text-xs text-warning">
+                {t('settings.embed.workerStalled')}
+              </p>
+            )}
+            {lastPassKey && (
+              <p role="status" data-embedding-last-pass="" className="text-xs text-warning">
+                {t(lastPassKey)}
+              </p>
             )}
 
             <div className="flex flex-wrap items-center gap-2 pt-1">
@@ -359,13 +408,13 @@ function EmbeddingAdminBody() {
               </Button>
             </div>
             {!nextCov?.ready && (
-              <p className="text-xs text-fg-subtle">{t('settings.embed.switchWaitHint')}</p>
+              <p className="text-xs text-fg-muted">{t('settings.embed.switchWaitHint')}</p>
             )}
           </div>
         )}
 
-        {/* Post-switch rollback / finish state (projects.previous is kept) */}
-        {!projects.next && projects.previous && (
+        {/* External projects-only post-switch rollback / finish state */}
+        {!readOnly && !projects.next && projects.previous && (
           <div data-embedding-previous="" className="flex min-w-0 flex-col gap-2.5 rounded-md bg-field p-3">
             <p className="break-words text-sm text-fg">
               {t('settings.embed.previousKept', { model: modelDisplayName(projects.previous.model) })}
@@ -397,19 +446,20 @@ function EmbeddingAdminBody() {
           </div>
         )}
 
-        {/* Idle state: pick next embedding model or turn managed service off */}
-        {!projects.next && !projects.previous && !damaged && !locked && (
+        {/* External projects-only idle state: pick next embedding model */}
+        {!readOnly && !projects.next && !projects.previous && !damaged && !locked && (
           <div className="flex min-w-0 flex-col gap-2.5">
             {options.length === 0 ? (
               <p className="text-xs text-fg-muted">{t('settings.embed.noOptions')}</p>
             ) : (
               <>
                 <label htmlFor={selectId} className="text-xs text-fg-muted">
-                  {t(isOff ? 'settings.embed.pickToTurnOn' : 'settings.embed.pickNext')}
+                  {t('settings.embed.pickNext')}
                 </label>
                 <div className="flex min-w-0 flex-wrap items-center gap-2">
                   <select
                     id={selectId}
+                    data-embedding-select=""
                     value={selected}
                     disabled={busy}
                     onChange={(e) => { setSelected(e.target.value); setFeedback(null); }}
@@ -426,30 +476,17 @@ function EmbeddingAdminBody() {
                     className="min-h-touch"
                     disabled={!canStart}
                     data-embedding-start=""
-                    onClick={() => { if (chosenOption) openConfirm({ kind: 'start', option: chosenOption, fromOff: isOff }); }}
+                    onClick={() => {
+                      if (chosenOption && externalBaseUrl) {
+                        openConfirm({ kind: 'start', option: chosenOption, baseUrl: externalBaseUrl });
+                      }
+                    }}
                   >
-                    {busy ? t('settings.embed.working') : t(isOff ? 'settings.embed.turnOnBtn' : 'settings.embed.chooseNextBtn')}
+                    {busy ? t('settings.embed.working') : t('settings.embed.chooseNextBtn')}
                   </Button>
                 </div>
                 <p className="break-words text-xs text-fg-subtle">{t('settings.embed.reindexWarning')}</p>
               </>
-            )}
-
-            {canTurnOff && (
-              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-2.5">
-                <span className="min-w-0 flex-1 break-words text-xs text-fg-muted">{t('settings.embed.turnOffHint')}</span>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  className="min-h-touch bg-danger/10 text-danger hover:bg-danger/20"
-                  disabled={busy}
-                  data-embedding-off=""
-                  onClick={() => openConfirm({ kind: 'off' })}
-                >
-                  {t('settings.embed.turnOffBtn')}
-                </Button>
-              </div>
             )}
           </div>
         )}

@@ -1586,8 +1586,30 @@ http.createServer(async (req, res) => {
     if (p === '/api/admin/web-address/remove' && req.method === 'POST') { state.webAddress.previous = state.webAddress.previous.filter((x) => x !== b.origin); return json(state.webAddress); }
     if (p === '/api/admin/decision-settings' || p === '/api/admin/decision-settings/test') {
       if (!state.a83cDecision) {
-        state.a83cDecision = { url: 'http://127.0.0.1:8040', timeoutMs: 1500, source: 'deployment' };
+        state.a83cDecision = { url: 'http://127.0.0.1:8040', timeoutMs: 1500, source: 'deployment', machineUrl: null };
       }
+      const isPrivateHost = (host) => {
+        const h = String(host || '').replace(/^\[|\]$/g, '').toLowerCase();
+        if (!h) return false;
+        if (h === 'localhost' || h === '::1' || h.endsWith('.example')) return true;
+        const parts = h.split('.');
+        if (parts.length === 4 && parts.every((x) => /^\d+$/.test(x) && Number(x) <= 255)) {
+          const [a, c, d, e] = parts.map(Number);
+          if ((a === 169 && c === 254 && d === 169 && e === 254) || (a === 100 && c === 100 && d === 100 && e === 200)) return false;
+          return a === 127 || a === 10 || (a === 172 && c >= 16 && c <= 31) || (a === 192 && c === 168) || (a === 169 && c === 254);
+        }
+        return false;
+      };
+      const decisionView = () => {
+        const d = state.a83cDecision;
+        const machine = d.machineUrl || null;
+        return {
+          url: machine || d.url,
+          timeoutMs: d.timeoutMs,
+          ...(d.model ? { model: d.model } : {}),
+          source: machine ? 'machine' : d.source,
+        };
+      };
       const validateDecision = (input) => {
         const rawUrl = typeof input.url === 'string' ? input.url.trim() : '';
         const timeoutMs = Number(input.timeoutMs);
@@ -1596,7 +1618,7 @@ http.createServer(async (req, res) => {
         }
         let parsed;
         try { parsed = new URL(rawUrl); } catch { return { err: { status: 400, body: { error: 'Invalid URL.', errorId: 'invalidUrl' } } }; }
-        if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password || (parsed.pathname && parsed.pathname !== '/') || parsed.search || parsed.hash) {
+        if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password || (parsed.pathname && parsed.pathname !== '/') || parsed.search || parsed.hash || !isPrivateHost(parsed.hostname)) {
           return { err: { status: 400, body: { error: 'Invalid URL.', errorId: 'invalidUrl' } } };
         }
         const model = typeof input.model === 'string' ? input.model.trim() : '';
@@ -1613,16 +1635,22 @@ http.createServer(async (req, res) => {
         }
         return json({ ok: true, message: 'Decision service is ready. No inference was run.', messageId: 'ready' });
       }
-      if (req.method === 'GET') return json(state.a83cDecision);
+      if (req.method === 'GET') return json(decisionView());
       if (req.method === 'DELETE' || (req.method === 'PUT' && b.reset === true)) {
-        state.a83cDecision = { url: 'http://127.0.0.1:8040', timeoutMs: 1500, source: 'deployment' };
-        return json(state.a83cDecision);
+        state.a83cDecision = { url: 'http://127.0.0.1:8040', timeoutMs: 1500, source: 'deployment', machineUrl: state.a83cDecision.machineUrl || null };
+        return json(decisionView());
       }
       if (req.method === 'PUT') {
         const v = validateDecision(b);
         if (v.err) return json(v.err.body, v.err.status);
-        state.a83cDecision = { url: v.ok.url, timeoutMs: v.ok.timeoutMs, ...(v.ok.model ? { model: v.ok.model } : {}), source: 'admin' };
-        return json(state.a83cDecision);
+        state.a83cDecision = {
+          url: v.ok.url,
+          timeoutMs: v.ok.timeoutMs,
+          ...(v.ok.model ? { model: v.ok.model } : {}),
+          source: 'admin',
+          machineUrl: state.a83cDecision.machineUrl || null,
+        };
+        return json(decisionView());
       }
     }
     if (p === '/api/admin/service-tokens' && req.method === 'GET') {
@@ -2425,21 +2453,34 @@ http.createServer(async (req, res) => {
   const ensureA83cState = () => {
     if (!state.a83cEmbed) {
       const stage = process.env.QA_A83C_EMBED_STAGE || 'idle';
+      const managed = process.env.QA_A83C_EMBED_MANAGED !== '0';
+      const baseUrl = managed ? null : (process.env.QA_A83C_EMBED_URL || 'http://embed-ext.example:8080/v1');
       state.a83cEmbed = {
-        managed: process.env.QA_A83C_EMBED_MANAGED !== '0',
+        managed,
+        baseUrl,
         serviceEnabled: stage !== 'off',
-        active: { profile: 'nomic-v1', model: stage === 'switched' ? 'Synthetic-Embed-V2' : 'Synthetic-Embed-V1', baseUrl: null },
-        next: stage === 'reindexing' || stage === 'ready' ? { profile: 'embeddinggemma-2', model: 'Synthetic-Embed-V2', baseUrl: null } : null,
-        previous: stage === 'switched' ? { profile: 'nomic-v1', model: 'Synthetic-Embed-V1', baseUrl: null } : null,
+        serviceStale: false,
+        active: { profile: 'nomic-v1', model: stage === 'switched' ? 'Synthetic-Embed-V2' : 'Synthetic-Embed-V1', baseUrl },
+        next: stage === 'reindexing' || stage === 'ready' ? { profile: 'embeddinggemma-2', model: 'Synthetic-Embed-V2', baseUrl } : null,
+        previous: stage === 'switched' ? { profile: 'nomic-v1', model: 'Synthetic-Embed-V1', baseUrl } : null,
+        diary: {
+          active: { profile: 'nomic-v1', model: 'Synthetic-Embed-V1', base_url: null },
+          next: null,
+          previous: null,
+        },
         vectors: stage === 'ready' ? 1000 : 420,
         chunks: 1000,
         ready: stage === 'ready',
+        running: null,
+        stale: false,
+        nextHeld: null,
+        lastPass: null,
       };
     }
     if (!state.a83cReranker) {
       state.a83cReranker = {
         enabled: false,
-        choice: 'tei',
+        choice: null,
         source: 'deployment',
         options: [
           { id: 'tei', backend: 'tei', model: 'Synthetic-TEI-Reranker' },
@@ -2448,7 +2489,7 @@ http.createServer(async (req, res) => {
       };
     }
     if (!state.a83cDecision) {
-      state.a83cDecision = { url: 'http://127.0.0.1:8040', timeoutMs: 1500, source: 'deployment' };
+      state.a83cDecision = { url: 'http://127.0.0.1:8040', timeoutMs: 1500, source: 'deployment', machineUrl: null };
     }
   };
   if (p === '/api/models/assignments' && req.method === 'GET' && process.env.QA_A83C === '1') {
@@ -2468,11 +2509,11 @@ http.createServer(async (req, res) => {
           managed: emb.managed,
           ...(isAdmin && emb.managed ? { canTurnOff: emb.serviceEnabled && !emb.next } : {}),
           ...(isAdmin ? {
-            baseUrl: null,
+            baseUrl: emb.baseUrl,
             options: [
               { model: 'Synthetic-Embed-V1', profile: 'nomic-v1', served: true },
               { model: 'Synthetic-Embed-V2', profile: 'embeddinggemma-2', served: true },
-            ].filter((o) => !emb.serviceEnabled || o.model !== emb.active.model),
+            ],
           } : {}),
         },
         {
@@ -2487,7 +2528,7 @@ http.createServer(async (req, res) => {
           model: state.a83cDecision.model || 'Synthetic-Decision-Fast',
           state: 'active',
           canChange: false,
-          ...(isAdmin ? { source: state.a83cDecision.source, models: ['Synthetic-Decision-Fast', 'Synthetic-Decision-Standard'], deploymentModel: 'Synthetic-Decision-Fast' } : {}),
+          ...(isAdmin ? { source: state.a83cDecision.machineUrl ? 'machine' : state.a83cDecision.source, models: ['Synthetic-Decision-Fast', 'Synthetic-Decision-Standard'], deploymentModel: 'Synthetic-Decision-Fast' } : {}),
         },
         { id: 'sensitivity', model: null, state: 'active', canChange: false, shared: true },
       ],
@@ -2497,19 +2538,7 @@ http.createServer(async (req, res) => {
   if (p === '/api/models/assignments' && req.method === 'GET') return process.env.QA_RELEASE === '1' ? json({ admin: true, services: [{ id: 'embedding', model: 'Synthetic-Other', state: 'ready', canChange: true, managed: true }, { id: 'reranker', model: null, state: 'off', canChange: true }] }) : json({ error: 'Not found.' }, 404);
   if (p === '/api/embedding') {
     if (USER.role !== 'admin') return json({ error: 'Administrator required' }, 403);
-    if (!state.a83cEmbed) {
-      const stage = process.env.QA_A83C_EMBED_STAGE || 'idle';
-      state.a83cEmbed = {
-        managed: process.env.QA_A83C_EMBED_MANAGED !== '0',
-        serviceEnabled: stage !== 'off',
-        active: { profile: 'nomic-v1', model: stage === 'switched' ? 'Synthetic-Embed-V2' : 'Synthetic-Embed-V1', baseUrl: null },
-        next: stage === 'reindexing' || stage === 'ready' ? { profile: 'embeddinggemma-2', model: 'Synthetic-Embed-V2', baseUrl: null } : null,
-        previous: stage === 'switched' ? { profile: 'nomic-v1', model: 'Synthetic-Embed-V1', baseUrl: null } : null,
-        vectors: stage === 'ready' ? 1000 : 420,
-        chunks: 1000,
-        ready: stage === 'ready',
-      };
-    }
+    ensureA83cState();
     const emb = state.a83cEmbed;
     const view = () => ({
       projects: {
@@ -2519,94 +2548,131 @@ http.createServer(async (req, res) => {
         source: 'saved',
         coverage: {
           active: { indexes: 2, chunks: emb.chunks, vectors: emb.chunks, unavailable: 0, complete: true, ready: true },
-          next: emb.next ? { indexes: 2, chunks: emb.chunks, vectors: emb.vectors, unavailable: 0, complete: emb.ready, ready: emb.ready } : null,
+          next: emb.next ? { indexes: 2, chunks: emb.chunks, vectors: emb.vectors, unavailable: 0, complete: emb.ready && emb.vectors >= emb.chunks, ready: emb.ready } : null,
         },
-        running: Boolean(emb.next && !emb.ready),
-        nextServed: emb.next ? true : null,
-        stale: false,
+        running: emb.running !== null ? emb.running : Boolean(emb.next && !emb.ready),
+        nextServed: emb.next ? (emb.nextHeld?.code === 'modelNotServed' ? false : true) : null,
+        nextHeld: emb.nextHeld,
+        lastPass: emb.lastPass,
+        stale: emb.stale,
       },
-      ...(emb.managed ? { service: { managed: true, enabled: emb.serviceEnabled, models: emb.serviceEnabled ? [{ model: emb.active.model }] : [], stale: false } } : {}),
+      diary: emb.diary,
+      ...(emb.managed ? { service: { managed: true, enabled: emb.serviceEnabled, models: emb.serviceEnabled ? [{ model: emb.active.model }] : [], stale: emb.serviceStale } } : {}),
     });
     if (req.method === 'GET') return json(view());
     if (req.method === 'POST') {
       const act = b.action;
+      const scope = b.scope || 'all';
+      const incProjects = scope !== 'diary';
+      const incDiary = scope !== 'projects';
       if (act === 'service-off') {
+        if (!emb.managed) return json({ error: 'Not managed.', code: 'notManaged' }, 409);
         if (emb.next) return json({ error: 'Re-index underway.', code: 'reindexUnderway' }, 409);
         if (emb.previous) return json({ error: 'Finish first.', code: 'finishFirst' }, 409);
+        if (emb.diary.next || emb.diary.previous) return json({ error: 'The Diary has not finished its embedding switch.', code: 'finishFirst' }, 409);
         emb.serviceEnabled = false;
         return json({ service: view().service });
       }
       if (act === 'service-switch') {
+        if (!emb.managed) return json({ error: 'Not managed.', code: 'notManaged' }, 409);
+        if (emb.next) return json({ error: 'Re-index underway.', code: 'reindexUnderway' }, 409);
+        if (emb.previous) return json({ error: 'Finish first.', code: 'finishFirst' }, 409);
+        if (emb.diary.next || emb.diary.previous) return json({ error: 'Too many models.', code: 'tooManyModels' }, 409);
         const wasOff = !emb.serviceEnabled;
         emb.serviceEnabled = true;
         if (wasOff && b.model === emb.active.model) return json(view());
-        emb.next = { profile: b.profile || 'embeddinggemma-2', model: b.model || 'Synthetic-Embed-V2', baseUrl: null };
+        const nextTgt = { profile: b.profile || 'embeddinggemma-2', model: b.model || 'Synthetic-Embed-V2', baseUrl: null };
+        emb.next = nextTgt;
+        emb.diary.next = { profile: nextTgt.profile, model: nextTgt.model, base_url: null };
         emb.vectors = 420;
         emb.ready = false;
         return json(view());
       }
       if (act === 'set-next') {
         const tgt = b.target || {};
-        emb.next = { profile: tgt.profile || 'embeddinggemma-2', model: tgt.model || 'Synthetic-Embed-V2', baseUrl: tgt.baseUrl || null };
-        emb.vectors = 420;
-        emb.ready = false;
-        return json({ projects: view().projects });
+        const model = String(tgt.model || '').trim();
+        if (!model) return json({ error: 'Model required.' }, 400);
+        if (incProjects && model === emb.active.model) {
+          return json({ projects: { error: 'Already active.', code: 'alreadyActive', status: 409 } }, 409);
+        }
+        const nextTgt = { profile: tgt.profile || 'embeddinggemma-2', model, baseUrl: tgt.baseUrl || null };
+        if (incProjects) {
+          emb.next = nextTgt;
+          emb.vectors = 420;
+          emb.ready = false;
+          emb.running = null;
+          emb.nextHeld = null;
+          emb.lastPass = null;
+        }
+        if (incDiary) emb.diary.next = { profile: nextTgt.profile, model: nextTgt.model, base_url: nextTgt.baseUrl };
+        return json({ ...(incProjects ? { projects: view().projects } : {}), ...(incDiary ? { diary: emb.diary } : {}) });
       }
       if (act === 'clear-next') {
-        emb.next = null;
-        emb.ready = false;
-        return json({ projects: view().projects });
+        if (incProjects) { emb.next = null; emb.ready = false; emb.running = null; emb.nextHeld = null; emb.lastPass = null; }
+        if (incDiary) emb.diary.next = null;
+        return json({ ...(incProjects ? { projects: view().projects } : {}), ...(incDiary ? { diary: emb.diary } : {}) });
       }
       if (act === 'switch') {
-        if (!emb.next) return json({ projects: { error: 'No re-index underway.', code: 'noNext', status: 409 } }, 409);
-        if (!emb.ready) return json({ projects: { error: 'Not finished indexing.', code: 'notReady', status: 409 } }, 409);
-        emb.previous = emb.active;
-        emb.active = emb.next;
-        emb.next = null;
-        emb.ready = false;
-        return json({ projects: view().projects });
+        if (incProjects) {
+          if (!emb.next) return json({ projects: { error: 'No re-index underway.', code: 'noNext', status: 409 } }, 409);
+          if (!emb.ready) return json({ projects: { error: 'Not finished indexing.', code: 'notReady', status: 409 } }, 409);
+          emb.previous = emb.active;
+          emb.active = emb.next;
+          emb.next = null;
+          emb.ready = false;
+          emb.running = null;
+        }
+        if (incDiary && emb.diary.next) {
+          emb.diary.previous = emb.diary.active;
+          emb.diary.active = emb.diary.next;
+          emb.diary.next = null;
+        }
+        return json({ ...(incProjects ? { projects: view().projects } : {}), ...(incDiary ? { diary: emb.diary } : {}) });
       }
       if (act === 'rollback') {
-        if (!emb.previous) return json({ projects: { error: 'No previous model.', code: 'noPrevious', status: 409 } }, 409);
-        emb.active = emb.previous;
-        emb.previous = null;
-        return json({ projects: view().projects });
+        if (incProjects) {
+          if (!emb.previous) return json({ projects: { error: 'No previous model.', code: 'noPrevious', status: 409 } }, 409);
+          emb.active = emb.previous;
+          emb.previous = null;
+        }
+        if (incDiary && emb.diary.previous) {
+          emb.diary.active = emb.diary.previous;
+          emb.diary.previous = null;
+        }
+        return json({ ...(incProjects ? { projects: view().projects } : {}), ...(incDiary ? { diary: emb.diary } : {}) });
       }
       if (act === 'finish') {
-        if (!emb.previous) return json({ projects: { error: 'No previous model.', code: 'noPrevious', status: 409 } }, 409);
-        emb.previous = null;
-        return json({ projects: view().projects });
+        if (incProjects) {
+          if (!emb.previous) return json({ projects: { error: 'No previous model.', code: 'noPrevious', status: 409 } }, 409);
+          emb.previous = null;
+        }
+        if (incDiary) emb.diary.previous = null;
+        return json({ ...(incProjects ? { projects: view().projects } : {}), ...(incDiary ? { diary: emb.diary } : {}) });
       }
       return json({ error: 'Unknown action.' }, 400);
     }
   }
   if (p === '/api/models/reranker') {
     if (USER.role !== 'admin') return json({ error: 'administrator required' }, 403);
-    if (!state.a83cReranker) {
-      state.a83cReranker = {
-        enabled: false,
-        choice: 'tei',
-        source: 'deployment',
-        options: [
-          { id: 'tei', backend: 'tei', model: 'Synthetic-TEI-Reranker' },
-          { id: 'llamacpp:Synthetic-BGE-Reranker', backend: 'llamacpp', model: 'Synthetic-BGE-Reranker' },
-        ],
-      };
-    }
+    ensureA83cState();
     if (req.method === 'GET') return json(state.a83cReranker);
     if (req.method === 'PUT') {
       if (b.reset === true) {
-        state.a83cReranker = { ...state.a83cReranker, enabled: false, choice: 'tei', source: 'deployment' };
+        state.a83cReranker = { ...state.a83cReranker, enabled: false, choice: null, source: 'deployment' };
         return json(state.a83cReranker);
       }
       const enabled = Boolean(b.enabled);
-      const choice = 'choice' in b ? (b.choice || null) : state.a83cReranker.choice;
+      const choiceProvided = 'choice' in b;
+      const choice = choiceProvided ? (b.choice || null) : state.a83cReranker.choice;
       if (enabled && !choice) return json({ error: 'Choose a reranker.', errorId: 'noReranker' }, 400);
+      if (choiceProvided && choice && !state.a83cReranker.options.some((o) => o.id === choice)) {
+        return json({ error: 'Unknown reranker.', errorId: 'unknownReranker' }, 400);
+      }
       state.a83cReranker = { ...state.a83cReranker, enabled, choice, source: 'admin' };
       return json(state.a83cReranker);
     }
     if (req.method === 'DELETE') {
-      state.a83cReranker = { ...state.a83cReranker, enabled: false, choice: 'tei', source: 'deployment' };
+      state.a83cReranker = { ...state.a83cReranker, enabled: false, choice: null, source: 'deployment' };
       return json(state.a83cReranker);
     }
   }
@@ -2617,11 +2683,27 @@ http.createServer(async (req, res) => {
       state.a83cDecision = null;
       ensureA83cState();
       state.routingAllowed = (process.env.QA_ROUTING_ALLOWED || 'local,hybrid').split(',').map((s) => s.trim()).filter(Boolean);
+      state.routingStoredMode = 'local';
     }
-    if (state.a83cEmbed && typeof b.ready === 'boolean') {
+    ensureA83cState();
+    if (typeof b.managed === 'boolean') {
+      state.a83cEmbed.managed = b.managed;
+      const base = b.managed ? null : (typeof b.baseUrl === 'string' && b.baseUrl ? b.baseUrl : 'http://embed-ext.example:8080/v1');
+      state.a83cEmbed.baseUrl = base;
+      state.a83cEmbed.active = { ...state.a83cEmbed.active, baseUrl: base };
+    }
+    if (typeof b.ready === 'boolean') {
       state.a83cEmbed.ready = b.ready;
       if (b.ready) state.a83cEmbed.vectors = state.a83cEmbed.chunks;
     }
+    if (typeof b.vectors === 'number') state.a83cEmbed.vectors = b.vectors;
+    if (typeof b.running === 'boolean' || b.running === null) state.a83cEmbed.running = b.running;
+    if (typeof b.stale === 'boolean') state.a83cEmbed.stale = b.stale;
+    if ('nextHeld' in b) state.a83cEmbed.nextHeld = b.nextHeld;
+    if ('lastPass' in b) state.a83cEmbed.lastPass = b.lastPass;
+    if ('decisionMachineUrl' in b) state.a83cDecision.machineUrl = b.decisionMachineUrl || null;
+    if (typeof b.routingStoredMode === 'string') state.routingStoredMode = b.routingStoredMode;
+    if (Array.isArray(b.routingAllowed)) state.routingAllowed = b.routingAllowed;
     return json({ ok: true });
   }
   if (p === '/api/models/prune-missing' && req.method === 'POST') {
@@ -2715,8 +2797,15 @@ http.createServer(async (req, res) => {
     state.routingAllowed = ['local', 'cloud', 'hybrid'].filter((m) => list.includes(m));
     return json({ allowed: state.routingAllowed });
   }
-  if (p === '/api/routing-mode' && req.method === 'PUT' && signIns) { signIns.cloudDefault = b.cloud?.providerId || ''; signIns.routingMode = b.mode; }
-  if (p === '/api/routing-mode') return json({ ...(signIns?.cloudDefault ? { cloud: { providerId: signIns.cloudDefault, fast: '', smart: '', code: '' } } : {}), enabled: true, mode: signIns?.routingMode || 'local', storedMode: signIns?.routingMode || 'local', whenSensitive: 'ask', allowed: state.routingAllowed, admin: USER.role === 'admin' });
+  if (p === '/api/routing-mode' && req.method === 'PUT') {
+    if (signIns) { signIns.cloudDefault = b.cloud?.providerId || ''; signIns.routingMode = b.mode; }
+    if (typeof b.mode === 'string') state.routingStoredMode = b.mode;
+  }
+  if (p === '/api/routing-mode') {
+    const stored = state.routingStoredMode || signIns?.routingMode || 'local';
+    const effective = state.routingAllowed.includes(stored) ? stored : 'local';
+    return json({ ...(signIns?.cloudDefault ? { cloud: { providerId: signIns.cloudDefault, fast: '', smart: '', code: '' } } : {}), enabled: true, mode: effective, storedMode: stored, whenSensitive: 'ask', allowed: state.routingAllowed, admin: USER.role === 'admin' });
+  }
   if (p === '/api/chat-framing/preferences') return json({ autoAccept: false, keepReasoningTraces: true });
   if (p === '/api/chat-framing/suggest' && req.method === 'POST') return process.env.QA_FRAMING === '1' ? json({ frame: { projectId: 'proj-qa1', kind: 'question', tags: ['homelab', 'shares'], links: ['qa-c1'], confirmed: false, source: 'suggested' } }) : json({ frame: null });
   if ((m = /^\/api\/chats\/([^/]+)\/context-window$/.exec(p))) return json({ meter: { historyCount: 2, model: 'Synthetic-27B', limit: 10000, limitSource: 'Configured backend context', used: state.ctxUsed, reserve: 1000, safety: 500, threshold: 8000, parts: [{ name: 'Messages & summary', tokens: Math.max(0, state.ctxUsed - 1100) }, { name: 'Instructions, memory & sources', tokens: 900 }, { name: 'Tools', tokens: 200 }], compactedAt: null, covered: 0, updatedAt: Date.now() } });

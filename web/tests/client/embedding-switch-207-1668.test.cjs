@@ -27,19 +27,18 @@ const refused = [207, { projects: { ok: true }, diary: { error: 'The Diary answe
 
 test('Diary still re-indexing on switch: the outcome is diaryPending, not done', async () => {
   const { m, sent } = load({ switch: notReady });
-  assert.equal(await m.serviceSwitchEmbedding({ model: 'embed-b', profile: 'embed-b' }), 'diaryPending');
-  assert.deepEqual(sent, ['service-switch', 'switch', 'finish']);
+  assert.equal(await m.switchEmbedding({ model: 'embed-b', profile: 'embed-b' }, null), 'diaryPending');
+  assert.deepEqual(sent, ['set-next', 'switch', 'finish']);
   assert.equal(await load({ switch: notReady }).m.finishEmbeddingSwitch(), 'diaryPending');
-  assert.equal(await load({ switch: notReady }).m.switchEmbedding({ model: 'embed-b', profile: 'embed-b' }, null), 'diaryPending');
 });
 
 test('Diary refusing a step: the outcome is diaryFailed', async () => {
-  assert.equal(await load({ finish: refused }).m.serviceSwitchEmbedding({ model: 'embed-b', profile: 'embed-b' }), 'diaryFailed');
+  assert.equal(await load({ finish: refused }).m.switchEmbedding({ model: 'embed-b', profile: 'embed-b' }, null), 'diaryFailed');
   assert.equal(await load({ switch: refused }).m.finishEmbeddingSwitch(), 'diaryFailed');
 });
 
 test('both halves fine, or no Diary configured: done', async () => {
-  assert.equal(await load({}).m.serviceSwitchEmbedding({ model: 'embed-b', profile: 'embed-b' }), 'done');
+  assert.equal(await load({}).m.switchEmbedding({ model: 'embed-b', profile: 'embed-b' }, null), 'done');
   const none = [207, { projects: { ok: true }, diary: { error: 'The Diary sidecar is not configured.', code: 'notConfigured' } }];
   assert.equal(await load({ switch: none, finish: none }).m.finishEmbeddingSwitch(), 'done');
 });

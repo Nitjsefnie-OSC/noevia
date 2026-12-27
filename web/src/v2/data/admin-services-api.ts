@@ -5,8 +5,9 @@
 // (15) Allowed routing modes (/api/routing-mode/allowed)
 //
 // Security and privacy boundaries:
-// - Never touch Diary embedding state: all non-service /api/embedding actions pass scope: 'projects',
-//   and the diary half of GET /api/embedding is discarded at parse time.
+// - Never touch Diary embedding state: this client never calls managed service actions,
+//   only calls /api/embedding writes for an own external embedding address with scope: 'projects',
+//   and discards the diary half of GET /api/embedding at parse time.
 // - Never log or echo typed URLs (which may contain credentials) in error objects or messages.
 // - Map every HTTP status and server error code to a stable i18n key; never pass raw server text to UI.
 
@@ -58,6 +59,16 @@ export interface EmbeddingCoverage {
   ready: boolean;
 }
 
+export type EmbeddingHeldCode = 'endpointUnverified' | 'modelNotServed' | 'other';
+
+export interface EmbeddingLastPass {
+  embedded: number;
+  failed: number;
+  refused: number;
+  hasError: boolean;
+  aborted: boolean;
+}
+
 export interface EmbeddingProjectsStatus {
   active: EmbeddingTarget | null;
   next: EmbeddingTarget | null;
@@ -69,6 +80,8 @@ export interface EmbeddingProjectsStatus {
   };
   running: boolean;
   nextServed: boolean | null;
+  nextHeldCode: EmbeddingHeldCode | null;
+  lastPass: EmbeddingLastPass | null;
   stale: boolean;
   damaged: boolean;
 }
@@ -96,7 +109,7 @@ function parseTarget(raw: unknown): EmbeddingTarget | null {
   const model = typeof o.model === 'string' ? o.model : '';
   const profile = typeof o.profile === 'string' ? o.profile : '';
   if (!model) return null;
-  const baseUrl = typeof o.baseUrl === 'string' && o.baseUrl ? o.baseUrl : null;
+  const baseUrl = typeof o.baseUrl === 'string' && o.baseUrl.trim() ? o.baseUrl.trim() : null;
   return { profile, model, baseUrl };
 }
 
@@ -114,6 +127,29 @@ function parseCoverage(raw: unknown): EmbeddingCoverage | null {
   };
 }
 
+function parseHeldCode(raw: unknown): EmbeddingHeldCode | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const o = raw as Record<string, unknown>;
+  if (o.code === 'endpointUnverified') return 'endpointUnverified';
+  if (o.code === 'modelNotServed') return 'modelNotServed';
+  return 'other';
+}
+
+function parseLastPass(raw: unknown): EmbeddingLastPass | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const o = raw as Record<string, unknown>;
+  const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : 0);
+  const hasError = typeof o.error === 'string' && o.error.trim().length > 0;
+  const aborted = o.aborted === true;
+  const embedded = num(o.embedded);
+  const failed = num(o.failed);
+  const refused = num(o.refused);
+  if (embedded === 0 && failed === 0 && refused === 0 && !hasError && !aborted && o.at === undefined) {
+    return null;
+  }
+  return { embedded, failed, refused, hasError, aborted };
+}
+
 function parseProjectsStatus(raw: unknown): EmbeddingProjectsStatus {
   const o = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
   const cov = o.coverage && typeof o.coverage === 'object' ? (o.coverage as Record<string, unknown>) : {};
@@ -129,6 +165,8 @@ function parseProjectsStatus(raw: unknown): EmbeddingProjectsStatus {
     },
     running: o.running === true,
     nextServed: typeof o.nextServed === 'boolean' ? o.nextServed : null,
+    nextHeldCode: parseHeldCode(o.nextHeld),
+    lastPass: parseLastPass(o.lastPass),
     stale: o.stale === true,
     damaged: typeof o.damaged === 'string' && o.damaged.length > 0,
   };
@@ -151,12 +189,38 @@ function parseServiceStatus(raw: unknown): EmbeddingServiceStatus | null {
   };
 }
 
-/** Embedding options the server reports as served (only served models may be switched to). */
-export function embeddingServedOptions(assignment: ServiceAssignment | undefined): EmbeddingOption[] {
-  return (assignment?.options ?? []).filter(
-    (o): o is { model: string; profile: string; served: true } =>
-      typeof o === 'object' && !!o && typeof o.model === 'string' && typeof o.profile === 'string' && o.served === true,
-  ).map(({ model, profile }) => ({ model, profile }));
+/** Own external embedding address configured for projects (never the managed Diary-shared service). */
+export function externalEmbeddingBaseUrl(
+  status: EmbeddingAdminStatus,
+  assignment: ServiceAssignment | undefined,
+): string | null {
+  if (status.service?.managed || assignment?.managed) return null;
+  const raw = assignment?.baseUrl ?? status.projects.active?.baseUrl ?? status.projects.next?.baseUrl ?? '';
+  const trimmed = typeof raw === 'string' ? raw.trim() : '';
+  return trimmed ? trimmed : null;
+}
+
+/** Served embedding options excluding the currently active model so it is never offered as "next". */
+export function embeddingServedOptions(
+  assignment: ServiceAssignment | undefined,
+  activeModel?: string | null,
+): EmbeddingOption[] {
+  const active = typeof activeModel === 'string' ? activeModel.trim() : '';
+  return (assignment?.options ?? [])
+    .filter(
+      (o): o is { model: string; profile: string; served: true } =>
+        typeof o === 'object' && !!o && typeof o.model === 'string' && typeof o.profile === 'string' && o.served === true,
+    )
+    .filter((o) => !active || o.model.trim() !== active)
+    .map(({ model, profile }) => ({ model, profile }));
+}
+
+/** Whole-percent re-index progress; never reaches 100% until the server reports ready and all parts indexed. */
+export function embeddingProgressPct(cov: EmbeddingCoverage | null): number {
+  if (!cov || cov.chunks <= 0) return 0;
+  if (cov.ready && cov.vectors >= cov.chunks) return 100;
+  if (cov.vectors >= cov.chunks) return 99;
+  return Math.min(99, Math.floor((cov.vectors / cov.chunks) * 100));
 }
 
 export async function fetchEmbeddingStatus(): Promise<EmbeddingAdminStatus> {
@@ -170,17 +234,16 @@ export async function fetchEmbeddingStatus(): Promise<EmbeddingAdminStatus> {
   };
 }
 
-async function postEmbedding(payload: Record<string, unknown>): Promise<Partial<EmbeddingAdminStatus>> {
+async function postProjectsEmbedding(payload: Record<string, unknown>): Promise<Partial<EmbeddingAdminStatus>> {
   const res = await apiFetch('/api/embedding', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
+    body: JSON.stringify({ ...payload, scope: 'projects' }),
   });
   const body = await readJsonSafe(res);
   const projectsObj = body.projects && typeof body.projects === 'object' ? (body.projects as Record<string, unknown>) : null;
   const projectsHasError = !!projectsObj && typeof projectsObj.error === 'string' && projectsObj.error.length > 0;
-  // 207 means one half refused on a multi-scope server call (e.g. service-switch); projects half decides our outcome.
-  if ((!res.ok && res.status !== 207) || projectsHasError) {
+  if (!res.ok || res.status === 207 || projectsHasError) {
     const code = projectsHasError ? errorCodeOf(projectsObj) : errorCodeOf(body);
     const status = projectsHasError && typeof projectsObj.status === 'number' ? projectsObj.status : res.status;
     throw new AdminServiceError(status, code);
@@ -191,38 +254,33 @@ async function postEmbedding(payload: Record<string, unknown>): Promise<Partial<
   return out;
 }
 
+/** Starts re-indexing for projects only on an own external embedding address (never touches the Diary). */
 export async function startEmbeddingNext(
   target: EmbeddingOption,
-  opts: { managed: boolean; baseUrl?: string | null },
+  baseUrl: string,
 ): Promise<Partial<EmbeddingAdminStatus>> {
-  if (opts.managed) {
-    return postEmbedding({ action: 'service-switch', model: target.model, profile: target.profile });
-  }
-  return postEmbedding({
+  const trimmed = baseUrl.trim();
+  if (!trimmed) throw new AdminServiceError(409, 'notExternal');
+  return postProjectsEmbedding({
     action: 'set-next',
-    scope: 'projects',
-    target: { baseUrl: opts.baseUrl ?? '', model: target.model, profile: target.profile },
+    target: { baseUrl: trimmed, model: target.model, profile: target.profile },
   });
 }
 
 export function cancelEmbeddingNext(): Promise<Partial<EmbeddingAdminStatus>> {
-  return postEmbedding({ action: 'clear-next', scope: 'projects' });
+  return postProjectsEmbedding({ action: 'clear-next' });
 }
 
 export function switchEmbeddingToNext(): Promise<Partial<EmbeddingAdminStatus>> {
-  return postEmbedding({ action: 'switch', scope: 'projects' });
+  return postProjectsEmbedding({ action: 'switch' });
 }
 
 export function rollbackEmbeddingSwitch(): Promise<Partial<EmbeddingAdminStatus>> {
-  return postEmbedding({ action: 'rollback', scope: 'projects' });
+  return postProjectsEmbedding({ action: 'rollback' });
 }
 
 export function finishEmbeddingMigration(): Promise<Partial<EmbeddingAdminStatus>> {
-  return postEmbedding({ action: 'finish', scope: 'projects' });
-}
-
-export function turnOffEmbeddingService(): Promise<Partial<EmbeddingAdminStatus>> {
-  return postEmbedding({ action: 'service-off' });
+  return postProjectsEmbedding({ action: 'finish' });
 }
 
 export function embeddingErrorKey(err: unknown): V2Key {
@@ -237,7 +295,8 @@ export function embeddingErrorKey(err: unknown): V2Key {
     case 'noPrevious': return 'settings.embed.errNoPrevious';
     case 'reindexUnderway': return 'settings.embed.errReindexUnderway';
     case 'finishFirst': return 'settings.embed.errFinishFirst';
-    case 'notManaged': return 'settings.embed.errNotManaged';
+    case 'notManaged':
+    case 'notExternal': return 'settings.embed.errNotManaged';
     case 'tooManyModels': return 'settings.embed.errTooManyModels';
     case 'badState': return 'settings.embed.errDamaged';
     case 'locked': return 'settings.embed.errLocked';
@@ -350,6 +409,28 @@ export function stripUrlCredentials(raw: string): string {
   } catch {
     return '';
   }
+}
+
+function normalizeOrigin(raw: string): string {
+  const trimmed = raw.trim().replace(/\/+$/, '');
+  if (!trimmed) return '';
+  try {
+    return new URL(trimmed).origin;
+  } catch {
+    return trimmed;
+  }
+}
+
+/** True only when the server actually returned the exact values the admin submitted. */
+export function decisionMatchesSubmitted(
+  submitted: { url: string; timeoutMs: number; model: string },
+  returned: DecisionSettings,
+): boolean {
+  return (
+    normalizeOrigin(submitted.url) === normalizeOrigin(returned.url) &&
+    submitted.timeoutMs === returned.timeoutMs &&
+    submitted.model.trim() === returned.model.trim()
+  );
 }
 
 function parseDecisionSettings(raw: Record<string, unknown>): DecisionSettings {

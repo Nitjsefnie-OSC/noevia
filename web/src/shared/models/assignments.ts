@@ -92,26 +92,6 @@ export async function switchEmbedding(target: { model: string; profile: string }
   return finished([next, sw, fin]);
 }
 
-/**
- * #1668: switches a managed embedding service to `target`: noevia (re)starts the service with it,
- * waits until it reports the model loaded, then re-indexes. 'done' when search now uses it (the
- * old model is freed once the service has dropped it), 'reindexing' when the re-index is still
- * running. Also turns embedding back on from off.
- */
-export async function serviceSwitchEmbedding(target: { model: string; profile: string }): Promise<SwitchOutcome> {
-  const r = await embeddingAction({ action: 'service-switch', model: target.model, profile: target.profile });
-  if (!r.ok) throw Error(r.error || `HTTP ${r.status}`);
-  const st = await embeddingAction({ action: 'switch' });
-  if (!st.ok) {
-    if (st.code === 'notReady') return 'reindexing';
-    if (st.code === 'noNext') return finished([r]); // back on with the model the vectors already belong to
-    throw Error(st.error || `HTTP ${st.status}`);
-  }
-  const fin = await embeddingAction({ action: 'finish' });
-  if (!fin.ok) throw Error(fin.error || `HTTP ${fin.status}`);
-  return finished([r, st, fin]);
-}
-
 /** Finishes a switch that was re-indexing (the overview's "Finish switch"). */
 export async function finishEmbeddingSwitch(): Promise<SwitchOutcome> {
   const sw = await embeddingAction({ action: 'switch' });

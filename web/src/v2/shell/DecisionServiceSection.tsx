@@ -17,8 +17,8 @@ import {
 } from '../components/ui/alert-dialog';
 import {
   DECISION_TIMEOUT_MAX, DECISION_TIMEOUT_MIN,
-  decisionErrorKey, fetchDecisionSettings, hasUrlCredentials, resetDecisionSettings,
-  saveDecisionSettings, testDecisionSettings, type DecisionSettings,
+  decisionErrorKey, decisionMatchesSubmitted, fetchDecisionSettings, hasUrlCredentials,
+  resetDecisionSettings, saveDecisionSettings, testDecisionSettings, type DecisionSettings,
 } from '../data/admin-services-api';
 import { SessionContext } from '../data/session';
 import { useT, type V2Key } from '../i18n';
@@ -88,12 +88,13 @@ function DecisionServiceBody() {
     return () => { seqRef.current += 1; };
   }, [load]);
 
-  const validateLocal = (): { timeoutMs: number } | null => {
-    if (!url.trim()) {
+  const validateLocal = (): { submitUrl: string; timeoutMs: number } | null => {
+    const submitUrl = saved?.source === 'machine' ? saved.url : url.trim();
+    if (!submitUrl) {
       setFeedback({ ok: false, key: 'settings.decision.errInput' });
       return null;
     }
-    if (hasUrlCredentials(url)) {
+    if (hasUrlCredentials(submitUrl)) {
       setFeedback({ ok: false, key: 'settings.decision.errUrl' });
       return null;
     }
@@ -102,7 +103,7 @@ function DecisionServiceBody() {
       setFeedback({ ok: false, key: 'settings.decision.errInput' });
       return null;
     }
-    return { timeoutMs: parsed };
+    return { submitUrl, timeoutMs: parsed };
   };
 
   const handleSave = async () => {
@@ -113,12 +114,18 @@ function DecisionServiceBody() {
     setBusy('save');
     setFeedback(null);
     try {
-      const next = await saveDecisionSettings({ url, timeoutMs: ok.timeoutMs, model });
+      const submitted = { url: ok.submitUrl, timeoutMs: ok.timeoutMs, model };
+      const next = await saveDecisionSettings(submitted);
       applyServer(next);
       notifyModelsChanged();
-      setFeedback({ ok: true, key: 'settings.decision.saved' });
+      if (decisionMatchesSubmitted(submitted, next)) {
+        setFeedback({ ok: true, key: 'settings.decision.saved' });
+      } else {
+        setFeedback({ ok: false, key: 'settings.decision.errNotApplied' });
+      }
     } catch (err) {
       setFeedback({ ok: false, key: decisionErrorKey(err) });
+      void fetchDecisionSettings().then(applyServer).catch(() => undefined);
     } finally {
       busyRef.current = false;
       setBusy(null);
@@ -133,7 +140,7 @@ function DecisionServiceBody() {
     setBusy('test');
     setFeedback(null);
     try {
-      await testDecisionSettings({ url, timeoutMs: ok.timeoutMs, model });
+      await testDecisionSettings({ url: ok.submitUrl, timeoutMs: ok.timeoutMs, model });
       setFeedback({ ok: true, key: 'settings.decision.testReady' });
     } catch (err) {
       setFeedback({ ok: false, key: decisionErrorKey(err) });
@@ -196,7 +203,8 @@ function DecisionServiceBody() {
         ? 'settings.decision.sourceAdmin'
         : 'settings.decision.sourceDefault';
 
-  const dirty = url.trim() !== saved.url || timeoutText !== String(saved.timeoutMs) || model !== saved.model;
+  const machineLocked = saved.source === 'machine';
+  const dirty = (!machineLocked && url.trim() !== saved.url) || timeoutText !== String(saved.timeoutMs) || model !== saved.model;
 
   return (
     <Section title={t('settings.decision.title')} hint={t('settings.decision.hint')}>
@@ -223,11 +231,14 @@ function DecisionServiceBody() {
             aria-describedby={urlHelpId}
             placeholder={t('settings.decision.urlPlaceholder')}
             className="min-h-touch w-full min-w-0"
-            value={url}
-            disabled={busy !== null}
-            onChange={(e) => { setUrl(e.target.value); setFeedback(null); }}
+            value={machineLocked ? saved.url : url}
+            readOnly={machineLocked}
+            disabled={busy !== null || machineLocked}
+            onChange={(e) => { if (!machineLocked) { setUrl(e.target.value); setFeedback(null); } }}
           />
-          <p id={urlHelpId} className="break-words text-xs text-fg-subtle">{t('settings.decision.urlHelp')}</p>
+          <p id={urlHelpId} data-decision-machine-note={machineLocked ? '' : undefined} className="break-words text-xs text-fg-subtle">
+            {t(machineLocked ? 'settings.decision.machineLockedNote' : 'settings.decision.urlHelp')}
+          </p>
         </div>
 
         <div className="flex min-w-0 flex-wrap gap-3">
