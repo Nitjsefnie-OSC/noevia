@@ -7,8 +7,8 @@
 //!    unconditionally returns [`ThinkingRoute::Bypass`] with [`ThinkingBudget::Long`] and
 //!    [`ThinkingReason::NovieExempt`].
 //! 2. **Diary is never capped:** `input.is_diary`, `input.carried_diary`, or any Diary-targeting
-//!    wording (using [`crate::tools_mode::DIARY`] after Unicode `Cf` stripping, NFKC folding, and
-//!    whitespace collapsing) unconditionally returns [`ThinkingRoute::Bypass`] with
+//!    wording (using [`crate::tools_mode::DIARY`] after Unicode `Cf` and `Mn` stripping, NFKC
+//!    folding, and whitespace collapsing) unconditionally returns [`ThinkingRoute::Bypass`] with
 //!    [`ThinkingBudget::Long`] and [`ThinkingReason::DiaryExempt`] /
 //!    [`ThinkingReason::DiaryWordingExempt`].
 //! 3. **OFF by default:** [`ThinkingInput::default`] sets `enabled: false`, which immediately
@@ -286,6 +286,7 @@ impl Default for ThinkingInput<'_> {
     }
 }
 
+const ASCII_SPACE_CHARS: &str = r" \t\n\x0b\x0c\r";
 const ASCII_SPACE: &str = r"[ \t\n\x0b\x0c\r]";
 const NATURAL_LANGUAGES: &str = "english|spanish|french|german|italian|portuguese|dutch|russian|\
     japanese|chinese|mandarin|cantonese|korean|arabic|hindi|turkish|polish|swedish|norwegian|\
@@ -357,6 +358,7 @@ fn patterns() -> Option<&'static Patterns> {
     P.get_or_init(|| {
         let b = WORD_EDGE;
         let s = ASCII_SPACE;
+        let sc = ASCII_SPACE_CHARS;
         let re = |p: String| Regex::new(&p).ok();
         Some(Patterns {
             // Single source of truth with chat-prepare's tools_mode::DIARY guard.
@@ -364,10 +366,11 @@ fn patterns() -> Option<&'static Patterns> {
             error_trace: re(format!(
                 "(traceback{s}*\\(most{s}+recent{s}+call{s}+last\\)|\
                 thread{s}+'[^']+'{s}+panicked|\
+                {b}panic!|\
                 {b}(?:segmentation{s}+fault|sigsegv|sigabrt|nullpointerexception|typeerror|\
                 syntaxerror|referenceerror|keyerror|valueerror|attributeerror|econnrefused|\
                 eaddrinuse|enoent|etimedout|borrow{s}+checker|stack{s}+overflow|\
-                assertion{s}+failed|exit{s}+code{s}+[1-9][0-9]*|panic!){b}|\
+                assertion{s}+failed|exit{s}+code{s}+[1-9][0-9]*){b}|\
                 {b}0x[0-9a-f]{{4,}}{b})"
             ))?,
             code_arch_keywords: re(format!(
@@ -383,7 +386,7 @@ fn patterns() -> Option<&'static Patterns> {
                 abi{s}+alignment){b}"
             ))?,
             tradeoff_analysis: re(format!(
-                "{b}(trade[- ]?offs?|compare|comparison|pros{s}+and{s}+cons|versus|vs\\.?|\
+                "{b}(trade[- ]?offs?|compare|comparison|pros{s}+and{s}+cons|versus|vs|\
                 design{s}+(?:a|an|the|our)|system{s}+design|evaluate|strategy|roadmap|\
                 plan{s}+(?:a|an|the|our|for)|migrate|root{s}+cause|diagnose|troubleshoot|\
                 edge{s}+cases?|critique|code{s}+review|analy[sz]e|analysis|\
@@ -424,18 +427,19 @@ fn patterns() -> Option<&'static Patterns> {
             ))?,
             simple_factual: re(format!(
                 "^{s}*(?:\
-                what(?:'s|{s}+is){s}+the{s}+(?:capital|currency|population|chemical{s}+symbol|atomic{s}+number|boiling{s}+point|freezing{s}+point|default{s}+port|abbreviation|iso{s}+code|timezone|time{s}+zone){s}+(?:of|for){s}+[a-z0-9{s}\\-']{{2,45}}|\
-                who{s}+(?:wrote|painted|invented|discovered|directed|composed){s}+[a-z0-9{s}\\-']{{2,45}}|\
-                what{s}+year{s}+did{s}+[a-z0-9{s}\\-']{{2,50}}|\
-                when{s}+was{s}+[a-z0-9{s}\\-']{{2,45}}{s}+(?:born|founded|released|invented|built)|\
+                what(?:'s|{s}+is){s}+the{s}+(?:capital|currency|population|chemical{s}+symbol|atomic{s}+number|boiling{s}+point|freezing{s}+point|default{s}+port|abbreviation|iso{s}+code|timezone|time{s}+zone){s}+(?:of|for){s}+[a-z0-9{sc}\\-']{{2,45}}|\
+                who{s}+(?:wrote|painted|invented|discovered|directed|composed){s}+[a-z0-9{sc}\\-']{{2,45}}|\
+                what{s}+year{s}+did{s}+[a-z0-9{sc}\\-']{{2,50}}|\
+                when{s}+was{s}+[a-z0-9{sc}\\-']{{2,45}}{s}+(?:born|founded|released|invented|built)|\
                 what{s}+does{s}+(?:the{s}+acronym{s}+)?[a-z0-9\\-/]{{2,16}}{s}+stand{s}+for|\
                 define{s}+(?:the{s}+word{s}+)?[a-z\\-']{{2,32}}|\
-                how{s}+many{s}+(?:days|weeks|months|hours|minutes|seconds|feet|inches|meters|bytes|bits){s}+(?:are{s}+)?in{s}+(?:a|an|one){s}+[a-z{s}\\-]{{2,30}}|\
+                how{s}+many{s}+(?:days|weeks|months|hours|minutes|seconds|feet|inches|meters|bytes|bits){s}+(?:are{s}+)?in{s}+(?:a|an|one){s}+[a-z{sc}\\-]{{2,30}}|\
                 what{s}+port{s}+does{s}+[a-z0-9\\-]{{2,20}}{s}+use\
                 ){s}*\\??{s}*$"
             ))?,
             factual_disqualifier: re(format!(
-                ",|{b}(?:or|at{s}+[0-9]|elevation|altitude|pressure|vacuum|gravity|struct|class|\
+                ",|{b}at{s}+-?[0-9]+|\
+                {b}(?:or|elevation|altitude|pressure|vacuum|gravity|struct|class|\
                 union|alignment|padding|pointer|char|int|double|float|if|when|while|with|given|\
                 assuming|under|century|leap){b}|{b}[0-9]{{4}}{b}"
             ))?,
@@ -451,15 +455,16 @@ fn patterns() -> Option<&'static Patterns> {
                 sort{s}+(?:this{s}+)?alphabetically{s}*:|\
                 bullet{s}+this{s}*:|\
                 rephrase{s}+this{s}*:\
-                ){s}*[^ \\t\\n\\x0b\\x0c\\r].{{1,200}}$"
+                ){s}*[^{sc}].{{1,200}}$"
             ))?,
             format_disqualifier: re(format!(
                 "([{{}};]|=>|==|!=|::|->|\\(\\)|\
+                {b}c\\+\\+|\
                 {b}(?:and{s}+(?:check|explain|verify|compare|analyze|review|tell)|\
                 while{s}+(?:preserving|keeping|maintaining|ensuring)|\
                 contract|indemnity|liability|legal|clause|statute|\
-                rust|python|javascript|typescript|golang|java|c\\+\\+|bash|shell|sql|\
-                def{s}+[0-9a-z_]+|const{s}+[0-9a-z_]+|let{s}+[0-9a-z_]+|for{s}+[0-9a-z_]+{s}+in{b}){b})"
+                rust|python|javascript|typescript|golang|java|bash|shell|sql|\
+                def{s}+[0-9a-z_]+|const{s}+[0-9a-z_]+|let{s}+[0-9a-z_]+|for{s}+[0-9a-z_]+{s}+in){b})"
             ))?,
             clearly_simple: re(format!(
                 "^{s}*(?:please{s}+|can{s}+you{s}+|could{s}+you{s}+)?\
@@ -469,8 +474,8 @@ fn patterns() -> Option<&'static Patterns> {
                 tell{s}+me{s}+(?:a|another){s}+(?:short{s}+)?joke|\
                 (?:write|give{s}+me|make|compose){s}+(?:me{s}+)?(?:a|an|another){s}+\
                 (?:(?:short|quick|funny|little|tiny|[1-9]-?line){s}+)*(?:poem|haiku|limerick|rhyme|joke)\
-                (?:{s}+(?:about|on|for){s}+[a-z0-9{s},'\\-]{{2,40}})?|\
-                (?:list|name){s}+(?:[1-9]|10|three|four|five){s}+[a-z0-9{s}\\-]{{2,40}}\
+                (?:{s}+(?:about|on|for){s}+[a-z0-9{sc},'\\-]{{2,40}})?|\
+                (?:list|name){s}+(?:[1-9]|10|three|four|five){s}+[a-z0-9{sc}\\-]{{2,40}}\
                 ){s}*[.!?]?{s}*$"
             ))?,
             list_disqualifier: re(format!(
@@ -487,7 +492,7 @@ fn patterns() -> Option<&'static Patterns> {
 enum CfMode {
     /// Drop all Unicode General_Category=Format (`Cf`) characters.
     StripAll,
-    /// Map U+200B (ZWSP) to `' '` and drop all other `Cf` characters.
+    /// Map U+200B (ZWSP) and U+FEFF (BOM) to `' '` and drop all other `Cf` characters.
     ZwspAsSpace,
     /// Map all Unicode `Cf` characters (including BOM, ZWNJ, ZWJ, WJ) to `' '`.
     AllAsSpace,
@@ -529,35 +534,59 @@ fn collapse_whitespace(s: &str) -> String {
     out
 }
 
-fn normalize_for_diary_mode(text: &str, mode: CfMode) -> String {
+fn normalize_for_diary_mode(text: &str, mode: CfMode) -> (String, bool) {
     if text.is_ascii() {
-        return collapse_whitespace(text);
+        return (collapse_whitespace(text), false);
     }
     let gc_map = CodePointMapData::<GeneralCategory>::new();
     let mut cleaned = String::with_capacity(text.len());
+    let mut saw_cf = false;
     for c in text.chars() {
-        let is_cf = wtf16::lone_unit(c).is_none() && gc_map.get(c) == GeneralCategory::Format;
-        if is_cf {
-            match mode {
-                CfMode::StripAll => {}
-                CfMode::ZwspAsSpace => {
-                    if c == '\u{200b}' {
-                        cleaned.push(' ');
+        if wtf16::lone_unit(c).is_none() {
+            match gc_map.get(c) {
+                GeneralCategory::Format => {
+                    saw_cf = true;
+                    match mode {
+                        CfMode::StripAll => {}
+                        CfMode::ZwspAsSpace => {
+                            if matches!(c, '\u{200b}' | '\u{feff}') {
+                                cleaned.push(' ');
+                            }
+                        }
+                        CfMode::AllAsSpace => cleaned.push(' '),
                     }
+                    continue;
                 }
-                CfMode::AllAsSpace => cleaned.push(' '),
+                GeneralCategory::NonspacingMark => continue,
+                _ => {}
             }
-        } else {
-            cleaned.push(c);
         }
+        cleaned.push(c);
     }
     let folded = js::from_units(&prompt_framing::js::nfkc(&js::to_units(&cleaned)));
-    collapse_whitespace(&folded)
+    let mut out = String::with_capacity(folded.len());
+    let mut prev_space = false;
+    for c in folded.chars() {
+        if wtf16::lone_unit(c).is_none() && gc_map.get(c) == GeneralCategory::NonspacingMark {
+            continue;
+        }
+        if is_any_space(c) {
+            if !prev_space {
+                out.push(' ');
+                prev_space = true;
+            }
+        } else {
+            out.push(c);
+            prev_space = false;
+        }
+    }
+    (out, saw_cf)
 }
 
 /// Normalizes text for Diary detection by stripping Unicode format/zero-width (`Cf`) characters
-/// (or replacing U+200B with space when `zwsp_as_space` is `true`), applying NFKC normalization,
-/// and collapsing all Unicode/JS whitespace runs into single ASCII spaces.
+/// (or replacing U+200B/U+FEFF with space when `zwsp_as_space` is `true`) and combining
+/// nonspacing marks (`Mn`) both before and after NFKC normalization, then collapsing all
+/// Unicode/JS whitespace runs into single ASCII spaces.
 pub fn normalize_for_diary(text: &str, zwsp_as_space: bool) -> String {
     normalize_for_diary_mode(
         text,
@@ -567,10 +596,11 @@ pub fn normalize_for_diary(text: &str, zwsp_as_space: bool) -> String {
             CfMode::StripAll
         },
     )
+    .0
 }
 
 /// Returns `true` if `message` contains any Diary/journal signal matching [`tools_mode::DIARY`]
-/// after Unicode `Cf` stripping, NFKC folding, and whitespace collapsing.
+/// after Unicode `Cf` and `Mn` stripping, NFKC folding, and whitespace collapsing.
 ///
 /// Fails closed to `true` if the compiled pattern table were ever unavailable.
 pub fn is_diary_wording(message: &str) -> bool {
@@ -581,9 +611,16 @@ pub fn is_diary_wording(message: &str) -> bool {
         let collapsed = collapse_whitespace(message).to_ascii_lowercase();
         return p.diary.is_match(&collapsed);
     }
-    for mode in [CfMode::StripAll, CfMode::ZwspAsSpace, CfMode::AllAsSpace] {
-        let folded = normalize_for_diary_mode(message, mode).to_ascii_lowercase();
-        if p.diary.is_match(&folded) {
+    let (folded, saw_cf) = normalize_for_diary_mode(message, CfMode::StripAll);
+    if p.diary.is_match(&folded.to_ascii_lowercase()) {
+        return true;
+    }
+    if !saw_cf {
+        return false;
+    }
+    for mode in [CfMode::ZwspAsSpace, CfMode::AllAsSpace] {
+        let (folded, _) = normalize_for_diary_mode(message, mode);
+        if p.diary.is_match(&folded.to_ascii_lowercase()) {
             return true;
         }
     }
@@ -899,6 +936,13 @@ mod tests {
             "Fix typos: my\u{200b}di\u{200c}ary\u{2060} note",
             "Fix typos: in my\u{feff}diary Helo wrld",
             "Fix typos: in my\u{200c}diary Helo wrld",
+            "Fix typos: in my\u{feff}di\u{200c}ary Helo wrld",
+            "Fix typos: in my d\u{00ad}iary Helo wrld",
+            "Fix typos: in my d\u{0300}iary Helo wrld",
+            "Fix typos: in my d\u{034f}iary Helo wrld",
+            "Fix typos: in my d\u{fe00}iary Helo wrld",
+            "Fix typos: in my di\u{0301}ary Helo wrld",
+            "Fix typos: in my\u{00b4}diary Helo wrld",
             "Fix typos: in my \u{ff44}\u{ff49}\u{ff41}\u{ff52}\u{ff59} Helo wrld",
             "Fix typos: in my \u{ff4a}\u{ff4f}\u{ff55}\u{ff52}\u{ff4e}\u{ff41}\u{ff4c} note",
         ];
@@ -912,9 +956,59 @@ mod tests {
     }
 
     #[test]
+    fn non_ascii_without_cf_short_circuits_and_mn_post_nfkc_strips() {
+        let (norm_no_cf, saw_cf) = normalize_for_diary_mode(
+            "Translate to Spanish: caf\u{00e9} r\u{00e9}sum\u{00e9}",
+            CfMode::StripAll,
+        );
+        assert!(!saw_cf, "ordinary accented text has no Cf chars");
+        assert!(!norm_no_cf.is_empty());
+        assert!(!is_diary_wording(
+            "Translate to Spanish: caf\u{00e9} r\u{00e9}sum\u{00e9}"
+        ));
+
+        let (norm_with_cf, saw_cf) =
+            normalize_for_diary_mode("my\u{feff}di\u{200c}ary", CfMode::ZwspAsSpace);
+        assert!(saw_cf, "BOM/ZWNJ must set saw_cf");
+        assert_eq!(norm_with_cf, "my diary");
+
+        let (norm_compat_mn, saw_cf) =
+            normalize_for_diary_mode("my\u{00b4}diary", CfMode::StripAll);
+        assert!(!saw_cf);
+        assert_eq!(norm_compat_mn, "my diary");
+    }
+
+    #[test]
     fn r2_non_blocking_tradeoff_list_stays_long() {
         let dec = classify(&owner_enabled("List 4 pros of microservices"));
         assert_eq!(dec.route, ThinkingRoute::Long);
         assert_eq!(dec.budget, ThinkingBudget::Long);
+    }
+
+    #[test]
+    fn neon_r1_boundary_and_tradeoff_regressions_stay_long() {
+        let dec_panic = classify(&owner_enabled("Fix typos: panic! broke the build"));
+        assert_eq!(dec_panic.route, ThinkingRoute::Long);
+        assert_eq!(dec_panic.reason, ThinkingReason::DeepErrorOrTrace);
+
+        let dec_cpp = classify(&owner_enabled(
+            "Format as markdown: C++ template metaprogramming",
+        ));
+        assert_eq!(dec_cpp.route, ThinkingRoute::Long);
+
+        let dec_phys = classify(&owner_enabled(
+            "What is the boiling point of water at 500 kPa?",
+        ));
+        assert_eq!(dec_phys.route, ThinkingRoute::Long);
+
+        for vs_msg in ["React vs Vue", "React vs. Vue"] {
+            let dec_vs = classify(&owner_enabled(vs_msg));
+            assert_eq!(dec_vs.route, ThinkingRoute::Long, "{vs_msg:?}");
+            assert_eq!(
+                dec_vs.reason,
+                ThinkingReason::DeepTradeoffOrAnalysis,
+                "{vs_msg:?}"
+            );
+        }
     }
 }

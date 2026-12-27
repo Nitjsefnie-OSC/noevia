@@ -264,8 +264,15 @@ fn diary_flags_and_unicode_obfuscated_diary_wording_never_shorten() {
         "Translate to Spanish: my\u{200b} diary note from Tuesday",
         "Fix typos: my\u{200b}di\u{200c}ary\u{2060} note",
         "Fix typos: in my\u{feff}diary Helo wrld",
+        "Fix typos: in my\u{feff}di\u{200c}ary Helo wrld",
         "Fix typos: in my\u{200c}diary Helo wrld",
         "Fix typos: in my\u{200d}journal Helo wrld",
+        "Fix typos: in my d\u{00ad}iary Helo wrld",
+        "Fix typos: in my d\u{0300}iary Helo wrld",
+        "Fix typos: in my d\u{034f}iary Helo wrld",
+        "Fix typos: in my d\u{fe00}iary Helo wrld",
+        "Fix typos: in my di\u{0301}ary Helo wrld",
+        "Fix typos: in my\u{00b4}diary Helo wrld",
         "Fix typos: in my \u{ff44}\u{ff49}\u{ff41}\u{ff52}\u{ff59} note",
         "Fix typos in the diary: Helo wrld",
         "Shorten this journal entry: Today I felt tired.",
@@ -289,6 +296,14 @@ fn diary_flags_and_unicode_obfuscated_diary_wording_never_shorten() {
     assert_eq!(
         normalize_for_diary("my\u{200b}di\u{200c}ary\u{2060}", true),
         "my diary"
+    );
+    assert_eq!(
+        normalize_for_diary("my\u{feff}di\u{200c}ary", true),
+        "my diary"
+    );
+    assert_eq!(
+        normalize_for_diary("in my d\u{0300}iary", false),
+        "in my diary"
     );
     assert_eq!(
         normalize_for_diary("in my\u{00a0}diary", false),
@@ -433,6 +448,20 @@ fn adversarial_code_reasoning_format_and_list_traps_stay_long() {
         "98765432 * 12345678",
         "2^1000",
         "1000000007 mod 97",
+        // M2 regressions: panic!, C++, and multi-digit physical conditions must stay LONG
+        "Fix typos: panic! broke the build",
+        "Fix typos: panic!(\"boom\")",
+        "Format as markdown: C++ template metaprogramming",
+        "Fix typos: C++ smart pointers",
+        "Format as bullets: C++",
+        "Format as bullets: C++20",
+        "What is the boiling point of water at 500 kPa?",
+        "What is the boiling point of ethanol at 10 atm?",
+        "What is the boiling point of water at 500m?",
+        "What is the freezing point of brine at 20 percent?",
+        // L2 regressions: vs / vs. tradeoff analysis
+        "React vs Vue",
+        "React vs. Vue",
         // Explicit thinking overrides short format
         "Fix typos: Helo wrld, and walk me through your reasoning.",
         "Let\u{2019}s think through this carefully.",
@@ -448,4 +477,11 @@ fn adversarial_code_reasoning_format_and_list_traps_stay_long() {
         assert_eq!(dec.budget, ThinkingBudget::Long, "{msg:?}");
         assert_eq!(dec.budget_tokens(), None, "{msg:?}");
     }
+
+    // L1: non-ASCII prompt with zero Cf characters still routes cleanly without false Diary hit.
+    let non_ascii_short = classify(&owner_enabled(
+        "Translate to Spanish: caf\u{00e9} r\u{00e9}sum\u{00e9}",
+    ));
+    assert_eq!(non_ascii_short.route, ThinkingRoute::Short);
+    assert_eq!(non_ascii_short.reason, ThinkingReason::ShortFormatOrText);
 }
