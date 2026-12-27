@@ -6,9 +6,10 @@
 //!   engine's own device list says, set once by whoever deploys), then the card's PCI BAR2 size
 //!   (`/sys/class/drm/card*/device/resource`, line 3, readable without privileges). A card whose
 //!   BAR2 is under 1 GiB (an integrated GPU or a doorbell-only BAR) is not counted.
-//! - `docker_read`: true once the Docker facts below were read in full (at some refresh). Absent
-//!   means UNKNOWN: the Docker reads failed and there is no earlier good reading. A consumer must
-//!   not read an absent limit or other-services figure as "no limit" or "0" then.
+//! - `docker_read`: true while the Docker facts below come from a full reading at most about ten
+//!   minutes old. Absent means UNKNOWN: the Docker reads failed and there is no good reading that
+//!   recent. A consumer must not read an absent limit or other-services figure as "no limit" or "0"
+//!   then.
 //! - `engine_mem_limit_gb`: the engine container's memory limit (`HostConfig.Memory`), the smallest
 //!   one among the configured engine containers; absent (with `docker_read` true) when none has a
 //!   limit.
@@ -232,9 +233,12 @@ mod sampler {
     use std::path::PathBuf;
     use std::sync::Arc;
     use std::time::Duration;
+    use tokio::time::Instant;
 
     /// One refresh a minute.
     pub const INTERVAL: Duration = Duration::from_secs(60);
+    /// A good Docker reading stands in for failed ones this long.
+    const DOCKER_KEPT: Duration = Duration::from_secs(10 * 60);
     /// One Docker read.
     const READ_DEADLINE: Duration = Duration::from_secs(8);
     /// At most this many containers are read per refresh.
@@ -330,9 +334,10 @@ mod sampler {
     }
 
     /// The sampler: the facts are refreshed at once and then every minute, and published on the
-    /// host answer. A failed Docker read keeps the last good Docker figures (and publishes none
-    /// when there never was one: unknown); the GPU list is re-read each time (a card change shows
-    /// up), and what makes it unknown is logged once per change.
+    /// host answer. A failed Docker read keeps the last good Docker figures until they are
+    /// `DOCKER_KEPT` old, counted from when that reading completed, and publishes none (unknown)
+    /// after that or when there never was one. The GPU list is re-read each time (a card change
+    /// shows up), and what makes it unknown is logged once per change.
     pub fn spawn(
         history: Arc<tokio::sync::Mutex<HostHistory>>,
         docker: Arc<dyn DockerApi>,
@@ -341,7 +346,7 @@ mod sampler {
         env: Option<String>,
     ) -> tokio::task::JoinHandle<()> {
         crate::work::spawn(async move {
-            let mut last: Option<DockerFacts> = None;
+            let mut last: Option<(Instant, DockerFacts)> = None;
             let mut warned: Option<String> = None;
             let mut interval = tokio::time::interval(INTERVAL);
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -363,13 +368,16 @@ mod sampler {
                     warned = warning;
                 }
                 if let Some(facts) = docker_facts(docker.as_ref(), &engines).await {
-                    last = Some(facts);
+                    last = Some((Instant::now(), facts));
                 }
+                let known = last
+                    .filter(|(read_at, _)| read_at.elapsed() < DOCKER_KEPT)
+                    .map(|(_, facts)| facts);
                 history.lock().await.set_engine(EngineFacts {
                     gpus,
-                    docker_read: last.is_some(),
-                    engine_mem_limit_gb: last.and_then(|f| f.engine_limit_gb),
-                    other_services_gb: last.map(|f| f.other_services_gb),
+                    docker_read: known.is_some(),
+                    engine_mem_limit_gb: known.and_then(|f| f.engine_limit_gb),
+                    other_services_gb: known.map(|f| f.other_services_gb),
                     sampled_ago_s: None,
                 });
             }

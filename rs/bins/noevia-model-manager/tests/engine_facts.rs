@@ -65,24 +65,29 @@ fn the_host_answer_is_unchanged_until_facts_are_published_and_additive_after() {
 mod docker {
     use super::*;
     use noevia_model_manager::backend_stats::{DockerApi, Raw};
-    use noevia_model_manager::engine_facts::docker_facts;
+    use noevia_model_manager::engine_facts::{docker_facts, spawn};
     use noevia_model_manager::Job;
     use std::collections::HashMap;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use std::time::Duration;
+    use tokio::sync::Mutex;
 
     const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
 
     /// A Docker that answers fixed paths (404 for any other) and records what it was asked (reads
-    /// only). Paths in `failing` answer 500.
+    /// only). Paths in `failing` answer 500, and every path does while it is `down`.
     struct Fake {
         answers: HashMap<String, serde_json::Value>,
         failing: std::collections::HashSet<String>,
+        down: AtomicBool,
         asked: std::sync::Mutex<Vec<String>>,
     }
     impl DockerApi for Fake {
         fn get<'a>(&'a self, path: &'a str) -> Job<'a, Raw> {
             Box::pin(async move {
                 self.asked.lock().unwrap().push(path.to_owned());
-                if self.failing.contains(path) {
+                if self.down.load(Ordering::SeqCst) || self.failing.contains(path) {
                     return Ok(Raw {
                         status: 500,
                         reason: "Internal Server Error".into(),
@@ -147,6 +152,7 @@ mod docker {
         Fake {
             answers,
             failing: Default::default(),
+            down: AtomicBool::new(false),
             asked: std::sync::Mutex::new(Vec::new()),
         }
     }
@@ -221,5 +227,126 @@ mod docker {
         let docker = machine();
         let missing = vec!["noevia-inference-nothere-1".to_owned()];
         assert!(docker_facts(&docker, &missing).await.is_none());
+    }
+
+    const MINUTE: Duration = Duration::from_secs(60);
+
+    /// The sampler over [`machine`], with a card that never changes.
+    struct Sampler {
+        docker: Arc<Fake>,
+        history: Arc<Mutex<HostHistory>>,
+        _drm: tempfile::TempDir,
+    }
+
+    impl Sampler {
+        fn start() -> Sampler {
+            let docker = Arc::new(machine());
+            let history = Arc::new(Mutex::new(HostHistory::default()));
+            let drm = tempfile::tempdir().unwrap();
+            spawn(
+                history.clone(),
+                docker.clone(),
+                engines(),
+                drm.path().to_owned(),
+                Some("16303".to_owned()),
+            );
+            Sampler {
+                docker,
+                history,
+                _drm: drm,
+            }
+        }
+
+        fn docker_is_down(&self, down: bool) {
+            self.docker.down.store(down, Ordering::SeqCst);
+        }
+
+        /// What the sampler publishes next. Every refresh publishes the card, and the paused clock
+        /// stands still meanwhile because this never leaves the runtime idle.
+        async fn published(&self) -> EngineFacts {
+            let began = std::time::Instant::now();
+            loop {
+                let facts = self.history.lock().await.response().engine;
+                if let Some(facts) = facts.filter(|f| f.gpus.is_some()) {
+                    return facts;
+                }
+                assert!(
+                    began.elapsed() < Duration::from_secs(30),
+                    "the sampler published nothing"
+                );
+                tokio::task::yield_now().await;
+            }
+        }
+
+        /// What the refresh that comes `later` publishes.
+        async fn published_after(&self, later: Duration) -> EngineFacts {
+            self.history.lock().await.set_engine(EngineFacts::default());
+            tokio::time::advance(later).await;
+            self.published().await
+        }
+    }
+
+    /// The facts while Docker is unknown: the card alone.
+    fn docker_unknown() -> EngineFacts {
+        EngineFacts {
+            gpus: Some(vec![GpuFact {
+                id: "gpu0".into(),
+                pci: None,
+                vram_total_mib: 16303,
+                source: "env",
+            }]),
+            ..EngineFacts::default()
+        }
+    }
+
+    fn docker_known() -> EngineFacts {
+        EngineFacts {
+            docker_read: true,
+            engine_mem_limit_gb: Some(40.0),
+            other_services_gb: Some(6.9),
+            ..docker_unknown()
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_docker_reading_is_dropped_after_ten_minutes_until_the_next_good_one() {
+        let sampler = Sampler::start();
+        assert_eq!(sampler.published().await, docker_known());
+        sampler.docker_is_down(true);
+        for minute in 1..=9 {
+            let facts = sampler.published_after(MINUTE).await;
+            assert_eq!(facts, docker_known(), "{minute} minutes old");
+        }
+        sampler.published_after(MINUTE).await;
+        let facts = sampler.published_after(MINUTE).await;
+        assert_eq!(facts, docker_unknown(), "11 minutes old");
+        sampler.docker_is_down(false);
+        let facts = sampler.published_after(MINUTE).await;
+        assert_eq!(facts, docker_known(), "read again");
+    }
+
+    /// A refresh can take minutes, so the reading's age decides and not how many refreshes failed.
+    #[tokio::test(start_paused = true)]
+    async fn an_old_docker_reading_is_dropped_by_the_first_refresh_that_fails() {
+        let sampler = Sampler::start();
+        assert_eq!(sampler.published().await, docker_known());
+        sampler.docker_is_down(true);
+        let facts = sampler.published_after(11 * MINUTE).await;
+        assert_eq!(facts, docker_unknown(), "11 minutes old");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_good_docker_reading_is_kept_for_its_own_ten_minutes() {
+        let sampler = Sampler::start();
+        assert_eq!(sampler.published().await, docker_known());
+        for _ in 0..2 {
+            sampler.docker_is_down(true);
+            for minute in 1..=9 {
+                let facts = sampler.published_after(MINUTE).await;
+                assert_eq!(facts, docker_known(), "{minute} minutes old");
+            }
+            sampler.docker_is_down(false);
+            assert_eq!(sampler.published_after(MINUTE).await, docker_known());
+        }
     }
 }
