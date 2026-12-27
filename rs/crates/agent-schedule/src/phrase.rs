@@ -137,20 +137,73 @@ const DAY: &str = r"(?:mon(?:day)?|tue(?:s(?:day)?)?|wed(?:nesday)?|thu(?:r(?:s(
 
 pattern!(
     re_weekday,
-    r"\b(?:(?:every|each|on|all)\s+)?(?:weekdays?|work\s?days?|working\s+days?|business\s+days?)\b|\b(?:every\s+)?mon(?:day)?s?\s*(?:-|–|to|through|thru)\s*fri(?:day)?s?\b"
+    r"\b(?:(?:every|each|on|all)\s+)?(?:weekdays?|work\s?days?|working\s+days?|business\s+days?)\b"
 );
 pattern!(re_weekend, r"\b(?:(?:every|each|on)\s+)?weekends?\b");
 pattern!(
     re_daily,
-    r"\bevery\s+single\s+day\b|\bevery\s*day\b|\beveryday\b|\beach\s+day\b|\bdaily\b|\b(?:every|each)\s+(?:morning|afternoon|evening|night)\b"
+    r"\bevery\s+single\s+day\b|\beach\s+and\s+every\s+day\b|\bevery\s+day\s+of\s+the\s+week\b|\bevery\s*day\b|\beveryday\b|\beach\s+day\b|\bonce\s+(?:a|per)\s+day\b|\bonce\s+daily\b|\bdaily\b|\b(?:7|seven)\s+days\s+a\s+week\b|\b(?:every|each)\s+(?:morning|afternoon|evening|night)s?\b"
 );
-pattern!(re_hourly, r"\bevery\s+(?:(\d+)\s+)?hours?\b|\bhourly\b");
-pattern!(re_monthly, r"\b(?:monthly|every\s+month|each\s+month)\b");
 pattern!(
-    re_month_day,
+    re_weeknight,
+    r"\b(?:(?:every|each|on|all)\s+)?weeknights?\b"
+);
+pattern!(
+    re_fallback_daily,
+    r"^(?:on\s+)?(all\s+week(?:\s+long)?|nightly|mornings|afternoons|evenings|nights)\b"
+);
+pattern!(
+    re_hourly,
+    r"\bevery\s+(?:(\d+|two|three|four|five|six|eight|twelve|twenty[- ]four|other|couple(?:\s+of)?)\s+)?hours?\b|\bonce\s+(?:an|per|every)\s+hour\b|\b(?:at\s+the\s+)?(top|bottom)\s+of\s+(?:every|the)\s+hour\b|\bhourly\b"
+);
+pattern!(
+    re_hourly_offset,
+    r"^\s*(?:on\s+the\s+(hour|half[- ]hour)|at\s+(?:the\s+(hour|half[- ]hour)|:(\d{2})))\b"
+);
+pattern!(
+    re_sub_hour,
+    r"\bevery\s+half[- ]hour\b|\bhalf[- ]hourly\b|\btwice\s+(?:an|per)\s+hour\b|\bevery\s+quarter[- ]hour\b"
+);
+pattern!(
+    re_monthly,
+    r"\b(?:monthly|every\s+month|each\s+month|once\s+(?:a|per)\s+month)\b"
+);
+pattern!(
+    re_monthly_of,
+    r"\b(?:(?:on|the|day)\s+)*((?:\d{1,2}(?:st|nd|rd|th)?|first|second|third|fourth|fifth|tenth|fifteenth|twentieth)(?:(?:\s*,\s*and\s+|\s*,\s*|\s+and\s+|\s*&\s*)(?:the\s+)?(?:\d{1,2}(?:st|nd|rd|th)?|first|second|third|fourth|fifth|tenth|fifteenth|twentieth))*)\s+(?:day\s+)?of\s+(?:every|each)\s+month\b"
+);
+pattern!(
+    re_month_day_list,
+    r"\bon\s+(?:the\s+)?((?:\d{1,2}(?:st|nd|rd|th)|first|second|third|fourth|fifth|tenth|fifteenth|twentieth)(?:(?:\s*,\s*and\s+|\s*,\s*|\s+and\s+|\s*&\s*)(?:the\s+)?(?:\d{1,2}(?:st|nd|rd|th)|first|second|third|fourth|fifth|tenth|fifteenth|twentieth))*)\b|\b(?:the\s+)?(\d{1,2}(?:st|nd|rd|th)(?:(?:\s*,\s*and\s+|\s*,\s*|\s+and\s+|\s*&\s*)(?:the\s+)?\d{1,2}(?:st|nd|rd|th))*)\b|\b(on\s+)?day\s+(\d{1,2})\b"
+);
+pattern!(
+    re_month_day_single,
     r"\b(?:on\s+)?(?:the\s+)?(\d{1,2})(?:st|nd|rd|th)\b"
 );
-pattern!(re_month_first, r"\b(?:on\s+)?the\s+first\b");
+pattern!(
+    re_month_day_token,
+    r"\b(\d{1,2})(?:st|nd|rd|th)?\b|\b(first|second|third|fourth|fifth|tenth|fifteenth|twentieth)\b"
+);
+pattern!(
+    re_every_few_hours,
+    r"\bevery\s+few\s+hours\b"
+);
+pattern!(
+    re_every_week_bare,
+    r"\b(?:every|each)\s+week\b|\bweekly\b|\bonce\s+(?:a|per)\s+week\b"
+);
+pattern!(
+    re_n_times_daily,
+    r"\b(twice|three\s+times)\s+(?:a\s+day|daily|per\s+day)\b"
+);
+pattern!(
+    re_look_verb_before_at,
+    r"\b(?:look|glance|stare|peek|peer)\s*$"
+);
+pattern!(
+    re_month_day_after_ok,
+    r"^\s*(?:$|[,;.]|at\b|@|of\b|every\b|each\b)"
+);
 
 fn re_days() -> Option<&'static Regex> {
     static CELL: OnceLock<Option<Regex>> = OnceLock::new();
@@ -172,6 +225,37 @@ fn re_plural_days() -> Option<&'static Regex> {
     })
     .as_ref()
 }
+fn re_weekly_days() -> Option<&'static Regex> {
+    static CELL: OnceLock<Option<Regex>> = OnceLock::new();
+    CELL.get_or_init(|| {
+        let sep = r"(?:\s*,\s*and\s+|\s*,\s*|\s+and\s+|\s*&\s*|\s*/\s*|\s+\+\s+)";
+        Regex::new(&format!(
+            r"\b(?:weekly|once\s+(?:a|per)\s+week|every\s+week|each\s+week)(?:\s+on)?\s+(?:{DAY})(?:{sep}(?:{DAY}))*\b"
+        ))
+        .ok()
+    })
+    .as_ref()
+}
+fn re_day_range_prefixed() -> Option<&'static Regex> {
+    static CELL: OnceLock<Option<Regex>> = OnceLock::new();
+    CELL.get_or_init(|| {
+        Regex::new(&format!(
+            r"\b(?:(?:every\s+week|each\s+week|weekly|once\s+(?:a|per)\s+week)(?:\s+on)?|every|each|on)\s+({DAY})(?:\s*(?:-|–)\s*|\s+(?:to|through|thru)\s+)({DAY})\b"
+        ))
+        .ok()
+    })
+    .as_ref()
+}
+fn re_day_range_bare() -> Option<&'static Regex> {
+    static CELL: OnceLock<Option<Regex>> = OnceLock::new();
+    CELL.get_or_init(|| {
+        Regex::new(&format!(
+            r"\b({DAY})(?:\s*(?:-|–)\s*|\s+(?:to|through|thru)\s+)({DAY})\b"
+        ))
+        .ok()
+    })
+    .as_ref()
+}
 fn re_day_token() -> Option<&'static Regex> {
     static CELL: OnceLock<Option<Regex>> = OnceLock::new();
     CELL.get_or_init(|| Regex::new(&format!(r"\b{DAY}\b")).ok())
@@ -185,11 +269,31 @@ fn re_lone_day() -> Option<&'static Regex> {
 
 // Times.
 pattern!(
+    re_time_relative,
+    r"(?:\bat\s+|@\s*)?\b(?:(half)\s+(past|after)|(quarter)\s+(past|after|to|til|'til))\s+(noon\b|midday\b|midnight\b|(\d{1,2})(?:\s*([ap])\.?m\b\.?|\b)|(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)(?:\s*([ap])\.?m\b\.?|\b))"
+);
+pattern!(
     re_time_meridiem,
     r"(?:\bat\s+|@\s*)?\b(\d{1,2})(?::(\d{2}))?\s*([ap])\.?m\b\.?"
 );
 pattern!(re_time_colon, r"(?:\bat\s+|@\s*)?\b(\d{1,2}):(\d{2})\b");
 pattern!(re_time_oclock, r"(?:\bat\s+|@\s*)?\b(\d{1,2})\s*o'?clock\b");
+pattern!(
+    re_time_word_explicit,
+    r"(?:\bat\s+|@\s*)\b(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)(?:\s+(fifteen|thirty|forty[- ]five)(?:\s*([ap])\.?m\b\.?)?|\s*([ap])\.?m\b\.?|\s*o'?clock\b)"
+);
+pattern!(
+    re_time_word_bare,
+    r"(?:\bat\s+|@\s*)\b(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\b"
+);
+pattern!(
+    re_time_military_explicit,
+    r"(?:\bat\s+|@\s*)\b(?:([01]\d|2[0-3])([0-5]\d)\s*(?:hrs?|hours?)\b|(0\d)([0-5]\d)\b)"
+);
+pattern!(
+    re_time_military_bare,
+    r"(?:\bat\s+|@\s*)\b(1\d|2[0-3])([0-5]\d)\b"
+);
 pattern!(re_time_bare, r"(?:\bat\s*|@\s*)(\d{1,2})\b");
 pattern!(re_time_word, r"\b(noon|midday|midnight)\b");
 
@@ -249,6 +353,68 @@ struct Time {
     meridiem: Option<char>,
     /// "noon" / "midnight": already exact.
     exact: bool,
+    /// Relative adjustment in minutes (e.g. +30 for "half past", -15 for "quarter to").
+    offset_minutes: i32,
+}
+
+fn word_hour_value(word: &str) -> Option<u32> {
+    match word {
+        "one" => Some(1),
+        "two" => Some(2),
+        "three" => Some(3),
+        "four" => Some(4),
+        "five" => Some(5),
+        "six" => Some(6),
+        "seven" => Some(7),
+        "eight" => Some(8),
+        "nine" => Some(9),
+        "ten" => Some(10),
+        "eleven" => Some(11),
+        "twelve" => Some(12),
+        _ => None,
+    }
+}
+
+fn word_minute_value(word: &str) -> Option<u32> {
+    match word {
+        "fifteen" => Some(15),
+        "thirty" => Some(30),
+        "forty-five" | "forty five" => Some(45),
+        _ => None,
+    }
+}
+
+fn hour_word_interval(raw: &str) -> Option<u32> {
+    if let Ok(n) = raw.parse::<u32>() {
+        return Some(n);
+    }
+    match raw {
+        "two" | "other" => Some(2),
+        "couple" | "couple of" => Some(2),
+        "three" => Some(3),
+        "four" => Some(4),
+        "five" => Some(5),
+        "six" => Some(6),
+        "eight" => Some(8),
+        "twelve" => Some(12),
+        "twenty-four" | "twenty four" => Some(24),
+        s if s.starts_with("couple") => Some(2),
+        _ => None,
+    }
+}
+
+fn ordinal_day_value(token: &str) -> Option<u32> {
+    match token {
+        "first" => Some(1),
+        "second" => Some(2),
+        "third" => Some(3),
+        "fourth" => Some(4),
+        "fifth" => Some(5),
+        "tenth" => Some(10),
+        "fifteenth" => Some(15),
+        "twentieth" => Some(20),
+        other => other.parse::<u32>().ok(),
+    }
 }
 
 fn overlaps(a: Span, b: Span) -> bool {
@@ -265,8 +431,52 @@ fn push(t: Time, out: &mut Vec<Time>) {
     }
 }
 
-fn find_times(lower: &str) -> Vec<Time> {
+fn find_times(lower: &str, has_hourly: bool) -> Vec<Time> {
     let mut out: Vec<Time> = Vec::new();
+    if let Some(re) = re_time_relative() {
+        for c in re.captures_iter(lower) {
+            let (Some(all), Some(amt), Some(dir), Some(base)) = (
+                c.get(0),
+                c.get(1).or_else(|| c.get(3)),
+                c.get(2).or_else(|| c.get(4)),
+                c.get(5),
+            ) else {
+                continue;
+            };
+            let mag: i32 = if amt.as_str() == "half" { 30 } else { 15 };
+            let offset_minutes = if matches!(dir.as_str(), "to" | "til" | "'til") {
+                -mag
+            } else {
+                mag
+            };
+            let (hour, meridiem, exact) = match base.as_str() {
+                "midnight" => (0, None, true),
+                "noon" | "midday" => (12, None, true),
+                _ => {
+                    if let Some(h) = num(c.get(6)) {
+                        let ap = c.get(7).and_then(|x| x.as_str().chars().next());
+                        (h, ap, false)
+                    } else if let Some(h) = c.get(8).and_then(|m| word_hour_value(m.as_str())) {
+                        let ap = c.get(9).and_then(|x| x.as_str().chars().next());
+                        (h, ap, false)
+                    } else {
+                        continue;
+                    }
+                }
+            };
+            push(
+                Time {
+                    span: (all.start(), all.end()),
+                    hour,
+                    minute: 0,
+                    meridiem,
+                    exact,
+                    offset_minutes,
+                },
+                &mut out,
+            );
+        }
+    }
     if let Some(re) = re_time_meridiem() {
         for c in re.captures_iter(lower) {
             let (Some(all), Some(h)) = (c.get(0), num(c.get(1))) else {
@@ -281,6 +491,7 @@ fn find_times(lower: &str) -> Vec<Time> {
                     minute: m,
                     meridiem: ap,
                     exact: false,
+                    offset_minutes: 0,
                 },
                 &mut out,
             );
@@ -298,6 +509,7 @@ fn find_times(lower: &str) -> Vec<Time> {
                     minute: m,
                     meridiem: None,
                     exact: false,
+                    offset_minutes: 0,
                 },
                 &mut out,
             );
@@ -315,6 +527,58 @@ fn find_times(lower: &str) -> Vec<Time> {
                     minute: 0,
                     meridiem: None,
                     exact: false,
+                    offset_minutes: 0,
+                },
+                &mut out,
+            );
+        }
+    }
+    if let Some(re) = re_time_word_explicit() {
+        for c in re.captures_iter(lower) {
+            let (Some(all), Some(h)) = (
+                c.get(0),
+                c.get(1).and_then(|m| word_hour_value(m.as_str())),
+            ) else {
+                continue;
+            };
+            let m = c
+                .get(2)
+                .and_then(|x| word_minute_value(x.as_str()))
+                .unwrap_or(0);
+            let ap = c
+                .get(3)
+                .or_else(|| c.get(4))
+                .and_then(|x| x.as_str().chars().next());
+            push(
+                Time {
+                    span: (all.start(), all.end()),
+                    hour: h,
+                    minute: m,
+                    meridiem: ap,
+                    exact: false,
+                    offset_minutes: 0,
+                },
+                &mut out,
+            );
+        }
+    }
+    if let Some(re) = re_time_military_explicit() {
+        for c in re.captures_iter(lower) {
+            let (Some(all), Some(h), Some(m)) = (
+                c.get(0),
+                num(c.get(1).or_else(|| c.get(3))),
+                num(c.get(2).or_else(|| c.get(4))),
+            ) else {
+                continue;
+            };
+            push(
+                Time {
+                    span: (all.start(), all.end()),
+                    hour: h,
+                    minute: m,
+                    meridiem: None,
+                    exact: true,
+                    offset_minutes: 0,
                 },
                 &mut out,
             );
@@ -337,6 +601,7 @@ fn find_times(lower: &str) -> Vec<Time> {
                     minute: 0,
                     meridiem: None,
                     exact: false,
+                    offset_minutes: 0,
                 },
                 &mut out,
             );
@@ -353,9 +618,62 @@ fn find_times(lower: &str) -> Vec<Time> {
                     minute: 0,
                     meridiem: None,
                     exact: true,
+                    offset_minutes: 0,
                 },
                 &mut out,
             );
+        }
+    }
+    if out.is_empty() && !has_hourly {
+        if let Some(re) = re_time_military_bare() {
+            for c in re.captures_iter(lower) {
+                let (Some(all), Some(h), Some(m)) = (c.get(0), num(c.get(1)), num(c.get(2))) else {
+                    continue;
+                };
+                // Skip year-like four-digit numbers (1900..=2099) unless marked with hrs/hours.
+                let hhmm = h * 100 + m;
+                if (1900..=2099).contains(&hhmm) {
+                    continue;
+                }
+                push(
+                    Time {
+                        span: (all.start(), all.end()),
+                        hour: h,
+                        minute: m,
+                        meridiem: None,
+                        exact: true,
+                        offset_minutes: 0,
+                    },
+                    &mut out,
+                );
+            }
+        }
+    }
+    if out.is_empty() && !has_hourly {
+        if let Some(re) = re_time_word_bare() {
+            for c in re.captures_iter(lower) {
+                let (Some(all), Some(h)) = (
+                    c.get(0),
+                    c.get(1).and_then(|m| word_hour_value(m.as_str())),
+                ) else {
+                    continue;
+                };
+                let before = lower.get(..all.start()).unwrap_or("");
+                if re_look_verb_before_at().is_some_and(|vr| vr.is_match(before)) {
+                    continue;
+                }
+                push(
+                    Time {
+                        span: (all.start(), all.end()),
+                        hour: h,
+                        minute: 0,
+                        meridiem: None,
+                        exact: false,
+                        offset_minutes: 0,
+                    },
+                    &mut out,
+                );
+            }
         }
     }
     out.sort_by_key(|t| t.span.0);
@@ -368,10 +686,20 @@ fn resolve_time(t: &Time, part: Option<Part>) -> Result<(u8, u8), PhraseError> {
     if m > 59 {
         return Err(unsupported("A minute must be between 00 and 59."));
     }
-    let to = |h: u32| u8::try_from(h).map_err(|_| unsupported("That hour is not valid."));
-    let m8 = u8::try_from(m).map_err(|_| unsupported("That minute is not valid."))?;
+    let to = |v: u32| u8::try_from(v).map_err(|_| unsupported("That hour is not valid."));
+    let apply_offset = |hour: u32, minute: u32| -> Result<(u8, u8), PhraseError> {
+        if t.offset_minutes == 0 {
+            return Ok((to(hour)?, to(minute)?));
+        }
+        let total = i32::try_from(hour * 60 + minute)
+            .map_err(|_| unsupported("That hour is not valid."))?;
+        let adjusted = (total + t.offset_minutes).rem_euclid(24 * 60);
+        let adj_h = u32::try_from(adjusted / 60).map_err(|_| unsupported("That hour is not valid."))?;
+        let adj_m = u32::try_from(adjusted % 60).map_err(|_| unsupported("That minute is not valid."))?;
+        Ok((to(adj_h)?, to(adj_m)?))
+    };
     if t.exact {
-        return Ok((to(h)?, 0));
+        return apply_offset(h, m);
     }
     if let Some(ap) = t.meridiem {
         if !(1..=12).contains(&h) {
@@ -383,13 +711,13 @@ fn resolve_time(t: &Time, part: Option<Part>) -> Result<(u8, u8), PhraseError> {
             (_, 12) => 12,
             (_, h) => h + 12,
         };
-        return Ok((to(hour)?, m8));
+        return apply_offset(hour, m);
     }
     if h > 23 {
         return Err(unsupported("An hour must be between 0 and 23."));
     }
     if h == 0 || h >= 13 {
-        return Ok((to(h)?, m8));
+        return apply_offset(h, m);
     }
     // 1..=12 with no am or pm.
     let hour = match part {
@@ -418,7 +746,7 @@ fn resolve_time(t: &Time, part: Option<Part>) -> Result<(u8, u8), PhraseError> {
             });
         }
     };
-    Ok((to(hour)?, m8))
+    apply_offset(hour, m)
 }
 
 /// What the frequency words said.
@@ -427,14 +755,51 @@ enum Freq {
     Weekdays,
     Weekend,
     Days(Vec<u8>),
-    EveryHours(u32),
-    Monthly(Option<u8>),
+    EveryHours(u32, u8),
+    Monthly(Vec<u8>),
 }
 
 struct FreqHit {
     freq: Freq,
     span: Span,
+    extra_spans: Vec<Span>,
     part: Option<Part>,
+}
+
+fn day_range(start: u8, end: u8) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut d = start % 7;
+    let target = end % 7;
+    for _ in 0..7 {
+        out.push(d);
+        if d == target {
+            break;
+        }
+        d = (d + 1) % 7;
+    }
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+fn parse_month_days(text: &str) -> Result<Vec<u8>, PhraseError> {
+    let mut out = Vec::new();
+    if let Some(re) = re_month_day_token() {
+        for c in re.captures_iter(text) {
+            let raw = c.get(1).or_else(|| c.get(2)).map(|m| m.as_str());
+            let Some(val) = raw.and_then(ordinal_day_value) else {
+                continue;
+            };
+            let Some(day) = u8::try_from(val).ok().filter(|d| (1..=31).contains(d)) else {
+                return Err(unsupported("A day of the month must be 1 to 31."));
+            };
+            if !out.contains(&day) {
+                out.push(day);
+            }
+        }
+    }
+    out.sort_unstable();
+    Ok(out)
 }
 
 fn day_number(token: &str) -> Option<u8> {
@@ -480,7 +845,21 @@ fn find_frequencies(lower: &str) -> Result<Vec<FreqHit>, PhraseError> {
                 FreqHit {
                     freq: Freq::Weekdays,
                     span: (m.start(), m.end()),
+                    extra_spans: Vec::new(),
                     part: None,
+                },
+                &mut hits,
+            );
+        }
+    }
+    if let Some(re) = re_weeknight() {
+        for m in re.find_iter(lower) {
+            add(
+                FreqHit {
+                    freq: Freq::Weekdays,
+                    span: (m.start(), m.end()),
+                    extra_spans: Vec::new(),
+                    part: Some(Part::Night),
                 },
                 &mut hits,
             );
@@ -492,36 +871,91 @@ fn find_frequencies(lower: &str) -> Result<Vec<FreqHit>, PhraseError> {
                 FreqHit {
                     freq: Freq::Weekend,
                     span: (m.start(), m.end()),
+                    extra_spans: Vec::new(),
                     part: None,
                 },
                 &mut hits,
             );
         }
     }
+    let n_times_spans: Vec<Span> = re_n_times_daily()
+        .map(|re| re.find_iter(lower).map(|m| (m.start(), m.end())).collect())
+        .unwrap_or_default();
     if let Some(re) = re_daily() {
         for m in re.find_iter(lower) {
+            let m_span = (m.start(), m.end());
+            // Do not let "daily" inside "twice daily" / "three times daily" act as a once-daily frequency.
+            if n_times_spans.iter().any(|s| overlaps(*s, m_span)) {
+                continue;
+            }
+            let s = m.as_str();
             let part = ["morning", "afternoon", "evening", "night"]
                 .iter()
-                .find(|w| m.as_str().ends_with(**w))
+                .find(|w| s.trim_end_matches('s').ends_with(**w))
                 .and_then(|w| part_of(w));
             add(
                 FreqHit {
                     freq: Freq::Daily,
-                    span: (m.start(), m.end()),
+                    span: m_span,
+                    extra_spans: Vec::new(),
                     part,
                 },
                 &mut hits,
             );
         }
     }
-    for re in [re_days(), re_plural_days()].into_iter().flatten() {
+    if let Some(re) = re_day_range_prefixed() {
+        for c in re.captures_iter(lower) {
+            let (Some(all), Some(a), Some(b)) = (
+                c.get(0),
+                c.get(1).and_then(|m| day_number(m.as_str())),
+                c.get(2).and_then(|m| day_number(m.as_str())),
+            ) else {
+                continue;
+            };
+            let days = day_range(a, b);
+            if !days.is_empty() {
+                let freq = if days == [1, 2, 3, 4, 5] {
+                    Freq::Weekdays
+                } else {
+                    Freq::Days(days)
+                };
+                add(
+                    FreqHit {
+                        freq,
+                        span: (all.start(), all.end()),
+                        extra_spans: Vec::new(),
+                        part: None,
+                    },
+                    &mut hits,
+                );
+            }
+        }
+    }
+    let bare_range_spans: Vec<Span> = re_day_range_bare()
+        .map(|re| re.find_iter(lower).map(|m| (m.start(), m.end())).collect())
+        .unwrap_or_default();
+    for (is_plural, re) in [
+        (false, re_weekly_days()),
+        (false, re_days()),
+        (true, re_plural_days()),
+    ] {
+        let Some(re) = re else { continue };
         for m in re.find_iter(lower) {
+            if is_plural
+                && bare_range_spans
+                    .iter()
+                    .any(|r| r.0 <= m.start() && m.end() <= r.1)
+            {
+                continue;
+            }
             let days = day_list(m.as_str());
             if !days.is_empty() {
                 add(
                     FreqHit {
                         freq: Freq::Days(days),
                         span: (m.start(), m.end()),
+                        extra_spans: Vec::new(),
                         part: None,
                     },
                     &mut hits,
@@ -532,49 +966,193 @@ fn find_frequencies(lower: &str) -> Result<Vec<FreqHit>, PhraseError> {
     if let Some(re) = re_hourly() {
         for c in re.captures_iter(lower) {
             let Some(all) = c.get(0) else { continue };
-            let n = num(c.get(1)).unwrap_or(1);
+            let n = c
+                .get(1)
+                .and_then(|m| hour_word_interval(m.as_str()))
+                .unwrap_or(1);
+            let mut minute: u8 = if c.get(2).is_some_and(|m| m.as_str() == "bottom") {
+                30
+            } else {
+                0
+            };
+            let mut extra_spans = Vec::new();
+            if let Some(rest) = lower.get(all.end()..) {
+                if let Some(ore) = re_hourly_offset() {
+                    if let Some(oc) = ore.captures(rest) {
+                        if let Some(om) = oc.get(0) {
+                            let label = oc.get(1).or_else(|| oc.get(2)).map(|x| x.as_str());
+                            if label.is_some_and(|s| s.starts_with("half")) {
+                                minute = 30;
+                            } else if let Some(mm) = oc.get(3).and_then(|x| num(Some(x))) {
+                                if mm > 59 {
+                                    return Err(unsupported(
+                                        "A minute must be between 00 and 59.",
+                                    ));
+                                }
+                                minute = u8::try_from(mm)
+                                    .map_err(|_| unsupported("That minute is not valid."))?;
+                            }
+                            extra_spans.push((all.end() + om.start(), all.end() + om.end()));
+                        }
+                    }
+                }
+            }
             add(
                 FreqHit {
-                    freq: Freq::EveryHours(n),
+                    freq: Freq::EveryHours(n, minute),
                     span: (all.start(), all.end()),
+                    extra_spans,
                     part: None,
                 },
                 &mut hits,
             );
         }
     }
+    if let Some(re) = re_monthly_of() {
+        for c in re.captures_iter(lower) {
+            let (Some(all), Some(days_m)) = (c.get(0), c.get(1)) else {
+                continue;
+            };
+            let days = parse_month_days(days_m.as_str())?;
+            if !days.is_empty() {
+                add(
+                    FreqHit {
+                        freq: Freq::Monthly(days),
+                        span: (all.start(), all.end()),
+                        extra_spans: Vec::new(),
+                        part: None,
+                    },
+                    &mut hits,
+                );
+            }
+        }
+    }
     if let Some(re) = re_monthly() {
         for m in re.find_iter(lower) {
-            // The day of the month: "on the 15th", "on the first".
-            let mut day: Option<u8> = None;
-            let mut span = (m.start(), m.end());
-            if let Some(dre) = re_month_day() {
-                if let Some(c) = dre.captures(lower) {
-                    if let (Some(all), Some(d)) = (c.get(0), num(c.get(1))) {
-                        day = u8::try_from(d).ok().filter(|d| (1..=31).contains(d));
-                        if day.is_none() {
-                            return Err(unsupported("A day of the month must be 1 to 31."));
-                        }
-                        span = (span.0.min(all.start()), span.1.max(all.end()));
-                    }
-                }
+            let m_span = (m.start(), m.end());
+            if hits.iter().any(|h| overlaps(h.span, m_span)) {
+                continue;
             }
-            if day.is_none() {
-                if let Some(fre) = re_month_first() {
-                    if let Some(f) = fre.find(lower) {
-                        day = Some(1);
-                        span = (span.0.min(f.start()), span.1.max(f.end()));
+            let mut days: Vec<u8> = Vec::new();
+            let mut extra_spans: Vec<Span> = Vec::new();
+            if let Some(dre) = re_month_day_list() {
+                // Collect candidate day-of-month clauses, preferring explicit "on ..." clauses
+                // and requiring cadence context (adjacent to monthly or followed by time/end)
+                // so task ordinals like "the 2nd floor", "the first server", or "day 14 metrics" are ignored.
+                let mut candidates: Vec<(bool, bool, Span, String)> = Vec::new();
+                for c in dre.captures_iter(lower) {
+                    let Some(all) = c.get(0) else { continue };
+                    let d_span = (all.start(), all.end());
+                    if overlaps(d_span, m_span) {
+                        continue;
+                    }
+                    let full = all.as_str();
+                    let is_on = full.starts_with("on ");
+                    let after = lower.get(d_span.1..).unwrap_or("");
+                    let adjacent = d_span.0 >= m_span.1
+                        && lower
+                            .get(m_span.1..d_span.0)
+                            .is_some_and(|gap| gap.trim().is_empty());
+                    let boundary_ok =
+                        re_month_day_after_ok().is_some_and(|br| br.is_match(after));
+                    let is_ctx = adjacent || boundary_ok;
+                    let is_word_ord = c
+                        .get(1)
+                        .is_some_and(|x| !x.as_str().bytes().any(|b| b.is_ascii_digit()));
+                    let is_day_n = c.get(4).is_some();
+                    let has_on_day = c.get(3).is_some();
+                    let accepted = if is_day_n {
+                        has_on_day || is_ctx
+                    } else if is_word_ord {
+                        is_on && is_ctx
+                    } else {
+                        is_on || is_ctx
+                    };
+                    if !accepted {
+                        continue;
+                    }
+                    let list_text = c
+                        .get(1)
+                        .or_else(|| c.get(2))
+                        .or_else(|| c.get(4))
+                        .map(|x| x.as_str())
+                        .unwrap_or("")
+                        .to_owned();
+                    candidates.push((is_on, is_ctx, d_span, list_text));
+                }
+                let chosen = candidates
+                    .iter()
+                    .find(|(is_on, is_ctx, _, _)| *is_on && *is_ctx)
+                    .or_else(|| candidates.iter().find(|(is_on, _, _, _)| *is_on))
+                    .or_else(|| candidates.first());
+                if let Some((_, _, d_span, list_text)) = chosen {
+                    days = parse_month_days(list_text)?;
+                    if !days.is_empty() {
+                        extra_spans.push(*d_span);
                     }
                 }
             }
             add(
                 FreqHit {
-                    freq: Freq::Monthly(day),
-                    span,
+                    freq: Freq::Monthly(days),
+                    span: m_span,
+                    extra_spans,
                     part: None,
                 },
                 &mut hits,
             );
+        }
+    }
+    if hits.is_empty() {
+        if let Some(re) = re_day_range_bare() {
+            for c in re.captures_iter(lower) {
+                let (Some(all), Some(a), Some(b)) = (
+                    c.get(0),
+                    c.get(1).and_then(|m| day_number(m.as_str())),
+                    c.get(2).and_then(|m| day_number(m.as_str())),
+                ) else {
+                    continue;
+                };
+                let days = day_range(a, b);
+                if !days.is_empty() {
+                    let freq = if days == [1, 2, 3, 4, 5] {
+                        Freq::Weekdays
+                    } else {
+                        Freq::Days(days)
+                    };
+                    add(
+                        FreqHit {
+                            freq,
+                            span: (all.start(), all.end()),
+                            extra_spans: Vec::new(),
+                            part: None,
+                        },
+                        &mut hits,
+                    );
+                }
+            }
+        }
+    }
+    if hits.is_empty() {
+        if let Some(re) = re_fallback_daily() {
+            if let Some(c) = re.captures(lower) {
+                if let (Some(all), Some(w)) = (c.get(0), c.get(1)) {
+                    let s = w.as_str();
+                    let part = if s == "nightly" {
+                        Some(Part::Night)
+                    } else if s.starts_with("all week") {
+                        None
+                    } else {
+                        part_of(s.trim_end_matches('s'))
+                    };
+                    hits.push(FreqHit {
+                        freq: Freq::Daily,
+                        span: (all.start(), all.end()),
+                        extra_spans: Vec::new(),
+                        part,
+                    });
+                }
+            }
         }
     }
     Ok(hits)
@@ -586,7 +1164,7 @@ fn same_frequency(a: &Freq, b: &Freq) -> bool {
         | (Freq::Weekdays, Freq::Weekdays)
         | (Freq::Weekend, Freq::Weekend) => true,
         (Freq::Days(x), Freq::Days(y)) => x == y,
-        (Freq::EveryHours(x), Freq::EveryHours(y)) => x == y,
+        (Freq::EveryHours(x, xm), Freq::EveryHours(y, ym)) => x == y && xm == ym,
         (Freq::Monthly(x), Freq::Monthly(y)) => x == y,
         _ => false,
     }
@@ -718,8 +1296,35 @@ pub fn parse_phrase(text: &str) -> Result<Parsed, PhraseError> {
         }
     }
     let lower = text.to_ascii_lowercase();
+    if let Some(re) = re_sub_hour() {
+        if let Some(m) = re.find(&lower) {
+            let gap_minutes = if m.as_str().contains("quarter") {
+                15
+            } else {
+                30
+            };
+            return Err(PhraseError::GapTooShort { gap_minutes });
+        }
+    }
     if let Some(re) = re_interval() {
-        if let Some(c) = re.captures(&lower) {
+        for c in re.captures_iter(&lower) {
+            let Some(all) = c.get(0) else { continue };
+            let matched = all.as_str();
+            // Skip only the exact "every other" match when immediately followed by "hour(s)".
+            if matched.starts_with("every") && matched.ends_with("other") {
+                let rest = lower.get(all.end()..).unwrap_or("");
+                if rest.starts_with(char::is_whitespace) {
+                    let trimmed = rest.trim_start();
+                    let after_hour = trimmed
+                        .strip_prefix("hours")
+                        .or_else(|| trimmed.strip_prefix("hour"));
+                    if after_hour.is_some_and(|s| {
+                        !s.bytes().next().is_some_and(|b| b.is_ascii_alphanumeric())
+                    }) {
+                        continue;
+                    }
+                }
+            }
             let unit = c
                 .get(2)
                 .or_else(|| c.get(3))
@@ -753,10 +1358,45 @@ pub fn parse_phrase(text: &str) -> Result<Parsed, PhraseError> {
         }
     }
     let freqs = find_frequencies(&lower)?;
-    let times = find_times(&lower);
+    let has_hourly = freqs.iter().any(|h| matches!(h.freq, Freq::EveryHours(_, _)));
+    let times = find_times(&lower, has_hourly);
 
     // No frequency at all.
     if freqs.is_empty() {
+        if let Some(re) = re_n_times_daily() {
+            if let Some(c) = re.captures(&lower) {
+                let suggestion = if c.get(1).is_some_and(|m| m.as_str().starts_with("three")) {
+                    "every 8 hours"
+                } else {
+                    "every 12 hours"
+                };
+                if times.is_empty() {
+                    return Err(ambiguous(
+                        "At what times each day?",
+                        &[suggestion, "every day at 9am"],
+                    ));
+                }
+                return Err(unsupported(&format!(
+                    "Multiple times per day cannot be scheduled as one rule; try \"{suggestion}\" or make separate schedules."
+                )));
+            }
+        }
+        if let Some(re) = re_every_few_hours() {
+            if re.is_match(&lower) {
+                return Err(ambiguous(
+                    "How many hours apart?",
+                    &["every 2 hours", "every 3 hours", "every 4 hours", "every 6 hours"],
+                ));
+            }
+        }
+        if let Some(re) = re_every_week_bare() {
+            if re.is_match(&lower) {
+                return Err(ambiguous(
+                    "Which day of the week?",
+                    &["every Monday at 9am", "every Friday at 9am", "every weekday at 9am"],
+                ));
+            }
+        }
         if let Some(re) = re_one_off() {
             if re.is_match(&lower) {
                 return Err(unsupported("One-time reminders are not supported yet; say how often, for example \"every day at 9\"."));
@@ -774,7 +1414,7 @@ pub fn parse_phrase(text: &str) -> Result<Parsed, PhraseError> {
                 }
             }
         }
-        if let Some(re) = re_month_day() {
+        if let Some(re) = re_month_day_single() {
             if re.is_match(&lower) {
                 return Err(ambiguous(
                     "Is that once, or every month?",
@@ -803,6 +1443,7 @@ pub fn parse_phrase(text: &str) -> Result<Parsed, PhraseError> {
         return Err(PhraseError::Unparsed);
     };
     let mut used: Vec<Span> = vec![hit.span];
+    used.extend(hit.extra_spans);
     for more in freqs {
         if !same_frequency(&hit.freq, &more.freq) {
             return Err(ambiguous(
@@ -811,6 +1452,7 @@ pub fn parse_phrase(text: &str) -> Result<Parsed, PhraseError> {
             ));
         }
         used.push(more.span);
+        used.extend(more.extra_spans);
     }
 
     // Day part words that belong to the schedule.
@@ -837,7 +1479,7 @@ pub fn parse_phrase(text: &str) -> Result<Parsed, PhraseError> {
     }
 
     let rule_text: String = match hit.freq {
-        Freq::EveryHours(n) => {
+        Freq::EveryHours(n, minute) => {
             if !times.is_empty() {
                 return Err(unsupported(
                     "An hourly schedule has no time of day; use \"every day at 8\" for one time.",
@@ -848,7 +1490,7 @@ pub fn parse_phrase(text: &str) -> Result<Parsed, PhraseError> {
                     "Every N hours works when N divides 24 (1, 2, 3, 4, 6, 8 or 12).",
                 ));
             }
-            format!("0 */{n} * * *")
+            format!("{minute} */{n} * * *")
         }
         other => {
             let time = match times.as_slice() {
@@ -875,8 +1517,11 @@ pub fn parse_phrase(text: &str) -> Result<Parsed, PhraseError> {
                     let list: Vec<String> = days.iter().map(u8::to_string).collect();
                     format!("{m} {h} * * {}", list.join(","))
                 }
-                Freq::Monthly(Some(d)) => format!("{m} {h} {d} * *"),
-                Freq::Monthly(None) => {
+                Freq::Monthly(days) if !days.is_empty() => {
+                    let list: Vec<String> = days.iter().map(u8::to_string).collect();
+                    format!("{m} {h} {} * *", list.join(","))
+                }
+                Freq::Monthly(_) => {
                     return Err(ambiguous(
                         "Which day of the month?",
                         &[
@@ -885,7 +1530,7 @@ pub fn parse_phrase(text: &str) -> Result<Parsed, PhraseError> {
                         ],
                     ))
                 }
-                Freq::EveryHours(_) => String::new(),
+                Freq::EveryHours(_, _) => String::new(),
             };
             rule
         }
