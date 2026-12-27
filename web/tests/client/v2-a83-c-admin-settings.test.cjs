@@ -564,7 +564,7 @@ test('Attacks 6, 7 & 10 (12 Decision service): machine address non-editable; sav
     // Attack 7: Reset when source === 'admin'
     serverOverrideUrl = null;
     state = { url: 'http://decision-alt.example:8040', timeoutMs: 850, source: 'admin' };
-    await d.mount(d.React.createElement(DecisionServiceSection));
+    await d.mount(d.React.createElement(DecisionServiceSection, { key: 'reset-check' }));
     await d.settle(120);
     await d.click(d.q('[data-decision-reset]'));
     await d.settle(40);
