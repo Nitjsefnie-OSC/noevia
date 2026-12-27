@@ -54,7 +54,7 @@ node tools/affected-tests/select.cjs --base origin/main --mode release
 | `core/server/package*.json`, `core/server/dav-parse.lock` | `shared_config` | Server dependencies/locks |
 | `core/contracts/**`, `rs/contracts/**`, `web/contracts/**` | `shared_config` | Shared wire/API contracts |
 | `web/tests/hermetic-network.cjs`, `core/tests/hermetic-network.cjs` | `shared_config` | Shared test network guard |
-| `web/qa/ports.cjs`, `web/qa/v2-stub-server.cjs`, `web/qa/run.cjs`, `web/qa/ci-buildhost.sh` | `shared_config` | Shared QA/CI harnesses |
+| `web/qa/ports.cjs`, `web/qa/v2-stub-server.cjs`, `web/scripts/qa-ci/run.cjs`, `web/scripts/run-page-rooms.cjs`, `web/qa/ci-buildhost.sh` | `shared_config` | Shared QA/CI harnesses |
 | `deploy/tools/**`, `deploy/release-kit/**` | `shared_config` | Deploy and release tooling |
 | `**/auth*`, `**/signin*`, `**/sign-in*`, `**/session*`, `**/cookie*`, `**/security*`, `**/csrf*` | `sensitive_path` | Auth, sign-in, session, security paths (boundary-matched so unrelated words like `authority` do not false-trigger) |
 | Any other unknown or unmapped path | `unmapped_path` | Fail-safe default: never silently drop coverage |
@@ -64,7 +64,7 @@ node tools/affected-tests/select.cjs --base origin/main --mode release
 To bypass narrowing at any time, pass `--mode release` or run the normal full commands directly:
 
 ```bash
-cd web && npm run typecheck && npm run test:client && npm run build && node qa/run.cjs
+cd web && npm run typecheck && npm run test:client && npm run build && node scripts/qa-ci/run.cjs
 cd core && node --require ./tests/hermetic-network.cjs --test --test-concurrency=1 --test-timeout=120000 server/*.test.cjs server/routes/*.test.cjs server/decision/*.test.cjs tests/server/*.test.cjs
 cd rs && cargo nextest run --workspace --locked
 ```

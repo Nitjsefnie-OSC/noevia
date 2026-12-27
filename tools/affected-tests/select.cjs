@@ -57,7 +57,8 @@ const EXACT_FULL_RUN_FILES = new Set([
   'core/tests/hermetic-network.cjs',
   'web/qa/ports.cjs',
   'web/qa/v2-stub-server.cjs',
-  'web/qa/run.cjs',
+  'web/scripts/qa-ci/run.cjs',
+  'web/scripts/run-page-rooms.cjs',
   'web/qa/ci-buildhost.sh',
 ]);
 
@@ -918,7 +919,7 @@ function buildCommands(selection) {
   if (selection.fullRun) {
     cmds.push('cd web && npm run typecheck');
     cmds.push('cd web && npm run test:client');
-    cmds.push('cd web && npm run build && node qa/run.cjs');
+    cmds.push('cd web && npm run build && node scripts/qa-ci/run.cjs');
     cmds.push('cd core && node --require ./tests/hermetic-network.cjs --test --test-concurrency=1 --test-timeout=120000 server/*.test.cjs server/routes/*.test.cjs server/decision/*.test.cjs tests/server/*.test.cjs');
     cmds.push('cd rs && cargo nextest run --workspace --locked');
     for (const svc of selection.services) {
@@ -937,7 +938,7 @@ function buildCommands(selection) {
     cmds.push(`cd web && node --require ./tests/hermetic-network.cjs --test --test-timeout=120000 ${rel.join(' ')}`);
   }
   if (selection.web.pageRooms.length > 0) {
-    cmds.push(`cd web && npm run build && node qa/run.cjs ${selection.web.pageRooms.join(' ')}`);
+    cmds.push(`cd web && npm run build && QA_SCRIPTS="${selection.web.pageRooms.join(' ')}" node scripts/qa-ci/run.cjs`);
   }
 
   if (selection.core.serverFull) {
