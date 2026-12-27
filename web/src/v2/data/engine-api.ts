@@ -1,8 +1,8 @@
 import { apiFetch } from '../../shared/api';
 import {
-  mayTune,
-  parseAutotune, parseTuneJob, parseUntuned,
-  type TuneJob, type TuneMode, type TuneStatus, type UntunedScan,
+  mayTune, sameModelSet,
+  parseAutotune, parseAutotuneSnapshots, parseTuneJob, parseUntuned,
+  type PreTuneSnapshot, type TuneJob, type TuneMode, type TuneStatus, type UntunedScan,
 } from './autotune-parse';
 import { parseModelEstimate, type EstimateInputs } from './model-estimate';
 import { mm } from '../../shared/models/mm';
@@ -65,7 +65,7 @@ export async function cancelDownloadJob(id: string): Promise<void> {
   await readJson(`/api/model-manager/downloads/${encodeURIComponent(id)}/cancel`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
 }
 
-export type { TuneJob, TuneMode, TuneModes, TuneSettings, TuneStep, TuneStatus, UntunedScan } from './autotune-parse';
+export type { PreTuneSnapshot, TuneJob, TuneMode, TuneModes, TuneSettings, TuneStep, TuneStatus, UntunedScan } from './autotune-parse';
 export type { EstimateInputs } from './model-estimate';
 
 /** Null when the server has no auto-tune route (404): the page says it is not available yet. */
@@ -83,6 +83,9 @@ export async function fetchUntunedModels(): Promise<UntunedScan | null> {
 /** A tune that was not sent, because the server does not say that it leaves hand-made settings alone (tune-guard.ts). */
 export class HandTunedError extends Error {}
 
+/** A bulk untuned start that was not sent, because the server's untuned list changed since the question opened. */
+export class UntunedListChangedError extends Error {}
+
 /** Asked again in the moment of the press: what the page saw a minute ago may have changed. In doubt nothing starts. */
 export async function assertMayTune(models: readonly string[]): Promise<void> {
   if (!mayTune(await fetchUntunedModels().catch(() => null), models)) throw new HandTunedError();
@@ -92,15 +95,23 @@ export async function assertMayTune(models: readonly string[]): Promise<void> {
 export async function startAutotune(body: {
   model?: string;
   untuned?: boolean;
+  expectedModels?: readonly string[];
   confirmPause: true;
   mode?: TuneMode;
   promptBudgetSeconds?: number;
 }): Promise<TuneJob> {
-  await assertMayTune(body.model ? [body.model] : []);
+  const { expectedModels, ...payload } = body;
+  await assertMayTune(payload.model ? [payload.model] : []);
+  if (payload.untuned && expectedModels !== undefined) {
+    const fresh = await fetchUntunedModels().catch(() => null);
+    if (!fresh || !mayTune(fresh, expectedModels) || !sameModelSet(fresh.models, expectedModels)) {
+      throw new UntunedListChangedError();
+    }
+  }
   const v = await callEngineRoute('/api/models/autotune', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
+    body: JSON.stringify(payload),
   });
   const job = parseTuneJob(v);
   if (!job) throw new EngineAccessError(502);
@@ -131,6 +142,7 @@ export async function cancelAutotune(): Promise<TuneJob> {
 
 /** Resume an interrupted, cancelled, or failed auto-tune (POST /api/models/autotune/resume). */
 export async function resumeAutotune(models: readonly string[]): Promise<TuneJob> {
+  if (models.length === 0) throw new HandTunedError();
   await assertMayTune(models);
   const v = await callEngineRoute('/api/models/autotune/resume', {
     method: 'POST',
@@ -140,6 +152,34 @@ export async function resumeAutotune(models: readonly string[]): Promise<TuneJob
   const job = parseTuneJob(v);
   if (!job) throw new EngineAccessError(502);
   return job;
+}
+
+/** List models that have a saved pre-tune snapshot (GET /api/models/autotune/snapshots). Null on 404. */
+export async function fetchAutotuneSnapshots(): Promise<PreTuneSnapshot[] | null> {
+  try { return parseAutotuneSnapshots(await callEngineRoute('/api/models/autotune/snapshots')); }
+  catch (e) { if (e instanceof EngineAccessError && e.status === 404) return null; throw e; }
+}
+
+export interface RestoreTuneResult {
+  restored: boolean;
+  model: string;
+  revision: string;
+  savedAt: number | null;
+}
+
+/** Put back a model's pre-tune settings from its saved snapshot (POST /api/models/autotune/restore). */
+export async function restoreTune(model: string): Promise<RestoreTuneResult> {
+  const v = await callEngineRoute('/api/models/autotune/restore', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ model }),
+  });
+  return {
+    restored: v.restored === true,
+    model: typeof v.model === 'string' ? v.model : model,
+    revision: typeof v.revision === 'string' ? v.revision : '',
+    savedAt: typeof v.savedAt === 'number' && Number.isFinite(v.savedAt) && v.savedAt > 0 ? v.savedAt : null,
+  };
 }
 
 /** Dismiss a finished auto-tune result (POST /api/models/autotune/clear). */

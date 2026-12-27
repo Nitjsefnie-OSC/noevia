@@ -9,14 +9,16 @@ import {
   AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from '../components/ui/alert-dialog';
 import {
-  cancelAutotune, clearAutotune, EngineAccessError, HandTunedError, fetchAutotuneStatus, fetchUntunedModels,
-  resumeAutotune, saveAutotuneSettings, startAutotune,
-  type TuneJob, type TuneMode, type TuneStatus, type UntunedScan,
+  cancelAutotune, clearAutotune, EngineAccessError, HandTunedError, UntunedListChangedError,
+  fetchAutotuneSnapshots, fetchAutotuneStatus, fetchUntunedModels,
+  restoreTune, resumeAutotune, saveAutotuneSettings, startAutotune,
+  type PreTuneSnapshot, type TuneJob, type TuneMode, type TuneStatus, type UntunedScan,
 } from '../data/engine-api';
-import { mayTune } from '../data/autotune-parse';
+import { notifyModelsChanged } from '../../shared/models-changed';
+import { mayTune, sameModelSet } from '../data/autotune-parse';
 import { useServerJob } from '../data/server-job';
 import { useT } from '../i18n';
-import { formatCount, formatDay, formatFixed } from '../i18n/format';
+import { formatCount, formatDateTime, formatDay, formatFixed, formatList } from '../i18n/format';
 import '../i18n/engine';
 import '../i18n/common';
 
@@ -24,10 +26,12 @@ const MIN_SECONDS = 15;
 
 type ConfirmAction =
   | { kind: 'start-single'; model: string; mode: TuneMode; seconds?: number }
-  | { kind: 'start-untuned'; count: number }
-  | { kind: 'resume'; model: string };
+  | { kind: 'start-untuned'; models: string[] }
+  | { kind: 'resume'; model: string; mode?: string }
+  | { kind: 'restore'; model: string; when: string; isLong: boolean };
 
 function autotuneErrorMessage(e: unknown, fallback: string, t: ReturnType<typeof useT>): string {
+  if (e instanceof UntunedListChangedError) return t('engine.tune.untunedListChanged');
   if (e instanceof HandTunedError) return t('engine.tune.handsOff');
   if (e instanceof EngineAccessError) {
     if (e.status === 401 || e.status === 403) return t('engine.tune.errForbidden');
@@ -56,12 +60,24 @@ function statusWord(status: string, t: ReturnType<typeof useT>): string {
 /** Map known Rust scan skip reasons to localized sentences; unknown reasons get a plain fallback (never raw server text). */
 function skipReasonText(reason: string, t: ReturnType<typeof useT>): string {
   const norm = reason.trim().toLowerCase();
+  if (norm === 'set up by hand') return t('engine.tune.skip.handTuned');
+  if (norm === 'draft helper model') return t('engine.tune.skip.draftHelper');
   if (norm.startsWith('long-context profile')) return t('engine.tune.skip.longProfile');
   if (norm.startsWith('system routing model')) return t('engine.tune.skip.systemModel');
   if (norm.startsWith('model file missing')) return t('engine.tune.skip.missingFile');
   if (norm === 'not a configured chat model') return t('engine.tune.skip.notChat');
   if (norm === 'current tune already applied') return t('engine.tune.skip.alreadyTuned');
   return t('engine.tune.skip.unknown');
+}
+
+/** Why this model cannot be started: old servers keep `engine.tune.handsOff`; guarded servers explain hand-made or draft-helper skips. */
+function handsOffMessage(scan: UntunedScan, modelName: string, t: ReturnType<typeof useT>): string {
+  if (!scan.skipsHandTuned) return t('engine.tune.handsOff');
+  const entry = scan.skipped.find((s) => s.model === modelName);
+  const norm = entry?.reason.trim().toLowerCase() ?? '';
+  if (norm === 'set up by hand') return t('engine.tune.handsOffModel');
+  if (norm === 'draft helper model') return t('engine.tune.draftHelper');
+  return entry ? skipReasonText(entry.reason, t) : t('engine.tune.handsOffModel');
 }
 
 /** Map known Auto-Tune phase identifiers to localized labels; unknown slugs are never shown verbatim. */
@@ -100,9 +116,15 @@ export function EngineAutoTune({ model }: { model: string }) {
   const dialogAction = confirming ?? lastConfirmRef.current;
 
   const [opNotice, setOpNotice] = useState<{ ok: boolean; text: string } | null>(null);
+  const [restoringTarget, setRestoringTarget] = useState<string | null>(null);
+  const restoring = restoringTarget !== null;
+  const [restoreNotice, setRestoreNotice] = useState<{ ok: boolean; text: string } | null>(null);
+  const [longSnapshot, setLongSnapshot] = useState<PreTuneSnapshot | null>(null);
 
   const mountedRef = useRef(true);
   const untunedReqRef = useRef(0);
+  const longSnapReqRef = useRef(0);
+  const confirmBusyRef = useRef(false);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -131,17 +153,37 @@ export function EngineAutoTune({ model }: { model: string }) {
     }
   }, [t]);
 
+  const loadLongSnapshot = useCallback(async (targetLongId: string) => {
+    const reqId = ++longSnapReqRef.current;
+    if (!targetLongId) {
+      setLongSnapshot(null);
+      return;
+    }
+    setLongSnapshot((prev) => (prev?.model === targetLongId ? prev : null)); // a copy of another long version is not this one's
+    try {
+      const list = await fetchAutotuneSnapshots();
+      if (!mountedRef.current || reqId !== longSnapReqRef.current) return;
+      setLongSnapshot(list ? (list.find((s) => s.model === targetLongId) ?? null) : null);
+    } catch {
+      // Keep last known longSnapshot on transient error; never resurrect a cleared snapshot.
+    }
+  }, []);
+
   const jobState = useServerJob<TuneStatus>({
     read: () => fetchAutotuneStatus(model),
     isRunning: (s) => s?.job?.status === 'running',
     pollMs: 3000,
     hiddenPollMs: 12000,
     resetKey: model,
-    onFinished: () => { void loadUntuned(); },
+    onFinished: (next) => {
+      void loadUntuned();
+      if (next?.longId) void loadLongSnapshot(next.longId);
+    },
   });
 
   const status = jobState.data;
   const modes = status?.modes ?? null;
+  const longId = status?.longId ?? '';
 
   useEffect(() => {
     if (!modes) return;
@@ -156,9 +198,15 @@ export function EngineAutoTune({ model }: { model: string }) {
     setSecondsByMode({ fast: '', long: '' });
     setSettingsNotice(null);
     setOpNotice(null);
+    setRestoreNotice(null);
+    setLongSnapshot(null);
     setConfirming(null);
     void loadUntuned();
   }, [model, loadUntuned]);
+
+  useEffect(() => {
+    void loadLongSnapshot(longId);
+  }, [longId, loadLongSnapshot]);
 
   const job = status?.job ?? null;
   const anyRunning = job?.status === 'running';
@@ -180,13 +228,23 @@ export function EngineAutoTune({ model }: { model: string }) {
       ? job.modelDetails.some((m) => (m.model === model || m.base === model) && m.status !== 'passed')
       : job.model === model);
 
-  // A tune writes its own settings over what stands in the engine's file, and there is no way back from the page. So a start is
-  // offered only while the server itself says that it leaves hand-made settings alone, and never for a model it skips.
+  // A tune writes its own settings over what stands in the engine's file. So a start is offered only while the server itself says
+  // that it leaves hand-made settings alone, and never for a model it skips.
   const canStart = mayTune(untuned, [model]);
   const jobModels = shownJob ? [...new Set([shownJob.model, ...shownJob.models.flatMap((m) => [m.base, m.model])].filter((m): m is string => !!m))] : [];
   const canResume = jobModels.length > 0 && mayTune(untuned, jobModels);
   // A question already open is taken back when the server's answer changes meanwhile (the send asks once more itself).
-  const stillAllowed = !confirming || (confirming.kind === 'resume' ? canResume : mayTune(untuned, confirming.kind === 'start-single' ? [confirming.model] : []));
+  const stillAllowed = !confirming || (
+    confirming.kind === 'restore'
+      ? (confirming.isLong
+        ? !!longSnapshot && longSnapshot.model === confirming.model && longSnapshot.model === status?.longId && !anyRunning
+        : status?.hasPreTuneSnapshot === true && !anyRunning)
+      : confirming.kind === 'resume'
+        ? canResume
+        : confirming.kind === 'start-untuned'
+          ? !!untuned && mayTune(untuned, confirming.models) && sameModelSet(untuned.models, confirming.models)
+          : mayTune(untuned, [confirming.model])
+  );
   useEffect(() => { if (!stillAllowed && !opBusy) setConfirming(null); }, [stillAllowed, opBusy]);
 
   const maxSeconds = modes ? modes[mode].maxSeconds : 1800;
@@ -202,6 +260,9 @@ export function EngineAutoTune({ model }: { model: string }) {
     settings: status?.settings ?? null,
     kvCandidates: status?.kvCandidates ?? [],
     modes: status?.modes ?? null,
+    hasPreTuneSnapshot: status?.hasPreTuneSnapshot ?? false,
+    preTuneSnapshotSavedAt: status?.preTuneSnapshotSavedAt ?? null,
+    preTuneSnapshotError: status?.preTuneSnapshotError ?? false,
   });
 
   const onToggleQ5 = async (nextAllow: boolean) => {
@@ -230,10 +291,73 @@ export function EngineAutoTune({ model }: { model: string }) {
   };
 
   const runConfirmed = async () => {
-    if (!confirming || opBusy || !stillAllowed) return;
+    if (!confirming || opBusy || confirmBusyRef.current || !stillAllowed) return;
+    confirmBusyRef.current = true;
     const action = confirming;
     setOpNotice(null);
     setSettingsNotice(null);
+    setRestoreNotice(null);
+    if (action.kind === 'restore') {
+      setRestoringTarget(action.model);
+      try {
+        const res = await jobState.runAction(async () => {
+          const out = await restoreTune(action.model);
+          if (out.restored && status) {
+            // Clear the consumed snapshot immediately on 200 so a transient refresh failure never leaves a dead row.
+            const nextStatus: TuneStatus = action.isLong
+              ? { ...status, longHistory: [] }
+              : { ...status, hasPreTuneSnapshot: false, preTuneSnapshotSavedAt: null, preTuneSnapshotError: false, history: [] };
+            return { result: out, next: nextStatus };
+          }
+          return { result: out, keepState: true };
+        });
+        if (!mountedRef.current) return;
+        setConfirming(null);
+        if (res.restored) {
+          if (action.isLong) setLongSnapshot(null);
+          setRestoreNotice({ ok: true, text: t('engine.tune.restoreDone') });
+          void jobState.refresh();
+          void loadUntuned();
+          if (longId) void loadLongSnapshot(longId);
+          notifyModelsChanged();
+        } else {
+          setRestoreNotice({ ok: false, text: t('engine.tune.restoreUncertain') });
+          void jobState.refresh();
+          void loadUntuned();
+          if (longId) void loadLongSnapshot(longId);
+        }
+      } catch (e) {
+        if (!mountedRef.current) return;
+        setConfirming(null);
+        if (e instanceof EngineAccessError && e.status === 409) {
+          setRestoreNotice({ ok: false, text: t('engine.tune.restoreBusy') });
+          void jobState.refresh();
+          void loadUntuned();
+          if (longId) void loadLongSnapshot(longId);
+        } else if (e instanceof EngineAccessError && (e.status === 401 || e.status === 403)) {
+          setRestoreNotice({ ok: false, text: t('engine.tune.errForbidden') });
+        } else if (e instanceof EngineAccessError && e.status >= 400 && e.status < 500) {
+          // 4xx refusals occur before models.ini is written; the server confirmed nothing changed.
+          setRestoreNotice({ ok: false, text: t('engine.tune.restoreFailedUnchanged') });
+          if (e.status === 404) {
+            if (action.isLong) setLongSnapshot(null);
+            void jobState.refresh();
+            void loadUntuned();
+            if (longId) void loadLongSnapshot(longId);
+          }
+        } else {
+          // 5xx or lost connection after the request started: never claim nothing changed; read again.
+          setRestoreNotice({ ok: false, text: t('engine.tune.restoreUncertain') });
+          void jobState.refresh();
+          void loadUntuned();
+          if (longId) void loadLongSnapshot(longId);
+        }
+      } finally {
+        confirmBusyRef.current = false;
+        if (mountedRef.current) setRestoringTarget(null);
+      }
+      return;
+    }
     try {
       await jobState.runStart(async () => {
         const nextJob = action.kind === 'start-single'
@@ -243,7 +367,7 @@ export function EngineAutoTune({ model }: { model: string }) {
             ...(modes ? { mode: action.mode, promptBudgetSeconds: action.seconds } : {}),
           })
           : action.kind === 'start-untuned'
-            ? await startAutotune({ untuned: true, confirmPause: true })
+            ? await startAutotune({ untuned: true, expectedModels: action.models, confirmPause: true })
             : await resumeAutotune(jobModels);
         return withJob(nextJob);
       });
@@ -253,10 +377,15 @@ export function EngineAutoTune({ model }: { model: string }) {
     } catch (e) {
       if (!mountedRef.current) return;
       setConfirming(null);
+      if (e instanceof UntunedListChangedError) {
+        void loadUntuned();
+      }
       setOpNotice({
         ok: false,
         text: autotuneErrorMessage(e, action.kind === 'resume' ? t('engine.tune.resumeFailed') : t('engine.tune.startFailed'), t),
       });
+    } finally {
+      confirmBusyRef.current = false;
     }
   };
 
@@ -318,6 +447,10 @@ export function EngineAutoTune({ model }: { model: string }) {
   const longHistory = status?.longHistory ?? [];
   const activeHistory = mode === 'long' && longHistory.length > 0 ? longHistory : history;
   const shownPhase = shownJob && shownJob.steps.length === 0 ? phaseLabel(shownJob.phase, t) : '';
+  const snapshotWhen = status?.preTuneSnapshotSavedAt ? formatDateTime(status.preTuneSnapshotSavedAt) : '';
+  const longSnapshotWhen = longSnapshot?.savedAt ? formatDateTime(longSnapshot.savedAt) : '';
+  const keepsBeforeStart = untuned?.skipsHandTuned === true;
+  const isLongSelected = !!modes && mode === 'long';
 
   return (
     <div className="flex flex-col gap-4" data-autotune-panel="">
@@ -344,7 +477,7 @@ export function EngineAutoTune({ model }: { model: string }) {
           {untuned && (
             <div className="flex flex-col gap-2">
               {untuned.models.length === 0 ? (
-                <p data-autotune-untuned-empty="" className="text-xs text-fg-subtle">{t('engine.tune.untunedNone')}</p>
+                <p data-autotune-untuned-empty="" className="text-xs text-fg-subtle">{t('engine.tune.untunedAllDone')}</p>
               ) : (
                 <>
                   <p className="text-xs text-fg-muted">{t.plural('engine.tune.untunedCount', untuned.models.length)}</p>
@@ -354,18 +487,23 @@ export function EngineAutoTune({ model }: { model: string }) {
                     ))}
                   </ul>
                   {!anyRunning && (
-                    <div>
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        className="min-h-touch"
-                        data-autotune-start-untuned=""
-                        disabled={opBusy}
-                        onClick={() => { setOpNotice(null); setConfirming({ kind: 'start-untuned', count: untuned.models.length }); }}
-                      >
-                        {t('engine.tune.tuneUntuned')}
-                      </Button>
+                    <div className="flex flex-col gap-2">
+                      {keepsBeforeStart && (
+                        <p data-autotune-kept-note="" className="text-xs text-fg-muted">{t('engine.tune.keptBeforeStart')}</p>
+                      )}
+                      <div>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          className="min-h-touch"
+                          data-autotune-start-untuned=""
+                          disabled={opBusy || restoring}
+                          onClick={() => { setOpNotice(null); setConfirming({ kind: 'start-untuned', models: [...untuned.models] }); }}
+                        >
+                          {t('engine.tune.tuneUntuned')}
+                        </Button>
+                      </div>
                     </div>
                   )}
                 </>
@@ -455,8 +593,8 @@ export function EngineAutoTune({ model }: { model: string }) {
                     variant="outline"
                     className="min-h-touch"
                     data-autotune-resume=""
-                    disabled={opBusy}
-                    onClick={() => { setOpNotice(null); setConfirming({ kind: 'resume', model: shownJob.model }); }}
+                    disabled={opBusy || restoring}
+                    onClick={() => { setOpNotice(null); setConfirming({ kind: 'resume', model: shownJob.model, mode: shownJob.mode }); }}
                   >
                     {t('engine.tune.resume')}
                   </Button>
@@ -502,6 +640,65 @@ export function EngineAutoTune({ model }: { model: string }) {
           </div>
         )}
 
+        {/* Quiet pre-tune snapshot row ("Put back my settings") */}
+        {model && status?.hasPreTuneSnapshot && (
+          <div
+            data-autotune-restore-row=""
+            className="flex flex-col items-start gap-2 rounded-lg bg-field/60 px-3 py-2.5 text-xs sm:flex-row sm:items-center sm:justify-between"
+          >
+            <p className="min-w-0 flex-1 break-words text-fg-muted">
+              {snapshotWhen
+                ? t('engine.tune.restoreKeptAt', { when: snapshotWhen })
+                : t('engine.tune.restoreKept')}
+            </p>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="h-auto min-h-touch max-w-full whitespace-normal py-2 text-center sm:shrink-0"
+              data-autotune-restore=""
+              disabled={opBusy || restoring || anyRunning}
+              onClick={() => { setRestoreNotice(null); setOpNotice(null); setConfirming({ kind: 'restore', model, when: snapshotWhen, isLong: false }); }}
+            >
+              {restoringTarget === model ? t('engine.tune.restoring') : t('engine.tune.restoreButton')}
+            </Button>
+          </div>
+        )}
+        {/* Quiet pre-tune snapshot row for the separate long version (`longId`) */}
+        {model && longSnapshot && longSnapshot.model === status?.longId && (
+          <div
+            data-autotune-restore-long-row=""
+            className="flex flex-col items-start gap-2 rounded-lg bg-field/60 px-3 py-2.5 text-xs sm:flex-row sm:items-center sm:justify-between"
+          >
+            <p className="min-w-0 flex-1 break-words text-fg-muted">
+              {longSnapshotWhen
+                ? t('engine.tune.restoreLongKeptAt', { when: longSnapshotWhen })
+                : t('engine.tune.restoreLongKept')}
+            </p>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="h-auto min-h-touch max-w-full whitespace-normal py-2 text-center sm:shrink-0"
+              data-autotune-restore-long=""
+              disabled={opBusy || restoring || anyRunning}
+              onClick={() => { setRestoreNotice(null); setOpNotice(null); setConfirming({ kind: 'restore', model: longSnapshot.model, when: longSnapshotWhen, isLong: true }); }}
+            >
+              {restoringTarget === longSnapshot.model ? t('engine.tune.restoring') : t('engine.tune.restoreButton')}
+            </Button>
+          </div>
+        )}
+        {model && !status?.hasPreTuneSnapshot && status?.preTuneSnapshotError && (
+          <p role="alert" data-autotune-restore-error="" className="text-xs text-fg-muted">
+            {t('engine.tune.restoreUnreadable')}
+          </p>
+        )}
+        {restoreNotice && (
+          <p role={restoreNotice.ok ? 'status' : 'alert'} data-autotune-restore-notice="" className={cn('text-xs', restoreNotice.ok ? 'text-fg-muted' : 'text-danger')}>
+            {restoreNotice.text}
+          </p>
+        )}
+
         {/* Per-model Q5 KV cache setting */}
         {model && status?.settings && (
           <div className="flex flex-col gap-2 border-t border-border pt-3" data-autotune-settings="">
@@ -540,10 +737,15 @@ export function EngineAutoTune({ model }: { model: string }) {
 
         {/* Mode, prompt time budget, and Start button (never offered while any run is active) */}
         {!anyRunning && model && untuned && !canStart && (
-          <p data-autotune-hands-off="" className="border-t border-border pt-3 text-sm text-fg-muted">{t('engine.tune.handsOff')}</p>
+          <p data-autotune-hands-off="" className="border-t border-border pt-3 text-sm text-fg-muted">{handsOffMessage(untuned, model, t)}</p>
         )}
         {!anyRunning && model && canStart && (
           <div className="flex flex-col gap-3 border-t border-border pt-3" data-autotune-start-controls="">
+            {keepsBeforeStart && (
+              isLongSelected
+                ? <p data-autotune-long-note="" className="text-xs text-fg-muted">{t('engine.tune.longSeparateNote')}</p>
+                : <p data-autotune-kept-note="" className="text-xs text-fg-muted">{t('engine.tune.keptBeforeStart')}</p>
+            )}
             {modes && (
               <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
                 <div className="flex flex-col gap-1">
@@ -597,7 +799,7 @@ export function EngineAutoTune({ model }: { model: string }) {
                 size="sm"
                 className="min-h-touch"
                 data-autotune-start=""
-                disabled={opBusy || !secondsValid}
+                disabled={opBusy || restoring || !secondsValid}
                 onClick={() => {
                   setOpNotice(null);
                   setConfirming({ kind: 'start-single', model, mode, seconds: modes ? parsedSeconds : undefined });
@@ -632,38 +834,54 @@ export function EngineAutoTune({ model }: { model: string }) {
         )}
       </Card>
 
-      {/* One-step GPU / chat-pause confirmation dialog */}
+      {/* One-step confirmation dialog (GPU/chat-pause for starts/resume; brief reload pause for restore) */}
       <AlertDialog open={!!confirming} onOpenChange={(o) => { if (!o && !opBusy) setConfirming(null); }}>
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle className="break-words">
-              {dialogAction?.kind === 'resume'
-                ? t('engine.tune.confirmResumeTitle')
-                : dialogAction?.kind === 'start-untuned'
-                  ? t('engine.tune.confirmUntunedTitle')
-                  : t('engine.tune.confirmStartTitle', { model: dialogAction?.kind === 'start-single' ? dialogAction.model : model })}
+              {dialogAction?.kind === 'restore'
+                ? t('engine.tune.restoreConfirmTitle', { model: dialogAction.model })
+                : dialogAction?.kind === 'resume'
+                  ? t('engine.tune.confirmResumeTitle')
+                  : dialogAction?.kind === 'start-untuned'
+                    ? t('engine.tune.confirmUntunedTitle')
+                    : t('engine.tune.confirmStartTitle', { model: dialogAction?.kind === 'start-single' ? dialogAction.model : model })}
             </AlertDialogTitle>
             <AlertDialogDescription>
-              {dialogAction?.kind === 'resume'
-                ? t('engine.tune.confirmResumeBody')
-                : dialogAction?.kind === 'start-untuned'
-                  ? t.plural('engine.tune.confirmUntunedBody', dialogAction.count)
-                  : t('engine.tune.confirmStartBody', { model: dialogAction?.kind === 'start-single' ? dialogAction.model : model })}
+              {dialogAction?.kind === 'restore'
+                ? (dialogAction.when
+                  ? t('engine.tune.restoreConfirmBodyAt', { when: dialogAction.when })
+                  : t('engine.tune.restoreConfirmBody'))
+                : dialogAction?.kind === 'resume'
+                  ? t('engine.tune.confirmResumeBody')
+                  : dialogAction?.kind === 'start-untuned'
+                    ? t.plural('engine.tune.confirmUntunedBody', dialogAction.models.length, { models: formatList(dialogAction.models) })
+                    : t('engine.tune.confirmStartBody', { model: dialogAction?.kind === 'start-single' ? dialogAction.model : model })}
             </AlertDialogDescription>
+            {dialogAction && dialogAction.kind !== 'restore' && keepsBeforeStart && (
+              <p className="text-xs text-fg-muted">
+                {(dialogAction.kind === 'start-single' && dialogAction.mode === 'long') || (dialogAction.kind === 'resume' && dialogAction.mode === 'long')
+                  ? t('engine.tune.longSeparateNote')
+                  : t('engine.tune.keptBeforeStart')}
+              </p>
+            )}
           </AlertDialogHeader>
           <AlertDialogFooter className="flex-wrap">
             <AlertDialogCancel disabled={opBusy}>{t('common.cancel')}</AlertDialogCancel>
             <AlertDialogAction
               className={buttonVariants({ variant: 'default' })}
               data-autotune-confirm-go=""
+              data-autotune-confirm-kind={dialogAction?.kind}
               disabled={opBusy}
               onClick={(e) => { e.preventDefault(); void runConfirmed(); }}
             >
-              {opBusy
-                ? t('engine.tune.starting')
-                : dialogAction?.kind === 'resume'
-                  ? t('engine.tune.resumeConfirm')
-                  : t('engine.tune.startConfirm')}
+              {dialogAction?.kind === 'restore'
+                ? (opBusy ? t('engine.tune.restoring') : t('engine.tune.restoreConfirmGo'))
+                : opBusy
+                  ? t('engine.tune.starting')
+                  : dialogAction?.kind === 'resume'
+                    ? t('engine.tune.resumeConfirm')
+                    : t('engine.tune.startConfirm')}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

@@ -453,6 +453,9 @@ const state = {
       { name: 'Synthetic-Router', sizeGB: 1.2, loaded: true, labels: [], maxContext: 8192, suggested: false, system: true, sidecarProtected: true },
       { name: 'Synthetic-System-One-Lookalike', sizeGB: 2.2, loaded: true, labels: [], maxContext: 16384, suggested: false, source: 'cache' },
     ] : []),
+    ...(A83_B ? [
+      { name: 'Synthetic-Hand-Tuned', sizeGB: 12.4, loaded: false, labels: [], maxContext: 65536, suggested: false, source: 'cache' },
+    ] : []),
     // Models & connections: more entries whose file the app cannot see (the library folder case), so the folded group shows a count.
     ...Array.from({ length: Number(process.env.QA_MISSING || 0) }, (_, i) => ({ name: `Synthetic-Library-${i + 1}`, sizeGB: null, loaded: false, failed: true, missingFile: true, labels: [], maxContext: null, suggested: false })),
   ],
@@ -2486,21 +2489,81 @@ http.createServer(async (req, res) => {
       cacheRamGib: 0,
     });
   }
+  const autotuneSnapshots = (state.autotuneSnapshots ??= (A83_B ? {
+    'Synthetic-27B': { model: 'Synthetic-27B', savedAt: Date.now() - 2 * 3600000, iniRevision: 'qa-rev-1' },
+    'Synthetic-27B-long': { model: 'Synthetic-27B-long', savedAt: Date.now() - 3 * 3600000, iniRevision: 'qa-rev-long-1' },
+  } : {}));
+  const autotuneHistoryCleared = (state.autotuneHistoryCleared ??= new Set());
   const autotuneStatusPayload = (model) => {
     const allow = state.allowQ5Kv === true;
+    const oldServer = process.env.QA_TUNE_OLD_SERVER === '1';
+    const snapErr = process.env.QA_TUNE_SNAPSHOT_ERROR === '1';
+    const snap = model ? autotuneSnapshots[model] : null;
+    const snapFields = oldServer || !model ? {} : snapErr
+      ? { hasPreTuneSnapshot: false, preTuneSnapshotError: true }
+      : snap
+        ? { hasPreTuneSnapshot: true, preTuneSnapshotSavedAt: snap.savedAt }
+        : { hasPreTuneSnapshot: false };
+    const hist = model && autotuneHistoryCleared.has(model)
+      ? []
+      : [{ at: Date.now() - 2 * 86400000, specLabel: `Synthetic ${model || 'model'} · 8k context`, generation: 41.7 }, { at: Date.now() - 9 * 86400000, specLabel: 'Synthetic model · 4k context', generation: 38.2 }];
     return {
       job: state.autotuneJob || null,
-      history: [{ at: Date.now() - 2 * 86400000, specLabel: `Synthetic ${model || 'model'} · 8k context`, generation: 41.7 }, { at: Date.now() - 9 * 86400000, specLabel: 'Synthetic model · 4k context', generation: 38.2 }],
+      history: hist,
       kvCandidates: allow ? ['bf16', 'q8_0', 'q5_1', 'q5_0'] : ['bf16', 'q8_0'],
       settings: { allowQ5Kv: allow },
       modes: { fast: { defaultSeconds: 120, maxSeconds: 1800 }, long: { defaultSeconds: 1800, maxSeconds: 1800 } },
       ...(model ? { longId: `${model}-long`, longHistory: [] } : {}),
+      ...snapFields,
     };
   };
+  if (p === '/api/models/autotune/snapshots' && req.method === 'GET') {
+    if (USER.role !== 'admin') return json({ error: 'administrator required' }, 403);
+    if (process.env.QA_TUNE_OLD_SERVER === '1') return json({ error: 'Auto-tune is unavailable' }, 404);
+    return json({ snapshots: Object.values(autotuneSnapshots) });
+  }
+  if (p === '/api/models/autotune/restore' && req.method === 'POST') {
+    if (USER.role !== 'admin') return json({ error: 'administrator required' }, 403);
+    if (process.env.QA_TUNE_OLD_SERVER === '1') return json({ error: 'Auto-tune is unavailable' }, 404);
+    const model = typeof b.model === 'string' ? b.model : '';
+    if (!model.trim() || model.includes('..') || model.includes('/') || model.includes('\\')) {
+      return json({ error: 'Invalid model name.' }, 400);
+    }
+    const j = state.autotuneJob;
+    const busyOnModel = !!j && j.status === 'running' && (
+      j.model === model || (Array.isArray(j.models) && j.models.some((m) => m.model === model || m.base === model))
+    );
+    if (busyOnModel) {
+      return json({ error: 'Auto-tune is currently running for this model. Cancel it before restoring settings.' }, 409);
+    }
+    if (process.env.QA_TUNE_SNAPSHOT_ERROR === '1') {
+      return json({ error: 'Saved pre-tune settings could not be read.' }, 500);
+    }
+    if (process.env.QA_TUNE_RESTORE_FAIL === '500') return json({ error: 'Internal error' }, 500);
+    if (process.env.QA_TUNE_RESTORE_FAIL === '503') return json({ error: 'The model server is not responding.' }, 503);
+    const snap = autotuneSnapshots[model];
+    if (!snap) return json({ error: 'No saved pre-tune settings found for this model.' }, 404);
+    delete autotuneSnapshots[model];
+    autotuneHistoryCleared.add(model);
+    if (process.env.QA_TUNE_POST_RESTORE_FAIL === '1') state.autotuneFailNextGet = true;
+    return json({ restored: true, model, revision: 'qa-restored', savedAt: snap.savedAt });
+  }
   if (p === '/api/models/autotune/untuned' && req.method === 'GET') {
     if (USER.role !== 'admin') return json({ error: 'Administrator required' }, 403);
     // QA_TUNE_UNGUARDED: a server that does not say yet that it leaves hand-made settings alone
-    return json({ models: ['Synthetic-Flash'], skipped: [{ model: 'Synthetic-Embed', reason: 'Not a configured chat model' }], ...(process.env.QA_TUNE_UNGUARDED ? {} : { skipsHandTuned: true }) });
+    // QA_TUNE_UNTUNED_DRIFT=1: list changes after the first read so list-drift guards can be exercised.
+    state.untunedReads = (state.untunedReads || 0) + 1;
+    const untunedModels = process.env.QA_TUNE_UNTUNED_DRIFT === '1' && state.untunedReads > 1
+      ? ['Synthetic-Drifted']
+      : ['Synthetic-Flash'];
+    const skipped = [
+      { model: 'Synthetic-Embed', reason: 'Not a configured chat model' },
+      ...(A83_B ? [
+        { model: 'Synthetic-Hand-Tuned', reason: 'Set up by hand' },
+        { model: 'Synthetic-Drafter', reason: 'Draft helper model' },
+      ] : []),
+    ];
+    return json({ models: untunedModels, skipped, ...(process.env.QA_TUNE_UNGUARDED ? {} : { skipsHandTuned: true }) });
   }
   if (p === '/api/models/autotune/settings' && req.method === 'POST') {
     if (USER.role !== 'admin') return json({ error: 'Administrator required' }, 403);
@@ -2556,6 +2619,11 @@ http.createServer(async (req, res) => {
       if (state.models.some((m) => m.name === b.model && m.system)) return json({ error: 'System routing model cannot be tuned.' }, 400);
     }
     const targetModel = b.untuned ? 'Synthetic-Flash' : String(b.model);
+    const snapTarget = mode === 'long' ? `${targetModel}-long` : targetModel;
+    if (!autotuneSnapshots[snapTarget]) {
+      autotuneSnapshots[snapTarget] = { model: snapTarget, savedAt: Date.now(), iniRevision: 'qa-rev-before-tune' };
+    }
+    autotuneHistoryCleared.delete(snapTarget);
     state.autotuneCancelling = false;
     state.autotuneJob = {
       id: 'qa-at-1',
@@ -2571,6 +2639,10 @@ http.createServer(async (req, res) => {
   }
   if (p === '/api/models/autotune' && req.method === 'GET') {
     if (USER.role !== 'admin') return json({ error: 'administrator required' }, 403);
+    if (state.autotuneFailNextGet) {
+      state.autotuneFailNextGet = false;
+      return json({ error: 'Auto-tune state is unavailable. Try again shortly.' }, 503);
+    }
     if (state.autotuneJob && state.autotuneJob.status === 'running' && state.autotuneCancelling) {
       state.autotuneJob = { ...state.autotuneJob, status: 'cancelled', finishedAt: Date.now() };
       state.autotuneCancelling = false;
