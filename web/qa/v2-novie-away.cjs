@@ -145,6 +145,9 @@ async function runCase({ browser, base, name, width, height, locale, colorScheme
   try {
     await waitUp(base);
     await runCase({ browser, base, name: 'phone320-de-dark', width: 320, height: 568, locale: 'de-DE', colorScheme: 'dark', isMobile: true, wakesOffsetMs: 90 * 60_000, shotFile: 'away-320-de-dark.png' });
+    // Near midnight the time falls on tomorrow; two days away it is a day. Both have to fit the narrowest phone in German, whenever this runs.
+    await runCase({ browser, base, name: 'phone320-de-tomorrow', width: 320, height: 568, locale: 'de-DE', colorScheme: 'dark', isMobile: true, wakesOffsetMs: 11 * 3600_000 });
+    await runCase({ browser, base, name: 'phone320-de-days', width: 320, height: 568, locale: 'de-DE', colorScheme: 'dark', isMobile: true, wakesOffsetMs: 2 * 86_400_000, checkOtherDay: true, shotFile: 'away-320-de-days.png' });
     await runCase({ browser, base, name: 'phone393-en-dark', width: 393, height: 852, locale: 'en-GB', colorScheme: 'dark', isMobile: true, wakesOffsetMs: 90 * 60_000, shotFile: 'away-393-dark.png', checkReturn: true });
     await runCase({ browser, base, name: 'phone393-en-light', width: 393, height: 852, locale: 'en-GB', colorScheme: 'light', isMobile: true, wakesOffsetMs: 2 * 86_400_000, checkOtherDay: true, shotFile: 'away-393-light-other-day.png' });
     await runCase({ browser, base, name: 'desktop1280-en-dark', width: 1280, height: 800, locale: 'en-GB', colorScheme: 'dark', isMobile: false, wakesOffsetMs: 90 * 60_000, shotFile: 'away-1280-dark.png' });

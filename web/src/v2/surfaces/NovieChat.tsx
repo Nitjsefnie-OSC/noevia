@@ -45,6 +45,12 @@ function awayTime(iso: string, nowMs: number): string {
   return sameDay ? formatTime(at) : `${formatMonthDay(at)}, ${formatTime(at)}`;
 }
 
+/** The same in the narrow bar under her name: within twelve hours the time alone can't be misread, also past midnight; later, the day alone. The note on the page says both. */
+function awayInBar(iso: string, nowMs: number): string {
+  const at = new Date(iso), both = awayTime(iso, nowMs);
+  return at.getTime() - nowMs < 12 * 3600_000 ? formatTime(at) : both === formatTime(at) ? both : formatMonthDay(at);
+}
+
 export function NovieChat({ tab: given }: { tab?: NovieTab }) {
   const t = useT();
   const user = useContext(SessionContext)?.user;
@@ -57,7 +63,7 @@ export function NovieChat({ tab: given }: { tab?: NovieTab }) {
   const line = at === 'locked' ? t('novie.locked') : at === 'checking' ? t('novie.checking')
     : at === 'unreachable' ? t('novie.away')
     : state.live?.lost ? t('novie.noLine')
-    : state.mood === 'away' && awayAt ? t('novie.awayShort', { time: awayAt })
+    : state.mood === 'away' && away ? t('novie.awayShort', { time: awayInBar(away, tab.clock()) })
     : state.mood === 'away' ? t('novie.away')
     : state.card ? t('novie.waitsForYou')
     : state.live && !state.live.run && !state.live.asleepUntil ? t('novie.sending')

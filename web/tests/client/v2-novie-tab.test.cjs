@@ -1179,7 +1179,7 @@ test('away with future wakes: says away until about time, keeps message note onc
     const bar = d.q('.nt-bar small').textContent;
     assert.match(bar, /^Away until about \d+:\d\d/);
     assert.equal(d.qa('[data-novie-away]').length, 1, 'quiet line appears once in open chat');
-    assert.match(d.q('[data-novie-away]').textContent, /^Novie is trying something out and is away until about \d+:\d\d.*\. What you write is kept, and she answers when she’s back\.$/);
+    assert.match(d.q('[data-novie-away]').textContent, /^Novie is trying something out and is away until about (?:[^,]+, )?\d+:\d\d.*\. What you write is kept, and she answers when she’s back\.$/);
     assert.equal(d.qa('[role="status"]').filter((el) => /Away until about/.test(el.textContent || '')).length, 1, 'screen reader hears the change once');
     assert.equal(d.q('[data-novie-kept]'), null, 'must never use asleep wording for away');
     assert.equal(tab.awayUntil(), backAt);
@@ -1209,8 +1209,14 @@ test('away with future wakes: says away until about time, keeps message note onc
     await page(d, m);
     const bar = d.q('.nt-bar small').textContent;
     const dayNum = String(later.getDate());
-    assert.ok(bar.startsWith('Away until about ') && bar.includes(dayNum) && bar.includes(','), `another day must include the day: ${bar}`);
-    assert.ok(d.q('[data-novie-away]').textContent.includes(dayNum));
+    assert.ok(bar.startsWith('Away until about ') && bar.includes(dayNum) && !/\d:\d\d/.test(bar), `days away, the narrow bar says the day alone: ${bar}`);
+    const note = d.q('[data-novie-away]').textContent; assert.ok(note.includes(dayNum) && /, \d+:\d\d/.test(note), `the note says day and time: ${note}`);
+  });
+
+  // 2b. A few hours ahead the time alone is enough, also when it falls after midnight (in an evening run it does)
+  for (const hours of [1, 4, 8, 11.9]) await withDom(server, {}, async (d) => {
+    const m = madeUp(); Object.assign(m.she, { novie: 'away', wakes: new Date(Date.now() + hours * 3600_000).toISOString() }); await page(d, m);
+    assert.match(d.q('.nt-bar small').textContent, /^Away until about \d+:\d\d(?:\s?[ap]m)?$/i, `${hours} h`);
   });
 
   // 3. `until` (unlock expiry) is NEVER read when `wakes` is absent
