@@ -73,11 +73,13 @@ export function useChanges(projectId: string, task: CodeTask | undefined, wanted
 }
 
 /** Whether the lines a finished change is accepted for are on the page: all of them, not yet, some missing because there are too many, or none (a failed read, a server
- *  without it, nothing left to compare). Only `all` can be accepted. */
+ *  without it, nothing left to compare, or the lines of another commit than the one he is asked about). Only `all` can be accepted. */
 export type LinesHere = 'all' | 'reading' | 'cut' | 'none';
-export function linesHere(read: ChangesRead): LinesHere {
+export function linesHere(read: ChangesRead, asked?: unknown): LinesHere {
   if (read.state === 'loading') return 'reading';
   if (read.state !== 'ready' || !read.changes.available) return 'none';
+  const head = asked && typeof asked === 'object' ? (asked as { headSha?: unknown }).headSha : undefined;
+  if (typeof head === 'string' && head && read.changes.headSha !== head) return 'none';
   return read.changes.truncated === false && read.changes.files.length > 0 && read.changes.files.every((f) => f.truncated === false) ? 'all' : read.changes.files.length > 0 ? 'cut' : 'none';
 }
 

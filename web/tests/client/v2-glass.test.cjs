@@ -4,12 +4,13 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { rootVars, resolve, over, contrastOf } = require('./css-color-eval.cjs');
+const { filtered, rootVars, resolve, over, contrastOf } = require('./css-color-eval.cjs');
 const { startServer, withDom } = require('./v2-dom-harness.cjs');
 
 const V2 = path.join(__dirname, '..', '..', 'src', 'v2');
 const css = fs.readFileSync(path.join(V2, 'tokens.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
 const decls = (body) => Object.fromEntries([...body.matchAll(/(--[\w-]+):\s*([^;]+);/g)].map((m) => [m[1], m[2].trim()]));
+const TAME = { dark: css.match(/--see-tame: (brightness\([\d.]+\)); --bar-tame/)[1], light: css.match(/:root\[data-theme="light"\] \{ --see-tame: ([^;]+);/)[1] };
 const GLASS = decls(css.match(/\n\.nv-glass \{([^}]*)\}/)[1]);
 const presets = () => {
   const src = fs.readFileSync(path.join(V2, 'shell', 'theme.ts'), 'utf8');
@@ -18,14 +19,12 @@ const presets = () => {
 };
 // The evaluator reads rules without their media query, so the desktop strengths are taken from their own blocks: the first of each theme.
 const desktop = ['dark', 'light'].map((m) => css.slice(css.indexOf(`\n[data-theme="${m}"] {`)).match(/--glass-strength: (\d+%)/)[1]);
-const phone = css.match(/@media \(max-width: 767px\) \{\s*:root, \[data-theme="dark"\] \{ --glass-strength: (\d+%);[^}]*\}\s*\[data-theme="light"\] \{ --glass-strength: (\d+%);/);
 
 test('every text role is AA on the glass over a white page (dark) or a black one (light), and on its solid fills, on every preset, desktop and phone', () => {
-  assert.ok(phone, 'the phone strengths are set');
   assert.ok(presets().length >= 10);
-  for (const [mode, oled] of [['dark', false], ['dark', true], ['light', false]]) for (const preset of presets()) for (const small of [false, true]) {
+  for (const [mode, oled] of [['dark', false], ['dark', true], ['light', false]]) for (const preset of presets()) {
     const vars = rootVars({ mode, oled, preset });
-    const strength = small ? phone[mode === 'dark' ? 1 : 2] : desktop[mode === 'dark' ? 0 : 1];
+    const strength = desktop[mode === 'dark' ? 0 : 1];
     const outer = { ...vars };
     for (const s of ['danger', 'warning', 'success']) outer[`--${s}-lift`] = `#${resolve(`var(--${s}-lift)`, vars).rgb.map((v) => Math.round(v).toString(16).padStart(2, '0')).join('')}`;
     // .nv-glass reads the page's own --glass-base; the roles it sets are worked out from that.
@@ -33,9 +32,9 @@ test('every text role is AA on the glass over a white page (dark) or a black one
     const hex = `#${base.rgb.map((v) => Math.round(v).toString(16).padStart(2, '0')).join('')}`;
     for (const k of ['card', 'field', 'chosen']) outer[`--glass-${k}`] = `#${resolve(`var(--glass-${k})`, vars).rgb.map((v) => Math.round(v).toString(16).padStart(2, '0')).join('')}`;
     const inside = { ...outer, ...GLASS, '--glass-base': hex, '--text': outer['--text'] };
-    const page = over(resolve('var(--glass-scrim)', outer), { rgb: mode === 'dark' ? [255, 255, 255] : [0, 0, 0], alpha: 1 });
+    const page = filtered(over(resolve('var(--glass-scrim)', outer), { rgb: mode === 'dark' ? [255, 255, 255] : [0, 0, 0], alpha: 1 }), TAME[mode]);
     const glass = over(resolve(`color-mix(in oklab, ${hex} ${strength}, transparent)`, {}), page);
-    const name = `${oled ? 'true black' : mode}/${preset}/${small ? 'phone' : 'desktop'}`;
+    const name = `${oled ? 'true black' : mode}/${preset}`;
     for (const role of ['--text', '--text-muted', '--text-subtle', '--danger', '--warning', '--success']) for (const [where, ground] of [['glass', glass], ['card', resolve('var(--surface)', inside)], ['field', resolve('var(--field)', inside)], ['chosen row', resolve('var(--selected)', inside)]]) {
       const got = contrastOf(resolve(`var(${role})`, inside), ground);
       assert.ok(got >= 4.5, `${name}: ${role} on the ${where} is ${got.toFixed(2)}:1`);
@@ -53,42 +52,39 @@ test('every text role is AA on the glass over a white page (dark) or a black one
 test('Transparency "More": lets more through than any of today\'s strengths and still every text role is AA over the worst page, on every theme; "Off" is solid', () => {
   const more = decls(css.match(/:root\[data-transparency="more"\]:not\(\[data-custom\]\) \.nv-glass \{([^}]*)\}/)[1]);
   const strength = { dark: css.match(/:root\[data-transparency="more"\]:not\(\[data-custom\]\) \{ --glass-strength: (\d+)%; \}/)[1], light: css.match(/:root\[data-transparency="more"\]\[data-theme="light"\]:not\(\[data-custom\]\) \{ --glass-strength: (\d+)%; \}/)[1] };
-  assert.ok(Number(strength.dark) < 62 && Number(strength.light) < 70);
+  assert.ok(Number(strength.dark) <= 32 && Number(strength.light) <= 42);
   const hexOf = (c) => `#${c.rgb.map((v) => Math.round(v).toString(16).padStart(2, '0')).join('')}`;
   for (const [mode, oled] of [['dark', false], ['dark', true], ['light', false]]) for (const preset of presets()) {
     const vars = rootVars({ mode, oled, preset }); const outer = { ...vars };
     for (const s of ['danger', 'warning', 'success']) outer[`--${s}-lift`] = hexOf(resolve(`var(--${s}-lift)`, vars));
     const base = hexOf(resolve('var(--glass-base)', outer)); for (const k of ['card', 'field', 'chosen']) outer[`--glass-${k}`] = hexOf(resolve(`var(--glass-${k})`, vars));
     const inside = { ...outer, ...GLASS, ...more, '--glass-base': base, '--text': outer['--text'] };
-    const page = over(resolve('var(--glass-scrim)', outer), { rgb: mode === 'dark' ? [255, 255, 255] : [0, 0, 0], alpha: 1 });
+    const page = filtered(over(resolve('var(--glass-scrim)', outer), { rgb: mode === 'dark' ? [255, 255, 255] : [0, 0, 0], alpha: 1 }), TAME[mode]);
     const glass = over(resolve(`color-mix(in oklab, ${base} ${strength[mode]}%, transparent)`, {}), page);
     for (const role of ['--text', '--text-muted', '--text-subtle', '--danger', '--warning', '--success']) for (const [where, ground] of [['glass', glass], ['card', resolve('var(--surface)', inside)], ['chosen row', resolve('var(--selected)', inside)]]) {
       const got = contrastOf(resolve(`var(${role})`, inside), ground); assert.ok(got >= 4.5, `${mode}/${preset}: ${role} on the ${where} is ${got.toFixed(2)}:1`);
     }
   }
-  assert.match(css, /:root:root\[data-transparency="off"\] \.nv-glass \{ background: var\(--glass-base\); -webkit-backdrop-filter: none; backdrop-filter: none; \}/);
+  assert.match(css, /:root\[data-transparency\]:not\(\[data-transparency="off"\], \[data-custom\], \[data-glass="solid"\]\) \.nv-glass \{/, 'see-through only where it was chosen');
   // The little pictures use the strengths they stand for.
-  for (const [sel, n] of [['.glass-mini', 64], ['[data-theme="light"] .glass-mini', 74], ['.glass-mini[data-t="more"]', strength.dark], ['[data-theme="light"] .glass-mini[data-t="more"]', strength.light]]) assert.ok(css.includes(`${sel} { --t: ${n}%; }`), sel);
+  for (const [sel, n] of [['.glass-mini', 48], ['[data-theme="light"] .glass-mini', 60], ['.glass-mini[data-t="more"]', strength.dark], ['[data-theme="light"] .glass-mini[data-t="more"]', strength.light]]) assert.ok(css.includes(`${sel} { --t: ${n}%; }`), sel);
 });
 
-test('a phone lets more of the page through than a desktop', () => {
-  const pct = (v) => Number(v.replace('%', ''));
-  assert.deepEqual(desktop.map(pct), [64, 74]);
-  assert.ok(pct(phone[1]) < pct(desktop[0]) && pct(phone[2]) < pct(desktop[1]));
+test('A little is far from More, the same on a phone and a computer', () => {
+  assert.deepEqual(desktop, ['48%', '60%']); assert.doesNotMatch(css, /@media \(max-width: 767px\) \{\s*:root, \[data-theme="dark"\] \{ --glass-strength/);
 });
 
-test('what is behind is blurred past recognition: only its light and colour come through', () => {
+test('what is behind is seen: its colour and shape through a blur no word can be read through, and no edge or rim of its own (owner, 2026-12-24)', () => {
   const px = [...css.matchAll(/--glass-blur: (\d+)px/g)].map((m) => Number(m[1]));
-  assert.equal(px.length, 3, 'desktop, and a phone in dark and light');
-  assert.ok(px.every((x) => x >= 60), `${px}: a sharper blur shows the edge of a picture as a stain`);
-  assert.match(css, /backdrop-filter: blur\(var\(--glass-blur\)\) saturate\(2\.6\)/);
+  assert.equal(px.length, 2, 'A little, and More'); assert.ok(px.every((x) => x >= 10 && x <= 28), String(px));
+  assert.match(css, /backdrop-filter: blur\(var\(--glass-blur\)\) saturate\(1\.4\) var\(--see-tame\)/); assert.doesNotMatch(css, /--glass-(?:edge|rim)/);
 });
 
 test('solid without support, when less transparency is asked for, on a slow device, under own colours and in forced colours', () => {
   const recipe = css.match(/\n\.nv-glass \{([^}]*)\}/)[1];
   assert.match(recipe, /background: var\(--glass-base\)/, 'the starting point is solid');
   assert.doesNotMatch(recipe, /backdrop-filter/);
-  assert.match(css, /@supports \(backdrop-filter: blur\(1px\)\)[^{]*\{\s*:root:not\(\[data-custom\], \[data-glass="solid"\]\) \.nv-glass/);
+  assert.match(css, /@supports \(backdrop-filter: blur\(1px\)\)[^{]*\{\s*:root\[data-transparency\]:not\(\[data-transparency="off"\], \[data-custom\], \[data-glass="solid"\]\) \.nv-glass/);
   assert.match(css, /@media \(prefers-reduced-transparency: reduce\) \{[^}]*\.nv-glass \{ background: var\(--glass-base\); -webkit-backdrop-filter: none; backdrop-filter: none; \}/);
   assert.match(css, /@media \(forced-colors: active\) \{[^}]*\.nv-glass \{ background: Canvas;/);
 });
@@ -130,12 +126,17 @@ test('the frames are counted while a sheet is on screen: a closed one decides no
     const h = d.React.createElement;
     let show;
     const Host = () => { const [open, setOpen] = d.React.useState(false); show = setOpen; return h(Drawer, { open, onOpenChange: setOpen }, h(DrawerContent, null, h(DrawerTitle, null, 'More'), 'Hello')); };
+    const root = d.w.document.documentElement;
     try {
       await d.mount(h(Host));
       await frames(60, 120);
       assert.equal(glass(), undefined, 'a slow page load with every sheet closed decides nothing');
       await d.act(async () => { show(true); });
       assert.ok(d.w.document.querySelector('[data-slot="drawer-content"]'), 'the sheet is open');
+      assert.equal(queue.size, 0, 'with Transparency off nothing is counted'); await frames(60, 80); assert.equal(glass(), undefined);
+      await d.act(async () => { root.dataset.transparency = 'off'; await new Promise((r) => setTimeout(r, 0)); }); assert.equal(queue.size, 0);
+      // Switched on while the sheet is open (that is where Settings has the choice): now it looks.
+      await d.act(async () => { root.dataset.transparency = 'more'; await new Promise((r) => setTimeout(r, 0)); });
       await frames(10, 80);
       assert.equal(glass(), undefined, 'not after a few frames');
       await frames(30, 80);

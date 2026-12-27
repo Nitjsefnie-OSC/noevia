@@ -43,6 +43,8 @@ export interface Message {
   role: Role;
   /** #3867: when the message was sent (ms since the epoch, the client's clock); the model's replay states it as a compact stamp. */
   at?: number;
+  /** User turns: the mark of this message, by which two copies of a chat know it (transcript-merge.ts). Regenerate and Retry keep it, an edit makes a new one. */
+  mid?: string;
   senderLabel?: string;
   routingDecision?: RoutingDecision;
   /** #3505: the roles that answered with another model on this reply; kept also when the turn has no routing decision. */
@@ -167,6 +169,9 @@ export interface ReplyVariant {
 /** #1517: an earlier version of a user turn, with its own answers and the chat that followed it, in the saved form. */
 export interface TurnBranch {
   content: string;
+  /** The mark and the time of this version's message (Message.mid, Message.at). */
+  mid?: string;
+  at?: number;
   skill?: string;
   /** The names of the files this version was sent with (Message.files). The server keeps a file that a version names. */
   files?: string[];
@@ -514,6 +519,8 @@ export interface HistoryEntry {
   content: string;
   /** #3867: when the message was sent (ms since the epoch, the client's clock); the server states it as a compact stamp in the model's replay. */
   at?: number;
+  /** User turns: see Message.mid. Absent on messages saved before Dec 25, 2026. */
+  mid?: string;
   model?: string;
   routingDecision?: RoutingDecision;
   /** #3505: assistant turns: what fell back (see Message.routeFallbacks). Read back with parseFallbacks. */

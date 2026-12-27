@@ -3,6 +3,27 @@
 #[path = "mcp_support/mod.rs"]
 mod support;
 use support::*;
+/// Waits until the worker's status file says what the test waits for, and answers it. The limit only decides
+/// how long a test that is about to fail takes to say so.
+async fn wait_status(
+    root: &std::path::Path,
+    wanted: impl Fn(&serde_json::Value) -> bool,
+) -> serde_json::Value {
+    let started = std::time::Instant::now();
+    loop {
+        let read = std::fs::read(root.join("embedding-worker-status.json"))
+            .ok()
+            .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
+        if let Some(v) = read.as_ref().filter(|v| wanted(v)) {
+            return v.clone();
+        }
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(120),
+            "the worker never said so; its last status: {read:?}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+}
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn absent_loader_starts_nothing_and_capability_is_explicit() {
     let dir = tempfile::tempdir().unwrap();
@@ -40,7 +61,12 @@ async fn old_core_cannot_start_native_work_and_shutdown_releases_the_owner_lock(
     let worker = noevia_server::embedding_background::start(&front.app, lookup)
         .unwrap()
         .unwrap();
-    tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+    // The worker owns the lock and was refused once: it has asked, and says since when it is unconfirmed.
+    wait_status(dir.path(), |v| {
+        v.get("ownershipUnconfirmedSince")
+            .is_some_and(serde_json::Value::is_u64)
+    })
+    .await;
     let contender = noevia_server::embedding_background::start(&front.app, lookup)
         .unwrap()
         .unwrap();
@@ -96,27 +122,22 @@ async fn paired_owner_refreshes_at_ten_seconds_and_kicks_saved_next_at_thirty() 
     let worker = noevia_server::embedding_background::start(&front.app, lookup)
         .unwrap()
         .unwrap();
-    tokio::time::timeout(std::time::Duration::from_secs(38), async {
-        loop {
-            if std::fs::read(dir.path().join("embedding-worker-status.json"))
-                .ok()
-                .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
-                .is_some_and(|v| v.get("lastPass").is_some_and(|p| !p.is_null()))
-            {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-        }
+    wait_status(dir.path(), |v| {
+        v.get("lastPass").is_some_and(|p| !p.is_null())
     })
-    .await
-    .unwrap();
+    .await;
     assert!(begun.elapsed() >= std::time::Duration::from_secs(30));
     let seen = up.seen();
     let refreshes = seen
         .iter()
         .filter(|r| r.path == "/api/v1/embedding-service")
         .count();
-    assert!((3..=4).contains(&refreshes));
+    // At the start and every ten seconds since, however long the machine took for the thirty.
+    let most = usize::try_from(begun.elapsed().as_secs() / 10).unwrap() + 1;
+    assert!(
+        (3..=most).contains(&refreshes),
+        "{refreshes} refreshes, at most {most}"
+    );
     assert!(seen.iter().any(|r| r.path == "/v1/models"));
     assert!(!seen.iter().any(|r| r.path == "/v1/embeddings"));
     tokio::time::timeout(std::time::Duration::from_secs(8), worker.shutdown())
@@ -344,10 +365,8 @@ async fn front_only_status(node_listening: bool) -> serde_json::Value {
     seed(dir.path());
     let up = upstream().await;
     up.set(|_| reply("404 Not Found", "{}"));
-    let dead = {
-        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        format!("http://{}", l.local_addr().unwrap())
-    };
+    // No other test can start to listen there (a port given back to the system could be handed on).
+    let dead = test_ports::closed_base();
     let front = front_env(
         dir.path(),
         true,
@@ -370,25 +389,16 @@ async fn front_only_status(node_listening: bool) -> serde_json::Value {
     let worker = noevia_server::embedding_background::start(&front.app, lookup)
         .unwrap()
         .unwrap();
-    let status = tokio::time::timeout(std::time::Duration::from_secs(25), async {
-        loop {
-            let read = std::fs::read(dir.path().join("embedding-worker-status.json"))
-                .ok()
-                .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
-            if let Some(v) = read {
-                let unconfirmed = v
-                    .get("ownershipUnconfirmedSince")
-                    .is_some_and(|s| !s.is_null());
-                let confirmed = v.get("ownershipStatus") == Some(&serde_json::json!("confirmed"));
-                if unconfirmed || confirmed {
-                    return v;
-                }
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-        }
+    let status = wait_status(dir.path(), |v| {
+        let confirmed = v.get("ownershipStatus") == Some(&serde_json::json!("confirmed"));
+        let unconfirmed = v
+            .get("ownershipUnconfirmedSince")
+            .is_some_and(|s| !s.is_null());
+        // With Node gone a first look may still say unconfirmed (its proof takes a while); it has to end in
+        // confirmed. With Node there, confirmed would be wrong at any time.
+        confirmed || (node_listening && unconfirmed)
     })
-    .await
-    .unwrap();
+    .await;
     tokio::time::timeout(std::time::Duration::from_secs(8), worker.shutdown())
         .await
         .unwrap();

@@ -6,7 +6,7 @@ import { cameFromApp } from './came-from-app';
 
 // Five fixed surfaces (NEON plan §2). Hash routing keeps the Phase 1 shell independent of the
 // legacy client router and of the server's SPA fallback.
-export const SURFACES = ['chat', 'agents', 'projects', 'diary', 'engine', 'spaces', 'assistants', 'ai', 'make', 'settings', 'code', 'workflows', 'waiting'] as const;
+export const SURFACES = ['chat', 'agents', 'projects', 'diary', 'engine', 'spaces', 'assistants', 'ai', 'make', 'settings', 'code', 'waiting'] as const;
 export type Surface = (typeof SURFACES)[number];
 
 /** Optional in-page section fragment after a second `#` (`#/settings/accounts-ai#engine` → `engine`). */
@@ -148,8 +148,20 @@ export function modelsModalHash(hash: string): string | null {
   return part ? `#/settings/engine#${part}` : '#/settings/engine';
 }
 
+/** Pages that were taken out of Agents: an old bookmark of one opens the Agents tab (Novie, where it is hers) instead of an empty page. Null: not one of those addresses. */
+export function goneHash(hash: string): string | null {
+  const { head, surface, rest } = parseHash(hash);
+  const gone = head === 'workflows' || (surface === 'agents' && (rest[0] === 'workflows' || rest[0] === 'missions'));
+  return gone ? '#/agents' : null;
+}
+
 /** Links, bookmarks and typed addresses that name the old pages: rewritten in place, ahead of every hash subscriber (capture), so none reads them. */
 export function redirectModelsHash(event?: HashChangeEvent): void {
+  const gone = goneHash(window.location.hash);
+  if (gone) {
+    window.history.replaceState(window.history.state, '', gone);
+    return;
+  }
   if (isPhoneNow()) return;
   const modal = modelsModalHash(window.location.hash);
   if (!modal) return;

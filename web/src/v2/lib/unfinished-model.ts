@@ -17,7 +17,7 @@ export function effectiveShowUnfinished(stored: boolean, isAdmin: boolean): bool
   return stored && isAdmin;
 }
 
-export type SurfaceId = 'chat' | 'agents' | 'projects' | 'diary' | 'engine' | 'spaces' | 'assistants' | 'ai' | 'make' | 'settings' | 'code' | 'workflows' | 'waiting';
+export type SurfaceId = 'chat' | 'agents' | 'projects' | 'diary' | 'engine' | 'spaces' | 'assistants' | 'ai' | 'make' | 'settings' | 'code' | 'waiting';
 
 export interface NavFacts {
   /** The effective switch (stored value and administrator). */
@@ -52,7 +52,6 @@ export function surfaceVisible(surface: SurfaceId, f: NavFacts): boolean {
     case 'assistants': return f.assistantsAvailable === true;
     case 'ai': return f.aiAvailable === true || f.libraryAvailable === true;
     case 'code': return f.codeAvailable === true;
-    case 'workflows': return false;
     default: return true;
   }
 }

@@ -2,8 +2,8 @@
    parts for as long as they move; everything here is where they rest. */
 .phone-shell { position: relative; overflow: clip }
 .phone-page { position: relative; background: var(--bg) }
-.phone-menu { position: absolute; inset-block: 0; inset-inline-start: 0; display: flex; flex-direction: column; width: min(18rem, 100% - 4.5rem); padding: env(safe-area-inset-top, 0px) 0 env(safe-area-inset-bottom, 0px); outline: none; background: var(--surface); visibility: hidden }
-.phone-shell[data-menu-out] { background: var(--surface) }
+.phone-menu { position: absolute; inset-block: 0; inset-inline-start: 0; display: flex; flex-direction: column; width: min(18rem, 100% - 4.5rem); padding: env(safe-area-inset-top, 0px) 0 env(safe-area-inset-bottom, 0px); outline: none; background: var(--menu); visibility: hidden }
+.phone-shell[data-menu-out] { background-color: var(--menu) }
 .phone-shell[data-menu-out] > .phone-menu { visibility: visible }
 .phone-shell[data-menu-out] > .phone-page { overflow: clip; border-radius: var(--radius-xl); box-shadow: 0 0 0 1px var(--border), var(--shadow-overlay); will-change: transform }
 /* While the menu is out the page is one picture under the shade: nothing in it may come through. */
@@ -49,8 +49,8 @@
 /* The light on the Settings tab. */
 .tab-lit-icon { position: relative; display: grid }
 .tab-light { position: absolute; top: -1px; inset-inline-end: -5px; width: 8px; height: 8px; border-radius: 50%; background: var(--text-subtle); box-shadow: 0 0 0 2px var(--bg) }
-.tab-light[data-state="up"] { background: var(--success) }
-.tab-light[data-state="down"] { background: var(--danger) }
+.tab-light[data-state="up"] { background: var(--dot-ok) }
+.tab-light[data-state="down"] { background: var(--dot-bad) }
 
 /* The top of the phone's Settings: account, models, apps. The rows are the ones Settings itself uses for its groups. */
 /* Its page has no button at the start of the bar: the name lines up with the page. */

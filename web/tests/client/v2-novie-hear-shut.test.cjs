@@ -87,7 +87,7 @@ for (const step of STEPS) {
               if (url.endsWith('/hear')) { heard.push(url); if (step === 'writing') await wait.step(); return new Response(JSON.stringify({ text: 'Hello' })); }
               return new Response(JSON.stringify(url.endsWith('/status') ? { unlocked: true, until: soon(), novie: 'awake', wakes: null, runs: [], approval: null } : { messages: [], older: null }));
             },
-            touch: async () => ({}), uuid: () => 'id', now: () => Date.now(), later: () => () => {}, visible: () => true, opening: { take: () => false, still: () => false },
+            touch: async () => ({}), uuid: () => 'id', tab: () => 't1', now: () => Date.now(), later: () => () => {}, visible: () => true, opening: { take: () => false, still: () => false },
           });
           await tab.open();
           const Page = () => { const state = d.React.useSyncExternalStore(tab.subscribe, tab.snapshot, tab.snapshot); return state.at === 'open' ? d.React.createElement(Box, { state, tab }) : d.React.createElement('p', null, 'locked'); };

@@ -14,18 +14,23 @@ export function shownKey(messages: readonly Pick<Message, 'id' | 'content'>[]): 
   return `${messages.length}:${h}`;
 }
 
-/** What would go along with the next message of this chat to a sign-in, or null: not on, not asked, or not known. The numbers belong to exactly what the chat shows:
- *  once that changes they are gone until the server was asked again. While an answer is being written the last ones stand. */
+/** What would go along with the next message of this chat to a sign-in, or null: not on, not asked, or not known. The numbers belong to what the chat
+ *  shows: another answer, version or text in it and they are gone until the server was asked again. When messages were only added, and while an answer is being written,
+ *  the last ones stand until the new ones are here, so the line does not blink after each answer. */
 export function useEarlier(chatId: string, active: boolean, messages: readonly Message[], streaming: boolean): Earlier | null {
   const on = useFeature('signInHistory').on && active && messages.length > 0;
   const shown = useMemo(() => (on && !streaming ? shownKey(messages) : ''), [on, streaming, messages]);
-  const [known, setKnown] = useState<{ chatId: string; shown: string; earlier: Earlier | null } | null>(null);
+  const [known, setKnown] = useState<{ chatId: string; shown: string; count: number; earlier: Earlier | null } | null>(null);
+  const count = messages.length;
+  // Numbers from before a time without a sign-in are not kept: what was added since came from somewhere else.
+  useEffect(() => { if (!on) setKnown(null); }, [on, chatId]);
   useEffect(() => {
     if (!on || streaming) return;
     let live = true;
-    const look = () => { fetchEarlier(chatId).catch(() => null).then((earlier) => { if (live) setKnown({ chatId, shown, earlier }); }); };
+    const look = () => { fetchEarlier(chatId).catch(() => null).then((earlier) => { if (live) setKnown({ chatId, shown, count, earlier }); }); };
     const timers = [setTimeout(look, SAVED_MS), setTimeout(look, AGAIN_MS)];
     return () => { live = false; timers.forEach(clearTimeout); };
-  }, [on, chatId, shown, streaming]);
-  return on && known?.chatId === chatId && (streaming || known.shown === shown) ? known.earlier : null;
+  }, [on, chatId, shown, count, streaming]);
+  const holds = useMemo(() => known !== null && known.chatId === chatId && (streaming || shownKey(messages.slice(0, known.count)) === known.shown), [known, chatId, streaming, messages]);
+  return on && holds && known ? known.earlier : null;
 }

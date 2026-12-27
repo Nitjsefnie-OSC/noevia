@@ -76,7 +76,8 @@ export function useOpenApprovals({ chatId, existing, streaming, serverRuns, load
         if (!alive) return;
         const next = nextElsewhere(waiting, open);
         const cards = next.waiting ? restoredCards(open) : [];
-        const key = cards.map((c) => c.approvalId).join(' ');
+        // Also other words under the same question are shown: he answers what stands there.
+        const key = cards.length ? JSON.stringify(cards) : '';
         if (next.waiting !== waiting || (next.waiting && key !== shownCards)) setState(next.waiting ? { waiting: true, cards } : NONE);
         waiting = next.waiting;
         shownCards = next.waiting ? key : '';

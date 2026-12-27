@@ -78,6 +78,17 @@ test('a Diary call that stands only in the archive of a long chat still counts, 
   assert.equal(await touched('plain'), false, 'the word alone is no call');
   assert.equal(await touched('broken'), true, 'an archive that cannot be read counts as yes');
   assert.equal(await touched('none'), false, 'no archive at all');
+  // Which of the two a yes is, for the reason a refusal gives.
+  const use = (chatId, workspace = { dir, transcripts: { read } }, history = []) => scope.diaryUse({ workspace, chatId, history });
+  for (const [chatId, want] of [['old', 'yes'], ['plain', 'no'], ['broken', 'unknown'], ['none', 'no'], ['diary-abc', 'yes']]) assert.equal(await use(chatId), want, chatId);
+  assert.equal(await use('none', { dir, transcripts: { read: async () => { throw new Error('store down'); } } }), 'unknown');
+  assert.equal(await use('none', {}), 'unknown', 'no folder');
+  assert.equal(await use('broken', { dir }, [call]), 'yes', 'the request itself shows it');
+  // A mark that cannot be read: its folder is a file.
+  const odd = tmp(t);
+  fs.writeFileSync(path.join(odd, 'diary-touched'), '');
+  const warn = console.warn; console.warn = () => {};
+  try { assert.equal(await use('none', { dir: odd }), 'unknown', 'an unreadable mark'); assert.equal(scope.diaryMarked(odd, 'none'), true); } finally { console.warn = warn; }
 });
 
 // noevia#4688: a long chat's files are read beside the main thread, and once.

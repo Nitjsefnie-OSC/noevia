@@ -257,6 +257,26 @@ async fn leader_exit_terminates_its_background_process_group() {
     h.close().await;
 }
 
+/// Writes `text` as a program to run. A child process writes it, not this one: a program somebody still has open
+/// for writing cannot be started ("Text file busy"), and a child that another test forks at that moment has
+/// every open descriptor of this process until it execs (noevia#3168: "delayed helper did not enter").
+fn write_program(path: &std::path::Path, text: impl AsRef<[u8]>) {
+    use std::io::Write;
+    let mut child = std::process::Command::new("/bin/sh")
+        .args(["-c", "cat > \"$0\" && chmod 700 \"$0\""])
+        .arg(path)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(text.as_ref())
+        .unwrap();
+    assert!(child.wait().unwrap().success());
+}
+
 #[tokio::test]
 async fn disconnect_before_session_ready_still_tears_down_descendants() {
     let files = tempfile::tempdir().unwrap();
@@ -267,17 +287,14 @@ async fn disconnect_before_session_ready_still_tears_down_descendants() {
     // noevia#2289: a shell wrapper, not Python: it starts in milliseconds even on a busy runner
     // (Python's start-up was the one slow step before the helper entered). Same steps: mark,
     // wait 250 ms, then exec the real helper with argv[0] = its path.
-    std::fs::write(
+    write_program(
         &wrapper,
         format!(
             "#!/bin/sh\ntouch '{}'\nsleep 0.25\nexec '{}' \"$@\"\n",
             entered.display(),
             real_helper
         ),
-    )
-    .unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o700)).unwrap();
+    );
     let script = format!("(sleep 0.6; touch '{}') & cat", marker.display());
     let h = Harness::with_session_helper(
         &script,
@@ -308,16 +325,13 @@ async fn helper_readiness_timeout_reaps_unready_pid_without_group_signal() {
     let files = tempfile::tempdir().unwrap();
     let wrapper = files.path().join("unready-helper");
     let pid_file = files.path().join("unready.pid");
-    std::fs::write(
+    write_program(
         &wrapper,
         format!(
             "#!/usr/bin/python3\nimport os, pathlib, time\npathlib.Path({:?}).write_text(str(os.getpid()))\ntime.sleep(5)\n",
             pid_file.display().to_string()
         ),
-    )
-    .unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o700)).unwrap();
+    );
     let h = Harness::with_session_helper(
         "printf NEVER_STARTED",
         1,
@@ -1549,13 +1563,12 @@ os._exit(0)
 
     let wrapper = files.path().join("rlimit32-session-exec");
     let real_helper = env!("CARGO_BIN_EXE_code-sandbox-session-exec");
-    std::fs::write(
+    write_program(
         &wrapper,
         format!(
             "#!/usr/bin/python3 -IS\nimport os, resource, sys\nresource.setrlimit(resource.RLIMIT_NOFILE, (32, 32))\nos.execv({real_helper:?}, [{real_helper:?}] + sys.argv[1:])\n"
         ),
-    )
-    .unwrap();
+    );
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;

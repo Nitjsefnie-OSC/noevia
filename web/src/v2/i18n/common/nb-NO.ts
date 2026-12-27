@@ -30,6 +30,8 @@ export const NB_NO_COMMON: Record<CommonKey, string> = {
   "common.approvalNeeded": "Trenger godkjenning",
   "common.restNotShown": "Resten vises ikke.",
   "common.foldedFirst": "En del av teksten vises ikke ennå. Vis alt først.",
+  "common.goesOnBelow": "Det fortsetter under",
+  "common.beginsAbove": "Det begynner lenger oppe",
   "common.showAll": "Vis alt",
   "common.details": "Detaljer",
 };

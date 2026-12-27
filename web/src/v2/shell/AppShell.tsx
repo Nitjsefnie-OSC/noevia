@@ -23,23 +23,23 @@ import { go, hashIsUnknownSurface, useSubroute, useSurface, type Surface, HeldHa
 import { resolveSurface, surfaceVisible } from '../lib/unfinished-model';
 import { useNavFacts } from './nav-facts';
 import { useAgentsAvailable, useAgentsProbeError, useAgentsProbeSettled } from '../data/agents-availability';
-import { AgentsOff, AgentsUnreachable, CodeRouteOff, CodeUnreachable, WorkflowsRouteOff } from '../surfaces/AgentsOff';
+import { AgentsOff, AgentsUnreachable, CodeRouteOff, CodeUnreachable } from '../surfaces/AgentsOff';
 import { useAiProbeSettled } from '../data/ai-availability';
 import { useAreas } from '../data/areas';
 import { ShellContext, type ShellState } from './shell-context';
 import { Later, lazyNamed } from './lazy';
-import { applyLogo } from '../lib/logo-style';
 import { DEFAULT_APPEARANCE, DEFAULT_THEME, useTheme } from './theme';
 import { SessionContext } from '../data/session';
 import { importAccountAppearance } from '../lib/appearance-import';
 import { DEFAULT_LAYOUT, clearUiPrefs, useLayout } from './layout';
+import { HiddenByColors } from './SafeColors';
 import { useMods } from './mods';
 import { ChatSurface } from '../surfaces/Chat';
 const EngineDrawer = lazyNamed(() => import('../surfaces/EngineDrawer'), 'EngineDrawer');
 import { MODE_LABEL, useAgentLabel, useStartMode } from './ModeSwitch';
 import { SECOND_MENU_ID, SlimMenu, type MenuEntry } from './SlimMenu';
 import { usePageSlide } from './use-page-slide';
-import { AGENT_MODE, CLASSIC_MODE, CODE_MODE, DIARY_MODE, modeOfRoute, setModeIntent, useModeIntent } from './mode-intent';
+import { AGENT_MODE, CLASSIC_MODE, CODE_MODE, DIARY_MODE, modeOfRoute, setModeIntent, useModeIntent, type ModeIntent } from './mode-intent';
 import { WorkspaceFrame, WorkspaceHead, useActiveWorkspace, useWorkspaceHealth } from './WorkspaceBar';
 import { useFeatureFlagState } from '../../shared/features/useFeatureFlags';
 import { NovieHomeContext, TAB_ORDER, keepHome, lastHome, useAskNovieHome, useNovieHome, type Home } from './novie-home';
@@ -59,7 +59,6 @@ const AssistantsSurface = lazyNamed(() => import('../surfaces/Assistants'), 'Ass
 const NovieChat = lazyNamed(() => import('../surfaces/NovieChat'), 'NovieChat');
 const NovieComputer = lazyNamed(() => import('../surfaces/NovieComputer'), 'NovieComputer');
 const MakeSurface = lazyNamed(() => import('../surfaces/Make'), 'MakeSurface');
-const NativeWorkflowsPage = lazyNamed(() => import('../surfaces/NativeWorkflows'), 'NativeWorkflowsPage');
 const SettingsPage = lazyNamed(() => import('./SettingsPage'), 'SettingsPage');
 import { useRadioGroupKeys } from '../lib/radio-keys';
 const WaitingLine = lazyNamed(() => import('../components/WaitingLine'), 'WaitingLine');
@@ -111,14 +110,6 @@ function AgentsRoute() {
   return settled ? <AgentsOff /> : null;
 }
 
-/** #/workflows: Noevia's own workflows where the server offers them (it says so only to administrators), else why not. */
-export function WorkflowsRoute() {
-  const { flags, settled } = useFeatureFlagState();
-  // Not from the cached paint: the page asks for the workflows as soon as it mounts.
-  if (!settled) return null;
-  return flags.nativeWorkflows === true ? <NativeWorkflowsPage /> : <WorkflowsRouteOff />;
-}
-
 /** #/code: the tab where this person has Code, else one plain panel that says why not. Nothing before the server has answered. */
 function CodeRoute() {
   const access = useCodeAccess();
@@ -138,7 +129,6 @@ function SurfaceView({ surface }: { surface: Surface }) {
     case 'assistants': return <AssistantsSurface />;
     case 'make': return <MakeSurface />;
     case 'code': return <CodeRoute />;
-    case 'workflows': return <WorkflowsRoute />;
     case 'waiting': return <WaitingSurface />;
     default: return <ChatSurface />;
   }
@@ -184,7 +174,7 @@ function Shell() {
   const routeSurface = useSurface();
   const urlSurface = startMode.landing ? 'agents' : routeSurface;
   // Agents is the one surface a link may open with nothing behind it: it says so (AgentsRoute) instead of falling back to Chat.
-  const surface = urlSurface === 'agents' || urlSurface === 'code' || urlSurface === 'workflows' ? urlSurface : resolveSurface(urlSurface, facts);
+  const surface = urlSurface === 'agents' || urlSurface === 'code' ? urlSurface : resolveSurface(urlSurface, facts);
   // While an app is open in the shell nothing in Noevia's own navigation is the current page.
   const navSurface = activeApp ? null : surface;
   const modeIntent = useModeIntent();
@@ -244,10 +234,12 @@ function Shell() {
   const onSettings = overlaid;
   const onSettingsList = useSubroute() === '';
   const under = parseHash(beneath).surface;
-  const pageSurface = !overlaid ? surface : under === 'agents' || under === 'code' || under === 'workflows' ? under : resolveSurface(under, facts);
+  const pageSurface = !overlaid ? surface : under === 'agents' || under === 'code' ? under : resolveSurface(under, facts);
   // Her page, before it is open: no menu beside it.
   const { at: herAt } = useHer();
   const pageSub = useSubroute();
+  /** On the talk with her itself, not on the earlier tasks beside it. */
+  const withHer = novie.on && !activeApp && surface === 'agents' && !pageSub;
   const herClosed = novie.on && !activeApp && pageSurface === 'agents' && !(overlaid ? parseHash(beneath).rest[0] : pageSub) && herAt !== 'open' && herAt !== 'unreachable';
   const notice = useSyncExternalStore(subscribeEntryNotice, entryNotice, () => '');
   const keyboardOpen = useKeyboardOpen();
@@ -398,7 +390,6 @@ function Shell() {
     setRailCollapsed(false);
     setInspectorOpen(true);
     clearUiPrefs(safeLocal);
-    applyLogo();
     safeLocal.removeItem('noevia.v2.' + startMode.key);
   };
 
@@ -419,6 +410,8 @@ function Shell() {
   const pickEntry = (entry: MenuEntry) => {
     if (entry === 'settings') { openSettingsPage(); return; }
     if (entry === 'make') { go('make'); return; }
+    // Her entry leads to her from the earlier tasks too; on the talk it opens and closes her menu, which has no other button on a computer.
+    if (entry === AGENT_MODE && novie.on && !withHer) { startMode.choose(entry); return; }
     if (entry === currentEntry && !hasMenu) return;
     if (entry === currentEntry && !activeApp) { showMenu(!menuOpen); return; }
     if (entry === currentEntry && !workspaceRailOpen) { showMenu(true); return; }
@@ -464,12 +457,19 @@ function Shell() {
     phoneMenu: phoneMenuOn ? { open: phoneMenuOpen, show: () => showPhoneMenu(true) } : undefined,
   }), [isMobile, isTablet, small, smallInspector, inspectorOpen, setInspectorOpen, layout, layoutState.setLayout, engineDrawerOpen, setEngineDrawerOpen, toggleEngineDrawer, phoneMenuOn, phoneMenuOpen, showPhoneMenu]);
 
+  // Pressed again, a tab opens its menu. Novie's goes to the end of the talk instead: her menu has its button in the bar.
+  const pickTab = (mode: ModeIntent, lit: boolean) => {
+    const again = lit && routedMode === mode && !activeApp;
+    if (again && mode === AGENT_MODE && withHer) { const talk = document.querySelector('main .nt-scroll'); if (talk) talk.scrollTop = talk.scrollHeight; }
+    else if (again && !(mode === AGENT_MODE && novie.on)) phoneMenu.show(true);
+    else startMode.choose(mode);
+  };
   const phoneTabs = TAB_ORDER[order].map((mode) => PHONE_TABS.find((m) => m.mode === mode)!).filter((m) => surfaceVisible(m.surface, facts) || (keepsPlace && m.mode === AGENT_MODE)).map((m) => {
     if (keepsPlace && m.mode === AGENT_MODE) return <span key={m.mode} data-tab-kept="" aria-hidden="true" />;
     const Icon = SURFACE_META[m.surface].icon;
     const lit = !onSettings && phoneRail === m.rail;
     return (
-      <button key={m.mode} type="button" data-phone-tab={m.mode} onClick={() => { if (lit && routedMode === m.mode && !activeApp) phoneMenu.show(true); else startMode.choose(m.mode); }} aria-current={lit ? 'page' : undefined} className={cn('tab', lit && 'cur')}>
+      <button key={m.mode} type="button" data-phone-tab={m.mode} onClick={() => pickTab(m.mode, lit)} aria-current={lit ? 'page' : undefined} className={cn('tab', lit && 'cur')}>
         {novie.on && m.mode === AGENT_MODE ? <NovieSign /> : <Icon className="i" strokeWidth={1.6} />}
         <span>{m.mode === AGENT_MODE ? t(agentLabel) : m.label ? t(m.label) : surfaceLabel(t, m.surface)}</span>
         {novie.on && m.mode === AGENT_MODE && <NovieSays />}
@@ -527,6 +527,7 @@ function Shell() {
           )}
           <PageLead.Provider value={isMobile && settingsIsPage && onSettingsList ? settingsLinks : null}>
           <main ref={pageRef} onClick={onPageClick} inert={isMobile && phoneMenuOpen} className="flex min-h-0 min-w-0 flex-1 flex-col">
+            <HiddenByColors themeState={themeState} />
             {notice && (
               <div role="status" className="nv-toast flex shrink-0 items-center gap-2 border-b border-border bg-surface px-4 py-2 text-sm text-fg-muted">
                 <span className="min-w-0 flex-1">{notice}</span>

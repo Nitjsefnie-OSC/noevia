@@ -4,6 +4,7 @@
 // folder-import.ts); this file only turns them into plain words for a person who is not an expert.
 import type { Project, ProjectFile } from '../../shared/types';
 import { projectImageUrl } from '../../shared/api';
+import { searchText } from '../../shared/sidebar-search';
 import { uploadLimit } from '../../shared/sources';
 import '../i18n/projects';
 import { t, tPlural } from '../i18n';
@@ -33,8 +34,8 @@ export type ProjectSort = 'recent' | 'name' | 'chats';
 
 /** Pinned first, then sorted by recent activity, name, or chat count. A search matches the name and the description. */
 export function splitProjects(projects: readonly Project[], query = '', sort: ProjectSort = 'recent'): Library {
-  const q = query.trim().toLowerCase();
-  const match = (p: Project) => !q || p.name.toLowerCase().includes(q) || (p.goal || '').toLowerCase().includes(q);
+  const q = searchText(query.trim());
+  const match = (p: Project) => !q || searchText(p.name).includes(q) || searchText(p.goal || '').includes(q);
   const byMode = (a: Project, b: Project) => {
     if (sort === 'name') return a.name.localeCompare(b.name) || (b.updatedAt || 0) - (a.updatedAt || 0);
     if (sort === 'chats') return (b.chats?.length || 0) - (a.chats?.length || 0) || (b.updatedAt || 0) - (a.updatedAt || 0) || a.name.localeCompare(b.name);

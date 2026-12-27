@@ -98,7 +98,7 @@ pub enum BrowserFact {
 #[derive(Clone, PartialEq, Eq)]
 pub struct BootFacts {
     /// Canonical Feature::ALL order; parsed env choices, never raw environment text.
-    pub env: [Option<bool>; 27],
+    pub env: [Option<bool>; 26],
     /// Actual Node construction values: diaryMcpWrite, kiwix.
     pub restart: [bool; 2],
     pub browser: BrowserFact,
@@ -201,7 +201,7 @@ impl State {
 }
 pub struct Controller {
     runtime: Arc<FeatureRuntime>,
-    env: [Option<bool>; 27],
+    env: [Option<bool>; 26],
     state: Mutex<State>,
     clock: Arc<dyn Fn() -> Instant + Send + Sync>,
     #[cfg(test)]
@@ -211,7 +211,7 @@ impl Controller {
     pub(super) fn runtime(&self) -> &FeatureRuntime {
         &self.runtime
     }
-    pub fn new(runtime: Arc<FeatureRuntime>, env: [Option<bool>; 27]) -> Self {
+    pub fn new(runtime: Arc<FeatureRuntime>, env: [Option<bool>; 26]) -> Self {
         Self {
             runtime,
             env,
@@ -623,7 +623,7 @@ mod tests {
         node.execute_batch(&schema)?;
         let writer = Writer::open(dir.path(), RustAuth::owned())?;
         let runtime = Arc::new(FeatureRuntime::new()?);
-        let mut controller = Controller::new(runtime, [None; 27]);
+        let mut controller = Controller::new(runtime, [None; 26]);
         let base = Instant::now();
         let clock = Arc::new(AtomicU64::new(0));
         let observed = Arc::clone(&clock);
@@ -651,7 +651,7 @@ mod tests {
             boot: Uuid::from_u128(1),
             session: Uuid::from_u128(session),
             facts: BootFacts {
-                env: [None; 27],
+                env: [None; 26],
                 restart: [false, true],
                 browser: BrowserFact::MissingPlaywright,
                 code: false,
@@ -1049,7 +1049,7 @@ mod tests {
     ) -> Result<(), Error> {
         let f = fixture()?;
         let old = ready(&f)?;
-        let replacement = Controller::new(Arc::new(FeatureRuntime::new()?), [None; 27]);
+        let replacement = Controller::new(Arc::new(FeatureRuntime::new()?), [None; 26]);
         let (_cancel, c) = control(10);
         assert!(matches!(
             replacement.register(&f.writer, &c, registration(&f, 2)?, |_| Ok(()))?,

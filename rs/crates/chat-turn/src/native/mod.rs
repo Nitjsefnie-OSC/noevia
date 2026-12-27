@@ -774,6 +774,12 @@ impl<H: Host> Turn<'_, H> {
         !s.tools_off && !s.tools.is_empty()
     }
 
+    /// Whether a tool that does something is on offer: the card only draws in the reply, so a turn that has nothing else
+    /// is answered as one without tools.
+    fn offers_actions(&self, s: &Rounds) -> bool {
+        self.offers_tools(s) && s.tools.iter().any(|t| !(self.p.genui && is_card_tool(t)))
+    }
+
     /// Enforce the combined depth/node budget across the current turn state (`messages`, `tools`,
     /// and `sampling` incl. `tool_choice`). On any violation, latch BOTH stability flags OFF for
     /// the remainder of the turn so no later round can re-enable stabilization.
@@ -1432,7 +1438,7 @@ impl<H: Host> Turn<'_, H> {
                 && current.saw_anything
                 && !s.announced_retried
                 && round < s.tool_rounds - 1
-                && self.offers_tools(&s)
+                && self.offers_actions(&s)
                 && !host.left()
                 && (self.helpers.announces_tool_action)(&current.content)
             {

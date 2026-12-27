@@ -42,7 +42,7 @@ async function shell(w, { role = 'admin', phone = false, hash = '#/chat' } = {},
     d.w.matchMedia = (q) => ({ matches: phone && q === '(max-width: 767px)', addEventListener() {}, removeEventListener() {} });
     (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache();
     const { setModeIntent } = await d.ssr('/src/v2/shell/mode-intent.ts'); setModeIntent('classic');
-    const { ARM } = await d.ssr('/src/v2/components/Question.tsx'); ARM.ms = 0;
+    const { ARM } = await d.ssr('/src/v2/lib/answer-guard.ts'); ARM.ms = 0;
     const { AppShell } = await d.ssr('/src/v2/shell/AppShell.tsx');
     const { WorkspaceProvider } = await d.ssr('/src/v2/data/workspace.tsx');
     const { ActiveTasksProvider } = await d.ssr('/src/v2/data/active-tasks.tsx');

@@ -84,6 +84,7 @@ const MAX_NEST: usize = 64;
 /// plus `savedAt` and `truncated` on a partial reply (chat-turn `record.rs`, backend-runtime
 /// `chat.rs`). `routeFallbacks` and `failureAction` are kept known ahead of noevia-rs#762 (web#216).
 /// `warning` is the reply's note (sbstndalton/noevia#4498).
+/// `mid` is the mark of a message of the person (web Message.mid, #4678).
 /// Nothing else is a writer's field today, so nothing else is exempt.
 const KNOWN: &[&str] = &[
     "role",
@@ -113,6 +114,7 @@ const KNOWN: &[&str] = &[
     "tail",
     "savedAt",
     "truncated",
+    "mid",
 ];
 
 const CARD: &str = "ui";
@@ -564,6 +566,12 @@ mod tests {
             keys(16)
         );
         assert_eq!(run(&known).0, known);
+        // The mark of a message is one of them, also on a version and in the chat that followed it.
+        let marked = format!(
+            r#"[{{"role":"user","content":"a","mid":"m1",{0},"branches":[{{"content":"b","mid":"m2",{0},"tail":[{{"role":"user","content":"c","mid":"m3",{0}}}]}}],"branch":0}}]"#,
+            keys(16)
+        );
+        assert_eq!(run(&marked).0, marked);
     }
 
     #[test]

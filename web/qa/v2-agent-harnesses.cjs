@@ -8,10 +8,11 @@
 const path = require('node:path');
 const fs = require('node:fs');
 const { spawn } = require('node:child_process');
+const { takePort } = require('./ports.cjs');
 
 const ROOT = path.join(__dirname, '..');
 const DIST = path.resolve(process.env.QA_DIST || path.join(ROOT, 'dist'));
-const PORT = Number(process.env.QA_PORT || 31798);
+const PORT = takePort();
 const SHOTS = process.env.QA_SHOTS || process.env.QA_SCREENSHOTS || '';
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const BASE = `http://127.0.0.1:${PORT}`;
@@ -78,7 +79,7 @@ async function runViewport(browser, opts) {
   check(await menu.locator('[data-draft-harness]').count() === 4, `${tag}: four coding agents from the server`);
   check((await menu.locator('[data-draft-harness="qa-harness-a"]').textContent()).includes('QA harness A'), `${tag}: labels come from the server`);
   check(await menu.locator('[data-draft-harness]:not([disabled])').count() === 0, `${tag}: tasks run on Auto only, so none can be picked`);
-  check(await menu.locator('button[aria-pressed="true"]', { hasText: /^Auto$/ }).count() === 1, `${tag}: Auto is chosen`);
+  check(await menu.locator('button[aria-pressed="true"]', { hasText: /^\s*Auto$/ }).count() === 1, `${tag}: Auto is chosen`);
   check(!/cannot_pin/.test(await menu.textContent()), `${tag}: no raw reason code`);
   await shot(p, `composer-menu-${tag}`);
   await p.keyboard.press('Escape');

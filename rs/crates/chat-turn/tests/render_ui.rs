@@ -620,3 +620,26 @@ fn the_card_is_still_there_once_more_tools_were_asked_for() {
     );
     assert_eq!(of(&host.events(), "ui").len(), 1);
 }
+
+/// A reply that only announces an action gets one more try when there is a tool to do it with. The card is not one.
+#[test]
+fn the_card_alone_is_no_tool_to_take_up_again() {
+    let run = |others: bool| {
+        let mut p = prepared_with_search("qa-model", "medium");
+        p.genui = true;
+        if !others {
+            p.tools.clear();
+        }
+        p.tools.push(genui_spec::tool_definition());
+        let host = ScriptHost::new(vec![answer("Let me check the file."), answer("Done.")]);
+        let helpers = Helpers {
+            announces_tool_action: &chat_turn::helpers::announces_tool_action,
+            announced_note: chat_turn::helpers::ANNOUNCED_NOTE,
+            ..helpers()
+        };
+        let ended = block_on(native::run(&host, &Process::default(), &helpers, &p));
+        assert!(matches!(ended, Ended::Done));
+        host.requests().len()
+    };
+    assert_eq!((run(true), run(false)), (2, 1));
+}

@@ -505,6 +505,7 @@ const {
   documentSources,
   workspace: () => currentWorkspace(),
   serverRemote: (id) => require('./diary-scope.cjs').remoteServer(mcpWiring.serverById(id)),
+  storageConnection: () => { const id = requestScope.getStore()?.authn?.user?.id || currentWorkspace().userId; return id ? authService.getStorage(id) : null; },
   executeMcp: (name, args, signal, serverId) => executeMcpToolCall(name, args, signal, serverId),
 });
 // GET /api/toolboxes/permitted is the Rust front's (sbstndalton/noevia#2202 round 2, rust-toolboxes-permitted.cjs):
@@ -989,7 +990,7 @@ afterNativeReady(() => { for (const f of features.describe()) {
 // #778: one decision layer for the sensitivity check, rebuilt only when the backend changes.
 let sensitivityBackend = null, sensitivityDecisions = null;
 // ── Chat: the loop lives in chat.cjs; everything it needs is handed over here ──
-const { handleChat } = require('./chat.cjs').createChatHandler({
+const { handleChat, resumeDiaryNotes } = require('./chat.cjs').createChatHandler({
   dataDir: DATA_DIR,
   stepSupervision: chatStepSupervision,
   recordOutcome: (entry) => recordDecision('outcome', entry),
@@ -1221,6 +1222,9 @@ function publicHeaders(res) {
   res.setHeader('Strict-Transport-Security', 'max-age=15552000');
   // #1480: the browser features this app never calls are switched off for every page and API reply.
   res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=(), usb=(), serial=(), bluetooth=(), hid=(), midi=(), magnetometer=(), gyroscope=(), accelerometer=()');
+  if (String(res.req?.url || '').startsWith('/api/')) {
+    res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+  }
 }
 
 const autoRolesWriteBridge = require('./rust-auto-roles-write.cjs').createBridge({
@@ -1228,9 +1232,36 @@ const autoRolesWriteBridge = require('./rust-auto-roles-write.cjs').createBridge
   asUser: diaryAsUser, user: id => authService.db.prepare('SELECT role FROM users WHERE id=?').get(id),
 });
 const modelStateBridge = require('./rust-model-state-bridge.cjs').createBridge({ secret: FRONT_SECRET, json, readJson, service: modelService });
+function clearLegacyCookiesIfDisabled(req, res) {
+  if (process.env.NOEVIA_OLD_COOKIE_NAMES !== '0') return;
+  const raw = String(req.headers?.cookie || '');
+  const hasLegacy = raw.split(';').some((part) => {
+    const name = part.split('=')[0].trim();
+    return name === 'cowork_session' || name === 'cowork_csrf';
+  });
+  if (!hasLegacy) return;
+  const configured = String(authService.origin || '');
+  let secure = configured.toLowerCase().startsWith('https://');
+  if (!secure && process.env.TRUST_PROXY === 'true') {
+    const proto = String(req.headers?.['x-forwarded-proto'] || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .pop() || '';
+    secure = proto.toLowerCase() === 'https';
+  }
+  const s = secure ? '; Secure' : '';
+  const prev = res.getHeader('Set-Cookie');
+  const list = Array.isArray(prev) ? prev.slice() : prev ? [String(prev)] : [];
+  list.push(`cowork_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${s}`);
+  list.push(`cowork_csrf=; Path=/; SameSite=Lax; Max-Age=0${s}`);
+  res.setHeader('Set-Cookie', list);
+}
+
 async function handleRequestInner(req, res) {
   // The ownership refusals below answer before handleRequestScoped; they carry the same headers.
   publicHeaders(res);
+  clearLegacyCookiesIfDisabled(req, res);
   if (require('./rust-auto-roles-write.cjs').refuseOwned(req, res, { parseRequestUrl, json })) return;
   if (await autoRolesWriteBridge(req, res)) return;
   if (await modelStateBridge(req, res)) return;
@@ -1399,6 +1430,7 @@ async function handleRequestScoped(req, res) {
   if (!url) return badRequestUrl(res);
   const p = url.pathname;
   publicHeaders(res);
+  if (p.startsWith('/api/')) res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
 
   try {
     // Sign-in and the account are the Rust front's (#1071): a request that reaches Node bypassed it.
@@ -1634,6 +1666,14 @@ if (require.main === module) {
     // #2516: so is an auto-tune run when the front owns the runner (no Node auto-tuner is built then).
     // A GGUF that appears in the models folder becomes usable without anyone opening a page.
     folderSync?.start();
+    console.log(`[diary] talk is on for ${require('./diary-talk.cjs').talkCount(process.env.NOEVIA_DIARY_TALK)}`);
+    // The Diary as a conversation: the notes a restart left missing, a minute after the start, one account after the other.
+    setTimeout(async () => {
+      for (const { id } of authService.listUsers()) {
+        try { if (authService.diaryEnabled(id)) await diaryAsUser(id, resumeDiaryNotes); }
+        catch (error) { console.warn(`[diary] missing summaries were not looked for (${error?.code || error?.name || 'error'})`); }
+      }
+    }, 60_000).unref();
   });
   })().catch(() => { console.error('[startup] readiness or initialisation failed'); process.exitCode = 1; });
 }

@@ -5,6 +5,18 @@
 /** The longest query `GET /api/chats/search` accepts (noevia-core SEARCH_MAX_QUERY); a longer one is refused with a 400. */
 export const SEARCH_MAX_QUERY = 200;
 
+/** How a query and what it is held against are written before they are compared: without capitals, and an accented letter always as one sign. A Mac's
+ *  file names write "ü" as a "u" and a dot sign, which looks the same and matched nothing. */
+export const searchText = (s: string): string => s.normalize('NFC').toLowerCase();
+
+/** The query the searches are asked: `searchText`, trimmed, and at most what the server takes. `cut` says that the end was left out. */
+export function searchQuery(typed: string): { q: string; cut: boolean } {
+  const all = searchText(typed.trim());
+  if (all.length <= SEARCH_MAX_QUERY) return { q: all, cut: false };
+  // Never half of a sign that takes two units: such a text cannot be put into an address.
+  return { q: all.slice(0, SEARCH_MAX_QUERY).replace(/[\uD800-\uDBFF]$/, '').trimEnd(), cut: true };
+}
+
 /** Escapes every regex metacharacter in `s` so it can be dropped into `new RegExp(...)`
  *  literally. A query like "a.b(" must highlight only that literal text, and must never
  *  throw building the pattern — that would otherwise leave the whole search box unusable. */

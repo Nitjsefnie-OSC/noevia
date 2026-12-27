@@ -936,8 +936,29 @@ pub fn append_if_last_as(
     entry: &JValue,
     origin: Origin,
 ) -> Result<Appended, TranscriptError> {
+    append_if_last_sent(data_dir, user, chat, message, None, entry, origin)
+}
+
+/// [`append_if_last_as`] for a message whose send time is known (`sent`, epoch ms, the request's `clientSentAt`): two devices
+/// can send the same text at once, and each reply belongs behind its own message. The entry's `at` is that same time as the
+/// page saved it. Only when both sides have one do they have to agree; a page or a message without it is known by its text.
+pub fn append_if_last_sent(
+    data_dir: &Path,
+    user: &str,
+    chat: &str,
+    message: &str,
+    sent: Option<f64>,
+    entry: &JValue,
+    origin: Origin,
+) -> Result<Appended, TranscriptError> {
+    let time = |ms: Option<f64>| ms.filter(|t| t.is_finite() && *t > 0.0);
     append_behind(data_dir, user, chat, entry, origin, |last| {
-        last.get("role").as_str() == Some("user") && last.get("content").as_str() == Some(message)
+        last.get("role").as_str() == Some("user")
+            && last.get("content").as_str() == Some(message)
+            && match (time(sent), time(last.get("at").as_num())) {
+                (Some(a), Some(b)) => (a - b).abs() < 1.0,
+                _ => true,
+            }
     })
 }
 
@@ -1597,6 +1618,79 @@ mod tests {
             append_if_last(root.path(), USER, "c1", "q", &entry).unwrap(),
             Appended::NotLast
         );
+    }
+
+    /// Two devices send "ok" at the same moment. Whatever message is the last one, only its own reply goes behind it; a reply without
+    /// a send time, or a message without one, is matched by the text alone, as before.
+    #[test]
+    fn a_kept_reply_goes_behind_its_own_message_of_two_with_the_same_text() {
+        let (root, dir) = setup();
+        let reply = |text: &str| {
+            wtf16::parse(&format!(r#"{{"role":"assistant","content":"{text}"}}"#)).unwrap()
+        };
+        let stored = |history: &str| {
+            std::fs::write(
+                history_file(&dir, "c1"),
+                format!(r#"{{"history":{history}}}"#),
+            )
+            .unwrap();
+        };
+        let append = |sent: Option<f64>, text: &str| {
+            append_if_last_sent(
+                root.path(),
+                USER,
+                "c1",
+                "ok",
+                sent,
+                &reply(text),
+                Origin::Turn,
+            )
+            .unwrap()
+        };
+        let saved = |done: &Appended| matches!(done, Appended::Saved { .. });
+        let phone = r#"{"role":"user","content":"ok","at":1000}"#;
+        let laptop = r#"{"role":"user","content":"ok","at":2000}"#;
+
+        // The phone's message is saved; the laptop's reply is ready first.
+        stored(&format!("[{phone}]"));
+        assert_eq!(append(Some(2000.0), "for the laptop"), Appended::NotLast);
+        assert!(saved(&append(Some(1000.0), "for the phone")));
+        // Then the laptop's message is saved behind it, and its reply finds it.
+        let answered =
+            format!(r#"[{phone},{{"role":"assistant","content":"for the phone"}},{laptop}]"#);
+        stored(&answered);
+        assert_eq!(
+            append(Some(1000.0), "for the phone, again"),
+            Appended::NotLast
+        );
+        assert!(saved(&append(Some(2000.0), "for the laptop")));
+        let want = format!(
+            r#"[{phone},{{"role":"assistant","content":"for the phone"}},{laptop},{{"role":"assistant","content":"for the laptop"}}]"#
+        );
+        assert_eq!(
+            read(root.path(), USER, "c1").unwrap().history,
+            wtf16::parse(&want).unwrap()
+        );
+
+        // An older page names no send time; an older message has none; a time that is none does not count.
+        for (last, sent) in [
+            (phone, None),
+            (r#"{"role":"user","content":"ok"}"#, Some(2000.0)),
+            (r#"{"role":"user","content":"ok"}"#, None),
+            (r#"{"role":"user","content":"ok","at":0}"#, Some(2000.0)),
+            (
+                r#"{"role":"user","content":"ok","at":"soon"}"#,
+                Some(2000.0),
+            ),
+            (phone, Some(0.0)),
+            (phone, Some(f64::NAN)),
+        ] {
+            stored(&format!("[{last}]"));
+            assert!(saved(&append(sent, "as before")), "{last} {sent:?}");
+        }
+        // Another text is never the message, whatever the time says.
+        stored(r#"[{"role":"user","content":"no","at":1000}]"#);
+        assert_eq!(append(Some(1000.0), "x"), Appended::NotLast);
     }
 
     #[test]

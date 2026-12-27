@@ -193,6 +193,7 @@ test('a turn that failed is said in the account\'s own words, without "model str
     await fakeStore(t, undefined, { frames: [JSON.stringify({ t: 'turn', ev: { type: 'error', kind } }), '{"t":"end"}'] });
     const r = await run(t, {});
     assert.deepEqual(r.events.filter((e) => e.type === 'error').map((e) => e.text), [words]);
+    assert.deepEqual(r.events.filter((e) => e.type === 'error').map((e) => [e.code, e.account]), [kind === 'usage_limit' ? ['sign_in_limit', 'Claude'] : [undefined, undefined]], 'what the page needs to say it in every language');
   }
   await fakeStore(t, undefined, { refusal: { code: 'not_signed_in' } });
   const r = await run(t, {});

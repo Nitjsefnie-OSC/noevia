@@ -16,7 +16,7 @@ import '../i18n/common';
 import '../i18n/engine';
 import { plainError } from '../lib/errors';
 import { CODEX_CLI } from '../lib/model-pick';
-import { autoUsesCloud, chatsOn, clearedRouting, cloudOnlyProjects, isCloudDefault, newModels, oldChatGptRow, projectsOn, targetFor } from '../lib/old-chatgpt';
+import { autoUsesCloud, chatsOn, clearedRouting, cloudOnlyProjects, hybridProjects, isCloudDefault, newModels, oldChatGptRow, projectsOn, targetFor } from '../lib/old-chatgpt';
 import type { SignInGives } from '../lib/sign-in-gives';
 
 export function OldChatGpt({ rows, gives, signedIn, onChanged }: { rows: readonly Provider[]; gives: SignInGives | null; signedIn: boolean; onChanged: () => void }) {
@@ -53,7 +53,12 @@ export function OldChatGpt({ rows, gives, signedIn, onChanged }: { rows: readonl
   const chats = chatsOn(old, workspace.chats);
   const read = routing !== 'failed' ? routing : null;
   const isDefault = !!read && isCloudDefault(old, read);
+  const usesCloud = isDefault && autoUsesCloud(read!);
   const cloudOnly = isDefault ? cloudOnlyProjects(workspace.projects) : [];
+  const hybrid = isDefault && !usesCloud ? hybridProjects(workspace.projects) : [];
+  const defaultNote: 'ai.cli.old.defaultClears' | 'ai.cli.old.defaultIdleExcept' | 'ai.cli.old.defaultIdle' = usesCloud
+    ? 'ai.cli.old.defaultClears'
+    : (cloudOnly.length > 0 || hybrid.length > 0 ? 'ai.cli.old.defaultIdleExcept' : 'ai.cli.old.defaultIdle');
   const nothing = !workspace.error && projects.length === 0 && !!read && !isDefault;
 
   const move = async () => {
@@ -130,7 +135,8 @@ export function OldChatGpt({ rows, gives, signedIn, onChanged }: { rows: readonl
       )}
       {isDefault && (
         <div data-old-default="" className="flex flex-col gap-2">
-          <p className="max-w-prose text-xs text-fg-muted">{t(autoUsesCloud(read!) ? 'ai.cli.old.defaultClears' : 'ai.cli.old.defaultIdle')}</p>
+          <p className="max-w-prose text-xs text-fg-muted">{t(defaultNote)}</p>
+          {hybrid.length > 0 && <p data-old-hybrid="" className="max-w-prose text-xs text-fg-muted">{t.plural('ai.cli.old.hybrid', hybrid.length, { names: hybrid.map((p) => p.name).join(', ') })}</p>}
           {cloudOnly.length > 0 && <p data-old-cloud-only="" className="max-w-prose text-xs text-fg-muted">{t('ai.cli.old.cloudOnly', { names: cloudOnly.map((p) => p.name).join(', ') })}</p>}
           <Button size="sm" variant="secondary" data-old-clear="" className="self-start max-md:min-h-touch" disabled={busy} onClick={() => void clearDefault()}>{t('ai.cli.old.clear')}</Button>
         </div>

@@ -4,15 +4,14 @@
 'use strict';
 const path = require('node:path');
 const fs = require('node:fs');
-const net = require('node:net');
 const { spawn } = require('node:child_process');
+const { takePort } = require('./ports.cjs');
 
 const DIST = path.resolve(process.env.QA_DIST || path.join(__dirname, '..', 'dist'));
 const SHOTS = process.env.QA_SHOTS || '';
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 let failed = 0;
 const check = (ok, m) => { if (!ok) failed++; console.log(`${ok ? 'PASS' : 'FAIL'}: ${m}`); };
-const freePort = () => new Promise((res, rej) => { const s = net.createServer(); s.once('error', rej); s.listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => res(port)); }); });
 
 const signedIn = (email, over = {}) => ({ state: 'signed_in', email, checkedAt: Date.now(), ...over });
 // The server's own numbers (noevia#4663): four names, twelve, and none yet for Gemini. The names are made up.
@@ -31,7 +30,7 @@ const NAMED = { accounts: accounts(true), rows: ALL, old: true, harnesses: HARNE
 const NONE = { accounts: accounts(false, { claude: { chat: { ok: false, reason: 'turns_off' } }, agy: { chat: { ok: false, reason: 'runner_old' } } }), rows: ['codex-cli'], old: false, harnesses: HARNESS };
 
 async function startStub() {
-  const port = await freePort();
+  const port = takePort();
   const base = `http://127.0.0.1:${port}`;
   const child = spawn(process.execPath, [path.join(__dirname, 'v2-stub-server.cjs'), String(port)], { env: { ...process.env, QA_DIST: DIST, QA_PER_CHAT_MODEL: '1', QA_AI_PANE: '1', QA_CLI_RUNNER: '1', QA_HARNESSES: '1' }, stdio: 'ignore' });
   for (let i = 0; i < 100; i++) {

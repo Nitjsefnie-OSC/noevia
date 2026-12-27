@@ -7,10 +7,11 @@
 const path = require('node:path');
 const fs = require('node:fs');
 const { spawn } = require('node:child_process');
+const { takePort } = require('./ports.cjs');
 
 const ROOT = path.join(__dirname, '..');
 const DIST = path.resolve(process.env.QA_DIST || path.join(ROOT, 'dist'));
-const PORT = Number(process.env.QA_PORT || 31795);
+const PORT = takePort();
 const SHOTS = process.env.QA_SHOTS || process.env.QA_SCREENSHOTS || '';
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 
@@ -133,7 +134,7 @@ async function memberRun(browser, base) {
   try {
     browser = await chromium.launch(process.env.QA_CHROME_PATH ? { executablePath: process.env.QA_CHROME_PATH } : { channel: 'chrome' });
     // A fresh stub per account: the stub keeps one signed-in user and its provider edits.
-    for (const [port, run] of [[PORT, adminRun], [PORT + 1, memberRun]]) {
+    for (const [port, run] of [[PORT, adminRun], [takePort(), memberRun]]) {
       const base = `http://127.0.0.1:${port}`;
       stubs.push(startStub(port));
       await waitUp(base);

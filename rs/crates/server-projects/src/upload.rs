@@ -1339,7 +1339,7 @@ mod tests {
     use crate::source_storage::fake::Fake as FakeStorage;
     use crate::{outbox, Body};
 
-    const USER: &str = "11111111-2222-4333-8444-555555555555";
+    const USER: &str = "22222222-2222-4333-8444-555555555555";
     const LIMITS: Limits = Limits {
         read_bytes: 96 * 1024 * 1024,
         pages: 1000,
@@ -1350,13 +1350,26 @@ mod tests {
 
     struct Rig {
         root: tempfile::TempDir,
+        /// This rig's own account (noevia#3128): the project's source lock is process-wide, keyed by
+        /// account and project. Rigs of one account queued behind each other's uploads in a parallel
+        /// run, and the last ones answered 429 when their five seconds were over.
+        user: &'static str,
         engine: FakeEngine,
         storage: FakeStorage,
     }
+
+    /// A fresh account id per rig, in the shape of [`USER`] (and none that `sync`'s rigs use).
+    fn rig_user() -> &'static str {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Box::leak(format!("{}{n:012x}", &USER[..24]).into_boxed_str())
+    }
+
     impl Rig {
         fn new(project: &str) -> Self {
             let root = tempfile::tempdir().unwrap();
-            let dir = root.path().join("users").join(USER);
+            let user = rig_user();
+            let dir = root.path().join("users").join(user);
             std::fs::create_dir_all(&dir).unwrap();
             std::fs::write(
                 dir.join(store::PROJECTS_FILE),
@@ -1365,17 +1378,18 @@ mod tests {
             .unwrap();
             Rig {
                 root,
+                user,
                 engine: FakeEngine::default(),
                 storage: FakeStorage::default(),
             }
         }
         fn dir(&self) -> std::path::PathBuf {
-            self.root.path().join("users").join(USER)
+            self.root.path().join("users").join(self.user)
         }
         fn ctx(&self) -> Ctx<'_> {
             Ctx {
                 data_dir: self.root.path(),
-                user_id: USER,
+                user_id: self.user,
                 switch: server_store::RustProjects::owned(),
                 now_ms: 1_700_000_000_000,
             }

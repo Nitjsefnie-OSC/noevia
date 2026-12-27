@@ -59,6 +59,7 @@ export function messageFromEntry(h: HistoryEntry, id: string): Message {
     senderLabel: h.model,
     // #3867: when the message was sent; kept so a reload replays the same stamp (same bytes, same prefix cache).
     ...(typeof h.at === 'number' && h.at > 0 ? { at: h.at } : {}),
+    ...(h.role === 'user' && typeof h.mid === 'string' && h.mid ? { mid: h.mid } : {}),
     routingDecision: h.routingDecision,
     ...(h.role === 'assistant' && parseFallbacks(h.routeFallbacks).length ? { routeFallbacks: parseFallbacks(h.routeFallbacks) } : {}),
     ...(isRouteTarget(h.routeTarget) ? { routeTarget: h.routeTarget } : {}),
@@ -91,6 +92,7 @@ function entryOf(m: Message): HistoryEntry {
     content: m.content,
     model: m.senderLabel,
     ...(typeof m.at === 'number' && m.at > 0 ? { at: m.at } : {}),
+    ...(m.role === 'user' && m.mid ? { mid: m.mid } : {}),
     routingDecision: m.routingDecision,
     ...(m.role === 'assistant' && m.routeFallbacks?.length ? { routeFallbacks: m.routeFallbacks } : {}),
     ...(m.routeTarget ? { routeTarget: m.routeTarget } : {}),
@@ -196,12 +198,12 @@ export function syncedAnswers(user: Message, reply: Message | undefined): ReplyV
   return list;
 }
 
-/** Regenerate: the answers a turn keeps before its reply is replaced, and the slot for the new one. */
-export function answersBeforeRegenerate(user: Message, reply: Message | undefined): Pick<Message, 'answers' | 'answer'> {
+/** Regenerate: the answers a turn keeps before its reply is replaced, and the slot for the new one. Its versions stay with it. */
+export function answersBeforeRegenerate(user: Message, reply: Message | undefined): Pick<Message, 'answers' | 'answer' | 'branches' | 'branch'> {
   // #1517: the new reply takes the next slot, so only the newest nine stored answers stay with it.
   const all = syncedAnswers(user, reply);
   const answers = capVariants(all, all.length).list;
-  return { answers, answer: answers.length };
+  return { answers, answer: answers.length, ...(user.branches !== undefined ? { branches: user.branches, branch: user.branch } : {}) };
 }
 
 /** The stored versions of a user turn, with the version shown (and the chat after it, `tail`) brought up to date. */
@@ -210,6 +212,8 @@ export function syncedBranches(user: Message, tail: Message[]): TurnBranch[] {
   const list = [...(user.branches ?? [])];
   list[user.branch ?? 0] = {
     content: user.content,
+    ...(user.mid ? { mid: user.mid } : {}),
+    ...(user.at ? { at: user.at } : {}),
     ...(user.skill ? { skill: user.skill } : {}),
     ...(storedFiles(user.files).length ? { files: storedFiles(user.files) } : {}),
     ...(answers !== undefined ? { answers, answer: user.answer ?? 0 } : {}),
@@ -267,6 +271,8 @@ export function selectBranch(messages: Message[], index: number, next: number, n
   const updated: Message = {
     ...user,
     content: target.content,
+    mid: target.mid,
+    at: target.at,
     skill: target.skill,
     // An edit takes the files along, so a version saved without their names had the same ones.
     files: storedFiles(target.files).length ? storedFiles(target.files) : user.files,
@@ -300,7 +306,8 @@ function syncTurns(messages: Message[]): Message[] {
     if (m.role !== 'user') return m;
     let next = m;
     if (m.answers !== undefined) next = { ...next, answers: syncedAnswers(m, messages[i + 1]) };
-    if (m.branches !== undefined) next = { ...next, branches: syncedBranches(next, messages.slice(i + 1)) };
+    // What followed the shown version is the chat itself; it is not saved a second time (transcript-merge.ts `synced`).
+    if (m.branches !== undefined) next = { ...next, branches: syncedBranches(next, messages.slice(i + 1, i + 2)).map((v, n) => (v && n === (m.branch ?? 0) ? { ...v, tail: [] } : v)) };
     return next;
   });
 }

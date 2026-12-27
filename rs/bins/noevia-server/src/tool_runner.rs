@@ -409,6 +409,24 @@ async fn diary_restricted(call: &Call) -> bool {
     crate::chat_graph::history_tainted(&call.data_dir, &call.user, chat).await
 }
 
+/// Marks the chat when the call touches a Diary place ([`crate::diary_place`]). False: it does and could not be marked, so
+/// the call is not run. A call that names no chat never gets here ([`diary_restricted`]).
+#[cfg(feature = "rust-storage-reads")]
+async fn mark_for_place(call: &Call, args: &JValue) -> bool {
+    let (app, user, dir) = (
+        Arc::clone(&call.app),
+        call.user.clone(),
+        call.user_dir.clone(),
+    );
+    let (name, args) = (call.run.name.clone(), args.clone());
+    let chat = call.run.chat_key.clone().unwrap_or_default();
+    tokio::task::spawn_blocking(move || {
+        !crate::diary_place::touched(&app, &user, &name, &args) || mark_diary(&dir, &chat).is_ok()
+    })
+    .await
+    .unwrap_or(false)
+}
+
 /// How a native call ended, and whether core's `recordToolUse` counts it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ended {
@@ -671,6 +689,18 @@ pub async fn run(call: Call) -> Option<Ended> {
     }
     if plan == Plan::Core {
         return None;
+    }
+    // noevia#4670: a file tool that touches the Diary folder, or can't be told not to, marks the chat before it runs.
+    #[cfg(feature = "rust-storage-reads")]
+    if let Plan::Mcp { args, .. } = &plan {
+        if crate::diary_place::is_storage_tool(&call.run.name) && !mark_for_place(&call, args).await
+        {
+            return Some(done(tool_dispatch::Outcome {
+                text: crate::diary_place::UNMARKED.to_owned(),
+                failed: true,
+                not_run: true,
+            }));
+        }
     }
     Some(run_planned(call, plan, mcp_ctx).await)
 }

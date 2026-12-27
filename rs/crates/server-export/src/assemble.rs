@@ -38,6 +38,8 @@ use unicode_normalization::UnicodeNormalization;
 
 pub const FORMAT: &str = "noevia-conversations-v1";
 const VARIANT_FIELDS: [&str; 4] = ["answers", "answer", "branches", "branch"];
+/// The page's own mark of a message, by which it knows two copies of a chat (web transcript-merge.ts). An imported chat is a new one.
+const MARK: &str = "mid";
 
 /// Everything in one export together (see the module).
 pub const MAX_BYTES: u64 = 1024 * 1024 * 1024;
@@ -200,7 +202,7 @@ fn list(v: &JValue) -> Result<&[JValue], Error> {
 
 /// Whether an entry's field is in the export at all.
 pub(crate) fn exported_field(key: &str) -> bool {
-    key != "reasoning" && !VARIANT_FIELDS.contains(&key)
+    key != "reasoning" && key != MARK && !VARIANT_FIELDS.contains(&key)
 }
 
 /// `exportedEntry(entry)`.

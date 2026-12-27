@@ -253,6 +253,24 @@ pub(crate) fn is_diary_space(s: &str) -> bool {
     policy_leaves::diary_scope::is_diary_space(s)
 }
 
+/// Whether the frame is a Diary turn: `diary-scope.cjs` `isDiaryScope` over its space, chat and project.
+pub(crate) fn diary_frame(p: &chat_turn::prepared::Prepared) -> bool {
+    diary_scope(
+        p.space_id.as_deref(),
+        p.chat_id.as_deref(),
+        p.project_id.as_deref(),
+    )
+}
+
+/// [`diary_frame`] over the three ids, for a turn that has no frame yet.
+pub(crate) fn diary_scope(space: Option<&str>, chat: Option<&str>, project: Option<&str>) -> bool {
+    space.is_some_and(is_diary_space)
+        || chat.is_some_and(policy_leaves::diary_scope::is_diary_chat_id)
+        || project.is_some_and(|id| {
+            chat_prepare::retrieval::diary_project(&JValue::from(id)).unwrap_or(true)
+        })
+}
+
 /// A Diary tool's name: delegates to the single shared normaliser in `policy_leaves::diary_scope`,
 /// matching `diary-scope.cjs` `isDiaryTool` (noevia#4222).
 pub(crate) fn is_diary_tool(name: &str) -> bool {

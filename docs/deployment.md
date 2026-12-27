@@ -147,6 +147,8 @@ Use `deploy/tools/release-idle-jobs.sh` and its companion against the selected a
 image. A malformed, unreadable, or symlinked job store, a missing strict-mode implementation,
 a timeout, or a failed container command refuses cutover. An absent job directory alone may
 count as no jobs. The gate must not mutate job state or print account identifiers.
+A task that waits for a person's answer with no program behind it does not block a release: a restart leaves
+it as it is, and the gate only counts it (`asleep=<n>`). A question whose program still runs is busy.
 
 ## Overlay releases
 
@@ -322,6 +324,24 @@ read-only that says `none` or `open`, a space and the time in Unix seconds, writ
   is asleep, work in progress, a maintenance hold or an open claim refuse the wake (409, code in
   `error.code`). A claims file that is missing or older than five minutes refuses it too.
 - It waits up to five minutes for the model (504 `wake_timeout`). It starts no owner hold.
+- `{"purpose": "round"}` is for an agent that starts a round of its own when it chooses to. Same rules, and
+  at most one wake every five minutes (429 `too_soon` with `Retry-After`). A model that is already awake and
+  a refused wake do not count; the planned task has no such limit.
+
+**Clearing kept chats.** The engine keeps read chats in memory until newer ones push them out.
+`POST /gate/v1/clear-kept` with the same `X-Noevia-Wake-Token` puts all of them out: the gate unloads the
+chat model once nobody needs it, waits until it is gone, and loads it again. No body, no setting of its own.
+
+- The answer comes at once: `202 {"state": "noted", "asked_at": …, "done_at": null, "reload": "none"}` (Unix seconds). Asking
+  again while it is open changes nothing. `GET` says `noted`, `done` with `done_at`, or `none`.
+- `none` after a request means that the gate was restarted in between: ask again.
+- `reload` beside it says whether the model came back: `loading`, `loaded`, `failed`, `skipped` (somebody
+  claimed the GPU in between) or `none` (there was nothing to load). `done` speaks of the kept chats alone;
+  after `failed` and `skipped` the next request or wake loads the model.
+- It never cuts an answer. It waits for a minute without chat work (after half an hour, for any idle
+  moment), for the end of a maintenance hold and of a claim on the GPU. Messages that come meanwhile wait
+  for the model, about as long as it takes to load.
+- It clears everybody's kept chats: the next message in each is read from the start once.
 
 **Live status.** `INFERENCE_GATE_LIVE_STATUS=1` (off otherwise) lets a client follow its own request:
 `GET /gate/v1/events` with the request's ticket (`X-Noevia-Ticket`) and the credential of its lane

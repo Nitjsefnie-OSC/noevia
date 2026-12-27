@@ -18,7 +18,8 @@ export const AGENTS_MAKE_LABEL = 'shell.make.title' as const;
 /** A mode is a view of the current route. Only an explicit choice changes the next
  * start page. Return addresses stay in this tab and never enter preferences.
  * Each mode returns to the last page OF THAT MODE: Chat to a chat or a project, Agents to an Agents page, Diary to a Diary page. Engine, Settings,
- * Assistants and the other pages that belong to no mode are never a return target (they used to be stored as the Chat target).
+ * Assistants and the other pages that belong to no mode are never a return target (they used to be stored as the Chat target). Novie is the exception: her
+ * entry is her name, so it always opens the talk with her, never the page of earlier tasks he last looked at.
  * `settled` says whether `canOpen` is final: it is once the Agents probe has answered (for anyone, an administrator included),
  * so a bare visit waits for it instead of landing on Chat once before the answer arrives.
  * Where Noevia is Novie's (novie-home.ts), a bare visit always opens on her, whatever was chosen last. */
@@ -73,7 +74,7 @@ export function useStartMode(userId: string, canOpen: boolean, settled = true) {
     setModeIntent(mode);
     // Code and Diary are places to go, not a start page: only Agents and Chat are remembered as where the next visit begins.
     if (mode !== 'diary' && mode !== 'code') writePref(key, mode);
-    window.location.hash = last.current[mode];
+    window.location.hash = novie.on && mode === 'agent' ? '#/agents' : last.current[mode];
   };
   return { landing, choose, key };
 }

@@ -254,6 +254,7 @@ async fn the_examples_of_the_format_are_understood() {
             "stop" => "stop",
             "approval" => "approval",
             "history" => "history",
+            "seen" => "seen",
             other => {
                 assert_eq!(other, "status");
                 "status"
@@ -647,5 +648,110 @@ fn a_page_can_say_nothing_else() {
     }
     for run in ["", "a/b", "r 1", &"r".repeat(65)] {
         assert!(refused::<Stop>(&json!({"run": run})), "{run}");
+    }
+}
+
+/// What she is up to: closed lists and her own words as one plain line. What her door shouldn't have said goes no further.
+/// "There is none" and "nobody can say" are two answers, and what can't be read is the second one.
+#[test]
+fn what_she_began_is_there_or_none_or_nobody_can_say() {
+    let began = |more: Value| {
+        let mut line = json!({"event": "state", "unlocked": true});
+        for (k, v) in more.as_object().unwrap() {
+            line[k] = v.clone();
+        }
+        let Event::State { began, chat, .. } = serde_json::from_value(line).unwrap() else {
+            unreachable!()
+        };
+        (began.map(|b| json!(b)), json!(chat))
+    };
+    let good = json!({"message": "m_1", "at": "2026-12-28T10:12:07Z", "mark": "1798452727123", "seen": false});
+    assert_eq!(began(json!({})), (None, Value::Null));
+    assert_eq!(
+        began(json!({"began": null})),
+        (Some(Value::Null), Value::Null)
+    );
+    let mut more = good.clone();
+    more["text"] = json!("MARKER");
+    assert_eq!(
+        began(json!({"began": more, "chat": "t_1"})),
+        (Some(good.clone()), json!("t_1"))
+    );
+    for (field, bad) in [
+        ("mark", json!("179845272712")),
+        ("mark", json!("17984527271234")),
+        ("mark", json!("179845272712x")),
+        ("mark", json!(1798452727123u64)),
+        ("message", json!("a b")),
+        ("at", json!("yesterday")),
+        ("seen", json!("no")),
+    ] {
+        let mut odd = good.clone();
+        odd[field] = bad;
+        assert_eq!(
+            began(json!({"began": odd, "chat": "a/b"})),
+            (None, Value::Null),
+            "{field}"
+        );
+    }
+}
+
+#[test]
+fn what_she_is_doing_says_only_what_belongs_to_it() {
+    let doing = |v: Value| {
+        let Event::State { doing, .. } =
+            serde_json::from_value(json!({"event": "state", "unlocked": true, "doing": v}))
+                .unwrap()
+        else {
+            unreachable!()
+        };
+        json!(doing.map(|d| d.told()))
+    };
+    let all = |kind: &str| json!({"kind": kind, "words": "Sorting\nyour photos", "done": 214, "of": 380, "since": 7, "step": "looking", "where": "t3", "thread": "Photos", "what": "MARKER"});
+    let line = |kind: &str, over: Value| {
+        let mut v = json!({"kind": kind, "words": null, "done": null, "of": null, "since": null, "step": null, "where": null, "thread": null});
+        for (k, x) in over.as_object().unwrap() {
+            v[k] = x.clone();
+        }
+        v
+    };
+    assert_eq!(
+        doing(all("elsewhere")),
+        line(
+            "elsewhere",
+            json!({"words": "Sorting your photos", "done": 214, "of": 380, "since": 7, "step": "looking", "where": "t3", "thread": "Photos"})
+        )
+    );
+    assert_eq!(
+        doing(all("own")),
+        line(
+            "own",
+            json!({"words": "Sorting your photos", "done": 214, "of": 380, "since": 7, "step": "looking"})
+        ),
+        "no place and no thread for something of her own"
+    );
+    for quiet in ["here", "night"] {
+        assert_eq!(doing(all(quiet)), line(quiet, json!({})));
+    }
+    // Her Diary is no step, and neither is a word from a newer door. The rest still counts; so it does when a field can't be read.
+    for step in ["diary", "moonwalking"] {
+        let said = json!({"kind": "elsewhere", "since": 7, "step": step, "where": "the moon", "done": "many", "words": "  "});
+        assert_eq!(
+            doing(said),
+            line("elsewhere", json!({"since": 7})),
+            "{step}"
+        );
+    }
+    // The same for something of her own: a step she allows, never her Diary.
+    assert_eq!(
+        doing(json!({"kind": "own", "step": "drawing"})),
+        line("own", json!({"step": "drawing"}))
+    );
+    assert_eq!(
+        doing(json!({"kind": "own", "step": "diary", "words": "Drawing"})),
+        line("own", json!({"words": "Drawing"}))
+    );
+    for none in [json!(null), json!({"kind": "own_time"}), json!("own")] {
+        assert_eq!(doing(none.clone()), Value::Null, "{none}");
     }
 }

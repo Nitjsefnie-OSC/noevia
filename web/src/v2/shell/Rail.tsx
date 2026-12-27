@@ -2,7 +2,7 @@ import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, ty
 import {
   Archive, ArchiveRestore, ArrowLeft, Bot, BookOpen, LogOut, Cpu, Download, FolderInput, FolderKanban, Layers, LayoutGrid, ListFilter,
   ChevronDown, Folder, MessageCircle, MoreHorizontal, PanelLeftClose, Pencil, Pin, PinOff, Plus, Paperclip, Search, Settings, Share2, SlidersHorizontal, SquarePen, Trash2, Waves,
-  ChevronRight, Code2, FileText, Hash, Library, Users, type LucideIcon, ListChecks, OctagonX, Monitor, Play , ShieldAlert, Workflow } from 'lucide-react';
+  ChevronRight, Code2, FileText, Hash, Library, Users, type LucideIcon, ListChecks, OctagonX, Monitor, Play, ShieldAlert } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { MOTION_DURATION } from '../lib/motion';
 import {
@@ -52,6 +52,7 @@ import {
 } from '../data/agents-channels';
 import { useAgentsAvailable } from '../data/agents-availability';
 import { ARCHIVED_EVENT, takeArchivedRequest } from '../lib/entry-routes';
+import { Button } from '../components/ui/button';
 import '../i18n/common';
 import '../i18n/projects';
 import '../i18n/shell';
@@ -77,7 +78,6 @@ export const SURFACE_META: Record<Surface, { icon: LucideIcon }> = {
   make: { icon: LayoutGrid },
   settings: { icon: Settings },
   code: { icon: Code2 },
-  workflows: { icon: Workflow },
   waiting: { icon: ShieldAlert },
 };
 
@@ -487,7 +487,7 @@ function VirtualChatRows({
 }
 
 function RecentsList({ onOpen, sheet }: { onOpen: (id: string) => void; sheet?: boolean }) {
-  const { chats: rows, projects, loaded, error, patchChat, deleteChat, moveChat } = useWorkspace();
+  const { chats: rows, projects, loaded, error, again, patchChat, deleteChat, moveChat } = useWorkspace();
   const t = useT();
   const surface = useSurface();
   const openId = useSubroute();
@@ -675,6 +675,13 @@ function RecentsList({ onOpen, sheet }: { onOpen: (id: string) => void; sheet?: 
     </div>
   );
 
+  // The heading stands above the list or after the pinned chats. When the filter empties or fills the pinned ones it moves, and its button is a new one: that takes the focus over.
+  const filterRef = useRef<HTMLButtonElement>(null);
+  const filterHeld = useRef(false);
+  useLayoutEffect(() => {
+    if (filterHeld.current && document.activeElement !== filterRef.current) filterRef.current?.focus({ preventScroll: true });
+    filterHeld.current = false;
+  }, [activeOnly]);
   const heading = (
       <SectionLabel
         trailing={
@@ -682,10 +689,11 @@ function RecentsList({ onOpen, sheet }: { onOpen: (id: string) => void; sheet?: 
             <Tooltip>
               <TooltipTrigger asChild>
                 <button
+                  ref={filterRef}
                   type="button"
                   aria-label={activeOnly ? t('rail.showAllChats') : t('rail.showActiveChats')}
                   aria-pressed={activeOnly}
-                  onClick={() => setActiveOnly(!activeOnly)}
+                  onClick={(e) => { filterHeld.current = document.activeElement === e.currentTarget; setActiveOnly(!activeOnly); }}
                   className={cn('flex size-6 items-center justify-center rounded-sm text-fg-subtle hover:bg-hover hover:text-fg', activeOnly && 'bg-selected text-fg')}
                 >
                   <ListFilter className="size-3.5" strokeWidth={1.75} />
@@ -741,6 +749,7 @@ function RecentsList({ onOpen, sheet }: { onOpen: (id: string) => void; sheet?: 
       ) : rest.map(row)}
       {searchFailed && <span role="alert" className="px-2 py-1.5 text-xs text-danger">{t('rail.searchChatsFailed')}</span>}
       {error && <span role="alert" className="px-2 py-1.5 text-xs text-danger">{error}</span>}
+      {error && again && <Button size="sm" variant="ghost" data-chats-again="" className="self-start" onClick={again}>{t('common.tryAgain')}</Button>}
       {visible.length === 0 && !error && (
         <span className="px-2 py-1.5 text-xs text-fg-subtle">{!loaded ? t('rail.loadingChats') : q ? t('rail.noMatch', { query: query ?? '' }) : showArchived ? t('rail.nothingArchived') : t('rail.noChats')}</span>
       )}
@@ -1040,7 +1049,7 @@ export function AgentStopSection({ collapsed }: { collapsed: boolean }) {
   );
 }
 
-/** Agents' list: Everything (RailPrimary above), then Tasks, Workflows, Novie's Place, her computer, #Channels, Sessions, and on a computer Stop all agents. */
+/** Agents' list: Everything (RailPrimary above), then Tasks, Novie's Place, her computer, #Channels, Sessions, and on a computer Stop all agents. */
 function AgentsList({ surface, collapsed, agentNav, nav, onNavigate, sheet, place, computer, extra }: { surface: Surface | null; collapsed: boolean; agentNav: AgentNav; nav: Nav; onNavigate?: () => void; sheet?: boolean; place?: RailPlace; computer?: RailPlace; extra?: ReactNode }) {
   const t = useT();
   const parts = useHashParts();
@@ -1048,7 +1057,6 @@ function AgentsList({ surface, collapsed, agentNav, nav, onNavigate, sheet, plac
   const openRun = onAgents && parts[0] === 'tasks' && parts[1] ? parts[1] : null;
   const activeChannel = onAgents && parts[0] === 'channels' && parts[1] ? parts[1].toLowerCase() : null;
   const agentsAvailable = useAgentsAvailable();
-  const { on: nativeWorkflows } = useFeature('nativeWorkflows');
   const recent = useRecentRuns();
   // Code's own are said on Code: nothing is counted twice.
   const needsYou = counted(useWaiting().agents).length;
@@ -1062,10 +1070,6 @@ function AgentsList({ surface, collapsed, agentNav, nav, onNavigate, sheet, plac
       <RailRow icon={ListChecks} label={t('rail.agent.tasks')} collapsed={collapsed} active={onAgents && parts[0] === 'tasks' && !openRun}
         onClick={() => nav('agents', 'tasks')}
         trailing={needsYou > 0 ? <span aria-label={t('rail.waiting', { count: needsYou })} className="badge">{needsYou}</span> : null} />
-      {nativeWorkflows && (
-        <RailRow icon={Workflow} label={t('rail.agent.workflows')} collapsed={collapsed} active={(onAgents && parts[0] === 'workflows') || surface === 'workflows'}
-          onClick={() => nav('agents', 'workflows')} />
-      )}
       {place && <RailRow icon={Waves} label={place.name} collapsed={collapsed} active={place.open} onClick={place.go} />}
       {extra}
       {computer && <RailRow icon={Monitor} label={computer.name} collapsed={collapsed} active={computer.open} onClick={computer.go} />}
@@ -1159,7 +1163,7 @@ export function RailPrimary({ mode, collapsed, onNavigate }: { mode: RailMode; c
   if (mode === 'code') return admin && <RailRow icon={SquarePen} label={t('projects.code.newTask')} collapsed={collapsed} primary active={surface === 'code' && (!parts[0] || parts[0] === 'new')} onClick={() => { goPath('code', 'new'); onNavigate?.(); }} />;
   const agents = mode === 'agents';
   if (agents && novie) return <RailRow icon={MessageCircle} label={t('rail.hers.talk')} collapsed={collapsed} active={surface === 'agents' && !parts[0]} onClick={() => { go('agents'); onNavigate?.(); }} trailing={working ? <span className="ms-auto flex-none text-xs text-fg-muted">{t('rail.hers.working')}</span> : null} />;
-  const onEverything = agents && surface === 'agents' && parts[0] !== 'tasks' && parts[0] !== 'workflows' && parts[0] !== 'channels';
+  const onEverything = agents && surface === 'agents' && parts[0] !== 'tasks' && parts[0] !== 'channels';
   return (
     <RailRow
       icon={agents ? Layers : SquarePen}

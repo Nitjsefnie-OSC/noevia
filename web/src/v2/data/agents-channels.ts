@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useState } from 'react';
 import { apiFetch } from '../../shared/api';
 import { useAgentsAvailable } from './agents-availability';
+import { plainError } from '../lib/errors';
+import '../i18n/agents';
+import { t } from '../i18n';
 
 export const CHANNELS_CHANGED = 'noevia:channels-changed';
 
@@ -136,7 +139,7 @@ export function useAgentChannels(): AgentChannelsState {
       }
       setError(null);
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Failed to load channels');
+      setError(plainError(e, t('agents.err.loadFailed')));
     } finally {
       setLoaded(true);
     }

@@ -89,7 +89,7 @@ test('before paint: a saved light theme is on the page at once, and the browser 
   assert.deepEqual(light.metas, ['#fff8f9', '#fff8f9']);
   const dark = runBoot({ theme: 'dark', appearance: { trueBlack: false }, systemLight: true });
   assert.equal(dark.root.dataset.theme, 'dark', 'a saved choice beats the device');
-  assert.deepEqual(dark.metas, ['#180609', '#180609'], 'dark with true black switched off has the theme\'s own dark page');
+  assert.deepEqual(dark.metas, ['#2a1317', '#2a1317'], 'dark with true black switched off has the theme\'s own dark page');
 });
 
 test('before paint: the browser bar has the page colour of the chosen theme, for all ten, as the stylesheet has it', () => {

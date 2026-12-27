@@ -1323,7 +1323,7 @@ const DIARY_CHAT: &str = "This chat has used your Diary, so it stays on this ser
 
 /// The chat could not be looked at in time (cli-turn-client.cjs says the same).
 const UNCHECKED_CHAT: &str =
-    "This chat could not be checked just now, so nothing was sent. Send it again in a moment.";
+    "This chat could not be checked just now, so nothing was sent. Send it again in a moment, or start a new chat.";
 
 /// The answer for a chat whose message must not go, by why.
 fn not_sent(state: State) -> Option<Response<Body>> {

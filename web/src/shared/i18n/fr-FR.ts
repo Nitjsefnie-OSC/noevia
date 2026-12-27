@@ -5,6 +5,7 @@ export const FR_FR: Catalogue = {
 
   // --- account/projects/diary i18n (issue #285) ---
   'account.changedElsewhere': "Le compte a changé dans un autre onglet. Rechargement.",
+  'api.reloadForCsrf': "Veuillez recharger la page pour continuer.",
   'account.signingInElsewhere': "Connexion en cours dans un autre onglet. Réessayez dans un instant.",
   'projects.modeCodeTask': "Tâche",
   'projects.view.saved': "Enregistré",
@@ -53,6 +54,8 @@ export const FR_FR: Catalogue = {
   'chat.failure.engineSwitchStuck': "Le moteur de modèles local libère encore le modèle précédent. Réessayez dans un instant.",
   'chat.failure.engineUnavailable': "Le moteur de modèles local ne répond pas. Réessayez dans un instant.",
   'chat.failure.engineBusy': "Le moteur de modèles local est occupé. Réessayez dans un instant.",
+  'chat.failure.signInLimit': "{name} a atteint la limite d’utilisation de votre forfait. Réessayez plus tard.",
+  'chat.failure.signInTurnedDown': "{name} a refusé ce message pour l’instant. Cela peut venir de la limite de votre forfait. Réessayez plus tard ou choisissez un autre modèle.",
   'chat.failure.modelDeferred': "Le modèle choisi pour cette conversation ne peut pas être utilisé pour le moment. Revenez à Auto et réessayez.",
   'chat.failure.modelInvalid': "Ce choix de modèle n’est pas valide. Revenez à Auto et réessayez.",
   'chat.failure.modelRefused': "Ce modèle ne peut pas répondre ici. Revenez à Auto ou choisissez un autre modèle.",

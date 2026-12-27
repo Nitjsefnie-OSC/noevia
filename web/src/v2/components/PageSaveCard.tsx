@@ -64,7 +64,7 @@ export function PageSaveCard({
 
   const id = call.approvalId;
   return (
-    <ApprovalCard as="li" title={sharedT('pageSave.group')}
+    <ApprovalCard as="li" /* the Space it goes to is a part of the question: named later, it is asked anew */ asks={id && `${id} ${typeof spacesState === 'string' ? spacesState : 'known'}`} title={sharedT('pageSave.group')}
       actions={id && onDecide && <>
         <ApproveButton onClick={() => onDecide(id, 'approve')}>{sharedT('pageSave.approve')}</ApproveButton>
         <DenyButton onClick={() => onDecide(id, 'deny')}>{sharedT('pageSave.decline')}</DenyButton>

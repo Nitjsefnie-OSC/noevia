@@ -28,11 +28,12 @@ const current = (d) => d.q('nav[aria-label="Settings pages"] [aria-current="page
 const adminCalls = (d) => d.requests.filter((r) => /^\/api\/(admin\/|models\/machines)/.test(r.url)).map((r) => r.url);
 
 test('six groups, the open one with its pages under it: an administrator reaches every page once, a member no administrator page', async () => {
-  const { SETTINGS_GROUPS, SETTINGS_PAGE_LIST, SETTINGS_ADMIN_ONLY } = await lib();
+  const { SETTINGS_GROUPS, SETTINGS_PAGE_LIST, SETTINGS_ADMIN_ONLY, SETTINGS_OFFERED_PAGES } = await lib();
   for (const role of ['admin', 'member']) {
     await withDom(server, { role, hash: '#/settings', handler }, async (d) => {
       await mount(d);
-      const allowed = (p) => role === 'admin' || !SETTINGS_ADMIN_ONLY.includes(p);
+      // Pages the server has to offer first (Mail) are not there: v2-mail-page.test.cjs has them.
+      const allowed = (p) => !SETTINGS_OFFERED_PAGES.includes(p) && (role === 'admin' || !SETTINGS_ADMIN_ONLY.includes(p));
       const groups = () => d.qa('[data-settings-group-btn]');
       assert.deepEqual(groups().map((b) => b.getAttribute('data-settings-group-btn')), SETTINGS_GROUPS.map((g) => g.id));
       assert.equal(current(d), 'providers', 'no page named: Providers, where signing in starts');

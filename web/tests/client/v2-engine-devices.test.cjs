@@ -66,7 +66,8 @@ function world({ flag = true, role = 'admin', devices = role === 'admin' ? FULL(
   return st;
 }
 
-async function page(d, hash = '#/engine/live') {
+/** The whole Engine page, once its reads are drawn (`card: false`: there will be no server card, so only a moment is waited). */
+async function page(d, { hash = '#/engine/live', card = true } = {}) {
   const { clearRequestCache } = await d.ssr('/src/shared/request-cache.ts');
   clearRequestCache();
   const { invalidateModelReads } = await d.ssr('/src/shared/model-reads.ts');
@@ -74,7 +75,8 @@ async function page(d, hash = '#/engine/live') {
   d.w.location.hash = hash;
   const { EngineSurface } = await d.ssr('/src/v2/surfaces/Engine.tsx');
   await d.mount(d.React.createElement(EngineSurface));
-  await d.settle(250);
+  if (card) await d.waitFor(() => server_(d) && d.q('[data-machine]') && !d.q('[data-machines-note]'), { timeout: 60000, what: 'the server card and the machine cards' });
+  else await d.settle(250);
 }
 /** Mounts the Live section alone with short intervals, so polling can be watched in a short time. */
 async function live(d, st, { isAdmin = true, devices = 30, age } = {}) {
@@ -86,6 +88,9 @@ async function live(d, st, { isAdmin = true, devices = 30, age } = {}) {
 const count = (d) => d.requests.filter((r) => r.url.split('?')[0] === '/api/engine/devices').length;
 const server_ = (d) => d.q('[data-device-card="server"]');
 const dev = (root, id) => root.querySelector(`[data-device="${id}"]`);
+/** That an element is not there. Never `assert.equal(element, null)`: when that fails, Node prints the element with everything it links to, which took this file
+ * past its memory cap and ended it without a word about the check that failed (noevia#4462). */
+const none = (el, message) => assert.ok(el === null, `${message || 'this element should not be there'}${el ? `: ${el.outerHTML.slice(0, 200)}` : ''}`);
 const readout = (root, id) => root.querySelector(`[data-readout="${id}"]`)?.querySelector('dd')?.textContent;
 
 // ---------- What it shows (admin) ----------
@@ -119,7 +124,7 @@ test('admin: "This server" card with built-in graphics, a second card with only 
 
     // The second graphics card reports only a temperature: everything else says so, and nothing is drawn as zero.
     const gpu = dev(card, 'gpu0');
-    assert.equal(gpu.querySelector('[role="meter"]'), null, 'no bar without numbers');
+    none(gpu.querySelector('[role="meter"]'), 'no bar without numbers');
     assert.match(gpu.querySelector('[data-row="memory"]').textContent, /Not measured/);
     assert.match(readout(gpu, 'temp'), /^44\s°C$/);
     for (const id of ['util', 'power', 'clock']) assert.equal(readout(gpu, id), 'Not measured', id);
@@ -129,7 +134,7 @@ test('admin: "This server" card with built-in graphics, a second card with only 
     const ram = dev(card, 'ram');
     assert.match(ram.textContent, /Memory \(RAM\)/);
     assert.match(ram.querySelector('[role="meter"]').getAttribute('aria-valuetext'), /^14\.8\sGiB of 29\sGiB used \(51%\)$/);
-    assert.equal(ram.querySelector('[data-uses-ram]'), null);
+    none(ram.querySelector('[data-uses-ram]'));
     const cpu = dev(card, 'cpu');
     assert.match(cpu.textContent, /Processor/);
     assert.match(readout(cpu, 'util'), /^12\.5%$/);
@@ -165,12 +170,12 @@ test('an engine machine with no reader says "No device readings yet", and so doe
       assert.equal(sec.getAttribute('data-devices'), 'noReadings', id);
       assert.match(sec.textContent, /No device readings yet/, id);
       assert.equal(sec.querySelector('[data-no-readings]').textContent, 'No device readings yet', `${id}: the sentence stands on its own line`);
-      assert.equal(card.querySelector('[role="meter"]'), null, `${id}: no bar, no number, no guess`);
+      none(card.querySelector('[role="meter"]'), `${id}: no bar, no number, no guess`);
       assert.doesNotMatch(sec.textContent, /\d/, `${id}: not a single number`);
     }
     // The server's readings are on the server's card only, never on an engine machine's.
     assert.equal(d.qa('[data-device-card="server"]').length, 1);
-    assert.equal(d.q('[data-machine="local"]').querySelector('[data-device="igpu0"]'), null);
+    none(d.q('[data-machine="local"]').querySelector('[data-device="igpu0"]'));
   });
 });
 
@@ -200,7 +205,7 @@ test('member: the reduced answer shows names and memory and none of the gauges',
     assert.ok(dev(card, 'igpu0').querySelector('[role="meter"]'));
     assert.ok(dev(card, 'igpu0').querySelector('[data-uses-ram]'), 'the shared-memory note reaches a member');
     assert.equal(card.querySelectorAll('[data-readout]').length, 0, 'no utilisation, temperature, power or clock for a member');
-    assert.equal(dev(card, 'cpu'), null, 'a processor has nothing to show a member, so it is left out rather than drawn as a bare heading');
+    none(dev(card, 'cpu'), 'a processor has nothing to show a member, so it is left out rather than drawn as a bare heading');
     assert.doesNotMatch(card.textContent, /Busy|Temperature|Power|Clock speed|°C|MHz/);
     // The second graphics card has no memory numbers in the reduced shape: it says so.
     assert.match(dev(card, 'gpu0').textContent, /Not measured/);
@@ -214,12 +219,13 @@ test('a 404 (the switch is off on the server, or the route is not shipped) shows
   const st = world({ devices: null });
   await withDom(server, { role: 'admin', hash: '#/engine/live', handler: st.handler }, async (d) => {
     await live(d, st);
+    await d.waitFor(() => count(d) >= 1, { timeout: 60000, what: 'the first read' });
     await d.settle(400);
     assert.equal(count(d), 1, 'asked once; with 30 ms polling a retry loop would have asked a dozen times');
-    assert.equal(d.q('[data-device-card]'), null);
-    assert.equal(d.q('[data-devices]'), null);
-    assert.equal(d.q('[data-devices-note]'), null, 'no note');
-    assert.equal(d.q('[data-engine-live] [role="alert"]'), null, 'no banner');
+    none(d.q('[data-device-card]'));
+    none(d.q('[data-devices]'));
+    none(d.q('[data-devices-note]'), 'no note');
+    none(d.q('[data-engine-live] [role="alert"]'), 'no banner');
     assert.doesNotMatch(d.text(), /No device readings yet|Could not read the devices/);
     assert.ok(d.q('[data-machine="local"]'), 'the rest of Live is untouched');
   });
@@ -229,11 +235,16 @@ test('a 500 is not hammered (a back-off, not a loop), says so quietly, and keeps
   const st = world({ devices: json({ error: 'boom' }, 500) });
   await withDom(server, { role: 'admin', hash: '#/engine/live', handler: st.handler }, async (d) => {
     await live(d, st, { devices: 10 });
+    await d.waitFor(() => d.q('[data-devices-note]'), { timeout: 60000, what: 'the note about the failed read' });
+    const [from, before] = [performance.now(), count(d)];
     for (let i = 0; i < 8; i++) await d.settle(60);
-    assert.ok(count(d) <= 2, `bounded tries (${count(d)} in half a second at a 10 ms poll)`);
+    const took = performance.now() - from;
+    // At least four seconds lie between two tries (src/v2/data/poll.ts), however long this half second took.
+    const more = count(d) - before;
+    assert.ok(more <= Math.floor(took / 4000) + 1, `bounded tries (${more} more in ${Math.round(took)} ms at a 10 ms poll)`);
     assert.match(d.q('[data-devices-note]').textContent, /Could not read the devices right now\./);
-    assert.equal(d.q('[data-engine-live] [role="alert"]'), null, 'not an alert');
-    assert.equal(d.q('[data-device-card]'), null);
+    none(d.q('[data-engine-live] [role="alert"]'), 'not an alert');
+    none(d.q('[data-device-card]'));
     assert.ok(d.q('[data-machine="local"]'));
   });
 });
@@ -242,6 +253,7 @@ test('a 403 stops the read for good', async () => {
   const st = world({ devices: json({ error: 'no' }, 403) });
   await withDom(server, { role: 'admin', hash: '#/engine/live', handler: st.handler }, async (d) => {
     await live(d, st, { devices: 10 });
+    await d.waitFor(() => count(d) >= 1, { timeout: 60000, what: 'the first read' });
     await d.settle(400);
     assert.equal(count(d), 1);
   });
@@ -251,10 +263,9 @@ test('after good readings a failing read keeps the last ones and says they are s
   const st = world();
   await withDom(server, { role: 'admin', hash: '#/engine/live', handler: st.handler }, async (d) => {
     await live(d, st, { devices: 30 });
-    await d.settle(150);
-    assert.ok(dev(server_(d), 'igpu0'));
+    await d.waitFor(() => server_(d) && dev(server_(d), 'igpu0'), { timeout: 60000, what: 'the first readings' });
     st.devices = json({ error: 'boom' }, 500);
-    await d.settle(200);
+    await d.waitFor(() => d.q('[data-devices-note]'), { timeout: 60000, what: 'the note about the failed read' });
     assert.ok(dev(server_(d), 'igpu0'), 'the last readings stay');
     assert.match(d.q('[data-devices-note]').textContent, /Showing the last device readings/);
   });
@@ -263,9 +274,10 @@ test('after good readings a failing read keeps the last ones and says they are s
 test('a garbled answer (not the devices shape) draws nothing and does not break the page', async () => {
   const st = world({ devices: { hello: 'world' } });
   await withDom(server, { role: 'admin', hash: '#/engine/live', handler: st.handler }, async (d) => {
-    await page(d);
-    assert.equal(d.q('[data-device-card]'), null);
-    assert.equal(d.q('[data-devices]'), null);
+    await page(d, { card: false });
+    await d.waitFor(() => count(d) >= 1 && d.q('[data-machine="local"]'), { timeout: 60000, what: 'the read and the machine cards' });
+    none(d.q('[data-device-card]'));
+    none(d.q('[data-devices]'));
     assert.ok(d.q('[data-machine="local"]'));
   });
 });
@@ -275,8 +287,8 @@ test('a garbled answer (not the devices shape) draws nothing and does not break 
 test('switch off: Live is not there and not one request goes to the devices route', async () => {
   const st = world({ flag: false });
   await withDom(server, { role: 'admin', hash: '#/engine/live', handler: st.handler }, async (d) => {
-    await page(d);
-    assert.equal(d.q('[data-engine-live]'), null);
+    await page(d, { card: false });
+    none(d.q('[data-engine-live]'));
     assert.equal(count(d), 0);
   });
 });
@@ -290,8 +302,7 @@ test('polling asks again while the tab is visible, stops while it is hidden, and
   const st = world();
   await withDom(server, { role: 'admin', hash: '#/engine/live', handler: st.handler }, async (d) => {
     await live(d, st, { devices: 30 });
-    await d.settle(250);
-    assert.ok(count(d) >= 4, `polled while visible (${count(d)})`);
+    await d.waitFor(() => count(d) >= 4, { timeout: 60000, what: 'four reads while the tab is visible' });
     Object.defineProperty(d.w.document, 'visibilityState', { value: 'hidden', configurable: true });
     d.w.document.dispatchEvent(new d.w.Event('visibilitychange'));
     await d.settle(60);
@@ -300,8 +311,7 @@ test('polling asks again while the tab is visible, stops while it is hidden, and
     assert.ok(count(d) - atHide <= 1, `no polling while hidden (${count(d) - atHide} more)`);
     Object.defineProperty(d.w.document, 'visibilityState', { value: 'visible', configurable: true });
     d.w.document.dispatchEvent(new d.w.Event('visibilitychange'));
-    await d.settle(150);
-    assert.ok(count(d) > atHide + 1, 'coming back reads straight away and carries on');
+    await d.waitFor(() => count(d) > atHide + 1, { timeout: 60000, what: 'coming back to read straight away and carry on' });
   });
 });
 
@@ -309,8 +319,7 @@ test('closing the section stops the polling and leaves no late update behind', a
   const st = world();
   await withDom(server, { role: 'admin', hash: '#/engine/live', handler: st.handler }, async (d) => {
     await live(d, st, { devices: 30 });
-    await d.settle(150);
-    assert.ok(count(d) >= 2);
+    await d.waitFor(() => count(d) >= 2, { timeout: 60000, what: 'two reads' });
     const errors = [];
     const spy = console.error;
     console.error = (...a) => { errors.push(a.join(' ')); };
@@ -331,16 +340,15 @@ test('the readings add no live region, and the one that speaks the engine state 
   const st = world();
   await withDom(server, { role: 'admin', hash: '#/engine/live', handler: st.handler }, async (d) => {
     await live(d, st, { devices: 30 });
-    await d.settle(200);
+    await d.waitFor(() => server_(d) && dev(server_(d), 'igpu0'), { timeout: 60000, what: 'the first readings' });
     const region = d.q('[data-engine-live]');
     assert.equal(region.querySelectorAll('[aria-live]').length, 1, 'the one W1 region and none for devices');
-    assert.equal(server_(d).querySelector('[aria-live], [role="status"], [role="alert"]'), null);
+    none(server_(d).querySelector('[aria-live], [role="status"], [role="alert"]'));
     const before = region.querySelector('[aria-live]').textContent;
     st.devices = FULL();
     st.devices.machines[0].devices[0].utilPct = 91;
     st.devices.machines[0].devices[0].tempC = 71;
-    await d.settle(200);
-    assert.equal(readout(dev(server_(d), 'igpu0'), 'util'), '91%', 'the screen follows the new reading');
+    await d.waitFor(() => readout(dev(server_(d), 'igpu0'), 'util') === '91%', { timeout: 60000, what: 'the screen to follow the new reading' });
     assert.equal(region.querySelector('[aria-live]').textContent, before, 'but nothing is announced for it');
   });
 });
@@ -443,16 +451,20 @@ test('R2: memory used larger than the total says the figures disagree, with the 
 
 // ---------- R3 of the review of #202: how old the readings are, and a plain mark when they are frozen ----------
 
+/** A clock that stands still for one test (only `Date`; timers run on). The checks below are about seconds: on a busy machine a "29 s old" reading was 30 s old
+ * by the time it was drawn (noevia#4462). */
+const stopClock = (t) => { t.mock.timers.enable({ apis: ['Date'], now: Date.now() }); };
 const ageText = (d) => d.q('[data-devices-age]')?.textContent;
 const fillOf = (d) => d.q('[data-device-card="server"] [role="meter"]');
 
-test('R3: a fresh reading says how old it is ("Updated 12 s ago") and is not marked stale', async () => {
+test('R3: a fresh reading says how old it is ("Updated 12 s ago") and is not marked stale', async (t) => {
+  stopClock(t);
   const reading = FULL(); reading.measuredAt = ago(12);
   const st = world({ devices: reading });
   await withDom(server, { role: 'admin', hash: '#/engine/live', handler: st.handler }, async (d) => {
     await page(d);
-    assert.match(ageText(d), /^Updated 1[2-5] s ago$/);
-    assert.equal(d.q('[data-devices-stale]'), null, 'no stale note');
+    assert.match(ageText(d), /^Updated 12 s ago$/);
+    none(d.q('[data-devices-stale]'), 'no stale note');
     assert.equal(fillOf(d).hasAttribute('data-stale'), false, 'the bars are drawn as usual');
     assert.ok(fillOf(d).firstElementChild.className.includes('h-full'), 'a full-height fill');
     assert.equal(d.q('[data-device-card="server"] [data-devices]').hasAttribute('data-stale'), false);
@@ -460,12 +472,13 @@ test('R3: a fresh reading says how old it is ("Updated 12 s ago") and is not mar
   });
 });
 
-test('R3: a reading older than 30 s (frozen on the server) is marked "Stale reading" and its bars are muted, with the numbers still there', async () => {
+test('R3: a reading older than 30 s (frozen on the server) is marked "Stale reading" and its bars are muted, with the numbers still there', async (t) => {
+  stopClock(t);
   const reading = FULL(); reading.measuredAt = ago(45);
   const st = world({ devices: reading });
   await withDom(server, { role: 'admin', hash: '#/engine/live', handler: st.handler }, async (d) => {
     await page(d);
-    assert.match(ageText(d), /^Updated 4[5-9] s ago$/);
+    assert.match(ageText(d), /^Updated 45 s ago$/);
     assert.match(d.q('[data-devices-stale]').textContent, /^Stale reading/);
     const meter = fillOf(d);
     assert.equal(meter.getAttribute('data-stale'), 'true', 'the bar is drawn muted');
@@ -476,7 +489,8 @@ test('R3: a reading older than 30 s (frozen on the server) is marked "Stale read
   });
 });
 
-test('R3: a minutes-old reading says minutes; exactly at the limit is still live', async () => {
+test('R3: a minutes-old reading says minutes; exactly at the limit is still live', async (t) => {
+  stopClock(t);
   const reading = FULL(); reading.measuredAt = ago(150);
   const st = world({ devices: reading });
   await withDom(server, { role: 'admin', hash: '#/engine/live', handler: st.handler }, async (d) => {
@@ -488,7 +502,7 @@ test('R3: a minutes-old reading says minutes; exactly at the limit is still live
   const st2 = world({ devices: edge });
   await withDom(server, { role: 'admin', hash: '#/engine/live', handler: st2.handler }, async (d) => {
     await page(d);
-    assert.equal(d.q('[data-devices-stale]'), null, '29 s is not stale');
+    none(d.q('[data-devices-stale]'), '29 s is not stale');
   });
 });
 
@@ -499,23 +513,25 @@ test('R3: no measuredAt, or one that cannot be read, shows nothing about age and
     await withDom(server, { role: 'admin', hash: '#/engine/live', handler: st.handler }, async (d) => {
       await page(d);
       assert.ok(dev(server_(d), 'igpu0'), `readings still drawn (${String(bad)})`);
-      assert.equal(d.q('[data-devices-age]'), null, `no age for ${String(bad)}`);
-      assert.equal(d.q('[data-devices-stale]'), null, `no stale mark for ${String(bad)}`);
+      none(d.q('[data-devices-age]'), `no age for ${String(bad)}`);
+      none(d.q('[data-devices-stale]'), `no stale mark for ${String(bad)}`);
       assert.equal(fillOf(d).hasAttribute('data-stale'), false);
     });
   }
 });
 
-test('R3: the age moves on by itself and crosses into stale without a new poll', async () => {
+test('R3: the age moves on by itself and crosses into stale without a new poll', async (t) => {
+  stopClock(t);
   // #387: the age ticks every `age` ms and each tick re-renders the whole section. At 40 ms a loaded machine never finished one render before the next tick, so React's act()
   // queue never drained (a livelock that grew to GBs). 250 ms leaves time for a render and still crosses the 30 s line well inside the wait below; the assertions are unchanged.
   const reading = FULL(); reading.measuredAt = ago(29.6);
   const st = world({ devices: reading });
   await withDom(server, { role: 'admin', hash: '#/engine/live', handler: st.handler }, async (d) => {
     await live(d, st, { devices: 600_000, age: 250 });
-    await d.settle(20);
+    for (let i = 0; i < 1000 && !(server_(d) && dev(server_(d), 'igpu0')); i++) await d.settle(20);
     assert.ok(dev(server_(d), 'igpu0'));
-    assert.equal(d.q('[data-devices-stale]'), null, 'live at first');
+    none(d.q('[data-devices-stale]'), 'live at first');
+    t.mock.timers.tick(1000);
     await d.waitFor(() => d.q('[data-devices-stale]'), { timeout: 8000, what: 'the age to cross into stale' });
     assert.ok(d.q('[data-devices-stale]'), 'stale a moment later, with the server asked only once');
     assert.equal(count(d), 1);
@@ -532,7 +548,7 @@ test('R4: an admin whose machines list failed still gets the "This server" card,
   st.handler = (rel, ...rest) => (rel.split('?')[0] === '/api/models/machines' ? st.machines : base(rel, ...rest));
   await withDom(server, { role: 'admin', hash: '#/engine/live', handler: st.handler }, async (d) => {
     await live(d, st, { devices: 600_000 });
-    await d.settle(300);
+    await d.waitFor(() => server_(d) && dev(server_(d), 'igpu0') && (d.q('[data-machines-note]')?.textContent === 'Machines list unavailable'), { timeout: 60000, what: 'the server card and the note' });
     const card = server_(d);
     assert.ok(card, 'the server card is there');
     assert.ok(dev(card, 'igpu0'), 'with its readings');
@@ -550,7 +566,7 @@ test('R4: while the machines list is still loading, the "This server" card is al
   st.handler = (rel, ...rest) => (rel.split('?')[0] === '/api/models/machines' ? new Promise(() => {}) : base(rel, ...rest));
   await withDom(server, { role: 'admin', hash: '#/engine/live', handler: st.handler }, async (d) => {
     await live(d, st, { devices: 600_000 });
-    await d.settle(300);
+    await d.waitFor(() => server_(d) && dev(server_(d), 'igpu0') && (d.q('[data-machines-note]')), { timeout: 60000, what: 'the server card and the note' });
     assert.ok(dev(server_(d), 'igpu0'), 'the server card is not held back by the slow list');
     assert.match(d.q('[data-machines-note]').textContent, /^Reading machines…$/);
     assert.equal(d.qa('[data-machine]').length, 0);
@@ -563,8 +579,8 @@ test('R4: when the devices route has nothing (404) and the machines list failed,
   st.handler = (rel, ...rest) => (rel.split('?')[0] === '/api/models/machines' ? json({ error: 'boom' }, 500) : base(rel, ...rest));
   await withDom(server, { role: 'admin', hash: '#/engine/live', handler: st.handler }, async (d) => {
     await live(d, st, { devices: 600_000 });
-    await d.settle(300);
-    assert.equal(server_(d), null);
+    await d.waitFor(() => count(d) >= 1 && /unavailable/.test(d.q('[data-machines-note]')?.textContent || ''), { timeout: 60000, what: 'the note' });
+    none(server_(d));
     assert.match(d.q('[data-machines-note]').textContent, /Machines list unavailable/);
   });
 });
@@ -577,13 +593,13 @@ test('R4: once the slow machines list arrives the note goes and the machine card
   st.handler = (rel, ...rest) => (rel.split('?')[0] === '/api/models/machines' ? gate.then(() => st.machines) : base(rel, ...rest));
   await withDom(server, { role: 'admin', hash: '#/engine/live', handler: st.handler }, async (d) => {
     await live(d, st, { devices: 600_000 });
-    await d.settle(250);
+    await d.waitFor(() => server_(d) && dev(server_(d), 'igpu0') && (d.q('[data-machines-note]')), { timeout: 60000, what: 'the server card and the note' });
     assert.match(d.q('[data-machines-note]').textContent, /Reading machines/);
     const card = server_(d);
     assert.ok(card);
     release();
-    await d.settle(250);
-    assert.equal(d.q('[data-machines-note]'), null, 'the note is gone');
+    await d.waitFor(() => !d.q('[data-machines-note]') && d.q('[data-machine="m2"]'), { timeout: 60000, what: 'the machine cards' });
+    none(d.q('[data-machines-note]'), 'the note is gone');
     assert.ok(d.q('[data-machine="local"]') && d.q('[data-machine="m2"]'), 'the machine cards are in');
     assert.equal(d.qa('[data-device-card="server"]').length, 1, 'one server card, not two');
   });
@@ -600,6 +616,7 @@ test('a 404 from the devices endpoint is asked once and memory stays bounded whi
   const before = process.memoryUsage().heapUsed;
   await withDom(server, { role: 'admin', hash: '#/engine/live', handler: (rel, m, b, r) => (rel.split('?')[0] === '/api/engine/devices' ? undefined : st.handler(rel, m, b, r)) }, async (d) => {
     await live(d, st, { devices: 20 });
+    await d.waitFor(() => count(d) >= 1, { timeout: 60000, what: 'the first read' });
     await d.settle(600);
     assert.equal(count(d), 1, 'a 404 is not asked again');
     assert.ok(d.requests.length < 200, `requests stay bounded (${d.requests.length})`);

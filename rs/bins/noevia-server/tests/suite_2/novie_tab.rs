@@ -703,6 +703,7 @@ async fn for_everybody_else_the_address_does_not_exist() {
             ("POST", "/unlock"),
             ("POST", "/send"),
             ("POST", "/stop"),
+            ("POST", "/seen"),
             ("POST", "/approval"),
         ] {
             if method == "GET" && !reads {
@@ -820,9 +821,11 @@ async fn a_field_or_a_route_of_the_wider_api_is_refused_before_the_door() {
     );
     let send = json!({"message_id": UUID, "text": "Hello"});
     let begin = json!({"step": "begin"});
+    let seen = json!({"mark": "1798452727123", "chat": "t_1"});
     for (route, good) in [
         ("/send", &send),
         ("/stop", &stop),
+        ("/seen", &seen),
         ("/approval", &deny),
         ("/unlock", &begin),
     ] {
@@ -1470,6 +1473,128 @@ async fn a_line_that_breaks_goes_quiet_or_says_too_much() {
     assert_eq!(code(&him.get("/status").await), (503, "lost".into()));
 }
 
+/// What she is up to elsewhere, and what of it he may see. Locked, and with an older door, nothing.
+#[tokio::test]
+async fn her_status_says_what_she_is_doing_elsewhere() {
+    let (_data, door, him) = tab().await;
+    assert_eq!(him.get("/status").await.json()["doing"], Value::Null);
+    door.set(json!({"doing": {"kind": "elsewhere", "words": "Fixing the search", "done": null, "of": null, "since": 7, "step": "browsing", "where": "t3", "thread": "Search in Noevia"}}));
+    assert_eq!(
+        him.get("/status").await.json()["doing"],
+        json!({"kind": "elsewhere", "words": "Fixing the search", "done": null, "of": null, "since": 7, "step": "browsing", "where": "t3", "thread": "Search in Noevia"})
+    );
+    // The door of today has five fields.
+    door.set(
+        json!({"doing": {"kind": "own", "words": null, "done": null, "of": null, "since": 7}}),
+    );
+    assert_eq!(
+        him.get("/status").await.json()["doing"],
+        json!({"kind": "own", "words": null, "done": null, "of": null, "since": 7, "step": null, "where": null, "thread": null})
+    );
+    // A door that says more than belongs to something of her own: no place and no thread go on to his page.
+    door.set(json!({"doing": {"kind": "own", "words": "Drawing", "done": null, "of": null, "since": 7, "step": "drawing", "where": "t3", "thread": "Search in Noevia"}}));
+    assert_eq!(
+        him.get("/status").await.json()["doing"],
+        json!({"kind": "own", "words": "Drawing", "done": null, "of": null, "since": 7, "step": "drawing", "where": null, "thread": null})
+    );
+    assert_eq!(
+        Him::new(him.at).get("/status").await.json(),
+        json!({"unlocked": false})
+    );
+    door.set(json!({"older": true}));
+    assert_eq!(him.get("/status").await.json()["doing"], Value::Null);
+}
+
+/// She writes first: his page hears which one is the newest and whether he has seen it, on all his devices; the words are in the history only.
+#[tokio::test]
+async fn what_she_writes_first_is_in_the_history_and_seen_is_kept_for_all_his_devices() {
+    let (_data, door, him) = tab().await;
+    let status = him.get("/status").await.json();
+    assert_eq!(status["began"], Value::Null);
+    assert!(
+        status.as_object().unwrap().contains_key("began"),
+        "there is none"
+    );
+    assert!(status["chat"].is_string());
+    let answer = him.say("What's my lemon tree called?").await;
+    assert_eq!(names(&answer).last(), Some(&"end"));
+
+    door.set(json!({"begins": ["Bertha has her first bud.", "And a second one."]}));
+    let status = him.get("/status").await.json();
+    let (began, chat) = (status["began"].clone(), status["chat"].clone());
+    let fields: BTreeSet<&String> = began.as_object().unwrap().keys().collect();
+    assert_eq!(fields.len(), 4, "{began}");
+    assert_eq!(began["seen"], json!(false));
+    assert!(
+        !status.to_string().contains("bud"),
+        "the words are not in the status"
+    );
+    let history = him.get("/history").await.json();
+    let hers: Vec<&Value> = history["messages"].as_array().unwrap().iter().collect();
+    let marked: Vec<bool> = hers.iter().map(|m| m["began"] == json!(true)).collect();
+    assert_eq!(marked, [false, false, true, true]);
+    assert!(
+        hers[1].get("began").is_none(),
+        "an answer has no such field"
+    );
+    assert_eq!(hers[3]["message"], began["message"]);
+
+    // Another device, unlocked by itself: seen there is seen here.
+    let mut other = Him::new(him.at);
+    other.unlock(&door).await;
+    let seen = json!({"mark": began["mark"], "chat": chat});
+    let said = other.post("/seen", seen.clone()).await;
+    assert_eq!(
+        (said.status, said.json()),
+        (200, json!({"mark": began["mark"]}))
+    );
+    assert_eq!(
+        him.get("/status").await.json()["began"]["seen"],
+        json!(true)
+    );
+
+    // Locked, another chat, an odd mark: nothing.
+    let before = door.heard().len();
+    assert_eq!(
+        code(&Him::new(him.at).post("/seen", seen).await),
+        (423, "locked".into())
+    );
+    for odd in [
+        json!({}),
+        json!({"mark": "1"}),
+        json!({"mark": 1798452727123u64}),
+        json!({"mark": "1798452727123", "chat": "a/b"}),
+    ] {
+        assert_eq!(
+            code(&him.post("/seen", odd.clone()).await),
+            (400, "bad_request".into()),
+            "{odd}"
+        );
+    }
+    assert_eq!(door.heard().len(), before, "none of it reached the door");
+    let elsewhere = json!({"mark": began["mark"], "chat": "t_another"});
+    assert_eq!(
+        code(&him.post("/seen", elsewhere).await),
+        (409, "not_found".into())
+    );
+
+    // Nobody can say just now, and a door from before this: the field is not there, which is something else than "none".
+    for less in [
+        json!({"mute": true}),
+        json!({"mute": false, "older": "silent"}),
+    ] {
+        door.set(less.clone());
+        let status = him.get("/status").await.json();
+        assert!(!status.as_object().unwrap().contains_key("began"), "{less}");
+    }
+    let history = him.get("/history").await.json();
+    assert!(!history.to_string().contains("began"));
+    assert_eq!(
+        code(&him.post("/seen", json!({"mark": began["mark"]})).await),
+        (400, "bad_request".into())
+    );
+}
+
 /// Newer than the first version of the door: what she is doing, why an answer failed, asleep in the middle of one. And the
 /// same with a door that says none of it.
 #[tokio::test]
@@ -1519,7 +1644,7 @@ async fn an_older_door_and_a_newer_one_both_work() {
     // What she does is only in the answer itself.
     let status = him.get("/status").await.json();
     let keys: Vec<&String> = status.as_object().unwrap().keys().collect();
-    assert_eq!(keys.len(), 9, "{keys:?}");
+    assert_eq!(keys.len(), 12, "{keys:?}");
 
     door.set(json!({"older": true}));
     let older = him.say("#tool What's my lemon tree called?").await;
@@ -1718,6 +1843,7 @@ async fn nothing_he_or_she_says_is_left_in_the_app() {
             format!("{{\"message_id\":\"{MARKER}\",\"text\":\"{MARKER}\"}}"),
         ),
         ("/stop", format!("{{\"run\":\"{MARKER}\"}}")),
+        ("/seen", format!("{{\"mark\":\"{MARKER}\"}}")),
         ("/unlock", format!("{{\"step\":\"{MARKER}\"}}")),
     ] {
         let said = him.post_text(route, &body).await;

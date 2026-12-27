@@ -37,6 +37,10 @@ pub fn security_headers(h: &mut HeaderMap, api: bool) {
     );
     if api {
         h.insert("x-noevia-api", HeaderValue::from_static("1"));
+        h.insert(
+            "cross-origin-resource-policy",
+            HeaderValue::from_static("same-origin"),
+        );
     }
 }
 
@@ -111,6 +115,16 @@ mod tests {
                 !PERMISSIONS_POLICY.contains("bluetooth"),
                 "bluetooth is not a recognized Permissions-Policy feature"
             );
+            assert_eq!(
+                h.get("cross-origin-resource-policy")
+                    .map(|v| v.as_bytes()),
+                api.then_some(b"same-origin".as_slice())
+            );
+            assert_eq!(
+                h.get(header::X_FRAME_OPTIONS).map(|v| v.as_bytes()),
+                Some(b"DENY".as_slice())
+            );
+            assert!(CSP.contains("frame-ancestors 'none'"));
         }
     }
 

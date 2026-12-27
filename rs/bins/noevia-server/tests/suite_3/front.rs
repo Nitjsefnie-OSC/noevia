@@ -448,10 +448,27 @@ async fn client_abort_reaches_node() {
     assert!(done_rx.recv().await.is_some());
 }
 
+fn seed_origin_db(dist: &Path, origin: &str) {
+    let data = dist.join(".synthetic-ui-data");
+    std::fs::create_dir_all(&data).unwrap();
+    let db =
+        server_store::rusqlite::Connection::open(server_store::db_path(&data)).unwrap();
+    db.execute_batch(include_str!(
+        "../../../../crates/server-store/tests/fixtures/node-schema.sql"
+    ))
+    .unwrap();
+    db.execute(
+        "INSERT INTO settings(key,value) VALUES('public_origin',?1)",
+        [origin],
+    )
+    .unwrap();
+}
+
 #[tokio::test]
 async fn headers_cookies_and_forwarded_for() {
     let (_up, up_addr) = start_upstream().await;
     let dist = dist_dir("headers");
+    seed_origin_db(&dist, "http://front.test");
     for trust in [false, true] {
         let front = start_front(up_addr, &dist, trust).await;
         let (res, _c) = call(
@@ -533,23 +550,30 @@ async fn headers_cookies_and_forwarded_for() {
 async fn a_forwarded_cookie_write_without_origin_or_fetch_site_never_reaches_node() {
     let (up, up_addr) = start_upstream().await;
     let dist = dist_dir("csrf-679");
+    seed_origin_db(&dist, "http://front.test");
     let front = start_front(up_addr, &dist, false).await;
     let session = ("cookie", "cowork_session=s1; cowork_csrf=t1");
     let csrf = ("x-csrf-token", "t1");
     // Node's routes: Settings → model manager, and a browser task's start.
     for path in ["/api/model-manager", "/api/projects/p1/browser"] {
-        for refused in [
-            vec![session, csrf],
-            vec![session, csrf, ("sec-fetch-site", "cross-site")],
-            vec![session, csrf, ("sec-fetch-site", "")],
+        for (refused, expected_error) in [
+            (vec![session, csrf], "invalid CSRF token"),
+            (
+                vec![session, csrf, ("sec-fetch-site", "cross-site")],
+                "origin not allowed",
+            ),
+            (
+                vec![session, csrf, ("sec-fetch-site", "")],
+                "origin not allowed",
+            ),
         ] {
             up.hits.lock().unwrap().clear();
             let (res, _c) = call(front, "POST", path, &refused, b"{}").await;
             assert_eq!(res.status(), 403, "{path} {refused:?}");
             assert!(res.headers().get("x-upstream").is_none());
             assert!(
-                text(res).await.contains("invalid CSRF token"),
-                "{path} {refused:?}"
+                text(res).await.contains(expected_error),
+                "{path} {refused:?}: expected {expected_error:?}"
             );
             assert!(
                 up.hits.lock().unwrap().is_empty(),
@@ -579,6 +603,36 @@ async fn a_forwarded_cookie_write_without_origin_or_fetch_site_never_reaches_nod
         up.hits.lock().unwrap().clear();
         let (res, _c) = call(front, "GET", "/api/model-manager", &[session], b"").await;
         assert!(res.headers().get("x-upstream").is_some());
+    }
+}
+
+/// With an Origin header sent while the auth store is unreadable (no cowork.db), the origin gate
+/// fails closed with 503 before contacting Node.
+#[tokio::test]
+async fn origin_with_unreadable_store_fails_closed_with_503_before_node() {
+    let (up, up_addr) = start_upstream().await;
+    let dist = dist_dir("origin-no-db");
+    let front = start_front(up_addr, &dist, false).await;
+    for (method, path) in [
+        ("GET", "/api/model-manager"),
+        ("POST", "/api/projects/p1/browser"),
+    ] {
+        up.hits.lock().unwrap().clear();
+        let (res, _c) = call(
+            front,
+            method,
+            path,
+            &[("origin", "http://front.test")],
+            b"{}",
+        )
+        .await;
+        assert_eq!(res.status(), 503, "{method} {path}");
+        assert!(res.headers().get("x-upstream").is_none());
+        assert!(
+            up.hits.lock().unwrap().is_empty(),
+            "{method} {path}: Node was contacted: {:?}",
+            up.hits.lock().unwrap()
+        );
     }
 }
 

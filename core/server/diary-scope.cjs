@@ -81,31 +81,37 @@ function markDiaryTouched(dir, chatKey) {
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   fs.writeFileSync(file, '', { mode: 0o600 });
 }
-function diaryMarked(dir, chatKey) {
-  try { fs.statSync(markFile(dir, chatKey)); return true; } catch (e) {
-    if (e.code === 'ENOENT') return false;
+/** 'yes', 'no', or 'unknown' when the mark cannot be read. */
+function markUse(dir, chatKey) {
+  try { fs.statSync(markFile(dir, chatKey)); return 'yes'; } catch (e) {
+    if (e.code === 'ENOENT') return 'no';
     // Unreadable counts as marked (the chat stays closed to remote tools); the code only, never a path or any content.
     console.warn(`[diary] the chat's Diary mark cannot be read (${e.code || 'error'}); remote tools are refused in it`);
-    return true;
+    return 'unknown';
   }
 }
+const diaryMarked = (dir, chatKey) => markUse(dir, chatKey) !== 'no';
 
 /** The key a Diary tool's mark is written under, and read from: the chat's id, else its space, else none (the
  *  executor's own `chatKey`). A turn with neither shares one mark with every other such turn. */
 const markKey = ({ chatId, spaceId } = {}) => chatId || spaceId || '-';
 
 /** Whether this chat has used the Diary: the request's history, the chat's mark, or its stored transcript with its archive. The
- *  web client replays a Diary reply as plain assistant text, so the history alone does not show it. A mark or
- *  transcript that cannot be read counts as yes. */
-async function diaryTouched({ workspace, chatId, spaceId, history }) {
-  if (diaryToolIn(history)) return true;
-  if (!workspace?.dir || diaryMarked(workspace.dir, markKey({ chatId, spaceId }))) return true;
-  if (!chatId) return false;
+ *  web client replays a Diary reply as plain assistant text, so the history alone does not show it. 'yes', 'no', or
+ *  'unknown' when a mark or transcript cannot be read: the caller must not go on then either, only the reason it gives differs. */
+async function diaryUse({ workspace, chatId, spaceId, history }) {
+  if (diaryToolIn(history)) return 'yes';
+  if (!workspace?.dir) return 'unknown';
+  const marked = markUse(workspace.dir, markKey({ chatId, spaceId }));
+  if (marked !== 'no' || !chatId) return marked;
   // What was moved out of a long chat's transcript counts too: a Diary call from before there were marks may stand only there.
-  if (require('./chat-lists.cjs').safeChatId(chatId) && await everUsedDiary(workspace.dir, chatId)) return true;
-  if (typeof workspace?.transcripts?.read !== 'function') return false;
-  try { return diaryToolIn((await workspace.transcripts.read(String(chatId))).history); } catch { return true; }
+  const onDisk = require('./chat-lists.cjs').safeChatId(chatId) ? await everDiaryUse(workspace.dir, chatId) : 'no';
+  if (onDisk !== 'no' || typeof workspace?.transcripts?.read !== 'function') return onDisk;
+  try { return diaryToolIn((await workspace.transcripts.read(String(chatId))).history) ? 'yes' : 'no'; } catch { return 'unknown'; }
 }
+
+/** [diaryUse] as yes or no: what cannot be read counts as yes. */
+const diaryTouched = async (turn) => (await diaryUse(turn)) !== 'no';
 
 // Reading a chat's two files (noevia#4688). A long chat's hold many megabytes, and everybody waits while they are read
 // on the main thread, so only small ones are read there; the others are read in a worker, one chat at a time.
@@ -214,18 +220,24 @@ function inTurn(files) {
 
 /** Whether this chat ever used the Diary, from what is on disk: its mark, its stored transcript, or the archive its oldest
  *  entries move to. A call found there sets the mark, so it still counts once it is cut from the history. The Rust front's
- *  `chat_graph::used_diary` answers the same. Anything that cannot be read is yes. */
-async function everUsedDiary(dir, chatId) {
+ *  `chat_graph::used_diary_in` answers the same. 'yes', 'no', or 'unknown' when something cannot be read. */
+async function everDiaryUse(dir, chatId) {
   const safe = require('./chat-lists.cjs').safeChatId(chatId);
-  if (!dir || !safe || isDiarySpace(chatId) || isDiaryChatId(chatId) || diaryMarked(dir, chatId)) return true;
+  if (isDiarySpace(chatId) || isDiaryChatId(chatId)) return 'yes';
+  if (!dir || !safe) return 'unknown';
+  const marked = markUse(dir, chatId);
+  if (marked !== 'no') return marked;
   const file = (name) => path.resolve(dir, name);
   try {
     const used = await inTurn({ transcript: file(`history-${safe}.json`), archive: file(`history-${safe}.archive.jsonl`) });
-    if (used) markDiaryTouched(dir, chatId);
+    if (used) { try { markDiaryTouched(dir, chatId); } catch { /* still a yes */ } return 'yes'; }
     // A Diary tool may have run in this chat meanwhile.
-    return used || diaryMarked(dir, chatId);
-  } catch { return true; }
+    return markUse(dir, chatId);
+  } catch { return 'unknown'; }
 }
+
+/** [everDiaryUse] as yes or no: what cannot be read counts as yes. */
+const everUsedDiary = async (dir, chatId) => (await everDiaryUse(dir, chatId)) !== 'no';
 
 /** A tool call that sends what it is given off this server: an MCP server that is not noevia's own (`internal`) or the
  *  owner's Nextcloud (`nextcloud`, where the Diary itself lives). That takes the web search and crawl boxes, the
@@ -236,8 +248,10 @@ function remoteServer(server) {
 
 /** The fixed answer to a remote tool call in a chat that has used the Diary. It names nothing the call held. */
 const REMOTE_TOOL_TEXT = 'ERROR: This chat has used your Diary, so a tool that sends its request off this server was not run. Nothing was sent. Use a source on this server, or start a new chat.';
+/** The same where it could not be told whether the chat has: held back all the same. */
+const REMOTE_TOOL_UNCHECKED_TEXT = 'ERROR: This chat could not be checked just now, so a tool that sends its request off this server was not run. Nothing was sent. Use a source on this server, or start a new chat.';
 
-module.exports = { remoteServer, REMOTE_TOOL_TEXT, normaliseDiaryId, isDiarySpace, isDiaryChatId, isDiaryScope, isDiaryTool, diaryToolIn, markDiaryTouched, diaryMarked, diaryTouched, everUsedDiary, markKey };
+module.exports = { remoteServer, REMOTE_TOOL_TEXT, REMOTE_TOOL_UNCHECKED_TEXT, normaliseDiaryId, isDiarySpace, isDiaryChatId, isDiaryScope, isDiaryTool, diaryToolIn, markDiaryTouched, diaryMarked, diaryUse, diaryTouched, everUsedDiary, markKey };
 
 if (!isMainThread && workerData?.noeviaDiaryFiles) {
   // The answer and nothing else: an error's text could quote the chat.

@@ -889,12 +889,8 @@ async fn tokenless_502_and_front_only_defer_do_not_consume_chat_allowance() {
 /// settle time succeeds at once (no 503 "Approval revocation pending").
 #[tokio::test(flavor = "multi_thread")]
 async fn nodeoff_project_chat_turn_and_first_chat_delete_succeed_with_node_stopped() {
-    let dead = {
-        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let a = l.local_addr().unwrap();
-        drop(l);
-        format!("http://{a}")
-    };
+    // No other test can start to listen there (a port given back to the system could be handed on).
+    let dead = test_ports::closed_base();
     let f = spawn_front(
         true,
         &[
@@ -961,20 +957,34 @@ async fn nodeoff_project_chat_turn_and_first_chat_delete_succeed_with_node_stopp
         "expected done frame: {body}"
     );
 
-    // Past the settle time of the eagerly started sampler (boot + SETTLE): the first delete is proven.
-    tokio::time::sleep(
-        noevia_server::node_presence::SETTLE + std::time::Duration::from_millis(500),
-    )
-    .await;
-    let (status, head, body) = send_json(
-        f.addr,
-        "DELETE",
-        &format!("/api/projects/{pid}/chats/{chat}"),
-        Some(&f.jar),
-        Some(&f.csrf),
-        "",
-    )
-    .await;
+    // The sampler started at boot has to have proven Node's absence; a busy machine takes longer than the
+    // settle time for it. Only asked here, never started: without the eager start this never comes true.
+    let presence = &f.app.config.node_presence;
+    let started = std::time::Instant::now();
+    let (mut status, mut head, mut body);
+    loop {
+        while presence.absence_unproven() {
+            assert!(
+                started.elapsed() < std::time::Duration::from_secs(60),
+                "the sampler never proved that Node is gone"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        (status, head, body) = send_json(
+            f.addr,
+            "DELETE",
+            &format!("/api/projects/{pid}/chats/{chat}"),
+            Some(&f.jar),
+            Some(&f.csrf),
+            "",
+        )
+        .await;
+        // Pending is right only if the proof itself lapsed (a sampler that got no processor time starts
+        // over, and needs the whole settle time again, so this look cannot miss it).
+        if status != 503 || !presence.absence_unproven() {
+            break;
+        }
+    }
     assert_eq!(
         status, 200,
         "first chat delete with Node stopped must not be pending: {head}\n{body}"
@@ -1281,6 +1291,28 @@ async fn a_card_never_stays_claimed_when_the_client_leaves_right_after_answering
         asked_with.iter().all(|id| claims.contains(id)) && !claims.contains("Coffee"),
         "{claims}"
     );
+}
+
+/// One rule for where a card is offered, on a turn prepared here too.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_card_is_offered_by_one_rule() {
+    let mut switches = CARD_SWITCHES.to_vec();
+    switches.push(("NOEVIA_FEATURE_GENERATIVE_UI", Some("true")));
+    let f = spawn_front(true, &switches).await;
+    for (chat, card) in [
+        ("qa-chat-1", true),
+        ("diary-qa", false),
+        ("Diary_qa", false),
+    ] {
+        let (status, body) = post(
+            &f,
+            "/api/chat",
+            &serde_json::json!({"chatId": chat, "message": CARD_ASK, "history": []}),
+        )
+        .await;
+        assert_eq!(status, 200, "{chat}: {body}");
+        assert_eq!(last_request(&f).1, card, "{chat}");
+    }
 }
 
 /// Off (the default): the tool is not offered, and an answer is only the person's line.

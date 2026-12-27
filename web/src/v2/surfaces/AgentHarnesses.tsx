@@ -29,6 +29,7 @@ import {
 export function harnessReasonText(reason: string | null): string {
   switch (reason) {
     case 'cannot_pin': return tNow('agents.harness.reason.cannotPin');
+    // The server only knows which one it runs for Code, not what else is on it: this one may well be there, and answer in chats.
     case 'not_installed': return tNow('agents.harness.reason.notInstalled');
     case 'disabled': return tNow('agents.harness.reason.disabled');
     default: return tNow('agents.harness.reason.unknown');

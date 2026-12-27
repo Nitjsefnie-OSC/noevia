@@ -5,6 +5,7 @@ export const DE_DE: Catalogue = {
 
   // --- account/projects/diary i18n (issue #285) ---
   'account.changedElsewhere': "Das Konto wurde in einem anderen Tab gewechselt. Seite wird neu geladen.",
+  'api.reloadForCsrf': "Bitte lade die Seite neu, um fortzufahren.",
   'account.signingInElsewhere': "In einem anderen Tab läuft gerade eine Anmeldung. Bitte gleich noch einmal versuchen.",
   'projects.modeCodeTask': "Aufgabe",
   'projects.view.saved': "Gespeichert",
@@ -53,6 +54,8 @@ export const DE_DE: Catalogue = {
   'chat.failure.engineSwitchStuck': "Die lokale Modell-Engine gibt das vorherige Modell noch frei. Versuche es gleich noch einmal.",
   'chat.failure.engineUnavailable': "Die lokale Modell-Engine antwortet nicht. Versuche es gleich noch einmal.",
   'chat.failure.engineBusy': "Die lokale Modell-Engine ist ausgelastet. Versuche es gleich noch einmal.",
+  'chat.failure.signInLimit': "{name} hat das Nutzungslimit deines Tarifs erreicht. Versuche es später noch einmal.",
+  'chat.failure.signInTurnedDown': "{name} hat diese Nachricht vorerst abgelehnt. Das kann am Limit deines Tarifs liegen. Versuche es später noch einmal oder wähle ein anderes Modell.",
   'chat.failure.modelDeferred': "Die Modellwahl dieses Chats kann gerade nicht verwendet werden. Wechsle zurück zu Auto und versuche es erneut.",
   'chat.failure.modelInvalid': "Diese Modellwahl ist nicht gültig. Wechsle zurück zu Auto und versuche es erneut.",
   'chat.failure.modelRefused': "Dieses Modell kann hier nicht antworten. Wechsle zurück zu Auto oder wähle ein anderes Modell.",

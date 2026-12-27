@@ -201,3 +201,39 @@ async fn stops_cross_origin_redirect_when_lane_token_is_set() {
         "cross-origin redirect must never be followed with a lane token"
     );
 }
+
+/// In a person's lane only a search goes as theirs; the index's own vectors stay in the background.
+#[tokio::test(flavor = "multi_thread")]
+async fn only_a_search_embeds_in_the_persons_lane() {
+    for (class, query, document) in [
+        ("user", "user", "background"),
+        ("agent", "agent", "agent"),
+        ("background", "background", "background"),
+    ] {
+        let (url, hits) = spawn_capture(None).await;
+        let target = diary_retrieval::Target::new(None, "e", "nomic-v1");
+        let engine = Config {
+            base_url: url,
+            gate_lane_token: Some(Zeroizing::new("synthetic-tok-01".into())),
+            gate_class: class.into(),
+            max_retries: 1,
+            ..Config::default()
+        };
+        let handle = tokio::runtime::Handle::current();
+        tokio::task::spawn_blocking(move || {
+            let e = diary_answer::embedder::HttpEmbedder::fixed(engine, target.clone(), handle);
+            for kind in ["query", "document", "query"] {
+                e.embed_kind(&target, &["made up".into()], kind).unwrap();
+            }
+        })
+        .await
+        .unwrap();
+        let got: Vec<_> = hits
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(_, h)| hdr(h, "x-noevia-class").unwrap().to_owned())
+            .collect();
+        assert_eq!(got, [query, document, query], "{class}");
+    }
+}

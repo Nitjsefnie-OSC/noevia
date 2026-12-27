@@ -13,16 +13,15 @@
 use crate::config::Config;
 use cli_runner_proto::Cli;
 use rustix::fd::OwnedFd;
+use std::collections::HashSet;
 use std::ffi::OsString;
+use std::future::Future;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 pub const EXEC_ARG: &str = "__exec";
-
-/// The service agy asks for models and answers. Left to itself the pinned agy goes to `daily-cloudcode-pa.googleapis.com`,
-/// which its grant (egress.rs) does not name; then it has no model and every turn fails. This is agy's own setting for it.
-const AGY_SERVICE: &str = "https://cloudcode-pa.googleapis.com";
 
 /// The environment a CLI runs with: nothing inherited.
 pub fn child_env(cfg: &Config, cli: Cli, home: &Path, tty: bool) -> Vec<(String, String)> {
@@ -73,7 +72,6 @@ pub fn child_env(cfg: &Config, cli: Cli, home: &Path, tty: bool) -> Vec<(String,
                 // agy keeps a separate sign-in per profile only when it believes it runs over SSH.
                 ("SSH_CONNECTION", "127.0.0.1 0 127.0.0.1 0"),
                 ("PYTHONUNBUFFERED", "1"),
-                ("CLOUD_CODE_URL", AGY_SERVICE),
             ] {
                 env.push((k.to_owned(), v.to_owned()));
             }
@@ -280,6 +278,75 @@ pub fn on_pty(cmd: &mut Command, slave: OwnedFd) -> std::io::Result<()> {
     Ok(())
 }
 
+/// The CLIs of turns and short runs that run now, each the leader of its process group, so that none outlives the runner.
+#[derive(Default)]
+pub struct Running(Mutex<Groups>);
+
+#[derive(Default)]
+struct Groups {
+    pids: HashSet<u32>,
+    ended: bool,
+}
+
+/// One of [`Running`], until dropped.
+pub struct Entry<'a>(&'a Running, Option<u32>);
+
+impl Running {
+    /// Starts `command`, unless the runner is ending. Under the lock, so [`Running::end`] misses none.
+    pub fn spawn(&self, command: Command) -> std::io::Result<(tokio::process::Child, Entry<'_>)> {
+        let mut groups = self.groups();
+        if groups.ended {
+            return Err(std::io::Error::other("the runner is ending"));
+        }
+        let child = tokio::process::Command::from(command)
+            .kill_on_drop(true)
+            .spawn()?;
+        groups.pids.extend(child.id());
+        let entry = Entry(self, child.id());
+        Ok((child, entry))
+    }
+
+    /// Kills them all; from here on none starts.
+    pub fn end(&self) {
+        let mut groups = self.groups();
+        groups.ended = true;
+        for pid in groups.pids.drain() {
+            kill_group(pid);
+        }
+    }
+
+    fn groups(&self) -> MutexGuard<'_, Groups> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl Entry<'_> {
+    /// Waits for the CLI to end. It is reaped and struck off under one lock, so [`Running::end`] never signals a number
+    /// that may be another process's by then.
+    pub async fn reap(&mut self, child: &mut tokio::process::Child) -> std::io::Result<ExitStatus> {
+        let mut waiting = std::pin::pin!(child.wait());
+        let ended = std::future::poll_fn(|cx| {
+            let mut groups = self.0.groups();
+            let ended = waiting.as_mut().poll(cx);
+            if ended.is_ready() {
+                if let Some(pid) = self.1.take() {
+                    groups.pids.remove(&pid);
+                }
+            }
+            ended
+        });
+        ended.await
+    }
+}
+
+impl Drop for Entry<'_> {
+    fn drop(&mut self) {
+        if let Some(pid) = self.1 {
+            self.0.groups().pids.remove(&pid);
+        }
+    }
+}
+
 /// SIGKILL to a running (not yet reaped) child's process group (it leads one: setsid in the
 /// wrapper, or `process_group(0)`), and to the child itself in case it has not got that far.
 pub fn kill_group(pid: u32) {
@@ -301,6 +368,55 @@ pub fn kill_leftovers(pid: u32) {
         .and_then(rustix::process::Pid::from_raw)
     {
         let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
+    }
+}
+
+/// A test child's state in the system's own list (`Z`: ended, not reaped); `None` once it is reaped.
+#[cfg(test)]
+pub(crate) fn state(pid: u32) -> Option<char> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    stat.rsplit(')').next()?.trim_start().chars().next()
+}
+
+/// While `pid`'s lock is held by the caller, it ends and is not reaped.
+#[cfg(test)]
+pub(crate) fn stays_unreaped(pid: u32) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while state(pid).is_some_and(|s| s != 'Z') && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert_eq!(state(pid), Some('Z'), "reaped without the lock");
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod running_tests {
+    use super::*;
+
+    /// Between its reaping and the end of its turn, a CLI's number is no longer among those the runner would kill.
+    #[test]
+    fn a_reaped_number_is_never_among_the_running() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _in = rt.enter();
+        let running = Running::default();
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "exit 3"]).process_group(0);
+        let (mut child, mut entry) = running.spawn(command).unwrap();
+        let pid = child.id().unwrap();
+        std::thread::scope(|s| {
+            // As if the runner were ending just now.
+            let ending = running.groups();
+            assert!(ending.pids.contains(&pid));
+            let reaping = s.spawn(|| rt.block_on(entry.reap(&mut child)));
+            stays_unreaped(pid);
+            drop(ending);
+            assert_eq!(reaping.join().unwrap().unwrap().code(), Some(3));
+        });
+        // The turn still holds its entry here.
+        assert_eq!(state(pid), None);
+        assert!(running.groups().pids.is_empty(), "a reaped number is kept");
+        drop(entry);
     }
 }
 
@@ -332,16 +448,6 @@ mod fd_tests {
 mod egress_env_tests {
     use super::*;
     use std::path::PathBuf;
-
-    #[test]
-    fn agy_is_sent_to_a_service_its_grant_allows() {
-        let [homes, run, bin] = ["/h", "/r", "/b"].map(PathBuf::from);
-        let cfg = Config::defaults(homes, run, bin);
-        let env = child_env(&cfg, Cli::Agy, Path::new("/h/20001/agy"), false);
-        let service = env.iter().find(|(k, _)| k == "CLOUD_CODE_URL").unwrap();
-        let host = service.1.strip_prefix("https://").unwrap();
-        assert!(crate::egress::hosts(Cli::Agy).contains(&format!("={host}").as_str()));
-    }
 
     fn proxy_of(env: &[(String, String)]) -> Option<String> {
         let v: Vec<&String> = env

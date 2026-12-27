@@ -23,6 +23,8 @@ struct Seen {
     bodies: Vec<Value>,
     other: Vec<String>,
     script: Vec<Vec<Value>>,
+    /// Answer every request to the model with this instead: status line, headers, body.
+    refuse: Option<(&'static str, &'static str, Value)>,
 }
 
 fn serve(listener: TcpListener, seen: Arc<Mutex<Seen>>) {
@@ -54,6 +56,14 @@ fn serve(listener: TcpListener, seen: Arc<Mutex<Seen>>) {
                 return;
             }
             seen.bodies.push(serde_json::from_slice(&body).unwrap());
+            if let Some((status, headers, body)) = &seen.refuse {
+                let body = body.to_string();
+                let _ = s.write_all(
+                    format!("HTTP/1.1 {status}\r\ncontent-type: application/json\r\n{headers}content-length: {}\r\nconnection: close\r\n\r\n{body}", body.len())
+                        .as_bytes(),
+                );
+                return;
+            }
             let mut events = vec![json!({"type": "response.created", "response": {"id": "r1"}})];
             if seen.script.is_empty() {
                 let item = |content: Value| json!({"type": "message", "role": "assistant", "id": "m1", "content": content});
@@ -109,7 +119,7 @@ async fn run_as(
         prompt: "say hi".into(),
         ..TurnRequest::default()
     };
-    run_with(bin, script, plant, |work| {
+    run_with(bin, script, None, plant, |work| {
         codex_turn::Turn::new(request, work)
     })
     .await
@@ -119,6 +129,7 @@ async fn run_as(
 async fn run_with<C: codex_turn::Conversation>(
     bin: &std::path::Path,
     script: Vec<Vec<Value>>,
+    refuse: Option<(&'static str, &'static str, Value)>,
     plant: impl Fn(&std::path::Path, &std::path::Path),
     talk: impl FnOnce(&std::path::Path) -> C,
 ) -> Ran {
@@ -136,6 +147,7 @@ async fn run_with<C: codex_turn::Conversation>(
     let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
     let seen = Arc::new(Mutex::new(Seen {
         script,
+        refuse,
         ..Seen::default()
     }));
     let s2 = Arc::clone(&seen);
@@ -166,7 +178,15 @@ async fn run_with<C: codex_turn::Conversation>(
         .process_group(0);
     let turn = talk(&dirs.work);
     let mut out: Vec<u8> = Vec::new();
-    codex_turn::run(&mut out, command, turn, &tokio::sync::Notify::new()).await;
+    let running = cli_runner::spawn::Running::default();
+    codex_turn::run(
+        &mut out,
+        command,
+        &running,
+        turn,
+        &tokio::sync::Notify::new(),
+    )
+    .await;
     let events = String::from_utf8(out)
         .unwrap()
         .lines()
@@ -388,7 +408,7 @@ impl codex_turn::Conversation for ListModels {
 #[tokio::test]
 #[ignore = "needs the pinned codex (NOEVIA_TEST_CODEX)"]
 async fn the_pinned_codex_lists_the_models_the_server_offers() {
-    let r = run_with(&pinned(), Vec::new(), |_, _| {}, |_| ListModels).await;
+    let r = run_with(&pinned(), Vec::new(), None, |_, _| {}, |_| ListModels).await;
     let said: Vec<(String, String)> = r.events[0]["result"]["data"]
         .as_array()
         .unwrap_or_else(|| panic!("{:?}", r.events))
@@ -517,4 +537,36 @@ fn the_pinned_codex_has_nothing_new_switched_on() {
         .filter(|f| !LEFT_ON.contains(f) && !POLICY_ONLY.contains(f))
         .collect();
     assert!(new.is_empty(), "on, and not recorded: {new:?}");
+}
+
+/// What the pinned codex makes of the model API's refusals, in the runner's kinds: the plan's limit only where it is named.
+#[tokio::test]
+#[ignore = "needs the pinned codex (NOEVIA_TEST_CODEX)"]
+async fn the_pinned_codex_s_limit_is_told_from_a_passing_refusal() {
+    let used_up = "x-codex-primary-used-percent: 100\r\nx-codex-primary-window-minutes: 300\r\nx-codex-primary-reset-at: 4102444800\r\n";
+    let limit = json!({"error": {"type": "usage_limit_reached", "message": "SECRET-WORDS", "plan_type": "plus", "resets_at": 4_102_444_800_i64}});
+    let plain = json!({"error": {"type": "too_many", "message": "SECRET-WORDS"}});
+    let busy = json!({"error": {"code": "server_is_overloaded", "message": "SECRET-WORDS"}});
+    for (status, headers, body, kind) in [
+        ("429 Too Many Requests", used_up, limit, "usage_limit"),
+        ("429 Too Many Requests", "", plain, "turned_down"),
+        ("503 Service Unavailable", "", busy, "failed"),
+    ] {
+        let request = TurnRequest {
+            prompt: "say hi".into(),
+            ..TurnRequest::default()
+        };
+        let refuse = Some((status, headers, body.clone()));
+        let r = run_with(
+            &pinned(),
+            Vec::new(),
+            refuse,
+            |_, _| {},
+            |work| codex_turn::Turn::new(request, work),
+        )
+        .await;
+        let end = r.events.last().unwrap();
+        assert_eq!(end["kind"], kind, "{status} {body}: {:?}", r.events);
+        assert!(!end.to_string().contains("SECRET"), "{end}");
+    }
 }

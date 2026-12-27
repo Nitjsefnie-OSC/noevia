@@ -31,7 +31,6 @@ export const FEATURE_HOMES: Readonly<Record<string, FeatureHome>> = {
   brainContext: { place: 'Memory', ready: false },
   chatgptOAuth: { place: 'Providers', ready: true },
   nativeClientAuth: { place: 'Devices', ready: true },
-  agentMissions: { place: 'Agent', ready: true },
   deepResearch: { place: 'Agent', ready: true },
   browserExecutor: { place: 'Agent', ready: false },
   offsiteBackup: { place: 'Backups', ready: true },

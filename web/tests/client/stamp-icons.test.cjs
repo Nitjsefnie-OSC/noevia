@@ -28,7 +28,7 @@ function fixtureDist() {
     '<script src="/v2-boot.js"></script>',
     '</head><body></body></html>',
   ].join('\n'));
-  for (const style of ['planet', 'phases']) {
+  for (const style of ['planet']) {
     fs.mkdirSync(path.join(dir, 'v2-assets', 'logo', style), { recursive: true });
     fs.writeFileSync(path.join(dir, 'v2-assets', 'logo', style, 'manifest.webmanifest'), JSON.stringify({
       name: 'noevia', start_url: '/', icons: ['icon.svg', 'icon-180.png', 'icon-192.png', 'icon-512.png'].map((f) => ({ src: `/v2-assets/logo/${style}/${f}` })),
@@ -45,7 +45,7 @@ test('stamps a version query onto every icon/manifest URL, leaving other filenam
   const html = fs.readFileSync(path.join(dir, 'index.html'), 'utf8');
   for (const f of ['tab.svg', 'icon-180.png', 'manifest.webmanifest']) assert.ok(html.includes(`href="/v2-assets/logo/planet/${f}?v=${pkgVersion}"`), f);
   assert.match(html, /src="\/v2-boot\.js"/, 'not a logo file: untouched');
-  for (const style of ['planet', 'phases']) {
+  for (const style of ['planet']) {
     const manifest = JSON.parse(fs.readFileSync(path.join(dir, 'v2-assets', 'logo', style, 'manifest.webmanifest'), 'utf8'));
     assert.equal(manifest.start_url, '/');
     for (const icon of manifest.icons) assert.match(icon.src, new RegExp(`^/v2-assets/logo/${style}/[\\w.-]+\\?v=${pkgVersion}$`));

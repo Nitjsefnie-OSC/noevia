@@ -424,19 +424,40 @@ async fn native_scan_staleness_threshold_and_single_flight_background_refresh_bo
     let (_d, f, node, loader) = rig_native(Some("1"), true, true).await;
     let cached = js_json::wtf16::parse(r#"{"models":["cached"]}"#).unwrap();
 
-    // Age == 5000 ms (or younger): no background refresh triggered.
-    let gen0 = f.app.model_scan_cache.generation();
-    let now = noevia_server::identity::now_ms();
-    assert!(f
-        .app
-        .model_scan_cache
-        .publish_at(gen0, cached.clone(), now - 4000));
-    let (s, h, b) = raw_text(f.addr, "GET", PATH, ADMIN, "", b"").await;
-    assert_eq!(s, 200);
-    assert!(h.contains("x-model-scan: cached"), "{h}");
-    assert_eq!(j(&b)["models"], json!(["cached"]));
-    tokio::time::sleep(std::time::Duration::from_millis(40)).await;
-    assert!(loader.seen().is_empty());
+    // Age == 5000 ms (or younger): no background refresh triggered. The entry is 4 s old; a read that ended
+    // after it had turned 5 s old (a busy machine) says nothing, so it is done again with a new entry.
+    let mut judged = false;
+    for _ in 0..20 {
+        f.app.model_scan_cache.clear();
+        let generation = f.app.model_scan_cache.generation();
+        let at = noevia_server::identity::now_ms() - 4000;
+        assert!(f
+            .app
+            .model_scan_cache
+            .publish_at(generation, cached.clone(), at));
+        let before = loader.seen().len();
+        let (s, h, b) = raw_text(f.addr, "GET", PATH, ADMIN, "", b"").await;
+        let in_time = noevia_server::identity::now_ms() - at <= 5000;
+        assert_eq!(s, 200);
+        assert!(h.contains("x-model-scan: cached"), "{h}");
+        if in_time {
+            assert_eq!(j(&b)["models"], json!(["cached"]));
+            tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+            assert_eq!(
+                loader.seen().len(),
+                before,
+                "a fresh entry is not read again"
+            );
+            judged = true;
+            break;
+        }
+        // The refresh this late read may have started (before it answered) ends before the next try.
+        while format!("{:?}", f.app.model_scan_cache).contains("refresh_in_flight: true") {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    }
+    assert!(judged, "twenty reads in a row took more than a second each");
+    let asked = loader.seen().len();
 
     // Age > 5000 ms: triggers exactly one single-flight background refresh under concurrent GETs.
     f.app.model_scan_cache.clear();
@@ -456,11 +477,11 @@ async fn native_scan_staleness_threshold_and_single_flight_background_refresh_bo
         assert!(h.contains("x-model-scan: cached"), "{h}");
         assert_eq!(j(&b)["models"], json!(["cached"]));
     }
-    loader.wait_for("/api/v1/models", 1).await;
+    loader.wait_for("/api/v1/models", asked + 1).await;
     tokio::time::sleep(std::time::Duration::from_millis(30)).await;
     assert_eq!(
         loader.seen().len(),
-        1,
+        asked + 1,
         "stale concurrent hits must deduplicate to a single background refresh"
     );
     // Release the in-flight background refresh and verify the cache updates.
@@ -480,7 +501,7 @@ async fn native_scan_staleness_threshold_and_single_flight_background_refresh_bo
         refreshed,
         "background refresh must publish refreshed models"
     );
-    assert_eq!(loader.seen().len(), 1);
+    assert_eq!(loader.seen().len(), asked + 1);
     assert!(node.seen().is_empty());
 }
 

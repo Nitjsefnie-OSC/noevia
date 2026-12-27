@@ -3,10 +3,11 @@
 // - signed in, nothing pressed: her page, one touch by itself, the talk; a reload within the 12 hours asks nothing; without the focus the button stands there
 // - the bar's order and sizes, the names in one line, her menu, the locked page without a menu, the old tasks behind one row
 'use strict';
+const { steady } = require('./steady.cjs');
 const fs = require('node:fs');
-const net = require('node:net');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
+const { takePort } = require('./ports.cjs');
 
 const DIST = path.resolve(process.env.QA_DIST || path.join(__dirname, '..', 'dist'));
 const OUT = path.resolve(process.env.QA_SHOTS || path.join(__dirname, '..', '..', 'reports', 'novie-home'));
@@ -20,7 +21,7 @@ let failed = 0, passed = 0;
 const check = (ok, what, seen) => { if (ok) passed += 1; else failed += 1; console.log(`${ok ? 'PASS' : 'FAIL'} ${what}${ok || seen === undefined ? '' : ` ${JSON.stringify(seen)}`}`); };
 
 async function stub() {
-  const port = await new Promise((r) => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => r(p)); }); });
+  const port = takePort();
   const child = spawn(process.execPath, [path.join(__dirname, 'v2-stub-server.cjs'), String(port)], { env: { ...process.env, QA_DIST: DIST, AGENTS_BACKEND: '1', QA_AGENT_STATES: '1', QA_WORKSPACES: 'novies-place', QA_NOVIE_TAB: '1', QA_CODE: '1' }, stdio: 'ignore' });
   const base = `http://localhost:${port}`;
   for (let i = 0; i < 100; i += 1) { try { if ((await fetch(`${base}/api/ready`)).status < 500) return { child, base }; } catch { /* not up yet */ } await new Promise((r) => setTimeout(r, 100)); }
@@ -156,7 +157,7 @@ async function walk(browser, size, scheme) {
       await page.waitForTimeout(150); await shot(page, `8-question${what.replace(/\W+/g, '-')}`);
     }
     await page.setViewportSize({ width: size.width, height: size.height });
-    await page.locator('[data-novie-deny]').click(); await answered(4);
+    await (await steady(page.locator('[data-novie-deny]'))).click(); await answered(4);
     const touches = (await door(base)).touches;
     await door(base, { wakes: new Date().setHours(5, 0, 0, 0), novie: 'asleep' });
     await say('#asleep Remind me about the ferns tomorrow.');

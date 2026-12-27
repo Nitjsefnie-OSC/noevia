@@ -490,10 +490,8 @@ async fn the_folder_import_plan_is_the_fronts_and_opens_a_ticket() {
 async fn a_client_that_leaves_cannot_strand_the_job_and_the_slots_are_freed() {
     let f = front().await;
     let h = headers(&f);
-    // The client sends the start and goes away without reading the answer.
-    for n in 0..6 {
-        let body = format!(r#"{{"name":"gone{n}.txt","dataBase64":"YWJj","organized":true}}"#);
-        let mut s = TcpStream::connect(f.addr).await.unwrap();
+    let start = |name: String| {
+        let body = format!(r#"{{"name":"{name}","dataBase64":"YWJj","organized":true}}"#);
         let mut req = format!(
             "POST /api/projects/p%201/upload?background=1 HTTP/1.1\r\nhost: front.test\r\nconnection: close\r\ncontent-length: {}\r\n",
             body.len()
@@ -503,24 +501,76 @@ async fn a_client_that_leaves_cannot_strand_the_job_and_the_slots_are_freed() {
         }
         req.push_str("\r\n");
         req.push_str(&body);
-        s.write_all(req.as_bytes()).await.unwrap();
-        drop(s);
-        // The two-active cap is 429 while jobs run; these finish at once, so each start is accepted or,
-        // while two are still running, told to wait: either way nothing stays active for good.
-        tokio::time::sleep(Duration::from_millis(30)).await;
-    }
-    for _ in 0..100 {
-        let names = file_names(&f);
-        if names.len() >= 2 && journals(&f).iter().all(|j| j.contains("job.completed")) {
+        req
+    };
+    let ended = |f: &Front| journals(f).iter().all(|j| j.contains("job.completed"));
+
+    // Two clients leave while their jobs are at work for certain: the project's source lock is held (on a
+    // thread of its own: a guard is not held across this test's awaits), so the jobs wait for it. A plain upload
+    // waits ten seconds for the lock: held for less, both have to get it. A longer hold (a busy machine) says
+    // nothing about the files, so it is done again.
+    let mut judged = false;
+    for attempt in 1..=5 {
+        let earlier = journals(&f).len();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let (held, ready) = std::sync::mpsc::channel::<()>();
+        let user = f.user.clone();
+        let holder = std::thread::spawn(move || {
+            let lock = server_projects::project_documents::source_lock(&user, "p 1");
+            let _held = lock.lock().unwrap();
+            held.send(()).unwrap();
+            let _ = released.recv();
+        });
+        ready.recv().unwrap();
+        let begun = std::time::Instant::now();
+        let sent = [1, 2].map(|n| format!("left{attempt}-{n}.txt"));
+        for (n, name) in sent.iter().enumerate() {
+            let mut s = TcpStream::connect(f.addr).await.unwrap();
+            s.write_all(start(name.clone()).as_bytes()).await.unwrap();
+            while journals(&f).len() < earlier + n + 1 {
+                assert!(
+                    begun.elapsed() < Duration::from_secs(60),
+                    "the start of {name} never became a job"
+                );
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            drop(s);
+        }
+        release.send(()).unwrap();
+        holder.join().unwrap();
+        let in_time = begun.elapsed() < Duration::from_secs(9);
+        let waited = std::time::Instant::now();
+        while !ended(&f) && waited.elapsed() < Duration::from_secs(60) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(ended(&f), "{:?}", journals(&f));
+        if in_time {
+            let names = file_names(&f);
+            assert!(
+                sent.iter().all(|name| names.contains(name)),
+                "both files are in the project: {names:?}"
+            );
+            judged = true;
             break;
         }
+    }
+    assert!(judged, "the lock was held for nine seconds, five times");
+
+    // Six more send the start and go away at once, without reading the answer. How far the server got with
+    // each is chance (the two-active cap may also say 429), so they are not counted.
+    for n in 0..6 {
+        let mut s = TcpStream::connect(f.addr).await.unwrap();
+        s.write_all(start(format!("gone{n}.txt")).as_bytes())
+            .await
+            .unwrap();
+        drop(s);
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+    let waited = std::time::Instant::now();
+    while !ended(&f) && waited.elapsed() < Duration::from_secs(60) {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    assert!(
-        journals(&f).iter().all(|j| j.contains("job.completed")),
-        "{:?}",
-        journals(&f)
-    );
+    assert!(ended(&f), "{:?}", journals(&f));
     let (status, body) = call(
         f.addr,
         "POST",

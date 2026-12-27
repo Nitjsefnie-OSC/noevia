@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const zlib = require('node:zlib');
-const { createStaticFiles } = require('./static-files.cjs');
+const { createStaticFiles, namedByContent } = require('./static-files.cjs');
 
 function fixture() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cowork-static-'));
@@ -93,4 +93,24 @@ test('paths cannot leave the build directory', () => {
   assert.deepEqual(files.resolve('/../../etc/passwd'), { forbidden: true });
   assert.equal(files.resolve('/missing.js'), null);
   assert.equal(files.resolve('/assets'), null);
+});
+
+// The same list as the Rust server's (rs/bins/noevia-server/src/static_files.rs).
+test('only a name that holds a hash counts as named by its content', () => {
+  for (const p of ['/v2-assets/v2-DQWTtMpP.js', '/v2-assets/v2--av9g06C.css', '/v2-assets/Agents-DB-pCW3m.js', '/v2-assets/NovieChat-ennZ_B22.js',
+    '/v2-assets/onest-latin-wght-BXvespbm.woff2', '/v2-assets/v2-boot-c611003436.js']) assert.equal(namedByContent(p), true, p);
+  for (const p of ['/v2-assets/logo/planet/icon-180.png', '/v2-assets/logo/planet/mark-BXvespbm.svg', '/v2-assets/page-settings.js', '/v2-assets/app.js',
+    '/v2-assets/icon-180.png', '/v2-assets/-BXvespbm.js', '/v2-assets/v2-BXvespbm', '/v2-assets/v2-BXvespbm.', '/v2-assets/v2-BXvespbm.js.map',
+    '/v2-assets/v2-boot-c61100343z.js', '/v2-assets/', '/v2-boot-c611003436.js', '/x/v2-assets/v2-BXvespbm.js']) assert.equal(namedByContent(p), false, p);
+});
+
+test('how long a browser may keep each kind of file', () => {
+  const root = fixture();
+  fs.mkdirSync(path.join(root, 'v2-assets', 'logo', 'planet'), { recursive: true });
+  const good = 'public, max-age=31536000, immutable';
+  for (const [p, want] of [['/v2-assets/v2-DQWTtMpP.js', good], ['/v2-assets/v2-boot-c611003436.js', good], ['/v2-assets/page-settings.js', 'no-cache'],
+    ['/v2-assets/logo/planet/icon-180.png', 'no-cache'], ['/v2-assets/logo/planet/mark-BXvespbm.svg', 'no-cache'], ['/v2-boot.js', 'no-cache'], ['/version.json', 'no-store']]) {
+    fs.writeFileSync(path.join(root, p), 'x');
+    assert.equal(call(createStaticFiles(root), p).headers['Cache-Control'], want, p);
+  }
 });

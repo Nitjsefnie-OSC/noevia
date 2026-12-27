@@ -174,22 +174,23 @@ function smallServer(history, { archive = [], onGet = () => undefined } = {}) {
   };
   return store;
 }
-/** A tab that loaded `history` at revision r1; `save` sends a new message through the real save loop, `shown` is every merged copy it put on screen. */
-function openTab(streams, history) {
+/** A tab that loaded `history` at revision r1 (`stale`: it can't say from the server's copy, as after a failed save); `save` sends a new message through the real save loop, `shown` is every merged copy it put on screen. */
+function openTab(streams, history, { stale = false } = {}) {
+  if (!stale) streams.remember('c1', history, 'r1');
   const tab = { messages: history.map((h, i) => ({ id: `m${i}`, ...h })), revision: 'r1', error: null, cancelled: false, shown: [], onMerged: () => {} };
   tab.save = (message) => {
-    tab.messages = [...tab.messages, { id: message.content, ...message }];
+    tab.messages = [...tab.messages, { id: message.content, mid: message.content, ...message }];
     return streams.runTranscriptSave({
       chatId: 'c1', messages: tab.messages,
       getRevision: () => tab.revision, setRevision: (r) => { tab.revision = r; },
       onMerged: (merged) => { tab.messages = merged; tab.shown.push(contents(merged)); tab.onMerged(); }, onError: (e) => { tab.error = e; },
-      isCancelled: () => tab.cancelled, overtaken: () => false,
+      isCancelled: () => tab.cancelled,
     });
   };
   return tab;
 }
 const withStreams = (store, fn, handler = store.handler) => withDom(server, { handler }, async (d) => {
-  const streams = await d.ssr('/src/v2/data/chat-streams.ts');
+  const streams = { ...(await d.ssr('/src/v2/data/chat-streams.ts')), remember: (await d.ssr('/src/v2/data/server-copy.ts')).rememberServerCopy };
   streams.resetChatStreams();
   await fn(streams, () => d.requests.filter((r) => r.method === 'GET' && r.url === '/api/chats/c1/history').length, d);
 });
@@ -233,24 +234,21 @@ test('#4581: another device saves twice during one save and the second time arch
   });
 });
 
-test('#4581: only what was archived is left out: a first question edited elsewhere to the text of a later one keeps its new reply', async () => {
+test('#4581: a first question edited elsewhere to the text of a later one is an edit, not an archiving: its new reply stays with its version', async () => {
   const old = [0, 1, 2, 3].map(numbered);
-  const edited = [{ ...old[2], branches: [{ content: old[0].content, tail: old.slice(1) }, { content: old[2].content }], branch: 1 }, entry('assistant', 'only copy')];
-  const mine = entry('user', 'from this tab');
   const dated = (list, from) => list.map((h, i) => (h.role === 'user' ? { ...h, at: from + i } : h));
-  const cases = {
-    'no archive': [edited, old, {}, 1],
-    'the read fails': [edited, old, { onGet: () => json({ error: 'no' }, 500) }, 1],
-    'an archive, but the two messages were sent at different times': [dated(edited, 9000), dated(old, 1000), { archive: [numbered(9)] }, 0],
-  };
-  for (const [what, [stored, own, opts, asked]] of Object.entries(cases)) {
-    const store = smallServer(stored, opts);
+  const mine = entry('user', 'from this tab');
+  for (const [what, own, opts] of [['no archive', old, {}], ['an archive', old, { archive: [numbered(9)] }], ['messages with a time', dated(old, 1000), {}]]) {
+    const edited = [{ role: 'user', content: old[2].content, mid: 'edit', branches: [{ content: own[0].content, at: own[0].at, tail: own.slice(1) }, { content: old[2].content, mid: 'edit', tail: [entry('assistant', 'only copy')] }], branch: 1 }, entry('assistant', 'only copy')];
+    const store = smallServer(edited, opts);
     await withStreams(store, async (streams, reads) => {
       const tab = openTab(streams, own);
       tab.revision = 'r0';
       await tab.save(mine);
-      assert.deepEqual(contents(store.history), contents([...edited, ...old, mine]), what);
-      assert.equal(reads(), asked, `${what}: times asked`);
+      assert.deepEqual(contents(store.history), contents([...own, mine]), `${what}: what this tab shows, and its new message`);
+      const { branches, branch } = store.history[0];
+      assert.deepEqual([branch, contents(branches), contents(branches[1].tail)], [0, contents([old[0], old[2]]), contents([entry('assistant', 'only copy')])], what);
+      assert.equal(reads(), 0, `${what}: nothing to ask`);
     });
   }
 });
@@ -259,7 +257,7 @@ test('#4581: an archived chat that shares nothing with the tab is still too long
   const history = fullChat().map((h) => ({ ...h, content: h.content.replace('message', 'another') }));
   const store = smallServer(history, { archive: [numbered(0)] });
   await withStreams(store, async (streams) => {
-    const tab = openTab(streams, fullChat());
+    const tab = openTab(streams, fullChat(), { stale: true });
     tab.revision = 'r0';
     await tab.save(entry('user', 'from this tab'));
     assert.equal(streams.isChatTooLong('c1'), true);
@@ -297,6 +295,7 @@ async function replyDuringRead(old, elsewhere, { kept = false, regenerate = fals
   const out = { store, mine };
   await withStreams(store, async (loaded, reads, d) => {
     streams = loaded;
+    streams.remember('c1', old, 'r1');
     streams.subscribeChatStream('c1', () => { out.shown = contents(streams.getChatStreamSnapshot('c1')?.messages ?? []).join() || out.shown; });
     await streams.startChatStream({
       chatId: 'c1', home: null, getChat: () => null, modelChoice: null, text: mine.content,
@@ -319,7 +318,7 @@ test('#4581: a reply that ends while the archive is asked about is saved too, an
   const full = fullChat();
   const theirs = entry('user', 'elsewhere');
   const short = [0, 1, 2, 3].map(numbered);
-  const edited = [short[2], entry('assistant', 'only copy')];
+  const edited = [{ ...short[2], at: 9000 }, entry('assistant', 'only copy')];
   for (const [what, old, stored, all] of [
     ['an archive', full, [...full, theirs], [...full, theirs]],
     ['no archive', short, edited, [...edited, ...short]],
@@ -336,18 +335,18 @@ test('#4581: a reply the server keeps that ends while the archive is asked about
   const full = fullChat();
   const answered = full.slice(0, full.length - full.length % 2);
   const theirs = { role: 'user', content: 'elsewhere '.padEnd(400, '.') };
-  const saved = [entry('user', 'from this tab'), { role: 'assistant', content: 'Noted.' }];
-  const askedBefore = [...answered.slice(0, -2), saved[0], answered.at(-1)];
-  for (const [what, old, stored, regenerate] of [
+  const askedBefore = [...answered.slice(0, -2), entry('user', 'from this tab'), answered.at(-1)];
+  for (const [what, old, stored, regenerate, end = 'Noted.'] of [
     ['a new message', full, [...full, theirs]],
     ['a new message, asked once before', askedBefore, [...askedBefore, theirs]],
-    ['a new message the server has with its reply', full, [...full, ...saved]],
-    ['a regenerated answer', answered, [...answered, theirs], true],
+    // #4638: the new answer stands under its own question, not under the other device's message.
+    ['a regenerated answer', answered, [...answered, theirs], true, `Noted.,${theirs.content}`],
     ['a regenerated answer to a question edited elsewhere', answered, [...answered.slice(0, -2), theirs], true],
   ]) {
     const { store, mine, shown, tooLong: refused } = await replyDuringRead(old, stored, { kept: true, regenerate });
     for (const h of [stored.at(-1), mine]) assert.ok(contents(store.history).includes(h.content), `${what}: ${h.content}`);
-    assert.equal(shown.indexOf('Noted.'), shown.length - 'Noted.'.length, `${what}: the reply is shown last, and once`);
+    assert.equal(shown.indexOf('Noted.'), shown.length - end.length, `${what}: the reply is shown in its place, and once`);
+    assert.equal(shown.endsWith(end), true, what);
     assert.equal(refused, false, what);
   }
 });

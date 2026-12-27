@@ -282,17 +282,6 @@
       "availability": "none"
     },
     {
-      "id": "agentMissions",
-      "env": "NOEVIA_FEATURE_AGENT_MISSIONS",
-      "default": false,
-      "experimental": false,
-      "restart": false,
-      "legacy": null,
-      "label": "Agent missions",
-      "description": "Show what agents built, fixed or undid in their sandbox tools, with one-click undo. Administrators only.",
-      "availability": "none"
-    },
-    {
       "id": "generativeUi",
       "env": "NOEVIA_FEATURE_GENERATIVE_UI",
       "default": false,

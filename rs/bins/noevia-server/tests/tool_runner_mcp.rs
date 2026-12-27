@@ -873,6 +873,95 @@ async fn mcp_and_drive_calls_go_to_core_when_the_diary_is_in_play() {
     assert!(!ran_here(&w, "qa_note_read", Some("diary-abc"), None, false).await);
 }
 
+/// noevia#4670: a file tool that touches the Diary folder marks its chat before the server is asked; one beside it doesn't,
+/// and a chat that can't be marked gets nothing from there. Made-up places.
+#[tokio::test]
+async fn a_file_tool_in_the_diary_folder_marks_the_chat_before_it_runs() {
+    let folder: Arc<Mutex<Option<std::path::PathBuf>>> = Arc::default();
+    let marked_at_call = Arc::new(Mutex::new(Vec::new()));
+    let (seen, at_call) = (Arc::clone(&folder), Arc::clone(&marked_at_call));
+    let marks = |dir: &std::path::Path| {
+        std::fs::read_dir(dir.join("diary-touched")).map_or(0, |entries| entries.count())
+    };
+    let stub = start_stub_mcp(
+        vec![
+            tool_def("nc_webdav_read_file", None),
+            tool_def("nc_webdav_list_directory", None),
+        ],
+        Arc::new(move |_name, _args, _hdrs, id| {
+            let dir = seen.lock().unwrap().clone().unwrap();
+            at_call.lock().unwrap().push(marks(&dir));
+            StubReply::json_result(id, json!({"content": [{"type": "text", "text": "read"}]}))
+        }),
+    )
+    .await;
+    let w = McpWorld::new(&format!("notes|{}|none", stub.url), &[]).await;
+    // Its Diary folder is `Diary`.
+    let base = "https://cloud.example/remote.php/dav/files/qa";
+    save_nextcloud_storage(&w.app, A, base, "qa", "made-up");
+    let dir = user_dir(&w);
+    *folder.lock().unwrap() = Some(dir.clone());
+    save_transcript(&w, CHAT, CLEAN);
+    let ask = |tool: &str, path: &str| {
+        let x = w.exchange();
+        let run = w.tool(tool, json!({ "path": path }), Some("notes"), &x);
+        let mut call = w.call(A, run, None, false, Arc::new(|| false));
+        // On any other turn the front refuses such a path itself (brain_path_deny.rs).
+        call.local_turn = Some(true);
+        tool_runner::run(call)
+    };
+    let text = |ended: Option<Ended>| match ended {
+        Some(Ended {
+            ran: Ran::Done { text, not_run, .. },
+            ..
+        }) => (text, not_run),
+        other => panic!("not run here: {other:?}"),
+    };
+    // Beside it: answered here, and no mark.
+    for path in ["Work/a.md", "Diary-tips.md"] {
+        let got = text(ask("nc_webdav_read_file", path).await);
+        assert_eq!(got, ("read".to_owned(), false), "{path}");
+    }
+    assert_eq!(marks(&dir), 0);
+    // What the way out asks (cli_provider_routes.rs, chat_native.rs).
+    let sent = js_json::JValue::Arr(history(CLEAN));
+    let used = || {
+        let graph = noevia_server::chat_graph::used_diary(w.dir.path(), A, CHAT);
+        // The same for a chat whose earlier messages would go along.
+        let along = noevia_server::chat_graph::used_diary_in(w.dir.path(), A, CHAT, &sent);
+        assert_eq!(along, Some(graph));
+        graph
+    };
+    assert!(!used());
+    // In it, by another spelling, and a folder above it: marked when the server is asked.
+    for (tool, path) in [
+        ("nc_webdav_read_file", "Diary/a.md"),
+        ("nc_webdav_read_file", "Work/../DIARY/a.md"),
+        ("nc_webdav_list_directory", "/"),
+    ] {
+        marked_at_call.lock().unwrap().clear();
+        assert_eq!(text(ask(tool, path).await).0, "read", "{path}");
+        assert_eq!(*marked_at_call.lock().unwrap(), [1], "{path}");
+        // It stays when the transcript is saved again, and that names no Diary tool.
+        assert!(used(), "{path}");
+        save_transcript(&w, CHAT, CLEAN);
+        assert!(used(), "{path}");
+        // From then on the chat is core's, as after a Diary tool.
+        assert!(ask("nc_webdav_read_file", "Work/a.md").await.is_none());
+        std::fs::remove_dir_all(dir.join("diary-touched")).unwrap();
+    }
+    // The mark can't be written: nothing is asked.
+    std::os::unix::fs::symlink(dir.join("nowhere"), dir.join("diary-touched")).unwrap();
+    let before = stub.calls.load(Ordering::SeqCst);
+    let (said, not_run) = text(ask("nc_webdav_read_file", "Diary/a.md").await);
+    assert!(
+        not_run && said == noevia_server::diary_place::UNMARKED,
+        "{said}"
+    );
+    assert_eq!(stub.calls.load(Ordering::SeqCst), before);
+    assert!(!text(ask("nc_webdav_read_file", "Work/a.md").await).1);
+}
+
 #[tokio::test]
 async fn write_fence_grants_tenant_isolation_and_switch_off() {
     let stub = start_stub_mcp(

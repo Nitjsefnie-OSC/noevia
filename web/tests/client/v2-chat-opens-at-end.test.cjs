@@ -32,11 +32,11 @@ async function open(d) {
   await d.mount(d.React.createElement(WorkspaceProvider, null, d.React.createElement(ChatSurface)));
   await d.waitFor(() => d.text().includes('Line 5'), { what: 'the talk' });
   const talk = d.qa('[data-slot="scroll-area-viewport"]').find((el) => el.textContent.includes('Line 5'));
-  const at = { high: 423, top: 0 };
-  Object.defineProperty(talk, 'scrollHeight', { configurable: true, get: () => ALL });
+  const at = { high: 423, top: 0, all: ALL };
+  Object.defineProperty(talk, 'scrollHeight', { configurable: true, get: () => at.all });
   Object.defineProperty(talk, 'clientHeight', { configurable: true, get: () => at.high });
-  Object.defineProperty(talk, 'scrollTop', { configurable: true, get: () => at.top, set: (v) => { at.top = Math.max(0, Math.min(v, ALL - at.high)); } });
-  return { at, talk, end: () => ALL - at.high,
+  Object.defineProperty(talk, 'scrollTop', { configurable: true, get: () => at.top, set: (v) => { at.top = Math.max(0, Math.min(v, at.all - at.high)); } });
+  return { at, talk, end: () => at.all - at.high,
     grew: () => d.act(async () => { for (const [ro, on] of [...watched]) if ([...on].some((el) => el !== talk && talk.contains(el))) ro.f([], ro); }),
     scrolled: () => d.act(async () => { talk.dispatchEvent(new d.w.Event('scroll', { bubbles: true })); }) };
 }
@@ -88,5 +88,39 @@ test('the same height, and he stands 40 px further up, still near the end: that 
     const p = await open(d); await p.grew(); await p.scrolled();
     p.at.top = 82441; await p.scrolled();
     assert.equal(p.at.top, 82441);
+  });
+});
+
+/** A question much longer than the page, as the page finds it: its beginning at `from`, its end at `to`. */
+function asked(d, p, from, to) {
+  const card = d.w.document.createElement('div'); card.dataset.asks = 'q1';
+  for (const [name, y] of [['data-request-start', from], ['data-request-end', to]]) { const mark = d.w.document.createElement('span'); mark.setAttribute(name, ''); mark.getBoundingClientRect = () => ({ top: y - p.at.top, bottom: y + 1 - p.at.top }); card.append(mark); }
+  p.talk.firstElementChild.append(card);
+}
+const wheelUp = (d, p) => d.act(async () => { p.talk.dispatchEvent(new d.w.WheelEvent('wheel', { deltaY: -40, bubbles: true, cancelable: true })); });
+
+test('a long question comes while he reads further up, and he goes to its end by himself: what changes in the talk afterwards leaves him there', async () => {
+  for (const how of ['past its beginning', 'straight to its end', 'with "Jump to latest"']) await withDom(server, { role: 'member', hash: '#/chat/c1', handler }, async (d) => {
+    const p = await open(d);
+    await p.grew(); await wheelUp(d, p); p.at.top = 70000; await p.scrolled();
+    asked(d, p, 80000, ALL - 60); await p.grew();
+    assert.equal(p.at.top, 70000, 'it comes, and he stays where he reads');
+    if (how === 'past its beginning') { p.at.top = 79900; await p.scrolled(); p.at.top = 81000; await p.scrolled(); }
+    if (how.startsWith('with')) { p.talk.scrollTo = ({ top }) => { p.talk.scrollTop = top; }; await d.click(d.q('[aria-label="Jump to latest"]')); } else p.at.top = p.end();
+    await p.scrolled();
+    for (let i = 0; i < 3; i += 1) { await p.grew(); await p.scrolled(); assert.equal(p.at.top, p.end(), `${how}: at its end, where the answers are`); }
+  });
+});
+
+test('he follows the talk when a long question comes: he is met at its beginning, also when a little of that is in view already', async () => {
+  // The second time the page gets shorter in the same moment (a line above the box), and its own scroll event comes first.
+  for (const [from, high] of [[ALL + 10, 423], [ALL - 5, 423], [ALL - 60, 380]]) await withDom(server, { role: 'member', hash: '#/chat/c1', handler }, async (d) => {
+    const p = await open(d);
+    await p.grew(); await p.scrolled();
+    p.at.all = ALL + 1500; asked(d, p, from, ALL + 1440);
+    if (high !== p.at.high) { p.at.high = high; await p.scrolled(); }
+    await p.grew();
+    assert.equal(p.at.top, from - 12);
+    await p.scrolled(); await p.grew(); assert.equal(p.at.top, from - 12, 'and stays there');
   });
 });

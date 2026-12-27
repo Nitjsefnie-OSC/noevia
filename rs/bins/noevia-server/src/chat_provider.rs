@@ -177,7 +177,7 @@ pub fn plan(p: &Prepared, f: &Facts<'_>) -> Plan {
     // noevia#4176: a Diary turn (a `diary…` space or chat, the Diary's projects) goes only to the built-in router or an Inference
     // machine, and neither is this front's row: any row that gets here is refused for it, whatever its address (a loopback
     // address says where the first hop is, not where the text ends up). Core refuses these first; this is the front's own check.
-    if diary_frame(p) {
+    if crate::chat_graph::diary_frame(p) {
         return Plan::Refuse(DIARY_ROW);
     }
     if p.manager_enabled || p.model_lease || p.title.enabled {
@@ -245,19 +245,6 @@ pub fn plan(p: &Prepared, f: &Facts<'_>) -> Plan {
         },
         None => Plan::Provider(Box::new(c)),
     }
-}
-
-/// Whether the frame is a Diary turn: `diary-scope.cjs` `isDiaryScope` over its space, chat and project.
-fn diary_frame(p: &Prepared) -> bool {
-    p.space_id
-        .as_deref()
-        .is_some_and(policy_leaves::diary_scope::is_diary_space)
-        || p.chat_id
-            .as_deref()
-            .is_some_and(policy_leaves::diary_scope::is_diary_chat_id)
-        || p.project_id.as_deref().is_some_and(|id| {
-            chat_prepare::retrieval::diary_project(&JValue::from(id)).unwrap_or(true)
-        })
 }
 
 /// core provider-egress.cjs `withoutUserinfo(url)`: the address without its user information (unchanged when it

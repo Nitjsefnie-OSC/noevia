@@ -24,7 +24,8 @@ export const DENSITY = [
   { id: 'compact', label: 'Compact' },
 ] as const;
 
-/** The Agents list's one movable row. New task, Recent and the agent controls (Stop all agents) are fixed. Workflows shows only while n8n answers;
+/** A row the Agents list no longer has. The id stays so that saved and shared layouts that name it can still be read, here and by an older version.
+ *  New task, Recent and the agent controls (Stop all agents) are fixed;
  *  Hermes is in the top app bar only (L38-011), Models is the Engine pill, and Tasks is its own fixed row next to New task (the task list page; New task is the composer). */
 export const AGENT_RAIL_ITEMS = [{ id: 'workflows' }] as const;
 export type AgentRailId = (typeof AGENT_RAIL_ITEMS)[number]['id'];
@@ -470,7 +471,7 @@ export function redoHistory(hist: LayoutHistory, current: Layout): { next: Layou
 }
 
 /** Everything "Reset UI to default" clears (keys under the noevia.v2. prefix). */
-export const RESET_PREF_KEYS = ['appearance', 'layout', 'savedLayouts', 'mods', 'theme', 'logo', 'railCollapsed', 'inspectorOpen'] as const;
+export const RESET_PREF_KEYS = ['appearance', 'layout', 'savedLayouts', 'mods', 'theme', 'railCollapsed', 'inspectorOpen'] as const;
 
 export function clearUiPrefs(storage: Pick<Storage, 'removeItem'>, prefix = 'noevia.v2.'): void {
   for (const k of RESET_PREF_KEYS) {

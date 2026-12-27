@@ -10,12 +10,13 @@ import { formatCount, formatFixed, formatList } from '../i18n/format';
 import { APPEARANCE_GROUPS, type AppearanceGroup } from '../lib/settings-search';
 import { useColorSource } from './color-source';
 import type { ThemeModTokens, useMods } from './mods';
-import { LogoPicker } from './LogoPicker';
+import { SafeColors } from './SafeColors';
 import { ThemePicker } from './ThemePicker';
 import {
-  contrastIssues, CUSTOM_KEYS, DEFAULT_APPEARANCE, FONT_SETS, parseHex, RADII, readPresetColors, TRANSPARENCIES,
-  type Appearance, type CustomColors, type FontSet, type ThemeChoice, type Transparency, type useTheme,
+  contrastIssues, CUSTOM_KEYS, DEFAULT_APPEARANCE, FONT_SETS, parseHex, RADII, readPresetColors, studioOnScreen, TRANSPARENCIES,
+  type Appearance, type ColorKey, type CustomColors, type FontSet, type ThemeChoice, type useTheme, isLightPage,
 } from './theme';
+import { canBlur } from './glass';
 import './appearance.css';
 
 const GROUPS = APPEARANCE_GROUPS;
@@ -90,25 +91,36 @@ export function AppearancePage({ themeState, modsState, restore, asked = null }:
   const [open, setOpen] = useState<Group | null>(asked?.group ?? 'themes');
   useEffect(() => { if (asked) setOpen(asked.group); }, [asked]);
   // What was there before a set was picked, when it is not a set itself: one tap would be the end of it otherwise.
-  const [before, setBefore] = useState<{ font?: Pick<Appearance, 'font'>; glass?: Pick<Appearance, 'glass' | 'ambient'> }>({});
+  const [before, setBefore] = useState<{ font?: Pick<Appearance, 'font'> }>({});
   const [syncFailed, setSyncFailed] = useState(false);
   const { theme, setTheme, appearance, setAppearance, mode, ownGlass } = themeState;
   const colors = useColorSource(themeState, modsState);
   const lessGlass = useMedia('(prefers-reduced-transparency: reduce)');
   const set = (part: Partial<Appearance>) => setAppearance({ ...appearance, ...part });
   const { custom } = appearance;
-  const current: CustomColors | null = custom ?? readPresetColors(appearance.preset, mode, appearance.trueBlack);
-  const issues = custom ? contrastIssues(custom) : [];
-  const glass = (Object.keys(TRANSPARENCIES) as Transparency[]).find((k) => TRANSPARENCIES[k].glass === appearance.glass && TRANSPARENCIES[k].ambient === appearance.ambient) ?? null;
+  // What is on screen: true black takes the page of your own colours as well.
+  const current: CustomColors | null = custom ? studioOnScreen(custom, appearance.trueBlack) : readPresetColors(appearance.preset, mode, appearance.trueBlack);
+  const issues = custom && current ? contrastIssues(current) : [];
+  const { glass } = appearance;
+  // True black is of a dark page only, and a change of yours that sets the page has the last word on it.
+  const pageSetBy = modsState.mods.filter((m) => m.enabled && !m.colorsOff && m.theme.bg).map((m) => `“${m.name}”`);
+  const noBlack = pageSetBy.length ? t('settings.oled.setBy', { name: formatList(pageSetBy, t.locale) }) : mode === 'light' ? t('settings.oled.onlyDark') : null;
   const tooSlow = appearance.glass !== 'off' && document.documentElement.dataset.glass === 'solid';
+  const cannotBlur = appearance.glass !== 'off' && !canBlur();
   const ownSolid = appearance.glass !== 'off' && ownGlass === 'solid';
+  const solid = cannotBlur || lessGlass || tooSlow || ownSolid;
   const ownMix = (['fontUi', 'fontDisplay', 'fontMono'] as const).some((k) => appearance[k] !== DEFAULT_APPEARANCE[k]);
   // A change of one's own can set fonts and corners as well: then the row names it, as Colors does.
   const setBy = (keys: readonly (keyof ThemeModTokens)[]) => { const m = modsState.mods.filter((x) => x.enabled && keys.some((k) => x.theme[k] !== undefined)); return m.length ? formatList(m.map((x) => `“${x.name}”`), t.locale) : null; };
 
-  const editColor = (key: keyof CustomColors, hex: string) => {
-    const base = custom ?? current;
-    if (base) { colors.take('all', false); set({ custom: { ...base, [key]: hex } }); }
+  const editColor = (key: ColorKey, hex: string) => {
+    // Only this colour becomes the person's own; the others stay the theme's (followTheme), and not the black that True black puts on screen.
+    const base = custom ?? readPresetColors(appearance.preset, mode);
+    if (!base) return;
+    const own = custom ? custom.own && [...new Set([...custom.own, key])] : [key];
+    colors.take('all', false);
+    // A dark page colour of your own would not be seen under true black: picking one switches it off, in light mode too, where the page turns dark with it.
+    set({ custom: { ...base, [key]: hex, ...(own ? { own } : {}) }, ...(key === 'bg' && !isLightPage(hex) ? { trueBlack: false } : {}) });
   };
   const pickMode = (choice: ThemeChoice) => {
     colors.take('page'); // a change that sets the page would keep it light or dark
@@ -124,13 +136,13 @@ export function AppearancePage({ themeState, modsState, restore, asked = null }:
 
   const names = colors.setting.length ? formatList(colors.setting.map((n) => `“${n}”`), t.locale) : null;
   const TITLE: Record<Group, string> = { themes: t('settings.ap.themes'), colors: t('settings.ap.colors'), fonts: t('settings.ap.fonts'), shape: t('settings.ap.shape'), transparency: t('settings.ap.transparency') };
-  const glassNow = glass === 'off' ? t('common.off') : glass ? t(`settings.glass.${glass}`) : t('settings.type.mix');
+  const glassNow = glass === 'off' ? t('common.off') : t(`settings.glass.${glass}`);
   const VALUE: Record<Group, string> = {
     themes: t(`settings.preset.short.${appearance.preset}` as V2Key),
     colors: names ?? t(custom ? 'settings.ap.ownColors' : 'settings.ap.fromTheme'),
     fonts: setBy(['fontUi', 'fontDisplay', 'fontMono']) ?? t(FONT_NAMES[appearance.font]),
     shape: setBy(['radius']) ?? t(`settings.radius.${appearance.radius}` as V2Key),
-    transparency: lessGlass ? t('settings.glass.device') : tooSlow ? t('settings.glass.slow') : ownSolid ? t('settings.glass.own') : glassNow,
+    transparency: cannotBlur ? t('settings.glass.browser') : lessGlass ? t('settings.glass.device') : tooSlow ? t('settings.glass.slow') : ownSolid ? t('settings.glass.own') : glassNow,
   };
 
   const PANEL: Record<Group, ReactNode> = {
@@ -143,22 +155,21 @@ export function AppearancePage({ themeState, modsState, restore, asked = null }:
         </div>
         {syncFailed && <p role="status" className="text-sm text-fg-muted">{t('settings.mode.syncFailed')}</p>}
         <ThemePicker themeState={themeState} colors={colors} />
-        <LogoPicker />
       </>
     ),
     colors: (
       <>
         <label className="ap-line">
-          <span className="min-w-0 flex-1">{t('settings.oled.title')}</span>
-          <Switch data-testid="settings-true-black" aria-label={t('settings.oled.title')} checked={appearance.trueBlack} onCheckedChange={(v) => set({ trueBlack: v })} />
+          <span className="min-w-0 flex-1">{t('settings.oled.title')}{noBlack && <small id={`${id}-black`} data-black-note="" className="block text-sm text-fg-muted">{noBlack}</small>}</span>
+          <Switch data-testid="settings-true-black" aria-label={t('settings.oled.title')} aria-describedby={noBlack ? `${id}-black` : undefined} disabled={noBlack !== null} checked={noBlack === null && appearance.trueBlack} onCheckedChange={(v) => set({ trueBlack: v })} />
         </label>
         {CUSTOM_KEYS.map((k) => <ColorLine key={k} label={t(COLOR_KEYS[k])} value={current?.[k] ?? ''} onChange={(hex) => editColor(k, hex)} />)}
         {custom ? (
-          <div className="flex flex-wrap items-center justify-between gap-2">
+          <SafeColors preset={appearance.preset} mode={mode} on={issues.length > 0} className="flex flex-wrap items-center justify-between gap-2">
             {issues.length ? (
-              <span role="status" className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs text-warning bg-warning/10">
-                <AlertTriangle className="size-3.5" strokeWidth={2} aria-hidden />
-                {t('settings.contrast.low', { issues: issues.map((i) => t('settings.contrast.issue', { name: CONTRAST_KEYS[i.label] ? t(CONTRAST_KEYS[i.label]) : i.label.toLowerCase(), ratio: formatFixed(i.ratio, 1), floor: formatCount(i.floor, t.locale, 1) })).join(' · ') })}
+              <span role="status" className="inline-flex min-w-0 items-start gap-1.5 rounded-lg px-2.5 py-1 text-xs text-warning bg-warning/10">
+                <AlertTriangle className="mt-px size-3.5 shrink-0" strokeWidth={2} aria-hidden />
+                <span className="min-w-0 wrap-anywhere">{t('settings.contrast.low', { issues: issues.map((i) => t('settings.contrast.issue', { name: CONTRAST_KEYS[i.label] ? t(CONTRAST_KEYS[i.label]) : i.label.toLowerCase(), ratio: formatFixed(i.ratio, 1), floor: formatCount(i.floor, t.locale, 1) })).join(' · ') })}</span>
               </span>
             ) : (
               <span role="status" className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs text-success bg-success/10">
@@ -166,7 +177,7 @@ export function AppearancePage({ themeState, modsState, restore, asked = null }:
               </span>
             )}
             <button type="button" data-colors-back="" className="ap-text" onClick={() => { colors.take('none'); set({ custom: null }); }}><RotateCcw className="size-3.5" strokeWidth={1.75} aria-hidden /> {t('settings.ap.backToTheme')}</button>
-          </div>
+          </SafeColors>
         ) : <p className="text-sm text-fg-muted">{t(colors.off?.own ? 'settings.theme.ownOff' : 'settings.ap.colorsHint')}</p>}
         {colors.off?.own && <UndoLine name="colors" onUndo={colors.undo} />}
         {restore}
@@ -204,16 +215,17 @@ export function AppearancePage({ themeState, modsState, restore, asked = null }:
     ),
     transparency: (
       <>
-        {(lessGlass || tooSlow || ownSolid) && <p role="status" data-glass-note="" className="text-sm text-fg-muted">{t(lessGlass ? 'settings.glass.deviceNote' : tooSlow ? 'settings.glass.slowNote' : 'settings.glass.ownNote')}</p>}
+        {solid && <p role="status" data-glass-note="" className="text-sm text-fg-muted">{t(cannotBlur ? 'settings.glass.browserNote' : lessGlass ? 'settings.glass.deviceNote' : tooSlow ? 'settings.glass.slowNote' : 'settings.glass.ownNote')}</p>}
         <div role="radiogroup" aria-label={TITLE.transparency} className="ap-three">
-          {(Object.keys(TRANSPARENCIES) as Transparency[]).map((k) => (
-            <button key={k} type="button" role="radio" aria-checked={glass === k} data-transparency-choice={k} onClick={() => { if (glass === null) setBefore((b) => ({ ...b, glass: { glass: appearance.glass, ambient: appearance.ambient } })); set(TRANSPARENCIES[k]); }}>
-              <i className="glass-mini" data-t={lessGlass || tooSlow || ownSolid ? 'off' : k} aria-hidden><b /><u /><u /><u /><em /></i>
+          {TRANSPARENCIES.map((k) => (
+            <button key={k} type="button" role="radio" aria-checked={glass === k} data-transparency-choice={k} onClick={() => set({ glass: k, ambient: 'subtle' })}>
+              <i className="glass-mini" data-t={solid ? 'off' : k} aria-hidden><b /><u /><u /><u /><em /></i>
               <span>{k === 'off' ? t('common.off') : t(`settings.glass.${k}`)}</span>
             </button>
           ))}
         </div>
-        {before.glass && glass !== null && <UndoLine name="transparency" onUndo={() => { set(before.glass!); setBefore((b) => ({ ...b, glass: undefined })); }} />}
+        {/* Below the choice: it comes and goes with a tap, and what is tapped must not move. */}
+        {glass !== 'off' && !solid && <p role="status" data-glass-where="" className="text-sm text-fg-muted">{t(appearance.trueBlack && noBlack === null ? 'settings.glass.blackNote' : 'settings.glass.whereNote')}</p>}
       </>
     ),
   };

@@ -92,7 +92,7 @@ if (require.main === module) {
   (async () => {
     let jar = "";
     const hd = () => {
-      const m = /cowork_csrf=([^;]+)/.exec(jar);
+      const m = /(?:^|;\s*)__Host-noevia_csrf=([^;]+)/.exec(jar) || /(?:^|;\s*)cowork_csrf=([^;]+)/.exec(jar);
       return {
         "content-type": "application/json",
         origin: B,

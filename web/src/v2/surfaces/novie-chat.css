@@ -4,18 +4,21 @@
 .nt-bar { display: block; min-width: 0; text-align: center }
 .nt-bar :is(b, h1) { display: block; font-size: 17px; font-weight: 600; line-height: 1.2 }
 .nt-bar small { display: block; overflow: hidden; color: var(--text-muted); font-size: 13px; font-weight: 400; line-height: 1.3; letter-spacing: 0; text-overflow: ellipsis }
+.nt-up { max-width: var(--prose-max); margin: 0 auto; padding: 2px var(--sp-5) 0; color: var(--text-muted); font-size: 13px; line-height: 18px; text-align: center; text-wrap: balance; overflow-wrap: anywhere }
 header.nt-bar { flex: none; padding: var(--sp-4) var(--sp-5) 0 }
 /* As wide on both sides as the menu button, so the middle is the middle. */
 .phone-page .top[data-mobile] > .title:has(.nt-bar) { padding-inline: 0 }
 .phone-page .top[data-mobile] > [data-menu-button] + .title:has(.nt-bar) { padding-inline-end: var(--tap) }
 /* No line under it: the talk fades out below the quiet place. */
 .top[data-mobile]:has(.nt-bar) { border-bottom-color: transparent }
-.nt-sky { flex: none; height: 40px }
+/* Room for two lines. */
+.nt-sky { flex: none; min-height: 40px }
 .nt-scroll { mask-image: linear-gradient(to bottom, transparent, #000 var(--sp-5)) }
 /* The page holds his place by itself (lib/held-place.ts), in every browser: the browser's own way would do it twice. */
 .nt-scroll { flex: 1; min-height: 0; overflow-y: auto; overflow-anchor: none; overscroll-behavior: contain; outline: none }
 .nt-col { position: relative; display: flex; flex-direction: column; gap: var(--sp-6); width: 100%; max-width: var(--prose-max); min-height: 100%; margin-inline: auto; padding: var(--sp-4) var(--sp-5) var(--sp-6) }
 .nt-older { align-self: center }
+.nt-under.nt-begins { align-self: center; margin-top: 0; text-align: center }
 .nt-day { color: var(--text-subtle); font-size: 13px; text-align: center }
 .nt-col > .msg-u { align-self: flex-end; max-width: 80% }
 .nt-her { display: flex; flex-direction: column; gap: var(--sp-2); min-width: 0 }
@@ -26,7 +29,14 @@ header.nt-bar { flex: none; padding: var(--sp-4) var(--sp-5) 0 }
 .nt-hello { font-size: 32px; line-height: 1.2; text-wrap: balance }
 .nt-aside, .nt-over { color: var(--text-muted); font-size: 14px }
 .nt-over { margin-top: calc(var(--sp-3) * -1) }
-.nt-her > .nt-over { margin-top: 0 }
+.nt-her > .nt-over, .nt-began > .nt-over { margin-top: 0 }
+/* What she wrote first: where it begins and ends, and the dot while he hasn't seen it. Nothing of it takes room. */
+.nt-began { position: relative; min-width: 0 }
+.nt-mark { position: absolute; inset-inline: 0; height: 1px; pointer-events: none }
+.nt-mark:first-child { top: 0 }
+.nt-mark:last-child { bottom: 0 }
+.nt-new { position: absolute; top: 10px; inset-inline-start: -12px; width: 7px; height: 7px; border-radius: 50%; background: var(--accent) }
+@media (forced-colors: active) { .nt-new { background: Highlight; forced-color-adjust: none } }
 .nt-doing { display: flex; align-items: center; gap: var(--sp-2); min-height: 24px; color: var(--text-muted); font-size: 14px }
 .nt-doing i { width: 8px; height: 8px; border-radius: 50%; background: var(--text-muted); animation: nt-breathe calc(var(--dur-lg) * 5) var(--ease-in-out) infinite alternate }
 @keyframes nt-breathe { from { opacity: .25 } to { opacity: 1 } }
@@ -65,10 +75,11 @@ header.nt-bar { flex: none; padding: var(--sp-4) var(--sp-5) 0 }
 .nt-queue button { min-height: 32px; color: var(--text); text-decoration: underline; text-underline-offset: 3px }
 .nt-below { position: relative; flex: none; height: 0 }
 .nt-below button { position: absolute; bottom: var(--sp-2); left: 50%; display: flex; align-items: center; gap: var(--sp-2); min-height: 36px; padding-inline: var(--sp-4); border-radius: var(--radius-full); background: var(--text); color: var(--bg); font-size: 14px; font-weight: 600; white-space: nowrap; transform: translateX(-50%) }
-.nt-below button[data-novie-below="question"] { background: var(--warning) }
-/* While she asks something it has a row of its own: it must never lie over the buttons of her question. */
-.nt[data-asks] .nt-below { height: auto }
-.nt[data-asks] .nt-below button { position: static; margin: var(--sp-2) auto; transform: none }
+.nt-below button[data-novie-below="question"] { bottom: calc(var(--sp-2) + var(--shows, 0px)); background: var(--warning) }
+/* While she asks something, the way to what is new has a row of its own: it must never lie over the buttons of her question. The way to her question is there only while that
+   is out of view, and lies over the talk: a row would take room from it, and what he had read of the question would count as unread. */
+.nt[data-asks] .nt-below:has([data-novie-below="new"]) { height: auto }
+.nt[data-asks] .nt-below button[data-novie-below="new"] { position: static; margin: var(--sp-2) auto; transform: none }
 .nt-box { flex: none; width: 100%; max-width: var(--prose-max); margin-inline: auto; padding: 0 var(--sp-3) var(--sp-4) }
 .nt-note { padding: 0 var(--sp-2) var(--sp-2); color: var(--text-muted); font-size: 14px }
 .nt-note:empty { display: none }
@@ -101,9 +112,36 @@ header.nt-bar { flex: none; padding: var(--sp-4) var(--sp-5) 0 }
 .nt-send-now, .nt-send-later { min-height: 44px; padding-inline: var(--sp-4); border-radius: var(--radius-full); background: var(--text); color: var(--bg); font-size: 15px; font-weight: 600; text-wrap: balance }
 .nt-send-now { border: 1px solid var(--border-strong, var(--text-muted)); background: transparent; color: var(--text) }
 @media (pointer: coarse) { .nt-more, .nt-below button, .nt-queue button, .nt-stop .nav-i { min-height: 44px } }
+/* The keyboard is open and she asks something: its beginning and the row with "Deny" need the height of the quiet place. */
+:root[data-short-viewport] .nt[data-asks] .nt-sky { display: none }
+:root[data-short-viewport] .nt[data-asks] .nt-foot { gap: var(--sp-1); padding-block: var(--sp-2) }
+:root[data-short-viewport] .nt[data-asks] .nt-acts { row-gap: var(--sp-1) }
 /* A phone on its side: the words need the height. */
 @media (max-height: 480px) { .nt-sky { display: none } .nt-scroll { mask-image: none } .nt-middle { gap: var(--sp-2); justify-content: flex-start; padding-block: var(--sp-2) }
   /* Her question needs it too: one row of answers, and the message box waits. */
   .nt[data-asks] .nt-box, .nt[data-asks] .nt-queue { display: none }
-  .nt-foot { flex-direction: row; flex-wrap: wrap; align-items: center; padding-block: var(--sp-2) } }
+  .nt-foot { flex-direction: row; flex-wrap: wrap; align-items: center; padding-block: var(--sp-2) }
+  /* A short command fits, from its beginning to its end. */
+  .nt-ask { gap: var(--sp-2); padding-block-start: var(--sp-2) }
+  .nt-ask > .nt-end { margin-top: calc(var(--sp-2) * -1) }
+  .nt-ask > [data-request-start] { margin-bottom: calc(var(--sp-2) * -1) } }
+/* A low view, also what a phone's keyboard leaves of an upright one: the list, the box and its buttons would leave nothing of the talk. One line in the box stands for the
+   list, beside his words where it costs no height, and opens it. */
+.nt-waits { display: none }
+:root[data-short-viewport] .nt-waits { display: flex; flex: none; align-items: center; gap: var(--sp-1); min-height: 44px; padding-inline: var(--sp-1); color: var(--text); font-size: 14px; font-weight: 500; white-space: nowrap }
+:root[data-short-viewport] .nt-box .composer[data-novie-composer="waits"]:has(> .nt-waits) > textarea { flex: 1 1 100px }
+.nt-waits-brief { display: none }
+@media (max-width: 380px) { .nt-waits-brief { display: inline } .nt-waits-full { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) } }
+/* The box and its buttons come first: long words scroll inside it, and the list gets what is left (NovieChat.tsx measures it). While he has that open, one line of his words is enough. */
+:root[data-short-viewport] .nt-box .composer > textarea { max-height: 96px }
+:root[data-short-viewport] .nt-queue[data-open] ~ .nt-box .composer > textarea { max-height: 44px }
+:root[data-short-viewport] .nt-queue { max-height: var(--list-h, 64px); padding-block: var(--sp-1) }
+/* She answers while something waits, so nothing stands in the quiet place. */
+:root[data-short-viewport] .nt:has(.nt-waits) > .nt-sky { display: none }
+/* The open list lies where the way to what is new would be. */
+:root[data-short-viewport] .nt-foot-run:has(.nt-queue[data-open]) .nt-below { display: none }
+/* His message first, what Stop does with it after that. */
+:root[data-short-viewport] .nt-queue > [data-novie-after-stop] { order: 1 }
+:root[data-short-viewport] .nt-queue:not([data-open], [data-told]), :root[data-short-viewport] .nt-queue:not([data-open]) > :not([data-novie-took-back]) { display: none }
+:root[data-short-viewport] .nt-col { padding-bottom: var(--sp-2) }
 @media (prefers-reduced-motion: reduce) { :is(.nt-doing, .nt-hear) i { animation: none; opacity: 1 } }

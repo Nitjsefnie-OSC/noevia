@@ -391,14 +391,14 @@ test('in the middle of writing it only says that it is there; it comes when he s
 test('a press in the moment it appears was meant for the box, and is no answer', async () => {
   const c = codeServer({ tasks: [waiting] });
   await openCode(server, { flags: FLAGS, task: 't1', routes: c.routes }, async (d) => {
-    const { ARM } = await d.ssr('/src/v2/components/Question.tsx');
+    const { ARM } = await d.ssr('/src/v2/lib/answer-guard.ts');
     ARM.ms = 60_000;
     try { for (const b of ['Allow once', 'Decline', 'Allow for this task']) await d.click(d.button(b)); assert.equal(c.decisions.length, 0); } finally { ARM.ms = 0; }
     await d.click(d.button('Allow for this task'));
     await d.settle(60);
     assert.deepEqual(c.decisions, [{ decision: 'approve_all', approvalId: 'a1' }]);
   });
-  assert.match(fs.readFileSync(path.join(V2, 'components', 'Question.tsx'), 'utf8'), /ARM = \{ ms: [1-9]\d{2} \}/);
+  assert.match(fs.readFileSync(path.join(V2, 'lib', 'answer-guard.ts'), 'utf8'), /ARM = \{ ms: [1-9]\d{2} \}/);
 });
 
 test('answered with the keyboard, the focus goes to the talk and not to nowhere', async () => {

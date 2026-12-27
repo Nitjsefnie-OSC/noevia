@@ -451,3 +451,71 @@ test('what moving takes away is said in all nine languages, and no language says
   for (const locale of ['en-GB', 'de-DE', 'es-ES', 'fr-FR', 'it-IT', 'nb-NO', 'nl-NL', 'pt-BR', 'sv-SE']) before.add(Object.values(await server.ssrLoadModule(`/src/v2/i18n/engine/${locale}.ts`)).find((v) => v && typeof v === 'object' && 'ai.cli.old.moveLoses' in v)['ai.cli.old.moveLosesBefore']);
   assert.ok(before.size === 9 && !before.has(undefined));
 });
+
+test('old connection: while the account is on Local, Auto Hybrid and Cloud projects are named before clearing the default', async () => {
+  const { hybridProjects } = await server.ssrLoadModule('/src/v2/lib/old-chatgpt.ts');
+  const autoHybrid = (id) => project(id, { provider: undefined, routing: 'auto', model: undefined, routingMode: { mode: 'hybrid', whenSensitive: 'ask' } });
+  const manualHybrid = (id) => project(id, { provider: 'default', routing: 'manual', model: 'synth-one', routingMode: { mode: 'hybrid', whenSensitive: 'ask' } });
+  const autoCloud = (id) => project(id, { provider: undefined, routing: 'auto', model: undefined, routingMode: { mode: 'cloud', whenSensitive: 'ask' } });
+  const autoLocal = (id) => project(id, { provider: undefined, routing: 'auto', model: undefined, routingMode: { mode: 'local', whenSensitive: 'ask' } });
+  assert.deepEqual(
+    hybridProjects([
+      autoHybrid('p1'),
+      project('p2', { provider: undefined, routing: undefined, model: undefined, routingMode: { mode: 'hybrid', whenSensitive: 'ask' } }),
+      manualHybrid('p3'),
+      autoCloud('p4'),
+      autoLocal('p5'),
+    ]).map((p) => p.id),
+    ['p1', 'p2'],
+  );
+
+  const single = { accounts: [account('codex')], routing: routing('local'), projects: [autoHybrid('p1'), manualHybrid('p2')] };
+  await withDom(server, { hash: '#/settings', handler: world(single) }, async (d) => {
+    await cards(d, '[data-old-chatgpt]');
+    await d.waitFor(() => d.q('[data-old-clear]'), { what: 'the default on Local with one Auto Hybrid project' });
+    const note = d.q('[data-old-default]').textContent;
+    assert.doesNotMatch(note, /nothing changes/);
+    assert.match(note, /Other chats answer with your models at home already\./);
+    const hybrid = d.q('[data-old-hybrid]');
+    assert.ok(hybrid);
+    assert.match(hybrid.textContent, /This project uses Hybrid/);
+    assert.match(hybrid.textContent, /Project p1/);
+    assert.doesNotMatch(hybrid.textContent, /Project p2/);
+    await d.click(d.q('[data-old-clear]'));
+    await d.waitFor(() => d.q('[data-old-remove]'), { what: 'Remove after clearing' });
+    assert.deepEqual(single.saved, [HOME_NOW]);
+  });
+
+  const both = { accounts: [account('codex')], routing: routing('local'), projects: [autoHybrid('p1'), autoHybrid('p2'), autoCloud('p3')] };
+  await withDom(server, { hash: '#/settings', handler: world(both) }, async (d) => {
+    await cards(d, '[data-old-chatgpt]');
+    await d.waitFor(() => d.q('[data-old-clear]'), { what: 'the default on Local with Hybrid and Cloud projects' });
+    assert.doesNotMatch(d.q('[data-old-default]').textContent, /nothing changes/);
+    const hybrid = d.q('[data-old-hybrid]').textContent;
+    assert.match(hybrid, /These projects use Hybrid/);
+    assert.match(hybrid, /Project p1, Project p2/);
+    assert.match(d.q('[data-old-cloud-only]').textContent, /Project p3/);
+  });
+
+  const onHybrid = { accounts: [account('codex')], routing: routing('hybrid'), projects: [autoHybrid('p1')] };
+  await withDom(server, { hash: '#/settings', handler: world(onHybrid) }, async (d) => {
+    await cards(d, '[data-old-chatgpt]');
+    await d.waitFor(() => d.q('[data-old-clear]'), { what: 'the default on Hybrid' });
+    assert.match(d.q('[data-old-default]').textContent, /Auto sends the whole conversation/);
+    assert.equal(d.q('[data-old-hybrid]'), null);
+  });
+
+  const keys = ['ai.cli.old.defaultIdleExcept', 'ai.cli.old.hybrid.one', 'ai.cli.old.hybrid.other'];
+  const seen = Object.fromEntries(keys.map((k) => [k, new Set()]));
+  for (const locale of ['en-GB', 'de-DE', 'es-ES', 'fr-FR', 'it-IT', 'nb-NO', 'nl-NL', 'pt-BR', 'sv-SE']) {
+    const words = Object.values(await server.ssrLoadModule(`/src/v2/i18n/engine/${locale}.ts`)).find((v) => v && typeof v === 'object' && 'ai.cli.old.defaultIdleExcept' in v);
+    assert.ok(words, locale);
+    for (const k of keys) {
+      assert.equal(typeof words[k], 'string', `${locale} ${k}`);
+      seen[k].add(words[k]);
+    }
+    assert.match(words['ai.cli.old.hybrid.one'], /\{names\}/, `${locale} hybrid.one`);
+    assert.match(words['ai.cli.old.hybrid.other'], /\{names\}/, `${locale} hybrid.other`);
+  }
+  for (const k of keys) assert.equal(seen[k].size, 9, k);
+});

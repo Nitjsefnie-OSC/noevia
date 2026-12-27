@@ -112,7 +112,7 @@ function RunDetailApprovalCard({
   };
 
   return (
-    <ApprovalCard data-run-approval-card={item.id} open={state === 'open'}
+    <ApprovalCard data-run-approval-card={item.id} asks={item.approval?.id ?? item.id} open={state === 'open'}
       title={showDirectionControls([item.agent, item.action].filter(Boolean).join(' · ')) || t('agents.agentFallback')}
       actions={!item.approval ? null : state === 'open' && onDecide ? (
         <>

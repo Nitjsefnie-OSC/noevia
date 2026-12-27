@@ -25,6 +25,19 @@ function refocus(el: HTMLElement | null) {
   target?.focus();
 }
 
+/**
+ * What held the focus goes with what was removed (a project's card, once the project is deleted). When `removed` is off the page and no dialog is open any more, the
+ * focus goes to `next`, unless he has already put it somewhere himself.
+ */
+export function focusAfterRemoval(removed: Element | null, next: () => HTMLElement | null | undefined): void {
+  let frames = 90;
+  const look = () => {
+    if (removed?.isConnected || document.querySelector('[role=dialog],[role=alertdialog],[role=menu]')) { if (frames-- > 0) requestAnimationFrame(look); return; }
+    if (!document.activeElement || document.activeElement === document.body) next()?.focus();
+  };
+  requestAnimationFrame(look);
+}
+
 type FocusEv = Event;
 /** Radix Content props that hand focus back to the opener on close. Pass the caller's own handlers to chain them. */
 export function useFocusReturn(onOpen?: (e: FocusEv) => void, onClose?: (e: FocusEv) => void) {

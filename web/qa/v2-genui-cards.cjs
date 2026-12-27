@@ -19,13 +19,15 @@
 // Every wait is on an element that only appears after the change it checks. A fresh stub per viewport and switch state.
 //   npm run build && QA_SHOTS=<dir> node qa/v2-genui-cards.cjs
 'use strict';
+const { steady } = require('./steady.cjs');
 const path = require('node:path');
 const fs = require('node:fs');
 const { spawn } = require('node:child_process');
+const { takePort } = require('./ports.cjs');
 
 const ROOT = path.join(__dirname, '..');
 const DIST = path.resolve(process.env.QA_DIST || path.join(ROOT, 'dist'));
-const PORT = Number(process.env.QA_PORT || 31839);
+const PORT = takePort();
 const SHOTS = process.env.QA_SHOTS || process.env.QA_SCREENSHOTS || '';
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const BASE = `http://127.0.0.1:${PORT}`;
@@ -134,7 +136,7 @@ const noSideways = (p) => p.evaluate(() => document.documentElement.scrollWidth 
 async function runOn(p, opts) {
   const tag = `${opts.colorScheme}-${opts.viewport.width}`;
   const phone = !!opts.hasTouch;
-  const tap = (loc) => (phone ? loc.tap() : loc.click());
+  const tap = async (loc) => { await loc.evaluate((e) => e.scrollIntoView({ block: 'nearest' })); return phone ? loc.tap() : loc.click(); }; // out from under the message box first, as a person does
   const approvalCalls = [];
   p.on('request', (r) => { if (r.url().includes('/api/tool-approvals/') && r.method() === 'POST') approvalCalls.push(r.url()); });
   p.on('pageerror', (e) => fail(`${tag}: page error: ${e.message}`));
@@ -355,7 +357,9 @@ async function runOn(p, opts) {
   { const note = confirm.locator('[data-genui-note]'); check(/^Answer the approval first\. Answering doesn't give the assistant permission/.test((await note.innerText()).trim()) && await note.getAttribute('role') === 'status', `${tag}: while the approval waits, the question says why it is locked`); }
   check(await confirm.getByRole('button', { name: 'Go ahead' }).isDisabled(), `${tag}: the card waits while its reply is open`);
   await shot(p, `genui-confirm-with-approval-${tag}`, confirm);
-  await tap(p.getByRole('button', { name: 'Approve', exact: true }).last());
+  // On a phone the request may stand out of view: its beginning and its end before him, then it can be allowed.
+  for (const mark of ['[data-request-start]', '[data-request-end]']) { await p.locator(`[data-approval="open"] ${mark}`).last().evaluate((e) => e.scrollIntoView({ block: 'center' })); await p.waitForTimeout(500); }
+  await tap(await steady(p.getByRole('button', { name: 'Approve', exact: true }).last()));
   await confirm.locator('button:enabled', { hasText: 'Go ahead' }).waitFor({ timeout: 10000 });
   check((await confirm.innerText()).includes("Answering doesn't give the assistant permission to do anything."), `${tag}: the one line that says answering gives no permission`);
   const approvalsBefore = approvalCalls.length;
@@ -380,7 +384,7 @@ async function runOn(p, opts) {
 async function runOff(p, opts) {
   const tag = `${opts.colorScheme}-${opts.viewport.width}`;
   const phone = !!opts.hasTouch;
-  const tap = (loc) => (phone ? loc.tap() : loc.click());
+  const tap = async (loc) => { await loc.evaluate((e) => e.scrollIntoView({ block: 'nearest' })); return phone ? loc.tap() : loc.click(); }; // out from under the message box first, as a person does
   await p.goto(`${BASE}/ui-v2.html`);
   await signIn(p, 'qa-v2');
   await setTheme(p, opts.colorScheme);

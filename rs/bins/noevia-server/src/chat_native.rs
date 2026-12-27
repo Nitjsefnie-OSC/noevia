@@ -1125,6 +1125,7 @@ async fn drive_prepared(
         data_dir,
         tx,
         queued,
+        sent_at: p.client_sent_at,
         saving: Mutex::new(Saving::new(TurnRecord::since(
             p.started_at as i64,
             crate::identity::now_ms,
@@ -1665,6 +1666,8 @@ pub(crate) struct FrontHost {
     data_dir: PathBuf,
     tx: mpsc::UnboundedSender<Bytes>,
     queued: Arc<Queued>,
+    /// When the turn's message was sent, as the page said (`clientSentAt`): a kept reply goes behind that one of two with the same text.
+    sent_at: Option<f64>,
     saving: Mutex<Saving>,
     /// Closed by the turn's end: a partial tick that comes later writes nothing (review F1).
     partial: PartialGate,
@@ -4026,12 +4029,13 @@ impl FrontHost {
 impl Keep for FrontHost {
     fn append_if_last(&self, chat: &str, message: &str, entry: &JValue) -> Result<String, String> {
         use crate::chat_detach::Save;
-        use server_projects::transcript::{append_if_last_as, Appended};
-        let appended = append_if_last_as(
+        use server_projects::transcript::{append_if_last_sent, Appended};
+        let appended = append_if_last_sent(
             &self.data_dir,
             &self.user,
             chat,
             message,
+            self.sent_at,
             entry,
             server_projects::journal::Origin::Turn,
         );
@@ -4926,6 +4930,7 @@ mod tests {
             data_dir: d.path().to_path_buf(),
             tx,
             queued: Arc::new(Queued::default()),
+            sent_at: None,
             saving: Mutex::new(Saving::new(TurnRecord::new(crate::identity::now_ms))),
             partial: PartialGate::default(),
             journal: OnceLock::new(),
@@ -5443,6 +5448,32 @@ mod tests {
         }
     }
 
+    /// Two devices sent "ok" at once: the front hands the send time on, so a kept reply does not go behind the other device's message.
+    #[tokio::test]
+    async fn a_kept_reply_waits_for_its_own_message_of_two_with_the_same_text() {
+        use server_projects::transcript::{read, write, Base};
+        let d = tempfile::tempdir().unwrap();
+        let (mut host, _rx) = tool_host(d.path(), "http://127.0.0.1:9", None, false);
+        let saved = wtf16::parse(r#"[{"role":"user","content":"ok","at":1000}]"#).unwrap();
+        let JValue::Arr(saved) = saved else {
+            unreachable!()
+        };
+        write(d.path(), TOOL_USER, "qa-two", &saved, &Base::Absent, None).unwrap();
+        let reply = wtf16::parse(r#"{"role":"assistant","content":"QA reply"}"#).unwrap();
+        host.sent_at = Some(2000.0);
+        assert_eq!(
+            host.append_if_last("qa-two", "ok", &reply),
+            Ok("not-last".into())
+        );
+        host.sent_at = Some(1000.0);
+        assert_eq!(
+            host.append_if_last("qa-two", "ok", &reply),
+            Ok("saved".into())
+        );
+        let now = read(d.path(), TOOL_USER, "qa-two").unwrap();
+        assert!(js::stringify(&now.history).contains("QA reply"));
+    }
+
     fn tool_host(
         d: &Path,
         core: &str,
@@ -5486,6 +5517,7 @@ mod tests {
             data_dir: d.to_path_buf(),
             tx,
             queued: Arc::new(Queued::default()),
+            sent_at: None,
             saving: Mutex::new(Saving::new(TurnRecord::new(crate::identity::now_ms))),
             partial: PartialGate::default(),
             journal: OnceLock::new(),
@@ -6019,6 +6051,7 @@ mod tests {
                 data_dir: d.path().to_path_buf(),
                 tx,
                 queued: Arc::new(Queued::default()),
+                sent_at: None,
                 saving: Mutex::new(Saving::new(TurnRecord::new(crate::identity::now_ms))),
                 partial: PartialGate::default(),
                 journal: OnceLock::new(),
@@ -6479,6 +6512,7 @@ mod tests {
             data_dir: d.path().to_path_buf(),
             tx,
             queued: Arc::new(Queued::default()),
+            sent_at: None,
             saving: Mutex::new(Saving::new(TurnRecord::new(crate::identity::now_ms))),
             partial: PartialGate::default(),
             journal: OnceLock::new(),
@@ -6657,6 +6691,7 @@ mod tests {
                 data_dir: d.path().to_path_buf(),
                 tx,
                 queued: Arc::new(Queued::default()),
+                sent_at: None,
                 saving: Mutex::new(Saving::new(TurnRecord::new(crate::identity::now_ms))),
                 partial: PartialGate::default(),
                 journal: OnceLock::new(),
@@ -6931,6 +6966,7 @@ mod engine_metrics_captured_fixture_tests {
             data_dir: d.path().to_path_buf(),
             tx,
             queued: Arc::new(Queued::default()),
+            sent_at: None,
             saving: Mutex::new(Saving::new(TurnRecord::at(0))),
             partial: PartialGate::default(),
             journal: OnceLock::new(),
@@ -7262,6 +7298,7 @@ mod engine_metrics_captured_fixture_tests {
         let user_msg = js::obj([
             ("role", js::s("user")),
             ("content", js::s("QA stall prompt")),
+            ("at", js::n(1000.0)),
         ]);
         let seeded = server_projects::transcript::write_as(
             d.path(),
@@ -7289,7 +7326,7 @@ mod engine_metrics_captured_fixture_tests {
 "writes":[],"public":[],"automaticOnlyWrites":[],"managerEnabled":false,"modelLease":false,
 "chat":{{"id":"{chat_id}","grantScope":"chat","grantHolder":null,"recentWrites":[],
 "title":{{"chatId":"{chat_id}","listId":null,"firstMessage":"QA stall prompt","firstReply":true,"enabled":true}}}},
-"turn":{{"message":"QA stall prompt","streamIdleMs":0,"record":true}}}}"#
+"turn":{{"message":"QA stall prompt","streamIdleMs":0,"record":true,"clientSentAt":1000}}}}"#
         );
         let frame = wtf16::parse(&raw).unwrap();
         let prepared = Prepared::read(&frame).unwrap();

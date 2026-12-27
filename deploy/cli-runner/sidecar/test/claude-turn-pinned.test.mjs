@@ -207,13 +207,14 @@ test("with Noevia's own server only its tools are offered, and only a listed one
   assert.deepEqual(called, ["search_pages"]);
 });
 
-test("a limit, a lost sign-in and a refusal are each told apart, in our own words", opts, async () => {
+test("a limit the program names, a bare 429, too busy, a lost sign-in and a refusal are each told apart, in our own words", opts, async () => {
   const limit = { "anthropic-ratelimit-unified-status": "rejected", "anthropic-ratelimit-unified-representative-claim": "five_hour", "anthropic-ratelimit-unified-reset": String(Math.floor(Date.now() / 1000) + 3600) };
-  await Promise.all([[429, limit, "rate_limit_error", "usage_limit"], [401, {}, "authentication_error", "not_signed_in"], [400, {}, "invalid_request_error", "failed"]].map(async ([status, headers, type, kind]) => {
+  await Promise.all([[429, limit, "rate_limit_error", "usage_limit"], [429, {}, "rate_limit_error", "failed"], [529, {}, "overloaded_error", "failed"], [401, {}, "authentication_error", "not_signed_in"], [400, {}, "invalid_request_error", "failed"]].map(async ([status, headers, type, kind]) => {
     const w = await world([], [status, headers, type]);
     try {
       const events = await turn(w);
       assert.deepEqual([last(events), events.at(-1).kind], ["error", kind], `${status}: ${JSON.stringify(events)}`);
+      assert.equal(typeof events.at(-1).resetsAt, kind === "usage_limit" ? "number" : "undefined", "a reset time comes with the limit only");
       assert.ok(!JSON.stringify(events.at(-1)).includes("SECRET-WORDS"));
     } finally { w.end(); }
   }));

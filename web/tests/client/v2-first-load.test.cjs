@@ -97,7 +97,26 @@ test('the language gate opens too when the settings come between its first drawi
 
 test('main.tsx: the code comes ahead only where somebody was signed in, and not on /device', () => {
   assert.match(read('src', 'v2', 'main.tsx'), /if \(!devicePage\) requestAnimationFrame\(\(\) => window\.setTimeout\(fetchAppAhead\)\);/);
-  assert.match(read('src', 'v2', 'data', 'first-load.ts'), /if \(safeLocal\.get\(PREFERENCES_OWNER_KEY\)\) quiet\(import\('\.\.\/shell\/SignedIn'\)\);/);
+  assert.match(read('src', 'v2', 'data', 'first-load.ts'), /if \(!last\) return;\n  quiet\(import\('\.\.\/shell\/SignedIn'\)\);/);
+});
+
+test('the page he opens: its own files are asked for with the app, nobody else\'s, and none where nobody was signed in', async () => {
+  await withDom(server, { hash: '#/agents', handler: () => undefined }, async (d) => {
+    await fresh(d);
+    const { pageAhead, fetchPageAhead, fetchAppAhead, HOME_KEY } = await d.ssr('/src/v2/data/first-load.ts');
+    const { writePref } = await d.ssr('/src/v2/lib/persist.ts');
+    d.w.document.head.innerHTML = ['novie|/v2-assets/N.js', 'novie|/v2-assets/N.css', 'code|/v2-assets/C.js'].map((x) => x.split('|')).map(([p, f]) => `<link rel="code-of-page" data-page="${p}" href="${f}">`).join('');
+    const rels = () => d.qa('head link').map((l) => `${l.getAttribute('href')} ${l.rel}${l.getAttribute('as') ? ` ${l.getAttribute('as')}` : ''}`);
+    const none = rels();
+    fetchAppAhead();
+    assert.deepEqual(rels(), none, 'nobody was signed in');
+    assert.equal(pageAhead('#/agents', 'u1'), null, 'her page is not this account\'s start');
+    writePref(HOME_KEY + 'u1', 'novie');
+    for (const [hash, page] of [['', 'novie'], ['#/agents', 'novie'], ['#/agents/tasks', null], ['#/code', 'code'], ['#/code/t1', 'code'], ['#/codex', null], ['#/chat', null], ['#/diary', null]]) assert.equal(pageAhead(hash, 'u1'), page, hash);
+    assert.equal(pageAhead('#/agents', 'u2'), null, 'another account');
+    fetchPageAhead('novie');
+    assert.deepEqual(rels(), ['/v2-assets/N.js modulepreload', '/v2-assets/N.css preload style', '/v2-assets/C.js code-of-page']);
+  });
 });
 
 test('sameRow: a finished row is held back until something it reads changes; the newest one never is', async () => {
@@ -161,6 +180,69 @@ test('while an answer comes in, the finished rows are not drawn again', async ()
   });
 });
 
+test('an older reply is drawn again when the answer to its own question arrives late, and the closed question stays closed: a write approval and a routing choice', async () => {
+  const streams = []; const held = {};
+  const stream = () => new Response(new ReadableStream({ start(c) { const e = new TextEncoder(); streams.push({ push: (x) => c.enqueue(e.encode(`data: ${JSON.stringify(x)}\n\n`)), end: () => c.close() }); } }), { status: 200, headers: { 'content-type': 'text/event-stream' } });
+  const h = (rel, method) => {
+    if (rel === '/api/workspace') return { projects: [], freeChats: [{ id: 'c1', title: 'T', updatedAt: 1, createdAt: 1 }] };
+    if (rel === '/api/chats/c1/history') return method === 'GET' ? { history: [{ role: 'user', content: 'Q' }, { role: 'assistant', content: 'A' }], revision: 'r1' } : { ok: true, revision: 'r2' };
+    if (rel === '/api/chat') return stream();
+    const asks = /^\/api\/tool-approvals\/(a1|r1)$/.exec(rel);
+    if (asks && method === 'POST') return new Promise((ok) => { held[asks[1]] = () => ok({ ok: true }); });
+    if (rel.startsWith('/api/tool-approvals')) return { pending: [] };
+    if (rel.includes('/context')) return json({ error: 'none' }, 404);
+    return undefined;
+  };
+  await withDom(server, { hash: '#/chat/c1', handler: h }, async (d) => {
+    (await d.ssr('/src/v2/data/chat-draft.ts')).resetDraftClaim();
+    await fresh(d);
+    const { ChatSurface } = await d.ssr('/src/v2/surfaces/Chat.tsx');
+    const { WorkspaceProvider } = await d.ssr('/src/v2/data/workspace.tsx');
+    await d.mount(d.React.createElement(WorkspaceProvider, null, d.React.createElement(ChatSurface)));
+    await d.waitFor(() => d.qa('.msg-a').length === 1, { what: 'the chat' });
+    const say = async (text) => { await d.setValue(d.q('textarea[aria-label="Message"]'), text); await d.click(d.q('button[aria-label="Send"]')); };
+    const props = (el) => el[Object.keys(el).find((k) => k.startsWith('__reactProps$'))];
+    await say('Save it');
+    await d.waitFor(() => streams[0], { what: 'the first request' });
+    streams[0].push({ type: 'route_pending', id: 'r1', flag: 'unavailable' });
+    streams[0].push({ type: 'tool_pending', index: 0, name: 'qa_save', args: '{}', id: 'a1' });
+    streams[0].push({ type: 'delta', text: 'First' });
+    await d.waitFor(() => d.byText('button', 'Approve') && d.byText('button', 'Keep local'), { what: 'both questions' });
+    await d.click(d.byText('button', 'Approve'));
+    await d.click(d.byText('button', 'Keep local'));
+    await d.waitFor(() => held.a1 && held.r1, { what: 'both answers on their way' });
+    streams[0].push({ type: 'done', model: 'm' }); streams[0].end();
+    await d.waitFor(() => !d.q('[data-streaming=true]'), { what: 'the end of the first reply' });
+    await say('And now?');
+    await d.waitFor(() => streams[1], { what: 'the second request' });
+    streams[1].push({ type: 'delta', text: 'Second' });
+    await d.waitFor(() => d.q('[data-streaming=true]')?.textContent.includes('Second'), { what: 'the second reply' });
+    const older = d.qa('.msg-a')[1];
+    assert.match(older.textContent, /First/); assert.notEqual(older, d.q('[data-streaming=true]'), 'it is not the newest any more');
+    for (const id of ['a1', 'r1']) {
+      await d.settle(60);
+      const drawn = props(older);
+      held[id]();
+      await d.waitFor(() => props(older) !== drawn, { timeout: 3000, what: `the older reply to be drawn again (${id})` });
+      // The reply has ended, so its questions died with it (settleReply): a late answer brings neither card back.
+      assert.match(older.textContent, /Stopped/);
+      assert.equal([...older.querySelectorAll('button')].some((b) => /^(Approve|Keep local)$/.test(b.textContent.trim())), false);
+    }
+    streams[1].push({ type: 'done', model: 'm' }); streams[1].end();
+    await d.waitFor(() => !d.q('[data-streaming=true]'), { what: 'the end' });
+  });
+});
+
+test('the page names a start page\'s own files only, also when the bundler gave a chunk no entry name', async () => {
+  const { pageCodeTags } = await server.ssrLoadModule('/scripts/page-code.ts');
+  const chunk = (fileName, moduleIds, imports = [], css = []) => [fileName, { type: 'chunk', fileName, imports, moduleIds: moduleIds.map((id) => `/w/src/v2/${id}`), facadeModuleId: null, viteMetadata: { importedCss: new Set(css) } }];
+  const bundle = Object.fromEntries([chunk('a/app.js', ['shell/SignedIn.tsx', 'surfaces/Chat.tsx'], ['a/shared.js'], ['a/app.css']), chunk('a/shared.js', ['lib/utils.ts']),
+    chunk('a/novie.js', ['surfaces/NovieChat.tsx'], ['a/app.js', 'a/shared.js', 'a/more.js'], ['a/novie.css']), chunk('a/more.js', ['lib/more.ts']), chunk('a/code.js', ['surfaces/Code.tsx'], ['a/app.js']),
+    ['a/novie.css', { type: 'asset', fileName: 'a/novie.css' }]]);
+  assert.deepEqual(pageCodeTags(bundle).map((x) => `${x.attrs['data-page']} ${x.attrs.href}`).sort(), ['code /a/code.js', 'novie /a/more.js', 'novie /a/novie.css', 'novie /a/novie.js']);
+  assert.throws(() => pageCodeTags({}), /is in no file of the build/);
+});
+
 test('the build: the scripts that run before the first paint have a name of their content, in both pages, and stay at their plain address', () => {
   const out = fs.mkdtempSync(path.join(os.tmpdir(), 'first-load-'));
   try {
@@ -175,6 +257,9 @@ test('the build: the scripts that run before the first paint have a name of thei
         assert.ok(fs.existsSync(path.join(out, `${name}.js`)));
         assert.doesNotMatch(html, new RegExp(`src="/${name}\\.js`));
       }
+      const listed = [...html.matchAll(/<link rel="code-of-page" data-page="(\w+)" href="\/([^"]+)">/g)].map((x) => [x[1], x[2]]);
+      for (const [p, name] of [['novie', 'NovieChat'], ['code', 'Code']]) for (const kind of ['js', 'css']) assert.ok(listed.some(([at, f]) => at === p && f.startsWith(`v2-assets/${name}-`) && f.endsWith(`.${kind}`)), `${page}: ${name}.${kind}`);
+      for (const [, f] of listed) { assert.ok(fs.existsSync(path.join(out, f)), f); assert.doesNotMatch(f, /\/(SignedIn|v2)-/, 'not what the app brings itself'); }
       assert.ok(html.indexOf('v2-boot-') < html.indexOf('type="module"'), 'still before the app');
       assert.match(html, /<script defer src="\/v2-assets\/viewport-/, 'viewport.js still waits for the page');
     }

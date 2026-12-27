@@ -75,12 +75,14 @@ test('an account without a name here is said, never left out', async () => {
   });
 });
 
-test('the whole chat, only the new message, and a Diary chat each have their own sentence', async () => {
+test('the whole chat, only the new message, a Diary chat and one that could not be checked each have their own sentence', async () => {
   for (const [earlier, want, button] of [
     [all, 'Claude reads this chat so far.', false],
     [alone, 'Only this message goes along. Claude won’t know what was said before.', true],
     [{ ...some, sent: 0, unproven: 5, from: [] }, 'Only this message goes along. Claude won’t know what was said before.', true],
     [{ ...alone, state: 'diary' }, 'This chat has used your Diary, so it stays here. Claude can’t answer in it.', true],
+    // Not looked at is not "has used your Diary".
+    [{ ...alone, state: 'unchecked' }, 'This chat couldn’t be checked just now, so nothing from it goes to Claude.', true],
   ]) {
     await withDom(server, { hash: '#/chat/c1', handler: world({ earlier }).handler }, async (d) => {
       await mountChat(d);
@@ -175,6 +177,49 @@ test('stepping to another answer asks anew: the old number is gone at once and t
   });
 });
 
+test('after an answer the old line stands until the new number is here, and goes at once when what was there changed', async () => {
+  let now = some;
+  await withDom(server, { hash: '#/chat/c1', handler: (rel) => {
+    if (rel.startsWith('/api/features')) return { flags: { signInHistory: true } };
+    if (rel.startsWith('/api/cli-providers/earlier/')) return now;
+    return undefined;
+  } }, async (d) => {
+    const { useEarlier } = await d.ssr('/src/v2/data/earlier.ts');
+    const said = [];
+    const Probe = ({ chat = 'c1', active = true, messages, streaming = false }) => {
+      const e = useEarlier(chat, active, messages, streaming);
+      said.push(e ? `${e.sent} of ${e.total}` : null);
+      return null;
+    };
+    const show = (props) => d.mount(d.React.createElement(Probe, props));
+    const upTo = (sent) => d.waitFor(() => said.at(-1) === sent, { what: sent });
+    const m = (...texts) => texts.map((content, i) => ({ id: `m${i}`, role: i % 2 ? 'assistant' : 'user', content }));
+    await show({ messages: m('Hi', 'Hello.') });
+    await upTo('3 of 5');
+    // A question and its answer are added: not one drawing without the line, then the new number.
+    now = { ...some, sent: 4, total: 6 };
+    said.length = 0;
+    await show({ messages: m('Hi', 'Hello.', 'More'), streaming: true });
+    await show({ messages: m('Hi', 'Hello.', 'More', 'Yes.') });
+    assert.deepEqual([...new Set(said)], ['3 of 5']);
+    await upTo('4 of 6');
+    assert.deepEqual([...new Set(said)], ['3 of 5', '4 of 6']);
+    // What was there changed, with as many messages, with more and with fewer: the old number is wrong.
+    for (const messages of [m('Hi', 'Hello.', 'More', 'No.'), m('Hi', 'Good day.', 'More', 'No.', 'And?', 'Fine.'), m('Hi', 'Good day.')]) {
+      await show({ messages });
+      assert.equal(said.at(-1), null, `${messages.length} messages`);
+      await upTo('4 of 6');
+    }
+    // Another model answered in between, and another chat.
+    await show({ messages: m('Hi', 'Good day.', 'You?', 'From home.'), active: false });
+    await show({ messages: m('Hi', 'Good day.', 'You?', 'From home.') });
+    assert.equal(said.at(-1), null, 'after a time without the sign-in');
+    await upTo('4 of 6');
+    await show({ chat: 'c2', messages: m('Hi', 'Good day.', 'You?', 'From home.') });
+    assert.equal(said.at(-1), null, 'another chat');
+  });
+});
+
 test('at the reply: what went along with it, in its own numbers; nothing when all of it did', async () => {
   for (const [earlier, want] of [
     [some, 'Claude read 3 of your 5 earlier questions here.'], [alone, 'Claude saw only this message.'], [all, null],
@@ -235,6 +280,11 @@ test('the model menu tells the truth about earlier messages, switch on, off, and
 });
 
 test('all nine languages have words of their own for each state', async () => {
+  for (const l of ['en-GB', 'de-DE', 'es-ES', 'fr-FR', 'it-IT', 'nb-NO', 'nl-NL', 'pt-BR', 'sv-SE']) {
+    const words = Object.values(await server.ssrLoadModule(`/src/v2/i18n/chat/${l}.ts`)).find((v) => v && typeof v === 'object' && 'chat.earlier.unchecked' in v);
+    assert.doesNotMatch(words['chat.earlier.unchecked'], /di[aá]r|tagebuch|journal|dagb/i, `${l}: not a word about the Diary`);
+    assert.match(words['chat.earlier.diary'], /di[aá]r|tagebuch|journal|dagb/i, l);
+  }
   for (const key of ['knowsShort', 'knowsNote', 'knowsMore', 'accountsNever', 'freshShort', 'freshNote', 'freshMore']) {
     const seen = new Set();
     for (const l of ['en-GB', 'de-DE', 'es-ES', 'fr-FR', 'it-IT', 'nb-NO', 'nl-NL', 'pt-BR', 'sv-SE']) {

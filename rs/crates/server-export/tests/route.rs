@@ -399,6 +399,28 @@ fn a_message_with_very_large_versions_is_exported() {
     assert!(!files["README.md"].contains("Not in this export"));
 }
 
+/// The page's own mark of a message is not part of an export: an imported chat is a new one.
+#[test]
+fn the_mark_of_a_message_is_not_exported() {
+    let (root, dir, user) = tenant();
+    std::fs::write(dir.join("free-chats.json"), r#"[{"id":"m","title":"M"}]"#).unwrap();
+    let line = |text: &str| {
+        format!(r#"{{"role":"user","content":"{text}","at":1700000000001,"mid":"QA-MARK"}}"#)
+    };
+    let text = format!(r#"{{"history":[{}]}}"#, line("b"));
+    std::fs::write(dir.join("history-m.json"), text).unwrap();
+    std::fs::write(dir.join("history-m.archive.jsonl"), line("a") + "\n").unwrap();
+    let files = entries(&whole(export(root.path(), user, 0)).0);
+    assert_eq!(said(&files["conversations.json"], "m"), ["a", "b"]);
+    assert!(files["conversations.json"].contains("1700000000001"));
+    for (name, text) in &files {
+        assert!(
+            !text.contains("QA-MARK") && !text.contains("\"mid\""),
+            "{name}"
+        );
+    }
+}
+
 /// A chat too large to parse at once is read message by message: the same bytes as when it is parsed whole. So is one
 /// whose oldest messages are in its archive.
 #[test]

@@ -13,17 +13,18 @@ export function AccountEarlier({ earlier, name, onNewChat }: { earlier: Earlier;
   const { state, sent, total, tooOld, unproven, from } = earlier;
   const others = from.filter((f) => f !== name).map((f) => (f === OTHER_ACCOUNT ? t('chat.earlier.otherAccount') : f));
   const nothing = state !== 'ok' || sent === 0;
-  const line = state === 'diary' ? t('chat.earlier.diary', { name })
+  const refused = state === 'diary' || state === 'unchecked';
+  const line = refused ? t(`chat.earlier.${state}`, { name })
     : nothing ? t('chat.earlier.none', { name })
       : sent === total ? t('chat.earlier.all', { name })
         : t('chat.earlier.some', { name, sent: n(sent), total: n(total) });
-  const details = state === 'diary' ? [] : [
+  const details = refused ? [] : [
     tooOld > 0 ? t('chat.earlier.tooOld', { count: n(tooOld) }) : null,
     unproven > 0 ? t('chat.earlier.unproven', { count: n(unproven) }) : null,
     others.length > 0 ? t('chat.earlier.from', { others: others.join(', '), name }) : null,
   ].filter((d): d is string => d !== null);
   return (
-    <div data-account-earlier={nothing ? (state === 'diary' ? 'diary' : 'none') : 'some'} className="mb-2 flex flex-wrap items-center gap-x-3 gap-y-1 px-1 text-xs text-fg-muted">
+    <div data-account-earlier={nothing ? (refused ? state : 'none') : 'some'} className="mb-2 flex flex-wrap items-center gap-x-3 gap-y-1 px-1 text-xs text-fg-muted">
       {details.length > 0 ? (
         <Popover>
           <PopoverTrigger asChild>

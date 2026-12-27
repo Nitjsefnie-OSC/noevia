@@ -1332,6 +1332,7 @@ pub fn candidate(dir: &Path, case: &Value) -> Result<Value> {
             trust_proxy: true,
             native_client_auth_env: case.get("device_enabled").and_then(Value::as_bool),
             origin_from_settings: false,
+            old_cookie_names: true,
         });
         let mut components = Value::Null;
         let mut gate = Value::Null;

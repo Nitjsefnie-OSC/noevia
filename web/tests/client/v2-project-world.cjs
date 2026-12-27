@@ -32,13 +32,14 @@ async function openProject(server, { role = 'admin', flags = {}, tab = '', proje
     return fn({ ...d, world, press, tabs, openTab, button, dialogButton });
   });
 }
-/** jsdom has no layout: everything observed is in view at once, unless the test holds it back (`inView` false, then `reveal()`).
+/** jsdom has no layout: everything observed is in view at once, unless the test holds its end back (`inView` false, then `reveal()`).
  *  No act() of its own in the timer: one that nobody awaits overlaps the test's, and from then on React draws nothing. */
 function standInView(d, inView = true) {
   const watching = new Set();
+  if (!inView) d.w.endAt = 5000;
   const before = globalThis.IntersectionObserver;
-  globalThis.IntersectionObserver = class { constructor(cb) { this.cb = cb; } observe(el) { this.el = el; watching.add(this); setTimeout(() => { if (watching.has(this)) this.cb([{ isIntersecting: inView, target: el }]); }, 0); } unobserve() {} disconnect() { watching.delete(this); } };
-  const reveal = () => d.act(async () => { for (const o of [...watching]) if (o.el.hasAttribute('data-action-end')) o.cb([{ isIntersecting: true, target: o.el }]); });
+  globalThis.IntersectionObserver = class { constructor(cb) { this.cb = cb; } observe(el) { this.el = el; watching.add(this); setTimeout(() => { if (watching.has(this)) this.cb([{ isIntersecting: inView || el.hasAttribute('data-request-start'), target: el }]); }, 0); } unobserve() {} disconnect() { watching.delete(this); } };
+  const reveal = () => d.act(async () => { d.w.endAt = 400; for (const o of [...watching]) if (o.el.hasAttribute('data-action-end')) o.cb([{ isIntersecting: true, target: o.el }]); });
   return { reveal, restore: () => { globalThis.IntersectionObserver = before; } };
 }
 /** The Code tab (`#/code/p1[/task]`) for `role`, over the same kind of in-memory server. `folder` is the one used last (of the fixture's two; empty: none yet).
@@ -59,7 +60,7 @@ async function openCode(server, { role = 'admin', flags = {}, task = '', routes 
     seed(d);
     (await d.ssr('/src/shared/request-cache.ts')).invalidateCached('noevia:features');
     const { POLL } = await d.ssr('/src/v2/lib/poll.ts'); Object.assign(POLL, { baseMs: 25, fastMs: 20, maxMs: 60 });
-    const { ARM } = await d.ssr('/src/v2/components/Question.tsx'); ARM.ms = 0;
+    const { ARM } = await d.ssr('/src/v2/lib/answer-guard.ts'); ARM.ms = 0;
     const { reveal, restore } = standInView(d, inView);
     const { CodeSurface } = await d.ssr('/src/v2/surfaces/Code.tsx');
     const { WorkspaceProvider } = await d.ssr('/src/v2/data/workspace.tsx');

@@ -185,6 +185,53 @@ async fn switch_on_ui_v2_html_keeps_returning_the_same_page() {
     assert_eq!((r.status, r.body.as_str()), (200, "console.log(2)"));
 }
 
+/// How long a browser may keep each kind of file. Only a name made from the content is kept for good.
+#[tokio::test]
+async fn only_files_named_by_their_content_are_kept_for_good() {
+    let d = tempfile::tempdir().unwrap();
+    write_dist(d.path(), true);
+    std::fs::create_dir_all(d.path().join("v2-assets/logo/planet")).unwrap();
+    for f in [
+        "v2-assets/v2-DQWTtMpP.js",
+        "v2-assets/v2-boot-c611003436.js",
+        "v2-assets/page-settings.js",
+        "v2-assets/logo/planet/icon-180.png",
+        "v2-assets/logo/planet/mark-BXvespbm.svg",
+        "v2-boot.js",
+    ] {
+        std::fs::write(d.path().join(f), "x").unwrap();
+    }
+    let addr = start(d.path(), ON).await;
+    let good = "public, max-age=31536000, immutable";
+    for (p, want) in [
+        ("/v2-assets/v2-DQWTtMpP.js", good),
+        ("/v2-assets/v2-boot-c611003436.js", good),
+        ("/v2-assets/page-settings.js", "no-cache"),
+        ("/v2-assets/app.js", "no-cache"),
+        ("/v2-assets/logo/planet/icon-180.png", "no-cache"),
+        ("/v2-assets/logo/planet/mark-BXvespbm.svg", "no-cache"),
+        ("/v2-boot.js", "no-cache"),
+        ("/manifest.webmanifest", "no-cache"),
+        ("/version.json", "no-store"),
+        ("/ui-v2.html", "no-store"),
+        ("/", "no-store"),
+    ] {
+        let r = get(addr, "GET", p, &[]).await;
+        assert_eq!(
+            (r.status, r.headers["cache-control"].as_str()),
+            (200, want),
+            "{p}"
+        );
+    }
+    // A name that is not in the build is never kept: a release may still be on its way.
+    let r = get(addr, "GET", "/v2-assets/v2-GoneGone.js", &[]).await;
+    assert_eq!(r.status, 404);
+    assert!(!r
+        .headers
+        .get("cache-control")
+        .is_some_and(|c| c.contains("immutable")));
+}
+
 #[tokio::test]
 async fn switch_on_old_classic_paths_redirect_to_root_with_302() {
     let d = tempfile::tempdir().unwrap();

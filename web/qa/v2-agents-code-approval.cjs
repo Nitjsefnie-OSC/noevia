@@ -3,12 +3,14 @@
 // Checks: what is whole can be allowed once its end was in view, what is not can only be declined, a finished change is accepted in Code; nothing sticks out, 44 px for a finger.
 //   npm run build && QA_SHOTS=<dir> node qa/v2-agents-code-approval.cjs
 'use strict';
+const { steady } = require('./steady.cjs');
 const path = require('node:path');
 const fs = require('node:fs');
 const { spawn } = require('node:child_process');
+const { takePort } = require('./ports.cjs');
 const ROOT = path.join(__dirname, '..');
 const DIST = path.resolve(process.env.QA_DIST || path.join(ROOT, 'dist'));
-const PORT = Number(process.env.QA_PORT || 31923);
+const PORT = takePort();
 const BASE = `http://127.0.0.1:${PORT}`;
 const SHOTS = process.env.QA_SHOTS || '';
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
@@ -61,7 +63,8 @@ const CASES = {
         }, phone);
         check(m.sideways <= 0 && m.out === 0 && m.small.length === 0, `${at} ${name}: nothing sticks out, and a finger has room (${JSON.stringify(m)})`);
       };
-      const end = async () => { await card.locator('[data-action-end]').evaluate((e) => e.scrollIntoView({ block: 'center' })); await p.waitForTimeout(250); };
+      /** Its beginning, then its end, each for long enough. */
+      const end = async () => { for (const mark of ['[data-request-start]', '[data-action-end]']) { await card.locator(mark).evaluate((e) => e.scrollIntoView({ block: 'center' })); await p.waitForTimeout(500); } };
 
       await open('long');
       check((await card.locator('[data-line]').count()) === 160, `${at} long: all 160 lines are there`);
@@ -73,7 +76,7 @@ const CASES = {
 
       await open('edit'); await end(); await shot('edit');
       check((await card.locator('[data-line="del"]').count()) === 2 && /replace_all/.test(await card.innerText()), `${at} edit: the removed lines and the rest of the call are there`);
-      await allows.first().click(); await p.waitForTimeout(200);
+      await (await steady(allows.first())).click(); await p.waitForTimeout(200);
       check(JSON.stringify(sent) === JSON.stringify([{ decision: 'approve', approvalId: 'ap-edit' }]), `${at} edit: the answer names the question on screen (${JSON.stringify(sent)})`);
 
       await open('plan'); await end(); await shot('plan');
@@ -96,7 +99,7 @@ const CASES = {
 
       await open('finished'); await end(); await shot('finished');
       check((await allows.count()) === 0, `${at} finished: it is not accepted here`);
-      await card.locator('button').last().click(); await p.waitForTimeout(200);
+      await (await steady(card.locator('button').last())).click(); await p.waitForTimeout(200);
       check((await p.evaluate(() => location.hash)) === '#/code/kitchen/qa-code', `${at} finished: the way to Code`);
       await ctx.close();
     }));

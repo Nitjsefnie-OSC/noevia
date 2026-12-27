@@ -6,13 +6,15 @@
 // Every wait is on an element that only appears after the change it checks.
 //   npm run build && QA_SHOTS=<dir> node qa/v2-chat-cards-a9.cjs
 'use strict';
+const { steady } = require('./steady.cjs');
 const path = require('node:path');
 const fs = require('node:fs');
 const { spawn } = require('node:child_process');
+const { takePort } = require('./ports.cjs');
 
 const ROOT = path.join(__dirname, '..');
 const DIST = path.resolve(process.env.QA_DIST || path.join(ROOT, 'dist'));
-const PORT = Number(process.env.QA_PORT || 31877);
+const PORT = takePort();
 const SHOTS = process.env.QA_SHOTS || process.env.QA_SCREENSHOTS || '';
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const BASE = `http://127.0.0.1:${PORT}`;
@@ -78,7 +80,7 @@ async function run(browser, viewport, theme) {
     check(await p.locator('[data-kept-running]').count() === 0, `${tag} ${how}: nothing says "still writing" while the card waits`);
     if (how === 'Decline') { await fits('card after reload'); await shot('card-after-reload'); }
     if (how === 'nobody') await qa({ expireCards: true });
-    else await tap(p.locator(WAITING).getByRole('button', { name: how === 'Decline' ? /^(Decline|Deny)$/ : 'Approve', exact: how !== 'Decline' }));
+    else await tap(await steady(p.locator(WAITING).getByRole('button', { name: how === 'Decline' ? /^(Decline|Deny)$/ : 'Approve', exact: how !== 'Decline' })));
     const said = await p.locator('[data-role="assistant"]', { hasText: words }).last().waitFor({ timeout: 20000 }).then(() => true, () => false);
     check(said, `${tag} ${how}: the reply says "${words}"`);
     const text = await p.locator('main').innerText();

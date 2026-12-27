@@ -317,7 +317,8 @@ async fn call(
     raw(addr, method, path, cookie, body, true).await
 }
 
-/// An SSE read: everything that arrives until `until` is in it (or the stream ends, or `secs`).
+/// An SSE read: everything that arrives until `until` is in it, with the event it is in complete (or the
+/// stream ends, or `secs`).
 async fn sse(
     addr: std::net::SocketAddr,
     path: &str,
@@ -338,7 +339,11 @@ async fn sse(
             Ok(Ok(0)) => break,
             Ok(Ok(n)) => {
                 got.extend_from_slice(&buf[..n]);
-                if String::from_utf8_lossy(&got).contains(until) {
+                let text = String::from_utf8_lossy(&got);
+                if text
+                    .rfind("\n\n")
+                    .is_some_and(|end| text[..end].contains(until))
+                {
                     break;
                 }
             }
@@ -585,6 +590,8 @@ async fn the_sign_in_terminal_streams_resumes_and_reattaches_with_the_url_first(
     );
 
     // Wait for the prompt, then attach fresh: the url first, then the whole buffer as a replay.
+    // noevia#4580: on a busy machine this failed by chance, and the cause is not known. Neither a late reader nor 120
+    // rounds on three cores brought it back, so nothing here waits longer for it; a failure says what had arrived.
     let ev = events_path("claude", &login);
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {
@@ -593,7 +600,7 @@ async fn the_sign_in_terminal_streams_resumes_and_reattaches_with_the_url_first(
         if text.contains("code here if prompted > ") {
             break;
         }
-        assert!(Instant::now() < deadline);
+        assert!(Instant::now() < deadline, "no prompt: {text}");
     }
     // That attach may have started before any output; attach afresh now that the url is out.
     let (_, first) = sse(addr, &ev, MEMBER, "", "code here if prompted > ", 5).await;
@@ -1916,15 +1923,15 @@ async fn earlier_messages_go_along_only_with_a_checked_chat_and_a_receipt() {
     assert_eq!(sent().len(), before);
 }
 
-/// The look at the chat that goes with its messages asks for the Diary itself: a mark, and a Diary call that stands only in
-/// the archive. Asked through the page's route, where nothing looked before it.
+/// The look at the chat that goes with its messages asks for the Diary itself: a mark, a Diary call among the messages, and one
+/// that stands only in the archive. Asked through the page's route, where nothing looked before it.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_marked_chat_and_a_diary_call_in_the_archive_are_seen_with_the_messages() {
+async fn a_marked_chat_and_a_diary_call_in_the_messages_or_the_archive_are_seen() {
     let w = World::new();
     let _runner = Shutdown(Some(w.runner_with(true).await));
     let dir = w.data.join("users").join(B);
     let write = |name: &str, text: &str| std::fs::write(dir.join(name), text).unwrap();
-    let ids = ["plain", "marked", "archived", "damaged"];
+    let ids = ["plain", "marked", "called", "archived", "damaged"];
     let list: Vec<String> = ids
         .iter()
         .map(|id| format!(r#"{{"id":"{id}","title":"t"}}"#))
@@ -1939,6 +1946,10 @@ async fn a_marked_chat_and_a_diary_call_in_the_archive_are_seen_with_the_message
     std::fs::create_dir_all(dir.join("diary-touched")).unwrap();
     write(&format!("diary-touched/{}", hex("marked")), "");
     write(
+        "history-called.json",
+        r#"{"history":[{"role":"user","content":"hi"},{"role":"assistant","content":"x","toolCalls":[{"name":"diary_read","args":"{}"}]}]}"#,
+    );
+    write(
         "history-archived.archive.jsonl",
         "{\"role\":\"assistant\",\"content\":\"x\",\"toolCalls\":[{\"name\":\"diary_read\",\"args\":\"{}\"}]}\n",
     );
@@ -1949,6 +1960,7 @@ async fn a_marked_chat_and_a_diary_call_in_the_archive_are_seen_with_the_message
     for (id, state) in [
         ("plain", "ok"),
         ("marked", "diary"),
+        ("called", "diary"),
         ("archived", "diary"),
         ("damaged", "unchecked"),
     ] {

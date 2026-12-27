@@ -2,7 +2,7 @@
    pushes the page aside. Only transform and opacity move: the page takes its new width at once and glides into it (use-page-slide.ts). A phone has its bottom bar. */
 /* Clipped, not hidden: while the page glides it reaches past the edge for a moment, and that must not make the window scroll sideways. */
 .shell-row { position: relative; overflow-x: clip }
-.slim-menu { position: relative; display: flex; flex: none; flex-direction: column; gap: var(--sp-1); width: var(--slim-w); padding: var(--sp-3) var(--sp-1); overflow: hidden auto; scrollbar-width: none; background: color-mix(in oklab, var(--surface) 60%, var(--bg)); border-inline-end: 1px solid var(--border) }
+.slim-menu { position: relative; display: flex; flex: none; flex-direction: column; gap: var(--sp-1); width: var(--slim-w); padding: var(--sp-3) var(--sp-1); overflow: hidden auto; scrollbar-width: none; background: var(--menu-slim); border-inline-end: 1px solid var(--border) }
 .slim-item { position: relative; display: flex; flex: none; flex-direction: column; align-items: center; justify-content: center; gap: 3px; width: 100%; min-height: 58px; padding: var(--sp-1) 2px; border-radius: var(--radius-lg); color: var(--text-muted); font-size: var(--fs-tab); font-weight: 500; line-height: 1.2; text-align: center; text-decoration: none; hyphens: auto; overflow-wrap: anywhere; transition: background-color var(--dur-fast) ease, color var(--dur-fast) ease, transform var(--dur-fast) var(--ease-out) }
 .slim-item > span:not(.slim-badge, .slim-dot, .sr-only) { max-width: 100% }
 .slim-item .i { width: 22px; height: 22px }
@@ -12,9 +12,9 @@
 .slim-item[data-waiting] { visibility: hidden }
 @media (hover: hover) and (pointer: fine) { .slim-item:not([aria-current]):hover { background: var(--hover); color: var(--text) } }
 .slim-badge { position: absolute; top: 6px; inset-inline-end: 8px; display: grid; place-items: center; min-width: 16px; height: 16px; padding: 0 var(--sp-1); border-radius: var(--radius-full); background: var(--accent); color: var(--accent-fg); font-size: 11px; font-weight: 600; line-height: 1 }
-.slim-dot { position: absolute; top: 9px; inset-inline-end: 15px; width: 8px; height: 8px; border-radius: 50%; background: var(--text-subtle); box-shadow: 0 0 0 2px color-mix(in oklab, var(--surface) 60%, var(--bg)) }
-.slim-dot[data-state="up"] { background: var(--success) }
-.slim-dot[data-state="down"] { background: var(--danger) }
+.slim-dot { position: absolute; top: 9px; inset-inline-end: 15px; width: 8px; height: 8px; border-radius: 50%; background: var(--text-subtle); box-shadow: 0 0 0 2px var(--menu-slim) }
+.slim-dot[data-state="up"] { background: var(--dot-ok) }
+.slim-dot[data-state="down"] { background: var(--dot-bad) }
 :root[data-density="compact"] .slim-item { min-height: 48px }
 
 /* The second menu is drawn beside the slim one and clipped there, so it comes out from under it. Closed it is out of sight, out of the tab order (inert) and still

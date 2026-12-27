@@ -4,8 +4,8 @@ export function scrollPaneTo(el: Element, behavior: ScrollBehavior = 'auto'): vo
   let pane = el.parentElement;
   while (pane && !/(auto|scroll)/.test(getComputedStyle(pane).overflowY)) pane = pane.parentElement;
   if (!pane) { el.scrollIntoView?.({ block: 'start', behavior }); return; }
-  // The page's own margin above a section (scroll-margin-top, for a sticky bar) still applies.
-  const off = el.getBoundingClientRect().top - pane.getBoundingClientRect().top - (parseFloat(getComputedStyle(el).scrollMarginTop) || 0);
+  // The page's own margin above a section (scroll-margin-top, for a sticky bar) still applies, and what a bar covers of the pane (scroll-padding-top).
+  const off = el.getBoundingClientRect().top - pane.getBoundingClientRect().top - (parseFloat(getComputedStyle(el).scrollMarginTop) || 0) - (parseFloat(getComputedStyle(pane).scrollPaddingTop) || 0);
   if (Math.abs(off) < 1) return;
   if (behavior === 'smooth' && pane.scrollBy) pane.scrollBy({ top: off, behavior });
   else pane.scrollTop += off;

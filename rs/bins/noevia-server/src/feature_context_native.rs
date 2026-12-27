@@ -154,7 +154,7 @@ pub fn browser_fact(env: &Env, node_dir: &Path) -> Result<BrowserFact, Idle> {
 /// its legacy key), else the catalogue default.
 fn boot_value(
     reader: &Reader<'_>,
-    env: &[Option<bool>; 27],
+    env: &[Option<bool>; 26],
     feature: Feature,
 ) -> Result<bool, StoreError> {
     let index = Feature::ALL
@@ -170,7 +170,7 @@ fn boot_value(
 /// core features.cjs `bootFacts`, read once at start.
 pub fn boot_facts(
     reader: &Reader<'_>,
-    feature_env: &[Option<bool>; 27],
+    feature_env: &[Option<bool>; 26],
     env: &Env,
     node_dir: &Path,
 ) -> Result<Result<BootFacts, Idle>, StoreError> {
@@ -584,7 +584,7 @@ mod tests {
             let vars = case["env"].as_object().ok_or("env")?;
             let get = |k: &str| vars.get(k).and_then(|v| v.as_str()).map(str::to_owned);
             let answer = &case["answer"];
-            let mut feature_env = [None; 27];
+            let mut feature_env = [None; 26];
             let mut bad = false;
             for (feature, slot) in Feature::ALL.into_iter().zip(&mut feature_env) {
                 match server_features::parse_env(get(server_features::spec(feature).env).as_deref())

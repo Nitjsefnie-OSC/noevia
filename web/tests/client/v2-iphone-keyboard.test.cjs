@@ -141,3 +141,27 @@ test('Chat: the talk stays at its end when the page gets shorter, and where he r
     assert.equal(at.top, 200, 'he reads further up: nothing moves');
   });
 });
+
+test('New chat: a starter in focus is brought back into view when the room changes, and nothing else is moved', async () => {
+  await withDom(server, {}, async (d) => {
+    const { homeBoxHeight } = await d.ssr('/src/v2/surfaces/Chat.tsx');
+    const was = global.ResizeObserver, watched = [];
+    let changed = () => {};
+    global.ResizeObserver = class { constructor(f) { changed = f; } observe(el) { watched.push(el.id); } disconnect() { watched.length = 0; } };
+    try {
+      d.w.document.body.insertAdjacentHTML('beforeend', '<div id="room" data-home-docked=""><div><div id="box" class="home-box"><textarea id="draft"></textarea></div><ul class="suggest"><li><button id="starter">A</button></li></ul></div></div><ul class="suggest"><li><button id="elsewhere">B</button></li></ul>');
+      const el = (id) => d.w.document.getElementById(id), moved = [];
+      for (const id of ['draft', 'starter', 'elsewhere']) el(id).scrollIntoView = (how) => { moved.push([id, how]); };
+      const stop = homeBoxHeight(el('box'));
+      assert.deepEqual(watched, ['box', 'room'], 'the box, and the room it stands in');
+      for (const [id, want] of [['draft', []], ['elsewhere', []], ['starter', [['starter', { block: 'nearest' }]]]]) {
+        el(id).focus();
+        moved.length = 0;
+        changed();
+        assert.deepEqual(moved, want, id);
+      }
+      stop();
+      assert.deepEqual(watched, []);
+    } finally { global.ResizeObserver = was; }
+  });
+});

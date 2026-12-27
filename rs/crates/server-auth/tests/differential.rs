@@ -383,6 +383,7 @@ fn pure_helpers_agree_with_node() {
             trust_proxy: c["trustProxy"].as_str() == Some("true"),
             native_client_auth_env: native,
             origin_from_settings: false,
+            old_cookie_names: true,
         };
         match (&c["expect"], parsed) {
             (Value::String(e), Err(_)) if e == "error" => {}

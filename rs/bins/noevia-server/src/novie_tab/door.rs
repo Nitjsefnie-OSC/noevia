@@ -98,6 +98,25 @@ impl Time {
     }
 }
 
+/// Which message of hers is newer: 13 digits, and a later one is always larger.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct Mark(String);
+
+impl TryFrom<String> for Mark {
+    type Error = &'static str;
+    fn try_from(v: String) -> Result<Self, Self::Error> {
+        let good = v.len() == 13 && v.bytes().all(|b| b.is_ascii_digit());
+        good.then_some(Mark(v)).ok_or("not a mark")
+    }
+}
+
+impl From<Mark> for String {
+    fn from(v: Mark) -> String {
+        v.0
+    }
+}
+
 /// What a touch is for.
 #[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -245,6 +264,25 @@ where
     Ok(serde_json::from_value(Value::deserialize(d)?).ok())
 }
 
+/// The same, where "there is none" (null) is something else than "nobody says" (not there, or not readable).
+fn if_said<'de, D, T>(d: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    Ok(serde_json::from_value(Value::deserialize(d)?).ok())
+}
+
+/// The newest message she began herself, so one that answers nothing he wrote. Its words are in the history only.
+#[derive(Serialize, Deserialize)]
+pub struct Began {
+    message: Id,
+    at: Time,
+    mark: Mark,
+    /// He has seen it, on whatever device.
+    seen: bool,
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Who {
@@ -259,6 +297,90 @@ pub enum Mood {
     Answering,
     Asleep,
     Away,
+}
+
+/// What she is up to. `Own` is something of her own: what she writes about it herself is told, and a step if her door says one; never where it is or in which chat.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UpTo {
+    Here,
+    Elsewhere,
+    Own,
+    Night,
+}
+
+/// The step she is at, from a closed list. Her Diary is not on it: a word that isn't here is none at all.
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AtStep {
+    Planning,
+    Memory,
+    Reading,
+    Looking,
+    Listening,
+    Searching,
+    Browsing,
+    Writing,
+    Drawing,
+    Terminal,
+    Screen,
+    Helping,
+    Asking,
+    Tool,
+    /// Between two steps, and while she writes.
+    Thinking,
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Where {
+    T3,
+    Phone,
+    Terminal,
+    Tab,
+}
+
+/// `words` are hers, `thread` is the name of his chat with her. An older door has neither, nor `step` and `place`; one that can't be read is none, and the rest still counts.
+#[derive(Serialize, Deserialize)]
+pub struct Doing {
+    kind: UpTo,
+    #[serde(default, deserialize_with = "if_good")]
+    words: Option<Words<60>>,
+    #[serde(default, deserialize_with = "if_good")]
+    done: Option<u32>,
+    #[serde(default, deserialize_with = "if_good")]
+    of: Option<u32>,
+    #[serde(default, deserialize_with = "if_good")]
+    since: Option<u64>,
+    #[serde(default, deserialize_with = "if_good")]
+    step: Option<AtStep>,
+    #[serde(rename = "where", default, deserialize_with = "if_good")]
+    place: Option<Where>,
+    #[serde(default, deserialize_with = "if_good")]
+    thread: Option<Words<60>>,
+}
+
+impl Doing {
+    /// Only what belongs to its kind, whatever her door says: nothing of a night, and no place and no thread for something of her own.
+    pub fn told(self) -> Self {
+        let said = |w: Option<Words<60>>| w.filter(|w| !w.0.trim().is_empty());
+        let (hers, elsewhere) = (
+            matches!(self.kind, UpTo::Own | UpTo::Elsewhere),
+            self.kind == UpTo::Elsewhere,
+        );
+        let words = said(self.words).filter(|_| hers);
+        let counted = words.is_some();
+        Doing {
+            kind: self.kind,
+            done: self.done.filter(|_| counted),
+            of: self.of.filter(|_| counted),
+            words,
+            since: self.since.filter(|_| hers),
+            step: self.step.filter(|_| hers),
+            place: self.place.filter(|_| elsewhere),
+            thread: said(self.thread).filter(|_| elsewhere),
+        }
+    }
 }
 
 /// Why she hasn't read a message yet.
@@ -489,6 +611,9 @@ pub enum Event {
         text: String,
         cut: bool,
         pictures: u32,
+        /// She began it herself. No other message has the field.
+        #[serde(default, deserialize_with = "if_good")]
+        began: Option<bool>,
     },
     Page {
         older: Option<Id>,
@@ -503,12 +628,24 @@ pub enum Event {
         /// Not there with an older door.
         #[serde(default, deserialize_with = "if_good")]
         waiting: Option<Vec<Waits>>,
+        #[serde(default, deserialize_with = "if_good")]
+        doing: Option<Box<Doing>>,
         /// Whether she can be told something in the middle of an answer. Not with an older door.
         #[serde(default, deserialize_with = "if_good")]
         steer: Option<bool>,
         #[serde(default, deserialize_with = "if_good")]
         added: Option<Vec<Hint>>,
+        /// Not there with an older door, or when nobody can say just now: then the page keeps what it had.
+        #[serde(default, deserialize_with = "if_said")]
+        began: Option<Option<Box<Began>>>,
+        /// The open chat, for `seen`. Not there with an older door.
+        #[serde(default, deserialize_with = "if_good")]
+        chat: Option<Id>,
         approval: Option<Card>,
+    },
+    /// He has seen what she began, up to here. It only goes forward, so it can be more than was asked for.
+    Seen {
+        mark: Mark,
     },
     Error {
         code: Code,
@@ -588,6 +725,7 @@ impl Event {
             | Event::Message { .. }
             | Event::Page { .. }
             | Event::State { .. }
+            | Event::Seen { .. }
             | Event::Unknown => return None,
         })
     }

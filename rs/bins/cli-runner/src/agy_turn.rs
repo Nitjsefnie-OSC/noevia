@@ -13,20 +13,23 @@
 //! - the egress proxy lets agy reach Google's hosts only.
 //!
 //! Its error text is never passed on (fixed sentences). When Google's service refuses, agy tries again for minutes without
-//! a word over the protocol, so its log goes to the runner ([`Refusals`]), which takes two numbers from it: the tries and the HTTP status.
+//! a word over the protocol, so its log goes to the runner ([`Refusals`]), which takes three numbers from it: the
+//! tries, the HTTP status, and the wait before the next try.
 
-use crate::codex_turn::{no_answer, pieces, Conversation, Step, MAX_ANSWER};
+use crate::codex_turn::{no_answer, pieces, Conversation, Step, FIRST_SIGN, MAX_ANSWER};
 use cli_runner_proto::models::Model;
 use cli_runner_proto::TurnRequest;
+use regex::Regex;
 use serde_json::{json, Value};
 use std::ffi::OsString;
 use std::io::{self, BufRead, Read};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicU16, AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
+use tokio::time::Instant;
 
 /// `--app-data-dir`: where agy keeps the sign-in under its `--gemini-dir` (the same as sign-in and sign-out use).
 const STORE: &str = "antigravity-acp";
@@ -36,6 +39,11 @@ const REFUSED: &str = "tool call denied by pre-tool hook: text only";
 
 /// Refused calls before the turn is given up (the model keeps trying).
 const MAX_REFUSED: u32 = 8;
+/// How long agy may take to a first sign; [`FIRST_SIGN`] from when Google's service began to refuse every try, if that is
+/// sooner. It passes a thought on as it comes, but when the service sends none, nothing comes before the answer (seen with the pinned build, at a high level).
+const LONG_THOUGHT: Duration = Duration::from_secs(180);
+/// How long the end of agy's log is waited for once agy is gone.
+const LOG_END: Duration = Duration::from_secs(1);
 /// How long `authenticate` may take. It answers at once, unless it waits for a sign-in in a browser there is not.
 const AUTHENTICATE_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -103,41 +111,85 @@ pub fn args(home: &Path) -> Vec<OsString> {
     ]
 }
 
-/// How often agy asked Google's service in vain in a turn, and the last HTTP status it got, read from agy's log.
+/// How often agy asked Google's service in vain in a turn, the last HTTP status it got, and whether it is still being
+/// refused, read from agy's log.
 #[derive(Clone, Default)]
-pub struct Refusals(Arc<(AtomicU16, AtomicU16)>);
+pub struct Refusals(Arc<Mutex<Heard>>);
+
+#[derive(Default)]
+struct Heard {
+    tries: u16,
+    last: Option<u16>,
+    /// The tries that failed one after the other: since when, and until when the next failure still belongs to them. No
+    /// failure by then means that a try got through.
+    row: Option<(Instant, Instant)>,
+}
+
+/// A try that failed: the HTTP status it got, and how long agy waits before the next.
+#[derive(Debug, PartialEq)]
+struct FailedTry {
+    status: Option<u16>,
+    again: Duration,
+}
+
+/// How long Google's service may take to refuse a try.
+const REFUSAL: Duration = Duration::from_secs(15);
 
 impl Refusals {
+    fn heard(&self) -> MutexGuard<'_, Heard> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// The last status, if any try got one.
     pub fn last(&self) -> Option<u16> {
-        Some(self.0 .1.load(Ordering::Relaxed)).filter(|s| *s != 0)
+        self.heard().last
+    }
+
+    /// Since when every try failed; `None` when none did, or one got through since.
+    fn refused_since(&self) -> Option<Instant> {
+        let (since, until) = self.heard().row?;
+        (Instant::now() <= until).then_some(since)
     }
 
     /// For the runner's log: `None` when no try failed.
     pub fn summary(&self) -> Option<String> {
-        let tries = self.0 .0.load(Ordering::Relaxed);
+        let tries = self.heard().tries;
         let status = self
             .last()
             .map_or("no status".to_owned(), |s| format!("HTTP {s}"));
         (tries > 0).then(|| format!("tries in vain: {tries}, last {status}"))
     }
 
-    /// Reads agy's log until it ends. Nothing of it is kept or written anywhere but these two numbers.
+    fn failed(&self, a_try: &FailedTry) {
+        let now = Instant::now();
+        let since = self.refused_since().unwrap_or(now);
+        let mut heard = self.heard();
+        heard.tries = heard.tries.saturating_add(1);
+        heard.last = a_try.status.or(heard.last);
+        heard.row = Some((since, now + a_try.again.min(LONG_THOUGHT) + REFUSAL));
+    }
+
+    /// Reads agy's log until it ends. Nothing of it is kept or written anywhere but these numbers.
     pub(crate) fn listen(&self, log: impl io::Read) {
         let mut log = io::BufReader::new(log);
-        let mut line = Vec::new();
+        let mut piece = Vec::new();
+        // Only a line's own start says what it is: what follows in a longer one may be anybody's words.
+        let mut starts = true;
         loop {
-            line.clear();
-            let read = log.by_ref().take(MAX_LOG_LINE).read_until(b'\n', &mut line);
+            piece.clear();
+            let read = log
+                .by_ref()
+                .take(MAX_LOG_LINE)
+                .read_until(b'\n', &mut piece);
             if !matches!(read, Ok(1..)) {
                 return;
             }
-            if let Some(status) = failed_try(&String::from_utf8_lossy(&line)) {
-                self.0 .0.fetch_add(1, Ordering::Relaxed);
-                if let Some(status) = status {
-                    self.0 .1.store(status, Ordering::Relaxed);
+            if starts {
+                if let Some(a_try) = failed_try(&String::from_utf8_lossy(&piece)) {
+                    self.failed(&a_try);
                 }
             }
+            starts = piece.ends_with(b"\n");
         }
     }
 }
@@ -145,19 +197,42 @@ impl Refusals {
 /// The longest piece of a log line looked at.
 const MAX_LOG_LINE: u64 = 16 * 1024;
 
-/// A line the pinned agy logs for a try that failed, `... attempt 2 failed (transport error (Unavailable, HTTP 503):
-/// ...), retrying in 4s`: the first number in it that is an HTTP error, if there is one. The words around it differ with
-/// the way agy is signed in.
-fn failed_try(line: &str) -> Option<Option<u16>> {
-    let (_, tried) = line.split_once(" attempt ")?;
-    let (number, why) = tried.split_once(" failed (")?;
-    number.parse::<u32>().ok()?;
-    let status = why
-        .split(|c: char| !c.is_ascii_alphanumeric())
-        .filter(|word| word.len() == 3)
-        .filter_map(|word| word.parse().ok())
-        .find(|status| (400..600).contains(status));
-    Some(status)
+/// The whole start of the line the pinned agy logs for a try that failed: severity and day, time, thread, place, number.
+static FAILED_TRY: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"^[IWEF]\d{4} \d\d:\d\d:\d\d\.\d{6} +\d+ machine_generate\.go:\d+\] ",
+        r"Run: attempt \d{1,9} failed \(",
+        r"(?:transport error \([^()]*, HTTP (\d{3})\)|Error (\d{3}),)?",
+    ))
+    .ok()
+});
+
+/// A line the pinned agy logs for a try that failed. The HTTP status stands in one of two places, by the way agy is signed
+/// in: `... attempt 2 failed (transport error (Unavailable, HTTP 503): ...` or `... attempt 2 failed (Error 503, Message:
+/// ...`. No other number in the line counts (a port, the server's own words), and no line that starts another way.
+fn failed_try(line: &str) -> Option<FailedTry> {
+    let found = FAILED_TRY.as_ref()?.captures(line)?;
+    let status = found.get(1).or_else(|| found.get(2));
+    Some(FailedTry {
+        status: status
+            .and_then(|s| s.as_str().parse().ok())
+            .filter(|s| (400..600).contains(s)),
+        again: line
+            .rsplit_once("), retrying in ")
+            .and_then(|(_, wait)| go_duration(wait.trim_end()))
+            .unwrap_or_default(),
+    })
+}
+
+/// A wait as Go writes it: `850ms`, `5.850376513s`, `1m2.5s`.
+fn go_duration(text: &str) -> Option<Duration> {
+    if let Some(ms) = text.strip_suffix("ms") {
+        return Duration::try_from_secs_f64(ms.parse::<f64>().ok()? / 1000.0).ok();
+    }
+    let (minutes, seconds) = text.split_once('m').unwrap_or(("0", text));
+    let minutes = f64::from(minutes.parse::<u16>().ok()?);
+    let seconds: f64 = seconds.strip_suffix('s')?.parse().ok()?;
+    Duration::try_from_secs_f64(minutes * 60.0 + seconds).ok()
 }
 
 fn error(kind: &str, message: &str) -> Value {
@@ -265,7 +340,13 @@ pub struct Turn {
     alive: bool,
     refusals: Refusals,
     log: Option<io::PipeWriter>,
+    /// Told when the log was read to its end.
+    log_read: Option<tokio::sync::oneshot::Receiver<()>>,
+    named: Option<Named>,
 }
+
+/// Told the models a session offers.
+type Named = Box<dyn FnMut(&[Model]) + Send>;
 
 impl Turn {
     pub fn new(request: TurnRequest, cwd: &Path) -> Turn {
@@ -285,7 +366,15 @@ impl Turn {
             alive: false,
             refusals: Refusals::default(),
             log: None,
+            log_read: None,
+            named: None,
         }
+    }
+
+    /// `named` is told the models as soon as the session names them, whatever becomes of the turn.
+    pub fn telling(mut self, named: impl FnMut(&[Model]) + Send + 'static) -> Turn {
+        self.named = Some(Box::new(named));
+        self
     }
 
     /// Listens to agy's log in this turn. `account`: who agy runs as, and so opens the pipe.
@@ -296,9 +385,22 @@ impl Turn {
             rustix::fs::fchown(&end, Some(Uid::from_raw(id)), Some(Gid::from_raw(id)))?;
         }
         let refusals = self.refusals.clone();
-        std::thread::spawn(move || refusals.listen(log));
+        let (read, log_read) = tokio::sync::oneshot::channel();
+        std::thread::spawn(move || {
+            refusals.listen(log);
+            let _ = read.send(());
+        });
         self.log = Some(end);
+        self.log_read = Some(log_read);
         Ok(self)
+    }
+
+    /// What [`Turn::listening`] heard, once agy is gone and its log read to the end.
+    pub async fn heard(&mut self) -> Refusals {
+        if let Some(read) = self.log_read.take() {
+            let _ = tokio::time::timeout(LOG_END, read).await;
+        }
+        self.refusals()
     }
 
     /// What [`Turn::listening`] hears.
@@ -375,6 +477,9 @@ impl Turn {
             .cloned()
             .unwrap_or_default();
         self.models = option.and_then(offered);
+        if let (Some(models), Some(named)) = (&self.models, &mut self.named) {
+            named(models);
+        }
         // Popped from the end: the model first, as it decides which levels there are.
         if let Some(effort) = &self.request.effort {
             self.to_set
@@ -559,10 +664,18 @@ impl Conversation for Turn {
     }
 
     fn silent(&self) -> Value {
-        match self.refusals.last() {
-            Some(429) => classify("Error 429"),
+        match (self.refusals.refused_since(), self.refusals.last()) {
+            (Some(_), Some(429)) => classify("Error 429"),
             _ => no_answer("Gemini"),
         }
+    }
+
+    fn patience(&self, begun: Instant) -> Duration {
+        self.refusals.refused_since().map_or(LONG_THOUGHT, |since| {
+            let end = since + FIRST_SIGN;
+            end.saturating_duration_since(begun)
+                .clamp(FIRST_SIGN, LONG_THOUGHT)
+        })
     }
 
     fn stderr(&mut self) -> Stdio {
@@ -942,13 +1055,34 @@ mod tests {
             "Error 429, Message: SECRET, Status: RESOURCE_EXHAUSTED",
         );
         let nothing = line("2", "context deadline exceeded after 60000 ms, x503y");
-        assert_eq!(failed_try(&unavailable), Some(Some(503)));
-        assert_eq!(failed_try(&limit), Some(Some(429)));
-        assert_eq!(failed_try(&nothing), Some(None));
+        let status = |line: &str| failed_try(line).map(|t| t.status);
+        assert_eq!(status(&unavailable), Some(Some(503)));
+        assert_eq!(status(&limit), Some(Some(429)));
+        assert_eq!(status(&nothing), Some(None));
+        // Numbers that are no status of the answer.
+        for why in [
+            "transport error (Unavailable): dial tcp 192.0.2.1:443: 429",
+            "transport error (Unavailable, HTTP 4290): Error 429, x",
+            "Get \"https://example.com:443/\": Error 429, x",
+            "Error 1429, Message: 503",
+            // The same form behind other words is not the service's answer.
+            "dial through the proxy (Unavailable, HTTP 503): x",
+            "retry of a transport error (Unavailable, HTTP 429): x",
+        ] {
+            assert_eq!(status(&line("1", why)), Some(None), "{why}");
+        }
         for other in [
             line("two", "HTTP 503"),
-            "the person wrote: attempt 1, HTTP 503".to_owned(),
             String::new(),
+            // agy's line, or its end, in a person's or a tool's words.
+            format!("the person wrote: {limit}"),
+            format!("I1225 14:11:39.698832 237 server.go:12] prompt: {limit}"),
+            format!("I1225 14:11:39.698832 237 server.go:12] machine_generate.go:598] {limit}"),
+            format!("I1225 14:11:39.698832 237 machine_generate.go:598] tool said: {limit}"),
+            " attempt 1 failed (Error 429, Message: x), retrying in 4s".to_owned(),
+            "Run: attempt 1 failed (Error 429, Message: x), retrying in 4s".to_owned(),
+            "machine_generate.go:598] Run: attempt 1 failed (Error 429, x), retrying in 4s"
+                .to_owned(),
         ] {
             assert_eq!(failed_try(&other), None, "{other}");
         }
@@ -959,8 +1093,24 @@ mod tests {
             assert!(!format!("{summary:?}{}", t.silent()).contains("SECRET"));
             (summary, t.silent()["kind"].clone())
         };
+        for (text, millis) in [
+            ("850ms", 850),
+            ("4s", 4000),
+            ("5.85s", 5850),
+            ("1m2.5s", 62_500),
+        ] {
+            let line = format!("I1225 14:33:23.566740     317 machine_generate.go:598] Run: attempt 1 failed (Error 429, Message: ), retrying in 9s, x), retrying in {text}\n");
+            let again = failed_try(&line).unwrap().again;
+            assert_eq!(again, Duration::from_millis(millis), "{text}");
+        }
+        for text in ["", "s", "-4s", "infs", "NaNs", "soon"] {
+            assert_eq!(go_duration(text), None, "{text}");
+        }
         let told = |s: &str| Some(s.to_owned());
         let long = "x".repeat(40_000);
+        // A long line's later piece is no line, wherever it is cut.
+        let cut = "x".repeat(usize::try_from(MAX_LOG_LINE).unwrap());
+        assert_eq!(heard(format!("{cut}{limit}")).0, None);
         assert_eq!(heard(long.clone()), (None, json!("no_answer")));
         assert_eq!(
             heard(format!("{long}\n{unavailable}{nothing}")),
@@ -984,7 +1134,7 @@ mod tests {
     #[ignore = "needs root with CHOWN, SETUID and SETGID, as the runner has"]
     fn the_account_may_open_the_pipe_its_log_goes_to() {
         use std::os::unix::process::CommandExt;
-        let said = "echo ' attempt 1 failed (transport error (Unavailable, HTTP 503): x)' > /proc/self/fd/2";
+        let said = "echo 'I1225 14:11:39.698832 237 machine_generate.go:598] Run: attempt 1 failed (transport error (Unavailable, HTTP 503): x), retrying in 4s' > /proc/self/fd/2";
         let mut t = turn(None, None).listening(Some(20001)).unwrap();
         let mut sh = std::process::Command::new("/bin/sh");
         sh.args(["-c", said])

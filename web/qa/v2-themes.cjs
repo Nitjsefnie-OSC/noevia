@@ -6,9 +6,10 @@
 const path = require('node:path');
 const fs = require('node:fs');
 const { spawn } = require('node:child_process');
+const { takePort } = require('./ports.cjs');
 const ROOT = path.join(__dirname, '..');
 const DIST = path.resolve(process.env.QA_DIST || path.join(ROOT, 'dist'));
-const PORT = Number(process.env.QA_PORT || 31897);
+const PORT = takePort();
 const SHOTS = process.env.QA_SHOTS || '';
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const BASE = `http://127.0.0.1:${PORT}`;
@@ -41,7 +42,7 @@ const CASES = {
         await p.route(/\/api\/chats\/qa-c1\/history/, (route) => (route.request().method() === 'GET' ? route.fulfill({ json: { history: TALK, revision: 'qa-r1' } }) : route.fulfill({ json: { ok: true, revision: 'qa-r1' } })));
         await p.goto(`${BASE}/ui-v2.html#/chat/qa-c1`); await p.getByText('Ferns love it').waitFor({ timeout: 15000 });
         await p.locator('.composer textarea').fill('Which one first?'); await p.waitForTimeout(350);
-        const m = await p.evaluate(() => ({ page: getComputedStyle(document.querySelector('.dock') ?? document.body).backgroundColor, side: document.documentElement.scrollWidth - document.documentElement.clientWidth }));
+        const m = await p.evaluate(() => ({ page: getComputedStyle(document.querySelector('.run-foot') ?? document.body).backgroundColor, side: document.documentElement.scrollWidth - document.documentElement.clientWidth }));
         if (mode === 'dark') check(m.page === 'rgb(0, 0, 0)', `${preset}-${w}: the page is true black (${m.page})`);
         check(m.side <= 0, `${preset}-${w}-${mode}: nothing sideways`);
         const own = await p.evaluate(() => { const x = document.createElement('i'); x.style.color = 'var(--bubble)'; document.body.append(x); const c = getComputedStyle(x).color; x.remove(); return [getComputedStyle(document.querySelector('.msg-u')).backgroundColor, c]; }); check(own[0] === own[1], `${preset}-${w}-${mode}: his own message carries the theme (${own[0]})`);

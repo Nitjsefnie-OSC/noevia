@@ -16,22 +16,40 @@ export function tooSlow(gaps: readonly number[]): boolean {
 let decided = false;
 const solid = () => { decided = true; document.documentElement.dataset.glass = 'solid'; };
 
-/** Called from inside whatever draws glass, so only while that is on screen: frames of a loading page say nothing about it. Decides once. */
+/** At the start: a device that says it is small gets the bars solid as well, before any sheet was open. */
+export function startGlass(): void {
+  if (smallDevice(navigator as Device)) solid();
+}
+
+/** Whether this browser can blur what lies behind a surface: without that everything stays solid. tokens.css says so, where it decides the same. */
+export const canBlur = (): boolean => getComputedStyle(document.documentElement).getPropertyValue('--blurs').trim() !== 'no';
+
+/** Called from inside whatever draws glass, so only while that is on screen: frames of a loading page say nothing about it. Nothing is counted while Transparency is off:
+ *  solid sheets are quick on any device. Switched on with a sheet open (Settings), it looks from then on. Decides once. */
 export function useGlass(): void {
   useEffect(() => {
-    if (decided) return undefined;
-    if (smallDevice(navigator as Device)) { solid(); return undefined; }
-    if (typeof requestAnimationFrame !== 'function') return undefined;
-    const gaps: number[] = [];
-    let last = 0;
-    let frame = requestAnimationFrame(function step(now) {
-      if (document.hidden) return; // a hidden tab draws no frames, so this says nothing: the next sheet looks again
-      if (last) gaps.push(now - last);
-      last = now;
-      if (gaps.length < FRAMES) { frame = requestAnimationFrame(step); return; }
-      decided = true;
-      if (tooSlow(gaps)) solid();
-    });
-    return () => cancelAnimationFrame(frame);
+    if (decided || typeof requestAnimationFrame !== 'function') return undefined;
+    const root = document.documentElement;
+    const on = () => ['little', 'more'].includes(root.dataset.transparency ?? '');
+    let frame = 0;
+    const look = () => {
+      cancelAnimationFrame(frame);
+      if (decided || !on()) return;
+      if (smallDevice(navigator as Device)) { solid(); return; }
+      const gaps: number[] = [];
+      let last = 0;
+      frame = requestAnimationFrame(function step(now) {
+        if (document.hidden) return; // a hidden tab draws no frames, so this says nothing: the next sheet looks again
+        if (last) gaps.push(now - last);
+        last = now;
+        if (gaps.length < FRAMES) { frame = requestAnimationFrame(step); return; }
+        decided = true;
+        if (tooSlow(gaps)) solid();
+      });
+    };
+    look();
+    const chosen = new MutationObserver(look);
+    chosen.observe(root, { attributes: true, attributeFilter: ['data-transparency'] });
+    return () => { chosen.disconnect(); cancelAnimationFrame(frame); };
   }, []);
 }

@@ -5,18 +5,20 @@
 // uncovered, Approve and Deny are in view with it, 44 px on a phone, nothing sideways, and a preset cannot recolour it.
 //   npm run build && QA_SHOTS=<dir> node qa/v2-approval-card.cjs
 'use strict';
+const { steady } = require('./steady.cjs');
 const path = require('node:path');
 const fs = require('node:fs');
 const { spawn } = require('node:child_process');
+const { takePort } = require('./ports.cjs');
 const ROOT = path.join(__dirname, '..');
 const DIST = path.resolve(process.env.QA_DIST || path.join(ROOT, 'dist'));
-const PORT = Number(process.env.QA_PORT || 31879);
+const PORT = takePort();
 const SHOTS = process.env.QA_SHOTS || '';
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const BASE = `http://127.0.0.1:${PORT}`;
 const BEFORE = process.env.QA_BEFORE === '1'; // pictures of a build from before the card, no checks
 let failed = 0;
-const check = (ok, m) => { if (BEFORE) return; if (!ok) failed++; console.log(`${ok ? 'PASS' : 'FAIL'}: ${m}`); };
+const check = (ok, m, seen) => { if (BEFORE) return; if (!ok) failed++; console.log(`${ok ? 'PASS' : 'FAIL'}: ${m}${ok || seen === undefined ? '' : ` ${JSON.stringify(seen)}`}`); };
 const shot = async (p, name) => { if (!SHOTS) return; fs.mkdirSync(SHOTS, { recursive: true }); await p.screenshot({ path: path.join(SHOTS, `${name}.png`) }); };
 
 const PENDING = [
@@ -71,7 +73,7 @@ const ONCE = [
       await p.goto(`${BASE}/ui-v2.html#/chat/qa-c1`); await look('chat', CHAT, 'chat');
       if (!BEFORE) {
         const deny = p.getByRole('button', { name: 'Deny', exact: true }).first();
-        await (phone ? deny.tap() : deny.click());
+        await steady(deny); await (phone ? deny.tap() : deny.click());
         await p.locator('[data-approval="open"]').first().waitFor({ state: 'detached', timeout: 5000 });
         check(answers.length === 1 && answers[0].decision === 'deny', `${at} chat: Deny sends one answer and the amber goes`);
       }
@@ -79,7 +81,29 @@ const ONCE = [
       await p.goto(`${BASE}/ui-v2.html#/chat/qa-c2`); await look('chat, long', CHAT, 'chat-long');
       if (!BEFORE) {
         const rest = p.locator('[data-approval-show-all]').first(); await rest.evaluate((el) => el.scrollIntoView({ block: 'center' })); await shot(p, `chat-rest-${at}`);
+        await rest.evaluate((el) => el.dispatchEvent(new WheelEvent('wheel', { deltaY: -40, bubbles: true, cancelable: true }))); // he left the end: the chat doesn't follow it
         await (phone ? rest.tap() : rest.click()); check((await p.locator('[data-approval-call]').innerText()).includes('Line 120 of a long note'), `${at} chat, long: Show all shows the last line`);
+        // All of it is open now and its end is far below: nothing allows until that was in view, and then not for a press that came too early.
+        const allow = p.locator('[data-approval="open"] button', { hasText: /^(Approve|Allow once)$/ }).first(), way = p.locator('[data-approval="open"] [data-question-more]');
+        const endThere = () => p.evaluate(() => { const e = document.querySelector('[data-request-end]').getBoundingClientRect(); const hit = document.elementFromPoint(e.left + e.width / 2, e.top - 4); return e.bottom <= innerHeight + 1 && !!hit && !hit.closest('.dock, .composer'); });
+        await p.locator('[data-request-start]').evaluate((el) => el.scrollIntoView({ block: 'start' })); await p.waitForTimeout(500);
+        check(await allow.isDisabled() && await way.count() === 1, `${at} chat, long: opened, and its end is below: nothing allows, and a line says so`);
+        await shot(p, `chat-goes-on-${at}`);
+        await way.focus(); await p.keyboard.press('Enter');
+        await p.waitForFunction(() => !document.querySelector('[data-approval="open"] [data-question-more]'), null, { timeout: 5000 }).catch(() => {});
+        const now = { line: await way.count() ? await way.textContent() : null, allow: await allow.isEnabled(), end: await p.evaluate(() => { const r = document.querySelector('[data-request-end]').getBoundingClientRect(), hit = document.elementFromPoint(r.left + r.width / 2, r.top - 4); return { bottom: Math.round(r.bottom), page: innerHeight, on: hit && `${hit.tagName} ${hit.textContent.trim().slice(0, 40)}` }; }) };
+        check(now.allow && await endThere(), `${at} chat, long: Enter on that line leads to the end, uncovered, and then it can be allowed`, now);
+        const sent = answers.length;
+        await allow.evaluate((b) => b.click()); await p.waitForTimeout(100);
+        check(answers.length === sent, `${at} chat, long: a press in the moment it comes on is no answer`);
+        await p.locator('[data-approval-call]').evaluate((el) => el.scrollIntoView({ block: 'start' })); await p.waitForTimeout(400);
+        check(await allow.isEnabled(), `${at} chat, long: scrolling up again takes nothing back`);
+        await p.setViewportSize({ width: h, height: w }); await p.waitForTimeout(500);
+        check(await allow.isDisabled(), `${at} chat, long: turned, both are asked for anew`);
+        await p.setViewportSize({ width: w, height: h }); await p.waitForTimeout(500);
+        for (let i = 0; i < 4 && await way.count(); i += 1) { await way.focus(); await p.keyboard.press('Enter'); await p.waitForTimeout(500); } // to its end, and to its beginning
+        await steady(allow); await (phone ? allow.tap() : allow.click()); await p.waitForTimeout(200);
+        check(answers.length === sent + 1 && answers[sent].decision === 'approve', `${at} chat, long: after it stood still one press is one answer`);
         await p.goto(`${BASE}/ui-v2.html#/agents`);
       }
       pending = ONCE;

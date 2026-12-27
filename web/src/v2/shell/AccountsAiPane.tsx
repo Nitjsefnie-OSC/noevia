@@ -15,6 +15,7 @@ import '../i18n/agents';
 import '../i18n/common';
 import '../i18n/engine';
 import '../i18n/settings';
+import '../i18n/shell';
 import { formatClock } from '../i18n/format';
 import { canStartSignIn } from '../lib/cli-provider-status';
 import { engineMachines, machineName } from '../lib/engine-machines';
@@ -26,6 +27,7 @@ import { AgentProvidersCard } from './AgentProvidersCard';
 import { ConnectorsSection } from './ConnectorsSection';
 import { FeatureRows, FeatureRowsFailed } from './FeatureRows';
 import { Later, lazyNamed } from './lazy';
+import { MailCards, mailSummary, useMail } from './MailPane';
 import { PlanUsageCard, usePlanUsage } from './PlanUsage';
 import { ProvidersSection } from './ProvidersSection';
 import { SettingCard, SettingRow } from './settings-ui';
@@ -397,6 +399,18 @@ function HermesAppOnPage() {
   );
 }
 
+/** "Mail" on a phone. Not there when the server has no mail for this person after all. */
+function MailSection({ open, onToggle }: { open: boolean; onToggle: () => void }) {
+  const t = useT();
+  const mail = useMail(true);
+  if (mail.read?.kind === 'hidden') return null;
+  return (
+    <CollapsibleSection id="mail" title={t('settingsPage.mail')} summary={mailSummary(t, mail.read)} open={open} onToggle={onToggle}>
+      <MailCards mail={mail} plain />
+    </CollapsibleSection>
+  );
+}
+
 /** A phone's "Accounts & AI" page:
  *  - Always-expanded Claude / Gemini / ChatGPT sign-in cards at the top with distinct marks, one primary action per state, and a compact
  *    first-run bar (shown only once flags + providers have settled and no account is signed in).
@@ -432,6 +446,7 @@ export function AccountsAiPane({
   const [tokens, setTokens] = useState<ServiceToken[] | null>(null);
   const [tokensFailed, setTokensFailed] = useState(false);
   const hermesOn = useFeature('workspaceHermes').on;
+  const mailOn = useFeature('mail').on;
 
   // Collapsible sub-sections open on click or explicit navigation / deep-link (never left open by search typing).
   const [openSections, setOpenSections] = useState<Record<string, boolean>>(() =>
@@ -530,6 +545,8 @@ export function AccountsAiPane({
 
       {/* Collapsible sub-sections with live one-line status summaries */}
       <div className="flex flex-col gap-2.5">
+        {mailOn && <MailSection open={Boolean(openSections.mail)} onToggle={() => toggleSection('mail')} />}
+
         <CollapsibleSection
           id="engine"
           title={t('settings.accountsAi.localEngineTitle')}

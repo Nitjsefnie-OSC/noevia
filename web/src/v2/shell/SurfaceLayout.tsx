@@ -31,6 +31,8 @@ interface Props {
   preview?: ReactNode;
   /** Set when the surface manages its own scrolling panes (vault, chat). */
   bare?: boolean;
+  /** A bare page whose own scroller (`.run-scroll`) runs on beneath the bars, as every other page does. Without it a bare page ends at them. */
+  runs?: boolean;
   /** Phone: a page one level down shows "‹ label" at the start of the bar (Settings → a page). */
   back?: { label: string; onClick: () => void; testId?: string };
   /** Phone: a New chat button at the right end of the bar (an open conversation). */
@@ -60,7 +62,9 @@ function usePhoneBar(enabled: boolean) {
     if (!root) return;
     let watched: Element | null = null;
     // Only the heading watched now counts: an entry queued for a heading that has since gone (a page swapped for the list) is stale.
-    const io = new IntersectionObserver((entries) => { for (const e of entries) if (e.target === watched && e.target.isConnected) setHeadingVisible(e.isIntersecting); });
+    // Under the bar it is as good as scrolled away: the page runs on beneath it.
+    const bar = root.querySelector<HTMLElement>('.top')?.offsetHeight ?? 0;
+    const io = new IntersectionObserver((entries) => { for (const e of entries) if (e.target === watched && e.target.isConnected) setHeadingVisible(e.isIntersecting); }, { rootMargin: `-${bar}px 0px 0px 0px` });
     // The first heading that is drawn (sr-only headings name a page for screen readers only and do not count).
     const find = () => [...root.querySelectorAll('h1')].find((h) => !h.classList.contains('sr-only') && h.getClientRects().length > 0) ?? null;
     const bind = () => {
@@ -93,7 +97,7 @@ function usePhoneBar(enabled: boolean) {
  * Desktop: the head sits on the page's own column, and the inspector is a resizable panel beside both (no overlay, no z-index).
  * Tablet: a right Sheet. Mobile: a Vaul bottom Drawer.
  */
-export function SurfaceLayout({ title, actions, center, inspectorTitle, inspector, preview, bare, back, compose, ownHeading, headWidth = 'prose', calm, children }: Props) {
+export function SurfaceLayout({ title, actions, center, inspectorTitle, inspector, preview, bare, runs, back, compose, ownHeading, headWidth = 'prose', calm, children }: Props) {
   const t = useT();
   const { isMobile, isTablet, inspectorOpen, setInspectorOpen } = useShell();
   const bar = usePhoneBar(isMobile);
@@ -160,9 +164,9 @@ export function SurfaceLayout({ title, actions, center, inspectorTitle, inspecto
   );
 
   const canvas = bare ? (
-    <div className="flex min-h-0 flex-1 flex-col">{children}</div>
+    <div className="run" data-bare={runs ? 'runs' : ''}>{children}</div>
   ) : (
-    <ScrollArea className="flex-1">{lead}{children}</ScrollArea>
+    <div className="run"><ScrollArea className="flex-1">{lead}{children}</ScrollArea></div>
   );
 
   return (
@@ -183,7 +187,7 @@ export function SurfaceLayout({ title, actions, center, inspectorTitle, inspecto
           </ResizablePanel>
         </ResizablePanelGroup>
       ) : (
-        <div className={cn('flex min-h-0 flex-1 flex-col')}>{canvas}</div>
+        canvas
       )}
 
       {inspector && isTablet && (

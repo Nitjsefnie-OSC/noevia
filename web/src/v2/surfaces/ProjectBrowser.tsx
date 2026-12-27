@@ -26,7 +26,7 @@ function BrowserApprovalCard({ approval, busy, onDecide }: { approval: BrowserAp
   const t = useT();
   const id = approval.id; // bound to the card on screen, so a click answers this card and no later one
   return (
-    <ApprovalCard role="group" aria-label={t('projects.browser.asking')} title={<>{actionWords(approval.action)}{approval.origin ? ` — ${approval.origin}` : ''}</>}
+    <ApprovalCard role="group" asks={id} aria-label={t('projects.browser.asking')} title={<>{actionWords(approval.action)}{approval.origin ? ` — ${approval.origin}` : ''}</>}
       note={t('projects.browser.askedAgain')}
       actions={<>
         <ApproveButton disabled={busy} onClick={() => onDecide('approve', id)}>{t('projects.approval.allowOnce')}</ApproveButton>

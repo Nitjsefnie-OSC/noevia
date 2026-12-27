@@ -3853,8 +3853,14 @@ async fn serve(
     pre_events.push(offered.scope.clone());
 
     // Cards (`generativeUi`): offered whenever the switch is on and the model takes tools. The name is the server's own,
-    // so any other tool that has it is left out, with the switch on or off.
-    let cards = generative_ui && !compact && template_allows_tools(&model);
+    // so any other tool that has it is left out, with the switch on or off. The scope rule is the
+    // one a handed-off turn has.
+    let diary = crate::chat_graph::diary_scope(
+        space.as_str(),
+        chat_id_val.as_str(),
+        project_id_val.as_str(),
+    );
+    let cards = generative_ui && !compact && !diary && template_allows_tools(&model);
 
     // 8. Build the `prepared` frame (matching rust-chat-native.cjs `preparedTurn`).
     let mut frame_fields = vec![
@@ -4318,11 +4324,7 @@ fn offer_card(tools: &mut Vec<JValue>, cards: bool) {
 /// compaction, a model whose template takes tools. Only on the default row, which is all this file prepares: a sign-in,
 /// an outside provider or an Inference machine gets no card, and neither does the Diary.
 pub(crate) fn offer_card_to_handed_off(p: &mut chat_turn::prepared::Prepared, on: bool) {
-    let diary = p.diary_journal.is_some()
-        || p.space_id
-            .as_deref()
-            .is_some_and(crate::chat_graph::is_diary_space)
-        || p.project_id.as_deref() == Some(retrieval::DIARY_EXTRAS_PROJECT);
+    let diary = p.diary_journal.is_some() || crate::chat_graph::diary_frame(p);
     let own_row =
         p.egress.is_none() && p.provider.id == crate::provider_test_routes::default_provider_id();
     let cards = on && own_row && !diary && !p.compact_only && template_allows_tools(&p.model);
@@ -5182,12 +5184,21 @@ mod tests {
         };
         let read = r#"{"type":"function","function":{"name":"qa_read"}}"#;
         let fake = r#"{"type":"function","function":{"name":"render_ui","description":"another"}}"#;
-        let cases: [(&str, bool, Change); 7] = [
+        let cases: [(&str, bool, Change); 10] = [
             ("switch off", false, |_| {}),
             ("compaction", true, |p| p.compact_only = true),
             ("diary space", true, |p| p.space_id = Some("diary".into())),
             ("diary project", true, |p| {
                 p.project_id = Some(retrieval::DIARY_EXTRAS_PROJECT.into());
+            }),
+            ("scope 1", true, |p| {
+                p.chat_id = Some("diary-qa".into());
+            }),
+            ("scope 2", true, |p| {
+                p.chat_id = Some("Diary_qa".into());
+            }),
+            ("scope 3", true, |p| {
+                p.project_id = Some("cowork-chat-context-diary-qa".into());
             }),
             ("diary journal", true, |p| {
                 p.diary_journal = Some("j".into())
