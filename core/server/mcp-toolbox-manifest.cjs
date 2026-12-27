@@ -92,7 +92,7 @@ const MCP_TOOLBOX_MANIFEST = [
   {
     id: 'nextcloud-notes',
     server: 'nextcloud',
-    label: 'Nextcloud Notes',
+    label: 'Notes',
     description: 'Search, read, create and edit notes.',
     tools: [
       'nc_notes_search_notes', 'nc_notes_get_note', 'nc_notes_get_attachment',
@@ -103,7 +103,7 @@ const MCP_TOOLBOX_MANIFEST = [
   {
     id: 'nextcloud-calendar',
     server: 'nextcloud',
-    label: 'Nextcloud Calendar',
+    label: 'Calendar',
     description: 'Read the calendar, find free slots, and create, change or cancel events.',
     tools: [
       'nc_calendar_list_calendars', 'nc_calendar_list_events', 'nc_calendar_get_event',
@@ -130,7 +130,7 @@ const MCP_TOOLBOX_MANIFEST = [
   {
     id: 'nextcloud-tasks',
     server: 'nextcloud',
-    label: 'Nextcloud Tasks',
+    label: 'Tasks',
     description: "Tasks, to-dos, reminders and checklists — add one, tick one off, or see what's outstanding.",
     tools: [
       'nc_calendar_list_todos', 'nc_calendar_search_todos', 'nc_calendar_create_todo',
@@ -152,7 +152,7 @@ const MCP_TOOLBOX_MANIFEST = [
   {
     id: 'nextcloud-files',
     server: 'nextcloud',
-    label: 'Nextcloud Files',
+    label: 'Files',
     description: 'Browse, search and read files; write, move, copy and delete them.',
     tools: [
       'nc_webdav_list_directory', 'nc_webdav_read_file', 'nc_webdav_search_files',
@@ -176,7 +176,7 @@ const MCP_TOOLBOX_MANIFEST = [
   {
     id: 'nextcloud-sharing',
     server: 'nextcloud',
-    label: 'Nextcloud Sharing',
+    label: 'File sharing',
     description: 'See who a file is shared with, and create or revoke shares.',
     // Every write here changes who can reach a file, so none of them run
     // unattended — a public link is a disclosure, not a convenience.
@@ -186,7 +186,7 @@ const MCP_TOOLBOX_MANIFEST = [
   {
     id: 'nextcloud-mail',
     server: 'nextcloud',
-    label: 'Nextcloud Mail',
+    label: 'Mail',
     description: 'Read mail, and file, flag or delete it.',
     tools: [
       'nc_mail_list_accounts', 'nc_mail_list_mailboxes', 'nc_mail_list_messages',
@@ -212,7 +212,7 @@ const MCP_TOOLBOX_MANIFEST = [
   {
     id: 'nextcloud-contacts',
     server: 'nextcloud',
-    label: 'Nextcloud Contacts',
+    label: 'Contacts',
     description: 'Search and manage contacts and address books.',
     tools: [
       'nc_contacts_list_addressbooks', 'nc_contacts_list_contacts', 'nc_contacts_search_contacts',
@@ -224,7 +224,7 @@ const MCP_TOOLBOX_MANIFEST = [
   {
     id: 'nextcloud-talk',
     server: 'nextcloud',
-    label: 'Nextcloud Talk',
+    label: 'Talk',
     description: 'Read conversations and post messages and reactions.',
     tools: [
       'talk_list_conversations', 'talk_get_conversation', 'talk_get_messages',
@@ -240,7 +240,7 @@ const MCP_TOOLBOX_MANIFEST = [
   {
     id: 'nextcloud-tables',
     server: 'nextcloud',
-    label: 'Nextcloud Tables',
+    label: 'Tables',
     description: 'Read table schemas and rows, and insert, update or delete rows.',
     tools: [
       'nc_tables_list_tables', 'nc_tables_get_schema', 'nc_tables_read_table',
@@ -251,7 +251,7 @@ const MCP_TOOLBOX_MANIFEST = [
   {
     id: 'nextcloud-deck',
     server: 'nextcloud',
-    label: 'Nextcloud Deck',
+    label: 'Deck',
     description: 'Read boards and create, edit or delete cards.',
     tools: [
       'deck_get_boards', 'deck_get_board', 'deck_get_board_overview', 'deck_get_stacks',
@@ -304,7 +304,7 @@ const MCP_TOOLBOX_MANIFEST = [
   {
     id: 'nextcloud-collectives',
     server: 'nextcloud',
-    label: 'Nextcloud Collectives',
+    label: 'Collectives',
     description: 'Read and write collective wiki pages.',
     tools: [
       'collectives_get_collectives', 'collectives_get_pages', 'collectives_get_page',
@@ -333,7 +333,7 @@ const MCP_TOOLBOX_MANIFEST = [
   {
     id: 'nextcloud-news',
     server: 'nextcloud',
-    label: 'Nextcloud News',
+    label: 'News',
     description: 'Read feeds and articles. Read-only.',
     tools: [
       'nc_news_list_folders', 'nc_news_list_feeds', 'nc_news_list_items', 'nc_news_get_item',
@@ -347,7 +347,7 @@ const MCP_TOOLBOX_MANIFEST = [
   {
     id: 'nextcloud-cookbook',
     server: 'nextcloud',
-    label: 'Nextcloud Cookbook',
+    label: 'Cookbook',
     description: 'Search recipes, and import, create or edit them.',
     tools: [
       'nc_cookbook_list_recipes', 'nc_cookbook_get_recipe', 'nc_cookbook_search_recipes',

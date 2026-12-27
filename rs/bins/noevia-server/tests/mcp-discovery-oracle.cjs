@@ -66,8 +66,8 @@ const INTERNAL_TOOLS = [ro('diary_read_today'), ro('diary_read_month'), ro('diar
 
 const BASE_SERVERS = [
   { id: 'noevia', url: 'http://127.0.0.1:9/mcp', auth: 'internal' },
-  { id: 'nextcloud', url: 'http://nc.lan:8000/mcp', auth: 'nextcloud' },
-  { id: 'search', url: 'http://search.lan:9/mcp', auth: 'bearer', tokenEnv: 'SEARCH_TOKEN' },
+  { id: 'nextcloud', url: 'http://nc.test:8000/mcp', auth: 'nextcloud' },
+  { id: 'search', url: 'http://search.test:9/mcp', auth: 'bearer', tokenEnv: 'SEARCH_TOKEN' },
 ];
 const BASE_TOOLS = { noevia: INTERNAL_TOOLS, nextcloud: NEXTCLOUD_TOOLS, search: SEARCH_TOOLS };
 const dirRow = (id, over = {}) => ({ id, registryName: id, title: `Title ${id}`, url: `https://${id}.example.test/mcp`, addedBy: 'admin-1', addedAt: 1, headersEnc: null, oauth: 0, personal: 0, declaredJson: '[]', ...over });
@@ -79,7 +79,7 @@ const SCENARIOS = [
   { name: 'first discovery binds the curated boxes', servers: BASE_SERVERS, tools: BASE_TOOLS, steps: [{ op: 'discover' }, { op: 'discover', at: 1_000_500 }] },
   { name: 'a fresh discovery is reused until its ttl, then listed again', servers: BASE_SERVERS, tools: BASE_TOOLS, steps: [{ op: 'discover' }, { at: 1_000_000 + 599_000, op: 'discover' }, { at: 1_000_000 + 601_000, op: 'discover' }, { at: 1_000_000 + 601_100, op: 'force' }] },
   { name: 'diaryMcpWrite adds diary_append to the diary box', diaryMcpWrite: true, servers: BASE_SERVERS, tools: BASE_TOOLS, steps: [{ op: 'discover' }] },
-  { name: 'a name offered by two servers keeps the first and routes by offers', servers: [...BASE_SERVERS, { id: 'search2', url: 'http://search2.lan:9/mcp', auth: 'none' }], tools: { ...BASE_TOOLS, search2: [ro('tavily_search'), tool('only_here')] }, steps: [{ op: 'discover' }] },
+  { name: 'a name offered by two servers keeps the first and routes by offers', servers: [...BASE_SERVERS, { id: 'search2', url: 'http://search2.test:9/mcp', auth: 'none' }], tools: { ...BASE_TOOLS, search2: [ro('tavily_search'), tool('only_here')] }, steps: [{ op: 'discover' }] },
   { name: 'a remote server that fails is retried on the backoff steps and recovers', servers: BASE_SERVERS, tools: BASE_TOOLS, fail: { nextcloud: 'fetch failed' }, steps: [
     { op: 'discover' }, { at: 1_004_000, op: 'discover' }, { at: 1_005_100, op: 'discover' }, { at: 1_019_000, op: 'discover' }, { at: 1_020_500, op: 'discover' }, { at: 1_064_000, op: 'discover' }, { at: 1_066_000, op: 'discover' },
     { at: 1_180_000, op: 'discover' }, { at: 1_187_000, op: 'discover' }, { at: 1_310_000, op: 'discover' }, { at: 1_320_000, set: { fail: { nextcloud: null } }, op: 'force' }, { at: 1_330_000, op: 'discover' }] },

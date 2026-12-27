@@ -311,10 +311,12 @@ pub fn parse_stored(stored: &Stored) -> Parsed {
     }
 }
 
-/// `createInferenceBudget`'s memory between reads: `lastKnown` and `unreadableLogged`.
+/// `createInferenceBudget`'s memory between reads: `lastKnown` and `unreadableLogged`, and whether
+/// the row `lastKnown` comes from was Automatic (core does not know Auto).
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Memory {
     pub last_known: Option<f64>,
+    pub last_known_auto: bool,
     pub unreadable_logged: bool,
 }
 
@@ -335,6 +337,7 @@ impl Memory {
             Parsed::Number(v) => {
                 // `lastKnown = v > 0 ? v : null` (NaN > 0 is false; Infinity is kept).
                 self.last_known = (v > 0.0).then_some(v);
+                self.last_known_auto = crate::budget_auto::stored_is_auto(stored);
                 self.unreadable_logged = false;
                 Saved::Figure(self.last_known, None)
             }
