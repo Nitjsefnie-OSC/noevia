@@ -391,6 +391,67 @@ impl Tuner {
         st.starting || st.job.get("status").as_str() == Some("running")
     }
 
+    /// Whether an active tune job is currently starting or running for `model`.
+    /// Treats `st.starting == true` conservatively as busy so a restore cannot race a tune
+    /// that is still reserving/listing models before `st.job` is updated.
+    pub fn is_tuning_model(&self, model: &str) -> bool {
+        let st = self.st();
+        if st.starting {
+            return true;
+        }
+        if st.job.get("status").as_str() != Some("running") {
+            return false;
+        }
+        if st.job.get("model").as_str() == Some(model) {
+            return true;
+        }
+        autotune_runner::js::items(st.job.get("models"))
+            .iter()
+            .any(|item| {
+                item.get("model").as_str() == Some(model)
+                    && !matches!(
+                        item.get("status").as_str(),
+                        Some("passed" | "failed" | "cancelled")
+                    )
+            })
+    }
+
+    /// Clears a model's recorded autoengine tune history (e.g. after restoring pre-tune settings)
+    /// so `/untuned` reflects that the restored settings are no longer an applied tune.
+    pub fn clear_model_history(&self, model: &str) {
+        let mut st = self.st();
+        let before = st.history.len();
+        st.history.retain(|(k, _)| k != model);
+        if st.history.len() != before {
+            st.generation += 1;
+            self.persist(&st);
+        }
+    }
+
+    /// Checks whether `model` is protected from Auto-Tune (draft helper or hand-tuned),
+    /// running all `models.ini`, `models.roles.json`, and GGUF I/O on the blocking pool
+    /// and failing closed on error.
+    pub async fn protection_for(
+        &self,
+        model: &str,
+        router_path: Option<&str>,
+    ) -> Result<Option<crate::autotune_guards::Protection>, crate::autotune_guards::GuardError>
+    {
+        crate::autotune_guards::check_model(
+            &self.maint,
+            self.settings.models_root.clone(),
+            self.settings.models_prefix.clone(),
+            model,
+            router_path,
+        )
+        .await
+    }
+
+    /// Resolves `model`'s router `--model` path if listed by the router.
+    pub async fn router_path_for(&self, model: &str) -> Option<String> {
+        crate::autotune_guards::resolve_router_path(&self.maint, None, model).await
+    }
+
     /// Chat models the router lists: `(id, model file path, loaded)`, the system model excluded.
     async fn chat_models(&self) -> Result<Vec<(String, String)>, &'static str> {
         Ok(self.listed_models().await?.0)
@@ -545,24 +606,61 @@ impl Tuner {
             Err(m) => Err((503, m)),
             Ok((_, system)) if !bulk && system.contains(&model) => Err((400, SYSTEM_MODEL_REASON)),
             Ok((models, _)) if bulk => {
-                let q: Vec<_> = models
-                    .into_iter()
-                    .filter(|(id, path)| !self.tuned_for(id, path))
-                    .take(MAX_QUEUE)
+                let batch_input: Vec<(String, Option<String>)> = models
+                    .iter()
+                    .map(|(id, p)| (id.clone(), Some(p.clone())))
                     .collect();
-                if q.is_empty() {
-                    Err((
-                        409,
-                        "All configured chat models already have current tunes.",
-                    ))
-                } else {
-                    Ok(q)
+                match crate::autotune_guards::check_models_batch(
+                    &self.maint,
+                    self.settings.models_root.clone(),
+                    self.settings.models_prefix.clone(),
+                    batch_input,
+                )
+                .await
+                {
+                    Err(e) => Err((e.status(), e.message())),
+                    Ok(classified) => {
+                        let mut had_protected = false;
+                        let mut q = Vec::new();
+                        for ((id, path), (_, protection)) in models.into_iter().zip(classified) {
+                            if protection.is_some() {
+                                had_protected = true;
+                                continue;
+                            }
+                            if !self.tuned_for(&id, &path) {
+                                q.push((id, path));
+                                if q.len() >= MAX_QUEUE {
+                                    break;
+                                }
+                            }
+                        }
+                        if q.is_empty() {
+                            Err((
+                                409,
+                                if had_protected {
+                                    "All remaining chat models are either tuned or protected from auto-tune."
+                                } else {
+                                    "All configured chat models already have current tunes."
+                                },
+                            ))
+                        } else {
+                            Ok(q)
+                        }
+                    }
                 }
             }
-            Ok((models, _)) => match models.into_iter().find(|(id, _)| *id == model) {
-                Some(m) => Ok(vec![m]),
-                None => Err((400, "Choose a configured chat model.")),
-            },
+            Ok((models, _)) => {
+                let found = models.into_iter().find(|(id, _)| *id == model);
+                let found_path = found.as_ref().map(|(_, p)| p.as_str());
+                match self.protection_for(&model, found_path).await {
+                    Err(e) => Err((e.status(), e.message())),
+                    Ok(Some(protection)) => Err((409, protection.reason())),
+                    Ok(None) => match found {
+                        Some(m) => Ok(vec![m]),
+                        None => Err((400, "Choose a configured chat model.")),
+                    },
+                }
+            }
         };
         let queue = match queue {
             Ok(q) => q,
@@ -750,12 +848,30 @@ impl Tuner {
         .then(|| base.join(model))
     }
 
-    /// The queue's items for the download records: those whose model the router lists.
+    /// The queue's items for the download records: those whose model the router lists and that
+    /// are not protected from Auto-Tune (draft helpers or hand-tuned models). Fails closed if
+    /// hands-off guards cannot be verified.
     pub async fn queue(
         &self,
         records: &[serde_json::Value],
     ) -> Result<Vec<serde_json::Value>, &'static str> {
         let models = self.chat_models().await?;
+        let batch_input: Vec<(String, Option<String>)> = models
+            .iter()
+            .map(|(id, p)| (id.clone(), Some(p.clone())))
+            .collect();
+        let classified = crate::autotune_guards::check_models_batch(
+            &self.maint,
+            self.settings.models_root.clone(),
+            self.settings.models_prefix.clone(),
+            batch_input,
+        )
+        .await
+        .map_err(crate::autotune_guards::GuardError::message)?;
+        let protected: std::collections::HashSet<String> = classified
+            .into_iter()
+            .filter_map(|(id, p)| p.map(|_| id))
+            .collect();
         let job = self.st().job.clone();
         let word = |v: &serde_json::Value, k: &str| {
             v.get(k)
@@ -768,6 +884,9 @@ impl Tuner {
             .filter_map(|record| {
                 let model = word(record, "section");
                 let (_, path) = models.iter().find(|(id, _)| *id == model)?;
+                if protected.contains(&model) {
+                    return None;
+                }
                 let this = job.get("model").as_str() == Some(model.as_str());
                 let status = job.get("status").as_str();
                 let problem = record
@@ -1042,6 +1161,14 @@ impl Tuner {
         if self.cancel.load(Ordering::SeqCst) {
             return Err(RunError::Cancelled.message().into());
         }
+        // Defense-in-depth: re-check hands-off guards right before writing models.ini so a model
+        // that became hand-tuned or a draft helper between enqueue and apply is never overwritten
+        // (and fail closed if guard inspection itself errors).
+        match self.protection_for(model, Some(path)).await {
+            Ok(Some(protection)) => return Err(protection.reason().to_owned()),
+            Err(err) => return Err(err.message().to_owned()),
+            Ok(None) => {}
+        }
         self.update(|job| set(job, "phase", JValue::from("apply")));
         let research = Arc::clone(&self.research);
         let budget_source = self.maint.inference_budget.clone();
@@ -1052,6 +1179,8 @@ impl Tuner {
                 &crate::model_maint::preset::Planned {
                     file: path.to_owned(),
                     revision,
+                    models_root: self.settings.models_root.clone(),
+                    models_prefix: self.settings.models_prefix.clone(),
                 },
                 &options,
                 move || async move {
@@ -1106,12 +1235,35 @@ impl Tuner {
     }
 
     /// The untuned listing (`GET /api/models/autotune/untuned`): chat models with no autoengine
-    /// tune recorded for their current file, in router order.
+    /// tune recorded for their current file, excluding draft helpers and hand-tuned models (listed
+    /// in `skipped` with reason), in router order. Fails closed if hands-off guards cannot be
+    /// verified (never emits `skipsHandTuned: true` when verification fails).
     pub async fn untuned(&self) -> Result<JValue, &'static str> {
         let models = self.chat_models().await?;
+        let batch_input: Vec<(String, Option<String>)> = models
+            .iter()
+            .map(|(id, p)| (id.clone(), Some(p.clone())))
+            .collect();
+        let classified = crate::autotune_guards::check_models_batch(
+            &self.maint,
+            self.settings.models_root.clone(),
+            self.settings.models_prefix.clone(),
+            batch_input,
+        )
+        .await
+        .map_err(crate::autotune_guards::GuardError::message)?;
         let (mut todo, mut skipped) = (Vec::new(), Vec::new());
-        for (id, path) in models {
-            if self.tuned_for(&id, &path) {
+        let mut seen = std::collections::HashSet::new();
+        for ((id, path), (_, protection)) in models.into_iter().zip(classified) {
+            if !seen.insert(id.clone()) {
+                continue;
+            }
+            if let Some(protection) = protection {
+                skipped.push(JValue::obj([
+                    ("model", JValue::from(id.as_str())),
+                    ("reason", JValue::from(protection.reason())),
+                ]));
+            } else if self.tuned_for(&id, &path) {
                 skipped.push(JValue::obj([
                     ("model", JValue::from(id.as_str())),
                     ("reason", JValue::from(TUNED_REASON)),
@@ -1123,6 +1275,7 @@ impl Tuner {
         Ok(JValue::obj([
             ("models", JValue::Arr(todo)),
             ("skipped", JValue::Arr(skipped)),
+            ("skipsHandTuned", JValue::Bool(true)),
         ]))
     }
 

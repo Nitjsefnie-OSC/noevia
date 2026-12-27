@@ -96,9 +96,42 @@ pub async fn serve(
         Some(true) => {}
         None => return unavailable(),
     }
-    let Ok(body) = policy::response(&model, &facts) else {
+    let Ok(mut body) = policy::response(&model, &facts) else {
         return unavailable();
     };
+    if (app.config.autoengine.is_some() || app.config.autotune.is_some()) && !model.is_empty() {
+        let maint = Arc::clone(&app.config.maint);
+        let model_owned = model.clone();
+        let snap_res = tokio::task::spawn_blocking(move || {
+            crate::autotune_snapshots::metadata(&maint, &model_owned)
+        })
+        .await;
+        if let js_json::JValue::Obj(ref mut fields) = body {
+            match snap_res {
+                Ok(Ok(Some(meta))) => {
+                    wtf16::set(fields, "hasPreTuneSnapshot", js_json::JValue::Bool(true));
+                    wtf16::set(
+                        fields,
+                        "preTuneSnapshotSavedAt",
+                        js_json::JValue::Num(meta.saved_at as f64),
+                    );
+                }
+                Ok(Ok(None)) => {
+                    wtf16::set(fields, "hasPreTuneSnapshot", js_json::JValue::Bool(false));
+                }
+                Ok(Err(err)) => {
+                    eprintln!("[autotune] pre-tune snapshot state unreadable ({err:?})");
+                    wtf16::set(fields, "hasPreTuneSnapshot", js_json::JValue::Bool(false));
+                    wtf16::set(fields, "preTuneSnapshotError", js_json::JValue::Bool(true));
+                }
+                Err(_) => {
+                    eprintln!("[autotune] pre-tune snapshot check task failed");
+                    wtf16::set(fields, "hasPreTuneSnapshot", js_json::JValue::Bool(false));
+                    wtf16::set(fields, "preTuneSnapshotError", js_json::JValue::Bool(true));
+                }
+            }
+        }
+    }
     let Some(body) = wtf16::stringify(&body) else {
         return unavailable();
     };

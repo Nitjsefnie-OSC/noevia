@@ -248,7 +248,37 @@ pub async fn serve(
         Ok(b) => b,
         Err(r) => return *r,
     };
-    if let Err(e) = policy::validate(body.get("confirmPause"), &facts) {
+    let validate_result = policy::validate(body.get("confirmPause"), &facts);
+    if app.config.maint.ini.is_some() && matches!(validate_result, Ok(()) | Err(Fault::Revision)) {
+        if let JValue::Arr(models) = facts.get("job").get("models") {
+            let router_paths =
+                crate::autotune_guards::resolve_router_paths(&app.config.maint, None).await;
+            for item in models {
+                if item.get("status").as_str() == Some("passed") {
+                    continue;
+                }
+                for field in ["model", "base"] {
+                    if let Some(name) = item.get(field).as_str().filter(|s| !s.is_empty()) {
+                        let rpath = router_paths.get(name).map(String::as_str);
+                        match crate::autotune_guards::check_model(
+                            &app.config.maint,
+                            None,
+                            None,
+                            name,
+                            rpath,
+                        )
+                        .await
+                        {
+                            Ok(Some(protection)) => return error(409, protection.reason()),
+                            Err(err) => return error(err.status(), err.message()),
+                            Ok(None) => {}
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if let Err(e) = validate_result {
         return fault(e);
     }
     let Some(generation) = opaque(&facts, "generation").map(str::to_owned) else {
