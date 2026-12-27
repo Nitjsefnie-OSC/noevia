@@ -26,6 +26,17 @@ export interface TuneStatus {
   settings: TuneSettings | null;
   kvCandidates: string[];
   modes: TuneModes | null;
+  /** True only when the server explicitly reports a saved pre-tune snapshot for this model. */
+  hasPreTuneSnapshot: boolean;
+  /** Millisecond timestamp of the saved pre-tune snapshot, or null when absent/unreported. */
+  preTuneSnapshotSavedAt: number | null;
+  /** True only when the server explicitly reports the snapshot metadata could not be read. */
+  preTuneSnapshotError: boolean;
+}
+export interface PreTuneSnapshot {
+  model: string;
+  savedAt: number;
+  iniRevision: string;
 }
 export interface UntunedScan {
   models: string[];
@@ -102,6 +113,13 @@ export function parseAutotune(v: Record<string, unknown>): TuneStatus {
   const kvCandidates = Array.isArray(v.kvCandidates)
     ? v.kvCandidates.filter((k): k is string => typeof k === 'string' && k.length > 0)
     : [];
+  const hasPreTuneSnapshot = v.hasPreTuneSnapshot === true;
+  const preTuneSnapshotSavedAt = typeof v.preTuneSnapshotSavedAt === 'number'
+    && Number.isFinite(v.preTuneSnapshotSavedAt)
+    && v.preTuneSnapshotSavedAt > 0
+    ? v.preTuneSnapshotSavedAt
+    : null;
+  const preTuneSnapshotError = v.preTuneSnapshotError === true;
   return {
     job: parseTuneJob(v.job),
     history: parseHistory(v.history),
@@ -110,7 +128,20 @@ export function parseAutotune(v: Record<string, unknown>): TuneStatus {
     settings,
     kvCandidates,
     modes: parseModes(v.modes),
+    hasPreTuneSnapshot,
+    preTuneSnapshotSavedAt,
+    preTuneSnapshotError,
   };
+}
+
+export function parseAutotuneSnapshots(v: Record<string, unknown>): PreTuneSnapshot[] {
+  return objs(v.snapshots)
+    .map((s) => ({
+      model: String(s.model ?? ''),
+      savedAt: typeof s.savedAt === 'number' && Number.isFinite(s.savedAt) ? s.savedAt : 0,
+      iniRevision: typeof s.iniRevision === 'string' ? s.iniRevision : '',
+    }))
+    .filter((s) => s.model.length > 0);
 }
 
 /** Whether these models may be tuned (none named: all the server offers). Its own word is needed, and none of them may be one it skips. */

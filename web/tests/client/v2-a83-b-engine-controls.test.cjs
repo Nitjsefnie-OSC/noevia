@@ -1077,3 +1077,352 @@ test('A question already open is taken back, and a press in that moment sends no
     assert.deepEqual(posts, []);
   });
 });
+
+// ── Put back my settings (#4918): snapshot parsing, restore flow, failure honesty, hands-off copy, resumeAutotune([]) ──
+
+test('Put-back: parseAutotune parses snapshot fields without guessing, and parseAutotuneSnapshots reads list', async () => {
+  const mod = await server.ssrLoadModule('/src/v2/data/autotune-parse.ts');
+  const oldSrv = mod.parseAutotune({ job: null, history: [] });
+  assert.equal(oldSrv.hasPreTuneSnapshot, false);
+  assert.equal(oldSrv.preTuneSnapshotSavedAt, null);
+  assert.equal(oldSrv.preTuneSnapshotError, false);
+
+  const bogus = mod.parseAutotune({ hasPreTuneSnapshot: 'true', preTuneSnapshotSavedAt: '999', preTuneSnapshotError: 1 });
+  assert.equal(bogus.hasPreTuneSnapshot, false);
+  assert.equal(bogus.preTuneSnapshotSavedAt, null);
+  assert.equal(bogus.preTuneSnapshotError, false);
+
+  const present = mod.parseAutotune({ hasPreTuneSnapshot: true, preTuneSnapshotSavedAt: 1765600000000 });
+  assert.equal(present.hasPreTuneSnapshot, true);
+  assert.equal(present.preTuneSnapshotSavedAt, 1765600000000);
+  assert.equal(present.preTuneSnapshotError, false);
+
+  const unreadable = mod.parseAutotune({ hasPreTuneSnapshot: false, preTuneSnapshotError: true });
+  assert.equal(unreadable.hasPreTuneSnapshot, false);
+  assert.equal(unreadable.preTuneSnapshotError, true);
+
+  const snaps = mod.parseAutotuneSnapshots({ snapshots: [{ model: 'Synthetic-27B', savedAt: 1765600000000, iniRevision: 'rev1' }, { model: '' }] });
+  assert.deepEqual(snaps, [{ model: 'Synthetic-27B', savedAt: 1765600000000, iniRevision: 'rev1' }]);
+});
+
+test('Put-back: shows quiet row, requires confirm, locks Start/Resume while running, deduplicates double-press, re-reads after 200', async () => {
+  let hasSnap = true;
+  let restorePosts = 0;
+  let statusGets = 0;
+  let releaseRestore;
+  const restoreGate = new Promise((r) => { releaseRestore = r; });
+
+  const handler = async (rel, method, body) => {
+    if (rel.startsWith('/api/models/autotune/untuned')) {
+      return { models: ['Synthetic-27B'], skipped: [], skipsHandTuned: true };
+    }
+    if (rel.startsWith('/api/models/autotune?') && method === 'GET') {
+      statusGets += 1;
+      return {
+        job: { id: 'j-prev', model: 'Synthetic-27B', status: 'cancelled', models: [{ model: 'Synthetic-27B', status: 'cancelled', phases: [] }] },
+        history: hasSnap ? [{ at: 1765600000000, specLabel: 'q8_0', generation: 42 }] : [],
+        settings: { allowQ5Kv: false },
+        kvCandidates: ['bf16', 'q8_0'],
+        modes: { fast: { defaultSeconds: 120, maxSeconds: 1800 }, long: { defaultSeconds: 1800, maxSeconds: 1800 } },
+        hasPreTuneSnapshot: hasSnap,
+        ...(hasSnap ? { preTuneSnapshotSavedAt: 1765600000000 } : {}),
+      };
+    }
+    if (rel === '/api/models/autotune/restore' && method === 'POST') {
+      assert.deepEqual(body, { model: 'Synthetic-27B' });
+      restorePosts += 1;
+      await restoreGate;
+      hasSnap = false;
+      return { restored: true, model: 'Synthetic-27B', revision: 'rev-back', savedAt: 1765600000000 };
+    }
+    return undefined;
+  };
+
+  await withDom(server, { handler }, async (d) => {
+    const { EngineAutoTune } = await d.ssr('/src/v2/surfaces/EngineAutoTune.tsx');
+    await d.mount(d.React.createElement(EngineAutoTune, { model: 'Synthetic-27B' }));
+    await d.waitFor(() => d.w.document.querySelector('[data-autotune-restore]'));
+
+    // Never posts on open; quiet row names kept settings.
+    assert.equal(restorePosts, 0);
+    assert.match(d.w.document.querySelector('[data-autotune-restore-row]').textContent, /Your settings from before the tune are kept/);
+
+    // Click button -> opens confirmation question without posting yet.
+    await d.click(d.w.document.querySelector('[data-autotune-restore]'));
+    await d.waitFor(() => d.w.document.querySelector('[data-autotune-confirm-go][data-autotune-confirm-kind="restore"]'));
+    assert.equal(restorePosts, 0, 'nothing put back before confirm press');
+    assert.match(d.w.document.body.textContent, /Chat pauses for a moment while the model loads again\./);
+
+    // Same-tick double-press on "Put back" fires strictly 1 POST; while in flight, Start & Resume are locked.
+    const go = d.w.document.querySelector('[data-autotune-confirm-go][data-autotune-confirm-kind="restore"]');
+    const getsBefore = statusGets;
+    await d.act(() => { go.click(); go.click(); });
+    await d.waitFor(() => restorePosts === 1);
+    assert.equal(d.w.document.querySelector('[data-autotune-start]').disabled, true, 'Start locked while restoring');
+    assert.equal(d.w.document.querySelector('[data-autotune-resume]').disabled, true, 'Resume locked while restoring');
+    assert.equal(d.w.document.querySelector('[data-autotune-restore]').disabled, true, 'Put back button busy while restoring');
+
+    releaseRestore();
+    await d.waitFor(() => (d.w.document.querySelector('[data-autotune-restore-notice]')?.textContent || '').includes('Your settings are back.'));
+    assert.equal(restorePosts, 1, 'double press sent only 1 request');
+    assert.ok(statusGets > getsBefore, 're-read server state after restore');
+    assert.equal(d.w.document.querySelector('[data-autotune-restore-row]'), null, 'row disappears once snapshot is consumed');
+  });
+});
+
+test('Put-back: failure texts stay strictly truthful for 409, 404/400, 500, and lost connection, plus unreadable and old server', async () => {
+  // 1. 409 busy, 404 unchanged, 500 uncertain (+ re-read), lost connection uncertain (+ re-read)
+  for (const scenario of [
+    { name: '409 busy', mode: '409', expect: /Something is running on this model\. Try again when it's done\./, forbidUnchanged: true, expectReread: true },
+    { name: '404 nothing saved', mode: '404', expect: /Your settings could not be put back\. Nothing was changed\./, forbidUnchanged: false, expectReread: true },
+    { name: '400 invalid', mode: '400', expect: /Your settings could not be put back\. Nothing was changed\./, forbidUnchanged: false, expectReread: false },
+    { name: '500 server error', mode: '500', expect: /It isn't certain whether your settings are back\. Look again in a moment\./, forbidUnchanged: true, expectReread: true },
+    { name: 'lost connection', mode: 'network', expect: /It isn't certain whether your settings are back\. Look again in a moment\./, forbidUnchanged: true, expectReread: true },
+  ]) {
+    let statusGets = 0;
+    const handler = (rel, method) => {
+      if (rel.startsWith('/api/models/autotune/untuned')) return { models: ['Synthetic-27B'], skipped: [], skipsHandTuned: true };
+      if (rel.startsWith('/api/models/autotune?') && method === 'GET') {
+        statusGets += 1;
+        return { job: null, history: [], settings: { allowQ5Kv: false }, kvCandidates: ['q8_0'], hasPreTuneSnapshot: true, preTuneSnapshotSavedAt: 1765600000000 };
+      }
+      if (rel === '/api/models/autotune/restore' && method === 'POST') {
+        if (scenario.mode === 'network') throw new TypeError('Failed to fetch');
+        return json({ error: 'RAW_SERVER_DETAIL' }, Number(scenario.mode));
+      }
+      return undefined;
+    };
+    await withDom(server, { handler }, async (d) => {
+      const { EngineAutoTune } = await d.ssr('/src/v2/surfaces/EngineAutoTune.tsx');
+      await d.mount(d.React.createElement(EngineAutoTune, { model: 'Synthetic-27B' }));
+      await d.waitFor(() => d.w.document.querySelector('[data-autotune-restore]'));
+      await d.click(d.w.document.querySelector('[data-autotune-restore]'));
+      await d.waitFor(() => d.w.document.querySelector('[data-autotune-confirm-go][data-autotune-confirm-kind="restore"]'));
+      const getsBefore = statusGets;
+      await d.click(d.w.document.querySelector('[data-autotune-confirm-go][data-autotune-confirm-kind="restore"]'));
+      await d.waitFor(() => d.w.document.querySelector('[data-autotune-restore-notice]'));
+      const txt = d.w.document.querySelector('[data-autotune-restore-notice]').textContent || '';
+      assert.match(txt, scenario.expect, `${scenario.name}: expected message`);
+      assert.ok(!txt.includes('RAW_SERVER_DETAIL'), `${scenario.name}: never leaks raw server words`);
+      if (scenario.forbidUnchanged) {
+        assert.ok(!/Nothing was changed/.test(txt), `${scenario.name}: must not falsely claim nothing was changed`);
+      }
+      if (scenario.expectReread) {
+        await d.waitFor(() => statusGets > getsBefore);
+      }
+    });
+  }
+
+  // 2. Unreadable snapshot shows plain notice, never restore button; old server (no fields) shows neither.
+  for (const cfg of [
+    { name: 'unreadable snapshot', payload: { job: null, history: [], hasPreTuneSnapshot: false, preTuneSnapshotError: true }, expectErr: true },
+    { name: 'old server without snapshot fields', payload: { job: null, history: [] }, expectErr: false },
+  ]) {
+    const handler = (rel, method) => {
+      if (rel.startsWith('/api/models/autotune/untuned')) return { models: ['Synthetic-27B'], skipped: [] };
+      if (rel.startsWith('/api/models/autotune?') && method === 'GET') return cfg.payload;
+      return undefined;
+    };
+    await withDom(server, { handler }, async (d) => {
+      const { EngineAutoTune } = await d.ssr('/src/v2/surfaces/EngineAutoTune.tsx');
+      await d.mount(d.React.createElement(EngineAutoTune, { model: 'Synthetic-27B' }));
+      await d.waitFor(() => d.w.document.querySelector('[data-autotune-panel]'));
+      await d.waitFor(() => d.w.document.querySelector('[data-autotune-hands-off]'));
+      assert.equal(d.w.document.querySelector('[data-autotune-restore-row]'), null, `${cfg.name}: no restore row`);
+      assert.equal(Boolean(d.w.document.querySelector('[data-autotune-restore-error]')), cfg.expectErr, `${cfg.name}: unreadable notice`);
+      assert.equal(d.w.document.querySelector('[data-autotune-kept-note]'), null, `${cfg.name}: no kept-before-start note without skipsHandTuned`);
+    });
+  }
+});
+
+test('Put-back: hand-tuned, draft helper, kept-before-start, resumeAutotune([]), and Tune-all naming & empty list', async () => {
+  // 1. resumeAutotune([]) refuses by itself with zero network calls.
+  const calls = [];
+  await withDom(server, { handler: (rel, method) => { calls.push({ rel, method }); return { models: ['A'], skipped: [], skipsHandTuned: true }; } }, async (d) => {
+    const api = await d.ssr('/src/v2/data/engine-api.ts');
+    await assert.rejects(api.resumeAutotune([]), api.HandTunedError);
+    assert.equal(calls.length, 0, 'resumeAutotune([]) refuses before touching the network');
+  });
+
+  // 2. Hand-tuned vs Draft helper copy under skipsHandTuned:true vs old server without skipsHandTuned.
+  const copyCases = [
+    {
+      name: 'Set up by hand (guarded server)',
+      scan: { models: [], skipped: [{ model: 'Synthetic-27B', reason: 'Set up by hand' }], skipsHandTuned: true },
+      expect: /Auto-tune leaves this model alone\. Its settings were made by hand\./,
+    },
+    {
+      name: 'Draft helper model (guarded server)',
+      scan: { models: [], skipped: [{ model: 'Synthetic-27B', reason: 'Draft helper model' }], skipsHandTuned: true },
+      expect: /This is a helper of another model\. It isn't tuned by itself\./,
+    },
+    {
+      name: 'Old server without skipsHandTuned',
+      scan: { models: ['Synthetic-27B'], skipped: [] },
+      expect: /Auto-tune can't be started here right now\./,
+    },
+  ];
+  for (const c of copyCases) {
+    const handler = (rel) => {
+      if (rel.startsWith('/api/models/autotune/untuned')) return c.scan;
+      if (rel.startsWith('/api/models/autotune?')) return { job: null, history: [] };
+      return undefined;
+    };
+    await withDom(server, { handler }, async (d) => {
+      const { EngineAutoTune } = await d.ssr('/src/v2/surfaces/EngineAutoTune.tsx');
+      await d.mount(d.React.createElement(EngineAutoTune, { model: 'Synthetic-27B' }));
+      await d.waitFor(() => d.w.document.querySelector('[data-autotune-hands-off]'));
+      assert.match(d.w.document.querySelector('[data-autotune-hands-off]').textContent, c.expect, c.name);
+      assert.equal(d.w.document.querySelector('[data-autotune-start]'), null, `${c.name}: no Start button`);
+    });
+  }
+
+  // 3. Tune all names the exact models from `models`, shows kept-before-start line, and empty list shows no button + exact sentence.
+  let untunedList = ['Synth-Alpha', 'Synth-Beta'];
+  const handler = (rel) => {
+    if (rel.startsWith('/api/models/autotune/untuned')) {
+      return { models: untunedList, skipped: [{ model: 'Synth-Hand', reason: 'Set up by hand' }, { model: 'Synth-Draft', reason: 'Draft helper model' }], skipsHandTuned: true };
+    }
+    if (rel.startsWith('/api/models/autotune?')) return { job: null, history: [] };
+    return undefined;
+  };
+  await withDom(server, { handler }, async (d) => {
+    const { EngineAutoTune } = await d.ssr('/src/v2/surfaces/EngineAutoTune.tsx');
+    await d.mount(d.React.createElement(EngineAutoTune, { model: 'Synth-Alpha' }));
+    await d.waitFor(() => d.w.document.querySelector('[data-autotune-start-untuned]'));
+    assert.match(d.w.document.querySelector('[data-autotune-start-controls] [data-autotune-kept-note]').textContent, /Your settings are kept first\. You can put them back here\./);
+    await d.click(d.w.document.querySelector('[data-autotune-start-untuned]'));
+    await d.waitFor(() => d.w.document.querySelector('[data-autotune-confirm-go][data-autotune-confirm-kind="start-untuned"]'));
+    const dlg = d.w.document.querySelector('[role="alertdialog"]').textContent || '';
+    assert.match(dlg, /Synth-Alpha/, 'Tune all confirm names first model');
+    assert.match(dlg, /Synth-Beta/, 'Tune all confirm names second model');
+    assert.match(dlg, /Your settings are kept first\. You can put them back here\./);
+  });
+
+  untunedList = [];
+  await withDom(server, { handler }, async (d) => {
+    const { EngineAutoTune } = await d.ssr('/src/v2/surfaces/EngineAutoTune.tsx');
+    await d.mount(d.React.createElement(EngineAutoTune, { model: 'Synth-Alpha' }));
+    await d.waitFor(() => d.w.document.querySelector('[data-autotune-untuned-empty]'));
+    assert.equal(d.w.document.querySelector('[data-autotune-start-untuned]'), null, 'empty list shows no Tune all button');
+    assert.match(d.w.document.querySelector('[data-autotune-untuned-empty]').textContent, /Every model here is set up by hand or tuned already\./);
+  });
+});
+
+test('Put-back: member account sees zero Auto-Tune / Put-back controls and stub enforces 403/400/409/404/500/200', async (t) => {
+  // Part A: member on Engine page makes zero /api/models/autotune requests and sees no restore/tune controls.
+  const memberRequests = [];
+  const memHandler = (rel) => {
+    memberRequests.push(rel);
+    if (rel === '/api/models/installed') return [{ name: 'Synthetic-27B', loaded: true, sizeGB: 16, maxContext: 32768, labels: [] }];
+    if (rel === '/api/models/auto-roles') return { roles: { fast: 'Synthetic-27B', smart: 'Synthetic-27B' } };
+    if (rel === '/api/usage') return { allTime: { replies: 0, input: 0, output: 0 }, last7: { replies: 0, input: 0, output: 0 }, last30: { replies: 0, input: 0, output: 0 }, days: [], models: [], tools: [], hours: Array(24).fill(0), activeDays: 0, currentStreak: 0, longestStreak: 0 };
+    if (rel === '/api/stats') return { up: true };
+    return undefined;
+  };
+  await withDom(server, { role: 'member', handler: memHandler }, async (d) => {
+    const { EngineSurface } = await d.ssr('/src/v2/surfaces/Engine.tsx');
+    await d.mount(d.React.createElement(EngineSurface, { defaultTab: 'autotune' }));
+    await d.waitFor(() => d.w.document.querySelector('[data-engine-unified]'));
+    assert.equal(d.w.document.querySelector('[data-engine-disclosure="autotune"]'), null, 'member never sees Auto-Tune disclosure');
+    assert.equal(d.w.document.querySelector('[data-autotune-panel]'), null, 'member never sees Auto-Tune panel');
+    assert.equal(d.w.document.querySelector('[data-autotune-restore]'), null, 'member never sees Put back button');
+    assert.equal(memberRequests.filter((r) => r.startsWith('/api/models/autotune')).length, 0, 'member makes zero autotune requests');
+  });
+
+  // Part B: stand-in server enforces snapshot & restore contract (403, 400, 409, 200, 404, 500 unreadable).
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  const http = require('node:http');
+  const stubPath = path.resolve(__dirname, '../../qa/v2-stub-server.cjs');
+  delete require.cache[stubPath];
+  const port = 32100 + Math.floor(Math.random() * 200);
+  const dist = fs.mkdtempSync(path.join(os.tmpdir(), 'qa-stub-putback-'));
+  const realCreate = http.createServer;
+  let stubServer;
+  http.createServer = (...a) => { stubServer = realCreate.apply(http, a); return stubServer; };
+  const savedArgv = process.argv[2];
+  const savedA83B = process.env.QA_A83_B;
+  const savedDist = process.env.QA_DIST;
+  const savedSnapErr = process.env.QA_TUNE_SNAPSHOT_ERROR;
+  process.argv[2] = String(port);
+  process.env.QA_DIST = dist;
+  process.env.QA_A83_B = '1';
+  delete process.env.QA_TUNE_SNAPSHOT_ERROR;
+  const log = console.log;
+  console.log = () => {};
+  try {
+    require(stubPath);
+  } finally {
+    http.createServer = realCreate;
+    console.log = log;
+    process.argv[2] = savedArgv;
+  }
+  t.after(() => {
+    stubServer.close();
+    stubServer.closeAllConnections?.();
+    delete require.cache[stubPath];
+    if (savedA83B === undefined) delete process.env.QA_A83_B; else process.env.QA_A83_B = savedA83B;
+    if (savedDist === undefined) delete process.env.QA_DIST; else process.env.QA_DIST = savedDist;
+    if (savedSnapErr === undefined) delete process.env.QA_TUNE_SNAPSHOT_ERROR; else process.env.QA_TUNE_SNAPSHOT_ERROR = savedSnapErr;
+    fs.rmSync(dist, { recursive: true, force: true });
+  });
+  if (!stubServer.listening) await new Promise((r) => stubServer.once('listening', r));
+
+  const req = (method, p, body, cookie) => new Promise((resolve, reject) => {
+    const data = body ? JSON.stringify(body) : '';
+    const headers = {};
+    if (cookie) headers.cookie = cookie;
+    if (body) { headers['content-type'] = 'application/json'; headers['content-length'] = Buffer.byteLength(data); }
+    const r = http.request({ host: '127.0.0.1', port, path: p, method, headers }, (res) => {
+      let d = '';
+      res.on('data', (c) => { d += c; });
+      res.on('end', () => resolve({ status: res.statusCode, body: d ? JSON.parse(d) : null, headers: res.headers }));
+    });
+    r.on('error', reject);
+    if (data) r.end(data); else r.end();
+  });
+
+  const memberLogin = await req('POST', '/api/auth/login/password', { username: 'qa-member', password: 'qa-v2-password' });
+  const memberCookie = (memberLogin.headers['set-cookie'] || []).map((c) => c.split(';')[0]).join('; ');
+  assert.equal((await req('GET', '/api/models/autotune/snapshots', null, memberCookie)).status, 403);
+  assert.equal((await req('POST', '/api/models/autotune/restore', { model: 'Synthetic-27B' }, memberCookie)).status, 403);
+
+  const adminLogin = await req('POST', '/api/auth/login/password', { username: 'qa-v2', password: 'qa-v2-password' });
+  const adminCookie = (adminLogin.headers['set-cookie'] || []).map((c) => c.split(';')[0]).join('; ');
+
+  const snaps = await req('GET', '/api/models/autotune/snapshots', null, adminCookie);
+  assert.equal(snaps.status, 200);
+  assert.ok(snaps.body.snapshots.some((s) => s.model === 'Synthetic-27B'));
+  const st0 = await req('GET', '/api/models/autotune?model=Synthetic-27B', null, adminCookie);
+  assert.equal(st0.body.hasPreTuneSnapshot, true);
+  assert.equal(typeof st0.body.preTuneSnapshotSavedAt, 'number');
+
+  // Invalid / traversal model name -> 400.
+  assert.equal((await req('POST', '/api/models/autotune/restore', { model: '../bad' }, adminCookie)).status, 400);
+
+  // Running tune on model -> 409 busy.
+  assert.equal((await req('POST', '/api/models/autotune', { model: 'Synthetic-27B', confirmPause: true }, adminCookie)).status, 202);
+  assert.equal((await req('POST', '/api/models/autotune/restore', { model: 'Synthetic-27B' }, adminCookie)).status, 409);
+  await req('POST', '/api/models/autotune/cancel', {}, adminCookie);
+  await req('GET', '/api/models/autotune?model=Synthetic-27B', null, adminCookie);
+  await req('POST', '/api/models/autotune/clear', {}, adminCookie);
+
+  // Unreadable snapshot -> preTuneSnapshotError:true and POST /restore returns 500.
+  process.env.QA_TUNE_SNAPSHOT_ERROR = '1';
+  const stErr = await req('GET', '/api/models/autotune?model=Synthetic-27B', null, adminCookie);
+  assert.equal(stErr.body.hasPreTuneSnapshot, false);
+  assert.equal(stErr.body.preTuneSnapshotError, true);
+  assert.equal((await req('POST', '/api/models/autotune/restore', { model: 'Synthetic-27B' }, adminCookie)).status, 500);
+  delete process.env.QA_TUNE_SNAPSHOT_ERROR;
+
+  // Restore succeeds -> 200, clears snapshot & history; second restore -> 404.
+  const ok = await req('POST', '/api/models/autotune/restore', { model: 'Synthetic-27B' }, adminCookie);
+  assert.equal(ok.status, 200);
+  assert.equal(ok.body.restored, true);
+  const stAfter = await req('GET', '/api/models/autotune?model=Synthetic-27B', null, adminCookie);
+  assert.equal(stAfter.body.hasPreTuneSnapshot, false);
+  assert.deepEqual(stAfter.body.history, []);
+  assert.equal((await req('POST', '/api/models/autotune/restore', { model: 'Synthetic-27B' }, adminCookie)).status, 404);
+});
