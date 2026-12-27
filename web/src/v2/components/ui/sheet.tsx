@@ -19,7 +19,7 @@ function SheetContent({ className, children, side = 'left', close = true, ...pro
       <SheetPrimitive.Content
         data-slot="sheet-content"
         className={cn(
-          'fixed inset-y-visible z-overlay flex w-4/5 max-w-sm flex-col overflow-y-auto overscroll-contain bg-surface text-fg shadow-overlay pt-safe pb-safe',
+          'nv-float fixed inset-y-visible z-overlay flex w-4/5 max-w-sm flex-col overflow-y-auto overscroll-contain bg-surface text-fg shadow-overlay pt-safe pb-safe',
           side === 'left' ? 'nv-sheet-left left-0 pl-safe' : 'nv-sheet-right right-0 pr-safe',
           className,
         )}
@@ -41,7 +41,7 @@ function SheetContent({ className, children, side = 'left', close = true, ...pro
 }
 
 function SheetTitle({ className, ...props }: React.ComponentProps<typeof SheetPrimitive.Title>) {
-  return <SheetPrimitive.Title ref={pinnedHeading} className={cn('shrink-0 bg-surface px-4 pt-4 pr-12 pb-2 pointer-coarse:pr-16 text-sm font-medium not-[.sr-only]:sticky not-[.sr-only]:top-0 not-[.sr-only]:z-sticky', className)} {...props} />;
+  return <SheetPrimitive.Title ref={pinnedHeading} data-slot="sheet-title" className={cn('shrink-0 bg-surface px-4 pt-4 pr-12 pb-2 pointer-coarse:pr-16 text-sm font-medium not-[.sr-only]:sticky not-[.sr-only]:top-0 not-[.sr-only]:z-sticky', className)} {...props} />;
 }
 function SheetDescription({ className, ...props }: React.ComponentProps<typeof SheetPrimitive.Description>) {
   return <SheetPrimitive.Description className={cn('sr-only', className)} {...props} />;

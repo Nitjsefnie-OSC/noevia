@@ -71,21 +71,6 @@
   }
  },
  {
-  "id": "workflow-template",
-  "goal": "Set up a repeating job from one of the ready-made templates, so the app does it for you regularly. Save it.",
-  "env": {
-   "QA_AI_PANE": "1",
-   "QA_CLI_RUNNER": "1",
-   "QA_SLOTS": "1",
-   "QA_ROLES": "1",
-   "AGENTS_BACKEND": "1",
-   "QA_AGENT_STATES": "1",
-   "QA_NATIVE": "1",
-   "QA_CHATGPT": "1",
-   "QA_FLOWS": "1"
-  }
- },
- {
   "id": "attach-image",
   "goal": "Show the app a picture: attach the file the upload command gives you to a new chat, ask \"What is in this picture?\" and send it.",
   "env": {

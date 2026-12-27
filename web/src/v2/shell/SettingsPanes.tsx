@@ -239,7 +239,7 @@ export function AccountPane() {
       <PasskeysSection passkeys={passkeys} act={act} />
       <MfaSection username={user.username} onStatus={(message) => setStatus(message)} />
       <SignedInDevices sessions={profile?.sessions ?? []} onSignOut={() => void signOut().catch(() => window.alert(t('shell.signOutFailed')))}
-        onEnd={(id) => void act(() => revokeSession(id), t('settings.devices.signedOut'))}
+        onEnd={async (id) => { setStatus(''); await revokeSession(id); }}
         reload={async () => {
           const fresh = await fetchProfile();
           if (!fresh.sessions) throw new Error('no session list');

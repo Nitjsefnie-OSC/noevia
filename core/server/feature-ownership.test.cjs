@@ -35,7 +35,7 @@ test('all canonical feature keys and legacy fallback remain native even inside e
  const oldInsert=db.prepare('INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)');
  const guard=createRustAuthGuard();guard.install(db);
  try {
-  const names=Object.keys(production.REGISTRY);assert.equal(names.length,27);
+  const names=Object.keys(production.REGISTRY);assert.equal(names.length,26);
   for(const name of [...names,'astraReview'])for(const exempt of [false,true]) {
    const run=()=>db.prepare('INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)').run(`feature:${name}`,'true');
    assert.throws(()=>exempt?guard.exempt(run):run(),e=>e.status===503&&e.code==='RUST_FEATURES_OWNED');

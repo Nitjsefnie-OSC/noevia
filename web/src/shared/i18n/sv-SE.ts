@@ -5,6 +5,7 @@ export const SV_SE: Catalogue = {
 
   // --- account/projects/diary i18n (issue #285) ---
   'account.changedElsewhere': "Kontot ändrades i en annan flik. Laddar om.",
+  'api.reloadForCsrf': "Ladda om sidan för att fortsätta.",
   'account.signingInElsewhere': "Inloggning pågår i en annan flik. Försök igen om en stund.",
   'projects.modeCodeTask': "Uppgift",
   'projects.view.saved': "Sparat",
@@ -53,6 +54,8 @@ export const SV_SE: Catalogue = {
   'chat.failure.engineSwitchStuck': "Den lokala modellmotorn släpper fortfarande den föregående modellen. Försök igen om en stund.",
   'chat.failure.engineUnavailable': "Den lokala modellmotorn svarar inte. Försök igen om en stund.",
   'chat.failure.engineBusy': "Den lokala modellmotorn är upptagen. Försök igen om en stund.",
+  'chat.failure.signInLimit': "{name} har nått användningsgränsen i ditt abonnemang. Försök igen senare.",
+  'chat.failure.signInTurnedDown': "{name} avvisade det här meddelandet tills vidare. Det kan bero på gränsen i ditt abonnemang. Försök igen senare eller välj en annan modell.",
   'chat.failure.modelDeferred': "Modellvalet för den här chatten kan inte användas just nu. Byt tillbaka till Auto och försök igen.",
   'chat.failure.modelInvalid': "Det modellvalet är inte giltigt. Byt tillbaka till Auto och försök igen.",
   'chat.failure.modelRefused': "Den här modellen kan inte svara här. Byt tillbaka till Auto eller välj en annan modell.",

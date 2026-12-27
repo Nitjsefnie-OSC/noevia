@@ -36,6 +36,22 @@ fn body_of(c: &Value) -> Option<Vec<u8>> {
     c["body"].as_str().map(|s| s.as_bytes().to_vec())
 }
 
+/// noevia#4710: Node took the first 1,000 chats of a save and kept the newest 1,000 of the list. Here none is left out; without
+/// the five that Node never took in, the list begins with exactly Node's.
+fn assert_uncut(ours: &Value, node: &Value) {
+    let (ours, node) = (ours.as_array().unwrap(), node.as_array().unwrap());
+    assert_eq!(node.len(), 1000);
+    assert!(ours.len() > 1005, "{}", ours.len());
+    let taken_in = |c: &&Value| {
+        let n = c["id"]
+            .as_str()
+            .and_then(|id| id.strip_prefix('m')?.parse::<u32>().ok());
+        n.is_none_or(|n| n < 1000)
+    };
+    let same: Vec<&Value> = ours.iter().filter(taken_in).take(1000).collect();
+    assert_eq!(same, node.iter().collect::<Vec<_>>());
+}
+
 #[test]
 fn every_case_answers_and_writes_as_node() {
     let f = fixture();
@@ -94,6 +110,16 @@ fn every_case_answers_and_writes_as_node() {
             "{name}: {text}"
         );
         assert_eq!(text, expected["body"].as_str().unwrap(), "{name}");
+        if name == "post-cap" {
+            let list = |text: &str| {
+                serde_json::from_str::<Value>(text).unwrap()["projects"][0]["chats"].clone()
+            };
+            assert_uncut(
+                &list(wrote.as_deref().unwrap()),
+                &list(expected["projectsAfter"].as_str().unwrap()),
+            );
+            continue;
+        }
         assert_eq!(
             wrote.as_deref(),
             expected["projectsAfter"].as_str(),

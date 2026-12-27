@@ -4,6 +4,7 @@
 //   R2 the chat's own gone model: the `chat` fallback role gives a note, and the chip reads Auto;
 //   R4 the server's refusals of the chat's own choice are worded in the interface language, with a way back to Auto / the project default.
 // jsdom through Vite SSR with a fetch stub (not a real browser).
+const { mergeSaved } = require('./chat-list-stub.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { startServer, withDom, json } = require('./v2-dom-harness.cjs');
@@ -29,8 +30,8 @@ function world({ project = {}, chat = {}, free = [], chatReply = null, models = 
   w.handler = (rel, method, body) => {
     if (rel === '/api/workspace') return { projects: [w.project], freeChats: w.free };
     if (rel === '/api/features') return { flags: { perChatModel: true } };
-    if (rel === '/api/freechats' && method === 'POST') { w.free = body.chats; w.freeSaves.push(body.chats); return { ok: true }; }
-    if (rel === '/api/projects/p1/chats' && method === 'POST') { w.project = { ...w.project, chats: body.chats }; w.projectChatSaves.push(body.chats); return { ok: true }; }
+    if (rel === '/api/freechats' && method === 'POST') { w.free = mergeSaved(w.free, body.chats); w.freeSaves.push(body.chats); return { ok: true }; }
+    if (rel === '/api/projects/p1/chats' && method === 'POST') { w.project = { ...w.project, chats: mergeSaved(w.project.chats, body.chats) }; w.projectChatSaves.push(body.chats); return { ok: true }; }
     if (rel === '/api/projects/p1/config' && method === 'POST') { w.project = { ...w.project, ...body }; return { ok: true }; }
     let m;
     if ((m = /^\/api\/chats\/([^/]+)\/history$/.exec(rel))) {

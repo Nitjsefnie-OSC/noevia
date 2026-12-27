@@ -1,0 +1,98 @@
+/* The Code page (surfaces/Code.tsx): talk and code straight on the page. The one surface is where he acts, at the bottom. */
+.code-page { display: flex; flex: 1; min-width: 0; min-height: 0 }
+.code-side { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0 }
+.code-page[data-code-split] > .code-side { flex: 0 0 clamp(380px, 43%, 560px) }
+.code-paper { flex: 1; min-width: 0; overflow: hidden auto; overscroll-behavior: contain; padding: 22px var(--sp-6) var(--sp-7) var(--sp-7); border-inline-start: 1px solid var(--border) }
+.code-paper:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px }
+.code-title { display: flex; flex: none; align-items: center; gap: var(--sp-4); min-height: 64px }
+.code-title h1 { flex: 1; min-width: 0; margin: 0; overflow: hidden; font-size: 16px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap }
+.code-stop { flex: none; min-height: 44px; padding-inline: var(--sp-2); border-radius: var(--radius-md); color: var(--text-muted); font-size: 14px; font-weight: 500 }
+.code-stop:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px }
+.code-stop:disabled { opacity: .5 }
+.code-scroll { flex: 1; min-height: 0; overflow: hidden auto; overscroll-behavior: contain; outline: 0 }
+.code-column, .code-bottom, .code-title { width: 100%; max-width: var(--prose-max); margin-inline: auto; padding-inline: var(--sp-4) }
+[data-code-wide] :is(.code-column, .code-bottom, .code-title) { padding-inline: var(--sp-6) }
+.code-column { display: flex; flex-direction: column; gap: var(--sp-5); padding-block: var(--sp-5) var(--sp-6); font-size: 16px; line-height: 24px }
+.code-column > * { min-width: 0 }
+.code-column p { margin: 0 }
+.code-bottom { flex: none; padding-block: var(--sp-2) }
+[data-code-wide] .code-bottom { padding-bottom: var(--sp-5) }
+[data-code-split] .code-bottom { padding-inline: var(--sp-5) }
+
+.code-said { display: flex; flex-direction: column; align-items: flex-end; gap: var(--sp-1) }
+.code-said > div { max-width: 89%; padding: var(--sp-3) var(--sp-4); border-radius: var(--radius-lg); background: var(--elevated); overflow-wrap: anywhere; white-space: pre-wrap }
+/* As in chat: in the dark look its tone alone is too close to the page. */
+[data-theme="dark"]:not([data-oled]) .code-said > div { box-shadow: inset 0 0 0 1px var(--border) }
+.code-said > p, .code-quiet, .code-did, .code-fold, .code-about { color: var(--text-subtle); font-size: 14px; line-height: 21px }
+.code-answer { overflow-wrap: anywhere }
+.code-did ol { display: grid; gap: var(--sp-2); margin: 0; padding: 0; list-style: none }
+.code-did li { overflow-wrap: anywhere }
+.code-did > button { min-height: 32px; margin-bottom: var(--sp-1); color: inherit; text-align: start; text-decoration: underline; text-underline-offset: 3px }
+.code-problem { margin: 0; color: var(--danger); font-size: 14px; line-height: 21px; overflow-wrap: anywhere }
+.code-fold > div { display: flex; flex-direction: column; gap: var(--sp-2); padding-block: var(--sp-1) var(--sp-2) }
+.code-fold ul { margin: 0; padding-inline-start: var(--sp-4); list-style: disc }
+.code-lies { margin: 0; color: var(--text) }
+.code-about { display: flex; flex-direction: column; gap: var(--sp-2); color: var(--text-muted) }
+.code-column > .code-end-mark { margin-top: calc(-1 * var(--sp-5)) }
+.code-paper .code-head { margin-bottom: var(--sp-5) }
+.code-file { display: block; width: 100%; text-align: start }
+.code-file:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--radius-sm) }
+
+/* Two quiet words under the talk that open: no marks, a small arrow after each. */
+.code-foot { display: flex; flex-wrap: wrap; column-gap: var(--sp-5); color: var(--text-subtle); font-size: 14px; line-height: 21px }
+.code-foot > details { font-size: inherit; line-height: inherit }
+.code-foot > details[open] { flex-basis: 100% }
+.code-foot > details > summary { display: inline-flex; align-items: center; gap: var(--sp-2); min-height: 32px; padding: 0; color: inherit; cursor: pointer; list-style: none }
+.code-foot > details > summary::-webkit-details-marker { display: none }
+.code-foot > details > summary::after { content: ""; flex: none; width: 5px; height: 5px; margin-top: -3px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; rotate: 45deg }
+.code-foot > details[open] > summary::after { margin-top: 3px; rotate: 225deg }
+.code-foot > details > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--radius-sm) }
+.code-foot dl { max-width: 60ch }
+
+.code-note { display: flex; flex-direction: column; align-items: center; gap: var(--sp-3); padding: var(--sp-9) var(--sp-4); color: var(--text-muted); text-align: center }
+[data-code-page="new"] .code-column { min-height: 100% }
+
+.code-act { display: flex; flex-direction: column; gap: var(--sp-2) }
+.code-act .composer textarea { font-size: 16px }
+.code-box-note { margin: 0; color: var(--text-muted); font-size: 14px; line-height: 21px }
+.code-box-note[data-warn] { color: var(--danger) }
+:is(.code-box-note, .code-box-busy) :is(a, button) { color: var(--text); text-decoration: underline; text-underline-offset: 3px }
+.code-box-busy { display: flex; flex-wrap: wrap; align-items: center; column-gap: var(--sp-2); margin: 0 0 var(--sp-1); padding-inline: var(--sp-2); color: var(--text-subtle); font-size: 14px; line-height: 21px }
+/* A choice in the box: a word and a small arrow. What is behind it opens as a sheet or a menu (ChoiceSheet.tsx). */
+.code-word { display: inline-flex; flex: 0 1 auto; align-items: center; gap: var(--sp-1); min-width: 0; min-height: var(--control-sm); padding-inline: var(--sp-2); border-radius: var(--radius-md); color: var(--text-muted); font-size: 14px; line-height: 1.25; text-align: start }
+.code-word > span { min-width: 0; overflow-wrap: anywhere }
+.code-word > svg { flex: none; width: 14px; height: 14px }
+.code-word[aria-expanded="true"], .code-word[data-out] { color: var(--text) }
+.code-word:focus-visible, .code-where:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px }
+@media (hover: hover) and (pointer: fine) { :is(.code-word, .code-stop, .code-where):hover { color: var(--text) } }
+[data-shell="phone"] .code-word { min-height: var(--tap); font-size: 15px }
+/* Send keeps its corner. A long folder name gives way first; what the task may do is always read whole. */
+.comp-row > .send { flex: none }
+.comp-row > [data-code-folder-choice] { min-width: 64px }
+.comp-row > [data-code-folder-choice] + [data-code-may] { flex-shrink: 0; max-width: calc(100% - 64px - var(--tap) - 4 * var(--sp-2)) }
+.comp-row > [data-code-folder-choice] > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+
+/* The start: one question, the folder under it. */
+.code-start { display: flex; flex: 1; flex-direction: column; align-items: center; justify-content: center; gap: var(--sp-2); min-height: 180px; text-align: center }
+.code-start h1 { margin: 0; font-family: var(--title-font, var(--display-font)); font-size: 26px; font-weight: 600; line-height: 1.25; text-wrap: balance }
+.code-where { display: inline-flex; align-items: center; gap: var(--sp-2); max-width: 100%; min-height: 44px; padding-inline: var(--sp-3); border-radius: var(--radius-lg); color: var(--text-muted); font-size: 16px }
+.code-where > span { min-width: 0; overflow-wrap: anywhere }
+.code-where > svg { flex: none; width: 17px; height: 17px }
+.code-under { max-width: 100%; min-height: 44px; padding-inline: var(--sp-3); border-radius: var(--radius-md); color: var(--text-subtle); font-size: 13px; overflow-wrap: anywhere }
+.code-under:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px }
+@media (hover: hover) and (pointer: fine) { .code-under:enabled:hover { color: var(--text) } }
+.code-box-old { min-width: 0; margin: 0 }
+.code-box-old > button { display: block; max-width: 100%; min-height: 32px; overflow: hidden; color: var(--text-muted); font-size: 14px; text-align: start; text-decoration: underline; text-overflow: ellipsis; text-underline-offset: 3px; white-space: nowrap }
+.code-where[data-empty] { color: var(--text); text-decoration: underline; text-underline-offset: 4px }
+.code-in { display: flex; align-items: center; gap: var(--sp-2) }
+.code-in > svg { flex: none; width: 15px; height: 15px }
+.code-older { display: flex; flex-direction: column }
+.code-older h2 { margin: 0 0 var(--sp-1); color: var(--text-subtle); font-size: 13px; font-weight: 400 }
+.code-older button { display: flex; align-items: center; gap: var(--sp-4); min-height: 44px; text-align: start }
+.code-older button > span:first-child { flex: 1; min-width: 0; overflow-wrap: anywhere }
+.code-older button > span + span { color: var(--text-subtle); font-size: 13px }
+@media (pointer: coarse) {
+  .code-foot > details > summary, .code-did > button, .code-file { min-height: 44px }
+  :is(.code-box-note, .code-box-busy, .code-box-old) button { min-height: 44px }
+  :is(.code-box-note, .code-box-busy) button { margin-block: -12px }
+}

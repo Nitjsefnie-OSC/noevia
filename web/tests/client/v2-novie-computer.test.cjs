@@ -200,7 +200,8 @@ test('a page woken without a word starts again when its line is dead, and a line
     Date.now = () => clock() + later;
     const slow = d.w.setTimeout;
     const waits = [];
-    d.w.setTimeout = global.window.setTimeout = (f, ms, ...a) => { if (ms === 12_000) waits.push(f); return slow.call(d.w, f, ms, ...a); };
+    // What is left of the 12 seconds: a millisecond may have gone by since they began.
+    d.w.setTimeout = global.window.setTimeout = (f, ms, ...a) => { if (ms > 11_000 && ms <= 12_000) waits.push(f); return slow.call(d.w, f, ms, ...a); };
     tc.after(() => { Date.now = clock; });
     const box = d.w.document.createElement('div');
     const { stop } = watchScreen(box, (s) => told.push(s.at), tools);

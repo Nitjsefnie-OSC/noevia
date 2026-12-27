@@ -7,8 +7,8 @@
 'use strict';
 const path = require('node:path');
 const fs = require('node:fs');
-const net = require('node:net');
 const { spawn } = require('node:child_process');
+const { takePort } = require('./ports.cjs');
 
 const ROOT = path.join(__dirname, '..');
 const DIST = path.resolve(process.env.QA_DIST || path.join(ROOT, 'dist'));
@@ -18,7 +18,6 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 
 let failed = 0;
 const check = (ok, m) => { if (!ok) failed++; console.log(`${ok ? 'PASS' : 'FAIL'}: ${m}`); };
-const freePort = () => new Promise((res, rej) => { const s = net.createServer(); s.once('error', rej); s.listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => res(port)); }); });
 
 const shot = async (p, name) => {
   if (!SHOTS) return;
@@ -27,7 +26,7 @@ const shot = async (p, name) => {
 };
 
 async function startStub() {
-  const port = await freePort();
+  const port = takePort();
   const base = `http://127.0.0.1:${port}`;
   const child = spawn(process.execPath, [path.join(__dirname, 'v2-stub-server.cjs'), String(port)], {
     env: { ...process.env, QA_DIST: DIST, QA_PER_CHAT_MODEL: '1', QA_AI_PANE: '1' },
@@ -512,7 +511,7 @@ async function runComputerUseWalkthrough(browser, base) {
   check(effortHeadLines > 0 && effortHeadLines <= 22, `CU walkthrough project chat: Thinking level label stays single-line (${effortHeadLines}px <= 22px)`);
   await p.getByRole('radio', { name: /Set as project default/i }).click();
   await p.waitForTimeout(150);
-  await p.getByRole('option', { name: /Claude.*Each message starts fresh/i }).first().click();
+  await p.getByRole('option', { name: /Claude.*Starts fresh with every message/i }).first().click();
   await p.waitForTimeout(300);
   check(projSaves.some((s) => s?.provider === 'claude-cli' && s?.model === 'claude-cli'), `CU walkthrough project chat: Set as project default saved Claude (${JSON.stringify(projSaves)})`);
   check(errors.length === 0, `CU walkthrough: no pageerrors (${errors.join('; ')})`);

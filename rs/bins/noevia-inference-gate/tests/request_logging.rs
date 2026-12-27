@@ -851,3 +851,51 @@ async fn empty_body_101_and_upstream_error_paths_log_client_gone_false() {
 
     assert_no_secrets_or_prompt(&logs, &[ERROR_BODY_SENTINEL]);
 }
+
+/// An unknown caller neither loads a model nor waits for one (noevia#4659): it is refused at once, and
+/// the log says so, without its prompt or the model it asked for.
+#[tokio::test]
+async fn a_refused_request_is_logged() {
+    let router = FakeRouter::start(&[(MODEL, St::Loaded, false)], FakeConfig::default()).await;
+    let mut cfg = test_config(router.url());
+    cfg.policy.slots = 1;
+    cfg.user_token = Some(USER_SECRET.into());
+    cfg.agent_token = Some(AGENT_SECRET.into());
+    cfg.automated_no_load = true;
+    let logs: Logs = Arc::default();
+    let sink = Arc::clone(&logs);
+    cfg.log_sink = Some(Arc::new(move |ev| sink.lock().unwrap().push(ev.clone())));
+    let gate = Arc::new(start_gate(cfg).await);
+    let running = Arc::clone(&gate);
+    let long = tokio::spawn(async move {
+        client()
+            .post(running.url("/v1/chat/completions"))
+            .header("content-type", "application/json")
+            .header("x-noevia-class", "user")
+            .header("x-noevia-class-token", USER_SECRET)
+            .body(chat_body_with_prompt(MODEL, 10, 60, PROMPT_SENTINEL))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap()
+    });
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    let refused = client()
+        .post(gate.url("/v1/chat/completions"))
+        .header("content-type", "application/json")
+        .header("x-noevia-client", "code-task")
+        .body(chat_body_with_prompt(MODEL, 1, 10, PROMPT_SENTINEL))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(refused.status().as_u16(), 409);
+    assert_eq!(refused.headers()["x-noevia-gate-refusal"], "engine_busy");
+    let line = wait_for_event(&logs, "gate.refused", |e| e["client"] == "code-task").await;
+    assert_eq!(line["code"], "engine_busy");
+    assert!(line.get("model").is_none(), "{line}");
+    long.await.unwrap();
+    assert_eq!(events(&logs, "gate.refused").len(), 1);
+    assert_no_secrets_or_prompt(&logs, &[]);
+}

@@ -16,12 +16,13 @@
 //!   nothing for her. A page that comes back asks `status` and then `history`; the app keeps no copy to hand out.
 
 pub mod door;
+pub mod hear;
 
 use crate::{egress, identity, reply, web_address_routes, App};
 use axum::body::Body;
 use axum::http::{header, HeaderMap, HeaderValue, Method, Request, Response, StatusCode};
 use bytes::Bytes;
-use door::{Ask, Choice, Code, Event, Id, Pass, Purpose, Refusal};
+use door::{Ask, Choice, Code, Event, Id, Mark, Pass, Purpose, Refusal};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use server_auth::{Credential, Creds, Role};
@@ -55,6 +56,8 @@ pub const SIGN_OUT: &str = "/api/auth/logout";
 /// The door takes five messages at once; one more may ask and be told so.
 const TALKS: usize = 6;
 const SHORTS: usize = 8;
+/// Her door takes five for one answer; one more may ask and be told so.
+const HINTS: usize = 6;
 /// Stop, Deny and the lock have places of their own, so that nothing else can be in their way.
 const URGENT: usize = 8;
 const PLACE: Duration = Duration::from_secs(5);
@@ -71,15 +74,14 @@ const PAGE_BEHIND: usize = 1024;
 #[derive(Clone)]
 pub struct Settings {
     account: String,
-    user: String,
-    at: SocketAddr,
-    key_file: PathBuf,
-    host_key_file: PathBuf,
-    path: String,
+    line: door::Line,
+    /// The listening service, when he may speak into the box.
+    hear: Option<hear::Hear>,
     silence: Duration,
     talks: Arc<Semaphore>,
     shorts: Arc<Semaphore>,
     urgent: Arc<Semaphore>,
+    hints: Arc<Semaphore>,
 }
 
 impl std::fmt::Debug for Settings {
@@ -103,23 +105,13 @@ impl Settings {
                 "{ACCOUNT_ENV}: the account id that may talk to her"
             ));
         }
-        let (user, at) = address(&value(DOOR_ENV)).ok_or_else(|| {
-            format!("{DOOR_ENV}: want <user>@<private address>:<port>, no host name")
-        })?;
-        let key_file = PathBuf::from(value(KEY_FILE_ENV));
-        let key = start_of(&key_file, 0o077).map_err(|why| format!("{KEY_FILE_ENV}: {why}"))?;
-        if !key.starts_with(b"-----BEGIN OPENSSH PRIVATE KEY-----") {
-            return Err(format!("{KEY_FILE_ENV}: not an OpenSSH private key"));
-        }
-        let host_key_file = PathBuf::from(value(HOST_KEY_FILE_ENV));
-        let host =
-            start_of(&host_key_file, 0o022).map_err(|why| format!("{HOST_KEY_FILE_ENV}: {why}"))?;
-        if !one_host_key(&host) {
-            return Err(format!(
-                "{HOST_KEY_FILE_ENV}: want one line, {} ssh-ed25519 <key>",
-                door::HOST_ALIAS
-            ));
-        }
+        let line = line(
+            &value,
+            [DOOR_ENV, KEY_FILE_ENV, HOST_KEY_FILE_ENV],
+            door::HOST_ALIAS,
+            get("PATH"),
+        )?;
+        let hear = hear::Hear::read(&value, &line, get("PATH"))?;
         let silence = match value(SILENCE_ENV).as_str() {
             "" => door::SILENCE,
             v => match v.parse::<u64>() {
@@ -129,15 +121,13 @@ impl Settings {
         };
         Ok(Some(Settings {
             account,
-            user,
-            at,
-            key_file,
-            host_key_file,
-            path: get("PATH").unwrap_or_else(|| "/usr/bin:/bin".into()),
+            line,
+            hear,
             silence,
             talks: Arc::new(Semaphore::new(TALKS)),
             shorts: Arc::new(Semaphore::new(SHORTS)),
             urgent: Arc::new(Semaphore::new(URGENT)),
+            hints: Arc::new(Semaphore::new(HINTS)),
         }))
     }
 
@@ -145,6 +135,41 @@ impl Settings {
     pub fn is_for(&self, account: &str) -> bool {
         self.account == account
     }
+
+    /// Whether there is somewhere to send his voice.
+    pub fn hears(&self) -> bool {
+        self.hear.is_some()
+    }
+}
+
+/// Reads the three settings of one [`door::Line`]: the address, the key file and the host key file.
+fn line(
+    value: &impl Fn(&str) -> String,
+    [at_env, key_env, host_env]: [&str; 3],
+    alias: &str,
+    path: Option<String>,
+) -> Result<door::Line, String> {
+    let (user, at) = address(&value(at_env))
+        .ok_or_else(|| format!("{at_env}: want <user>@<private address>:<port>, no host name"))?;
+    let key_file = PathBuf::from(value(key_env));
+    let key = start_of(&key_file, 0o077).map_err(|why| format!("{key_env}: {why}"))?;
+    if !key.starts_with(b"-----BEGIN OPENSSH PRIVATE KEY-----") {
+        return Err(format!("{key_env}: not an OpenSSH private key"));
+    }
+    let host_key_file = PathBuf::from(value(host_env));
+    let host = start_of(&host_key_file, 0o022).map_err(|why| format!("{host_env}: {why}"))?;
+    if !one_host_key(&host, alias) {
+        return Err(format!(
+            "{host_env}: want one line, {alias} ssh-ed25519 <key>"
+        ));
+    }
+    Ok(door::Line {
+        user,
+        at,
+        key_file,
+        host_key_file,
+        path: path.unwrap_or_else(|| "/usr/bin:/bin".into()),
+    })
 }
 
 fn address(v: &str) -> Option<(String, SocketAddr)> {
@@ -195,12 +220,12 @@ fn start_of(path: &Path, forbidden: u32) -> Result<zeroize::Zeroizing<Vec<u8>>, 
     Ok(start)
 }
 
-fn one_host_key(file: &[u8]) -> bool {
+fn one_host_key(file: &[u8], alias: &str) -> bool {
     let Ok(text) = std::str::from_utf8(file) else {
         return false;
     };
     let mut words = text.trim_end_matches('\n').split(' ');
-    words.next() == Some(door::HOST_ALIAS)
+    words.next() == Some(alias)
         && words.next() == Some("ssh-ed25519")
         && words.next().is_some_and(|k| {
             k.len() > 40
@@ -221,7 +246,7 @@ pub fn knock(app: &App, req: &Request<Body>) -> Option<Creds> {
     asks.then(|| creds(req.method(), req.headers()))
 }
 
-fn creds(method: &Method, headers: &HeaderMap) -> Creds {
+pub fn creds(method: &Method, headers: &HeaderMap) -> Creds {
     Creds::from_headers(
         method.as_str(),
         headers.iter().map(|(k, v)| (k.as_str(), v.as_bytes())),
@@ -236,11 +261,31 @@ pub struct Him {
 
 /// Whether the person behind these credentials is the one, now. Anything unclear is a no.
 pub async fn who(app: &Arc<App>, creds: &Creds, path: &str) -> Option<Him> {
-    let settings = app.config.novie_tab.as_ref()?;
     // A write needs the CSRF token and the origin (the gate below); a read must not come from another site either.
     if !matches!(creds.sec_fetch_site.as_deref(), None | Some("same-origin")) {
         return None;
     }
+    him(app, creds, path).await
+}
+
+/// Opens the microphone for the app's page when the page is his and he may speak to her: one header, on this one answer. Every other answer keeps the
+/// header that forbids it. The page can't be framed, and nothing framed in it gets the microphone.
+pub async fn page_may_hear(app: &Arc<App>, creds: &Creds, res: &mut Response<Body>) {
+    let hears = app.config.novie_tab.as_ref().is_some_and(Settings::hears);
+    let page = res
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .is_some_and(|v| v.as_bytes().starts_with(b"text/html"));
+    if hears && page && him(app, creds, "/").await.is_some() {
+        res.headers_mut().insert(
+            "permissions-policy",
+            HeaderValue::from_static(reply::PERMISSIONS_POLICY_HEARS),
+        );
+    }
+}
+
+async fn him(app: &Arc<App>, creds: &Creds, path: &str) -> Option<Him> {
+    let settings = app.config.novie_tab.as_ref()?;
     let (layer, creds, path) = (Arc::clone(&app.identity), creds.clone(), path.to_owned());
     let asked =
         tokio::task::spawn_blocking(move || layer.gate_current_blocking(&creds, &path)).await;
@@ -295,8 +340,8 @@ fn pass_of(creds: &Creds, him: &Him) -> Option<Pass> {
     Pass::try_from(pass.to_owned()).ok()
 }
 
-/// Sets the cookie on the two addresses that need it, or takes it away (`None`). Never on `/api`: no other route,
-/// and nothing the app passes requests on to, gets to see it.
+/// Sets the cookie on the two addresses that need it, or takes it away (`None`: only when he locks or signs out).
+/// Never on `/api`: no other route, and nothing the app passes requests on to, gets to see it.
 fn put_cookie(res: &mut Response<Body>, value: Option<(&Him, &Pass, i64)>) {
     let (value, age) = match value {
         Some((him, pass, age)) => (format!("{}.{}", him.seal, pass.secret()), age),
@@ -329,12 +374,29 @@ enum Unlock {
 struct Send {
     message_id: String,
     text: String,
+    /// Not a message of its own but a hint for the answer `run`, which she is giving now.
+    #[serde(rename = "while")]
+    meanwhile: Option<Meanwhile>,
+    run: Option<Id>,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Meanwhile {
+    Steer,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Stop {
     run: Id,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Seen {
+    mark: Mark,
+    chat: Option<Id>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -410,7 +472,7 @@ pub async fn serve(app: &Arc<App>, him: Him, creds: Creds, req: Request<Body>) -
     let (parts, body) = req.into_parts();
     let route = parts.uri.path().strip_prefix(PREFIX).unwrap_or_default();
     let since = Instant::now();
-    let (what, mut answer) = match (parts.method.as_str(), route) {
+    let (what, answer) = match (parts.method.as_str(), route) {
         ("GET", "/status") => ("status", status(&settings, pass).await),
         ("GET", "/history") => (
             "history",
@@ -418,7 +480,19 @@ pub async fn serve(app: &Arc<App>, him: Him, creds: Creds, req: Request<Body>) -
         ),
         ("POST", "/unlock") => ("unlock", unlock(app, &settings, &him, pass, body).await),
         ("POST", "/stop") => ("stop", stop(&settings, body).await),
+        ("POST", "/seen") => ("seen", seen(&settings, pass, body).await),
         ("POST", "/approval") => ("approval", approval(app, &settings, pass, body).await),
+        ("POST", "/hear") if settings.hears() => {
+            let answer = hear::serve(app, &settings, pass, &creds, &parts.headers, body).await;
+            match answer {
+                Ok(res) => ("hear", Ok(res)),
+                Err(hear::Not::Door(why)) => ("hear", Err(why)),
+                Err(hear::Not::Heard(why)) => {
+                    note("hear", why.word(), since);
+                    return why.for_page();
+                }
+            }
+        }
         ("POST", "/send") => match send(&settings, pass, body).await {
             Ok(stream) => return stream,
             Err(why) => ("send", Err(why)),
@@ -430,16 +504,12 @@ pub async fn serve(app: &Arc<App>, him: Him, creds: Creds, req: Request<Body>) -
         Err(why) => why.word(),
     };
     note(what, how, since);
-    // Her door no longer knows this unlock, so the browser need not keep it.
-    let locked = matches!(&answer, Err(Refusal::Door { code, .. }) if *code == Code::Locked);
-    let mut res = match answer.as_mut() {
-        Ok(res) => std::mem::take(res),
-        Err(why) => refuse(why),
-    };
-    if locked {
-        put_cookie(&mut res, None);
+    // An unlock her door no longer knows stays in the browser: it opens nothing. Taking it away here could take
+    // the new one of another tab, unlocked while this answer was under way (noevia#4689).
+    match answer {
+        Ok(res) => res,
+        Err(why) => refuse(&why),
     }
-    res
 }
 
 /// The kind of request, one word for how it went, how long it took. The types leave no room for more.
@@ -458,9 +528,11 @@ fn refuse(why: &Refusal) -> Response<Body> {
             // Never 401: that would mean the app's own sign-in is over.
             Code::Locked => StatusCode::LOCKED,
             Code::TouchRefused => StatusCode::FORBIDDEN,
-            Code::ChallengeOver | Code::NotFound | Code::ApprovalOver | Code::AlreadySent => {
-                StatusCode::CONFLICT
-            }
+            Code::ChallengeOver
+            | Code::NotFound
+            | Code::ApprovalOver
+            | Code::AlreadySent
+            | Code::NotRead => StatusCode::CONFLICT,
             Code::TooMany => StatusCode::TOO_MANY_REQUESTS,
             Code::Away | Code::DoorFailed => StatusCode::SERVICE_UNAVAILABLE,
         },
@@ -539,7 +611,6 @@ async fn challenge(app: &Arc<App>, event: Event, pressed: Purpose) -> Reply {
 
 async fn status(settings: &Settings, pass: Option<Pass>) -> Reply {
     let _place = place(&settings.shorts).await?;
-    let had = pass.is_some();
     let fields = pass.map_or_else(|| json!({}), |p| json!({"pass": p.secret()}));
     let Event::State {
         unlocked,
@@ -547,21 +618,42 @@ async fn status(settings: &Settings, pass: Option<Pass>) -> Reply {
         novie,
         wakes,
         runs,
+        waiting,
+        doing,
+        steer,
+        added,
+        began,
+        chat,
         approval,
     } = only(door::once(settings, Ask::new("status", fields)).await?)?
     else {
         return Err(Refusal::Odd);
     };
     if !unlocked {
-        let mut res = reply::json(StatusCode::OK, &json!({"unlocked": false}), true);
-        if had {
-            put_cookie(&mut res, None);
-        }
-        return Ok(res);
+        return ok(json!({"unlocked": false}));
     }
-    ok(
-        json!({"unlocked": true, "until": until, "novie": novie, "wakes": wakes, "runs": runs, "approval": approval}),
-    )
+    let mut state = json!({"unlocked": true, "until": until, "novie": novie, "wakes": wakes, "runs": runs, "waiting": waiting, "doing": doing.map(|d| d.told()),
+        "steer": steer.unwrap_or(false), "added": added.unwrap_or_default(), "chat": chat, "approval": approval});
+    // Null says that there is none. Without the field nobody knows.
+    if let (Some(began), Some(state)) = (began, state.as_object_mut()) {
+        state.insert("began".into(), json!(began));
+    }
+    ok(state)
+}
+
+/// He has seen what she began, up to `mark`. Kept by the door, for all his devices.
+async fn seen(settings: &Settings, pass: Option<Pass>, body: Body) -> Reply {
+    let pass = need(pass)?;
+    let Seen { mark, chat } = body_of(body).await?;
+    let _place = place(&settings.shorts).await?;
+    let fields = match chat {
+        Some(chat) => json!({"pass": pass.secret(), "mark": mark, "chat": chat}),
+        None => json!({"pass": pass.secret(), "mark": mark}),
+    };
+    match only(door::once(settings, Ask::new("seen", fields)).await?)? {
+        Event::Seen { mark } => ok(json!({"mark": mark})),
+        _ => Err(Refusal::Odd),
+    }
 }
 
 async fn history(settings: &Settings, pass: Option<Pass>, query: &str) -> Reply {
@@ -592,9 +684,14 @@ async fn history(settings: &Settings, pass: Option<Pass>, query: &str) -> Reply 
                 text,
                 cut,
                 pictures,
-            } if end.is_none() => messages.push(
-                json!({"message": message, "at": at, "who": who, "text": text, "cut": cut, "pictures": pictures}),
-            ),
+                began,
+            } if end.is_none() => {
+                let mut m = json!({"message": message, "at": at, "who": who, "text": text, "cut": cut, "pictures": pictures});
+                if let (Some(true), Some(m)) = (began, m.as_object_mut()) {
+                    m.insert("began".into(), json!(true));
+                }
+                messages.push(m);
+            }
             Event::Page { older } if end.is_none() => end = Some(older),
             _ => return Err(Refusal::Odd),
         }
@@ -721,7 +818,12 @@ async fn send(
     pass: Option<Pass>,
     body: Body,
 ) -> Result<Response<Body>, Refusal> {
-    let Send { message_id, text } = body_of(body).await?;
+    let Send {
+        message_id,
+        text,
+        meanwhile,
+        run,
+    } = body_of(body).await?;
     if !is_uuid(&message_id) || text.trim().is_empty() || text.contains('\0') {
         return Err(bad_request());
     }
@@ -729,13 +831,22 @@ async fn send(
         return Err(Refusal::code(Code::TooLarge));
     }
     let pass = need(pass)?;
-    let place = Arc::clone(&settings.talks)
+    let mut fields = json!({"pass": pass.secret(), "message_id": message_id, "text": text});
+    let lane = match (meanwhile, run, fields.as_object_mut()) {
+        (None, None, _) => &settings.talks,
+        // A hint has places of its own: five answers under way must not be in its way.
+        (Some(Meanwhile::Steer), Some(run), Some(o)) => {
+            o.insert("while".into(), json!("steer"));
+            o.insert("run".into(), json!(run));
+            &settings.hints
+        }
+        // A hint without its answer, or an answer without a hint.
+        _ => return Err(bad_request()),
+    };
+    let place = Arc::clone(lane)
         .try_acquire_owned()
         .map_err(|_| too_many())?;
-    let ask = Ask::new(
-        "send",
-        json!({"pass": pass.secret(), "message_id": message_id, "text": text}),
-    );
+    let ask = Ask::new("send", fields);
     let (page, events) = mpsc::channel::<Bytes>(PAGE_BEHIND);
     let settings = settings.clone();
     // Its own task from the first byte: hyper drops a request's future with its connection, and she must not notice.

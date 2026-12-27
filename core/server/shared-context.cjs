@@ -36,10 +36,12 @@ const framed = (kind, label, body) => frameUntrusted(kind, label, cap(body, MAX_
 
 /** The chats a Code task may be told about: it can run on a cloud model, so one that ever used the Diary gives neither its
  *  title nor its last line, nor does one with no stored transcript, which cannot be checked. `dir` is the account's workspace directory. */
-function shareableChats(dir, chats = []) {
+async function shareableChats(dir, chats = []) {
   const { everUsedDiary } = require('./diary-scope.cjs'), { safeChatId } = require('./chat-lists.cjs');
   const stored = (id) => require('node:fs').existsSync(require('node:path').join(dir, `history-${safeChatId(id)}.json`));
-  return chats.filter((c) => c?.id && stored(c.id) && !everUsedDiary(dir, c.id));
+  const kept = [];
+  for (const c of chats) if (c?.id && stored(c.id) && !(await everUsedDiary(dir, c.id))) kept.push(c);
+  return kept;
 }
 
 /** What a Code task is told about its project; '' when sharing into Code is off. */

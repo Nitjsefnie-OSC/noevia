@@ -2,7 +2,7 @@ import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, ty
 import {
   Archive, ArchiveRestore, ArrowLeft, Bot, BookOpen, LogOut, Cpu, Download, FolderInput, FolderKanban, Layers, LayoutGrid, ListFilter,
   ChevronDown, Folder, MessageCircle, MoreHorizontal, PanelLeftClose, Pencil, Pin, PinOff, Plus, Paperclip, Search, Settings, Share2, SlidersHorizontal, SquarePen, Trash2, Waves,
-  ChevronRight, Code2, FileText, Hash, Library, Users, type LucideIcon, ListChecks, OctagonX, Monitor, Play , Workflow } from 'lucide-react';
+  ChevronRight, Code2, FileText, Hash, Library, Users, type LucideIcon, ListChecks, OctagonX, Monitor, Play, ShieldAlert } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { MOTION_DURATION } from '../lib/motion';
 import {
@@ -23,7 +23,8 @@ import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from '../components/ui/alert-dialog';
 import { useSharingHidden } from '../data/diary-sharing';
-import { useActiveTasks } from '../data/active-tasks';
+import { useWaiting } from '../data/waiting';
+import { counted } from '../lib/waiting-model';
 import { useSession } from '../data/session';
 import { shortAge, useWorkspace, type ChatRow } from '../data/workspace';
 import { searchChatText } from '../../shared/api';
@@ -39,6 +40,8 @@ import { currentRoute, go, goPath, useHashParts, useSubroute, useSurface, type S
 import { visibleRailSections, type RailEntry } from './layout-model';
 import { useAgentStop } from './AgentStop';
 import { useAgentLabel } from './ModeSwitch';
+import { useNovieHome } from './novie-home';
+import { useHer } from '../data/novie-mood';
 import { RECENT_RUNS, useRecentRuns } from './agent-recent';
 import {
   createAgentChannel,
@@ -49,7 +52,9 @@ import {
 } from '../data/agents-channels';
 import { useAgentsAvailable } from '../data/agents-availability';
 import { ARCHIVED_EVENT, takeArchivedRequest } from '../lib/entry-routes';
+import { Button } from '../components/ui/button';
 import '../i18n/common';
+import '../i18n/projects';
 import '../i18n/shell';
 import { useT } from '../i18n';
 import '../i18n/engine';
@@ -58,6 +63,7 @@ import { surfaceLabel } from '../i18n/labels';
 import { WIRE_CODE_TASK_MODE } from '../../shared/legacy-wire-names';
 import { openPalette } from './CommandPalette';
 import type { RailMode } from './rail-mode';
+import { CodeList } from './CodeList';
 
 /** Each surface's icon. Its name comes from surfaceLabel(t, id): the interface language, not a string kept here. */
 export const SURFACE_META: Record<Surface, { icon: LucideIcon }> = {
@@ -72,7 +78,7 @@ export const SURFACE_META: Record<Surface, { icon: LucideIcon }> = {
   make: { icon: LayoutGrid },
   settings: { icon: Settings },
   code: { icon: Code2 },
-  workflows: { icon: Workflow },
+  waiting: { icon: ShieldAlert },
 };
 
 type Nav = (s: Surface, sub?: string) => void;
@@ -149,6 +155,8 @@ function ChatRowMenu({
   const { projects } = useWorkspace();
   const t = useT();
   const targets = chatMoveTargets(projects, chat);
+  // The menu gives the focus back to its button when it closes. The name's box comes after that, so it is the one that has it.
+  const rename = useRef(false);
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -162,9 +170,9 @@ function ChatRowMenu({
           <MoreHorizontal className="size-3.5" strokeWidth={1.75} />
         </button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" side="right">
+      <DropdownMenuContent align="start" side="right" onCloseAutoFocus={(e) => { if (!rename.current) return; rename.current = false; e.preventDefault(); onRename(); }}>
         <DropdownMenuItem onSelect={onPin}>{chat.pinned ? <PinOff /> : <Pin />} {chat.pinned ? t('rail.unpin') : t('rail.pin')}</DropdownMenuItem>
-        <DropdownMenuItem onSelect={onRename}><Pencil /> {t('rail.rename')}</DropdownMenuItem>
+        <DropdownMenuItem onSelect={() => { rename.current = true; }}><Pencil /> {t('rail.rename')}</DropdownMenuItem>
         <DropdownMenuItem onSelect={onExport}><Download /> {t('rail.exportMarkdown')}</DropdownMenuItem>
         <DropdownMenuSeparator />
         <DropdownMenuLabel>{t('rail.moveToProject')}</DropdownMenuLabel>
@@ -479,7 +487,7 @@ function VirtualChatRows({
 }
 
 function RecentsList({ onOpen, sheet }: { onOpen: (id: string) => void; sheet?: boolean }) {
-  const { chats: rows, projects, loaded, error, patchChat, deleteChat, moveChat } = useWorkspace();
+  const { chats: rows, projects, loaded, error, again, patchChat, deleteChat, moveChat } = useWorkspace();
   const t = useT();
   const surface = useSurface();
   const openId = useSubroute();
@@ -630,6 +638,7 @@ function RecentsList({ onOpen, sheet }: { onOpen: (id: string) => void; sheet?: 
           autoFocus
           defaultValue={c.title}
           aria-label={t('rail.chatName')}
+          onFocus={(e) => e.currentTarget.select()}
           className="h-6 min-w-0 flex-1 rounded-sm bg-field px-1.5 text-sm text-fg outline-none"
           onBlur={(e) => { const title = e.currentTarget.value.trim(); if (title && title !== c.title) { clearGeneratedTitle(c.id); patch(c, { title }); } setRenaming(null); }}
           onKeyDown={(e) => {
@@ -666,6 +675,13 @@ function RecentsList({ onOpen, sheet }: { onOpen: (id: string) => void; sheet?: 
     </div>
   );
 
+  // The heading stands above the list or after the pinned chats. When the filter empties or fills the pinned ones it moves, and its button is a new one: that takes the focus over.
+  const filterRef = useRef<HTMLButtonElement>(null);
+  const filterHeld = useRef(false);
+  useLayoutEffect(() => {
+    if (filterHeld.current && document.activeElement !== filterRef.current) filterRef.current?.focus({ preventScroll: true });
+    filterHeld.current = false;
+  }, [activeOnly]);
   const heading = (
       <SectionLabel
         trailing={
@@ -673,10 +689,11 @@ function RecentsList({ onOpen, sheet }: { onOpen: (id: string) => void; sheet?: 
             <Tooltip>
               <TooltipTrigger asChild>
                 <button
+                  ref={filterRef}
                   type="button"
                   aria-label={activeOnly ? t('rail.showAllChats') : t('rail.showActiveChats')}
                   aria-pressed={activeOnly}
-                  onClick={() => setActiveOnly(!activeOnly)}
+                  onClick={(e) => { filterHeld.current = document.activeElement === e.currentTarget; setActiveOnly(!activeOnly); }}
                   className={cn('flex size-6 items-center justify-center rounded-sm text-fg-subtle hover:bg-hover hover:text-fg', activeOnly && 'bg-selected text-fg')}
                 >
                   <ListFilter className="size-3.5" strokeWidth={1.75} />
@@ -732,6 +749,7 @@ function RecentsList({ onOpen, sheet }: { onOpen: (id: string) => void; sheet?: 
       ) : rest.map(row)}
       {searchFailed && <span role="alert" className="px-2 py-1.5 text-xs text-danger">{t('rail.searchChatsFailed')}</span>}
       {error && <span role="alert" className="px-2 py-1.5 text-xs text-danger">{error}</span>}
+      {error && again && <Button size="sm" variant="ghost" data-chats-again="" className="self-start" onClick={again}>{t('common.tryAgain')}</Button>}
       {visible.length === 0 && !error && (
         <span className="px-2 py-1.5 text-xs text-fg-subtle">{!loaded ? t('rail.loadingChats') : q ? t('rail.noMatch', { query: query ?? '' }) : showArchived ? t('rail.nothingArchived') : t('rail.noChats')}</span>
       )}
@@ -788,7 +806,7 @@ function ChatList({ surface, collapsed, rail, nav, sheet, extra }: { surface: Su
 }
 
 /** Isolated #Channels section inside the Agents rail: each channel owns its own backing store, memory namespace, persona, and worker lane. */
-function ChannelsList({
+export function ChannelsList({
   activeChannel,
   runs,
   onOpen,
@@ -1022,16 +1040,16 @@ export function AgentStopSection({ collapsed }: { collapsed: boolean }) {
   return stop.shown && (
     <section aria-label={t('rail.agent.controls')} data-agent-stop={stop.paused ? 'paused' : 'running'} className="flex flex-col gap-0.5 border-t border-border pt-3">
       {stop.paused
-        ? <RailRow icon={Play} label={t('rail.agent.resume')} collapsed={collapsed} disabled={stop.busy} onClick={stop.resume}
+        ? <RailRow icon={Play} label={stop.names.resume} collapsed={collapsed} disabled={stop.busy} onClick={stop.resume}
             trailing={<span className="text-xs text-warning">{t('rail.agent.pausedBadge')}</span>} />
-        : <RailRow icon={OctagonX} label={t('rail.agent.stop')} collapsed={collapsed} danger disabled={stop.busy} onClick={stop.askStop} />}
+        : <RailRow icon={OctagonX} label={stop.names.stop} collapsed={collapsed} danger disabled={stop.busy} onClick={stop.askStop} />}
       {!collapsed && <p role="status" className={cn('px-2 text-xs', stop.note?.tone === 'error' ? 'text-danger' : 'text-fg-subtle')}>{stop.note?.text ?? ''}</p>}
       {stop.dialog}
     </section>
   );
 }
 
-/** Agents' list: Everything (RailPrimary above), then Tasks, Workflows, Novie's Place, her computer, #Channels, Sessions, and on a computer Stop all agents. */
+/** Agents' list: Everything (RailPrimary above), then Tasks, Novie's Place, her computer, #Channels, Sessions, and on a computer Stop all agents. */
 function AgentsList({ surface, collapsed, agentNav, nav, onNavigate, sheet, place, computer, extra }: { surface: Surface | null; collapsed: boolean; agentNav: AgentNav; nav: Nav; onNavigate?: () => void; sheet?: boolean; place?: RailPlace; computer?: RailPlace; extra?: ReactNode }) {
   const t = useT();
   const parts = useHashParts();
@@ -1039,9 +1057,9 @@ function AgentsList({ surface, collapsed, agentNav, nav, onNavigate, sheet, plac
   const openRun = onAgents && parts[0] === 'tasks' && parts[1] ? parts[1] : null;
   const activeChannel = onAgents && parts[0] === 'channels' && parts[1] ? parts[1].toLowerCase() : null;
   const agentsAvailable = useAgentsAvailable();
-  const { on: nativeWorkflows } = useFeature('nativeWorkflows');
   const recent = useRecentRuns();
-  const { needsYou } = useActiveTasks();
+  // Code's own are said on Code: nothing is counted twice.
+  const needsYou = counted(useWaiting().agents).length;
   const [showAllSessions, setShowAllSessions] = useState(false);
 
   const visibleSessions = recent ? (showAllSessions ? recent : recent.slice(0, RECENT_RUNS)) : [];
@@ -1052,10 +1070,6 @@ function AgentsList({ surface, collapsed, agentNav, nav, onNavigate, sheet, plac
       <RailRow icon={ListChecks} label={t('rail.agent.tasks')} collapsed={collapsed} active={onAgents && parts[0] === 'tasks' && !openRun}
         onClick={() => nav('agents', 'tasks')}
         trailing={needsYou > 0 ? <span aria-label={t('rail.waiting', { count: needsYou })} className="badge">{needsYou}</span> : null} />
-      {nativeWorkflows && (
-        <RailRow icon={Workflow} label={t('rail.agent.workflows')} collapsed={collapsed} active={(onAgents && parts[0] === 'workflows') || surface === 'workflows'}
-          onClick={() => nav('agents', 'workflows')} />
-      )}
       {place && <RailRow icon={Waves} label={place.name} collapsed={collapsed} active={place.open} onClick={place.go} />}
       {extra}
       {computer && <RailRow icon={Monitor} label={computer.name} collapsed={collapsed} active={computer.open} onClick={computer.go} />}
@@ -1094,6 +1108,26 @@ function AgentsList({ surface, collapsed, agentNav, nav, onNavigate, sheet, plac
   );
 }
 
+/** Novie's menu: her computer and her place; then one way to what the old page still holds until it has a new home. */
+function HerList({ surface, nav, place, computer, extra }: { surface: Surface | null; nav: Nav; place?: RailPlace; computer?: RailPlace; extra?: ReactNode }) {
+  const t = useT();
+  const parts = useHashParts();
+  const onHers = surface === 'agents';
+  const old = useAgentsAvailable();
+  const waiting = counted(useWaiting().agents).length;
+  return (
+    <>
+      {computer && <RailRow icon={Monitor} label={computer.name} collapsed={false} active={computer.open} onClick={computer.go} />}
+      {place && <RailRow icon={Waves} label={place.name} collapsed={false} active={place.open} onClick={place.go} />}
+      {extra}
+      {old && (
+        <RailRow icon={ListChecks} label={t('rail.hers.earlier')} collapsed={false} active={onHers && !!parts[0]} onClick={() => nav('agents', 'tasks')}
+          trailing={waiting > 0 ? <span aria-label={t('rail.waiting', { count: waiting })} className="badge">{waiting}</span> : null} />
+      )}
+    </>
+  );
+}
+
 /** Diary's list: its sections. Where it is kept, its backup and the apps with access are settings (Settings > Integrations and Devices). */
 function DiaryList({ collapsed, nav }: { collapsed: boolean; nav: Nav }) {
   const t = useT();
@@ -1114,16 +1148,22 @@ function DiaryList({ collapsed, nav }: { collapsed: boolean; nav: Nav }) {
 }
 
 /**
- * The slot under Search that follows the mode: New chat, New task, or nothing in Diary (its list is its sections).
+ * The slot under Search that follows the mode: New chat, Everything, Code's New task, or nothing in Diary (its list is its sections).
  * Agents' New task opens the composer; the Tasks row under it is the task list page (#/agents/tasks), a different page.
  */
 export function RailPrimary({ mode, collapsed, onNavigate }: { mode: RailMode; collapsed: boolean; onNavigate?: () => void }) {
   const t = useT();
+  const admin = useSession().user.role === 'admin';
   const parts = useHashParts();
   const surface = useSurface();
+  const novie = useNovieHome().on;
+  const { working } = useHer();
   if (mode === 'diary') return null;
+  // Only an administrator starts a task.
+  if (mode === 'code') return admin && <RailRow icon={SquarePen} label={t('projects.code.newTask')} collapsed={collapsed} primary active={surface === 'code' && (!parts[0] || parts[0] === 'new')} onClick={() => { goPath('code', 'new'); onNavigate?.(); }} />;
   const agents = mode === 'agents';
-  const onEverything = agents && surface === 'agents' && parts[0] !== 'tasks' && parts[0] !== 'workflows' && parts[0] !== 'channels';
+  if (agents && novie) return <RailRow icon={MessageCircle} label={t('rail.hers.talk')} collapsed={collapsed} active={surface === 'agents' && !parts[0]} onClick={() => { go('agents'); onNavigate?.(); }} trailing={working ? <span className="ms-auto flex-none text-xs text-fg-muted">{t('rail.hers.working')}</span> : null} />;
+  const onEverything = agents && surface === 'agents' && parts[0] !== 'tasks' && parts[0] !== 'channels';
   return (
     <RailRow
       icon={agents ? Layers : SquarePen}
@@ -1136,7 +1176,7 @@ export function RailPrimary({ mode, collapsed, onNavigate }: { mode: RailMode; c
   );
 }
 
-/** The mode's own list: the only part of the rail that differs between Chat, Agents and Diary. */
+/** The mode's own list: the only part of the rail that differs between Chat, Agents, Code and Diary. */
 export function RailList({ mode, surface, collapsed, rail, agentNav, onNavigate, sheet, place, computer, extra }: {
   mode: RailMode; surface: Surface | null; collapsed: boolean; rail: RailEntry[]; agentNav: AgentNav; onNavigate?: () => void; place?: RailPlace; computer?: RailPlace;
   /** Drawn in the phone's menu, which has its own place for Stop all agents. */
@@ -1145,9 +1185,12 @@ export function RailList({ mode, surface, collapsed, rail, agentNav, onNavigate,
   extra?: ReactNode;
 }) {
   const nav: Nav = (s, sub) => { go(s, sub); onNavigate?.(); };
+  const novie = useNovieHome().on;
   return (
     <div data-rail-list={mode} className="flex flex-col gap-3 pb-3">
-      {mode === 'agents' ? <AgentsList surface={surface} collapsed={collapsed} agentNav={agentNav} nav={nav} onNavigate={onNavigate} sheet={sheet} place={place} computer={computer} extra={extra} />
+      {mode === 'agents' && novie ? <HerList surface={surface} nav={nav} place={place} computer={computer} extra={extra} />
+        : mode === 'agents' ? <AgentsList surface={surface} collapsed={collapsed} agentNav={agentNav} nav={nav} onNavigate={onNavigate} sheet={sheet} place={place} computer={computer} extra={extra} />
+        : mode === 'code' ? <CodeList surface={surface} onNavigate={onNavigate} />
         : mode === 'diary' ? <DiaryList collapsed={collapsed} nav={nav} />
         : <ChatList surface={surface} collapsed={collapsed} rail={rail} nav={nav} sheet={sheet} extra={extra} />}
     </div>
@@ -1202,10 +1245,13 @@ export function Rail({
 }: { surface: Surface | null; mode: RailMode; rail: RailEntry[]; onClose: () => void; onSettings: () => void; agentNav: AgentNav; place?: RailPlace; computer?: RailPlace }) {
   const t = useT();
   const agentLabel = useAgentLabel();
+  // Her name stands once, above the talk.
+  const hers = useNovieHome().on && mode === 'agents';
   return (
     <nav aria-label={t('shell.nav.main')} data-rail-mode={mode} className="side print:hidden">
       <div className="side-head">
-        {mode === 'chat' ? <RailSearch /> : <h2 className="side-title">{mode === 'diary' ? surfaceLabel(t, 'diary') : t(agentLabel)}</h2>}
+        {mode === 'chat' ? <RailSearch /> : <h2 className={cn('side-title', hers && 'sr-only')}>{mode === 'diary' || mode === 'code' ? surfaceLabel(t, mode) : t(agentLabel)}</h2>}
+        {hers && <span className="sp" />}
         <button type="button" className="icon-btn" aria-label={t('rail.collapse')} onClick={onClose}><PanelLeftClose className="i" strokeWidth={1.6} /></button>
       </div>
       <div className="side-top">
@@ -1214,6 +1260,7 @@ export function Rail({
       <div className="side-scroll">
         <RailList mode={mode} surface={surface} collapsed={false} rail={rail} agentNav={agentNav} place={place} computer={computer} />
       </div>
+      {hers && <div className="side-stop"><AgentStopSection collapsed={false} /></div>}
       <div className="side-foot">
         <ProfileButton onSettings={onSettings} />
       </div>

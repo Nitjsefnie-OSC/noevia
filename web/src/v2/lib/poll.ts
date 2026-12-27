@@ -3,6 +3,9 @@ import { useEffect, useRef } from 'react';
 /** How often an open, running job is re-read. It starts quick and slows down while nothing changes; it never runs while the page is hidden. Tests shorten it. */
 export const POLL = { baseMs: 2000, fastMs: 1000, maxMs: 10000 };
 
+/** How often something that is shut or gave no answer is asked again, so that a page never goes on saying what has stopped being true. Tests shorten it. */
+export const AGAIN = { ms: 10_000 };
+
 /** The wait before the next read: a little longer each time, never past the ceiling. */
 export function nextDelay(previous: number, ceiling = POLL.maxMs): number {
   return Math.min(ceiling, Math.round(previous * 1.5));

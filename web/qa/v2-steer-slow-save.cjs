@@ -10,10 +10,11 @@
 const path = require('node:path');
 const fs = require('node:fs');
 const { spawn } = require('node:child_process');
+const { takePort } = require('./ports.cjs');
 
 const ROOT = path.join(__dirname, '..');
 const DIST = path.resolve(process.env.QA_DIST || path.join(ROOT, 'dist'));
-const PORT = Number(process.env.QA_PORT || 31897);
+const PORT = takePort();
 const SHOTS = process.env.QA_SHOTS || '';
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const BASE = `http://127.0.0.1:${PORT}`;
@@ -129,7 +130,7 @@ async function steerAndReload(p, id, tag, text, meanwhile) {
     const slow = await startLongReply(p, 'QA longreply limit');
     await box(p).fill('Steer over an open save');
     await box(p).press('Alt+Enter');
-    const said = await p.getByText('Could not steer this reply').first().waitFor({ state: 'visible', timeout: 8000 }).then(() => true, () => false);
+    const said = await p.getByText('Could not send your message now').first().waitFor({ state: 'visible', timeout: 8000 }).then(() => true, () => false);
     check(said, 'limit: the steer says that it did not go out');
     check((await box(p).inputValue()) === 'Steer over an open save', 'limit: its text stays in the box');
     await shot(p, 'limit-not-sent');

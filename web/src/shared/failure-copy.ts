@@ -3,7 +3,7 @@
 import type { MessageKey } from './i18n';
 import type { Message } from './types';
 
-type Say = (key: MessageKey) => string;
+type Say = (key: MessageKey, vars?: Record<string, string>) => string;
 
 /** The server's stream-failure copy claims that partial output was kept. The claim is true only when the
  *  reply's partial text is on screen (#1547), so it is kept then. Without shown text the server is not
@@ -36,6 +36,10 @@ const GATE_FAILURES: Record<string, MessageKey> = {
   chat_model_not_chat: 'chat.failure.modelNotChat',
 };
 
+/** A turn on one of the person's own sign-ins that its provider did not take (core cli-turn-client.cjs PAGE_CODES). "Limit" is said as a fact only where the program itself said so. */
+const ACCOUNT_FAILURES: Record<string, MessageKey> = { sign_in_limit: 'chat.failure.signInLimit', sign_in_turned_down: 'chat.failure.signInTurnedDown' };
+const ACCOUNT_NAMES = ['Claude', 'ChatGPT', 'Gemini'];
+
 /** Whether a failed request was the server refusing this chat's own model choice: the card then offers to go back to Auto / the project default. */
 export const isChatModelRefusal = (err: unknown): boolean => {
   const code = (err as { code?: unknown } | null)?.code;
@@ -48,6 +52,8 @@ export function failureCopy(err: unknown, say: Say, partialShown = false): strin
   if (isNetworkFailure(err)) return say('chat.failure.unreachable');
   const code = (err as { code?: unknown } | null)?.code;
   if (typeof code === 'string' && Object.prototype.hasOwnProperty.call(GATE_FAILURES, code)) return say(GATE_FAILURES[code]);
+  const account = (err as { account?: unknown } | null)?.account;
+  if (typeof code === 'string' && Object.prototype.hasOwnProperty.call(ACCOUNT_FAILURES, code) && typeof account === 'string' && ACCOUNT_NAMES.includes(account)) return say(ACCOUNT_FAILURES[code], { name: account });
   const message = err instanceof Error ? err.message.trim() : '';
   if (!message) return say('chat.failure.unknown');
   if (PARTIAL_CLAIM.test(message) && !partialShown) return say('chat.failure.stopped');

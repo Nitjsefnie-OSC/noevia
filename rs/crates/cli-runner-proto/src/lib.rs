@@ -13,6 +13,8 @@
 //! Nothing here reads, stores or forwards a CLI credential: the runner only starts the programs and
 //! reads their own status output.
 
+pub mod models;
+
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use hmac::{Hmac, Mac};
@@ -336,6 +338,10 @@ pub struct Facts {
     /// front newer than the runner image never offers a turn the runner would refuse.
     #[serde(default)]
     pub turns: bool,
+    /// The models the program itself offered this account, where only the program can say (agy, in a session's own
+    /// answer). `None`: not known yet, or a runner from before the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub models: Option<Vec<models::Model>>,
 }
 
 /// The runner's refusals (web maps each to the contract's status and code).

@@ -22,6 +22,10 @@ export function writePref<T>(key: string, value: T) {
   }
 }
 
+export function dropPref(key: string) {
+  try { safeLocal.remove(PREFIX + key); } catch { /* storage off: nothing is kept */ }
+}
+
 export function usePref<T>(key: string, fallback: T): [T, (value: T) => void] {
   const [value, setValue] = useState<T>(() => readPref(key, fallback));
   const set = useCallback((next: T) => {

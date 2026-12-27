@@ -6,9 +6,10 @@
 const path = require('node:path');
 const fs = require('node:fs');
 const { spawn } = require('node:child_process');
+const { takePort } = require('./ports.cjs');
 const ROOT = path.join(__dirname, '..');
 const DIST = path.resolve(process.env.QA_DIST || path.join(ROOT, 'dist'));
-const PORT = Number(process.env.QA_PORT || 31881);
+const PORT = takePort();
 const SHOTS = process.env.QA_SHOTS || '';
 const BEFORE = process.env.QA_BEFORE === '1';
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
@@ -31,6 +32,7 @@ const shot = async (p, name) => { if (!SHOTS) return; fs.mkdirSync(SHOTS, { recu
       const press = (l) => (phone ? l.tap() : l.click());
       const dress = () => p.evaluate(([t, b]) => {
         const d = document.documentElement.dataset; d.theme = t === 'light' ? 'light' : 'dark'; if (t === 'black') d.oled = 'on'; else delete d.oled;
+        d.transparency = 'little'; // an extra since Dec 24, 2026: Off is how it is drawn
         delete d.glass; // a software-drawn browser is slow; the pictures show the glass
         const answer = document.querySelectorAll('[data-role="assistant"]'); const last = answer[answer.length - 1];
         if (b && last && !document.getElementById('qa-bright')) { const i = document.createElement('div'); i.id = 'qa-bright'; i.setAttribute('style', 'height:520px;border-radius:14px;margin:12px 0;background:linear-gradient(#73abc8,#ffe2ac 45%,#fff)'); last.append(i); }
@@ -38,7 +40,7 @@ const shot = async (p, name) => { if (!SHOTS) return; fs.mkdirSync(SHOTS, { recu
       const glassy = async (sel, what) => {
         await dress(); await p.waitForTimeout(400);
         const m = await p.locator(sel).first().evaluate((el) => { const c = getComputedStyle(el); const b = el.getBoundingClientRect(); const was = document.documentElement.dataset.glass; const see = { filter: c.backdropFilter, bg: c.backgroundColor }; document.documentElement.dataset.glass = 'solid'; const c2 = getComputedStyle(el); const solid = { filter: c2.backdropFilter, bg: c2.backgroundColor }; if (was) document.documentElement.dataset.glass = was; else delete document.documentElement.dataset.glass; return { see, solid, side: document.documentElement.scrollWidth - document.documentElement.clientWidth, in: b.left >= -1 && b.right <= innerWidth + 1 && b.top >= -1 && b.bottom <= innerHeight + 1 }; });
-        check(/blur\((?:64|80)px\)/.test(m.see.filter) && /\/ 0?\.\d+\)|rgba/.test(m.see.bg), `${at} ${what}: see-through (${JSON.stringify(m.see)})`);
+        check(/blur\(26px\)/.test(m.see.filter) && /\/ 0?\.\d+\)|rgba/.test(m.see.bg), `${at} ${what}: see-through (${JSON.stringify(m.see)})`);
         check(m.solid.filter === 'none' && !/\/ 0?\.\d+\)|rgba/.test(m.solid.bg), `${at} ${what}: solid when the device is slow (${JSON.stringify(m.solid)})`);
         check(m.side <= 0 && m.in, `${at} ${what}: on the screen, nothing sideways`);
       };

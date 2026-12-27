@@ -16,7 +16,7 @@ use cli_runner_proto::{Event, ExitReason, Facts, REPLAY_BYTES};
 use std::collections::{HashSet, VecDeque};
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use tokio::sync::watch;
 
 #[derive(Default)]
@@ -174,8 +174,8 @@ pub struct Login {
     pty: Mutex<Option<std::fs::File>>,
     pub cancelled: AtomicBool,
     pub timed_out: AtomicBool,
-    /// The CLI was reaped: its pid must not be signalled any more.
-    pub reaped: AtomicBool,
+    /// The CLI was reaped: its pid must not be signalled any more. Held while it is reaped, and while it is signalled.
+    reaped: Mutex<bool>,
     finished: AtomicBool,
 }
 
@@ -249,7 +249,7 @@ impl Login {
             pty: Mutex::new(Some(master)),
             cancelled: AtomicBool::new(false),
             timed_out: AtomicBool::new(false),
-            reaped: AtomicBool::new(false),
+            reaped: Mutex::new(false),
             finished: AtomicBool::new(false),
         }
     }
@@ -420,10 +420,43 @@ impl Login {
 
     /// Kills the CLI's process group (cancel and DELETE; idempotent).
     pub fn cancel(&self) {
-        if !self.reaped.load(Ordering::SeqCst) {
+        let reaped = self.reaped();
+        if !*reaped {
             self.cancelled.store(true, Ordering::SeqCst);
             crate::spawn::kill_group(self.pid);
         }
+    }
+
+    /// Kills the CLI's process group, unless the CLI was reaped.
+    pub fn kill(&self) {
+        let reaped = self.reaped();
+        if !*reaped {
+            crate::spawn::kill_group(self.pid);
+        }
+    }
+
+    /// Waits for the CLI to end, and reaps it under the lock a kill takes.
+    pub fn reap(
+        &self,
+        child: &mut std::process::Child,
+    ) -> std::io::Result<std::process::ExitStatus> {
+        use rustix::process::{waitid, Pid, WaitId, WaitIdOptions};
+        let cli = Pid::from_child(child);
+        // Only waits: the CLI stays unreaped, and can be killed meanwhile.
+        let _ = rustix::io::retry_on_intr(|| {
+            waitid(
+                WaitId::Pid(cli),
+                WaitIdOptions::EXITED | WaitIdOptions::NOWAIT,
+            )
+        });
+        let mut reaped = self.reaped();
+        let ended = child.wait();
+        *reaped = true;
+        ended
+    }
+
+    fn reaped(&self) -> MutexGuard<'_, bool> {
+        self.reaped.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -593,6 +626,7 @@ mod tests {
             checked_at: None,
             login_id: None,
             turns: false,
+            models: None,
         }
     }
 
@@ -718,6 +752,34 @@ mod tests {
         assert!(kept <= REPLAY_BYTES);
         let r = l.attach(Some(1));
         assert!(matches!(&r.events[0], Event::Out { replay: true, .. }));
+    }
+
+    /// A sign-in is kept for a while after its CLI ended: its number is not signalled any more.
+    #[test]
+    fn a_reaped_sign_in_is_never_signalled() {
+        use std::os::unix::process::CommandExt;
+        let mut child = std::process::Command::new("/bin/sh")
+            .args(["-c", "exit 3"])
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let mut l = login();
+        l.pid = child.id();
+        std::thread::scope(|s| {
+            // As if somebody were killing it just now.
+            let killing = l.reaped();
+            assert!(!*killing);
+            let reaping = s.spawn(|| l.reap(&mut child));
+            crate::spawn::stays_unreaped(l.pid);
+            drop(killing);
+            assert_eq!(reaping.join().unwrap().unwrap().code(), Some(3));
+        });
+        assert!(*l.reaped());
+        l.cancel();
+        assert!(
+            !l.cancelled.load(Ordering::SeqCst),
+            "its number was signalled"
+        );
     }
 
     #[test]

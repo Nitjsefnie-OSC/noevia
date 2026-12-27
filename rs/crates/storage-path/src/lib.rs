@@ -103,6 +103,14 @@ pub fn safe_relative_path(raw: &str) -> Result<String, Error> {
     Ok(segments.join("/"))
 }
 
+/// Whether a name in `path` starts or ends with white space. Servers keep such names, but the path rule
+/// ([`safe_relative_path`]) trims some of them, so nothing can be sure to be compared with one (noevia#4578).
+/// Not Node's.
+pub fn space_at_an_edge(path: &str) -> bool {
+    path.split(['/', '\\'])
+        .any(|name| name.starts_with(is_js_whitespace) || name.ends_with(is_js_whitespace))
+}
+
 /// `cleanRoot(corpusRoot)` for a string: every leading and trailing `/` removed.
 pub fn clean_root(root: &str) -> Result<String, Error> {
     check(root)?;

@@ -512,9 +512,26 @@ async fn turn(
     if target == TURN_PATH {
         if let Some(held) = crate::chat_prepare_native::held_pick(app, &authn.user.id, &bytes).await
         {
+            // Nothing was sent, so it takes nothing from the chat allowance (noevia#4688).
+            chat_edge::refund(app, &authn.user.id, charged.window);
             turn_guard.finish(crate::turn_log::TurnOutcome::Error);
             lease.release().await;
             return chat_model::held_response(held);
+        }
+        // A57: a subscription's model that is not one of the account's is refused here, as an unknown model of this box
+        // is. A sign-in answers its owner's own browser only; core refuses every other caller.
+        if app.config.per_chat_model && crate::provider_routes::is_browser(&authn.credential) {
+            if let Some((row, model)) = crate::chat_prepare_native::relayed_cli_pick(&bytes) {
+                let refused =
+                    crate::cli_provider_routes::refused_pick(app, &authn.user.id, &row, &model)
+                        .await;
+                if let Some(res) = refused {
+                    chat_edge::refund(app, &authn.user.id, charged.window);
+                    turn_guard.finish(crate::turn_log::TurnOutcome::Error);
+                    lease.release().await;
+                    return res;
+                }
+            }
         }
     }
     let token = app.config.research.front_token().and_then(sensitive);

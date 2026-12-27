@@ -365,7 +365,8 @@ export function AiSurface({ embedded = false, sub: heldSub }: { embedded?: boole
       ? subCliRows
           .map((p) => {
             const line = cliStatusLine(p);
-            const statusWord = p.state === 'unknown' && p.checkedAt == null ? t('ai.cli.status.notChecked') : t(line.key, line.params);
+            const given = cli.gives.of(p);
+            const statusWord = given?.verdict === 'none' ? t('ai.cli.gives.noneShort') : p.state === 'unknown' && p.checkedAt == null ? t('ai.cli.status.notChecked') : t(line.key, line.params);
             return t('ai.accounts.item', { provider: t(cliShortKey[p.cli]), status: statusWord });
           })
           .join(' · ')

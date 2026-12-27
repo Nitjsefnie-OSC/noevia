@@ -1,12 +1,10 @@
 'use strict';
 // Chat list saves merge instead of replacing. A browser tab (or another device) holding an older list
 // must not erase chats created elsewhere, and deletions — which only happen through DELETE routes —
-// leave a tombstone so a stale list cannot bring a chat back.
+// leave a tombstone so a stale list cannot bring a chat back. Neither the lists nor the tombstones are cut (#4710):
+// a cut list lost its oldest chats, and a forgotten tombstone would let a deleted one return.
 const fs = require('node:fs');
 const path = require('node:path');
-
-const LIST_CAP = 1000;
-const TOMBSTONE_CAP = 5000;
 
 /** The id a chat is stored under: the same rule for history files, metas and tombstones,
  *  so a raw id that differs only by stripped characters cannot dodge a tombstone. */
@@ -26,7 +24,7 @@ function addTombstone(dir, id) {
   ids.push(...added);
   fs.mkdirSync(dir, { recursive: true });
   const file = tombstoneFile(dir), tmp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(ids.slice(-TOMBSTONE_CAP)));
+  fs.writeFileSync(tmp, JSON.stringify(ids));
   fs.renameSync(tmp, file);
 }
 
@@ -56,6 +54,8 @@ function withKeptFields(current, chat) {
     if (!(key in chat)) { if (current && typeof current[key] === 'boolean') next[key] = current[key]; }
     else if (typeof chat[key] !== 'boolean') { if (current && typeof current[key] === 'boolean') next[key] = current[key]; else delete next[key]; }
   }
+  // When the chat was listed again (Rust chat_restore.rs): the server's own note, which no client sends.
+  if (current) { if (Number.isFinite(current.restoredAt)) next.restoredAt = current.restoredAt; else delete next.restoredAt; }
   const created = Number.isFinite(current?.createdAt) ? current.createdAt : Number.isFinite(chat.createdAt) ? chat.createdAt : undefined;
   if (created === undefined) delete next.createdAt; else next.createdAt = created;
   return next;
@@ -68,7 +68,7 @@ function mergeChats(current, incoming, tombstones = new Set(), elsewhere = new S
   const byId = new Map();
   for (const chat of current || []) if (chat && typeof chat.id === 'string' && !tombstones.has(chat.id)) byId.set(chat.id, chat);
   for (const chat of incoming || []) if (chat && typeof chat.id === 'string' && chat.id && !tombstones.has(chat.id) && !elsewhere.has(chat.id)) byId.set(chat.id, withKeptFields(byId.get(chat.id), chat));
-  return [...byId.values()].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)).slice(0, LIST_CAP);
+  return [...byId.values()].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
 }
 
 // The incoming ids mergeChats drops because another list holds them (#765), deduplicated.
@@ -89,4 +89,4 @@ function listHolding(chatId, freeChats, projects) {
   return proj ? proj.id : null;
 }
 
-module.exports = { mergeChats, skippedElsewhere, readTombstones, addTombstone, removeTombstone, safeChatId, listHolding, LIST_CAP };
+module.exports = { mergeChats, skippedElsewhere, readTombstones, addTombstone, removeTombstone, safeChatId, listHolding };

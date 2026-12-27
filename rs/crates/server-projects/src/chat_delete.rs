@@ -5,11 +5,11 @@
 //!
 //! Order (Node's, #554 and #1914):
 //! 1. the tombstone (`deleted-chats.json`, the raw id and its `[A-Za-z0-9_-]` reduction, as
-//!    chat-lists.cjs `addTombstone` records them; at most [`TOMBSTONE_CAP`], the newest kept);
+//!    chat-lists.cjs `addTombstone` records them; never cut, #4710: a forgotten one lets its chat return);
 //! 2. the list without the chat (`free-chats.json`, or the project's `chats` in `projects.json`),
 //!    written under that file's own lock as every other list save is ([`store::update_free`],
 //!    [`store::update`]). A list save that fails restores the prior ordered tombstone list
-//!    (including old ids displaced by the cap) and removes nothing;
+//!    and removes nothing;
 //! 3. only then the chat's own files: its transcript (`history-<safe id>.json`), context meter
 //!    (`context-<sha256(JSON.stringify(id))>.json`), legacy brain note (`chat-brains/<sha256(id)>.json`, no longer written)
 //!    and saved partial reply (`chat-partials/<sha256(id)>.json`; Node never removed it,
@@ -44,6 +44,7 @@ use crate::history::{archive_file, history_file, safe_chat_id};
 use crate::journal::{self, Origin};
 use crate::js;
 use crate::partial;
+use crate::sign_in_receipts;
 use crate::skills;
 use crate::store::{self, StoreError};
 use crate::transcript;
@@ -59,8 +60,8 @@ use std::path::{Path, PathBuf};
 /// (`'noevia-chat-delete-client/1'` in core server/project-store-client.cjs). Keep the literal.
 pub const CHAT_DELETE_STORE_MARKER: &str = "noevia-chat-delete-store/1";
 
-/// chat-lists.cjs `TOMBSTONE_CAP`.
-pub const TOMBSTONE_CAP: usize = 5000;
+/// How many of the newest tombstones one clean-up pass looks at ([`reap_deleted`]).
+const SWEPT_TOMBSTONES: usize = 5000;
 /// The folder of the per-chat brain notes the removed chat brain (noevia#3488) used to write. Nothing reads or
 /// writes it any more; a delete still removes a chat's file from it so no orphan is left behind.
 pub const BRAIN_DIR: &str = "chat-brains";
@@ -132,7 +133,7 @@ pub fn brain_file(dir: &Path, chat_id: &str) -> PathBuf {
 }
 
 /// The ids a delete covers: the raw id and its reduction (`addTombstone`'s pair), once each.
-fn ids_of(raw: &str) -> Vec<String> {
+pub(crate) fn ids_of(raw: &str) -> Vec<String> {
     let safe = safe_chat_id(raw);
     let mut ids = vec![raw.to_string()];
     if !safe.is_empty() && safe != raw {
@@ -142,12 +143,13 @@ fn ids_of(raw: &str) -> Vec<String> {
 }
 
 /// The tombstone list's strings (chat-lists.cjs `readTombstones`, an ordered Set).
-fn tombstone_list(dir: &Path) -> Result<Vec<String>, StoreError> {
+pub(crate) fn tombstone_list(dir: &Path) -> Result<Vec<String>, StoreError> {
     let mut out: Vec<String> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
     if let Some(JValue::Arr(items)) = store::read_json(&dir.join(TOMBSTONES_FILE))? {
         for v in items {
             if let JValue::Str(s) = v {
-                if !out.contains(&s) {
+                if seen.insert(s.clone()) {
                     out.push(s);
                 }
             }
@@ -169,12 +171,11 @@ fn add_tombstone(dir: &Path, raw: &str) -> Result<Vec<String>, StoreError> {
     let mut ids = previous.clone();
     ids.retain(|x| !added.contains(x));
     ids.extend(added);
-    let from = ids.len().saturating_sub(TOMBSTONE_CAP);
-    write_tombstones(dir, ids.get(from..).ok_or(StoreError::Corrupt)?)?;
+    write_tombstones(dir, &ids)?;
     Ok(previous)
 }
 
-/// Restore the complete prior order, including ids displaced by the cap.
+/// Restore the complete prior order.
 /// The caller still holds the transcript lock, so no intervening delete is lost.
 fn take_back(dir: &Path, previous: Option<&[String]>) {
     let Some(previous) = previous else { return };
@@ -199,7 +200,7 @@ fn is_chat(c: &JValue, ids: &[String]) -> bool {
 }
 
 /// Whether any list of the account (the free chats, any project's chats) holds the chat.
-fn listed_anywhere(dir: &Path, raw: &str) -> Result<bool, StoreError> {
+pub(crate) fn listed_anywhere(dir: &Path, raw: &str) -> Result<bool, StoreError> {
     let ids = ids_of(raw);
     let held = |list: &JValue| matches!(list, JValue::Arr(items) if items.iter().any(|c| is_chat(c, &ids)));
     if let Some(free) = store::read_json(&dir.join(FREE_CHATS_FILE))? {
@@ -392,6 +393,8 @@ fn remove_files(
     if !safe.is_empty() {
         gone(archive_file(dir, &safe));
         gone(crate::assistant_record::origins_file(dir, &safe));
+        // The proof of which of its messages came from a sign-in goes with them.
+        gone(sign_in_receipts::file_for(dir, &safe));
     }
     fault(Step::TranscriptRemoved)?;
     for id in &ids {
@@ -459,8 +462,8 @@ pub fn delete_with(
         Ok(InList::Unsupported) => return Err(DeleteError::Unsupported),
         Ok(InList::Crashed(e) | InList::Failed(e)) => return Err(e.into()),
         Err(e) => {
-            // The list save failed: restore all prior ids and their order, including those
-            // displaced by the cap. No other delete can intervene under this lock.
+            // The list save failed: restore all prior ids and their
+            // order. No other delete can intervene under this lock.
             take_back(&dir, previous.as_deref());
             return Err(e.into());
         }
@@ -526,12 +529,12 @@ pub fn reap_deleted(ctx: Ctx<'_>, limit: usize) -> usize {
             remember(items);
         }
     }
-    // Probe only paths derived from capped tombstones, never enumerate account directories.
+    // Probe only paths derived from the newest tombstones, never enumerate account directories.
     // A symlink is a leftover too: remove_file unlinks its leaf without following it.
     let exists = |file: PathBuf| std::fs::symlink_metadata(file).is_ok();
     let mut attempted = 0;
     let mut removed = 0;
-    for id in ids.iter().rev().take(TOMBSTONE_CAP) {
+    for id in ids.iter().rev().take(SWEPT_TOMBSTONES) {
         if attempted >= limit || started.elapsed() >= std::time::Duration::from_secs(1) {
             break;
         }
@@ -541,7 +544,9 @@ pub fn reap_deleted(ctx: Ctx<'_>, limit: usize) -> usize {
         }
         let safe = safe_chat_id(id);
         let possible = (!safe.is_empty()
-            && (exists(history_file(&dir, &safe)) || exists(archive_file(&dir, &safe))))
+            && (exists(history_file(&dir, &safe))
+                || exists(archive_file(&dir, &safe))
+                || exists(sign_in_receipts::file_for(&dir, &safe))))
             || forms.iter().any(|raw| {
                 exists(context_window::state_file(&dir, raw))
                     || exists(context_window::checkpoint_file(&dir, raw))
@@ -671,13 +676,14 @@ mod tests {
         }
     }
 
-    /// The chat's four files, as Node and the Rust store write them.
+    /// The chat's files, as Node and the Rust store write them.
     fn files(dir: &Path, id: &str) -> Vec<PathBuf> {
         vec![
             history_file(dir, &safe_chat_id(id)),
             context_window::state_file(dir, id),
             brain_file(dir, id),
             partial::file_for(dir, id),
+            sign_in_receipts::file_for(dir, &safe_chat_id(id)),
         ]
     }
 
@@ -1010,13 +1016,12 @@ mod tests {
     }
 
     #[test]
-    fn failed_list_save_restores_the_complete_capped_tombstone_order_and_both_ids() {
+    fn failed_list_save_restores_the_complete_tombstone_order_and_both_ids() {
         for preexisting in [false, true] {
             for project in [false, true] {
                 let (root, dir) = setup();
                 let raw = "qa raw!id";
-                let mut previous: Vec<String> =
-                    (0..TOMBSTONE_CAP).map(|i| format!("qa-old-{i}")).collect();
+                let mut previous: Vec<String> = (0..6000).map(|i| format!("qa-old-{i}")).collect();
                 if preexisting {
                     previous[123] = raw.into();
                     previous[321] = "qarawid".into();
@@ -1449,12 +1454,27 @@ mod tests {
         assert_eq!(reap_deleted(cleanup_ctx(root.path()), 1), 1);
         assert_eq!(
             files(&dir, "qa-c1").iter().filter(|p| p.exists()).count(),
-            4
+            files(&dir, "qa-c1").len()
         );
         assert!(files(&dir, "qa-c2").iter().all(|p| !p.exists()));
         assert_eq!(reap_deleted(cleanup_ctx(root.path()), 1), 1);
         assert!(files(&dir, "qa-c1").iter().all(|p| !p.exists()));
         assert_eq!(reap_deleted(cleanup_ctx(root.path()), 1), 0);
+    }
+
+    #[test]
+    fn receipts_alone_left_by_a_cut_short_delete_go_too() {
+        let (root, dir) = setup();
+        seed_free(root.path(), &dir);
+        std::fs::write(dir.join(FREE_CHATS_FILE), "[]").unwrap();
+        write_tombstones(&dir, &["qa-c1".to_owned()]).unwrap();
+        let left = sign_in_receipts::file_for(&dir, "qa-c1");
+        for f in files(&dir, "qa-c1").iter().filter(|f| **f != left) {
+            std::fs::remove_file(f).unwrap();
+        }
+        assert!(left.exists());
+        assert_eq!(reap_deleted(cleanup_ctx(root.path()), 1), 1);
+        assert!(!left.exists());
     }
 
     #[test]

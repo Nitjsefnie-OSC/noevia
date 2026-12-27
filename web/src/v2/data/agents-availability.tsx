@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
 import { fetchAgentsSummary } from './agents-api';
+import { FEATURES_CHANGED } from '../../shared/features/api';
 import { useFeature } from './features';
 
 // Does the Agents backend answer? The server says first (#210: `agents` in /api/features); only when it
@@ -19,7 +20,7 @@ export function useAgentsProbeSettled(): boolean {
   return useContext(Ctx).settled;
 }
 
-/** The probe failed (a 5xx, a gateway error, no answer): Agents may well be on, so this is told apart from "off" (a 404 or the flag off). `retry` asks again. */
+/** The probe, or the read of the switches before it, failed (a 5xx, a gateway error, no answer): Agents may well be on, so this is told apart from "off" (a 404 or the flag off). `retry` asks again. */
 export function useAgentsProbeError(): { failed: boolean; retry: () => void; checking: boolean; failures: number; failedAt: number | null } {
   const c = useContext(Ctx);
   return { failed: c.error === true && !c.available, retry: c.retry ?? (() => undefined), checking: c.checking === true, failures: c.failures ?? 0, failedAt: c.failedAt ?? null };
@@ -31,6 +32,8 @@ export function AgentsAvailabilityProvider({ children }: { children: ReactNode }
   const flag = useFeature('agents');
   useEffect(() => {
     if (!flag.known) return;
+    // Without the switches nobody knows whether Agents is on. That is an error like a probe without an answer, until the probe after the recovery has one.
+    if (flag.failed) { setState((cur) => ({ available: false, settled: true, error: true, failures: (cur.failures ?? 0) + 1, failedAt: Date.now() })); return; }
     if (!flag.on) { setState({ available: false, settled: true }); return; }
     let live = true;
     const probe = () => {
@@ -42,8 +45,11 @@ export function AgentsAvailabilityProvider({ children }: { children: ReactNode }
     probe();
     document.addEventListener('visibilitychange', probe);
     return () => { live = false; document.removeEventListener('visibilitychange', probe); };
-  }, [flag.known, flag.on, attempt]);
-  return <Ctx.Provider value={{ ...state, retry: () => { setState((cur) => ({ ...cur, checking: true })); setAttempt((n) => n + 1); } }}>{children}</Ctx.Provider>;
+  }, [flag.known, flag.on, flag.failed, attempt]);
+  return <Ctx.Provider value={{ ...state, retry: () => {
+    if (flag.failed) { window.dispatchEvent(new Event(FEATURES_CHANGED)); setAttempt((n) => n + 1); return; }
+    setState((cur) => ({ ...cur, checking: true })); setAttempt((n) => n + 1);
+  } }}>{children}</Ctx.Provider>;
 }
 
 /** For tests and previews: pin the answer without a network. */

@@ -36,7 +36,7 @@ const NOT_ALLOWED = 'This address cannot be checked from the server: only loopba
 const NOT_APPROVED = 'Provider origin is not approved for member connections; contact an administrator.';
 
 function makeHandler(calls, opts = {}) {
-  const cli = CLI.map((p) => ({ ...p }));
+  const cli = CLI.map((p) => ({ ...p, ...(opts.cli?.[p.cli] ?? {}) }));
   const admin = (opts.role ?? 'admin') === 'admin';
   const off = new Set();
   const svc = [
@@ -116,8 +116,8 @@ test('the list holds the local engine, each sign-in, each saved service, each ad
     await mount(d);
     await d.waitFor(() => rowIds(d).includes('machine:m-1'), { what: 'every row' });
     assert.deepEqual(rowIds(d), ['local', 'cli:claude', 'cli:agy', 'cli:codex', 'cli:freebuff', 'api:p1', 'api:p2', 'machine:m-1', 'agents', 'add']);
-    // Switches sit on the rows that can be switched; Freebuff, the local engine, the agents and Add provider have none.
-    assert.deepEqual(d.qa('[data-pm-row] [data-pm-switch]').map((s) => s.getAttribute('data-pm-switch')), ['cli:claude', 'cli:agy', 'cli:codex', 'api:p1', 'api:p2', 'machine:m-1']);
+    // Switches sit on the rows that can be switched; an account before its sign-in, Freebuff, the local engine, the agents and Add provider have none.
+    assert.deepEqual(d.qa('[data-pm-row] [data-pm-switch]').map((s) => s.getAttribute('data-pm-switch')), ['cli:claude', 'api:p1', 'api:p2', 'machine:m-1']);
     assert.ok(d.q('[data-pm-detail="cli:claude"] [data-cli-signout]'), 'the first signed-in account is open, with Sign out');
     assert.ok(d.q('[data-pm-detail="cli:claude"] [data-cli-change]'), 'and Change account');
     assert.equal(d.q('[data-add-service]') !== null, true, 'Add provider is the one entry to the add form');
@@ -253,7 +253,7 @@ const harnessCalls = (d) => d.requests.filter((r) => r.url.startsWith('/api/code
 
 test('a switch that fails on a row that is not open says so in a banner that stays until that row is switched again', async () => {
   const calls = [];
-  await withDom(server, { role: 'admin', hash: '#/settings/providers', handler: makeHandler(calls, { failCli: 'agy' }) }, async (d) => {
+  await withDom(server, { role: 'admin', hash: '#/settings/providers', handler: makeHandler(calls, { failCli: 'agy', cli: { agy: { state: 'signed_in' } } }) }, async (d) => {
     await mount(d);
     await d.click(await d.waitFor(() => d.q('[data-pm-row="cli:agy"] [data-pm-switch]'), { what: 'the Gemini switch' }));
     const alert = await d.waitFor(() => d.q('[data-pm-error][role="alert"]'), { what: 'the banner' });
@@ -321,13 +321,13 @@ test('Check again reads the coding agents again too', async () => {
   });
 });
 
-test('Change account opens the sign-in sheet for that account, and the "used next" line goes while the account is off', async () => {
+test('Change account opens the sign-in sheet for that account, and the line about what it gives goes while the account is off', async () => {
   await withDom(server, { role: 'admin', hash: '#/settings/providers', handler: makeHandler([]) }, async (d) => {
     await mount(d);
     await d.waitFor(() => d.q('[data-pm-detail="cli:claude"] [data-cli-change]'), { what: 'Change account' });
-    assert.ok(d.q('[data-pm-detail="cli:claude"] [data-cli-use-next]'), 'the line is there while it is on');
+    assert.ok(d.q('[data-pm-detail="cli:claude"] [data-cli-gives]'), 'the line is there while it is on');
     await d.click(d.q('[data-pm-row="cli:claude"] [data-pm-switch]'));
-    await d.waitFor(() => !d.q('[data-pm-detail="cli:claude"] [data-cli-use-next]'), { what: 'the line gone while the account is off' });
+    await d.waitFor(() => !d.q('[data-pm-detail="cli:claude"] [data-cli-gives]'), { what: 'the line gone while the account is off' });
     await d.click(d.q('[data-pm-detail="cli:claude"] [data-cli-change]'));
     await d.waitFor(() => d.requests.some((r) => r.method === 'POST' && r.url === '/api/cli-providers/claude/login'), { what: 'the sign-in starting' });
   });
@@ -683,7 +683,7 @@ test('plan usage: only a good number is a number, and nothing is guessed around 
 const withHub = (answer, opts) => { const inner = makeHandler([], opts); return (rel, method, body) => (rel === '/api/admin/quota-hub' ? answer() : inner(rel, method, body)); };
 
 test('a sign-in shows how much of its plan is used; Freebuff, which the hub does not know, shows nothing', async () => {
-  await withDom(server, { role: 'admin', hash: '#/settings/providers', handler: withHub(hub) }, async (d) => {
+  await withDom(server, { role: 'admin', hash: '#/settings/providers', handler: withHub(hub, { cli: { agy: { state: 'signed_in' }, codex: { state: 'signed_in', installed: true } } }) }, async (d) => {
     await mount(d);
     const card = await d.waitFor(() => d.q('[data-pm-detail="cli:claude"] [data-plan-usage="claude"]'), { what: 'the usage card' });
     const text = card.textContent;
@@ -736,5 +736,31 @@ test('a card left open drops a window when it ends, and asks again then and when
     assert.equal(asked, 2);
     d.w.document.dispatchEvent(new d.w.Event('visibilitychange'));
     await d.waitFor(() => asked === 3, { what: 'asked again on return' });
+  });
+});
+
+test('before the sign-in a provider says only that: no switch, no "% used", also when it was switched off; the agents keep the numbers', async () => {
+  for (const enabled of [true, false]) {
+    await withDom(server, { role: 'admin', hash: '#/settings/providers', handler: withHub(hub, { cli: { claude: { state: 'signed_out', plan: null, email: null, enabled } } }) }, async (d) => {
+      await mount(d);
+      await d.click(await d.waitFor(() => d.q('[data-pm-row="cli:claude"] button'), { what: 'the Claude row' }));
+      const detail = await d.waitFor(() => d.q('[data-pm-detail="cli:claude"]'), { what: 'Claude' });
+      await d.waitFor(() => d.requests.some((q) => q.url.includes('/api/admin/quota-hub')), { what: 'the hub asked' });
+      await d.settle(100);
+      assert.equal(d.q('[data-pm-row="cli:claude"] [data-pm-switch]'), null, 'no switch in the list');
+      assert.equal(detail.querySelector('[data-pm-switch]'), null, 'and none beside it');
+      assert.ok(!/% used/.test(detail.textContent), 'nothing is said to be used');
+      assert.match(status(d, 'cli:claude'), /not signed in/i, 'the row says what is so, never Off');
+      await d.click(d.q('[data-pm-row="agents"] button'));
+      const all = await d.waitFor(() => d.q('[data-plan-usage="all"]'), { what: 'the plans, with the agents that use them' });
+      assert.match(all.textContent, /12% used/);
+    });
+  }
+});
+
+test('Gemini, whose program often cannot say whether it is signed in, keeps its switch', async () => {
+  await withDom(server, { role: 'admin', hash: '#/settings/providers', handler: makeHandler([], { cli: { agy: { state: 'unknown', checkedAt: 1 } } }) }, async (d) => {
+    await mount(d);
+    assert.ok(await d.waitFor(() => d.q('[data-pm-row="cli:agy"] [data-pm-switch]'), { what: 'the Gemini switch' }));
   });
 });

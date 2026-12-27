@@ -56,3 +56,23 @@ test('a failed reply is rendered as a failure, not as an answer (#2116)', () => 
   assert.doesNotMatch(md, /_\(no text\)_/);
   assert.doesNotMatch(md, /took too long|stream failed/, 'the sentence itself is not exported');
 });
+
+test('a stopped reply says that it was stopped (#4714)', () => {
+  const md = chatMarkdown({ title: 'Stopped' }, [
+    { role: 'user', content: 'Count to 300.', stopped: true },
+    { role: 'assistant', content: ' 1, 2, 3', stopped: true },
+    { role: 'user', content: 'Again.' },
+    { role: 'assistant', content: '', model: 'Stopped', stopped: true },
+    { role: 'user', content: 'And now?' },
+    { role: 'assistant', content: 'Done.', stopped: 'yes' },
+    { role: 'user', content: 'Both?' },
+    { role: 'assistant', content: 'Half', stopped: true, failure: 'The model stream failed.' },
+  ]);
+  assert.equal(md, [
+    '# Stopped', '', '## You', '', 'Count to 300.', '',
+    '## Assistant', '', '1, 2, 3\n\n_(The reply was stopped before it finished.)_', '', '## You', '', 'Again.', '',
+    '## Assistant', '', '_(The reply was stopped; no answer was written.)_', '', '## You', '', 'And now?', '',
+    '## Assistant', '', 'Done.', '', '## You', '', 'Both?', '',
+    '## Assistant', '', 'Half\n\n_(The reply failed before it finished.)_', '',
+  ].join('\n'));
+});

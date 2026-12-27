@@ -314,7 +314,7 @@ export function MakeSurface() {
   );
   const previewBacklinks = previewPage ? (backlinkIndex.get(pageKey(previewPage.spaceId, previewPage.id)) ?? []) : [];
   const showAgentOutputs = agentsAvailable && outputsState.allowed;
-  const showOutputsSection = showAgentOutputs || liveCodeTasks.length > 0;
+  const showOutputsSection = showAgentOutputs || visibleSandbox.length > 0;
   const locale = activeLocale();
 
   return (
@@ -747,7 +747,7 @@ export function MakeSurface() {
           </section>
 
           {(projects.length > 0 || chats.length > 0) && (
-            <p className="text-xs text-fg-subtle">{t('shell.make.workspaceCounts', { chats: String(chats.length), projects: String(projects.length) })}</p>
+            <p className="text-xs text-fg-subtle">{t('shell.make.workspaceCounts', { chats: t.plural('shell.make.chatCount', chats.length), projects: t.plural('shell.make.projectCount', projects.length) })}</p>
           )}
 
           {/* 4. Shared Agents #Channels (synced with Left Rail via CHANNELS_CHANGED) */}

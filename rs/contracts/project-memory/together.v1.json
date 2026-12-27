@@ -1,0 +1,445 @@
+{
+ "about": "Two devices change a project's memory from the same list (`was`). `then` is what is kept; null: nothing is saved and the person is asked. Read by crates/server-projects config.rs and by the web client's made-up server (web/qa/project-was.cjs).",
+ "cases": [
+  {
+   "name": "nobody else changed anything",
+   "was": [
+    "a",
+    "b"
+   ],
+   "mine": [
+    "a",
+    "c"
+   ],
+   "now": [
+    "a",
+    "b"
+   ],
+   "then": [
+    "a",
+    "c"
+   ]
+  },
+  {
+   "name": "both added different lines",
+   "was": [
+    "a"
+   ],
+   "mine": [
+    "a",
+    "mine"
+   ],
+   "now": [
+    "a",
+    "theirs"
+   ],
+   "then": [
+    "a",
+    "mine",
+    "theirs"
+   ]
+  },
+  {
+   "name": "both added the same line",
+   "was": [
+    "a"
+   ],
+   "mine": [
+    "a",
+    "x"
+   ],
+   "now": [
+    "x",
+    "a"
+   ],
+   "then": [
+    "a",
+    "x"
+   ]
+  },
+  {
+   "name": "I forgot one, another was added",
+   "was": [
+    "a",
+    "b"
+   ],
+   "mine": [
+    "b"
+   ],
+   "now": [
+    "a",
+    "b",
+    "new"
+   ],
+   "then": [
+    "b",
+    "new"
+   ]
+  },
+  {
+   "name": "I corrected one, they forgot another",
+   "was": [
+    "a",
+    "b",
+    "c"
+   ],
+   "mine": [
+    "a!",
+    "b",
+    "c"
+   ],
+   "now": [
+    "a",
+    "b"
+   ],
+   "then": [
+    "a!",
+    "b"
+   ]
+  },
+  {
+   "name": "each corrected a different line",
+   "was": [
+    "a",
+    "b"
+   ],
+   "mine": [
+    "a!",
+    "b"
+   ],
+   "now": [
+    "a",
+    "b!"
+   ],
+   "then": [
+    "a!",
+    "b!"
+   ]
+  },
+  {
+   "name": "I forgot everything I saw, something new came",
+   "was": [
+    "a",
+    "b"
+   ],
+   "mine": [],
+   "now": [
+    "a",
+    "b",
+    "new"
+   ],
+   "then": [
+    "new"
+   ]
+  },
+  {
+   "name": "I only changed the order",
+   "was": [
+    "a",
+    "b"
+   ],
+   "mine": [
+    "b",
+    "a"
+   ],
+   "now": [
+    "a",
+    "b",
+    "new"
+   ],
+   "then": [
+    "b",
+    "a",
+    "new"
+   ]
+  },
+  {
+   "name": "both forgot the same line",
+   "was": [
+    "a",
+    "b"
+   ],
+   "mine": [
+    "b"
+   ],
+   "now": [
+    "b"
+   ],
+   "then": [
+    "b"
+   ]
+  },
+  {
+   "name": "both forgot the same line, and one more went",
+   "was": [
+    "a",
+    "b",
+    "c"
+   ],
+   "mine": [
+    "b",
+    "c"
+   ],
+   "now": [
+    "b"
+   ],
+   "then": [
+    "b"
+   ]
+  },
+  {
+   "name": "both corrected the same line alike",
+   "was": [
+    "a"
+   ],
+   "mine": [
+    "a!"
+   ],
+   "now": [
+    "a!"
+   ],
+   "then": [
+    "a!"
+   ]
+  },
+  {
+   "name": "both corrected the same line, differently",
+   "was": [
+    "a",
+    "b"
+   ],
+   "mine": [
+    "a!",
+    "b"
+   ],
+   "now": [
+    "a?",
+    "b"
+   ],
+   "then": null
+  },
+  {
+   "name": "I corrected what they forgot",
+   "was": [
+    "a",
+    "b"
+   ],
+   "mine": [
+    "a!",
+    "b"
+   ],
+   "now": [
+    "b"
+   ],
+   "then": null
+  },
+  {
+   "name": "I forgot what they corrected",
+   "was": [
+    "a",
+    "b"
+   ],
+   "mine": [
+    "b"
+   ],
+   "now": [
+    "a?",
+    "b"
+   ],
+   "then": null
+  },
+  {
+   "name": "they forgot everything, I corrected one",
+   "was": [
+    "a",
+    "b"
+   ],
+   "mine": [
+    "a!",
+    "b"
+   ],
+   "now": [],
+   "then": null
+  },
+  {
+   "name": "there is no room for all of them",
+   "was": [
+    "line 1",
+    "line 2",
+    "line 3",
+    "line 4",
+    "line 5",
+    "line 6",
+    "line 7",
+    "line 8",
+    "line 9",
+    "line 10",
+    "line 11",
+    "line 12",
+    "line 13",
+    "line 14",
+    "line 15",
+    "line 16",
+    "line 17",
+    "line 18",
+    "line 19",
+    "line 20",
+    "line 21",
+    "line 22",
+    "line 23",
+    "line 24",
+    "line 25",
+    "line 26",
+    "line 27",
+    "line 28",
+    "line 29",
+    "line 30",
+    "line 31",
+    "line 32",
+    "line 33",
+    "line 34",
+    "line 35",
+    "line 36",
+    "line 37",
+    "line 38",
+    "line 39",
+    "line 40",
+    "line 41",
+    "line 42",
+    "line 43",
+    "line 44",
+    "line 45",
+    "line 46",
+    "line 47",
+    "line 48",
+    "line 49"
+   ],
+   "mine": [
+    "line 1",
+    "line 2",
+    "line 3",
+    "line 4",
+    "line 5",
+    "line 6",
+    "line 7",
+    "line 8",
+    "line 9",
+    "line 10",
+    "line 11",
+    "line 12",
+    "line 13",
+    "line 14",
+    "line 15",
+    "line 16",
+    "line 17",
+    "line 18",
+    "line 19",
+    "line 20",
+    "line 21",
+    "line 22",
+    "line 23",
+    "line 24",
+    "line 25",
+    "line 26",
+    "line 27",
+    "line 28",
+    "line 29",
+    "line 30",
+    "line 31",
+    "line 32",
+    "line 33",
+    "line 34",
+    "line 35",
+    "line 36",
+    "line 37",
+    "line 38",
+    "line 39",
+    "line 40",
+    "line 41",
+    "line 42",
+    "line 43",
+    "line 44",
+    "line 45",
+    "line 46",
+    "line 47",
+    "line 48",
+    "line 49",
+    "mine"
+   ],
+   "now": [
+    "line 1",
+    "line 2",
+    "line 3",
+    "line 4",
+    "line 5",
+    "line 6",
+    "line 7",
+    "line 8",
+    "line 9",
+    "line 10",
+    "line 11",
+    "line 12",
+    "line 13",
+    "line 14",
+    "line 15",
+    "line 16",
+    "line 17",
+    "line 18",
+    "line 19",
+    "line 20",
+    "line 21",
+    "line 22",
+    "line 23",
+    "line 24",
+    "line 25",
+    "line 26",
+    "line 27",
+    "line 28",
+    "line 29",
+    "line 30",
+    "line 31",
+    "line 32",
+    "line 33",
+    "line 34",
+    "line 35",
+    "line 36",
+    "line 37",
+    "line 38",
+    "line 39",
+    "line 40",
+    "line 41",
+    "line 42",
+    "line 43",
+    "line 44",
+    "line 45",
+    "line 46",
+    "line 47",
+    "line 48",
+    "line 49",
+    "theirs"
+   ],
+   "then": null
+  },
+  {
+   "name": "the same line twice",
+   "was": [
+    "a",
+    "a"
+   ],
+   "mine": [
+    "a",
+    "a",
+    "b"
+   ],
+   "now": [
+    "a",
+    "a"
+   ],
+   "then": [
+    "a",
+    "a",
+    "b"
+   ]
+  }
+ ]
+}

@@ -4,15 +4,14 @@
 'use strict';
 const path = require('node:path');
 const fs = require('node:fs');
-const net = require('node:net');
 const { spawn } = require('node:child_process');
+const { takePort } = require('./ports.cjs');
 
 const ROOT = path.join(__dirname, '..');
 const DIST = path.resolve(process.env.QA_DIST || path.join(ROOT, 'dist'));
 const SHOTS = process.env.QA_SHOTS || '';
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 let BASE = '';
-const freePort = () => new Promise((res, rej) => { const s = net.createServer(); s.once('error', rej); s.listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => res(port)); }); });
 const phone = (width, height) => ({ viewport: { width, height }, isMobile: true, hasTouch: true });
 const SIZES = { desktop: { viewport: { width: 1280, height: 720 } }, wide: { viewport: { width: 1440, height: 900 } }, phone: phone(390, 844), low: phone(568, 320), tablet: phone(820, 1180) };
 
@@ -21,7 +20,7 @@ const check = (ok, m) => { if (!ok) failed++; console.log(`${ok ? 'PASS' : 'FAIL
 const shot = async (p, name) => { if (SHOTS) { fs.mkdirSync(SHOTS, { recursive: true }); await p.screenshot({ path: path.join(SHOTS, `${name}.png`) }); } };
 
 async function startStub(env) {
-  const port = await freePort();
+  const port = takePort();
   BASE = `http://127.0.0.1:${port}`;
   const child = spawn(process.execPath, [path.join(__dirname, 'v2-stub-server.cjs'), String(port)], { env: { ...process.env, QA_DIST: DIST, QA_ENGINE_VIEW: '1', ...env }, stdio: 'ignore' });
   for (let i = 0; i < 100; i++) {
@@ -122,7 +121,7 @@ const cut = (p) => p.evaluate(() => [...document.querySelectorAll('[data-engine-
         await p.keyboard.press('Enter');
         const load = p.locator('[data-wait="loadingModel"]');
         const loading = await load.waitFor({ state: 'visible', timeout: 5000 }).then(() => load.innerText(), () => '');
-        if (!locale) check(loading === (mode === 'cold' ? 'Loading Synthetic-27B, usually about 38 s.' : 'Loading Synthetic-27B. The first reply takes a little longer.'), `${at}: the load is said plainly: ${loading}`);
+        if (!locale) check(loading === (mode === 'cold' ? 'Just waking up. About 38 s, then I\'m all yours.' : 'Just waking up. The first answer takes a little longer.'), `${at}: the load is said plainly: ${loading}`);
         check(await p.locator('[role="status"][data-queue]').count() === 0, `${at}: no place in line while it loads`);
         await shot(p, `load-${at.replace(/ /g, '-')}`);
         const ready = await p.locator('[data-wait="modelReady"]').waitFor({ state: 'visible', timeout: 6000 }).then(() => true, () => false);

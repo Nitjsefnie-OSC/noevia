@@ -323,7 +323,7 @@ mod limit_tests {
             PathBuf::from("/b"),
         );
         assert!(c.limits[&Cli::Agy].address_space >= 4096 * MIB);
-        // claude 2.1.345 starts under 1.5 GiB (measured); that stays its default.
+        // claude 2.1.358 starts under 1.5 GiB (check-claude-turns-pin.sh); that stays its default.
         assert!(c.limits[&Cli::Claude].address_space >= 1536 * MIB);
         // codex 0.177.4 runs `--version`, `login status` and `logout` under 1.5 GiB (measured in #4006's gate); its default
         // is 4 GiB, and one codex process at a time.

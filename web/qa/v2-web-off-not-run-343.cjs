@@ -7,10 +7,11 @@
 const path = require('node:path');
 const fs = require('node:fs');
 const { spawn } = require('node:child_process');
+const { takePort } = require('./ports.cjs');
 
 const ROOT = path.join(__dirname, '..');
 const DIST = path.resolve(process.env.QA_DIST || path.join(ROOT, 'dist'));
-const PORT = Number(process.env.QA_PORT || 31843);
+const PORT = takePort();
 const SHOTS = process.env.QA_SHOTS || process.env.QA_SCREENSHOTS || '';
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const BASE = `http://127.0.0.1:${PORT}`;
@@ -48,7 +49,13 @@ async function signIn(p, username) {
 }
 
 const OFF_ANSWER = 'Web search is off, so I could not look that up.';
-const CARDS = 'ul[aria-label="Tools used"]';
+const CARDS = '[data-steps-list]';
+/** The steps of the last reply, opened (A53: the tool rows are in there). */
+async function openSteps(p, tap) {
+  const toggle = p.locator('[data-live-steps="over"] [data-steps-toggle]').last();
+  await toggle.waitFor({ state: 'visible', timeout: 15000 });
+  if ((await toggle.getAttribute('aria-expanded')) !== 'true') { await tap(toggle); await p.waitForTimeout(600); }
+}
 const NOT_RUN = 'Not run (web search is off)';
 
 // Chat mode, then send and wait for the message to show as sent: a fresh phone page can swallow the first tap while it settles (as in
@@ -71,10 +78,12 @@ async function send(p, tap, text, answer) {
   await p.locator('button[aria-label="Send"]').waitFor({ state: 'visible', timeout: 15000 });
 }
 
-const card = (p) => p.locator(`${CARDS} li`, { hasText: 'Web search' }).last();
+const card = (p) => p.locator(`${CARDS} li[data-step-call="tavily_search"], ${CARDS} li[data-step-call="web_search"]`).last();
 const headerText = (p) => card(p).locator('button').first().innerText();
 
 async function checkRefused(p, tag, tap, when) {
+  check((await p.locator('[data-steps-sum]').last().innerText()).includes(NOT_RUN), `${tag} ${when}: the folded line says it too`);
+  await openSteps(p, tap);
   await card(p).waitFor({ state: 'visible', timeout: 10000 });
   const h = await headerText(p);
   check(h.includes(NOT_RUN) && !h.includes('Done'), `${tag} ${when}: the refused card header reads "${NOT_RUN}", not Done (${h.replace(/\s+/g, ' ')})`);
@@ -126,9 +135,10 @@ async function runPage(p, opts) {
   await p.goto(`${BASE}/ui-v2.html#/chat`);
   await p.reload({ waitUntil: 'domcontentloaded' });
   await send(p, tap, 'QA tool check normal search', 'Synthetic reply');
+  await openSteps(p, tap);
   await card(p).waitFor({ state: 'visible', timeout: 10000 });
   const h = await headerText(p);
-  check(h.includes('Done') && !h.includes('Not run'), `${tag} normal: a normal web search still reads Done (${h.replace(/\s+/g, ' ')})`);
+  check(h.includes('Searching') && !h.includes('Not run'), `${tag} normal: a normal web search says nothing about not running (${h.replace(/\s+/g, ' ')})`);
   await card(p).scrollIntoViewIfNeeded();
   await shot(p, `web343-normal-done-${tag}`);
 }

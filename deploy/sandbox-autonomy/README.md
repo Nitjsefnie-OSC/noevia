@@ -51,8 +51,8 @@ keeper. `test-runner-walls.sh` (with `SK_BINARY`) proves its walls with syntheti
 
 ## Who sees the sandbox
 
-One sandbox, one account: the app server answers `/api/missions/*` only to the administrator whose
-user id is `NOEVIA_MISSIONS_OWNER`. Unset, it answers nobody.
+Nobody through the app: its page for what the agent built, repaired or undid is gone, and the app server
+no longer asks the keeper. The keeper itself still answers whoever holds its token.
 
 The keeper swaps a restored folder into place by name. An agent process whose working directory is
 inside a tool that is rolled back or undone has to enter the folder again.

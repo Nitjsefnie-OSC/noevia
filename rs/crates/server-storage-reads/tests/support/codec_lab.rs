@@ -64,22 +64,23 @@ pub fn listener() -> TcpListener {
     listener
 }
 pub fn serve(listener: TcpListener, message: &[u8], split: usize) -> Vec<u8> {
-    serve_control(listener, message, split, Duration::ZERO, None)
+    serve_control(listener, message, split, None, None)
 }
 pub fn serve_control(
     listener: TcpListener,
     message: &[u8],
     split: usize,
-    hold: Duration,
+    // The connection stays open after the message until this is set; set earlier, the server ends at once.
+    hold_until: Option<&std::sync::atomic::AtomicBool>,
     delivered: Option<&std::sync::atomic::AtomicBool>,
 ) -> Vec<u8> {
-    assert!(hold <= Duration::from_millis(500));
+    let ended = || hold_until.is_some_and(|end| end.load(std::sync::atomic::Ordering::Acquire));
     assert!(message.len() <= 8 * 1024 * 1024);
-    let deadline = Instant::now() + Duration::from_secs(8);
+    let deadline = Instant::now() + Duration::from_secs(if hold_until.is_some() { 30 } else { 8 });
     let mut socket: TcpStream = loop {
         match listener.accept() {
             Ok((socket, _)) => break socket,
-            Err(e) if transient(&e) && Instant::now() < deadline => {
+            Err(e) if transient(&e) && !ended() && Instant::now() < deadline => {
                 std::thread::sleep(Duration::from_millis(1))
             }
             _ => return Vec::new(),
@@ -115,7 +116,9 @@ pub fn serve_control(
         if let Some(delivered) = delivered {
             delivered.store(true, std::sync::atomic::Ordering::Release);
         }
-        std::thread::sleep(hold);
+        while hold_until.is_some() && !ended() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
     input
 }

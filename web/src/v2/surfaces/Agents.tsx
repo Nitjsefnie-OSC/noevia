@@ -1,5 +1,5 @@
 import { apiFetch } from '../../shared/api';
-import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   Archive,
   ArrowLeft,
@@ -11,7 +11,6 @@ import {
   Monitor,
   MoreHorizontal,
   RotateCw,
-  Workflow,
   Wrench,
 } from 'lucide-react';
 import { cn } from '../lib/utils';
@@ -20,10 +19,10 @@ import { StatusDot } from '../components/StatusDot';
 import { Button } from '../components/ui/button';
 
 import { Badge } from '../components/ui/badge';
-import { AllowMoreButton, ApprovalCard, ApproveButton, DenyButton, WholeDiff, WholeText } from '../components/ApprovalCard';
-import { showDirectionControls } from '../../shared/visible-controls';
-import { hasStandingAnswer } from '../lib/task-model';
+import { WholeDiff } from '../components/ApprovalCard';
+import { TaskApproval } from '../components/TaskApproval';
 import { plainError } from '../lib/errors';
+import { answerRefused, actionName, engineWords, neverBegan, waitsForEngine } from '../lib/task-model';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../components/ui/tabs';
 
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../components/ui/collapsible';
@@ -36,20 +35,18 @@ import { AgentHome } from './AgentHome';
 import { TasksPanel } from './TasksPanel';
 import { EverythingFeed } from './EverythingFeed';
 
-import { WorkflowsSurface } from './Workflows';
-import { MissionsPage } from './Missions';
-import { NativeWorkflowsSurface } from './NativeWorkflows';
 import { go, goPath, useHashParts, useSubroute } from '../shell/routes';
+import { useNovieHome } from '../shell/novie-home';
+import { ChannelsList } from '../shell/Rail';
 
 import { useAreas } from '../data/areas';
 import { useActiveTasks } from '../data/active-tasks';
 import { useAgentsAvailable } from '../data/agents-availability';
 import { useAgentChannels } from '../data/agents-channels';
-import { useFeatureFlagState } from '../../shared/features/useFeatureFlags';
-import { SessionContext } from '../data/session';
 import { t, useT } from '../i18n';
 import { formatClock, formatMonthDay } from '../i18n/format';
 import '../i18n/agents';
+import '../i18n/shell';
 import '../i18n/common';
 import { toolListRetryDelay } from '../data/tool-list-retry';
 import { useAgentsBackend, type ApiAgentRun, type ApiFeedItemBase, type ApprovalState } from '../data/agents-api';
@@ -390,38 +387,50 @@ function Wrapper({ onOpen, children }: { onOpen?: () => void; children: ReactNod
 
 const liveStatus = (status: string): string => (status === 'queued' ? t('agents.state.queued') : status === 'running' ? t('agents.state.running') : status === 'waiting_approval' ? t('agents.live.waiting') : status);
 
-/** The step a code task is waiting on, read from the task itself, with the same three answers the classic Code view gives. */
-function CodeApprovalCard({ task, onDone }: { task: { id: string; projectId: string }; onDone: () => void }) {
+/** The question a code task waits on, read from the task itself and drawn by the one card the chat has too (TaskApproval): what is allowed there is allowed here, by the
+ *  same rule. After an answer, and whenever the list says that the task has moved, it is read again: the next question is a new card, and an old one never stays. */
+function CodeApprovalCard({ task, onDone }: { task: { id: string; projectId: string; updatedAt: number }; onDone: () => void }) {
   const t = useT();
   const [approval, setApproval] = useState<CodeApproval | null | undefined>(undefined);
+  const [empty, setEmpty] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  useEffect(() => {
-    let live = true;
-    fetchTask(task.projectId, task.id).then((got) => { if (live) setApproval(isUnreadableTask(got) ? null : got.approval); }).catch((e: unknown) => { if (live) { setApproval(null); setError(e instanceof Error ? e.message : t('agents.code.readFailed')); } });
-    return () => { live = false; };
-  }, [task.id, task.projectId]);
-  const decide = async (decision: 'approve' | 'approve_all' | 'deny') => {
-    if (!approval) return;
-    setBusy(true); setError(null);
-    try { await decideTask(task.projectId, task.id, approval.id, decision); onDone(); }
-    catch (e) { setError((e as { status?: number }).status === 409 ? t('agents.code.answered') : e instanceof Error ? e.message : t('agents.code.sendFailed')); onDone(); }
-    finally { setBusy(false); }
+  const live = useRef(true);
+  useEffect(() => { live.current = true; return () => { live.current = false; }; }, []);
+  // `at`: the latest reading, for two can cross. `open`: a question that nobody has answered yet stands here. `failed`: the sentence below is about a reading.
+  const now = useRef({ at: 0, open: false, failed: false });
+  const read = useCallback(async () => {
+    const mine = ++now.current.at;
+    const last = () => live.current && mine === now.current.at;
+    try {
+      const got = await fetchTask(task.projectId, task.id);
+      if (!last()) return;
+      const next = isUnreadableTask(got) ? null : got.approval;
+      if (now.current.failed) setError(null);
+      now.current = { at: mine, open: !!next, failed: false };
+      setApproval(next); setEmpty(!isUnreadableTask(got) && neverBegan(got));
+    } catch (e) {
+      if (!last() || now.current.open) return; // a reading that fails takes away no question that still waits
+      now.current.failed = true;
+      setApproval(null); setError(plainError(e, t('agents.code.readFailed')));
+    }
+  }, [task.id, task.projectId, t]);
+  useEffect(() => { void read(); }, [read, task.updatedAt]);
+  const decide = async (decision: 'approve' | 'approve_all' | 'deny', approvalId: string) => {
+    setBusy(true); setError(null); now.current.open = false;
+    try { await decideTask(task.projectId, task.id, approvalId, decision); }
+    catch (e) { if (live.current) setError(answerRefused(e)); }
+    onDone();
+    await read();
+    if (live.current) setBusy(false);
   };
   if (approval === undefined) return <p className="pb-2 text-xs text-fg-subtle">{t('agents.code.loading')}</p>;
   if (!approval) return <p role={error ? 'alert' : undefined} className="pb-2 text-xs text-fg-muted">{error || t('agents.code.notWaiting')}</p>;
   return (
-    <ApprovalCard title={showDirectionControls(approval.title)} actions={<>
-      <ApproveButton disabled={busy} onClick={() => void decide('approve')}>{t('agents.approve')}</ApproveButton>
-      <DenyButton disabled={busy} onClick={() => void decide('deny')}>{t('agents.deny')}</DenyButton>
-      {hasStandingAnswer(approval) && <AllowMoreButton disabled={busy} onClick={() => void decide('approve_all')}>{t('agents.code.allowTask')}</AllowMoreButton>}
-    </>}>
-      {approval.command && <WholeText text={approval.command} />}
-      {approval.paths.length > 0 && <div className="break-words font-mono text-xs">{showDirectionControls(approval.paths.join(', '))}</div>}
-      {approval.reason && <p className="break-words text-fg-muted">{approval.reason}</p>}
-      {approval.diff && <WholeText label={approval.diff.path} text={`${approval.diff.path}\n${approval.diff.newText ?? t('agents.code.fileRemoved')}`} />}
+    <div className="flex min-w-0 flex-col gap-2">
+      <TaskApproval key={approval.id} approval={approval} empty={empty} busy={busy} onDecide={(d, id) => void decide(d, id)} onOpen={() => goPath('code', task.projectId, task.id)} />
       {error && <p role="alert" className="text-xs text-danger">{error}</p>}
-    </ApprovalCard>
+    </div>
   );
 }
 
@@ -450,7 +459,7 @@ function LiveCodeTasks() {
               <span className="flex min-w-0 flex-1 flex-col">
                 <span className="truncate text-sm">{row.title || t('agents.code.untitled')}</span>
                 <span className={cn('text-xs text-fg-subtle', row.status === 'waiting_approval' && 'text-warning')}>
-                  {liveStatus(row.status)}{row.approvalAction ? ` · ${row.approvalAction}` : ''} · {row.projectName}{row.stage ? ` · ${row.stage}` : ''} · {shortAge(row.updatedAt)}
+                  {waitsForEngine(row) ? engineWords() : liveStatus(row.status)}{row.approvalAction ? ` · ${actionName(row.approvalAction)}` : ''} · {row.projectName} · {shortAge(row.updatedAt)}
                 </span>
               </span>
               <Button size="sm" variant="ghost" disabled={busy === row.id} onClick={() => void cancel(row)}>{t('common.cancel')}</Button>
@@ -464,8 +473,10 @@ function LiveCodeTasks() {
 }
 
 export function TasksTab({
-  onOpen, live, liveRuns, onCancelRun, onArchiveRun,
+  old = false, onOpen, live, liveRuns, onCancelRun, onArchiveRun,
 }: {
+  /** Beside Novie these are the tasks from before her; Code has its own list in its own tab. */
+  old?: boolean;
   /** Opens a run's own page (#/agents/tasks/<run>). Always there: every row, an archived one too, opens its result. */
   onOpen?: (id: string) => void;
   /** The agents backend answered. Without it only the real code tasks are listed. */
@@ -513,7 +524,7 @@ export function TasksTab({
       const i = ids.indexOf(rowId);
       focusAfterRef.current = ids[i + 1] ?? ids[i - 1] ?? '__list';
     }
-    try { await fn(); } catch (e) { focusAfterRef.current = null; setActionError(e instanceof Error ? e.message : t('agents.tasks.actionFailed')); }
+    try { await fn(); } catch (e) { focusAfterRef.current = null; setActionError(plainError(e, t('agents.tasks.actionFailed'))); }
     // The row stayed (action refused, or it did not leave this filter): keep focus on its button.
     if (rowId && focusAfterRef.current) {
       const keep = rowId;
@@ -526,12 +537,12 @@ export function TasksTab({
   shownIdsRef.current = shown.map((t) => t.id);
 
   // Without the Agents backend the code tasks are the only real thing here.
-  if (!live) return <div className="flex flex-col gap-4"><LiveCodeTasks /></div>;
+  if (!live) return old ? null : <div className="flex flex-col gap-4"><LiveCodeTasks /></div>;
 
   return (
     <div className="flex flex-col gap-4">
-      <LiveCodeTasks />
-      <h2 className="text-sm font-medium">{t('agents.tasks.runs')}</h2>
+      {!old && <LiveCodeTasks />}
+      {!old && <h2 className="text-sm font-medium">{t('agents.tasks.runs')}</h2>}
       {actionError && <p role="alert" className="text-sm text-danger">{actionError}</p>}
       <div className="flex flex-wrap items-center gap-3">
         <Segmented<TaskFilter> label={t('agents.tasks.showAria')} options={TASK_FILTERS.map((f) => ({ id: f.id, label: t(f.key) }))} value={filter} onChange={setFilter} />
@@ -607,7 +618,7 @@ function LiveTools() {
         timer = window.setTimeout(load, delay);
         return;
       }
-      setError(e instanceof Error ? e.message : t('agents.tools.readFailed'));
+      setError(plainError(e, t('agents.tools.readFailed')));
     });
     void load();
     return () => { live = false; window.clearTimeout(timer); };
@@ -743,6 +754,7 @@ function Inspector({ tab, onTab, runs, onSelectRun, remoteBrowser }: { tab: Insp
 
 /** The one agents page: write a task, see what needs you, what is running and what finished. Tasks and Access are plain pages one step away; there are no tabs. */
 export function AgentsSurface() {
+  const novie = useNovieHome().on;
   const t = useT();
   const sub = useSubroute();
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>('run');
@@ -756,30 +768,13 @@ export function AgentsSurface() {
   const channelState = useAgentChannels();
   // The Remote browser is offered only while the server reports it switched on.
   const remoteBrowser = useRemoteBrowserEnabled(useAgentsAvailable()) === true;
-  const { flags, settled: flagsSettled } = useFeatureFlagState();
-  // Missions and tools: dark until the server lists the switch (data/missions-api.ts holds the contract).
-  // Administrators only, as the routes are.
-  const isAdmin = useContext(SessionContext)?.user.role === 'admin';
-  const missionsAvailable = isAdmin && flagsSettled && flags.agentMissions === true;
   const personasAvailable = useAreas().assistants;
-  const nativeWorkflows = flags.nativeWorkflows === true;
-  const workflowsAvailable = nativeWorkflows || flags.workspaceN8n === true;
   const liveRuns = useMemo(() => backend.runs.map((r) => ({ ...apiRunToUiTask(r), reason: backend.queuedReasons[r.id] ?? r.reason })), [backend.runs, backend.queuedReasons]);
   const liveFeedItems = useMemo(() => backend.feed.map(apiFeedToUiFeed), [backend.feed]);
 
   // The address names the run (#/agents/tasks/<run>), so a reload or a shared link opens the same run.
   const onTask = (id: string) => goPath('agents', 'tasks', id);
   const inspector = <Inspector tab={inspectorTab} onTab={setInspectorTab} runs={liveRuns} onSelectRun={onTask} remoteBrowser={remoteBrowser} />;
-
-  if (sub === 'workflows') {
-    return (
-      <SurfaceLayout title={t('agents.workflows.title')}>
-        {nativeWorkflows ? (flagsSettled ? <NativeWorkflowsSurface /> : null) : <WorkflowsSurface />}
-      </SurfaceLayout>
-    );
-  }
-
-  if (sub === 'missions' && missionsAvailable) return <MissionsPage tool={hashParts[1]} sha={hashParts[2]} />;
 
   // #/agents/tasks/<run>: that run in full (every point of a brief, the whole result, its links, its timeline).
   const openRunId = sub === 'tasks' ? hashParts[1] : undefined;
@@ -793,22 +788,18 @@ export function AgentsSurface() {
 
   if (sub === 'tasks' || sub === 'access') {
     return (
-      <SurfaceLayout title={t('agents.title')} inspectorTitle={t('agents.console.run')} inspector={sub === 'tasks' ? inspector : undefined}>
+      <SurfaceLayout calm={novie} title={novie ? t('rail.hers.earlier') : t('agents.title')} inspectorTitle={t('agents.console.run')} inspector={sub === 'tasks' && !novie ? inspector : undefined}>
         <Column width="composer" className="flex flex-col gap-6 py-8">
           <Button variant="ghost" size="sm" className="self-start" onClick={() => go('agents')}>
-            <ArrowLeft /> {t('agents.home.backHome')}
+            <ArrowLeft /> {novie ? t('rail.hers.talk') : t('agents.home.backHome')}
           </Button>
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="font-display text-xl">{sub === 'tasks' ? t('agents.tab.tasks') : t('agents.access.page')}</h2>
-            {sub === 'tasks' && nativeWorkflows && flagsSettled && (
-              <Button variant="ghost" size="sm" data-tasks-open-workflows="" onClick={() => go('agents', 'workflows')}>
-                <Workflow className="size-4" aria-hidden /> {t('agents.workflows.title')}
-              </Button>
-            )}
-          </div>
+          {novie && sub === 'tasks'
+            ? <h1 className="sr-only">{t('rail.hers.earlier')}</h1>
+            : <h2 className="font-display text-xl">{sub === 'tasks' ? t('agents.tab.tasks') : t('agents.access.page')}</h2>}
           {backend.error && <p role="alert" className="text-sm text-danger">{backend.error}</p>}
           {sub === 'tasks' ? (
             <TasksTab
+              old={novie}
               onOpen={onTask}
               live={live}
               liveRuns={liveRuns}
@@ -816,6 +807,8 @@ export function AgentsSurface() {
               onArchiveRun={backend.archiveRun}
             />
           ) : <AccessTab />}
+          {/* The old channels keep their texts and talks here until those have a new home. */}
+          {sub === 'tasks' && novie && live && <ChannelsList activeChannel={null} runs={backend.runs} onOpen={(name) => goPath('agents', 'channels', name)} />}
         </Column>
       </SurfaceLayout>
     );
@@ -890,6 +883,7 @@ export function AgentsSurface() {
     <SurfaceLayout
       title={activeChannel ? `#${activeChannel.name}` : t('agents.title')}
       bare={live}
+      runs={live}
       inspectorTitle={live ? t('agents.tasksPanel.title') : undefined}
       inspector={tasksPanel}
     >
@@ -902,8 +896,6 @@ export function AgentsSurface() {
           onTask={onTask}
           renderDiff={(diff) => <WholeDiff {...diff} />}
           personasAvailable={personasAvailable}
-          workflowsAvailable={workflowsAvailable}
-          missionsAvailable={missionsAvailable}
           activeChannel={activeChannel}
           channels={channelState.channels}
         />
@@ -918,7 +910,6 @@ export function AgentsSurface() {
           renderDiff={(diff) => <WholeDiff {...diff} />}
           renderCodeApproval={(task, onDone) => <CodeApprovalCard task={task} onDone={onDone} />}
           personasAvailable={personasAvailable}
-          workflowsAvailable={workflowsAvailable}
         />
       )}
     </SurfaceLayout>

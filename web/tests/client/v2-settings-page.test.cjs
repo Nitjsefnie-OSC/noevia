@@ -110,3 +110,19 @@ test('opening Settings from code on a named page lands on that page with its hea
     assert.equal(d.q('[data-settings-page] h1').textContent.trim(), 'Connected apps');
   });
 });
+
+test('Restore defaults in the app: resets theme to dark, shows no logo choice, says it cannot be undone, and no Undo claims otherwise', async () => {
+  await withDom(server, { role: 'admin', hash: '#/settings/appearance', handler }, async (d) => {
+    await shell(d);
+    const root = d.w.document.documentElement; const one = (sel) => d.w.document.querySelector(sel);
+    await d.waitFor(() => one('[data-theme-choice="light"]'), { what: 'the theme choice' });
+    assert.equal(one('[data-logo-choice]'), null, 'no logo choice in Appearance');
+    await d.click(one('[data-theme-choice="light"]'));
+    assert.equal(root.dataset.theme, 'light');
+    await d.click(one('[data-ap="colors"] [data-restore-defaults]')); await d.settle(60);
+    const ask = one('[role="alertdialog"]'); assert.match(ask.textContent, /can't undo/);
+    await d.click([...ask.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Reset UI')); await d.settle(60);
+    assert.equal(root.dataset.theme, 'dark');
+    assert.equal(one('[data-ap-undo], [data-theme-mod-undo]'), null);
+  });
+});

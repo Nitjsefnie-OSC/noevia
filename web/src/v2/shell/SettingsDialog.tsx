@@ -8,6 +8,7 @@ import '../i18n/chat';
 import { useT } from '../i18n';
 import { useEngineStats } from '../data/engine-status';
 import { cn } from '../lib/utils';
+import { pageTitle } from '../lib/page-title';
 import { ShellContext } from './shell-context';
 import { useGlass } from './glass';
 import { Later, lazyNamed } from './lazy';
@@ -34,7 +35,7 @@ export function SettingsDialog({ onClose, onEscape, onBack, group, children }: {
   useGlass();
   useEffect(() => {
     const before = document.title;
-    document.title = `${title} · noevia · v2 preview`;
+    document.title = pageTitle(title);
     return () => { document.title = before; };
   }, [title]);
   return (

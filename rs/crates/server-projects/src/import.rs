@@ -15,7 +15,7 @@
 //! (matched by name, case-insensitively, or created through [`crate::lifecycle::create`]);
 //! transcripts are published only where none is ([`crate::transcript::Base::Absent`], origin
 //! `import`), a taken id gets a new one; lists are merged as `mergeChats` merges them; a chat the
-//! list cap dropped is `capped` and its transcript taken back (origin `remove`) only while it is
+//! list cap (gone since noevia#4710) dropped is `capped` and its transcript taken back (origin `remove`) only while it is
 //! still what this import published. Imports of one account run one at a time.
 //!
 //! sbstndalton/noevia#2196: `imported-chats.json` in the user's directory (`{version, chats}`, written
@@ -44,7 +44,6 @@ pub const MAX_BYTES: usize = 64 * 1024 * 1024;
 pub const FORMAT: &str = "noevia-conversations-v1";
 /// chat-import.cjs MAX_CHATS.
 pub const MAX_CHATS: usize = 2000;
-const MAX_MESSAGES: usize = 5000;
 const MAX_CHARS: usize = 200_000;
 /// chat-sources.cjs STORED_FAILURE_MAX.
 const STORED_FAILURE_MAX: usize = 1000;
@@ -138,19 +137,16 @@ fn sanitize_failure(v: &JValue) -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
-/// chat-import.cjs `cleanHistory(history, { maxMessages: 5000, maxChars: 200000 })`.
+/// chat-import.cjs `cleanHistory(history, { maxChars: 200000 })`. Node kept the newest 5,000 messages only; here all
+/// are kept, and the save moves the older ones to the chat's archive (sbstndalton/noevia#4507).
 fn clean_history(history: &JValue) -> Vec<JValue> {
-    let kept: Vec<&JValue> = items(history)
+    items(history)
         .iter()
         .filter(|m| {
             m.truthy()
                 && matches!(m.get("role").as_str(), Some("user" | "assistant"))
                 && matches!(m.get("content"), JValue::Str(_))
         })
-        .collect();
-    let from = kept.len().saturating_sub(MAX_MESSAGES);
-    kept.into_iter()
-        .skip(from)
         .map(|m| {
             let role = m.get("role").as_str().unwrap_or_default();
             let mut out = vec![
@@ -829,7 +825,8 @@ fn apply_record(
     let capped = capped_ids(record);
     for f in &files {
         let id = id_of(f);
-        if capped.contains(&id) {
+        // One that was listed again meanwhile (chat_restore.rs) is a chat like any other.
+        if capped.contains(&id) && !visible.contains(&id) {
             take_back(ctx, &id, &staged_history(directory, f)?)?;
         }
     }
@@ -1177,6 +1174,133 @@ mod tests {
     }
 
     const CHAT: &str = r#"{"title":"T","history":[{"role":"user","content":"hi"}]"#;
+
+    /// noevia#4507: a long chat comes in whole, its older messages in the archive; a long list has a place for it too
+    /// (noevia#4710), and loses none of its own.
+    #[test]
+    fn a_chat_over_the_entry_cap_is_imported_whole_into_any_list() {
+        let messages: Vec<String> = (0..5002)
+            .map(|i| format!(r#"{{"role":"user","content":"m{i}"}}"#))
+            .collect();
+        let body = export(&format!(
+            r#"{{"id":"c-long","title":"T","updatedAt":1,"history":[{}]}}"#,
+            messages.join(",")
+        ));
+        let files = |root: &Path| -> Vec<String> {
+            let mut names: Vec<String> = std::fs::read_dir(user_dir(root))
+                .unwrap()
+                .map(|e| e.unwrap().file_name().into_string().unwrap())
+                .filter(|n| n.starts_with("history-"))
+                .collect();
+            names.sort();
+            names
+        };
+        let root = workspace();
+        let (status, text) = run(root.path(), &body);
+        assert_eq!(status, 200, "{text}");
+        assert_eq!(
+            files(root.path()),
+            ["history-c-long.archive.jsonl", "history-c-long.json"]
+        );
+        let whole = transcript::read_whole(root.path(), USER, "c-long").unwrap();
+        let said: Vec<String> = items(&whole)
+            .iter()
+            .map(|m| wtf16::stringify(m).unwrap())
+            .collect();
+        assert_eq!(said, messages);
+
+        let full = workspace();
+        let listed: Vec<String> = (0..1000)
+            .map(|i| format!(r#"{{"id":"c-{i}","title":"x","updatedAt":{}}}"#, 1000 + i))
+            .collect();
+        std::fs::write(
+            user_dir(full.path()).join(FREE_CHATS_FILE),
+            format!("[{}]", listed.join(",")),
+        )
+        .unwrap();
+        let (status, text) = run(full.path(), &body);
+        assert_eq!(status, 200, "{text}");
+        assert!(text.contains(r#""imported":1"#), "{text}");
+        assert_eq!(files(full.path()).len(), 2);
+        let stored = std::fs::read_to_string(user_dir(full.path()).join(FREE_CHATS_FILE)).unwrap();
+        let stored = wtf16::parse(&stored).unwrap();
+        assert_eq!(items(&stored).len(), 1001);
+    }
+
+    /// An import cut short before noevia#4710 can still hold chats that the full list had no place for (`capped` in its
+    /// journal). Finishing it says so and takes back exactly their files, the archive too. No list drops a chat now, so
+    /// this journal is the only way there. A chat that was listed again meanwhile (chat_restore.rs) keeps its files.
+    #[test]
+    fn an_interrupted_import_whose_list_was_full_is_taken_back_whole() {
+        for listed_again in [false, true] {
+            full_import_finished(listed_again);
+        }
+    }
+
+    fn full_import_finished(listed_again: bool) {
+        let root = workspace();
+        let dir = user_dir(root.path());
+        let messages: Vec<String> = (0..5002)
+            .map(|i| format!(r#"{{"role":"user","content":"m{i}"}}"#))
+            .collect();
+        let body = export(&format!(
+            r#"{{"id":"c-full","title":"No place","updatedAt":1,"history":[{}]}},{{"id":"c-in","title":"In","updatedAt":2,"history":[{{"role":"user","content":"hi"}}]}}"#,
+            messages.join(",")
+        ));
+        std::fs::create_dir(dir.join(format!("{LEDGER}.tmp"))).unwrap();
+        assert_eq!(run(root.path(), &body).0, 503);
+        std::fs::remove_dir(dir.join(format!("{LEDGER}.tmp"))).unwrap();
+        // As the older version left it: the chat not in the list, and named in the journal.
+        std::fs::write(
+            dir.join(FREE_CHATS_FILE),
+            if listed_again {
+                r#"[{"id":"c-in","title":"In","updatedAt":2},{"id":"c-full","title":"No place","updatedAt":1}]"#
+            } else {
+                r#"[{"id":"c-in","title":"In","updatedAt":2}]"#
+            },
+        )
+        .unwrap();
+        let journal = std::fs::read_dir(dir.join(ROOT))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path()
+            .join("manifest.json");
+        let mut record = read_json(&journal).unwrap().unwrap();
+        let full = JValue::obj([
+            ("id", JValue::from("c-full")),
+            ("title", JValue::from("No place")),
+        ]);
+        set_key(&mut record, "capped", JValue::Arr(vec![full]));
+        atomic_json(&journal, &record).unwrap();
+        let files = || -> Vec<String> {
+            let mut names: Vec<String> = std::fs::read_dir(&dir)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().into_string().unwrap())
+                .filter(|n| n.starts_with("history-"))
+                .collect();
+            names.sort();
+            names
+        };
+        assert_eq!(
+            files(),
+            [
+                "history-c-full.archive.jsonl",
+                "history-c-full.json",
+                "history-c-in.json"
+            ]
+        );
+        let (status, text) = run(root.path(), &body);
+        assert_eq!(status, 200, "{text}");
+        assert!(text.contains(r#""imported":1"#), "{text}");
+        assert!(
+            text.contains(r#"{"title":"No place","reason":"conversation list is full"}"#),
+            "{text}"
+        );
+        assert_eq!(files().len(), if listed_again { 3 } else { 1 });
+        assert_eq!(std::fs::read_dir(dir.join(ROOT)).unwrap().count(), 0);
+    }
 
     #[test]
     fn a_garbage_ledger_is_kept_aside_and_imports_still_work() {

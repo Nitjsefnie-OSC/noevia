@@ -24,14 +24,14 @@ test('main.tsx fetches only the sign-in up front: the signed-in app, the setup s
 test('the shell keeps Chat in the first chunk and fetches every other surface and the Settings dialog when first opened', () => {
   const shell = read('shell', 'AppShell.tsx');
   assert.match(shell, /^import \{ ChatSurface \} from '\.\.\/surfaces\/Chat';$/m);
-  for (const [name, file] of [['AgentsSurface', 'Agents'], ['ProjectsSurface', 'Projects'], ['DiarySurface', 'Diary'], ['EngineSurface', 'Engine'], ['SpacesSurface', 'Spaces'], ['AssistantsSurface', 'Assistants']]) {
+  for (const [name, file] of [['AgentsSurface', 'Agents'], ['CodeSurface', 'Code'], ['ProjectsSurface', 'Projects'], ['DiarySurface', 'Diary'], ['EngineSurface', 'Engine'], ['SpacesSurface', 'Spaces'], ['AssistantsSurface', 'Assistants']]) {
     assert.match(shell, new RegExp(`const ${name} = lazyNamed\\(\\(\\) => import\\('\\.\\./surfaces/${file}'\\), '${name}'\\)`), name);
     assert.doesNotMatch(shell, new RegExp(`^import \\{[^}]*\\} from '\\.\\./surfaces/${file}';`, 'm'), `${file} is not imported statically`);
   }
   assert.match(shell, /const SettingsPage = lazyNamed\(\(\) => import\('\.\/SettingsPage'\), 'SettingsPage'\)/);
   assert.match(shell, /surface === 'settings' && \(\s*<Later [^>]*><SettingsPage key="settings"/, 'the Settings code is only rendered (so fetched) when its route is open, inside the lazy boundary');
   const tabs = read('surfaces', 'ProjectTabs.tsx');
-  for (const [name, file] of [['ResearchTab', 'ProjectResearch'], ['BrowserTab', 'ProjectBrowser'], ['CodeTab', 'ProjectCode']]) assert.match(tabs, new RegExp(`const ${name} = lazyNamed\\(\\(\\) => import\\('\\./${file}'\\), '${name}'\\)`), name);
+  for (const [name, file] of [['ResearchTab', 'ProjectResearch'], ['BrowserTab', 'ProjectBrowser']]) assert.match(tabs, new RegExp(`const ${name} = lazyNamed\\(\\(\\) => import\\('\\./${file}'\\), '${name}'\\)`), name);
 });
 
 test('a lazy surface shows a short Loading note and then the screen', async () => {

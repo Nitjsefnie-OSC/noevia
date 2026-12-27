@@ -83,3 +83,22 @@ test('noevia#2115 a refusal from the local model\'s queue reads as a plain sente
   assert.equal(failureCopy(err('inferenceMaintenance'), en), 'Server English text');
   assert.equal(failureCopy(err('toString'), en), 'Server English text', 'not a prototype key');
 });
+
+test('a message a sign-in\'s provider did not take is worded here in every locale, and the limit is a fact only where the program said so', () => {
+  const err = (code, account) => Object.assign(new Error('Server English text'), { code, account });
+  const en = tFor('en-GB');
+  assert.equal(failureCopy(err('sign_in_turned_down', 'Gemini'), en), 'Gemini turned this message down for now. That can be your plan’s limit. Try again later, or pick another model.');
+  assert.equal(failureCopy(err('sign_in_limit', 'Claude'), en), 'Claude has reached your plan’s usage limit. Try again later.');
+  for (const code of ['sign_in_turned_down', 'sign_in_limit']) {
+    const seen = new Set();
+    for (const locale of LOCALES) {
+      const shown = failureCopy(err(code, 'ChatGPT'), tFor(locale));
+      assert.ok(shown.startsWith('ChatGPT '), `${locale}: "${shown}"`);
+      assert.doesNotMatch(shown, /\{\w+\}/, `${locale}: no placeholder left`);
+      seen.add(shown);
+    }
+    assert.ok(seen.size >= 9, `${code}: ${seen.size} languages have words of their own`);
+  }
+  // A name this page does not know is never put into a sentence.
+  for (const account of ['Moon', undefined, 7]) assert.equal(failureCopy(err('sign_in_turned_down', account), en), 'Server English text');
+});

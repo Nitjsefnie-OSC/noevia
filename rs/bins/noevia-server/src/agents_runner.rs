@@ -414,7 +414,7 @@ pub(crate) struct StagedTickTask {
     created_at: i64,
     store: Arc<Store>,
     armed: bool,
-    lock: Option<std::fs::File>,
+    lock: Option<HeldLock>,
 }
 
 impl StagedTickTask {
@@ -515,7 +515,7 @@ pub struct Service {
 #[derive(Default)]
 struct PendingResume {
     runs: Vec<(String, String)>,
-    lock: Option<std::fs::File>,
+    lock: Option<HeldLock>,
 }
 
 /// Ownership mode for the deployment's `agents-runner.lock` flock during a run.
@@ -523,7 +523,7 @@ enum RunLock {
     /// Acquire `self.lock` (if configured) inside `run_brief` and release when the task exits.
     Acquire,
     /// Caller already acquired the flock for this single run; release when the task exits.
-    Owned(#[allow(dead_code)] std::fs::File),
+    Owned(#[allow(dead_code)] HeldLock),
     /// Caller (`resume_waiting` drain loop) holds the flock continuously across sequential runs.
     HeldByCaller,
 }
@@ -1340,6 +1340,9 @@ impl Service {
 
     /// Cancel an open Decide-Then-Speak approval run immediately (used when a flight drops as stale
     /// or fails governance after creating an `Ask`, `r2-HIGH-1`).
+    ///
+    /// This bumps the generation, and the run's waiter then leaves out its own closing bump: coming
+    /// later, that one would drop a flight that began after the run had ended.
     pub(crate) fn cancel_decide_approval_run(
         &self,
         user: &str,
@@ -1347,10 +1350,11 @@ impl Service {
         reason: &str,
         now: i64,
     ) {
+        // Before the expiry below, which wakes the waiter.
+        let cancel_tx = self.cancels.lock().ok().and_then(|mut c| c.remove(run_id));
         self.expire_approvals_for_run(user, run_id);
-        self.signal(run_id);
-        if let Ok(mut c) = self.cancels.lock() {
-            c.remove(run_id);
+        if let Some(tx) = cancel_tx {
+            let _ = tx.send(true);
         }
         if let Ok(mut fams) = self.tick_families.lock() {
             fams.remove(run_id);
@@ -1359,6 +1363,17 @@ impl Service {
             .store
             .finish(user, run_id, "cancelled", Some(reason), now);
         self.bump_decide_gen();
+    }
+
+    /// The last step of an Ask run's waiter: the closing bump of the generation, unless
+    /// [`Self::cancel_decide_approval_run`] took the run's `cancels` entry and bumps itself.
+    fn close_decide_approval_run(&self, run_id: &str) {
+        if let Ok(mut c) = self.cancels.lock() {
+            if c.remove(run_id).is_some() {
+                // Under the lock, so that a cancel cannot return between the removal and the bump.
+                self.bump_decide_gen();
+            }
+        }
     }
 
     /// Create a real persisted `needs-input` run row (with user-scoped Busy check), open a
@@ -1846,9 +1861,6 @@ impl Service {
                 }
             };
 
-            if let Ok(mut c) = svc_w.cancels.lock() {
-                c.remove(&run_w);
-            }
             if let Ok(mut fams) = svc_w.tick_families.lock() {
                 fams.remove(&run_w);
             }
@@ -1858,7 +1870,7 @@ impl Service {
                 }
                 receipts.insert(aid_w, receipt);
             }
-            svc_w.bump_decide_gen();
+            svc_w.close_decide_approval_run(&run_w);
         };
         if let Some(src) = src_opt {
             crate::egress::spawn_for_source(src, Some(owner_for_ctx), fut);
@@ -2731,7 +2743,7 @@ impl Service {
         self.spawn_with(user, run, None);
     }
 
-    fn spawn_with(self: &Arc<Self>, user: String, run: String, lock: Option<std::fs::File>) {
+    fn spawn_with(self: &Arc<Self>, user: String, run: String, lock: Option<HeldLock>) {
         let run_lock = match lock {
             Some(file) => RunLock::Owned(file),
             None => RunLock::Acquire,
@@ -3991,7 +4003,7 @@ impl Service {
         }
     }
 
-    fn lock_file(&self, wait: Duration) -> Result<Option<std::fs::File>, Stop> {
+    fn lock_file(&self, wait: Duration) -> Result<Option<HeldLock>, Stop> {
         match &self.lock {
             None => Ok(None),
             Some(path) => open_lock(path, wait).map(Some),
@@ -5426,9 +5438,21 @@ enum TaskLoopOutcome {
     Finished(String),
 }
 
+/// A lock file of the runner, locked by this process, until this is dropped (also when its holder panics).
+#[derive(Debug)]
+struct HeldLock(std::fs::File);
+
+/// Unlocked by hand, then closed: a program that is being started has a copy of every open file until it runs,
+/// and closing ours alone would leave the lock taken for that long (noevia#4754).
+impl Drop for HeldLock {
+    fn drop(&mut self) {
+        let _ = rustix::fs::flock(&self.0, rustix::fs::FlockOperation::Unlock);
+    }
+}
+
 /// Takes the run lock (`flock`, exclusive, non-blocking), looking again for `wait` (blocking sleeps:
 /// only for a caller on a blocking thread, or `Duration::ZERO`).
-fn open_lock(path: &std::path::Path, wait: Duration) -> Result<std::fs::File, Stop> {
+fn open_lock(path: &std::path::Path, wait: Duration) -> Result<HeldLock, Stop> {
     let f = std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)
@@ -5438,7 +5462,7 @@ fn open_lock(path: &std::path::Path, wait: Duration) -> Result<std::fs::File, St
     let began = Instant::now();
     loop {
         match rustix::fs::flock(&f, rustix::fs::FlockOperation::NonBlockingLockExclusive) {
-            Ok(()) => return Ok(f),
+            Ok(()) => return Ok(HeldLock(f)),
             Err(_) if began.elapsed() < wait => std::thread::sleep(Duration::from_millis(25)),
             Err(_) => return Err(Stop::Failed("other-front")),
         }
@@ -14638,6 +14662,91 @@ mod task_tests {
             !svc.tick_families_contains(run_id2),
             "r3-LOW-1: approval waiter exit must remove run_id from tick_families"
         );
+    }
+
+    /// A service with a harness attached, for tests that open an Ask run without a flight.
+    fn ask_run_service(
+        dir: &std::path::Path,
+    ) -> (Arc<Service>, Arc<crate::brain_harness::BrainHarnessState>) {
+        let store = Arc::new(Store::open(dir).unwrap());
+        store
+            .update_admin(|a| {
+                a.enabled = true;
+                a.task_tools_enabled = true;
+                a.allowed_users = vec!["qa-member".to_owned()];
+            })
+            .unwrap();
+        let svc = Service::new(store, None, Timing::default(), Arc::new(|| 0), None);
+        let harness = Arc::new(crate::brain_harness::BrainHarnessState::new(false));
+        svc.set_tick_harness(Arc::clone(&harness));
+        (svc, harness)
+    }
+
+    /// Opens an Ask run of `qa-member`; its run id and approval id.
+    async fn open_ask_run(svc: &Arc<Service>) -> (String, String) {
+        svc.create_decide_approval_request(
+            "qa-member",
+            "tasks",
+            "wiki_garden",
+            "synth-model",
+            "tavily_search",
+            js_json::wtf16::parse(r#"{"query":"rust"}"#).unwrap(),
+            crate::approval_registry::Kind::Network,
+            None,
+            "Search rust docs.",
+            1_766_500_000_000,
+        )
+        .await
+        .unwrap()
+        .expect("the Ask run must open")
+    }
+
+    async fn wait_for_ask_receipt(svc: &Service, approval_id: &str) {
+        let mut done = false;
+        for _ in 0..50 {
+            if svc.decide_approval_receipt(approval_id).is_some() {
+                done = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(done, "the waiter must record its receipt");
+    }
+
+    #[tokio::test]
+    async fn cancelled_ask_run_does_not_move_the_decide_gen_after_the_cancel() {
+        let dir = tempfile::tempdir().unwrap();
+        let (svc, harness) = ask_run_service(dir.path());
+        let (run_id, approval_id) = open_ask_run(&svc).await;
+        // No `.await` up to the reading: on this one-thread runtime the waiter runs after it.
+        svc.cancel_decide_approval_run("qa-member", &run_id, "stale_decide_gen", 1_766_500_000_100);
+        let after_cancel = harness.current_decide_gen();
+        wait_for_ask_receipt(&svc, &approval_id).await;
+        assert_eq!(
+            harness.current_decide_gen(),
+            after_cancel,
+            "the waiter must not bump again after the cancel"
+        );
+        assert!(!svc.tick_families_contains(&run_id));
+    }
+
+    #[tokio::test]
+    async fn ask_run_ended_from_elsewhere_still_moves_the_decide_gen() {
+        let dir = tempfile::tempdir().unwrap();
+        let (svc, harness) = ask_run_service(dir.path());
+        let (run_id, approval_id) = open_ask_run(&svc).await;
+        // The cancel route: nothing but the waiter's closing bump moves the generation here.
+        let before = harness.current_decide_gen();
+        assert_eq!(
+            svc.cancel("qa-member", &run_id, "user").as_deref(),
+            Some("cancelled")
+        );
+        wait_for_ask_receipt(&svc, &approval_id).await;
+        assert!(
+            harness.current_decide_gen() > before,
+            "the waiter must bump when it closes the run itself"
+        );
+        assert!(!svc.tick_families_contains(&run_id));
     }
 
     #[tokio::test]

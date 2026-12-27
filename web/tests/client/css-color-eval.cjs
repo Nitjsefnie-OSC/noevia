@@ -33,18 +33,17 @@ function rulesOf(css) {
  * A Theme Studio palette passes `custom: true` (no preset block, the :root[data-custom] block instead, and [data-accent-fg="dark"] when `accentFgDark`)
  * and `inline`, the properties theme.ts sets on the root element (a null value is not set), which win over every stylesheet rule.
  */
-function rootVars({ mode, preset = 'burgundy', oled = false, rich = false, custom = false, accentFgDark = false, inline = {}, css = fs.readFileSync(TOKENS, 'utf8') }) {
+function rootVars({ mode, preset = 'burgundy', oled = false, custom = false, accentFgDark = false, inline = {}, css = fs.readFileSync(TOKENS, 'utf8') }) {
   const rules = rulesOf(css);
   const wanted = [
     [':root'],
     [`[data-theme="${mode}"]`],
-    ...(custom ? [] : [[`[data-theme="${mode}"][data-preset="${preset}"]`], [`[data-theme="${mode}"]:not([data-custom])`]]),
+    // Burgundy, the default, is the absence of a preset.
+    ...(custom ? [] : [[preset === 'burgundy' ? `[data-theme="${mode}"]:not([data-preset]):not([data-custom])` : `[data-theme="${mode}"][data-preset="${preset}"]`]]),
     // :root[data-custom] has the lower specificity of the two, so true black (below) wins where both set a property.
     ...(custom ? [[':root[data-custom]']] : []),
     ...(oled ? [[`:root[data-theme="${mode}"][data-oled]`]] : []),
-    // Richer colours come after true black, which keeps the page black by a rule of its own.
-    ...(rich ? [[`[data-theme="${mode}"][data-preset][data-rich="${preset}"]`]] : []),
-    ...(rich && oled ? [[':root[data-theme="dark"][data-oled][data-rich]']] : []),
+    ...(oled && custom ? [[`:root[data-theme="${mode}"][data-oled][data-custom]`]] : []),
     ...(custom && accentFgDark ? [[':root[data-custom][data-accent-fg="dark"]']] : []),
   ];
   const vars = {};
@@ -70,7 +69,9 @@ function fromOklab([L, a, b]) {
   const lin = [4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s, -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s, -0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s];
   return lin.map((v) => Math.min(255, Math.max(0, fromLinear(Math.min(1, Math.max(0, v))) * 255)));
 }
-const hex = (h) => { const x = h.replace('#', ''); const n = x.length === 3 ? [...x].map((c) => c + c).join('') : x.slice(0, 6); return { rgb: [0, 2, 4].map((i) => parseInt(n.slice(i, i + 2), 16)), alpha: x.length === 8 ? parseInt(x.slice(6, 8), 16) / 255 : 1 }; };
+const hex = (h) => {
+  if (!/^#(?:[0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i.test(h)) throw new Error(`not a colour: ${h}`); // half a colour once passed for a whole one, and a missing share for 50 %
+  const x = h.replace('#', ''); const n = x.length === 3 ? [...x].map((c) => c + c).join('') : x.slice(0, 6); return { rgb: [0, 2, 4].map((i) => parseInt(n.slice(i, i + 2), 16)), alpha: x.length === 8 ? parseInt(x.slice(6, 8), 16) / 255 : 1 }; };
 
 /** Splits "a, b, c" at the commas outside brackets. */
 function splitTop(s) {
@@ -121,4 +122,15 @@ const over = (top, back) => ({ rgb: top.rgb.map((c, i) => c * top.alpha + back.r
 const luminance = ({ rgb }) => { const [r, g, b] = rgb.map((c) => toLinear(Math.round(c) / 255)); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
 const contrastOf = (a, b) => { const [x, y] = [luminance(a), luminance(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
 
-module.exports = { rootVars, resolve, over, luminance, contrastOf, TOKENS };
+/** A colour as a list of filter functions makes it: `brightness(0.5)`, `contrast(0.5) brightness(1.5)`, `saturate(1.4)`. */
+function filtered(c, list) {
+  let rgb = c.rgb; const to = (v) => Math.min(255, Math.max(0, v));
+  for (const [, f, n] of list.matchAll(/(brightness|contrast|saturate)\(([\d.]+)\)/g)) {
+    const k = Number(n); const [r, g, b] = rgb;
+    if (f === 'brightness') rgb = rgb.map((v) => to(v * k)); else if (f === 'contrast') rgb = rgb.map((v) => to((v - 127.5) * k + 127.5));
+    else rgb = [(0.213 + 0.787 * k) * r + (0.715 - 0.715 * k) * g + (0.072 - 0.072 * k) * b, (0.213 - 0.213 * k) * r + (0.715 + 0.285 * k) * g + (0.072 - 0.072 * k) * b, (0.213 - 0.213 * k) * r + (0.715 - 0.715 * k) * g + (0.072 + 0.928 * k) * b].map(to);
+  }
+  return { rgb, alpha: 1 };
+}
+
+module.exports = { filtered, rootVars, resolve, over, luminance, contrastOf, TOKENS };

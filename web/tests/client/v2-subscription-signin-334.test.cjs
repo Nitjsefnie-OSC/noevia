@@ -150,11 +150,13 @@ function runner({ flag = true, list404 = false, rows = {}, busy = 0, retryAfter 
   return { st, handler, emit, drop: () => { for (const s of [...st.streams]) s.close(); } };
 }
 
-async function openPane(d) {
+async function openPane(d, chats = false) {
   (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache();
   const { TooltipProvider } = await d.ssr('/src/v2/components/ui/tooltip.tsx');
   const { AccountsAiPane } = await d.ssr('/src/v2/shell/AccountsAiPane.tsx');
-  await d.mount(d.React.createElement(TooltipProvider, null, d.React.createElement(AccountsAiPane)));
+  const { AiAvailabilityOverride } = await d.ssr('/src/v2/data/ai-availability.tsx');
+  const pane = d.React.createElement(TooltipProvider, null, d.React.createElement(AccountsAiPane));
+  await d.mount(chats ? d.React.createElement(AiAvailabilityOverride, { value: { available: true, settled: true } }, pane) : pane);
 }
 const has = (d, sel) => d.q(sel) !== null;
 /** Waits for a selector, then asserts it is there (so a missing feature fails on the assertion, not on a timeout). */
@@ -258,9 +260,10 @@ test('member: Sign in starts the login, links only the claude.ai address, sends 
     await d.click(d.q('[data-cli-close]'));
     await soon(d, () => !has(d, '[data-cli-sheet]'), 'sheet closes');
     assert.equal(d.q('[data-cli-email]')?.textContent, 's…@gmail.com');
-    // Signed in: plain words say chats with this account come next (no dead "Use" button).
-    assert.equal(d.q('[data-cli-use-next]')?.textContent,
-      "You're signed in. Chatting with your Claude account here is coming in the next update.");
+    // Signed in, but the server lists nothing for it: said as it is, no promise, no green dot, and a way to ask again.
+    await soon(d, () => d.q('[data-cli-row="claude"] [data-cli-gives="none"]')?.textContent === 'Signed in, no models in chats yet.', 'what it gives');
+    assert.equal(d.q('[data-cli-row="claude"] [data-status-dot]').getAttribute('data-status-dot'), 'warning');
+    assert.match(d.q('[data-cli-row="claude"] [data-cli-refresh]').textContent, /Try again/);
     assert.equal(d.qa('button').some((b) => /^Use\b/.test(b.textContent.trim())), false, 'no dead Use button');
   });
 });
@@ -271,11 +274,12 @@ test('signed in and listed in the model picker: points to a project before #4133
   r.st.listed = [{ id: 'claude-cli', kind: 'claude-cli', label: 'Claude (your subscription)' }];
   await withDom(server, { role: 'member', hash: '#/ai', handler: r.handler }, async (d) => {
     await openPane(d);
-    const line = (cli) => d.q(`[data-cli-row="${cli}"] [data-cli-use-next]`)?.textContent;
-    await soon(d, () => /Open a project/.test(line('claude') ?? ''), 'pre-#4133 Claude line points to the project route');
-    assert.equal(line('claude'),
-      "You're signed in. Open a project and pick Claude from the model button.");
-    assert.match(line('agy'), /coming in the next update\.$/, 'an account the picker does not offer keeps the old line');
+    const line = (cli) => d.q(`[data-cli-row="${cli}"] [data-cli-gives]`)?.textContent;
+    await soon(d, () => /in projects/.test(line('claude') ?? ''), 'pre-#4133 Claude is said to work in projects');
+    assert.equal(line('claude'), 'Its standard model: in projects');
+    await d.click(d.q('[data-cli-row="claude"] [data-cli-gives] button'));
+    assert.match(line('claude'), /Open a project and pick Claude from the model button\./);
+    assert.equal(line('agy'), 'Signed in, no models in chats yet.', 'an account the picker does not offer');
   });
 
   // #4133 active (server advertises chatSource): points to the model button in any chat (incl. Gemini agy -> gemini-cli)
@@ -285,12 +289,11 @@ test('signed in and listed in the model picker: points to a project before #4133
     { id: 'gemini-cli', kind: 'gemini-cli', label: 'Gemini (your subscription)', chatSource: 'cli:gemini-cli' },
   ];
   await withDom(server, { role: 'member', hash: '#/ai', handler: r2.handler }, async (d) => {
-    await openPane(d);
-    const line = (cli) => d.q(`[data-cli-row="${cli}"] [data-cli-use-next]`)?.textContent;
-    await soon(d, () => /model button in any chat/.test(line('claude') ?? ''), '#4133 Claude line points to the model button in any chat');
-    assert.equal(line('claude'),
-      "You're signed in. Pick Claude from the model button in any chat.");
-    await soon(d, () => /model button in any chat/.test(line('agy') ?? ''), '#4200 Gemini line resolves gemini-cli and points to any chat');
+    await openPane(d, true);
+    const line = (cli) => d.q(`[data-cli-row="${cli}"] [data-cli-gives]`)?.textContent;
+    await soon(d, () => line('claude') === 'Its standard model: in Chat', '#4133 Claude is said to work in chats');
+    await soon(d, () => line('agy') === 'Its standard model: in Chat', '#4200 the Gemini card reads the gemini-cli row');
+    await d.click(d.q('[data-cli-row="agy"] [data-cli-gives] button'));
     assert.match(line('agy'), /model button in any chat/);
   });
 });
@@ -300,7 +303,7 @@ test('not signed in: no "coming next" line, only Sign in', async () => {
   await withDom(server, { role: 'member', hash: '#/ai', handler: r.handler }, async (d) => {
     await openPane(d);
     await need(d, '[data-cli-row="claude"] [data-cli-signin]', 'Sign in');
-    assert.equal(has(d, '[data-cli-use-next]'), false);
+    assert.equal(has(d, '[data-cli-gives]'), false);
   });
 });
 

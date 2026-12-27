@@ -6,10 +6,15 @@
 // cannot be read exactly is BUSY, never "no jobs". Only an absent jobs directory counts as empty.
 //
 // Prints one line and exits:
-//   0  jobs_gate=idle accounts=<n>
-//   2  jobs_gate=busy active=<n>                 an active Coding job
+//   0  jobs_gate=idle accounts=<n> asleep=<m>    m tasks wait for a person's answer and nothing runs for them
+//   2  jobs_gate=busy active=<n> asleep=<m>      an active Coding job
 //   2  jobs_gate=busy reason=<why>               unknown job state (unreadable, symlink, corrupt, cap)
 //   3  jobs_gate=error reason=<why>              the gate itself cannot run (no strict job store)
+// A task is asleep when a restart leaves it as it is (#4711; rs server-projects task_journals.rs `rests()`):
+// its question is parked in its journal with no program behind it, or it is a finished change whose answer is
+// on file and whose end is still to be written. Without this, one question left open overnight blocked every
+// release. All else that has not ended is active: a question whose program still runs (a restart ends that
+// one), a `parked` this script does not know, and every question of a version that parks none.
 // Never prints account ids, paths or job contents. Never touches job state: it never creates,
 // recovers, prunes or cancels a job (it calls only list(); the strictness probe uses a temp dir).
 //
@@ -73,12 +78,36 @@ if (usersStat) {
   }
 }
 
+// `parked.kind` as code-harness writes it: executor.rs PARKED_ASLEEP, review_gate.rs PARKED_REVIEW.
+const PARKED = new Set(['asleep', 'review']);
+const parkedKind = (question) => {
+  const parked = question?.parked;
+  return typeof parked?.id === 'string' && parked.id && PARKED.has(parked.kind) ? parked.kind : null;
+};
+function sleeps(dir, job) {
+  if (job.status === 'waiting_approval') return parkedKind(job.pendingApproval) !== null;
+  if (job.status !== 'running') return false;
+  // Answered, not ended: the last two rows are the parked question and its answer, and nothing came after.
+  // The job store does not hand these out, so they are read here; list() has just read the same file whole.
+  try {
+    const rows = fs.readFileSync(path.join(dir, 'jobs', `${job.id}.jsonl`), 'utf8').split('\n').filter(Boolean).slice(-2).map((l) => JSON.parse(l));
+    const [asked, answered] = rows;
+    return rows.length === 2 && asked.type === 'approval.requested' && parkedKind(asked.data) === 'review'
+      && answered.type === 'approval.decided' && typeof answered.data?.decision === 'string'
+      && typeof asked.data.action === 'string' && answered.data.action === asked.data.action;
+  } catch { return false; }
+}
+
 let active = 0;
+let asleep = 0;
 for (const dir of dirs) {
   let jobs;
   try { jobs = createJobs({ dir }).list({ kind: 'code', strict: true }); }
   catch (e) { busy(e && e.code === 'JOBS_UNKNOWN' ? 'job-state-unknown' : 'job-read-failed'); }
-  active += jobs.filter((j) => !['completed', 'failed', 'cancelled', 'interrupted'].includes(j.status)).length;
+  for (const job of jobs) {
+    if (['completed', 'failed', 'cancelled', 'interrupted'].includes(job.status)) continue;
+    if (sleeps(dir, job)) asleep += 1; else active += 1;
+  }
 }
-if (active) out(`jobs_gate=busy active=${active}`, 2);
-out(`jobs_gate=idle accounts=${dirs.length - 1}`, 0);
+if (active) out(`jobs_gate=busy active=${active} asleep=${asleep}`, 2);
+out(`jobs_gate=idle accounts=${dirs.length - 1} asleep=${asleep}`, 0);

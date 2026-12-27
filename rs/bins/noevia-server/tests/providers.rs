@@ -20,6 +20,7 @@ use noevia_server::{
 use server_store::rusqlite::Connection;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::{Arc, Once};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -1120,6 +1121,16 @@ async fn a_client_that_leaves_mid_disconnect_still_gets_the_whole_disconnect() {
     assert_eq!(stored["projects"][0], j(r#"{"id":"p1"}"#));
 }
 
+/// How many descriptors of this process (the front runs in it) are open on `path`.
+fn open_files(path: &Path) -> usize {
+    let path = path.canonicalize().unwrap();
+    std::fs::read_dir("/proc/self/fd")
+        .unwrap()
+        .flatten()
+        .filter(|fd| std::fs::read_link(fd.path()).is_ok_and(|to| to == path))
+        .count()
+}
+
 #[tokio::test]
 async fn a_removal_waits_for_the_files_lock_and_survives_the_client_leaving() {
     let d = tempfile::tempdir().unwrap();
@@ -1135,22 +1146,37 @@ async fn a_removal_waits_for_the_files_lock_and_survives_the_client_leaving() {
     )
     .unwrap();
     // Another writer holds the file's lock (flock on providers.json.lock) while the tab closes.
+    let lock_file = private_path(&f, A).with_extension("json.lock");
     let lock = std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)
         .write(true)
-        .open(private_path(&f, A).with_extension("json.lock"))
+        .open(&lock_file)
         .unwrap();
     lock.lock().unwrap();
     let mut s = TcpStream::connect(f.addr).await.unwrap();
     s.write_all(request(f.addr, "DELETE", "/api/providers/mine", ADMIN, "").as_bytes())
         .await
         .unwrap();
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    // The tab closes once the removal waits for the lock (it has the lock's file open, beside this test's
+    // own): closed before the server had read the request, there would be no removal to survive.
+    let waiting = std::time::Instant::now();
+    while open_files(&lock_file) < 2 {
+        assert!(
+            waiting.elapsed() < Duration::from_secs(60),
+            "the removal never came to the lock"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
     drop(s);
     tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(
+        read_rows(&private_path(&f, A)).len(),
+        1,
+        "nothing is removed while another writer holds the lock"
+    );
     lock.unlock().unwrap();
-    for _ in 0..100 {
+    for _ in 0..600 {
         if read_rows(&private_path(&f, A)).is_empty() {
             break;
         }
@@ -1160,7 +1186,7 @@ async fn a_removal_waits_for_the_files_lock_and_survives_the_client_leaving() {
     // The projects' fallbacks go after the row (the last step), so wait for them too.
     let projects = f.dir.join("users").join(A).join("projects.json");
     let mut stored = j(&std::fs::read_to_string(&projects).unwrap());
-    for _ in 0..100 {
+    for _ in 0..600 {
         if stored["projects"][0] == j(r#"{"id":"p1"}"#) {
             break;
         }

@@ -5,6 +5,7 @@
 //! no compression, descriptors, comments or extra fields. Payload <=64MiB, <=20,000 entries.
 //! Additional fail-closed work bound: all entry names combined <=1MiB (individual <=u16::MAX).
 use chrono::{Datelike, Timelike, Utc};
+use std::io::{Seek, SeekFrom, Write};
 
 pub const MAX_PAYLOAD_BYTES: usize = 64 * 1024 * 1024;
 pub const MAX_ENTRIES: usize = 20_000;
@@ -17,6 +18,14 @@ pub enum Error {
     Limit,
     Timestamp,
     Allocation,
+    /// The temporary file could not be written or read (a full disk).
+    Io(std::io::ErrorKind),
+}
+
+impl From<std::io::Error> for Error {
+    fn from(e: std::io::Error) -> Self {
+        Error::Io(e.kind())
+    }
 }
 
 pub struct Entry<'a> {
@@ -146,98 +155,130 @@ fn dos(when_ms: i64) -> Result<(u16, u16), Error> {
     Ok((time, date))
 }
 
-/// [`zip_store`]'s bytes, built entry by entry as a list of chunks (#1824): an entry's payload
-/// parts are moved in, never copied or concatenated, so the export holds its payload once. The
-/// same limits apply, checked as each entry is added; the timestamp is checked (and written into
-/// the local headers) by [`ZipWriter::finish`], where `zip_store` checks it.
+/// All entry names of one [`ZipWriter`] together: they stay in memory until [`ZipWriter::finish`].
+pub const MAX_WRITER_NAME_BYTES: usize = 8 * 1024 * 1024;
+
+/// [`zip_store`]'s bytes written piece by piece to a file ([`Spool`]), so no entry and no payload is ever held in memory.
+/// An entry is begun, written and ended; [`undo`](Self::undo) takes the begun one back.
 pub struct ZipWriter {
-    chunks: Vec<Vec<u8>>,
-    /// Per entry: the index of its local-header chunk, and its central record.
-    entries: Vec<(usize, Record, String)>,
-    offset: usize,
-    payload: usize,
+    out: Spool,
+    time: u16,
+    date: u16,
+    done: Vec<(Record, String)>,
     names: usize,
+    offset: u64,
+    open: Option<Open>,
 }
 
-impl Default for ZipWriter {
-    fn default() -> Self {
-        Self::new()
+struct Open {
+    name: String,
+    crc: crc32fast::Hasher,
+    size: u64,
+}
+
+pub use disk::Spool;
+pub use tempfile::SpooledData;
+
+fn local_header(time: u16, date: u16, record: &Record, name: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(30 + name.len());
+    u32le(&mut out, 0x04034b50);
+    for n in [20, 0x0800, 0, time, date] {
+        u16le(&mut out, n);
     }
+    u32le(&mut out, record.crc);
+    u32le(&mut out, record.size);
+    u32le(&mut out, record.size);
+    u16le(&mut out, record.name_size);
+    u16le(&mut out, 0);
+    out.extend_from_slice(name.as_bytes());
+    out
 }
 
 impl ZipWriter {
-    pub fn new() -> Self {
-        ZipWriter {
-            chunks: Vec::new(),
-            entries: Vec::new(),
-            offset: 0,
-            payload: 0,
+    /// `out` is empty; `when_ms` is every entry's time.
+    pub fn new(out: Spool, when_ms: i64) -> Result<Self, Error> {
+        let (time, date) = dos(when_ms)?;
+        Ok(ZipWriter {
+            out,
+            time,
+            date,
+            done: Vec::new(),
             names: 0,
-        }
+            offset: 0,
+            open: None,
+        })
     }
 
-    /// One stored entry whose data is `parts` in order.
-    pub fn add(&mut self, name: String, parts: Vec<Vec<u8>>) -> Result<(), Error> {
-        let size = parts
-            .iter()
-            .try_fold(0usize, |n, p| n.checked_add(p.len()))
-            .ok_or(Error::Limit)?;
-        self.payload = add(self.payload, size)?;
-        self.names = add(self.names, name.len())?;
-        if self.entries.len() >= MAX_ENTRIES
-            || self.payload > MAX_PAYLOAD_BYTES
-            || self.names > MAX_NAME_BYTES
+    pub fn begin(&mut self, name: String) -> Result<(), Error> {
+        let names = add(self.names, name.len())?;
+        if self.open.is_some()
+            || self.done.len() >= MAX_ENTRIES
+            || names > MAX_WRITER_NAME_BYTES
             || name.len() > u16::MAX.into()
         {
             return Err(Error::Limit);
         }
-        let mut crc = crc32fast::Hasher::new();
-        for p in &parts {
-            crc.update(p);
-        }
-        let record = Record {
-            crc: crc.finalize(),
-            size: u32::try_from(size).map_err(|_| Error::Limit)?,
+        let empty = Record {
+            crc: 0,
+            size: 0,
             name_size: u16::try_from(name.len()).map_err(|_| Error::Limit)?,
-            offset: u32::try_from(self.offset).map_err(|_| Error::Limit)?,
+            offset: 0,
         };
-        let mut local = Vec::new();
-        local
-            .try_reserve_exact(30 + name.len())
-            .map_err(|_| Error::Allocation)?;
-        u32le(&mut local, 0x04034b50);
-        // Time and date (0 here) are written by finish().
-        for n in [20, 0x0800, 0, 0, 0] {
-            u16le(&mut local, n);
-        }
-        u32le(&mut local, record.crc);
-        u32le(&mut local, record.size);
-        u32le(&mut local, record.size);
-        u16le(&mut local, record.name_size);
-        u16le(&mut local, 0);
-        local.extend_from_slice(name.as_bytes());
-        self.offset = add(self.offset, add(local.len(), size)?)?;
-        u32::try_from(self.offset).map_err(|_| Error::Limit)?;
-        self.entries.push((self.chunks.len(), record, name));
-        self.chunks.push(local);
-        self.chunks
-            .extend(parts.into_iter().filter(|p| !p.is_empty()));
+        self.out
+            .write_all(&local_header(self.time, self.date, &empty, &name))?;
+        self.names = names;
+        self.open = Some(Open {
+            name,
+            crc: crc32fast::Hasher::new(),
+            size: 0,
+        });
         Ok(())
     }
 
-    /// The ZIP's chunks (concatenated: `zip_store`'s bytes) and its total length.
-    pub fn finish(mut self, when_ms: i64) -> Result<(Vec<Vec<u8>>, usize), Error> {
-        let (time, date) = dos(when_ms)?;
-        let count = u16::try_from(self.entries.len()).map_err(|_| Error::Limit)?;
+    pub fn write(&mut self, data: &[u8]) -> Result<(), Error> {
+        let open = self.open.as_mut().ok_or(Error::Limit)?;
+        self.out.write_all(data)?;
+        open.crc.update(data);
+        open.size = open.size.saturating_add(data.len() as u64);
+        Ok(())
+    }
+
+    pub fn end(&mut self) -> Result<(), Error> {
+        let open = self.open.take().ok_or(Error::Limit)?;
+        let record = Record {
+            crc: open.crc.finalize(),
+            size: u32::try_from(open.size).map_err(|_| Error::Limit)?,
+            name_size: u16::try_from(open.name.len()).map_err(|_| Error::Limit)?,
+            offset: u32::try_from(self.offset).map_err(|_| Error::Limit)?,
+        };
+        let header = local_header(self.time, self.date, &record, &open.name);
+        self.out.seek(SeekFrom::Start(self.offset))?;
+        self.out.write_all(&header)?;
+        self.offset = self
+            .offset
+            .saturating_add(header.len() as u64)
+            .saturating_add(open.size);
+        self.out.seek(SeekFrom::Start(self.offset))?;
+        self.done.push((record, open.name));
+        Ok(())
+    }
+
+    /// Takes the begun entry back, as if it had never been begun.
+    pub fn undo(&mut self) -> Result<(), Error> {
+        if let Some(open) = self.open.take() {
+            self.names = self.names.saturating_sub(open.name.len());
+            self.out.cut_to(self.offset)?;
+        }
+        Ok(())
+    }
+
+    /// The whole ZIP, at its start, and its length.
+    pub fn finish(mut self) -> Result<(Spool, u64), Error> {
+        let count = u16::try_from(self.done.len()).map_err(|_| Error::Limit)?;
         let mut central = Vec::new();
-        for (at, record, name) in &self.entries {
-            if let Some(local) = self.chunks.get_mut(*at) {
-                if let Some(slot) = local.get_mut(10..14) {
-                    slot.copy_from_slice(&[time.to_le_bytes(), date.to_le_bytes()].concat());
-                }
-            }
+        for (record, name) in &self.done {
             u32le(&mut central, 0x02014b50);
-            for n in [20, 20, 0x0800, 0, time, date] {
+            for n in [20, 20, 0x0800, 0, self.time, self.date] {
                 u16le(&mut central, n);
             }
             u32le(&mut central, record.crc);
@@ -259,9 +300,10 @@ impl ZipWriter {
         u32le(&mut central, central_size);
         u32le(&mut central, local_size);
         u16le(&mut central, 0);
-        let total = add(self.offset, central.len())?;
-        self.chunks.push(central);
-        Ok((self.chunks, total))
+        self.out.write_all(&central)?;
+        self.out.seek(SeekFrom::Start(0))?;
+        let total = self.offset.saturating_add(central.len() as u64);
+        Ok((self.out, total))
     }
 }
 
@@ -275,6 +317,8 @@ mod tests {
 
 /// Bounded native conversation Markdown policy (#1317); no HTTP ownership.
 pub mod assemble;
+/// The room an export may take on the server's drive (sbstndalton/noevia#4507).
+pub mod disk;
 /// `new Date(x).toISOString()` as Node computes it (the single-chat download's date line).
 pub mod js_date;
 pub mod markdown;

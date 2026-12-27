@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // Playwright verification + screenshots for web#326 (tool cards show a plain label, never the raw tool id or the vendor behind it)
 // at 1280x800 and 390x844 (touch), light and dark. The stub answers "web307" like a prefetched web search (qa/v2-stub-server.cjs
-// `web307`): three tool cards, for tavily_search, wikipedia_search and diary_read_month. Each card reads "Web search", "Wikipedia
-// search" and "Read diary month"; no visible text on the page says "tavily", folded or opened; each card keeps its raw id in a title
+// `web307`): three tool cards, for tavily_search, wikipedia_search and nc_notes_get_note. Each step, once opened, reads "Web search", "Wikipedia
+// search" and "Read a note"; no visible text on the page says "tavily", folded or opened; each card keeps its raw id in a title
 // attribute; the label fits its card and the page does not scroll sideways. After a reload the same holds.
 // Every wait is on an element that only appears after the change it checks. A fresh stub per viewport.
 //   npm run build && QA_SHOTS=<dir> node qa/v2-tool-names-326.cjs
@@ -10,10 +10,11 @@
 const path = require('node:path');
 const fs = require('node:fs');
 const { spawn } = require('node:child_process');
+const { takePort } = require('./ports.cjs');
 
 const ROOT = path.join(__dirname, '..');
 const DIST = path.resolve(process.env.QA_DIST || path.join(ROOT, 'dist'));
-const PORT = Number(process.env.QA_PORT || 31838);
+const PORT = takePort();
 const SHOTS = process.env.QA_SHOTS || process.env.QA_SCREENSHOTS || '';
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const BASE = `http://127.0.0.1:${PORT}`;
@@ -51,8 +52,8 @@ async function signIn(p, username) {
 }
 
 const ANSWER = 'Node.js 26 is the current LTS line.';
-const CARDS = 'ul[aria-label="Tools used"]';
-const EXPECTED = [['tavily_search', 'Web search'], ['wikipedia_search', 'Wikipedia search'], ['diary_read_month', 'Read diary month']];
+const CARDS = '[data-steps-list]';
+const EXPECTED = [['tavily_search', 'Web search'], ['wikipedia_search', 'Wikipedia search'], ['nc_notes_get_note', 'Read a note']];
 
 // Chat mode, then send and wait for the message to show as sent: a fresh phone page can swallow the first tap while it settles (as in
 // qa/v2-web-source-links-307.cjs).
@@ -74,9 +75,9 @@ async function send(p, tap, text) {
   await p.locator('button[aria-label="Send"]').waitFor({ state: 'visible', timeout: 15000 });
 }
 
-/** The cards of the last reply: each label's text, its title, and whether the label fits inside its card. */
-const cardFacts = (p) => p.locator(CARDS).last().evaluate((ul) => [...ul.children].map((li) => {
-  const label = li.querySelector('button span[title]');
+/** The tool steps of the last reply, each opened: the tool's name in words, its title, and whether it fits inside its row. */
+const cardFacts = (p) => p.locator(CARDS).last().evaluate((ol) => [...ol.querySelectorAll('li[data-step-call]')].map((li) => {
+  const label = li.querySelector('[data-step-inside] p[title]');
   const card = li.getBoundingClientRect();
   const r = label ? label.getBoundingClientRect() : { left: 0, right: 0 };
   return { text: label ? label.textContent : '', title: label ? label.getAttribute('title') : null, inside: r.left >= card.left - 1 && r.right <= card.right + 1 };
@@ -84,7 +85,11 @@ const cardFacts = (p) => p.locator(CARDS).last().evaluate((ul) => [...ul.childre
 
 async function checkCards(p, tag, tap, when) {
   const list = p.locator(CARDS).last();
-  await list.locator('button', { hasText: 'Web search' }).first().waitFor({ state: 'visible', timeout: 15000 });
+  const toggle = p.locator('[data-live-steps="over"] [data-steps-toggle]').last();
+  await toggle.waitFor({ state: 'visible', timeout: 15000 });
+  check(!/tavily|_/.test(await toggle.getAttribute('aria-label')), `${tag} ${when}: the folded line holds no raw tool id`);
+  if ((await toggle.getAttribute('aria-expanded')) !== 'true') { await tap(toggle); await p.waitForTimeout(600); }
+  for (const [id] of EXPECTED) await tap(list.locator(`li[data-step-call="${id}"] button`).first());
   const facts = await cardFacts(p);
   check(JSON.stringify(facts.map((f) => f.text)) === JSON.stringify(EXPECTED.map((e) => e[1])), `${tag} ${when}: the cards read ${facts.map((f) => `"${f.text}"`).join(', ')}`);
   check(JSON.stringify(facts.map((f) => f.title)) === JSON.stringify(EXPECTED.map((e) => e[0])), `${tag} ${when}: each card keeps its raw id as a title (${facts.map((f) => f.title).join(', ')})`);
@@ -94,9 +99,6 @@ async function checkCards(p, tag, tap, when) {
   check(!/\b(tavily|wikipedia|diary)_[a-z_]+/.test(folded), `${tag} ${when}: no snake_case tool id is visible`);
   await list.scrollIntoViewIfNeeded();
   await shot(p, `web326-cards-${when}-${tag}`);
-  const search = list.locator('button', { hasText: 'Web search' }).first();
-  if ((await search.getAttribute('aria-expanded')) !== 'true') await tap(search);
-  await search.locator('xpath=ancestor::li[1]').locator('pre').first().waitFor({ state: 'visible', timeout: 10000 });
   const opened = await p.evaluate(() => document.body.innerText);
   check(!/tavily/i.test(opened), `${tag} ${when}: no visible text says "tavily" with the search card open`);
   check(await p.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1), `${tag} ${when}: the page does not scroll sideways`);

@@ -1,5 +1,5 @@
 import { useMemo, useState, type ReactNode } from 'react';
-import { ChevronRight, Pause, Play, RotateCw, TriangleAlert, Users, Workflow, X } from 'lucide-react';
+import { ChevronRight, Pause, Play, RotateCw, TriangleAlert, Users, X } from 'lucide-react';
 import { NoeviaMark } from '../components/NoeviaMark';
 import { AgentApprovalArgs, ApprovalOutcome, splitApprovalDetail } from '../components/AgentApprovalArgs';
 import { showDirectionControls } from '../../shared/visible-controls';
@@ -18,9 +18,11 @@ import { buttonVariants } from '../components/ui/button';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../components/ui/collapsible';
 import { go } from '../shell/routes';
 import { useAgentStop } from '../shell/AgentStop';
+import { plainLines } from '../lib/plain-lines';
 import { useIsMobile } from '../lib/use-mobile';
 import { cn } from '../lib/utils';
 import { plainError } from '../lib/errors';
+import { actionName, engineWords, waitsForEngine } from '../lib/task-model';
 import { useActiveTasks } from '../data/active-tasks';
 import { shortAge } from '../data/workspace';
 import { cancelTask } from '../../shared/code/api';
@@ -77,11 +79,9 @@ export interface AgentHomeProps {
   summary: AgentsSummary | null;
   onTask: (id: string) => void;
   renderDiff: (diff: AgentHomeDiff) => ReactNode;
-  renderCodeApproval: (task: { id: string; projectId: string }, onDone: () => void) => ReactNode;
+  renderCodeApproval: (task: { id: string; projectId: string; updatedAt: number }, onDone: () => void) => ReactNode;
   /** Personas (the Assistants page) is offered to this account. */
   personasAvailable?: boolean;
-  /** The n8n workspace is switched on for this account, so Workflows has something behind it. */
-  workflowsAvailable?: boolean;
 }
 
 const STATE_KEY = {
@@ -132,7 +132,7 @@ function ApprovalHomeRow({
 
   const parsed = splitApprovalDetail(item.detail, item.arguments);
   return (
-    <ApprovalCard as="li" data-agent-row="" data-agent-approval={item.id} open={state === 'open'}
+    <ApprovalCard as="li" data-agent-row="" data-agent-approval={item.id} asks={item.approval?.id ?? item.id} open={state === 'open'}
       title={<h3 data-agent-row-title="">{showDirectionControls(item.title)}</h3>}
       actions={state === 'open' ? (
         <>
@@ -180,7 +180,6 @@ export function AgentHome({
   renderDiff,
   renderCodeApproval,
   personasAvailable = false,
-  workflowsAvailable = false,
 }: AgentHomeProps) {
   const t = useT();
   const isMobile = useIsMobile();
@@ -511,9 +510,8 @@ export function AgentHome({
                     <h3 data-agent-row-title="" className="t">{task.title || t('agents.code.untitled')}</h3>
                     <p data-agent-row-meta="" className="m">
                       {liveCodeStatus(task.status)}
-                      {task.approvalAction ? ` · ${task.approvalAction}` : ''}
+                      {task.approvalAction ? ` · ${actionName(task.approvalAction)}` : ''}
                       {` · ${task.projectName}`}
-                      {task.stage ? ` · ${task.stage}` : ''}
                       {` · ${shortAge(task.updatedAt)}`}
                     </p>
                     {expanded && (
@@ -585,7 +583,7 @@ export function AgentHome({
               const meta = queuedWhy
                 ? `${t('agents.state.queued')} · ${queuedWhy}`
                 : feedMatch?.body
-                  ? feedMatch.body
+                  ? plainLines(feedMatch.body).join(' ')
                   : t(STATE_KEY[run.state]);
               return (
                 <li key={run.id} data-agent-row="" className="run-row">
@@ -627,7 +625,7 @@ export function AgentHome({
                   <div data-agent-row-main="">
                     <h3 data-agent-row-title="" className="t">{task.title || t('agents.code.untitled')}</h3>
                     <p data-agent-row-meta="" className="m">
-                      {`${liveCodeStatus(task.status)} · ${task.projectName}${task.stage ? ` · ${task.stage}` : ''}`}
+                      {`${waitsForEngine(task) ? engineWords() : liveCodeStatus(task.status)} · ${task.projectName}`}
                     </p>
                   </div>
                   {isRunning ? (
@@ -668,7 +666,7 @@ export function AgentHome({
                 : t(STATE_KEY[run.state]);
               const detailText = feedMatch?.kind === 'approval' && feedMatch.action
                 ? feedMatch.action
-                : feedMatch?.body || feedMatch?.points?.[0] || '';
+                : plainLines(feedMatch?.body || feedMatch?.points?.[0] || '').join(' ');
               return (
                 <li key={run.id} data-agent-row="" className="run-row">
                   <Lead tone={dotTone ?? ''} />
@@ -709,7 +707,7 @@ export function AgentHome({
             {standaloneEarlierFeed.map((item) => {
               const summaryText = item.kind === 'approval' && item.approval
                 ? `${approvalOutcome(item.approval.state)}${item.action ? ` · ${item.action}` : ''}`
-                : item.body || item.points?.[0] || '';
+                : plainLines(item.body || item.points?.[0] || '').join(' ');
               return (
                 <li key={item.id} data-agent-row="" className="run-row">
                   <Lead tone={item.kind === 'alert' ? 'needs' : ''} />
@@ -791,26 +789,15 @@ export function AgentHome({
         </Collapsible>
       )}
 
-      {(personasAvailable || workflowsAvailable) && (
+      {personasAvailable && (
         <section data-agent-cards="" aria-label={t('agents.home.navAria')} className="mt-6 grid gap-3 sm:grid-cols-2">
-          {personasAvailable && (
-            <button type="button" data-agent-card="personas" onClick={() => go('assistants')} className="flex items-start gap-3 rounded-lg bg-surface p-3 text-left hover:bg-hover">
-              <Users className="mt-0.5 size-4 shrink-0 text-fg-muted" strokeWidth={1.75} aria-hidden />
-              <span className="min-w-0">
-                <span className="block text-sm font-medium">{surfaceLabel(t, 'assistants')}</span>
-                <span className="block text-xs text-fg-subtle">{t('agents.home.personasBody')}</span>
-              </span>
-            </button>
-          )}
-          {workflowsAvailable && (
-            <button type="button" data-agent-card="workflows" onClick={() => go('agents', 'workflows')} className="flex items-start gap-3 rounded-lg bg-surface p-3 text-left hover:bg-hover">
-              <Workflow className="mt-0.5 size-4 shrink-0 text-fg-muted" strokeWidth={1.75} aria-hidden />
-              <span className="min-w-0">
-                <span className="block text-sm font-medium">{t('agents.workflows.title')}</span>
-                <span className="block text-xs text-fg-subtle">{t('agents.home.workflowsBody')}</span>
-              </span>
-            </button>
-          )}
+          <button type="button" data-agent-card="personas" onClick={() => go('assistants')} className="flex items-start gap-3 rounded-lg bg-surface p-3 text-left hover:bg-hover">
+            <Users className="mt-0.5 size-4 shrink-0 text-fg-muted" strokeWidth={1.75} aria-hidden />
+            <span className="min-w-0">
+              <span className="block text-sm font-medium">{surfaceLabel(t, 'assistants')}</span>
+              <span className="block text-xs text-fg-subtle">{t('agents.home.personasBody')}</span>
+            </span>
+          </button>
         </section>
       )}
 

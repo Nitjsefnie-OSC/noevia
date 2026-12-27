@@ -6,7 +6,7 @@ import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
   AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from '../components/ui/alert-dialog';
-import { fetchWorkspace, saveProjectConfig } from '../../shared/api';
+import { fetchWorkspace, saveMemories } from '../../shared/api';
 import { editOutcome, isCommitKey } from '../../shared/memory-edit';
 import { fetchAccountMemory, saveAccountMemory, type AccountMemory } from '../data/account-data';
 import { plainError } from '../lib/errors';
@@ -110,15 +110,18 @@ export function MemoryPane() {
   const withProjects = (projects ?? []).filter((p) => p.memories.length);
   const confirmProject = confirm && (confirm.kind === 'project-forget' || confirm.kind === 'project-clear') ? (projects ?? []).find((p) => p.id === confirm.projectId) : undefined;
 
-  /** A change to one project's lines: saved through the project's own settings, the list shown afterwards is what was sent, and the shared workspace is told. */
+  /** A change to one project's lines: saved through the project's own settings, the list shown afterwards is what the server kept, and the shared workspace is told. */
   const writeProject = async (project: ProjectMemory, memories: string[], done: string): Promise<boolean> => {
     if (busyNow.current) return false;
     busyNow.current = true;
     setBusy(true);
     setMessage(null);
     try {
-      await saveProjectConfig(project.id, { memories });
-      setProjects((list) => list?.map((p) => (p.id === project.id ? { ...p, memories } : p)) ?? null);
+      const answer = await saveMemories(project.id, memories, project.memories);
+      const there = answer.saved ? answer.kept : answer.now;
+      setProjects((list) => list?.map((p) => (p.id === project.id ? { ...p, memories: there } : p)) ?? null);
+      // Changed on another device meanwhile: the list is the current one now, and he decides again.
+      if (!answer.saved) { setMessage({ ok: false, text: t('account.memory.changedElsewhere') }); return false; }
       window.dispatchEvent(new Event('noevia:workspace-changed'));
       setMessage({ ok: true, text: done });
       return true;

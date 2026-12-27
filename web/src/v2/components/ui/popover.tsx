@@ -15,7 +15,7 @@ function PopoverContent({ className, align = 'center', sideOffset = 6, collision
         align={align}
         sideOffset={sideOffset}
         collisionPadding={collisionPadding}
-        className={cn('nv-popover z-overlay max-h-(--radix-popover-content-available-height) w-72 overflow-y-auto rounded-lg bg-popover p-2 text-popover-foreground shadow-overlay outline-none', className)}
+        className={cn('nv-float nv-popover z-overlay max-h-(--radix-popover-content-available-height) w-72 overflow-y-auto rounded-lg bg-popover p-2 text-popover-foreground shadow-overlay outline-none', className)}
         {...props}
       />
     </PopoverPrimitive.Portal>

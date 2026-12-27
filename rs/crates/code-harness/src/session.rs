@@ -18,6 +18,7 @@
 //! and UTF-8 bytes exactly as Node does (a surrogate pair split across two message chunks is
 //! joined, a lone surrogate written as U+FFFD).
 
+use crate::changes::changes_of;
 use crate::files;
 use crate::tool_schemas::{reject_outcome, ExecutorGuard, GuardHooks, GuardOptions};
 use crate::{meta, Thrown};
@@ -130,6 +131,11 @@ pub trait Host: Send + Sync {
     /// `askApproval(request, { signal })`: a person's answer (`approve`, `approve_all`, `deny`,
     /// `timeout`); `aborted` once `ended` ends.
     fn ask_approval(&self, request: &JValue, ended: &Arc<Ended>) -> String;
+    /// [`Host::ask_approval`] for a task that can be put to sleep: `Err(card id)` when nobody
+    /// answered for so long that the program is not to be held any longer. The question still waits.
+    fn ask_or_sleep(&self, request: &JValue, ended: &Arc<Ended>) -> Result<String, String> {
+        Ok(self.ask_approval(request, ended))
+    }
     /// `workspaces.contains(taskId, path)`: `None` when the task holds no workspace.
     fn contains(&self, path: &JValue) -> Option<bool>;
     /// `workspaces.get(taskId)?.path`.
@@ -251,6 +257,59 @@ struct State {
     /// The first call the harness ran in a category the person set to Never without asking: the
     /// category and what the person is told. The task is stopped for it.
     policy_stop: Option<(&'static str, String)>,
+    /// The one action a person allowed while the task slept (see [`exactly`]), until it is asked again.
+    allowed_once: Option<JValue>,
+    /// The question the task was put to sleep with.
+    asleep: Option<Asleep>,
+}
+
+/// A question the program no longer waits for.
+#[derive(Debug, Clone)]
+pub struct Asleep {
+    /// The card's id.
+    pub id: String,
+    pub request: JValue,
+    /// What the person allowed for the whole task so far.
+    pub standing: Vec<String>,
+    /// Whether "Allow for this task" may stand for this action.
+    pub can_stand: bool,
+    /// What the task did so far, for [`Session::carry`].
+    pub so_far: JValue,
+}
+
+/// What must be the same for an action to be the one that was allowed: everything the person was
+/// shown of it. The title too: for a call without a command it alone says which tool it is.
+pub fn exactly(request: &JValue) -> JValue {
+    let same = [
+        "action",
+        "title",
+        "kind",
+        "command",
+        "paths",
+        "arguments",
+        "diff",
+        "changes",
+        "changesTotal",
+    ];
+    JValue::obj(same.map(|k| (k, ordered(request.get(k)))))
+}
+
+/// The same value whatever order its keys were written in: one side comes back from the journal.
+fn ordered(v: &JValue) -> JValue {
+    match v {
+        JValue::Arr(items) => JValue::Arr(items.iter().map(ordered).collect()),
+        JValue::Obj(items) => {
+            let mut out: Vec<(String, JValue)> = items
+                .iter()
+                .filter(|(_, x)| *x != JValue::Undefined)
+                .map(|(k, x)| (k.clone(), ordered(x)))
+                .collect();
+            out.sort_by(|a, b| a.0.cmp(&b.0));
+            JValue::Obj(out)
+        }
+        JValue::Undefined => JValue::Null,
+        other => other.clone(),
+    }
 }
 
 /// One task's session.
@@ -421,6 +480,8 @@ impl Session {
                 unnamed: 0,
                 refused: Vec::new(),
                 policy_stop: None,
+                allowed_once: None,
+                asleep: None,
             }),
         }
     }
@@ -438,6 +499,62 @@ impl Session {
 
     pub fn ended(&self) -> &Arc<Ended> {
         &self.ended
+    }
+
+    /// What a person allowed before this session: kinds of action for the whole task, and one exact
+    /// action once. Every check that comes before a question still comes before these.
+    pub fn grant(&self, standing: &[String], once: Option<JValue>) {
+        let mut st = self.lock();
+        for action in standing.iter().filter(|a| can_stand(a)) {
+            st.blanket.insert(action.clone(), "allow");
+        }
+        st.allowed_once = once;
+    }
+
+    /// Counts on from what the task did before it slept, so that its result and its review speak of all
+    /// of it.
+    pub fn carry(&self, so_far: &JValue) {
+        let count = |k: &str| match so_far.get(k).as_num() {
+            Some(n) if n >= 0.0 => n as u64,
+            _ => 0,
+        };
+        let mut st = self.lock();
+        st.counts.tools += count("tools");
+        st.counts.approvals += count("approvals");
+        st.counts.allowed += count("allowed");
+        st.counts.refused += count("refused");
+        st.counts.denied += count("denied");
+        if let JValue::Arr(exits) = so_far.get("exits") {
+            st.exits = exits.iter().take(MAX_EXITS).cloned().collect();
+        }
+    }
+
+    /// The question the task was put to sleep with, if it was.
+    pub fn asleep(&self) -> Option<Asleep> {
+        self.lock().asleep.clone()
+    }
+
+    /// Stops the program and keeps its question. Another question asked beside it is refused; the
+    /// program asks it again when the task goes on.
+    fn sleep(&self, asleep: Asleep) {
+        {
+            let mut st = self.lock();
+            if st.asleep.is_some() {
+                return;
+            }
+            st.asleep = Some(asleep);
+        }
+        self.record(vec![("event", s("code.asleep"))]);
+        self.ended.end();
+        // On its own thread: stopping the program may wait for the thread that asks here.
+        let host = self.host.clone();
+        if std::thread::Builder::new()
+            .name("code-harness sleep".into())
+            .spawn(move || host.halt())
+            .is_err()
+        {
+            self.host.halt();
+        }
     }
 
     /// Whether the guard stopped the task, and the error the task then ends with.
@@ -668,6 +785,7 @@ impl Session {
                 data: None,
             });
         }
+        let (changes, changes_total) = changes_of(&tool_call);
         let request = JValue::obj([
             ("taskId", s(&self.task.task_id)),
             ("action", action.clone()),
@@ -681,12 +799,46 @@ impl Session {
                 nullish_or(tool_call.get("rawInput"), JValue::Null),
             ),
             ("diff", diff_of(&tool_call)),
+            ("changes", changes),
+            ("changesTotal", changes_total),
         ]);
+        {
+            // Allowed while the task slept: this action, once, and only if it is the very same.
+            let mut st = self.lock();
+            if st.allowed_once.as_ref() == Some(&exactly(&request)) {
+                st.allowed_once = None;
+                st.counts.allowed += 1;
+                return Ok(actions::pick_option(&options, "allow_once"));
+            }
+        }
         self.event("approval.requested", request.clone())?;
         let answer = if self.ended.is_ended() {
             "aborted".to_string()
         } else {
-            self.host.ask_approval(&request, &self.ended)
+            match self.host.ask_or_sleep(&request, &self.ended) {
+                Ok(answer) => answer,
+                Err(id) => {
+                    let mut so_far = self.summary();
+                    let st = self.lock();
+                    let standing = st.blanket.keys().cloned().collect();
+                    if let JValue::Obj(items) = &mut so_far {
+                        items.push(("exits".into(), JValue::Arr(st.exits.clone())));
+                    }
+                    drop(st);
+                    let can_stand = can_stand(&action_key) && !no_standing;
+                    self.sleep(Asleep {
+                        id,
+                        request,
+                        standing,
+                        can_stand,
+                        so_far,
+                    });
+                    return Self::reject(
+                        &options,
+                        &s("The task waits for the person\u{2019}s answer, so the action was not run."),
+                    );
+                }
+            }
         };
         self.event(
             "approval.decided",
@@ -1001,8 +1153,14 @@ impl Session {
                 if let Some(hit) = self.never_hit(&st, update) {
                     return self.stopped(st, hit);
                 }
+                let mut size = None;
                 if done {
                     if let Some(key) = key_of(id) {
+                        // The diff may have come with the call or with an update before its end.
+                        let call = st.calls.iter().find(|(k, _)| *k == key).map(|(_, c)| c);
+                        size = (status == Some("completed"))
+                            .then(|| crate::diff_size::of_call(update, call))
+                            .flatten();
                         st.calls.retain(|(k, _)| *k != key);
                     }
                 } else {
@@ -1022,15 +1180,19 @@ impl Session {
                         ]));
                     }
                     drop(st);
-                    self.event(
-                        "tool.completed",
-                        JValue::obj([
-                            ("id", id.clone()),
-                            ("failed", JValue::Bool(status == Some("failed"))),
-                            ("exitCode", exit),
-                            ("content", summarize_content(update.get("content"))),
-                        ]),
-                    )?;
+                    let mut data = vec![
+                        ("id", id.clone()),
+                        ("failed", JValue::Bool(status == Some("failed"))),
+                        ("exitCode", exit),
+                        ("content", summarize_content(update.get("content"))),
+                    ];
+                    if let Some(size) = size {
+                        data.push(("files", JValue::Num(size.files as f64)));
+                        if let Some(lines) = size.lines {
+                            data.push(("lines", JValue::Num(lines as f64)));
+                        }
+                    }
+                    self.event("tool.completed", JValue::obj(data))?;
                 }
             }
             Some("plan") => {
@@ -1735,6 +1897,8 @@ fn can_stand(action: &str) -> bool {
     action != "delete" && action != "git_push"
 }
 
+/// The first change only, its texts cut without a word: what older pages and journals read.
+/// [`changes_of`] has all of them.
 fn diff_of(tool_call: &JValue) -> JValue {
     let JValue::Arr(blocks) = tool_call.get("content") else {
         return JValue::Null;

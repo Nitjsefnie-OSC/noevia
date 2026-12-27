@@ -11,7 +11,7 @@ let server;
 test.before(async () => { server = await startServer(); });
 test.after(async () => { await server.close(); });
 
-const CARDS = 'ul[aria-label="Tools used"]';
+const STEP = 'li[data-step-call="tavily_search"]';
 const PROJECT = { id: 'p1', name: 'Space', goal: '', instructions: '', memories: [], files: [], chats: [{ id: 'c1', title: 'Rovers', updatedAt: 1, createdAt: 1 }], createdAt: 1, updatedAt: 1 };
 const sse = (...evs) => new Response(evs.map((e) => `data: ${JSON.stringify(e)}\n\n`).join(''), { status: 200, headers: { 'content-type': 'text/event-stream' } });
 const REPLY = 'QA reply about the rovers.';
@@ -52,7 +52,7 @@ async function ask(d) {
   await d.waitFor(() => d.text().includes(REPLY) && d.q('button[aria-label="Send"]'), { what: 'the finished reply' });
   await d.settle(200);
 }
-const header = async (d) => (await d.waitFor(() => d.q(`${CARDS} button`), { what: 'the tool card' })).textContent;
+const header = async (d) => (await d.waitFor(() => d.q(`${STEP} button`), { what: 'the step' })).textContent;
 
 async function liveThenReload(result) {
   const store = {};
@@ -73,22 +73,22 @@ async function liveThenReload(result) {
 
 test('web#343: a web call refused because web search is off reads "Not run (web search is off)", live and after a reload', async () => {
   const { live, reloaded, saved } = await liveThenReload(REFUSED);
-  assert.equal(live, 'Web searchNot run (web search is off)', 'the live card header');
+  assert.equal(live, 'Searching: Mars roversNot run (web search is off)', 'the live step');
   assert.doesNotMatch(live, /Done/);
   assert.equal(saved.notRunReason, 'webOff', 'the saved call keeps why it was not run');
   assert.equal(saved.public, undefined, 'a refused call is never a public read');
   assert.equal(reloaded, live, 'the reloaded card reads the same');
 });
 
-test('web#343: a normal web search still reads "Done", live and after a reload', async () => {
+test('web#343: a normal web search says nothing about not running, live and after a reload', async () => {
   const { live, reloaded, saved } = await liveThenReload(SEARCHED);
-  assert.equal(live, 'Web searchDone');
+  assert.equal(live, 'Searching: Mars rovers');
   assert.equal(saved.notRunReason, undefined);
-  assert.equal(reloaded, 'Web searchDone');
+  assert.equal(reloaded, 'Searching: Mars rovers');
 });
 
 test('web#343: a refusal for another reason keeps its own wording, and the tool text alone never changes the state', async () => {
   const other = await liveThenReload({ notRun: true, text: 'ERROR: web search is off for this turn, so this call was not run.' });
-  assert.equal(other.live, 'Web searchStopped', 'not-run without the webOff reason stays "Stopped"');
+  assert.equal(other.live, 'Searching: Mars roversStopped', 'not-run without the webOff reason stays "Stopped"');
   assert.equal(other.saved.notRunReason, undefined);
 });

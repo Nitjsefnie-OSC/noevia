@@ -114,7 +114,7 @@ test('rail, mobile tabs and route use the same visibility rules, and a hidden de
   const shell = read('shell', 'AppShell.tsx');
   assert.match(shell, /resolveSurface\(urlSurface, facts\)/);
   assert.match(read('shell', 'CommandPalette.tsx'), /filter\(\(id\) => surfaceVisible\(id, facts\)\)/, 'the search palette offers only the places this person can open');
-  assert.match(shell, /PHONE_TABS\.filter\(\(m\) => surfaceVisible\(m\.surface, facts\)\)/);
+  assert.match(shell, /PHONE_TABS\.find\(\(m\) => m\.mode === mode\)!\)\.filter\(\(m\) => surfaceVisible\(m\.surface, facts\) \|\| \(keepsPlace && m\.mode === AGENT_MODE\)\)/);
   assert.match(shell, /window\.location\.replace\('#\/chat'\)/);
 });
 
@@ -151,7 +151,7 @@ test('composer: no + menu and no placeholder items, with the switch on or off; t
 
 test('Settings: Reduce motion is a working switch (stored with the appearance, applied as data-motion), and Layout hides the agent pieces when OFF', () => {
   const dialog = read('shell', 'SettingsPage.tsx');
-  assert.match(dialog, /<Switch aria-label=\{t\('settings\.motion\.title'\)\} checked=\{appearance\.reduceMotion\} onCheckedChange=\{\(v\) => set\('reduceMotion', v\)\}/);
+  assert.match(read('shell', 'MorePanes.tsx'), /<Switch aria-label=\{t\('settings\.motion\.title'\)\} checked=\{appearance\.reduceMotion\} onCheckedChange=\{\(v\) => setAppearance\(\{ \.\.\.appearance, reduceMotion: v \}\)\}/, 'in General');
   assert.match(read('shell', 'theme.ts'), /if \(appearance\.reduceMotion\) ds\.motion = 'reduce'; else delete ds\.motion;/);
   assert.match(fs.readFileSync(path.join(V2, 'tokens.css'), 'utf8'), /:root\[data-motion="reduce"\][\s\S]*--dur-fast: 0ms/);
   assert.doesNotMatch(dialog, /Agent workspace mode|AgentModePicker/, 'the workspace-mode picker went with the layouts it chose between (L38 PR 5)');
@@ -228,6 +228,10 @@ test('Diary: the real screen with the switch OFF or ON (no fake dots, months, pr
   await withV2(async ({ React, load, render }) => {
     const { DiarySurface } = await load('/src/v2/surfaces/Diary.tsx');
     const opts = { shell: { inspectorOpen: true } };
+    // Nobody has said yet whether the Diary is a conversation here: neither page is shown for a moment.
+    const wait = render(React.createElement(DiarySurface), false, opts); assert.match(wait, /data-diary-wait/); assert.match(wait, /Reading your Diary/);
+    // It isn't, as this browser remembers: the Diary's own page at once.
+    (await load('/src/shared/safe-storage.ts')).safeLocal.set('noevia.v2.diary-talk', 'off'); (await load('/src/v2/data/diary-talk-switch.ts')).forgetTalkSwitch();
     for (const unfinished of [false, true]) {
       const html = render(React.createElement(DiarySurface), unfinished, opts);
       for (const re of [/Not saved: this preview/, /Agent read permission/, /Stored as/, /November 2026/, /entries<\/span>/, /has an entry/, /Reflect on this/, /Preview\./, /classic/i]) assert.doesNotMatch(html, re, `must not show ${re} (switch ${unfinished})`);

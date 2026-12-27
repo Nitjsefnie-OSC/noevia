@@ -8,10 +8,11 @@
 const path = require('node:path');
 const fs = require('node:fs');
 const { spawn } = require('node:child_process');
+const { takePort } = require('./ports.cjs');
 
 const ROOT = path.join(__dirname, '..');
 const DIST = path.resolve(process.env.QA_DIST || path.join(ROOT, 'dist'));
-const PORT = Number(process.env.QA_PORT || 31806);
+const PORT = takePort();
 const SHOTS = process.env.QA_SHOTS || process.env.QA_SCREENSHOTS || '';
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const BASE = `http://127.0.0.1:${PORT}`;
@@ -212,20 +213,24 @@ async function runViewport(browser, opts) {
     );
     check(!(await sources.innerText()).includes('search_tool'), `${tag}: R5-3 no tool name in the Sources row`);
     // web#307: the opened search card lists its pages as links a thumb can open, the raw JSON one tap away.
-    await tap(p.locator('ul[aria-label="Tools used"] button', { hasText: 'Search tool' }).last());
+    await tap(p.locator('[data-live-steps="over"] [data-steps-toggle]').last());
+    await p.waitForTimeout(600);
+    const searchRow = p.locator('[data-steps-list] li[data-step-call="search_tool"] button').last();
+    await tap(searchRow);
     const page = p.locator('a[data-tool-page]').first();
     await page.waitFor({ state: 'visible', timeout: 10000 }).catch(() => undefined); // the check below reports a card without links
     const pageLinks = await p.locator('a[data-tool-page]').evaluateAll((els) => els.map((e) => ({ href: e.getAttribute('href'), h: Math.round(e.getBoundingClientRect().height) })));
     check(pageLinks.length === 2 && pageLinks[0].href === 'https://nodejs.org/en/about/previous-releases', `${tag}: web#307 the search card lists 2 page links (${pageLinks.map((x) => x.href).join(', ')})`);
     if (phone) check(pageLinks.length > 0 && pageLinks.every((x) => x.h >= 44), `${tag}: web#307 each page link is a 44 px tap target (${pageLinks.map((x) => x.h).join('/') || 'no links'} px)`);
     if (pageLinks.length) { await page.scrollIntoViewIfNeeded(); await shot(p, `web307-search-card-${tag}`); } // no link to scroll to is already a failed check above
-    await tap(p.locator('ul[aria-label="Tools used"] button', { hasText: 'Search tool' }).last());
+    await tap(searchRow);
+    await tap(p.locator('[data-live-steps="over"] [data-steps-toggle]').last());
     const chip = await sources.locator('a[data-web-source]').first().evaluate((el) => { const r = el.getBoundingClientRect(); const a = getComputedStyle(el, '::after'); return { h: r.height, hitH: a.content === 'none' ? r.height : parseFloat(a.height) }; });
     check(chip.h <= 28, `${tag}: R5-3 a source chip stays chip-sized (${chip.h}px)`);
     if (tag.endsWith('390')) check(chip.hitH >= 44, `${tag}: R5-3 a source chip's hit area is at least 44px on a phone (${chip.hitH}px)`);
     await notice.scrollIntoViewIfNeeded();
     await shot(p, `r5-1-r5-3-notice-sources-${tag}`);
-    // The filing suggestion for this new chat sits under its first message.
+    // The filing suggestion for this new chat stands after its first answer.
     const card = p.locator('section[aria-label="Suggested project and tags"]');
     if (await card.count()) await shot(p, `r1-filing-card-first-message-${tag}`);
     await tap(p.locator('[data-role="assistant"] button[aria-label="Regenerate"]').last());
@@ -267,7 +272,8 @@ async function runViewport(browser, opts) {
     for (const page of ['appearance', 'layout', 'privacy', 'memory', 'account']) {
       await p.goto(`${BASE}/ui-v2.html#/settings/${page}`);
       // Settings renders as a full page on phones (a dialog only on wider screens).
-      const sw = p.locator('main [role="switch"], [role="dialog"] [role="switch"]');
+      if (page === 'appearance') { const colors = p.locator('[data-ap="colors"] h3 button'); await colors.waitFor({ state: 'visible', timeout: 10000 }); await colors.click(); } // its switch is in Colors
+      const sw = p.locator('main [role="switch"]:visible, [role="dialog"] [role="switch"]:visible');
       await sw.first().waitFor({ state: 'visible', timeout: 10000 });
       // A switch stays disabled until its page has read its value (Memory: until the memory settings answer), which takes longer than a fixed pause
       // when several scripts run at once: wait for one that can be used, then let the rest of the page settle.
@@ -286,7 +292,7 @@ async function runViewport(browser, opts) {
           return { h: Math.round(r.height), ok: misses.length === 0, name: `${e.getAttribute('aria-label') || e.id || ''} (${misses.join(' ')})` };
         }));
       }
-      if (page === 'appearance') {
+      if (page === 'layout') {
         // web#308: every Screen layout segment keeps its label inside its own pill and inside the screen.
         const seg = await p.locator('[role="radiogroup"][aria-label="Screen layout"] [role="radio"]').evaluateAll((els) => els.map((e) => { const r = e.getBoundingClientRect(); return { t: e.textContent, spill: e.scrollWidth > e.clientWidth + 1, out: r.left < 0 || r.right > window.innerWidth }; }));
         check(seg.length === 3 && seg.every((x) => !x.spill && !x.out), `${tag}: web#308 Screen layout labels stay inside their pills (${seg.map((x) => `${x.t}${x.spill ? ' spills' : ''}${x.out ? ' off-screen' : ''}`).join(' | ')})`);

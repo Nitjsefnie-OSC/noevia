@@ -477,3 +477,113 @@ fn browser_and_active_rows_carry_node_fields_and_the_waiting_card() {
             && !tj::internal_project("p1")
     );
 }
+
+/// The numbers behind one task: a pair of times per tool call, failed or not, and the sizes where the journal has them.
+#[test]
+fn work_is_times_and_numbers_per_tool_call_and_never_a_word() {
+    let data = tempfile::tempdir().unwrap();
+    let job = id(901);
+    let lines = [
+        created(&job, "code", "p1"),
+        event(
+            &job,
+            2,
+            "step.started",
+            r#"{"id":"harness.config","title":"SECRET step"}"#,
+        ),
+        event(
+            &job,
+            3,
+            "tool.started",
+            r#"{"id":"c1","name":"SECRET edit","action":"edit_file"}"#,
+        ),
+        event(
+            &job,
+            4,
+            "tool.started",
+            r#"{"id":"c2","name":"SECRET run"}"#,
+        ),
+        event(
+            &job,
+            5,
+            "tool.completed",
+            r#"{"name":"write_file","path":"SECRET.txt","bytes":7}"#,
+        ),
+        event(
+            &job,
+            6,
+            "tool.completed",
+            r#"{"id":"c2","failed":false,"exitCode":1,"content":"SECRET text"}"#,
+        ),
+        event(
+            &job,
+            7,
+            "tool.completed",
+            r#"{"id":"c1","failed":false,"exitCode":null,"files":2,"lines":14}"#,
+        ),
+        event(&job, 8, "tool.started", r#"{"id":"c1"}"#),
+        event(&job, 9, "tool.completed", r#"{"id":"c1","failed":true}"#),
+        event(&job, 10, "tool.completed", r#"{"id":"c1","failed":false}"#),
+        event(&job, 11, "tool.started", r#"{"id":"c3"}"#),
+    ];
+    fs::write(
+        jobs_dir(data.path()).join(format!("{job}.jsonl")),
+        lines.join("\n") + "\n",
+    )
+    .unwrap();
+    let Ok(Found::Task(found)) = tj::get(data.path(), USER, Surface::Code, "p1", &job) else {
+        panic!("the task");
+    };
+    let text = js_json::wtf16::stringify(&tj::work_view(&found)).unwrap();
+    let work: Value = serde_json::from_str(&text).unwrap();
+    let step = |from: u64,
+                to: Option<u64>,
+                failed: Option<bool>,
+                files: Option<u64>,
+                lines: Option<u64>| serde_json::json!({"from": from, "to": to, "failed": failed, "files": files, "lines": lines});
+    assert_eq!(
+        work,
+        serde_json::json!({"total": 4, "steps": [
+            step(1003, Some(1007), Some(false), Some(2), Some(14)),
+            step(1004, Some(1006), Some(true), None, None),
+            step(1008, Some(1009), Some(true), None, None),
+            step(1011, None, None, None, None),
+        ]})
+    );
+    assert!(!text.contains("SECRET"), "{text}");
+    assert!(
+        view_value(&found).get("work").is_none(),
+        "not in the view the lists share"
+    );
+}
+
+#[test]
+fn work_lists_the_newest_200_calls_and_says_how_many_there_were() {
+    let data = tempfile::tempdir().unwrap();
+    let job = id(902);
+    let mut lines = vec![created(&job, "code", "p1")];
+    for n in 0..205 {
+        lines.push(event(
+            &job,
+            2 + n,
+            "tool.started",
+            &format!(r#"{{"id":"c{n}"}}"#),
+        ));
+    }
+    fs::write(
+        jobs_dir(data.path()).join(format!("{job}.jsonl")),
+        lines.join("\n") + "\n",
+    )
+    .unwrap();
+    let Ok(Found::Task(found)) = tj::get(data.path(), USER, Surface::Code, "p1", &job) else {
+        panic!("the task");
+    };
+    let text = js_json::wtf16::stringify(&tj::work_view(&found)).unwrap();
+    let work: Value = serde_json::from_str(&text).unwrap();
+    let steps = work["steps"].as_array().unwrap();
+    assert_eq!((work["total"].as_u64(), steps.len()), (Some(205), 200));
+    assert_eq!(
+        (steps[0]["from"].as_u64(), steps[199]["from"].as_u64()),
+        (Some(1007), Some(1206))
+    );
+}

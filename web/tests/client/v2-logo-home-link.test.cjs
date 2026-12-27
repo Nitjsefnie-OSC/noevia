@@ -63,7 +63,7 @@ test('phone: the Noevia logo link (the head of each menu) is a real <a href="#/a
       assert.equal(link.tagName, 'A');
       assert.equal(link.getAttribute('href'), '#/agents', `${startHash}: links to Agents home`);
       assert.equal(link.getAttribute('aria-label'), 'Noevia home', `${startHash}: accessible label`);
-      assert.ok(link.querySelector('svg'), `${startHash}: contains NoeviaMark`);
+      assert.ok(link.querySelector('.nv-logo'), `${startHash}: contains NoeviaMark`);
       await d.click(link);
       await d.waitFor(() => d.w.location.hash === '#/agents', { what: `phone hash -> #/agents from ${startHash}` });
     });

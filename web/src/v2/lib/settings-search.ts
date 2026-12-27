@@ -4,10 +4,12 @@
 
 /** Every Settings page, in the order the dialog lists them, and the ones only an administrator is offered (the panes also render nothing for anyone else). */
 export const SETTINGS_PAGE_LIST = ['Appearance', 'Layout', 'Mods', 'Account', 'Devices', 'Assistant', 'Memory', 'Integrations', 'Privacy', 'Constitution', 'Your data', 'Providers', 'Engine', 'Environments', 'Members', 'Backups', 'Web address', 'Service tokens', 'General', 'Keybindings', 'About', 'Archive', 'Agent'] as const;
+/** Pages there are only while the server offers them to this person; everything below leaves them out unless it is told that they are offered. */
+export const SETTINGS_OFFERED_PAGES = ['Mail'] as const;
 /** Wide screens: the six groups of the sidebar, in order, and the pages under each. The first three are the person's own, the rest are the workspace's. Every page is
  *  in exactly one group (a page the person is not offered is left out, and a group with none is not drawn). */
-export const SETTINGS_GROUPS: readonly { id: SettingsGroupId; pages: readonly (typeof SETTINGS_PAGE_LIST)[number][] }[] = [
-  { id: 'accounts-ai', pages: ['Providers', 'Engine', 'Account'] },
+export const SETTINGS_GROUPS: readonly { id: SettingsGroupId; pages: readonly SettingsPageName[] }[] = [
+  { id: 'accounts-ai', pages: ['Providers', 'Engine', 'Mail', 'Account'] },
   { id: 'chat-assistant', pages: ['General', 'Assistant', 'Memory', 'Keybindings'] },
   { id: 'appearance', pages: ['Appearance', 'Layout', 'Mods'] },
   { id: 'agents-automation', pages: ['Agent', 'Environments', 'Integrations'] },
@@ -17,9 +19,31 @@ export const SETTINGS_GROUPS: readonly { id: SettingsGroupId; pages: readonly (t
 export const PERSONAL_GROUPS: readonly SettingsGroupId[] = ['accounts-ai', 'chat-assistant', 'appearance'];
 export const SETTINGS_ADMIN_ONLY = ['Members', 'Service tokens', 'Backups', 'Web address', 'Agent'] as const;
 
+/** The five groups of Appearance and the words each is looked for by, so a search opens the right one. */
+export const APPEARANCE_GROUPS = ['themes', 'colors', 'fonts', 'shape', 'transparency'] as const;
+export type AppearanceGroup = (typeof APPEARANCE_GROUPS)[number];
+export const APPEARANCE_WORDS: Record<AppearanceGroup, string> = {
+  themes: 'themes dark light mode system look burgundy cobalt terracotta pine slate violet espresso rose graphite matcha',
+  colors: 'colours colors palette accent background surface true black oled',
+  fonts: 'fonts typeface typography text serif sans classic inter fraunces jetbrains onest suse kodchasan',
+  shape: 'shape corners corner radius rounded round sharp soft',
+  transparency: 'transparency transparent glass frosted blur opacity glow ambient light',
+};
+/** Which group the typed text is about, in English or in the words of the interface language; null when it is about the page as a whole. */
+export function appearanceGroupFor(query: string, local: Partial<Record<AppearanceGroup, string>> = {}): AppearanceGroup | null {
+  const q = query.trim().toLowerCase();
+  if (!q) return null;
+  const words = (g: AppearanceGroup) => `${APPEARANCE_WORDS[g]} ${local[g] ?? ''}`.toLowerCase().split(/\s+/).filter(Boolean);
+  return APPEARANCE_GROUPS.find((g) => words(g).includes(q)) ?? APPEARANCE_GROUPS.find((g) => words(g).some((w) => w.startsWith(q))) ?? APPEARANCE_GROUPS.find((g) => words(g).some((w) => w.includes(q))) ?? null;
+}
+/** `keywords` with the task words of the interface language added to some pages. */
+export function withLocalWords(keywords: Record<string, string>, local: Partial<Record<string, string>>): Record<string, string> {
+  return { ...keywords, ...Object.fromEntries(Object.entries(local).map(([page, words]) => [page, `${keywords[page] ?? ''} ${words ?? ''}`])) };
+}
+
 export const SETTINGS_KEYWORDS: Record<string, string> = {
-  Appearance: 'theme dark light mode colour color palette accent font text motion animation reduce screen layout phone desktop tablet',
-  Layout: 'sidebar rail order sections hide show density compact inspector home suggestions workspace',
+  Appearance: Object.values(APPEARANCE_WORDS).join(' '),
+  Layout: 'sidebar rail order sections hide show density compact inspector home suggestions workspace screen phone desktop tablet',
   Mods: 'mods mod theme tokens json import custom colour color radius font override',
   Account: 'account profile name display password passkey fingerprint sign out sessions login security devices notifications enter send key diary',
   Devices: 'app password passwords obsidian webdav sync connect device native apps phone files hermes',
@@ -30,7 +54,7 @@ export const SETTINGS_KEYWORDS: Record<string, string> = {
   Privacy: 'cloud local routing sensitive tags organising organizing mirror diary thinking reasoning',
   Constitution: 'constitution core rules principles governance policy tier hash sha256 rollback version history readonly read-only additive instructions',
   'Your data': 'export import download retention delete archived chats conversations history keep',
-  General: 'chat send enter key newline shift accessibility screen reader motion reduce language locale region notifications notify alerts sound time format date',
+  General: 'chat send enter key newline shift accessibility screen reader motion reduce animation animations movement language locale region notifications notify alerts sound time format date',
   Keybindings: 'keyboard shortcuts keys hotkeys bindings enter escape slash search',
   About: 'version build licence license licenses open source notices credits mit third party attribution',
   Agent: 'agent always online mind loop status wake tick queue memory memories tools methods actions recent hermes autonomous background',
@@ -40,6 +64,7 @@ export const SETTINGS_KEYWORDS: Record<string, string> = {
   Engine: 'model models roles automatic auto fast smart code creative vision thinking effort sampling mtp memory budget idle unload speed gpu download ai',
   Members: 'users people invite invitation recovery link add remove accounts disable',
   'Service tokens': 'service token tokens api key bearer n8n hermes gateway inference owner scope revoke mint',
+  Mail: 'mail gmail google inbox email',
   Backups: 'backup backups restore recovery key google drive copy offsite off-site',
   'Web address': 'domain url https public address passkeys origin',
 };
@@ -50,7 +75,7 @@ export function adminKeywords(words: (page: string) => readonly string[]): Recor
     [page, [own, ...(page === SETTINGS_MOVED.features ? ['features switches experimental'] : []), ...new Set(words(page))].join(' ')]));
 }
 
-export type SettingsPageName = (typeof SETTINGS_PAGE_LIST)[number];
+export type SettingsPageName = (typeof SETTINGS_PAGE_LIST)[number] | (typeof SETTINGS_OFFERED_PAGES)[number];
 
 /** What seven pages were called before Dec 22, 2026, in every language where the name changed (the English one is the page's id), so a person who knows the old name still finds the page. */
 export const SETTINGS_OLD_NAMES: Partial<Record<string, readonly string[]>> = {
@@ -85,6 +110,8 @@ export interface SettingsSectionDef {
   slug: string;
   /** True when only administrators may view this section. */
   adminOnly?: boolean;
+  /** True when the server decides whether this person has it (SETTINGS_OFFERED_PAGES). */
+  offeredOnly?: boolean;
 }
 
 export interface SettingsConsolidatedGroup {
@@ -95,10 +122,12 @@ export interface SettingsConsolidatedGroup {
 }
 
 const ADMIN_SET = new Set<string>(SETTINGS_ADMIN_ONLY);
+const OFFERED_SET = new Set<string>(SETTINGS_OFFERED_PAGES);
 const sec = (page: SettingsPageName): SettingsSectionDef => ({
   page,
   slug: page.toLowerCase().replace(/ /g, '-'),
   ...(ADMIN_SET.has(page) ? { adminOnly: true } : {}),
+  ...(OFFERED_SET.has(page) ? { offeredOnly: true } : {}),
 });
 
 /** Consolidated 6-group Settings map. Accounts & AI is first and the desktop default; Account is last inside Accounts & AI. */
@@ -106,7 +135,8 @@ export const SETTINGS_CONSOLIDATED_GROUPS: readonly SettingsConsolidatedGroup[] 
   {
     id: 'accounts-ai',
     keywords: 'accounts ai sign in login claude gemini chatgpt codex subscription providers local engine models api providers connectors storage agent providers account coding agents permissions always ask never',
-    sections: [sec('Providers'), sec('Engine'), sec('Integrations'), sec('Service tokens'), sec('Account')],
+    // Mail first: "google" is about it more than about the page that also has Gemini's sign-in.
+    sections: [sec('Mail'), sec('Providers'), sec('Engine'), sec('Integrations'), sec('Service tokens'), sec('Account')],
   },
   {
     id: 'chat-assistant',
@@ -115,7 +145,7 @@ export const SETTINGS_CONSOLIDATED_GROUPS: readonly SettingsConsolidatedGroup[] 
   },
   {
     id: 'appearance',
-    keywords: 'appearance theme dark light layout sidebar rail mods colors fonts',
+    keywords: 'appearance theme dark light layout sidebar rail mods colors fonts shape transparency',
     sections: [sec('Appearance'), sec('Layout'), sec('Mods')],
   },
   {
@@ -219,7 +249,7 @@ export const DEFAULT_SETTINGS_PAGE: SettingsPageName = 'Providers';
 const ENGINE_PART = /^(models|live|get|downloads|roles|connections|machines|add-service|who|autotune|memory|usage|ai|ai-models|ai-who)$/;
 /** Pages that are gone (Dec 22, 2026): their content moved, and a saved address opens the page it moved to. */
 export const SETTINGS_MOVED: Readonly<Record<string, SettingsPageName>> = { chat: 'General', features: 'Assistant', advanced: 'Layout' };
-const PAGE_BY_SLUG = new Map<string, SettingsPageName>([...SETTINGS_PAGE_LIST.map((p) => [sec(p).slug, p] as const), ...Object.entries(SETTINGS_MOVED)]);
+const PAGE_BY_SLUG = new Map<string, SettingsPageName>([...[...SETTINGS_PAGE_LIST, ...SETTINGS_OFFERED_PAGES].map((p) => [sec(p).slug, p] as const), ...Object.entries(SETTINGS_MOVED)]);
 
 /** Where an old group address lands on a wide screen: the first of these pages the person may open. */
 const GROUP_LANDING: Record<SettingsGroupId, readonly SettingsPageName[]> = {
@@ -315,6 +345,8 @@ export function searchConsolidatedSettings(
   groupLabel: (id: SettingsGroupId) => string,
   pageLabel: (page: SettingsPageName) => string,
   keywords: Record<string, string> = SETTINGS_KEYWORDS,
+  /** The pages of SETTINGS_OFFERED_PAGES this person has. */
+  offered: readonly SettingsPageName[] = [],
 ): ConsolidatedSearchMatch[] {
   const q = query.trim().toLowerCase();
   if (!q) {
@@ -322,7 +354,7 @@ export function searchConsolidatedSettings(
   }
   const ranked: { score: number; match: ConsolidatedSearchMatch }[] = [];
   for (const g of SETTINGS_CONSOLIDATED_GROUPS) {
-    const visibleSections = g.sections.filter((s) => isAdmin || !s.adminOnly);
+    const visibleSections = g.sections.filter((s) => (isAdmin || !s.adminOnly) && (!s.offeredOnly || offered.includes(s.page)));
     const title = groupLabel(g.id);
     const titleHit = title.toLowerCase().includes(q) || g.id.includes(q);
 

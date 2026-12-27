@@ -47,6 +47,8 @@
 //! or sort.
 #![forbid(unsafe_code)]
 
+pub mod changes;
+pub mod diff_size;
 pub mod executor;
 pub mod files;
 mod js;
@@ -56,6 +58,7 @@ pub mod review_gate;
 pub mod service;
 pub mod session;
 pub mod tool_schemas;
+pub mod whole;
 
 pub use meta::{
     coding_identity, identity_hash, read_agent, read_context, read_exit_code, read_usage, summarize,

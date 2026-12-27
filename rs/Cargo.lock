@@ -4416,8 +4416,10 @@ dependencies = [
  "mem-return",
  "policy-leaves",
  "proptest",
+ "rustix",
  "serde_json",
  "server-projects",
+ "server-store",
  "sha2",
  "tempfile",
  "unicode-normalization",
@@ -4575,6 +4577,7 @@ dependencies = [
  "rusqlite",
  "serde_json",
  "server-features",
+ "storage-path",
  "tempfile",
 ]
 

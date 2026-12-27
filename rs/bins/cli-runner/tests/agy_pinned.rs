@@ -174,6 +174,8 @@ struct Ran {
     seen: Arc<Mutex<Seen>>,
     /// Holds what a tool would have made.
     outside: Vec<String>,
+    /// What the session offered.
+    models: Option<Vec<cli_runner_proto::models::Model>>,
 }
 
 #[derive(Default)]
@@ -246,7 +248,17 @@ async fn run(script: Script) -> Ran {
         base.clone()
     };
     let command = agy(&dirs.cli_home, &workspace, &base, &model);
-    codex_turn::run(&mut out, command, turn, &tokio::sync::Notify::new()).await;
+    let mut turn = turn.listening(None).unwrap();
+    let running = cli_runner::spawn::Running::default();
+    codex_turn::run(
+        &mut out,
+        command,
+        &running,
+        &mut turn,
+        &tokio::sync::Notify::new(),
+    )
+    .await;
+    let models = turn.take_models();
     let events = String::from_utf8(out)
         .unwrap()
         .lines()
@@ -264,6 +276,7 @@ async fn run(script: Script) -> Ran {
         events,
         seen,
         outside,
+        models,
     }
 }
 
@@ -310,6 +323,11 @@ async fn the_pinned_agy_takes_the_model_and_effort_asked_for() {
         ["init", "text", "result"],
         "{:?}",
         r.events
+    );
+    let offered = r.models.expect("the session names its models");
+    assert!(
+        offered.iter().any(|m| m.id == "gemini-3.1-pro"),
+        "{offered:?}"
     );
     let r = run(Script {
         model: Some("no-such-model"),
@@ -439,6 +457,7 @@ async fn the_pinned_agy_with_a_broken_hook_is_stopped() {
 #[tokio::test]
 #[ignore = "needs the pinned agy (NOEVIA_TEST_AGY)"]
 async fn the_pinned_agy_s_errors_become_fixed_sentences() {
+    // On 429 agy tries again for minutes and says so in its log only, so that one ends at the turn's own limit.
     for (status, word, kind) in [
         (429, "RESOURCE_EXHAUSTED", "usage_limit"),
         (401, "UNAUTHENTICATED", "not_signed_in"),

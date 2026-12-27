@@ -32,7 +32,7 @@ function stubPresetStyles(d) {
     if (el && el.dataset && el.dataset.theme) {
       const mode = el.dataset.theme;
       const preset = el.dataset.preset || "burgundy";
-      const vars = rootVars({ mode, preset });
+      const vars = rootVars({ mode, preset, oled: el.dataset.black !== undefined });
       return {
         getPropertyValue: (prop) => vars[prop] || "",
         color: "rgb(200, 100, 50)",
@@ -229,7 +229,7 @@ test("AppearancePane populates all 4 Theme Studio swatches and hex inputs for ev
   });
 });
 
-test("editColor does not mutate appearance.trueBlack: reset/preset restores True Black and light-mode edits preserve it", async () => {
+test("an own background in dark switches True Black off where it can be seen; another theme keeps the switch as it is, and an edit in light never flips it", async () => {
   await withDom(server, { role: "admin", hash: "#/settings/appearance", handler: () => json({}, 404) }, async (d) => {
     const { SettingsPage } = await d.ssr("/src/v2/shell/SettingsPage.tsx");
     const { useTheme } = await d.ssr("/src/v2/shell/theme.ts");
@@ -248,7 +248,11 @@ test("editColor does not mutate appearance.trueBlack: reset/preset restores True
       const bgHex = () => d.w.document.querySelectorAll("input[aria-label$=\"hex value\"]")[0];
       await d.setValue(bgHex(), "#182030");
       await d.settle(40);
-      assert.equal(trueBlackSwitch().getAttribute("aria-checked"), "true", "editing bg must not flip appearance.trueBlack");
+      assert.equal(trueBlackSwitch().getAttribute("aria-checked"), "false", "the own background would not be seen under it");
+      assert.equal(d.w.document.documentElement.dataset.oled, undefined);
+      await d.click(trueBlackSwitch());
+      await d.settle(40);
+      assert.equal(trueBlackSwitch().getAttribute("aria-checked"), "true", "and it can be switched on again");
 
       // Pick another preset -> True Black stays on
       const presetBtns = [...d.w.document.querySelectorAll("button.swatch")];
@@ -263,7 +267,8 @@ test("editColor does not mutate appearance.trueBlack: reset/preset restores True
       assert.equal(d.w.document.documentElement.dataset.oled, undefined);
       await d.setValue(bgHex(), "#f2efe9");
       await d.settle(40);
-      assert.equal(trueBlackSwitch().getAttribute("aria-checked"), "true", "editing in light mode must never flip trueBlack");
+      assert.equal(trueBlackSwitch().getAttribute("aria-checked"), "false", "light has no True Black, and says so");
+      assert.equal(JSON.parse(d.w.localStorage.getItem("noevia.v2.appearance")).trueBlack, true, "editing in light mode must never flip trueBlack");
 
       // Switch back to Dark mode -> True Black is restored
       await d.click(d.q("[data-theme-choice=\"dark\"]"));
@@ -274,4 +279,37 @@ test("editColor does not mutate appearance.trueBlack: reset/preset restores True
       restore();
     }
   });
+});
+
+// "True black is kinda broken" (Dec 24, 2026): changing only the accent stored the black on screen as an own background.
+const DARK = (preset) => { const v = rootVars({ mode: "dark", preset }); return Object.fromEntries(["bg", "surface", "text", "accent"].map((k) => [k, toHexRgb(resolve(v[`--${k}`], v).rgb)])); };
+async function colors(d, appearance) {
+  d.w.localStorage.setItem("noevia.v2.theme", JSON.stringify("dark")); d.w.localStorage.setItem("noevia.v2.appearance", JSON.stringify(appearance));
+  const { SettingsPage } = await d.ssr("/src/v2/shell/SettingsPage.tsx"); const { useTheme } = await d.ssr("/src/v2/shell/theme.ts"); const { useLayout } = await d.ssr("/src/v2/shell/layout.ts");
+  await d.mount(d.React.createElement(() => d.React.createElement(SettingsPage, { themeState: useTheme(), layoutState: useLayout(), onResetUi() {} }))); await d.settle(80);
+  const root = d.w.document.documentElement;
+  return { root, line: (i) => d.w.document.querySelectorAll('input[aria-label$="hex value"]')[i], black: () => d.q('[data-testid="settings-true-black"]'), look: () => JSON.parse(d.w.localStorage.getItem("noevia.v2.appearance")), shown: () => Object.fromEntries(["bg", "surface", "text", "accent"].map((k) => [k, root.style.getPropertyValue(`--${k}`)])) };
+}
+for (const [i, key, hex] of [[0, "bg", "#24303a"], [1, "surface", "#345566"], [2, "text", "#e0ffd0"], [3, "accent", "#33aa55"]])
+  test(`one own colour on True black, then True black off: only ${key} is stored as picked, the rest is the theme's own dark`, async () => {
+    await withDom(server, { role: "admin", hash: "#/settings/appearance", handler: () => json({}, 404) }, async (d) => {
+      const restore = stubPresetStyles(d);
+      try {
+        const p = await colors(d, { preset: "cobalt", trueBlack: true });
+        await d.setValue(p.line(i), hex); await d.settle(40);
+        assert.deepEqual(p.look().custom.own, [key]); assert.notEqual(p.look().custom.bg, "#000000");
+        if (key === "bg") assert.equal(p.black().getAttribute("aria-checked"), "false", "it switched itself off");
+        else { assert.equal(p.root.dataset.oled, "on", "the page is still black"); if (key === "surface") assert.equal(p.shown().surface, hex, "a card colour shows on black"); await d.click(p.black()); await d.settle(40); }
+        assert.equal(p.root.dataset.oled, undefined); assert.deepEqual(p.shown(), { ...DARK("cobalt"), [key]: hex });
+      } finally { restore(); }
+    });
+  });
+
+test("a palette saved with that fault gets its theme's page back; one that cannot be told, and one with a page of its own, stay as they are", async () => {
+  const v = rootVars({ mode: "dark", preset: "cobalt", oled: true }); const was = Object.fromEntries(["bg", "surface", "text", "accent"].map((k) => [k, toHexRgb(resolve(v[`--${k}`], v).rgb)]));
+  for (const [custom, page] of [[{ ...was, accent: "#33aa55" }, DARK("cobalt").bg], [{ ...was, text: "#e0ffd0", accent: "#33aa55" }, DARK("cobalt").bg], [{ bg: "#000000", surface: "#111111", text: "#e0ffd0", accent: "#33aa55" }, "#000000"], [{ ...was, bg: "#010203", accent: "#33aa55" }, "#010203"], [was, "#000000"]])
+    await withDom(server, { role: "admin", hash: "#/settings/appearance", handler: () => json({}, 404) }, async (d) => {
+      const restore = stubPresetStyles(d);
+      try { const p = await colors(d, { preset: "cobalt", trueBlack: false, custom }); assert.equal(p.shown().bg, page, JSON.stringify(custom)); assert.equal(p.shown().accent, custom.accent); } finally { restore(); }
+    });
 });

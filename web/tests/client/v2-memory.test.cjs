@@ -4,6 +4,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { startServer, withDom, json } = require('./v2-dom-harness.cjs');
+const { configure } = require('../../qa/project-was.cjs');
 
 let server;
 test.before(async () => { server = await startServer(); });
@@ -17,8 +18,8 @@ function world(over = {}) {
     let pm;
     if ((pm = /^\/api\/projects\/([^/]+)\/config$/.exec(rel)) && method === 'POST') {
       if (st.failProjectSave) return json({ error: 'POST /api/projects/x/config failed: 500' }, 500);
-      st.projects = st.projects.map((p) => (p.id === pm[1] ? { ...p, ...body } : p));
-      return { ok: true };
+      const [status, said] = configure(st.projects.find((p) => p.id === pm[1]), body);
+      return status === 200 ? said : json(said, status);
     }
     if (rel !== '/api/account/memory') return undefined;
     if (method === 'GET') return st.failRead ? json({ error: 'GET /api/account/memory failed: 500' }, 500) : { memories: st.memories, useProjectMemories: st.useProjectMemories, updatedAt: 1, maxItems: 4, maxItemChars: 300 };
@@ -235,7 +236,7 @@ test('Forget on one project line asks first, then saves the remaining lines thro
     await d.settle();
     const post = d.requests.find((r) => r.method === 'POST');
     assert.equal(post.url, '/api/projects/p-home/config');
-    assert.deepEqual(post.body, { memories: ['Backups run at night'] });
+    assert.deepEqual(post.body, { memories: ['Backups run at night'], was: { memories: ['Uses Unraid', 'Backups run at night'] } });
     assert.deepEqual(st.projects.find((p) => p.id === 'p-home').memories, ['Backups run at night']);
     assert.doesNotMatch(projectGroup(d, 'HomeLab').textContent, /Uses Unraid/);
     assert.match(projectGroup(d, 'Kitchen').textContent, /Vegetarian dinners/, 'another project is untouched');
@@ -253,11 +254,35 @@ test('Clear a project names the consequence, empties only that project, and the 
     assert.match(text, /What you remember about yourself and the Diary are not affected/);
     await d.click(d.qa('[role="alertdialog"] button').find((b) => b.textContent.trim() === 'Clear it'));
     await d.settle();
-    assert.deepEqual(d.requests.find((r) => r.method === 'POST').body, { memories: [] });
+    assert.deepEqual(d.requests.find((r) => r.method === 'POST').body, { memories: [], was: { memories: ['Vegetarian dinners'] } });
     assert.deepEqual(st.projects.find((p) => p.id === 'p-kitchen').memories, []);
     assert.equal(projectGroup(d, 'Kitchen'), null);
     assert.ok(projectGroup(d, 'HomeLab'));
     assert.match(d.text(), /Kitchen forgot everything it remembered/);
+  });
+});
+
+test('a project line changed on another device: what was only added there stays; what was corrected is not forgotten, and the current list is shown', async () => {
+  const { st, handler } = world();
+  const home = () => st.projects.find((p) => p.id === 'p-home');
+  await withDom(server, { role: 'member', handler }, async (d) => {
+    await mountPane(d);
+    const forget = async () => {
+      await d.click(d.q('button[aria-label="Forget in HomeLab: Uses Unraid"]'));
+      await d.click(d.qa('[role="alertdialog"] button').find((b) => b.textContent.trim() === 'Forget'));
+      await d.settle();
+    };
+    home().memories = ['Uses Unraid 7', 'Backups run at night'];
+    await forget();
+    assert.deepEqual(home().memories, ['Uses Unraid 7', 'Backups run at night']);
+    assert.match(d.text(), /changed somewhere else since you opened this, so nothing was saved/);
+    assert.match(projectGroup(d, 'HomeLab').textContent, /Uses Unraid 7/);
+    home().memories = ['Uses Unraid 7', 'Backups run at night', 'New rack'];
+    await d.click(d.q('button[aria-label="Forget in HomeLab: Uses Unraid 7"]'));
+    await d.click(d.qa('[role="alertdialog"] button').find((b) => b.textContent.trim() === 'Forget'));
+    await d.settle();
+    assert.deepEqual(home().memories, ['Backups run at night', 'New rack']);
+    assert.match(projectGroup(d, 'HomeLab').textContent, /New rack/);
   });
 });
 

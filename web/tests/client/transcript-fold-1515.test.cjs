@@ -1,8 +1,8 @@
 'use strict';
 // #1515: a second open tab that sends from a stale view saved its user message twice. The conflict merge
 // holds the other tab's copy (which already contains our new turn) while a reply streams; folding that held
-// copy in with the current transcript used to write our turn a second time. foldDeferredMerge must append
-// only the turns added after the merge was built.
+// copy in with the current transcript used to write our turn a second time. Merging again must add only
+// what came after the merge was built.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('node:path');
@@ -13,7 +13,9 @@ const ts = require('typescript');
 const code = ts.transpileModule(fs.readFileSync(path.join(__dirname, '../../src/shared/transcript-merge.ts'), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText;
 const mod = { exports: {} };
 vm.runInNewContext(code, { exports: mod.exports, require: () => ({}) });
-const { mergeTranscripts, foldDeferredMerge } = mod.exports;
+const { mergeTranscripts } = mod.exports;
+// The merge knows a turn that is in already, so what was held back is folded in by merging once more.
+const fold = ({ merged }, current) => mergeTranscripts(merged, current);
 const u = (content) => ({ role: 'user', content });
 const a = (content) => ({ role: 'assistant', content });
 // Arrays built inside the vm realm have another Array prototype; compare them as plain data.
@@ -29,31 +31,30 @@ test('the stale-tab case: the held merge already has our turn, and folding it in
   const deferred = { merged: mergeTranscripts(theirs, ours), ours };
   // The reply to our question finishes while the merge is held; the transcript is now ours + reply.
   const current = [...ours, a('OK')];
-  // The old fold merged the held copy with the current transcript again.
-  const oldFold = mergeTranscripts(deferred.merged, current);
-  assert.deepEqual(texts(oldFold).filter(t => t === 'user:second-tab-check').length, 2, 'the old fold duplicated the user turn');
-  const folded = foldDeferredMerge(deferred, current);
+  const folded = fold(deferred, current);
   assert.deepEqual(texts(folded), ['user:q1', 'assistant:ans1', 'user:other-q', 'assistant:other-ans', 'user:second-tab-check', 'assistant:OK']);
 });
 
 test('with nothing added since the merge, folding returns the merged copy unchanged', () => {
   const ours = [u('q1'), a('ans1'), u('again')];
   const deferred = { merged: [u('q1'), a('ans1'), u('other'), a('x'), u('again')], ours };
-  assert.deepEqual(plain(foldDeferredMerge(deferred, [...ours])), plain(deferred.merged));
+  assert.deepEqual(plain(fold(deferred, [...ours])), plain(deferred.merged));
 });
 
-test('a transcript that changed an earlier turn since the merge falls back to a plain merge', () => {
+test('a first message edited since the merge: the merged turns stay in its earlier version, the edited one is shown', () => {
   const ours = [u('q1'), a('ans1'), u('late')];
-  const deferred = { merged: [u('q1'), a('ans1'), u('late'), a('theirs')], ours };
-  const current = [u('q1-edited'), a('ans1'), u('late'), a('mine')];
-  assert.deepEqual(plain(foldDeferredMerge(deferred, current)), plain(mergeTranscripts(deferred.merged, current)));
+  const deferred = { merged: [u('other'), a('theirs'), ...ours], ours };
+  const edited = { ...u('q1-edited'), branches: [{ content: 'q1', tail: ours.slice(1) }, { content: 'q1-edited', tail: [a('mine')] }], branch: 1 };
+  const out = plain(fold(deferred, [edited, a('mine')]));
+  assert.deepEqual(texts(out), ['user:other', 'assistant:theirs', 'user:q1-edited', 'assistant:mine']);
+  assert.deepEqual(texts(out[2].branches[0].tail), ['assistant:ans1', 'user:late']);
 });
 
 test('folding keeps both devices turns in order across two held merges', () => {
   const ours1 = [u('q1')];
   const deferred = { merged: [u('other-q1'), a('other-a1'), u('q1')], ours: ours1 };
   const current = [u('q1'), a('A1'), u('q2')];
-  assert.deepEqual(texts(foldDeferredMerge(deferred, current)), ['user:other-q1', 'assistant:other-a1', 'user:q1', 'assistant:A1', 'user:q2']);
+  assert.deepEqual(texts(fold(deferred, current)), ['user:other-q1', 'assistant:other-a1', 'user:q1', 'assistant:A1', 'user:q2']);
 });
 
 // #1516: the multi-tab sync adopts another tab's copy only when it is what is on screen plus newer turns.

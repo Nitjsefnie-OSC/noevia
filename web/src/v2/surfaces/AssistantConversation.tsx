@@ -34,7 +34,7 @@ function Entry({ m }: { m: Saved }) {
         ? <p className="break-words rounded-md bg-danger/10 px-3 py-2 text-sm text-danger">{m.failure || m.content || t('chat.replyFailed')}</p>
         : m.content && <div dir="auto" className="break-words text-prose text-fg"><MarkdownPreview text={m.content} autolink /></div>}
       {m.stopped ? <p className="text-xs text-fg-muted">{t(m.content ? 'chat.stoppedByYou' : 'chat.stoppedBeforeAnswer')}</p>
-        : m.interrupted && <p className="text-xs text-fg-muted">{t('chat.interrupted.note')}</p>}
+        : m.interrupted && <p className="text-xs text-fg-muted">{t(m.content ? 'chat.interrupted.note' : 'chat.interrupted.noteEmpty')}</p>}
     </li>
   );
 }

@@ -11,6 +11,10 @@
     clippy::panic
 )]
 
+#[path = "suite/added.rs"]
+mod added;
+
+use added::without_added;
 use code_acp::Transport;
 use code_harness::executor::{Egress, Engine, Fail, Lease};
 use code_harness::service::{
@@ -223,7 +227,7 @@ fn every_node_service_answer_replays() {
         let ids = counter.clone();
         let timeout = sc.get("timeoutMs").as_num().unwrap();
         let service = Service::new(Options {
-        turn_times: None,
+            turn_times: None,
             repos: vec![code_harness::service::Repo {
                 id: "qa-repo".into(),
                 path: repo_path,
@@ -368,7 +372,7 @@ fn every_node_service_answer_replays() {
                 panic!("unknown op {}", text(op))
             };
             assert_eq!(
-                text(&norm(&got, &b)),
+                text(&norm(&without_added(&got), &b)),
                 text(&want[i]),
                 "{name} op {i}: {}",
                 text(op)
@@ -385,7 +389,7 @@ fn every_node_service_answer_replays() {
             let got: Vec<JValue> = rows
                 .unwrap()
                 .lines()
-                .map(|l| norm(&wtf16::parse(l).unwrap(), &b))
+                .map(|l| norm(&without_added(&wtf16::parse(l).unwrap()), &b))
                 .collect();
             for (i, (g, w)) in got.iter().zip(want.iter()).enumerate() {
                 assert_eq!(text(g), text(w), "{name}: {task} journal row {}", i + 1);

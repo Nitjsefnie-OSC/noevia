@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { AppShell } from './AppShell';
 import { StartupMark } from './StartupMark';
 import { useT } from '../i18n';
-import { currentPreferences, loadPreferences } from '../../shared/user-preferences';
+import { currentPreferences, loadPreferences, preferencesLoaded } from '../../shared/user-preferences';
 import { WorkspaceProvider } from '../data/workspace';
 import { ActiveTasksProvider } from '../data/active-tasks';
 import { UnfinishedProvider } from '../lib/unfinished';
@@ -15,8 +15,10 @@ import { AreasProvider } from '../data/areas';
  *  Without this the first screen would be English and then flip. A slow or failed fetch gives up after a moment and the app opens in English. */
 function LanguageGate({ children }: { children: ReactNode }) {
   const t = useT();
-  const [known, setKnown] = useState(() => currentPreferences().locale !== 'system');
+  const [known, setKnown] = useState(() => currentPreferences().locale !== 'system' || preferencesLoaded());
   useEffect(() => {
+    // They may have come between the first drawing and now.
+    if (preferencesLoaded()) { setKnown(true); return; }
     let live = true;
     const done = () => { if (live) setKnown(true); };
     void loadPreferences().then(done, done);

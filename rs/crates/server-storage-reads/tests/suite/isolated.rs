@@ -14,7 +14,12 @@ fn command(mode: &str) -> Command {
     command
 }
 fn invoke(mode: &str, bytes: Vec<u8>, cap: usize, cancelled: bool) -> Result<Vec<u8>, Error> {
-    invoke_within(mode, bytes, cap, cancelled, Duration::from_millis(300))
+    // Far more than any of these takes: a child that a busy machine starts late has to meet the rule under
+    // test, not this limit (noevia#4512). The tests of the limit itself name a short one.
+    invoke_within(mode, bytes, cap, cancelled, Duration::from_secs(20))
+}
+fn invoke_briefly(mode: &str, bytes: Vec<u8>) -> Result<Vec<u8>, Error> {
+    invoke_within(mode, bytes, 10, false, Duration::from_millis(300))
 }
 fn invoke_within(
     mode: &str,
@@ -83,14 +88,14 @@ fn readiness_noise_deadline_cancel_and_exit_controls() {
     // alone took 13 s on a loaded debug host (noevia#3153).
     let start = Instant::now();
     assert_eq!(
-        invoke("fixture-stall", vec![0; 1 << 20], 10, false),
+        invoke_briefly("fixture-stall", vec![0; 1 << 20]),
         Err(Error::Deadline)
     );
     // The stalled child sleeps 30 s: well under that proves the group kill, with room for a
     // loaded host's spawn, kill and reap (noevia#3153; 3 s failed under load on main).
     assert!(start.elapsed() < Duration::from_secs(10));
     assert_eq!(
-        invoke("fixture-no-ready", vec![0; 10], 10, false),
+        invoke_briefly("fixture-no-ready", vec![0; 10]),
         Err(Error::Deadline)
     );
 }

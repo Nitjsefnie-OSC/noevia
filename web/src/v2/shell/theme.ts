@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { usePref } from '../lib/persist';
 import { segDeviceTones, segTones } from '../lib/seg-tones';
+import { ownBarStrength, ownFloatStrength, ownGlassStrength } from '../lib/own-glass';
 import type { ThemeModTokens } from './mods-model';
 
 export type ThemeChoice = 'system' | 'light' | 'dark';
@@ -13,15 +14,12 @@ export const PRESETS = [
   { id: 'pine', label: 'Forest Pine' },
   { id: 'slate', label: 'Nordic Slate' },
   { id: 'violet', label: 'Obsidian Violet' },
-  { id: 'espresso', label: 'Amber Espresso' },
+  { id: 'espresso', label: 'Dark Espresso' },
   { id: 'rose', label: 'Rose Quartz' },
   { id: 'graphite', label: 'Mono Graphite' },
   { id: 'matcha', label: 'Matcha Paper' },
 ] as const;
 export type PresetId = (typeof PRESETS)[number]['id'];
-
-/** The presets that also come in richer colours: page, cards and lines in their own tint, and for some a glow behind Send (tokens.css `[data-rich]`). */
-export const RICH_PRESETS: readonly PresetId[] = ['cobalt', 'pine', 'terracotta'];
 
 export const UI_FONTS = [
   { id: 'inter', label: 'Inter' },
@@ -38,6 +36,15 @@ export const MONO_FONTS = [
   { id: 'jetbrains', label: 'JetBrains Mono' },
   { id: 'system', label: 'System Mono' },
 ] as const;
+/** One choice for all three roles. "classic" is the app as it was; "mix" is what somebody had put together by hand before there were sets, kept until they pick one. */
+export const FONT_SETS = {
+  soft: { ui: 'onest', display: 'kodchasan', mono: 'suse' },
+  onest: { ui: 'onest', display: 'plain', mono: 'suse' },
+  suse: { ui: 'suse', display: 'plain', mono: 'suse' },
+  classic: { ui: 'inter', display: 'fraunces', mono: 'jetbrains' },
+  mix: null,
+} as const;
+export type FontSet = keyof typeof FONT_SETS;
 export const AMBIENTS = [
   { id: 'off', label: 'Off' },
   { id: 'subtle', label: 'Subtle' },
@@ -49,30 +56,39 @@ export const RADII = [
   { id: 'soft', label: 'Soft' },
 ] as const;
 
-export type CustomColors = { bg: string; surface: string; text: string; accent: string };
+/** Settings > Transparency: how much of what is behind comes through. An extra on top of a solid page, so Off unless it was chosen. */
+export const TRANSPARENCIES = ['off', 'little', 'more'] as const;
+export type Transparency = (typeof TRANSPARENCIES)[number];
+
+export type CustomColors = { bg: string; surface: string; text: string; accent: string;
+  /** The ones the person picked; the rest are the theme's and follow it (followTheme). Without it (saved before Dec 24, 2026) all four count as picked. */
+  own?: readonly ColorKey[] };
 export const CUSTOM_KEYS = ['bg', 'surface', 'text', 'accent'] as const;
+export type ColorKey = (typeof CUSTOM_KEYS)[number];
 
 export type Appearance = {
   preset: PresetId;
   custom: CustomColors | null; // non-null = Theme Studio colours are active
+  /** Soft unless somebody chose fonts of their own before there were sets (public/v2-boot.js has the same rule). */
+  font: FontSet;
   fontUi: (typeof UI_FONTS)[number]['id'];
   fontDisplay: (typeof DISPLAY_FONTS)[number]['id'];
   fontMono: (typeof MONO_FONTS)[number]['id'];
   ambient: (typeof AMBIENTS)[number]['id'];
+  /** How much shows through sheets and Settings. */
+  glass: 'off' | 'little' | 'more';
   radius: (typeof RADII)[number]['id'];
   /** Forces the reduced-motion look; off follows the system setting (tokens.css `[data-motion="reduce"]`). */
   reduceMotion: boolean;
   /** Dark mode only: the page background is pure black (OLED) and surfaces step up from it (tokens.css `[data-oled]`). */
   trueBlack: boolean;
-  /** Richer colours for the presets that have them (RICH_PRESETS); the others look the same either way. */
-  rich: boolean;
 };
 
 /** A browser with no saved theme opens dark (owner decision 2026-12-12: dark default, true OLED black). A saved System or Light choice is kept. */
 export const DEFAULT_THEME: ThemeChoice = 'dark';
 
 export const DEFAULT_APPEARANCE: Appearance = {
-  preset: 'burgundy', custom: null, fontUi: 'inter', fontDisplay: 'fraunces', fontMono: 'jetbrains', ambient: 'subtle', radius: 'default', reduceMotion: false, trueBlack: true, rich: false,
+  preset: 'burgundy', custom: null, font: 'soft', fontUi: 'inter', fontDisplay: 'fraunces', fontMono: 'jetbrains', ambient: 'subtle', glass: 'off', radius: 'default', reduceMotion: false, trueBlack: true,
 };
 
 // ---- colour maths (WCAG 2.x), for the contrast badge and the custom light/dark decision ----
@@ -98,7 +114,7 @@ const LIGHT_FG_HEX = toHex([255, 255, 255])!;
 const toLinear = (c: number) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
 const fromLinear = (c: number) => (c <= 0.0031308 ? 12.92 * c : 1.055 * c ** (1 / 2.4) - 0.055);
 
-function rgbToOklab([r, g, b]: [number, number, number]): [number, number, number] {
+export function rgbToOklab([r, g, b]: [number, number, number]): [number, number, number] {
   const [R, G, B] = [r, g, b].map((v) => toLinear(v / 255));
   const l = Math.cbrt(0.4122214708 * R + 0.5363325363 * G + 0.0514459929 * B);
   const m = Math.cbrt(0.2119034982 * R + 0.6806995451 * G + 0.1073969566 * B);
@@ -110,7 +126,7 @@ function rgbToOklab([r, g, b]: [number, number, number]): [number, number, numbe
   ];
 }
 
-function oklabToRgb([L, a, b]: [number, number, number]): [number, number, number] {
+export function oklabToRgb([L, a, b]: [number, number, number]): [number, number, number] {
   const l = (L + 0.3963377774 * a + 0.2158037573 * b) ** 3;
   const m = (L - 0.1055613458 * a - 0.0638541728 * b) ** 3;
   const s = (L - 0.0894841775 * a - 1.291485548 * b) ** 3;
@@ -309,31 +325,36 @@ export function contrastIssues(c: CustomColors): ContrastIssue[] {
   return checks.map(([label, ratio, floor]) => ({ label, ratio, floor })).filter((i) => i.ratio < i.floor);
 }
 
+/** Where fresh ink starts under colours nobody has measured (a person's own, a change's accent): as much of the accent as stays 4.5:1 on the page and on the cards,
+ *  at most half; the text colour itself where there is no room. The steps down to the text colour lie between the two, so they are readable as well. */
+export function inkTone(c: CustomColors): string {
+  for (let share = 50; share > 0; share -= 5) {
+    const tone = mix(c.accent, c.text, share / 100);
+    if (contrast(tone, c.bg) >= 4.6 && contrast(tone, c.surface) >= 4.6) return tone;
+  }
+  return c.text;
+}
+
 /** The four colours on the page right now, mods and the person's own theme included, or null when one cannot be read. */
 export function readScreenColors(): CustomColors | null {
   const cs = getComputedStyle(document.documentElement);
   const out = CUSTOM_KEYS.map((k) => [k, normalizeColor(cs.getPropertyValue(`--${k}`).trim(), (name) => cs.getPropertyValue(name))] as const);
-  return out.every(([, hex]) => hex) ? (Object.fromEntries(out) as CustomColors) : null;
+  return out.every(([, hex]) => hex) ? (Object.fromEntries(out) as unknown as CustomColors) : null;
 }
 
 /** The preset's palette as it resolves now, read from tokens.css through a probe element. */
-export function readPresetColors(preset: PresetId, mode: 'light' | 'dark', trueBlack = false, rich = false): CustomColors | null {
+export function readPresetColors(preset: PresetId, mode: 'light' | 'dark', trueBlack = false): CustomColors | null {
   const probe = document.createElement('div');
   probe.dataset.theme = mode;
-  if (preset !== 'burgundy') probe.dataset.preset = preset;
-  const richer = rich && RICH_PRESETS.includes(preset);
-  if (richer) probe.dataset.rich = preset;
+  probe.dataset.preset = preset;
+  if (mode === 'dark' && trueBlack) probe.dataset.black = '';
   probe.hidden = true;
   document.body.appendChild(probe);
   const cs = getComputedStyle(probe);
   const resolveVar = (name: string) => cs.getPropertyValue(name);
   const oled = mode === 'dark' && trueBlack;
   const out = Object.fromEntries(CUSTOM_KEYS.map((k) => {
-    const raw = oled && k === 'bg'
-      ? BLACK_HEX
-      : oled && k === 'surface' && !richer
-        ? `color-mix(in oklab, ${BLACK_HEX} 80%, var(--text))`
-        : cs.getPropertyValue(`--${k}`);
+    const raw = oled && k === 'bg' ? BLACK_HEX : cs.getPropertyValue(`--${k}`);
     const trimmed = raw.trim();
     let hex = trimmed ? normalizeColor(trimmed, resolveVar) : null;
     if (!hex && trimmed && trimmed.toLowerCase() !== 'transparent') {
@@ -346,9 +367,11 @@ export function readPresetColors(preset: PresetId, mode: 'light' | 'dark', trueB
     return [k, hex];
   }));
   probe.remove();
-  return CUSTOM_KEYS.every((k) => out[k]) ? (out as CustomColors) : null;
+  return CUSTOM_KEYS.every((k) => out[k]) ? (out as unknown as CustomColors) : null;
 }
 
+/** Whether a page of this colour is a light one. */
+export const isLightPage = (bg: string): boolean => luminance(bg) > 0.4;
 /**
  * What a Theme Studio palette puts on :root: the page mode, whether true black applies, the dark/light text on the accent, and the inline custom
  * properties (null = not set, so tokens.css decides). Besides the four picked colours it carries the Engine Live bar tones (src/v2/lib/seg-tones.ts):
@@ -356,19 +379,23 @@ export function readPresetColors(preset: PresetId, mode: 'light' | 'dark', trueB
  * battery of palettes through the same path the shell uses.
  */
 export function customRootState(custom: CustomColors, trueBlack: boolean) {
-  const mode: 'light' | 'dark' = luminance(custom.bg) > 0.4 ? 'light' : 'dark';
+  const mode: 'light' | 'dark' = isLightPage(custom.bg) ? 'light' : 'dark';
   const oled = trueBlack && mode === 'dark';
+  // A card colour somebody picked shows on true black too; only the page is black by itself.
+  const ownCards = oled && custom.own?.includes('surface') === true;
   const accentFg: 'dark' | 'light' = contrast(DARK_FG_HEX, custom.accent) >= contrast(LIGHT_FG_HEX, custom.accent) ? 'dark' : 'light';
   const tones = segTones({ surface: custom.surface, text: custom.text, accent: custom.accent, dark: mode === 'dark', trueBlack: oled });
   const devices = segDeviceTones({ surface: custom.surface, text: custom.text, accent: custom.accent, dark: mode === 'dark', trueBlack: oled });
   const vars: Record<string, string | null> = {
     // True black takes the page and surface colours from tokens.css, so the picked bg/surface are not set inline.
-    '--bg': oled ? null : custom.bg, '--surface': oled ? null : custom.surface, '--text': custom.text, '--accent': custom.accent,
+    '--bg': oled ? null : custom.bg, '--surface': oled && !ownCards ? null : custom.surface, '--text': custom.text, '--accent': custom.accent,
     '--seg-model': tones?.model ?? null, '--seg-kv': tones?.kv ?? null, '--seg-track': tones?.track ?? null,
     '--seg-dev-3': devices?.[0] ?? null, '--seg-dev-4': devices?.[1] ?? null, '--seg-dev-5': devices?.[2] ?? null, '--seg-dev-6': devices?.[3] ?? null,
+    '--ink-fresh': inkTone(oled ? { ...custom, bg: BLACK_HEX, surface: ownCards ? custom.surface : normalizeColor(`color-mix(in oklab, ${BLACK_HEX} 80%, ${custom.text})`) ?? custom.surface } : custom),
   };
-  return { mode, oled, accentFg, vars };
+  return { mode, oled, ownCards, accentFg, vars };
 }
+const GLASS_KEYS = ['--glass-strength', '--see-strength', '--see-float'] as const;
 const SEG_KEYS = ['--seg-model', '--seg-kv', '--seg-track', '--seg-dev-3', '--seg-dev-4', '--seg-dev-5', '--seg-dev-6'] as const;
 
 const resolveMode = (choice: ThemeChoice, prefersLight: boolean): 'light' | 'dark' =>
@@ -382,49 +409,91 @@ export function resolveAppearance(stored: Partial<Appearance> | null | undefined
   const saved: Partial<Appearance> = stored && typeof stored === 'object' ? stored : {};
   const merged = { ...DEFAULT_APPEARANCE, ...saved };
   if (typeof saved.trueBlack !== 'boolean') merged.trueBlack = !saved.custom;
+  if (typeof saved.font !== 'string' || !Object.hasOwn(FONT_SETS, saved.font)) {
+    merged.font = (['fontUi', 'fontDisplay', 'fontMono'] as const).every((k) => merged[k] === DEFAULT_APPEARANCE[k]) ? 'soft' : 'mix';
+  }
   return merged;
 }
 
 /** A Theme Studio palette as it is drawn: true black takes the page and the cards of a dark one from tokens.css (`[data-oled]`). */
 export function studioOnScreen(custom: CustomColors, trueBlack: boolean): CustomColors {
-  if (!customRootState(custom, trueBlack).oled) return custom;
+  const { oled, ownCards } = customRootState(custom, trueBlack);
+  if (!oled) return custom;
+  if (ownCards) return { ...custom, bg: BLACK_HEX };
   return { ...custom, bg: BLACK_HEX, surface: normalizeColor(`color-mix(in oklab, ${BLACK_HEX} 80%, ${custom.text})`) ?? custom.surface };
+}
+
+const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+/**
+ * Own colours with everything that was not picked taken from the theme as it is now: its own dark or light, never the black of True black. Changing only the accent once
+ * stored the black on screen as an own page colour as well, and True black could not be switched off any more. Such a palette is known by its page of exactly black beside
+ * colours of which some still are the theme's and some are not: the ones that are not were picked. Where none is the theme's it cannot be told, and it stays.
+ */
+export function followTheme(custom: CustomColors | null, preset: PresetId, mode: 'light' | 'dark'): CustomColors | null {
+  if (!custom) return null;
+  let own = custom.own;
+  if (!own && same(custom.bg, BLACK_HEX)) {
+    const was = readPresetColors(preset, 'dark', true);
+    const picked = was ? (['surface', 'text', 'accent'] as const).filter((k) => !same(custom[k], was[k])) : [];
+    if (picked.length === 1 || picked.length === 2) own = picked;
+  }
+  if (!own) return custom;
+  const theme = readPresetColors(preset, own.includes('bg') ? (isLightPage(custom.bg) ? 'light' : 'dark') : mode);
+  return theme && { ...theme, ...Object.fromEntries(own.map((k) => [k, custom[k]])), own: [...own] } || custom;
 }
 
 /** The page's four colours with a mod's over them, or null when the mod leaves the page, the cards and the text alone (or a colour is not known). */
 export function moddedColors(mod: ThemeModTokens, base: CustomColors | null): CustomColors | null {
   if (!mod.bg && !mod.surface && !mod.text) return null;
   const out = CUSTOM_KEYS.map((k) => [k, mod[k] ?? base?.[k]] as const);
-  return out.every(([, v]) => v) ? (Object.fromEntries(out) as CustomColors) : null;
+  return out.every(([, v]) => v) ? (Object.fromEntries(out) as unknown as CustomColors) : null;
 }
 
-/** What makes a theme: the preset, or the person's own colours. Fonts, corners, glow, motion, true black and richer colours are settings of their own. */
-export type Look = Pick<Appearance, 'preset' | 'custom'>;
+/** What makes a theme: the preset, or the person's own colours. Fonts, corners, glow, motion and true black are settings of their own.
+ *  `modColors` are the colours a change of yours (a mod) had set over it. */
+export type Look = Pick<Appearance, 'preset' | 'custom'> & { modColors?: ThemeModTokens };
+
+const MOD_COLORS = ['bg', 'surface', 'text', 'accent'] as const;
+/** While looking at a theme (holding one, Compare) you see that theme: a mod keeps its fonts and corners, its colours only where they belonged to the look. */
+export function overridesWhileLooking(mod: ThemeModTokens | null, look: Look): ThemeModTokens | null {
+  const out: ThemeModTokens = { ...mod };
+  for (const k of MOD_COLORS) delete out[k];
+  Object.assign(out, look.modColors);
+  return Object.keys(out).length ? out : null;
+}
 
 /** Theme mode + appearance, applied as attributes and custom properties on :root (live, no reload). */
-export function useTheme(modOverrides: ThemeModTokens | null = null): {
+export function useTheme(savedMods: ThemeModTokens | null = null): {
   theme: ThemeChoice; setTheme: (t: ThemeChoice) => void;
   appearance: Appearance; setAppearance: (a: Appearance) => void; mode: 'light' | 'dark';
   /** Shows another theme over the saved settings without saving it (holding a theme, Compare); null shows the saved one again. */
   peek: (look: Look | null) => void;
+  /** Colours on screen that nobody has measured (the person's own, or a change that sets the page): whether the glass works with them. null with a theme. */
+  ownGlass: 'works' | 'solid' | null;
 } {
   const [theme, setTheme] = usePref<ThemeChoice>('theme', DEFAULT_THEME);
   const [stored, setAppearance] = usePref<Appearance>('appearance', DEFAULT_APPEARANCE);
-  const saved = resolveAppearance(stored);
-  const [peeked, peek] = useState<Look | null>(null);
-  const appearance = peeked ? { ...saved, ...peeked } : saved; // every other setting stays live while looking
+  const loaded = resolveAppearance(stored);
   const prefersLight = typeof window !== 'undefined' && window.matchMedia('(prefers-color-scheme: light)').matches;
+  const themeMode = resolveMode(theme, prefersLight);
+  const own = useMemo(() => followTheme(loaded.custom, loaded.preset, themeMode), [stored, themeMode]);
+  const saved = { ...loaded, custom: own };
+  const [peeked, peek] = useState<Look | null>(null);
+  const [ownGlass, setOwnGlass] = useState<'works' | 'solid' | null>(null);
+  const appearance = peeked ? { ...saved, ...peeked } : saved; // every other setting stays live while looking
+  const modOverrides = useMemo(() => (peeked ? overridesWhileLooking(savedMods, peeked) : savedMods), [peeked, savedMods]);
   const { custom } = appearance;
-  const mode = saved.custom ? (luminance(saved.custom.bg) > 0.4 ? 'light' : 'dark') : resolveMode(theme, prefersLight);
+  const mode = saved.custom ? (isLightPage(saved.custom.bg) ? 'light' : 'dark') : themeMode;
 
   useEffect(() => {
     const root = document.documentElement;
     const mql = window.matchMedia('(prefers-color-scheme: light)');
     const apply = () => {
       const ds = root.dataset;
+      const custom = followTheme(appearance.custom, appearance.preset, resolveMode(theme, mql.matches)); // the device may have turned light or dark since
       // A mod that changes the page, the cards or the text is a palette of its own: light or dark, the quiet greys, the lines and the warnings follow
       // it, as they do for the person's own colours. Otherwise a light look on the dark theme would keep the dark theme's light greys.
-      const modded = modOverrides && moddedColors(modOverrides, custom ? studioOnScreen(custom, appearance.trueBlack) : readPresetColors(appearance.preset, resolveMode(theme, mql.matches), appearance.trueBlack, appearance.rich));
+      const modded = modOverrides && moddedColors(modOverrides, custom ? studioOnScreen(custom, appearance.trueBlack) : readPresetColors(appearance.preset, resolveMode(theme, mql.matches), appearance.trueBlack));
       const state = modded ? customRootState(modded, false) : custom ? customRootState(custom, appearance.trueBlack) : null;
       const resolved = state ? state.mode : resolveMode(theme, mql.matches);
       const oled = !modded && appearance.trueBlack && resolved === 'dark';
@@ -433,21 +502,39 @@ export function useTheme(modOverrides: ThemeModTokens | null = null): {
         ds.theme = state.mode;
         ds.custom = 'on';
         ds.accentFg = state.accentFg;
+        if (state.ownCards) ds.ownCards = 'on'; else delete ds.ownCards;
         delete ds.preset;
         for (const [k, v] of Object.entries(state.vars)) if (v === null) root.style.removeProperty(k); else root.style.setProperty(k, v);
+        const dark = state.mode === 'dark';
+        const colours = modded ?? studioOnScreen(custom!, appearance.trueBlack);
+        const cs = getComputedStyle(root);
+        const signal = (k: string) => normalizeColor(cs.getPropertyValue(`--${k}`), (n) => cs.getPropertyValue(n)) ?? colours.text;
+        const choice = appearance.glass === 'more' ? 'more' : 'little'; const signals = { danger: signal('danger'), warning: signal('warning'), success: signal('success') };
+        const strength = ownGlassStrength(colours, dark, choice, signals);
+        const bars = strength === null ? null : ownBarStrength(colours, dark, choice, signals);
+        const floats = bars === null ? null : ownFloatStrength(colours, dark, choice, signals);
+        if (strength === null || bars === null || floats === null) { delete ds.ownGlass; for (const k of GLASS_KEYS) root.style.removeProperty(k); }
+        else { ds.ownGlass = 'on'; root.style.setProperty('--glass-strength', `${strength}%`); root.style.setProperty('--see-strength', `${bars}%`); root.style.setProperty('--see-float', `${floats}%`); }
+        setOwnGlass(strength === null || bars === null || floats === null ? 'solid' : 'works');
       } else {
         ds.theme = resolveMode(theme, mql.matches);
         delete ds.custom;
         delete ds.accentFg;
+        delete ds.ownCards;
         if (appearance.preset === 'burgundy') delete ds.preset; else ds.preset = appearance.preset;
         for (const k of CUSTOM_KEYS) root.style.removeProperty(`--${k}`);
         for (const k of SEG_KEYS) root.style.removeProperty(k);
+        root.style.removeProperty('--ink-fresh');
+        delete ds.ownGlass;
+        for (const k of GLASS_KEYS) root.style.removeProperty(k);
+        setOwnGlass(null);
       }
-      if (!state && appearance.rich && RICH_PRESETS.includes(appearance.preset)) ds.rich = appearance.preset; else delete ds.rich;
-      ds.fontUi = appearance.fontUi;
-      ds.fontDisplay = appearance.fontDisplay;
-      ds.fontMono = appearance.fontMono;
+      const set = FONT_SETS[appearance.font];
+      ds.fontUi = set?.ui ?? appearance.fontUi;
+      ds.fontDisplay = set?.display ?? appearance.fontDisplay;
+      ds.fontMono = set?.mono ?? appearance.fontMono;
       ds.ambient = appearance.ambient;
+      ds.transparency = TRANSPARENCIES.includes(appearance.glass) ? appearance.glass : DEFAULT_APPEARANCE.glass;
       ds.radius = appearance.radius;
       if (appearance.reduceMotion) ds.motion = 'reduce'; else delete ds.motion;
       root.style.removeProperty('--accent-fg');
@@ -463,6 +550,8 @@ export function useTheme(modOverrides: ThemeModTokens | null = null): {
             ? DARK_FG_HEX
             : LIGHT_FG_HEX;
           root.style.setProperty('--accent-fg', fg);
+          const now = readScreenColors();
+          if (now) root.style.setProperty('--ink-fresh', inkTone(now));
         }
         if (modOverrides.radius) ds.radius = modOverrides.radius;
         if (modOverrides.fontUi) ds.fontUi = modOverrides.fontUi;
@@ -476,7 +565,7 @@ export function useTheme(modOverrides: ThemeModTokens | null = null): {
     apply();
     mql.addEventListener('change', apply);
     return () => mql.removeEventListener('change', apply);
-  }, [theme, custom, appearance.preset, appearance.fontUi, appearance.fontDisplay, appearance.fontMono, appearance.ambient, appearance.radius, appearance.reduceMotion, appearance.trueBlack, appearance.rich, modOverrides]);
+  }, [theme, custom, appearance.preset, appearance.font, appearance.fontUi, appearance.fontDisplay, appearance.fontMono, appearance.ambient, appearance.glass, appearance.radius, appearance.reduceMotion, appearance.trueBlack, modOverrides]);
 
-  return { theme, setTheme, appearance: saved, setAppearance, mode, peek };
+  return { theme, setTheme, appearance: saved, setAppearance, mode, peek, ownGlass };
 }

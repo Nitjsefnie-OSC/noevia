@@ -10,6 +10,7 @@
     clippy::panic
 )]
 
+use crate::added::without_added;
 use code_harness::session::{Ended, Host, Refusal, Session, Task};
 use code_workspace::{Claim, Options as WsOptions, Workspaces};
 use js_json::{wtf16, JValue};
@@ -248,7 +249,7 @@ fn every_node_session_replays() {
         // Node's recording stopped when the prompt returned, before runExecutor's flushOutput.
         let calls = JValue::Arr(host.calls.lock().unwrap().clone());
         assert_eq!(
-            text(&norm(&calls, &tree, &dir_s)),
+            text(&norm(&without_added(&calls), &tree, &dir_s)),
             text(sc.get("calls")),
             "{name}: journal calls"
         );
@@ -263,7 +264,7 @@ fn every_node_session_replays() {
         );
         let asked = JValue::Arr(host.asked.lock().unwrap().clone());
         assert_eq!(
-            text(&norm(&asked, &tree, &dir_s)),
+            text(&norm(&without_added(&asked), &tree, &dir_s)),
             text(sc.get("asked")),
             "{name}: approval cards"
         );

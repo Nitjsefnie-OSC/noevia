@@ -2974,7 +2974,16 @@ async fn with_the_switch_off_a_deferred_turn_carries_no_choice_header() {
 /// noevia#3556: routing modes on, with Auto set up and the account's cloud provider chosen; project `prm`
 /// carries `mode` of its own.
 async fn gone_pick_front(mode: &str) -> TestFront {
-    let env: [(&str, &str); 2] = [PER_CHAT_FLAG, ("NOEVIA_FEATURE_ROUTING_MODES", "1")];
+    gone_pick_front_with(mode, "60").await
+}
+
+/// [`gone_pick_front`] with room for `calls` chat messages a minute.
+async fn gone_pick_front_with(mode: &str, calls: &str) -> TestFront {
+    let env: [(&str, &str); 3] = [
+        PER_CHAT_FLAG,
+        ("NOEVIA_FEATURE_ROUTING_MODES", "1"),
+        ("LLM_RATE_LIMIT", calls),
+    ];
     let on = spawn_front(true, true, true, &env).await;
     on.engine.extra.lock().unwrap().push("alt".to_owned());
     std::fs::write(
@@ -3205,6 +3214,21 @@ async fn the_hold_leaves_switch_off_turns_and_project_cloud_models_alone() {
     .unwrap();
     on.engine.list_down.store(true, Ordering::SeqCst);
     assert_relayed("project cloud", handed_over(&on, Some("pc"), "{}").await);
+}
+
+/// noevia#4688: a pick refused before the relay takes nothing from the chat allowance; a relayed turn does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_held_pick_does_not_use_up_a_message_of_the_allowance() {
+    let on = gone_pick_front_with("cloud", "2").await;
+    for i in 0..4 {
+        let (st, body, reached) = handed_over(&on, Some("prm"), r#"{"model":"vanished"}"#).await;
+        assert_eq!((st, reached), (409, false), "refusal {i}: {body}");
+    }
+    for _ in 0..2 {
+        assert_relayed("counted", handed_over(&on, Some("prm"), "{}").await);
+    }
+    let (st, body, reached) = handed_over(&on, Some("prm"), "{}").await;
+    assert_eq!((st, reached), (429, false), "{body}");
 }
 
 /// Bodies core reads differently from a strict parse, or a `projectId` core treats as none.

@@ -2,8 +2,21 @@
 //! task in a repository the operator registered, answer its approval cards, cancel it, and say
 //! what the panel needs (`facts`). One store per tenant directory, opened (and recovered) once.
 //!
-//! Approvals live in memory on purpose, as in Node: a decision that outlives the request it belongs
-//! to is not a decision, and a restart re-asks.
+//! Questions wait for the person as long as it takes, and an unanswered one is never a yes:
+//! - "Accept the finished change?" of a direct task waits in the task's journal
+//!   (`approval.requested` with `parked`). Nothing lives for it, no lease is held, and it does not
+//!   count as the project's running task. The answer writes the task's end, also after a restart.
+//! - A question in the middle of a direct task's run waits in memory for four fifths of
+//!   [`APPROVAL_TIMEOUT`], because an agent program stands behind it (a place and memory in the
+//!   sandbox, whose own bridge gives up after five minutes). Then the task is put to sleep: the
+//!   program ends, the work is saved on the task's branch, and the question waits in the journal like
+//!   the other. The answer starts a new turn in the same workspace ([`Service::decide_with`]); a yes
+//!   allows that one action once, if the agent asks for exactly it again. (Without a harness user the
+//!   workspace is a git worktree, whose release saves only commits: there the question is refused as
+//!   `timeout` as before.)
+//! - The Planner preparation's own cards wait in memory without a limit and without the inference
+//!   lease. Its driver lives in memory, so a restart ends the task, and a question of its agent is
+//!   refused after [`APPROVAL_TIMEOUT`].
 //!
 //! The Planner preparation ([`PLANNER_PREPARATION`]) is offered, as in Node, only when the host
 //! gave a pipeline ([`Options::pipeline`]) whose `enabled()` says so (features.codeHarness and
@@ -21,19 +34,22 @@
 //! The Planner review of a direct task (`features.plannerReview`, [`crate::review_gate`]) is decided
 //! once per direct start from the host's [`Setup::review_enabled`] (a panic is off; no pipeline
 //! host is off) with its [`Setup::reviewer`]; its `review_change` card is this service's, answered
-//! through the same decide route and refused as `aborted` on a cancel and as `timeout` after
-//! [`APPROVAL_TIMEOUT`].
+//! through the same decide route and refused as `aborted` on a cancel.
 
-use crate::executor::{Approvals, Deps, Egress, Engine, Executor, Fail, Jobs, Lease, StartRequest};
+use crate::executor::{
+    coded, Approvals, Deps, Egress, Engine, Executor, Fail, Jobs, Lease, Resume, StartRequest,
+    PARKED_ASLEEP,
+};
 use crate::pipeline_host::{to_x, Live, Phase, PipeHarness, PipeJobs, PipeWorkspaces, StartState};
 pub use crate::pipeline_host::{Parts, Setup, NOT_SET_UP, PLANNER_PREPARATION};
+use crate::review_gate::{answered, failed, PARKED_REVIEW};
 use crate::session::Ended;
 use code_acp::Transport;
 use code_pipeline::driver::{self, Pipeline, Signal};
 use code_workspace::git::js_trim;
 use code_workspace::{Ids, Options as WsOptions, Workspaces};
 use js_json::{js_len, to_js_string, wtf16, JValue};
-use server_projects::task_journals::{code_view, Job};
+use server_projects::task_journals::{code_view, Job, Parked};
 use server_projects::task_store::LifecycleAuthority;
 use server_projects::task_store::{NewJob, Options as StoreOptions, Refusal, Store};
 use std::collections::HashMap;
@@ -41,10 +57,13 @@ use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-/// `APPROVAL_TIMEOUT_MS`: a card nobody answers is refused after this.
+/// `APPROVAL_TIMEOUT_MS`: how long a question may hold an agent program. A task that can sleep does so
+/// after four fifths of it, before the sandbox's bridge refuses for itself at the same five minutes.
 pub const APPROVAL_TIMEOUT: Duration = Duration::from_millis(5 * 60 * 1000);
 /// `EXPIRED_MEMORY_MS`: how long a timed-out card is remembered, to tell a late answer why.
 const EXPIRED_MEMORY_MS: f64 = 60_000.0;
+/// How long an answer waits for a task that is just being put to sleep.
+const DOZE: Duration = Duration::from_secs(30);
 const RETAIN_MS: f64 = 14.0 * 86_400_000.0;
 const MAX_JOBS: usize = 50;
 /// The most files one `changes` answer holds, the most of one file's patch, and the most in all.
@@ -224,6 +243,19 @@ struct Waiting {
     task_id: String,
     request: JValue,
     slot: Arc<Slot>,
+    /// Its program is being stopped: the card stays, and an answer waits for the journal's row.
+    dozing: bool,
+}
+
+/// How long a card waits here.
+#[derive(Clone, Copy)]
+enum Limit {
+    /// Until it is answered or the task is stopped: no program stands behind it.
+    None,
+    /// Refused as `timeout` then.
+    Refuse(Duration),
+    /// Put to sleep then.
+    Sleep(Duration),
 }
 
 /// `pending` and `expired`.
@@ -236,14 +268,31 @@ struct Registry {
 }
 
 impl Registry {
+    fn holds(&self, id: &str, task_id: &str) -> bool {
+        self.pending
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .any(|w| w.id == id && w.task_id == task_id)
+    }
+
+    fn dozes(&self, id: &str) -> bool {
+        self.pending
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .any(|w| w.id == id && w.dozing)
+    }
+
     /// `finish(decision)` of one card: the first answer settles it, later ones change nothing
     /// (false).
     fn finish(&self, id: &str, decision: &str) -> bool {
         let taken = {
             let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
+            // One whose program is being stopped stays: only the end of the run takes it.
             pending
                 .iter()
-                .position(|w| w.id == id)
+                .position(|w| w.id == id && !w.dozing)
                 .map(|i| pending.remove(i))
         };
         let Some(waiting) = taken else {
@@ -270,6 +319,27 @@ impl Registry {
         settled
     }
 
+    /// Whether the card is still unanswered when its program is to be stopped; then it dozes.
+    fn doze(&self, id: &str) -> bool {
+        let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
+        let card = pending.iter_mut().find(|w| w.id == id);
+        card.map(|w| w.dozing = true).is_some()
+    }
+
+    /// Waits (at most [`DOZE`]) while the card's task is being put to sleep. False: it still is.
+    fn settled(&self, id: &str) -> bool {
+        let deadline = Instant::now() + DOZE;
+        loop {
+            if !self.dozes(id) {
+                return true;
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     fn abort_task(&self, task_id: &str) {
         let ids: Vec<String> = self
             .pending
@@ -282,19 +352,40 @@ impl Registry {
         for id in ids {
             let _ = self.finish(&id, "aborted");
         }
+        self.forget(task_id);
+    }
+
+    /// None of the task's cards waits here any longer, a dozing one neither.
+    fn forget(&self, task_id: &str) {
+        self.pending
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|w| w.task_id != task_id);
     }
 }
 
-/// `askApproval`: a card with a random id, refused as `timeout` on this process's own clock and as
-/// `aborted` once the task ends.
+/// `askApproval`: a card with a random id, refused as `aborted` once the task ends.
 struct Asker(Arc<Registry>);
 
 impl Approvals for Asker {
     fn ask(&self, request: &JValue, ended: &Arc<Ended>) -> String {
-        let ended2 = ended.clone();
-        self.wait(request, &|abort| ended.on_end(abort), &move || {
-            ended2.is_ended()
+        let limit = Limit::Refuse(self.0.timeout);
+        self.wait(request, limit, &|abort| ended.on_end(abort), &|| {
+            ended.is_ended()
         })
+        .unwrap_or_else(|_| "timeout".into())
+    }
+    fn ask_or_sleep(&self, request: &JValue, ended: &Arc<Ended>) -> Result<String, String> {
+        let limit = Limit::Sleep(self.0.timeout.saturating_mul(4) / 5);
+        self.wait(request, limit, &|abort| ended.on_end(abort), &|| {
+            ended.is_ended()
+        })
+    }
+    fn park(&self) -> Option<String> {
+        Some((self.0.new_id)())
+    }
+    fn done(&self, task_id: &str) {
+        self.0.forget(task_id);
     }
 }
 
@@ -304,6 +395,7 @@ impl driver::Approvals for Asker {
         let hook = std::sync::Mutex::new(None);
         let answer = self.wait(
             request,
+            Limit::None,
             &|abort| {
                 *hook.lock().unwrap_or_else(PoisonError::into_inner) = signal.on_abort(abort);
             },
@@ -312,7 +404,29 @@ impl driver::Approvals for Asker {
         if let Some(id) = hook.into_inner().unwrap_or_else(PoisonError::into_inner) {
             signal.off(id);
         }
-        Ok(JValue::Str(answer))
+        Ok(JValue::Str(answer.unwrap_or_else(|_| "timeout".into())))
+    }
+}
+
+/// The Planner preparation's own cards: no engine work is done while one waits, so the start's
+/// inference lease is given back (a tune need not wait for a person) and taken again after the
+/// answer.
+struct PipeCards {
+    asker: Asker,
+    jobs: Arc<PipeJobs>,
+}
+
+impl driver::Approvals for PipeCards {
+    fn ask(&self, request: &JValue, signal: &Signal) -> Result<JValue, driver::Fail> {
+        self.jobs.leave();
+        let answer = driver::Approvals::ask(&self.asker, request, signal)?;
+        // Only an approved plan is followed by work on the engine.
+        if request.get("kind").as_str() == Some("plan")
+            && matches!(answer.as_str(), Some("approve" | "approve_all"))
+        {
+            self.jobs.enter_again(signal)?;
+        }
+        Ok(answer)
     }
 }
 
@@ -320,7 +434,14 @@ type Abort = Box<dyn Fn() + Send + Sync>;
 
 impl Asker {
     /// One card: `on_end` is given the hook that refuses it as `aborted`.
-    fn wait(&self, request: &JValue, on_end: &dyn Fn(Abort), ended: &dyn Fn() -> bool) -> String {
+    /// `Err(card id)`: the task is to be put to sleep.
+    fn wait(
+        &self,
+        request: &JValue,
+        limit: Limit,
+        on_end: &dyn Fn(Abort),
+        ended: &dyn Fn() -> bool,
+    ) -> Result<String, String> {
         let registry = &self.0;
         let id = (registry.new_id)();
         let slot = Arc::new(Slot {
@@ -336,6 +457,7 @@ impl Asker {
                 task_id: request.get("taskId").as_str().unwrap_or("").to_string(),
                 request: request.clone(),
                 slot: slot.clone(),
+                dozing: false,
             });
         {
             let registry = registry.clone();
@@ -347,22 +469,46 @@ impl Asker {
         if ended() {
             let _ = registry.finish(&id, "aborted");
         }
-        let deadline = Instant::now() + registry.timeout;
+        let deadline = match limit {
+            Limit::None => None,
+            Limit::Refuse(after) | Limit::Sleep(after) => Some(Instant::now() + after),
+        };
         let mut decision = slot.decision.lock().unwrap_or_else(PoisonError::into_inner);
         loop {
             if let Some(d) = decision.as_ref() {
-                return d.clone();
+                return Ok(d.clone());
             }
+            let Some(deadline) = deadline else {
+                decision = slot
+                    .settled
+                    .wait(decision)
+                    .unwrap_or_else(PoisonError::into_inner);
+                continue;
+            };
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
                 drop(decision);
+                if matches!(limit, Limit::Sleep(_)) {
+                    if registry.doze(&id) {
+                        return Err(id);
+                    }
+                    // An answer (or the task's end) took the card first: it is written at once.
+                    decision = slot.decision.lock().unwrap_or_else(PoisonError::into_inner);
+                    while decision.is_none() {
+                        decision = slot
+                            .settled
+                            .wait(decision)
+                            .unwrap_or_else(PoisonError::into_inner);
+                    }
+                    continue;
+                }
                 let _ = registry.finish(&id, "timeout");
-                return slot
+                return Ok(slot
                     .decision
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
                     .clone()
-                    .unwrap_or_else(|| "timeout".into());
+                    .unwrap_or_else(|| "timeout".into()));
             }
             decision = slot
                 .settled
@@ -408,6 +554,65 @@ impl Jobs for StoreJobs {
             .flatten()
             .map(|j| crate::pipeline_host::job_value(&j))
     }
+}
+
+/// The `approval.decided` row of a parked question. A sleeping one names its card, because a question
+/// asked beside it may still write its own refusal.
+fn decided_row(parked: &Parked, answer: &str) -> JValue {
+    let mut row = vec![
+        ("decision".to_string(), s(answer)),
+        ("action".to_string(), parked.card().get("action").clone()),
+    ];
+    if parked.kind() == PARKED_ASLEEP {
+        row.push(("id".into(), s(parked.id())));
+    }
+    JValue::Obj(row)
+}
+
+/// Ends the task of a parked question: the answer (unless it is on file already), then what the task
+/// comes to with it. `aborted` is a stop.
+fn close(store: &Store, task_id: &str, parked: &Parked, answer: &str) -> Result<(), Fail> {
+    if parked.decision.is_none() {
+        store
+            .append(task_id, "approval.decided", decided_row(parked, answer))
+            .map_err(refused)?;
+    }
+    let review = parked.kind() == PARKED_REVIEW;
+    let failed = failed(parked.note()).filter(|_| review);
+    let kind = match failed {
+        _ if answer == "aborted" => "job.cancelled",
+        // His yes accepts what the run saved; it does not make a failed run a finished one.
+        Some(_) => "job.failed",
+        None => "job.completed",
+    };
+    let mut data = Vec::new();
+    if let Some(error) = failed.filter(|_| kind == "job.failed") {
+        data.push(("error".to_string(), s(error)));
+        if let cause @ JValue::Str(_) = parked.note().get("cause") {
+            data.push(("cause".to_string(), cause.clone()));
+        }
+    }
+    if review {
+        data.push(("result".to_string(), answered(parked.note(), answer)));
+    }
+    let data = JValue::Obj(data);
+    store.append(task_id, kind, data).map_err(refused)?;
+    Ok(())
+}
+
+/// What the agent is told when its task goes on. Its own words are quoted back to it, cut.
+fn resume_note(card: &JValue, yes: bool) -> String {
+    let what = match card.get("command").as_str().filter(|c| !c.is_empty()) {
+        Some(command) => command,
+        None => card.get("title").as_str().unwrap_or(""),
+    };
+    let what = wtf16::slice(what, 2000);
+    let said = if yes {
+        "The person allowed it. If it is still needed, ask for exactly the same action again and it will run; then go on with the task."
+    } else {
+        "The person declined it. Do not do it; go on without it, or finish and say what is missing."
+    };
+    format!("You already worked on this task. It was put aside while a question waited for the person, and what you did so far is in this folder. Files that git ignores, such as installed packages and build output, are gone. You had asked to do this:\n{what}\n\n{said}")
 }
 
 struct Tenant {
@@ -574,7 +779,26 @@ impl Service {
             Box::new(move || now()),
             Box::new(move || new_id()),
         ));
-        store.recover(&|_| false).map_err(refused)?;
+        for id in store.ids() {
+            // Answered, and the process ended before it wrote the task's end: the answer counts.
+            let Ok(Some(job)) = store.get(&id) else {
+                continue;
+            };
+            let open = !server_projects::task_journals::terminal(&job.status);
+            if let Some(parked) = job
+                .parked
+                .as_ref()
+                .filter(|p| open && p.kind() == PARKED_REVIEW)
+            {
+                if let Some(answer) = &parked.decision {
+                    let _ = close(&store, &id, parked, answer);
+                }
+            }
+        }
+        // A question in the journal needs no program: the restart changes nothing for it.
+        store
+            .recover(&|id| matches!(store.get(id), Ok(Some(job)) if job.rests()))
+            .map_err(refused)?;
         let authority = o
             .pipeline
             .as_ref()
@@ -640,6 +864,15 @@ impl Service {
         workspaces
             .recover()
             .map_err(|e| Fail::new(e.status, e.message))?;
+        for id in store.ids() {
+            // The server ended while a sleeping task was taking its workspace up again: no program had
+            // it yet, so it is given back and the question can still be answered.
+            let asleep = matches!(store.get(&id), Ok(Some(job)) if job.waits().is_some());
+            let cut = |r: &JValue| r.get("status").as_str() == Some("interrupted");
+            if asleep && workspaces.get(&id).is_ok_and(|r| cut(&r)) {
+                let _ = workspaces.release(&id, false);
+            }
+        }
         let (engine, log, now, guard, inference) = (
             o.engine.clone(),
             o.log.clone(),
@@ -949,6 +1182,8 @@ impl Service {
                     .inference
                     .map(|g| Arc::new(move || g.enter()) as crate::executor::Gate),
                 review,
+                sleeps: true,
+                resume: None,
                 client_sent_at: chat_prepare::turn_times::client_sent(body.get("clientSentAt")),
                 time_zone: body
                     .get("clientTimeZone")
@@ -995,18 +1230,20 @@ impl Service {
             signal: Signal::new(),
             phase: Mutex::new(Phase::Queued),
             task: Mutex::new(None),
+            request: task.prompt.clone(),
             gate: gate.map(|g| Arc::new(move || g.enter()) as crate::executor::Gate),
             lease: Mutex::new(None),
             log: self.options.log.clone(),
             now: self.options.now.clone(),
         });
+        let jobs = Arc::new(PipeJobs {
+            store: tenant.store.clone(),
+            authority: authority.clone(),
+            live: tenant.pipelines.clone(),
+            start: start.clone(),
+        });
         let parts = Parts {
-            jobs: Arc::new(PipeJobs {
-                store: tenant.store.clone(),
-                authority: authority.clone(),
-                live: tenant.pipelines.clone(),
-                start: start.clone(),
-            }),
+            jobs: jobs.clone(),
             workspaces: Arc::new(PipeWorkspaces(tenant.workspaces.clone())),
             harness: Arc::new({
                 let relayed = resolved
@@ -1027,7 +1264,10 @@ impl Service {
                     .with_policy(resolved.policy.clone())
                     .with_grants(resolved.grants.clone())
             }),
-            approvals: Arc::new(Asker(self.registry.clone())),
+            approvals: Arc::new(PipeCards {
+                asker: Asker(self.registry.clone()),
+                jobs,
+            }),
             tree: tenant.workspaces.clone(),
         };
         let deps = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -1115,7 +1355,8 @@ impl Service {
     }
 
     /// `jobs.list({ projectId, kind: 'code', active: true }).length`: an unreadable journal counts,
-    /// as jobs.cjs lists it whatever the filter.
+    /// as jobs.cjs lists it whatever the filter. A task that only waits in the journal does not: it
+    /// has no program and no workspace, and its work is on a branch of its own.
     fn active(&self, tenant: &Tenant, project_id: &str) -> bool {
         tenant
             .store
@@ -1125,6 +1366,7 @@ impl Service {
                 Ok(Some(job)) => {
                     job.project_id.as_str() == Some(project_id)
                         && job.kind.as_str() == Some("code")
+                        && job.waits().is_none()
                         && !matches!(
                             job.status.as_str(),
                             Some("completed" | "failed" | "cancelled" | "interrupted")
@@ -1135,7 +1377,8 @@ impl Service {
             })
     }
 
-    /// `decide(workspace, project, taskId, decision, approvalId)`.
+    /// [`Service::decide_with`] for a caller that cannot start a program: a sleeping task's question
+    /// is then left as it is.
     pub fn decide(
         &self,
         dir: &str,
@@ -1143,6 +1386,202 @@ impl Service {
         task_id: &str,
         decision: &str,
         approval_id: &str,
+    ) -> Result<JValue, Fail> {
+        self.decide_with(
+            dir,
+            None,
+            project_id,
+            task_id,
+            decision,
+            approval_id,
+            &|_| {
+                Err(fail(
+                    503,
+                    "Code tasks are unavailable right now. Try again shortly.",
+                ))
+            },
+        )
+    }
+
+    /// The answer to a question that waits in the journal. `None`: this one does not.
+    #[allow(clippy::too_many_arguments)]
+    fn answer_parked(
+        &self,
+        tenant: &Arc<Tenant>,
+        user_id: Option<&str>,
+        project_id: &str,
+        task_id: &str,
+        decision: &str,
+        approval_id: &str,
+        resolve: &dyn Fn(Option<&str>) -> Result<Resolved, Fail>,
+    ) -> Option<Result<(), Fail>> {
+        let waits = || match tenant.store.get(task_id) {
+            Ok(Some(job)) if job.waits().is_some_and(|p| p.id() == approval_id) => Some(job),
+            _ => None,
+        };
+        let job = waits()?;
+        let parked = job.waits()?;
+        if parked.kind() != PARKED_ASLEEP {
+            // Under the lock a run ends with, so two answers, or an answer and a stop, are one.
+            let closed = tenant.executor.idle(task_id, || {
+                waits().map(|_| close(&tenant.store, task_id, parked, decision))
+            });
+            let closed = closed.flatten();
+            if matches!(closed, Some(Ok(()))) {
+                (self.options.log)(JValue::obj([
+                    ("at", JValue::Num((self.options.now)())),
+                    ("taskId", s(task_id)),
+                    ("event", s("code.review_decided")),
+                    ("decision", s(decision)),
+                    ("reviewed", parked.note().get("reviewed").clone()),
+                ]));
+            }
+            return closed;
+        }
+        // One start at a time, a sleeping task's too.
+        let _one = tenant
+            .starting
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        waits()?;
+        Some(self.wake(
+            tenant,
+            user_id,
+            project_id,
+            task_id,
+            &job,
+            parked,
+            decision,
+            resolve,
+            &|| waits().is_some(),
+        ))
+    }
+
+    /// Whether the open question holds all that a yes would allow ([`crate::whole::whole`]). One that is
+    /// open nowhere is answered as such later.
+    fn asks_whole(&self, tenant: &Tenant, task_id: &str, approval_id: &str) -> bool {
+        let here = self
+            .registry
+            .pending
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .find(|w| w.id == approval_id && w.task_id == task_id)
+            .map(|w| crate::whole::whole(&w.request));
+        here.unwrap_or_else(|| match tenant.store.get(task_id) {
+            Ok(Some(job)) => job
+                .waits()
+                .filter(|p| p.id() == approval_id)
+                .is_none_or(|p| crate::whole::whole(&p.card())),
+            _ => true,
+        })
+    }
+
+    /// Goes on with a sleeping task: a new turn of the agent in the same workspace, told what was
+    /// asked and what the person said. Whatever refuses it leaves the question waiting.
+    #[allow(clippy::too_many_arguments)]
+    fn wake(
+        &self,
+        tenant: &Arc<Tenant>,
+        user_id: Option<&str>,
+        project_id: &str,
+        task_id: &str,
+        job: &Job,
+        parked: &Parked,
+        decision: &str,
+        resolve: &dyn Fn(Option<&str>) -> Result<Resolved, Fail>,
+        still: &dyn Fn() -> bool,
+    ) -> Result<(), Fail> {
+        if self.active(tenant, project_id) {
+            return Err(coded(
+                "busy",
+                "Another task of this project is working right now. Your question still waits; answer it when that task has finished.",
+            ));
+        }
+        let note = parked.note();
+        let list = |v: &JValue| -> Vec<String> {
+            match v {
+                JValue::Arr(a) => a
+                    .iter()
+                    .filter_map(|x| x.as_str().map(str::to_string))
+                    .collect(),
+                _ => Vec::new(),
+            }
+        };
+        let text = |k: &str| note.get(k).as_str().unwrap_or("").to_string();
+        let model = note.get("model").as_str().map(str::to_string);
+        let resolved = resolve(model.as_deref())?;
+        let gate = resolved
+            .inference
+            .clone()
+            .or_else(|| self.options.inference.clone());
+        if gate.as_ref().is_some_and(|g| g.paused()) {
+            return Err(fail(503, crate::executor::WAKE_PAUSED));
+        }
+        let card = parked.card();
+        let yes = matches!(decision, "approve" | "approve_all");
+        let mut standing = list(note.get("standing"));
+        if decision == "approve_all" && note.get("canStand").as_bool() == Some(true) {
+            standing.extend(card.get("action").as_str().map(str::to_string));
+        }
+        let review = (note.get("review").as_bool() == Some(true))
+            .then(|| match &self.options.pipeline {
+                Some(p) => crate::review_gate::decide(&|| true, &|| p.reviewer(&resolved)),
+                None => Some(Arc::new(crate::review_gate::Unconfigured)
+                    as Arc<dyn crate::review_gate::Reviewer>),
+            })
+            .flatten();
+        let req = StartRequest {
+            project_id: Some(project_id.to_string()),
+            prompt: text("prompt"),
+            capabilities: list(&job.capabilities),
+            domains: list(note.get("domains")),
+            harness: text("harness"),
+            model,
+            sandbox_kind: if self.options.sandboxed {
+                "sandbox".into()
+            } else {
+                "spawn".into()
+            },
+            prompt_preparation: text("promptPreparation"),
+            context: resolved.context,
+            tenant_id: user_id.map(str::to_string),
+            engine: resolved.engine,
+            turn_opener: resolved.turn_opener,
+            policy: resolved.policy,
+            grants: resolved.grants,
+            inference: resolved
+                .inference
+                .map(|g| Arc::new(move || g.enter()) as crate::executor::Gate),
+            review,
+            sleeps: true,
+            resume: Some(Resume {
+                note: resume_note(&card, yes),
+                standing,
+                once: yes.then(|| crate::session::exactly(&card)),
+                so_far: Some(note.get("soFar").clone()),
+            }),
+            time_zone: note.get("timeZone").as_str().map(str::to_string),
+            received_ms: Some((self.options.now)() as i64),
+            ..StartRequest::default()
+        };
+        let guarded = note.get("guarded").as_bool() == Some(true);
+        let decided = decided_row(parked, decision);
+        tenant.executor.wake(task_id, req, guarded, still, decided)
+    }
+
+    /// `decide(workspace, project, taskId, decision, approvalId)`. `resolve` learns what a start
+    /// learns, for the model the task names: a sleeping task goes on with it.
+    #[allow(clippy::too_many_arguments)]
+    pub fn decide_with(
+        &self,
+        dir: &str,
+        user_id: Option<&str>,
+        project_id: &str,
+        task_id: &str,
+        decision: &str,
+        approval_id: &str,
+        resolve: &dyn Fn(Option<&str>) -> Result<Resolved, Fail>,
     ) -> Result<JValue, Fail> {
         let tenant = self.tenant(dir)?;
         self.owned(&tenant, project_id, task_id)?;
@@ -1152,15 +1591,50 @@ impl Service {
         if approval_id.is_empty() {
             return Err(fail(400, "Which approval is this answer for?"));
         }
-        let waiting = self
-            .registry
-            .pending
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .iter()
-            .any(|w| w.id == approval_id && w.task_id == task_id);
+        if !self.registry.settled(approval_id) {
+            return Err(fail(
+                503,
+                "The task is just being put aside. Try again in a moment.",
+            ));
+        }
+        // What the page would offer no "Allow" for is allowed by nobody; the question goes on waiting.
+        if decision != "deny" && !self.asks_whole(&tenant, task_id, approval_id) {
+            return Err(coded(
+                "not_whole",
+                "This question does not show all that it would allow, so it cannot be allowed. Decline it, or stop the task.",
+            ));
+        }
+        let mut waiting = self.registry.holds(approval_id, task_id);
+        if !waiting {
+            let parked = self.answer_parked(
+                &tenant,
+                user_id,
+                project_id,
+                task_id,
+                decision,
+                approval_id,
+                resolve,
+            );
+            if let Some(answered) = parked {
+                return answered.map(|()| JValue::obj([("ok", JValue::Bool(true))]));
+            }
+        } else if !self.registry.finish(approval_id, decision) {
+            // It fell asleep, or was answered, at this very moment.
+            if self.registry.dozes(approval_id) {
+                return self.decide_with(
+                    dir,
+                    user_id,
+                    project_id,
+                    task_id,
+                    decision,
+                    approval_id,
+                    resolve,
+                );
+            }
+            waiting = false;
+        }
         // Settled by this answer, or by a timeout or cancel that came first: then it is 409 too.
-        if !waiting || !self.registry.finish(approval_id, decision) {
+        if !waiting {
             let now = (self.options.now)();
             let was_expired = self
                 .registry
@@ -1169,14 +1643,20 @@ impl Service {
                 .unwrap_or_else(PoisonError::into_inner)
                 .get(approval_id)
                 .is_some_and(|until| *until > now);
-            return Err(fail(
-                409,
-                if was_expired {
-                    "This approval expired before anyone answered it."
-                } else {
-                    "That approval is no longer waiting."
-                },
-            ));
+            // Settled by another answer, or gone with its task.
+            let ended = matches!(tenant.store.get(task_id), Ok(Some(job))
+                if matches!(job.status.as_str(), Some("cancelled" | "failed" | "interrupted")));
+            return Err(Fail {
+                result: JValue::obj([("code", s(if ended { "ended" } else { "answered" }))]),
+                ..fail(
+                    409,
+                    if was_expired {
+                        "This approval expired before anyone answered it."
+                    } else {
+                        "That approval is no longer waiting."
+                    },
+                )
+            });
         }
         Ok(JValue::obj([("ok", JValue::Bool(true))]))
     }
@@ -1208,10 +1688,28 @@ impl Service {
         self.owned(&tenant, project_id, task_id)?;
         let view_now = || -> Result<JValue, Fail> {
             Ok(match tenant.store.get(task_id).map_err(refused)? {
-                Some(job) => code_view(&job, &JValue::Null),
+                Some(job) => {
+                    let mut view = code_view(&job, &JValue::Null);
+                    // It may have failed before the stop came: in words, as in every other answer.
+                    server_projects::task_failure::tell(&job, &mut view);
+                    view
+                }
                 None => JValue::Null,
             })
         };
+        // A question in the journal: nothing runs, so the stop is written here.
+        let closed = tenant
+            .executor
+            .idle(task_id, || match tenant.store.get(task_id) {
+                Ok(Some(job)) => job
+                    .waits()
+                    .map(|p| close(&tenant.store, task_id, p, "aborted")),
+                _ => None,
+            });
+        if let Some(closed) = closed.flatten() {
+            closed?;
+            return view_now();
+        }
         let mut before: Option<Result<JValue, Fail>> = None;
         // A pipeline task: its signal (jobs.cjs `cancel` of a live run); the run records the rest.
         let pipeline = tenant

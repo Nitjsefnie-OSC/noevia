@@ -5,6 +5,7 @@ export const NL_NL: Catalogue = {
 
   // --- account/projects/diary i18n (issue #285) ---
   'account.changedElsewhere': "Het account is gewijzigd in een ander tabblad. Opnieuw laden.",
+  'api.reloadForCsrf': "Laad de pagina opnieuw om door te gaan.",
   'account.signingInElsewhere': "Er wordt ingelogd in een ander tabblad. Probeer het zo opnieuw.",
   'projects.modeCodeTask': "Taak",
   'projects.view.saved': "Opgeslagen",
@@ -53,6 +54,8 @@ export const NL_NL: Catalogue = {
   'chat.failure.engineSwitchStuck': "De lokale model-engine geeft het vorige model nog vrij. Probeer het zo opnieuw.",
   'chat.failure.engineUnavailable': "De lokale model-engine reageert niet. Probeer het zo opnieuw.",
   'chat.failure.engineBusy': "De lokale model-engine is bezet. Probeer het zo opnieuw.",
+  'chat.failure.signInLimit': "{name} heeft de gebruikslimiet van je abonnement bereikt. Probeer het later opnieuw.",
+  'chat.failure.signInTurnedDown': "{name} heeft dit bericht voorlopig geweigerd. Dat kan door de limiet van je abonnement komen. Probeer het later opnieuw of kies een ander model.",
   'chat.failure.modelDeferred': "De modelkeuze van deze chat kan nu niet worden gebruikt. Schakel terug naar Auto en probeer het opnieuw.",
   'chat.failure.modelInvalid': "Die modelkeuze is niet geldig. Schakel terug naar Auto en probeer het opnieuw.",
   'chat.failure.modelRefused': "Dit model kan hier niet antwoorden. Schakel terug naar Auto of kies een ander model.",

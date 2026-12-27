@@ -15,7 +15,8 @@
 //!
 //! The query follows the chat search (`workspace::search`): trimmed, at most 200 UTF-16 units (400
 //! beyond that), fewer than two answers nothing, and the match is a plain substring under
-//! `String.prototype.toLowerCase` (never a pattern).
+//! `String.prototype.toLowerCase` (never a pattern), both sides in NFC (noevia#4704); a file's `name` is answered as
+//! it is stored.
 use crate::diary_folder::Diary;
 use crate::{free_chats, sources, store, workspace, Ctx, Reply};
 use js_json::{wtf16, JValue};
@@ -71,7 +72,8 @@ fn answer(files: Vec<JValue>, truncated: bool) -> Reply {
 /// `{ "files": [{ "projectId", "name", "excerpt" }], "truncated" }`: in the projects' and their files'
 /// stored order, one entry per file (its first match).
 pub fn search_within(ctx: Ctx<'_>, query: &str, diary: &Diary, limits: &Limits) -> Reply {
-    let query = crate::js::trim(query);
+    let query = workspace::one_form(query);
+    let query = crate::js::trim(&query);
     let len = wtf16::len(query);
     if len > MAX_QUERY {
         return Reply::error(400, "Search for at most 200 characters.");
@@ -130,6 +132,7 @@ pub fn search_within(ctx: Ctx<'_>, query: &str, diary: &Diary, limits: &Limits) 
                 continue;
             };
             scanned = scanned.saturating_add(text.len());
+            let text = workspace::one_form(&text);
             truncated |= cut;
             let Some(at) = find(&text, &needle) else {
                 continue;
@@ -456,6 +459,31 @@ mod tests {
             &Diary::Unknown,
         ));
         assert_eq!(names(&got), Vec::<String>::new());
+    }
+
+    /// noevia#4704: a Mac's two-part letters and the one-part ones find each other; the name comes back as stored.
+    #[test]
+    fn umlauts_in_two_parts_find_the_file_and_the_other_way_round() {
+        let root = tempfile::tempdir().unwrap();
+        let mac = "Mu\u{308}ller.md";
+        seed(
+            root.path(),
+            QA_A,
+            &serde_json::json!({"projects":[{"id":"qa","files":[
+                {"name":mac,"content":"A note, u\u{308}ber Zu\u{308}rich and back"},
+                {"name":"other.md","content":"On Z\u{fc}rich"},
+                {"name":"plain.md","content":"On Zurich"}
+            ]}]})
+            .to_string(),
+        );
+        for query in ["z\u{fc}rich", "Zu\u{308}rich"] {
+            let got = body(search(ctx(root.path(), QA_A), query, &Diary::Unknown));
+            assert_eq!(names(&got), [format!("qa/{mac}"), "qa/other.md".into()]);
+            assert_eq!(
+                got["files"][0]["excerpt"],
+                "A note, \u{fc}ber Z\u{fc}rich and back"
+            );
+        }
     }
 
     #[test]

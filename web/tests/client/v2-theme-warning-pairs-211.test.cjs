@@ -67,6 +67,6 @@ test('every new label is translated in all nine locales (names shown by the warn
   const files = fs.readdirSync(dir).filter((f) => /^[a-z]{2}-[A-Z]{2}\.ts$/.test(f) && f !== 'en-US.ts');
   assert.equal(files.length, 9, 'nine locale files; en-US only overrides spellings and inherits en-GB');
   for (const f of files) for (const k of keys) assert.match(fs.readFileSync(path.join(dir, f), 'utf8'), new RegExp(`"settings\\.contrast\\.name\\.${k}": "[^"]+"`), `${f} ${k}`);
-  const dialog = fs.readFileSync(path.join(V2, 'shell', 'SettingsPage.tsx'), 'utf8');
+  const dialog = fs.readFileSync(path.join(V2, 'shell', 'AppearancePage.tsx'), 'utf8');
   for (const label of ['Muted text on surface', 'Muted text on chip', 'Muted text on raised card', 'Role chip text']) assert.ok(dialog.includes(`'${label}'`), label);
 });

@@ -54,7 +54,7 @@ test('the saved conversation is on the assistant page, with how a reply ended', 
     assert.equal(said(d).length, 6);
     assert.deepEqual(said(d)[0], ['user', 'My cat is called Pim.']);
     assert.ok(conversation(d).querySelector('.markdown-preview strong'), 'replies are drawn as Markdown');
-    assert.match(said(d)[3][1], /You stopped this reply\./);
+    assert.match(said(d)[3][1], /Stopped\./);
     assert.match(said(d)[5][1], /The model could not be reached\./);
   });
 });

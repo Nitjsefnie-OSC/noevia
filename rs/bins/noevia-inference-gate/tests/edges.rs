@@ -493,6 +493,58 @@ async fn a_burst_of_unknown_model_names_shares_its_listing_reads() {
     );
 }
 
+/// sbstndalton/noevia#4510: a client that leaves while its request reads the listing for an unknown
+/// name leaves no answer behind, so the request waiting behind it reads the listing itself.
+#[tokio::test(flavor = "multi_thread", worker_threads = 6)]
+async fn a_client_that_leaves_during_its_listing_read_leaves_the_next_request_its_own() {
+    let (router, gate) = setup(
+        &[(CODE, St::Unloaded, false)],
+        FakeConfig::default(),
+        |cfg| {
+            // No background listing reads during the test.
+            cfg.listing_idle_interval = Duration::from_secs(60);
+            cfg.listing_busy_interval = Duration::from_secs(60);
+        },
+    )
+    .await;
+    router.configure(|c| c.listing_ms = 800);
+    let before = router.listings();
+    let ask = |model: &'static str| {
+        let gate = Arc::clone(&gate);
+        tokio::spawn(async move { chat(&gate, model, 1, 1, None).await })
+    };
+    let unknown = ask("no-such-model");
+    assert!(
+        eventually(2_000, || router.listings() == before + 1).await,
+        "read 1 did not start"
+    );
+    // Both arrive while read 1 runs, so neither may use its answer.
+    let leaver = ask("route-new");
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    let waiter = ask("route-new");
+    assert!(
+        eventually(5_000, || router.listings() == before + 2).await,
+        "read 2 did not start: a request used a read that began before it arrived"
+    );
+    {
+        let mut state = router.state.lock().unwrap();
+        let added = Model {
+            status: St::Loaded,
+            ..state.models[CODE].clone()
+        };
+        state.models.insert("route-new".to_owned(), added);
+    }
+    leaver.abort();
+    let (s, body) = waiter.await.unwrap();
+    assert_eq!(s, 200, "the model is listed by now: {body}");
+    assert_eq!(
+        router.listings() - before,
+        3,
+        "the waiting request made its own read"
+    );
+    assert_eq!(unknown.await.unwrap().0, 404);
+}
+
 /// sbstndalton/noevia#2133 item 4: an admin force unload (the memory watchdog's last resort)
 /// passes during a preset reload, and the reload still holds new admissions until it answers.
 #[tokio::test(flavor = "multi_thread", worker_threads = 6)]

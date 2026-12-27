@@ -219,7 +219,7 @@ test("the engine's light is on Settings, up or down, for everyone; the drawer op
     await withDom(server, { role: 'member', hash: '#/chat', handler: (rel) => (rel.startsWith('/api/stats') ? { up, gpuPercent: 0 } : handler(rel)) }, async (d) => {
       await mountShell(d);
       const light = await d.waitFor(() => d.q(`[data-slim-menu] [data-mode="settings"] [data-engine-light][data-state="${up ? 'up' : 'down'}"]`), { what: 'the light' });
-      assert.match(light.parentElement.textContent, up ? /Engine idle/ : /Engine down/, 'said in words too');
+      assert.match(light.parentElement.textContent, up ? /Engine ready/ : /Engine down/, 'said in words too');
       await d.act(async () => { d.w.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'E', metaKey: true, shiftKey: true, bubbles: true, cancelable: true })); });
       await d.click(await d.waitFor(() => d.q('[data-engine-drawer-close]'), { what: 'the drawer, from the shortcut', timeout: 3000 }));
       assert.equal(d.w.location.hash, '#/chat', 'over the page, without leaving it');

@@ -48,7 +48,7 @@ pub(crate) fn token_matches(given: &str, token: &str) -> bool {
 }
 
 /// The credential a request carries. Only its label is ever logged, never the secret.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Lane {
     /// The web server's chat turns (`INFERENCE_GATE_USER_TOKEN`).
     User,
@@ -533,7 +533,7 @@ fn eta_seconds(ms: Option<u64>) -> serde_json::Value {
     }
 }
 
-fn unix_ms() -> u64 {
+pub(crate) fn unix_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))

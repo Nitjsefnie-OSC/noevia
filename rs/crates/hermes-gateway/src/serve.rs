@@ -49,7 +49,7 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::net::{TcpListener, TcpSocket};
-use tokio::sync::{mpsc, Semaphore};
+use tokio::sync::{mpsc, oneshot, Semaphore};
 use tokio::time::{sleep, timeout};
 
 /// The only path prefix served.
@@ -164,7 +164,9 @@ impl Drop for Connection {
 
 pub enum Body {
     Full(Option<Bytes>),
-    Stream(mpsc::Receiver<Result<Bytes, io::Error>>),
+    /// The pieces, and why the answer was cut, if it was. The reason has its own channel: behind a client that reads
+    /// slowly the pieces' queue is full, and a cut that finds no room there would end the answer as if it were whole.
+    Stream(mpsc::Receiver<Bytes>, oneshot::Receiver<&'static str>),
 }
 
 impl http_body::Body for Body {
@@ -177,16 +179,18 @@ impl http_body::Body for Body {
     ) -> Poll<Option<Result<Frame<Bytes>, io::Error>>> {
         match self.get_mut() {
             Body::Full(data) => Poll::Ready(data.take().map(|d| Ok(Frame::data(d)))),
-            Body::Stream(rx) => rx
-                .poll_recv(cx)
-                .map(|next| next.map(|r| r.map(Frame::data))),
+            // The reason is sent before the pieces' sender goes, so it is there once they have ended.
+            Body::Stream(rx, cut) => rx.poll_recv(cx).map(|next| match next {
+                Some(data) => Some(Ok(Frame::data(data))),
+                None => cut.try_recv().ok().map(|why| Err(io::Error::other(why))),
+            }),
         }
     }
 
     fn size_hint(&self) -> SizeHint {
         match self {
             Body::Full(data) => SizeHint::with_exact(data.as_ref().map_or(0, |d| d.len() as u64)),
-            Body::Stream(_) => SizeHint::default(),
+            Body::Stream(..) => SizeHint::default(),
         }
     }
 }
@@ -714,15 +718,21 @@ async fn forward(
     } else {
         let scanner = (streamed && status.is_success() && read_ids).then(|| SseScanner::new(route));
         let (tx, rx) = mpsc::channel(8);
-        tokio::spawn(pump(Pump {
+        let (cut, was_cut) = oneshot::channel();
+        let mut pump = Pump {
             incoming,
             tx,
             scanner,
             profile,
             slot,
             _connection: connection,
-        }));
-        Body::Stream(rx)
+        };
+        tokio::spawn(async move {
+            if let Some(why) = pump.run().await {
+                let _ = cut.send(why);
+            }
+        });
+        Body::Stream(rx, was_cut)
     };
 
     let mut res = Response::new(body);
@@ -747,62 +757,53 @@ async fn forward(
 
 struct Pump {
     incoming: Incoming,
-    tx: mpsc::Sender<Result<Bytes, io::Error>>,
+    tx: mpsc::Sender<Bytes>,
     scanner: Option<SseScanner>,
     profile: ProfileName,
     slot: Slot,
     _connection: Connection,
 }
 
-/// Passes the answer on frame by frame. Ends when the instance ends, the client leaves, the response
-/// goes quiet or runs too long, or an id cannot be saved. Leaving closes the upstream connection; it
-/// does not stop a run (stop is an explicit request).
-async fn pump(mut p: Pump) {
-    let limits = p.slot.service.limits;
-    let deadline = sleep(limits.total);
-    tokio::pin!(deadline);
-    let cut = |why: &'static str| Err(io::Error::other(why));
-    loop {
-        let next = tokio::select! {
-            () = p.tx.closed() => return,
-            () = &mut deadline => {
-                let _ = p.tx.try_send(cut("response too long"));
-                return;
+impl Pump {
+    /// Passes the answer on frame by frame. Ends when the instance ends, the client leaves, the response
+    /// goes quiet or runs too long, or an id cannot be saved; says why when that cut the answer. Leaving closes the
+    /// upstream connection; it does not stop a run (stop is an explicit request).
+    async fn run(&mut self) -> Option<&'static str> {
+        let limits = self.slot.service.limits;
+        let deadline = sleep(limits.total);
+        tokio::pin!(deadline);
+        loop {
+            let next = tokio::select! {
+                () = self.tx.closed() => return None,
+                () = &mut deadline => return Some("response too long"),
+                next = timeout(limits.idle, self.incoming.frame()) => next,
+            };
+            let data = match next {
+                Ok(None) => return None,
+                Ok(Some(Ok(frame))) => match frame.into_data() {
+                    Ok(data) => data,
+                    Err(_) => continue, // trailers are not passed on
+                },
+                Ok(Some(Err(_))) => return Some("upstream failed"),
+                Err(_) => return Some("upstream went quiet"),
+            };
+            if let Some(scanner) = self.scanner.as_mut() {
+                let found = scanner.feed(&data);
+                let saved = self.slot.service.live().is_some_and(|live| {
+                    live.ledger.record(&self.profile, &found.ids).is_ok()
+                        && live
+                            .ledger
+                            .saw(&self.profile, &found.prompts, now_ms())
+                            .is_ok()
+                });
+                if !saved {
+                    return Some("ownership not saved");
+                }
             }
-            next = timeout(limits.idle, p.incoming.frame()) => next,
-        };
-        let data = match next {
-            Ok(None) => return,
-            Ok(Some(Ok(frame))) => match frame.into_data() {
-                Ok(data) => data,
-                Err(_) => continue, // trailers are not passed on
-            },
-            Ok(Some(Err(_))) => {
-                let _ = p.tx.send(cut("upstream failed")).await;
-                return;
+            // A client that stops reading does not hold the stream open for ever.
+            if !matches!(timeout(limits.idle, self.tx.send(data)).await, Ok(Ok(()))) {
+                return Some("client stopped reading");
             }
-            Err(_) => {
-                let _ = p.tx.send(cut("upstream went quiet")).await;
-                return;
-            }
-        };
-        if let Some(scanner) = p.scanner.as_mut() {
-            let found = scanner.feed(&data);
-            let saved = p.slot.service.live().is_some_and(|live| {
-                live.ledger.record(&p.profile, &found.ids).is_ok()
-                    && live
-                        .ledger
-                        .saw(&p.profile, &found.prompts, now_ms())
-                        .is_ok()
-            });
-            if !saved {
-                let _ = p.tx.send(cut("ownership not saved")).await;
-                return;
-            }
-        }
-        // A client that stops reading does not hold the stream open for ever.
-        if !matches!(timeout(limits.idle, p.tx.send(Ok(data))).await, Ok(Ok(()))) {
-            return;
         }
     }
 }

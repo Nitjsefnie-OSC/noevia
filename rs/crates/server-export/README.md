@@ -138,14 +138,27 @@ controls qualify native formatting/admission, not the still-held HTTP export con
 `markdown::render`: entry names (NFKD slug, id part, `-2`, `-3`, … collision suffixes, resumed
 per base name so ten thousand identical titles stay linear), project folders, `README.md`, and
 `conversations.json` byte for byte (`JSON.stringify(…, null, 2)` indented four spaces, with
-`reasoning`, `answers`, `answer`, `branches`, `branch` left out of every history entry). The byte
-and entry limits are checked in Node's order, so an input is refused with Node's class
-(`TooLarge` = 413, with `too_large_message`; `Type` = Node's TypeError).
+`reasoning`, `answers`, `answer`, `branches`, `branch` left out of every history entry).
+
+No chat's size refuses an export (sbstndalton/noevia#4507; Node answered 413 past 64 MiB in all).
+Messages come one at a time and the ZIP is written to a temporary file (`ZipWriter`, the same bytes
+as `zip_store`), so memory does not grow with the export. Its limits:
+
+| Limit | Protects | Past it |
+|---|---|---|
+| one message: 20 MiB (the app stores about 16), 500,000 values, depth 40, not counting its other versions and thinking, which are never exported | the server's memory | that message is left out, and named |
+| one export: 1 GiB | the server's disk, the browser that holds the download | the chat that no longer fits is left out, and named; later ones that fit go in |
+| one `conversations.json`: 64 MiB, what an import takes | importing it again | the next chats go to `conversations-2.json`, … |
+| 2 GiB of the drive stay free, or a twentieth of it where that is less (`disk`), asked before the first byte goes to the drive and every 16 MiB | everybody's saves | the export is stopped and its files are gone (507) |
+| 20,000 chats | the ZIP's own format | 413, as in Node (`too_large_message`) |
+
+What is missing is said in the chat's own Markdown file and under "Not in this export" in `README.md`.
+Without such a case, and with one part, every byte is Node's.
 
 It still owns no route, tenant read, clock, audit write or switch: the caller hands it the free
-chats and projects and reads each history when asked, in Node's order. Narrower admission, as
-refusals (`Unsupported`), never different bytes: a truthy list that is not an array, a `now`
-outside years 0–9999, and the Markdown and ZIP foundations' own bounds.
+chats and projects and each chat's messages when asked, in Node's order. Narrower admission, as
+refusals (`Unsupported`), never different bytes: a truthy list that is not an array and a `now`
+outside years 0–9999.
 
 Reproduce the 34 synthetic Node cases (18 complete ZIPs, the rest error classes and messages):
 
@@ -165,22 +178,22 @@ chats, the projects without the Diary-internal ones, and each chat's history fil
 coercions and fallbacks (see the module docs). bins/noevia-server `export_routes.rs` runs Node's
 gate first, writes the `export.conversations` audit row before sending, and answers with Node's
 headers; the switch was `NOEVIA_RUST_EXPORT=1` (it is retired, as is `NOEVIA_RUST_PROJECTS`, #1071; a build needs
-`rust-export` and `rust-free-chats`).
+`rust-export` and `rust-free-chats`). There an export has a place from before it is built until its
+last byte is handed to the connection or the connection is gone: one a user (429 `exportRunning`),
+three in all (503 `exportsBusy`). A reader that takes nothing for 60 seconds is cut off.
+
+A chat's archived entries (the ones the size or entry cap moved to `history-<id>.archive.jsonl`,
+sbstndalton/noevia#4507) come first in its history; Node had none.
 
 Narrower than Node, as refusals: an unparsable free-chats.json or projects.json, a `projects` that
-is not a list, a value js-json cannot hold, or a symlinked or non-regular (FIFO) file is a 500 (Node
-would export less, its in-memory copy, or follow the link); a history file over 12 MiB (#1830) or over
-500,000 values / depth 40, more than 128 MiB of history in one export, or a chat over the Markdown
-bounds above is Node's 413 (#1824).
+is not a list, a value js-json cannot hold in one of them, or a symlinked or non-regular (FIFO) one
+is a 500 (Node would export less, its in-memory copy, or follow the link). A chat's own files never
+refuse the export: what cannot be read of them is left out and named.
 
-Memory (#1824): values are counted on the text before any tree is built, the file text is moved
-rather than copied, and the ZIP is built as chunks (`ZipWriter`, the same bytes as `zip_store`)
-that the front sends in order, so the payload is held once. `tests/peak_memory.rs` (#1830) runs
-three worst cases, each in its own process: a full history (the cap minus 64 KiB) read last while
-~48 MiB of payload is held, a full all-message history after ~38 MiB, and a history at the value
-cap after ~54 MiB; each exports 59–62 MiB. With a 16 MiB history cap the all-message case peaked
-at ~168 MiB (macOS), so the cap is 12 MiB: peaks 118 / 128 / 122 MiB (macOS); on Linux the test
-asserts `VmHWM` < 150 MiB for each.
+Memory (#1824): a transcript up to 12 MiB and 500,000 values is parsed as a whole, as Node does; a
+larger one, and every archive, is read message by message. `tests/peak_memory.rs` (#1830) runs seven
+cases, each in its own process, among them one chat of 60 MiB and ten of 20 MiB (an export of about
+400 MiB); on Linux it asserts `VmHWM` < 150 MiB for each and < 40 MiB for those two.
 
 Reproduce the Node oracle (core's own workspace store, readHistory, route and http.cjs; flock(1)
 on PATH, as the M4 switches need) and the differential test:

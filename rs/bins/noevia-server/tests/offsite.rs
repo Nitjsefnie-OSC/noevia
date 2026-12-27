@@ -297,10 +297,16 @@ async fn connect_drive(w: &World) {
 }
 
 /// Waits for the background copy a run starts (the page's `google.copy.state`).
+/// Waits until the copy says `state` and nothing runs. While a job runs the test waits for it (a busy machine
+/// takes its time over a backup); thirty seconds with nothing running and another state are a failure.
 async fn wait_copy(a: std::net::SocketAddr, state: &str) {
-    let started = Instant::now();
+    let begun = Instant::now();
+    let mut started = Instant::now();
     loop {
         let s = get(a, ROOT, ADMIN).await.json();
+        if !s["busy"].is_null() && begun.elapsed() < Duration::from_secs(600) {
+            started = Instant::now();
+        }
         if s["google"]["copy"]["state"] == state && s["busy"].is_null() {
             return;
         }
@@ -3963,5 +3969,57 @@ async fn the_snapshots_node_publishes_and_the_demand_marker_are_not_backed_up() 
             "0/cowork.db.keep",
             "0/users/u1/rag-status.json"
         ]
+    );
+}
+
+#[tokio::test]
+async fn the_records_of_single_exchanges_stay_out_of_the_backup() {
+    let base = tempfile::tempdir().unwrap();
+    let (src, dest) = (base.path().join("src"), tempfile::tempdir().unwrap());
+    let words = "made-up words of a made-up account";
+    for record in [
+        "users/u1/diary-conversations/2026-12-27/x1.json",
+        "users/u1/diary-conversations/active.json",
+        "users/u2/diary-conversations/2026-12-27/x2.json",
+        "diary-conversations/2026-12-27/x3.json",
+    ] {
+        let path = src.join(record);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, words).unwrap();
+    }
+    // Everything else of the account goes along, also what only sounds like it.
+    for kept in [
+        "users/u1/free-chats.json",
+        "users/u1/history-c1.json",
+        "users/u1/diary-conversations.json",
+        "users/u1/my-diary-conversations/a.txt",
+    ] {
+        let path = src.join(kept);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "kept").unwrap();
+    }
+    let engine = dir_engine(dest.path(), &src);
+    let r = engine.backup(&Pace::none()).await.unwrap();
+    // Left out on purpose: neither counted as skipped nor a reason to call the backup incomplete.
+    assert_eq!((r.files, r.skipped, r.incomplete), (4, 0, false));
+    let out = tempfile::tempdir().unwrap();
+    let restored = out.path().join("r");
+    assert_eq!(engine.restore(&r.id, &restored).await.unwrap(), 4);
+    let mut names = files_under(&restored);
+    names.sort();
+    assert_eq!(
+        names,
+        [
+            "0/users/u1/diary-conversations.json",
+            "0/users/u1/free-chats.json",
+            "0/users/u1/history-c1.json",
+            "0/users/u1/my-diary-conversations/a.txt"
+        ]
+    );
+    // The backup only reads: the records themselves are still there.
+    assert_eq!(
+        std::fs::read_to_string(src.join("users/u1/diary-conversations/2026-12-27/x1.json"))
+            .unwrap(),
+        words
     );
 }

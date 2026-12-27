@@ -373,3 +373,46 @@ test('#3489: toolResultFor keeps no exit code it cannot read, and bounds the out
   const noResult = toolResultFor({ toolCallId: 'c', toolName: 'bash', isError: false }, true);
   assert.deepEqual(noResult, { sessionUpdate: 'tool_call_update', toolCallId: 'c', status: 'completed', rawOutput: { exitCode: 0 } });
 });
+
+// noevia#4659: a failed model call ended the turn as `end_turn`, and the task looked finished and empty.
+const { modelFailure, MODEL_FAILED, MODEL_FAILED_CODE } = require('./pi-acp-bridge.cjs');
+
+async function settledTurn(events, { cancel = false } = {}) {
+  const child = fakePi();
+  const { send, out } = harness({ spawnFn: () => child });
+  send({ id: 1, method: 'session/new', params: { cwd: '/task' } });
+  await flush();
+  send({ id: 2, method: 'session/prompt', params: { sessionId: 'pi-1', prompt: [{ type: 'text', text: 'hi' }] } });
+  await flush();
+  if (cancel) { send({ method: 'session/cancel', params: { sessionId: 'pi-1' } }); await flush(); }
+  for (const e of [{ type: 'response', id: 'p1', success: true }, ...events, { type: 'agent_settled' }]) child.stdout.emit('data', JSON.stringify(e) + '\n');
+  await flush(); await flush();
+  return { reply: out.find((m) => m.id === 2), out };
+}
+const said = (stopReason, errorMessage) => ({ type: 'message_end', message: { role: 'assistant', content: [], stopReason, ...(errorMessage ? { errorMessage } : {}) } });
+
+test('a failed model call fails the turn with a plain sentence, never the engine\'s text', async () => {
+  const raw = '409 engine_busy at http://qa-engine.invalid:8080/v1 for qa-secret-model';
+  const { reply, out } = await settledTurn([said('error', raw)]);
+  assert.equal(reply.result, undefined, 'not a finished turn');
+  assert.deepEqual(reply.error, { code: MODEL_FAILED_CODE, message: MODEL_FAILED.busy });
+  assert.ok(!/qa-engine|qa-secret-model|engine_busy/.test(JSON.stringify(out)));
+});
+
+test('only the last model message counts, an empty good turn stays end_turn, a cancel stays cancelled', async () => {
+  assert.deepEqual((await settledTurn([said('error', '503'), said('stop')])).reply.result, { stopReason: 'end_turn' });
+  assert.deepEqual((await settledTurn([said('stop')])).reply.result, { stopReason: 'end_turn' });
+  assert.deepEqual((await settledTurn([])).reply.result, { stopReason: 'end_turn' });
+  assert.deepEqual((await settledTurn([said('error', 'aborted')], { cancel: true })).reply.result, { stopReason: 'cancelled' });
+  assert.ok((await settledTurn([said('toolUse'), said('error', 'x')])).reply.error, 'a failure after some work is a failure too');
+});
+
+test('every sentence passes the page\'s rule, and pi\'s words choose the right one', () => {
+  for (const s of Object.values(MODEL_FAILED)) {
+    assert.match(s, /^[A-Z].*[.!?]$/); assert.ok(s.split(/\s+/).length >= 3 && s.length <= 160, s);
+  }
+  for (const [text, key] of [['409 The local model engine is busy', 'busy'], ['502 The model engine on this machine did not answer.', 'unreachable'],
+    ['Request timed out.', 'unreachable'], ['the request exceeds the available context size', 'tooLong'], ['500 oops', 'other'], [undefined, 'other']]) {
+    assert.equal(modelFailure(text), MODEL_FAILED[key], String(text));
+  }
+});

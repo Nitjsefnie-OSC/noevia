@@ -361,6 +361,31 @@ impl Gate {
             .await
     }
 
+    /// `GET /gate/v1/events`: the feed of the user lane's request (or lease) with this ticket, once the gate has it
+    /// (it waits a while for a request not yet there). `None`: no such feed or route, too many feeds, no answer.
+    /// The lane's own secret opens it, never the admin token; without one there is no feed.
+    pub(crate) async fn events(&self, ticket: &str) -> Option<reqwest::Response> {
+        if !self.has_user_token() {
+            return None;
+        }
+        let mut request = self
+            .client
+            .get(format!("{}/gate/v1/events", self.base))
+            .header(CLIENT_HEADER, "front")
+            .header(reqwest::header::ACCEPT, "text/event-stream");
+        for (name, value) in self.user_lane_headers(ticket) {
+            request = request.header(name, value);
+        }
+        // The gate waits 10 s for a ticket it does not know yet.
+        let sent = tokio::time::timeout(Duration::from_secs(15), request.send()).await;
+        let res = sent.ok()?.ok()?;
+        let stream = res
+            .headers()
+            .get(CONTENT_TYPE)
+            .is_some_and(|t| t.as_bytes().starts_with(b"text/event-stream"));
+        (res.status().as_u16() == 200 && stream).then_some(res)
+    }
+
     /// `GET /internal/queue`: the gate's counts for every lane. `None`: no such route or no answer.
     pub async fn queue_global(&self) -> Option<Value> {
         self.read_json("/internal/queue").await

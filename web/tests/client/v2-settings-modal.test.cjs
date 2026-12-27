@@ -180,37 +180,3 @@ test('narrowing the window while the dialog is open keeps the dialog and the dra
     assert.equal(composer(d)?.value, 'half a thought');
   });
 });
-
-const FLOW = { id: 'a'.repeat(32), name: 'Ask the model', description: 'One question.', enabled: true, inputs: [], steps: [{ id: 'ask', name: 'Ask', kind: 'model' }], lastRun: null, schedule: null, hasHook: false };
-const flowsHandler = (rel, method) => {
-  if (rel === '/api/features') return { flags: { nativeWorkflows: true } };
-  const at = rel.split('?')[0];
-  if (at === '/api/flows' && method === 'GET') return { flows: [FLOW] };
-  if (at === '/api/flows/runs') return { runs: [] };
-  return handler(rel, method);
-};
-
-test('an unsaved workflow survives Settings, and leaving from Settings for another page closes it and asks', async () => {
-  await withDom(server, { hash: '#/workflows', handler: flowsHandler }, async (d) => {
-    await shell(d);
-    await d.waitFor(() => d.q('[data-flows-new]:not([disabled])'), { what: 'the Workflows page' });
-    await d.click(d.q('[data-flows-new]'));
-    // "New workflow" asks what it should do first; the text is written by hand from there.
-    await d.waitFor(() => d.q('[data-flows-draft-write]'), { what: 'the question' });
-    await d.click(d.q('[data-flows-draft-write]'));
-    const text = () => d.q('[data-flows-editor] textarea');
-    await d.waitFor(() => text(), { what: 'the editor' });
-    await d.setValue(text(), '{"name":"mine"}');
-    await openSettings(d);
-    await go(d, '#/settings/appearance');
-    assert.ok(modal(d), 'moving inside Settings asks nothing');
-    assert.equal(d.q('[data-flows-discard]'), null);
-    await go(d, '#/projects');
-    await d.waitFor(() => !modal(d), { what: 'the dialog closed' });
-    await d.settle(80);
-    assert.equal(d.w.location.hash, '#/workflows');
-    assert.ok(d.q('[data-flows-discard]'), 'asked, on the page that holds the text');
-    assert.equal(text().value, '{"name":"mine"}');
-  });
-});
-

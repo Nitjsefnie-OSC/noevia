@@ -2,8 +2,9 @@
 .her-screen { display: flex; flex: 1; flex-direction: column; gap: var(--sp-3); min-height: 0; --edge-top: env(safe-area-inset-top, 0px); --edge-bottom: 0px; padding: calc(var(--sp-4) + var(--edge-top)) var(--sp-5) calc(var(--sp-5) + var(--edge-bottom)) }
 /* On a phone upright the tab bar stands on the home indicator. On its side, wide enough for the computer's layout, this page is the last thing above it. */
 [data-shell="desktop"] .her-screen:not([data-typing]) { --edge-bottom: env(safe-area-inset-bottom, 0px) }
-/* A notice stands above it and has the notch already. */
-.her-screen:not(:first-child) { --edge-top: 0px }
+/* A notice, or the line that something waits, stands above it and has the notch already. On a phone on its side that line stands beside it (components/waiting.css). */
+:where(.nv-toast) ~ .her-screen { --edge-top: 0px }
+@media (min-height: 30.01rem) { :where(.waiting-slot:not([data-little-room] *):has(> .waiting-line)) ~ .her-screen { --edge-top: 0px } }
 .her-screen-head { display: flex; flex: none; align-items: center; justify-content: space-between; gap: var(--sp-3) }
 .her-screen-head h1 { font-size: 17px; font-weight: 600 }
 .her-screen-line { display: flex; align-items: center; gap: var(--sp-2); min-height: 20px; color: var(--text-muted); font-size: 13px }

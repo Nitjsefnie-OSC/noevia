@@ -1,6 +1,6 @@
 //! The built web client, ported from core server/static-files.cjs and server/spa-routes.cjs.
 //!
-//! Hashed files under /assets/ are immutable for a year; .html and /version.json are no-store
+//! Hashed files under /assets/ and /v2-assets/ ([`named_by_content`]) are immutable for a year; .html and /version.json are no-store
 //! (iOS standalone shells, noevia#311; the stale-shell guard); everything else is no-cache with an
 //! ETag (the first 27 base64url characters of the body's sha256, `-br`/`-gzip` suffixed for an
 //! encoded body). Text files over 1 KiB are offered brotli (quality 8) or gzip (level 9),
@@ -53,6 +53,44 @@ fn is_classic_only(path: &str) -> bool {
         || under("/ui/classic")
         || under("/ui/v2")
         || path.starts_with("/assets/")
+}
+
+/// Whether the name of a file directly in /v2-assets/ was made from its content, so that the same
+/// address can never mean another file: `<name>-<8 of A-Z a-z 0-9 _ ->.<ext>` from the bundler or
+/// `<name>-<10 hex>.<ext>` from web/scripts/build.cjs. The ending has to hold a digit or a capital:
+/// `page-settings.js` has the same shape and no hash. The rare hash without either is asked about
+/// each time, as every file was before. Nothing in a folder below counts (the logos have plain names).
+/// core/server/static-files.cjs `namedByContent` has the same rule.
+fn named_by_content(url_path: &str) -> bool {
+    let Some(name) = url_path.strip_prefix("/v2-assets/") else {
+        return false;
+    };
+    let Some((stem, ext)) = name.split_once('.') else {
+        return false;
+    };
+    if name.contains('/') || ext.is_empty() || !ext.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return false;
+    }
+    // The last `len` bytes, where a name and a dash stand before them.
+    let ending = |len: usize| {
+        let at = stem.len().checked_sub(len)?;
+        let front = stem.get(..at)?.strip_suffix('-')?;
+        let hash = stem.get(at..)?;
+        (!front.is_empty()).then_some(hash.as_bytes())
+    };
+    let telling = |hash: &[u8]| {
+        hash.iter()
+            .any(|b| b.is_ascii_digit() || b.is_ascii_uppercase())
+    };
+    ending(8).is_some_and(|h| {
+        telling(h)
+            && h.iter()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+    }) || ending(10).is_some_and(|h| {
+        telling(h)
+            && h.iter()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(b))
+    })
 }
 
 fn redirect_to_root() -> Response<Body> {
@@ -375,7 +413,7 @@ impl StaticFiles {
         status: StatusCode,
     ) -> std::io::Result<Response<Body>> {
         let entry = self.entry(file)?;
-        let hashed = url_path.starts_with("/assets/");
+        let hashed = url_path.starts_with("/assets/") || named_by_content(url_path);
         let (br_ok, gz_ok) = accepted(headers);
         let encoding = match (&entry.br, &entry.gzip) {
             (Some(_), _) if br_ok => Some(Encoding::Br),
@@ -665,6 +703,38 @@ mod tests {
             "/assetsx",
         ] {
             assert!(!is_classic_only(p), "{p}");
+        }
+    }
+
+    /// The same list as core/server/static-files.test.cjs.
+    #[test]
+    fn named_by_content_only_where_the_name_holds_a_hash() {
+        for p in [
+            "/v2-assets/v2-DQWTtMpP.js",
+            "/v2-assets/v2--av9g06C.css",
+            "/v2-assets/Agents-DB-pCW3m.js",
+            "/v2-assets/NovieChat-ennZ_B22.js",
+            "/v2-assets/onest-latin-wght-BXvespbm.woff2",
+            "/v2-assets/v2-boot-c611003436.js",
+        ] {
+            assert!(named_by_content(p), "{p}");
+        }
+        for p in [
+            "/v2-assets/logo/planet/icon-180.png",
+            "/v2-assets/logo/planet/mark-BXvespbm.svg",
+            "/v2-assets/page-settings.js",
+            "/v2-assets/app.js",
+            "/v2-assets/icon-180.png",
+            "/v2-assets/-BXvespbm.js",
+            "/v2-assets/v2-BXvespbm",
+            "/v2-assets/v2-BXvespbm.",
+            "/v2-assets/v2-BXvespbm.js.map",
+            "/v2-assets/v2-boot-c61100343z.js",
+            "/v2-assets/",
+            "/v2-boot-c611003436.js",
+            "/x/v2-assets/v2-BXvespbm.js",
+        ] {
+            assert!(!named_by_content(p), "{p}");
         }
     }
 

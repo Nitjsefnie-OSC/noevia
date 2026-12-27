@@ -16,8 +16,8 @@
 //! - [`PipeHost`]: the flags, engine key, log and clock.
 //!
 //! The approval cards are the service's own (`approve_plan`, `review_change`): answered through
-//! the same decide route, listed in the same facts, refused as `aborted` on a cancel and as
-//! `timeout` after [`crate::service::APPROVAL_TIMEOUT`].
+//! the same decide route, listed in the same facts, refused as `aborted` on a cancel. They wait
+//! without a limit, and without the start's inference lease ([`PipeJobs::leave`]).
 //!
 //! Named differences from Node:
 //! - [`job_value`]: the derived job the driver reads carries `parentId` and `pendingApproval` as
@@ -159,6 +159,8 @@ pub struct StartState {
     pub phase: Mutex<Phase>,
     /// The job, once created.
     pub task: Mutex<Option<String>>,
+    /// The whole message the task was started with: kept in the job's first row that can hold it.
+    pub request: String,
     pub gate: Option<Gate>,
     pub lease: Mutex<Option<Lease>>,
     pub log: Arc<dyn Fn(JValue) + Send + Sync>,
@@ -173,37 +175,77 @@ pub struct PipeJobs {
     pub start: Arc<StartState>,
 }
 
+/// How often a planned task asks for its lease again after an answer that came during a tune.
+const LEASE_LOOK: std::time::Duration = std::time::Duration::from_secs(5);
+
 impl PipeJobs {
-    /// code-service.cjs `leased`: the lease before `job.started`; a refusal fails the job.
-    fn enter(&self, id: &str) -> Result<(), Fail> {
+    /// Gives the start's lease back while a person is asked.
+    pub(crate) fn leave(&self) {
+        let lease = self
+            .start
+            .lease
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        drop(lease);
+    }
+
+    /// Takes the lease again after [`PipeJobs::leave`]. A tune that began meanwhile is waited for,
+    /// until the task is stopped.
+    pub(crate) fn enter_again(&self, signal: &Signal) -> Result<(), Fail> {
+        let id = self
+            .start
+            .task
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+            .unwrap_or_default();
+        loop {
+            match self.hold(&id) {
+                Err(e) if e.status == Some(503) => {
+                    if signal.wait(LEASE_LOOK) {
+                        return Ok(());
+                    }
+                }
+                other => return other.map_err(from_x),
+            }
+        }
+    }
+
+    /// One lease from the gate, held by the start; its loss stops the task.
+    fn hold(&self, id: &str) -> Result<(), XFail> {
         let Some(gate) = &self.start.gate else {
             return Ok(());
         };
-        match gate() {
-            Ok(mut lease) => {
-                let (signal, log, now, task) = (
-                    self.start.signal.clone(),
-                    self.start.log.clone(),
-                    self.start.now.clone(),
-                    id.to_string(),
-                );
-                lease.on_lost(Box::new(move || {
-                    if !signal.is_aborted() {
-                        log(JValue::obj([
-                            ("at", JValue::Num(now())),
-                            ("taskId", s(&task)),
-                            ("event", s("code.lease_lost")),
-                        ]));
-                        signal.abort();
-                    }
-                }));
-                *self
-                    .start
-                    .lease
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner) = Some(lease);
-                Ok(())
+        let mut lease = gate()?;
+        let (signal, log, now, task) = (
+            self.start.signal.clone(),
+            self.start.log.clone(),
+            self.start.now.clone(),
+            id.to_string(),
+        );
+        lease.on_lost(Box::new(move || {
+            if !signal.is_aborted() {
+                log(JValue::obj([
+                    ("at", JValue::Num(now())),
+                    ("taskId", s(&task)),
+                    ("event", s("code.lease_lost")),
+                ]));
+                signal.abort();
             }
+        }));
+        *self
+            .start
+            .lease
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(lease);
+        Ok(())
+    }
+
+    /// code-service.cjs `leased`: the lease before `job.started`; a refusal fails the job.
+    fn enter(&self, id: &str) -> Result<(), Fail> {
+        match self.hold(id) {
+            Ok(()) => Ok(()),
             Err(e) => {
                 let refusal = if e.status == Some(503) {
                     XFail::new(Some(503), INFERENCE_PAUSED)
@@ -218,7 +260,10 @@ impl PipeJobs {
                 let _ = self.store.append(
                     id,
                     "job.failed",
-                    JValue::obj([("error", s(&wtf16::slice(&text, 500)))]),
+                    JValue::obj([
+                        ("error", s(&wtf16::slice(&text, 500))),
+                        ("request", s(&self.start.request)),
+                    ]),
                 );
                 Err(from_x(refusal))
             }
@@ -256,7 +301,21 @@ impl driver::Jobs for PipeJobs {
             .insert(id.clone(), self.start.clone());
         Ok(id)
     }
-    fn append(&self, id: &str, kind: &str, data: JValue) -> Result<(), Fail> {
+    fn append(&self, id: &str, kind: &str, mut data: JValue) -> Result<(), Fail> {
+        let queued = || {
+            *self
+                .start
+                .phase
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                == Phase::Queued
+        };
+        // A job that fails before it starts has no `job.started` to hold the message.
+        if kind == "job.started" || (kind == "job.failed" && queued()) {
+            if let JValue::Obj(items) = &mut data {
+                wtf16::set(items, "request", s(&self.start.request));
+            }
+        }
         if kind == "job.started" {
             self.enter(id)?;
             let mut phase = self

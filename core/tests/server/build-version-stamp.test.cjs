@@ -38,7 +38,7 @@ test('a release SHA passed as STAMP_VERSION reaches dist/version.json, the stamp
     assert.deepEqual(ready, { status: 200, body: { ready: true, version: sha } });
 
     const html = fs.readFileSync(path.join(outDir, 'index.html'), 'utf8');
-    assert.match(html, new RegExp(`href="/apple-touch-icon\\.png\\?v=${sha}"`)); // v2 page: the apple-touch icon carries the stamp (the favicon is a hashed bundle asset)
+    assert.match(html, new RegExp(`href="/v2-assets/logo/planet/icon-180\\.png\\?v=${sha}"`));
 
     const manifest = fs.readFileSync(path.join(outDir, 'manifest.webmanifest'), 'utf8');
     assert.match(manifest, new RegExp(`\\?v=${sha}"`));

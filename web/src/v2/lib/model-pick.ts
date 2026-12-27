@@ -51,6 +51,14 @@ export function cliName(providerId: string | null | undefined, label?: string | 
   return stem ? `${stem[0].toUpperCase()}${stem.slice(1)}` : providerId;
 }
 
+/** The program an account answers through, or null when this page does not know it. The names it lists are the program's own. */
+export function cliProgram(rowId: string): string | null {
+  return rowId === CLAUDE_CLI ? 'Claude Code' : rowId === CODEX_CLI ? 'Codex' : rowId === GEMINI_CLI ? 'Antigravity' : null;
+}
+
+/** A model of an account's program by its id, where its listed name is not at hand: "gpt-6-sol" reads "GPT-6-Sol". */
+export const programModelName = (id: string): string => id.replace(/^gpt(?=-|$)/, 'GPT').replace(/(^|[-_ ])([a-z])/g, (_, before: string, c: string) => before + c.toUpperCase());
+
 /** The provider a project uses; the legacy 'lemonade' name and no provider at all both mean the built-in local one. */
 export function activeProviderId(project: Pick<Project, 'provider'> | null, providers: Provider[]): string {
   const fallback = providers.find((p) => p.isDefault)?.id || 'default';

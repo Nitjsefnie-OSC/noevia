@@ -111,7 +111,7 @@ test('Stop with nothing waiting sends no decline; a question open in another pla
     await d.settle(200);
     assert.equal(denyPosts(d).length, 0);
     assert.deepEqual(order, ['abort']);
-    assert.match(d.text(), /You stopped this reply/);
+    assert.match(d.text(), /Stopped\./);
   });
 });
 

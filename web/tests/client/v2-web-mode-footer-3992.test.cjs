@@ -57,8 +57,11 @@ test('#3992 UI: refused webOff tool card shows actionable Tools sheet guidance w
     await d.setValue(d.q('textarea[aria-label="Message"]'), 'Latest Rust version');
     await d.click(d.q('button[aria-label="Send"]'));
     await d.waitFor(() => d.text().includes(REPLY) && d.q('button[aria-label="Send"]'), { what: 'reply finished' });
-    const trigger = await d.waitFor(() => d.q('ul[aria-label="Tools used"] button'), { what: 'tool card' });
-    assert.equal(trigger.textContent, 'Web searchNot run (web search is off)');
+    const line = await d.waitFor(() => d.q('[data-live-steps="over"] [data-steps-toggle]'), { what: 'the steps' });
+    assert.match(line.getAttribute('aria-label'), /Not run \(web search is off\)$/, 'said without opening anything');
+    await d.click(line);
+    const trigger = d.q('li[data-step-call="tavily_search"] button');
+    assert.match(trigger.textContent, /^Searching.*Not run \(web search is off\)$/);
     await d.click(trigger);
     const hint = await d.waitFor(() => d.q('[data-web-off-hint]'), { what: 'actionable Tools sheet hint' });
     assert.match(hint.textContent, /Tools/i);

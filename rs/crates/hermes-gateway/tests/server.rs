@@ -26,7 +26,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{mpsc, Notify};
+use tokio::sync::{mpsc, oneshot, Notify};
 
 #[path = "server/phone.rs"]
 mod phone;
@@ -90,6 +90,9 @@ fn json(status: u16, body: String) -> Response<GatewayBody> {
     answer(status, "application/json; charset=utf-8", body)
 }
 
+/// The message that makes an instance answer without end.
+const FLOOD: &str = r#"{"message":"flood"}"#;
+
 async fn instance(fake: Fake, req: Request<Incoming>) -> Result<Response<GatewayBody>, Infallible> {
     let (parts, body) = req.into_parts();
     let body = body.collect().await.unwrap().to_bytes();
@@ -131,6 +134,20 @@ async fn instance(fake: Fake, req: Request<Incoming>) -> Result<Response<Gateway
             );
             res
         }
+        // Sent as fast as it is taken; `release` says when nobody takes it any more.
+        ("POST", p) if p.ends_with("/chat/stream") && &body[..] == FLOOD.as_bytes() => {
+            let (tx, rx) = mpsc::channel(4);
+            let release = Arc::clone(&fake.release);
+            tokio::spawn(async move {
+                let piece = Bytes::from(": qa\n\n".repeat(10_000));
+                while tx.send(piece.clone()).await.is_ok() {}
+                release.notify_one();
+            });
+            Response::builder()
+                .header("content-type", "text/event-stream")
+                .body(GatewayBody::Stream(rx, oneshot::channel().1))
+                .unwrap()
+        }
         ("POST", p) if p.ends_with("/chat/stream") => {
             let (tx, rx) = mpsc::channel(4);
             let release = Arc::clone(&fake.release);
@@ -138,17 +155,17 @@ async fn instance(fake: Fake, req: Request<Incoming>) -> Result<Response<Gateway
                 let first = format!(
                     "event: run.started\ndata: {{\"session_id\":\"sess_{t}\",\"run_id\":\"streamrun_{t}\"}}\n\n"
                 );
-                let _ = tx.send(Ok(Bytes::from(first))).await;
+                let _ = tx.send(Bytes::from(first)).await;
                 let prompt = format!(
                     "event: approval.request\ndata: {{\"event\":\"approval.request\",\"run_id\":\"streamrun_{t}\",\"request_id\":\"stream_{t}\",\"execution_generation\":1}}\n\n"
                 );
-                let _ = tx.send(Ok(Bytes::from(prompt))).await;
+                let _ = tx.send(Bytes::from(prompt)).await;
                 release.notified().await;
-                let _ = tx.send(Ok(Bytes::from("event: done\ndata: {}\n\n"))).await;
+                let _ = tx.send(Bytes::from("event: done\ndata: {}\n\n")).await;
             });
             Response::builder()
                 .header("content-type", "text/event-stream")
-                .body(GatewayBody::Stream(rx))
+                .body(GatewayBody::Stream(rx, oneshot::channel().1))
                 .unwrap()
         }
         // Approval prompts, in the shapes the pinned Hermes uses for a run's events and status.
@@ -309,11 +326,15 @@ async fn rig() -> Rig {
 }
 
 async fn start_gateway(env: &HashMap<String, String>) -> SocketAddr {
+    start_gateway_idle(env, Duration::from_secs(20)).await
+}
+
+async fn start_gateway_idle(env: &HashMap<String, String>, idle: Duration) -> SocketAddr {
     let settings = Settings::from_lookup(|k| env.get(k).cloned()).unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let at = listener.local_addr().unwrap();
     let limits = Limits {
-        idle: Duration::from_secs(20),
+        idle,
         ..Limits::default()
     };
     tokio::spawn(serve(listener, Service::new(settings.live, limits)));
@@ -834,6 +855,72 @@ async fn a_stream_arrives_as_it_is_made_and_its_run_is_already_owned() {
     rig.a.release.notify_one();
     let rest = body.collect().await.unwrap().to_bytes();
     assert!(String::from_utf8_lossy(&rest).contains("event: done"));
+}
+
+/// A client that reads slower than the answer comes, until the gateway gives up on it.
+#[tokio::test]
+async fn an_answer_cut_behind_a_slow_reader_does_not_look_complete() {
+    let rig = rig().await;
+    let at = start_gateway_idle(&rig.env, Duration::from_secs(2)).await;
+    assert_eq!(
+        browser(at, A, "POST", "/hermes/api/sessions", &[], "{}")
+            .await
+            .0,
+        201
+    );
+    let cookie = format!("cowork_session=s-{A}; cowork_csrf=c-{A}");
+    let csrf = format!("c-{A}");
+    let headers = [
+        ("cookie", cookie.as_str()),
+        ("x-csrf-token", csrf.as_str()),
+        ("origin", ORIGIN),
+    ];
+    let res = send(
+        at,
+        "POST",
+        "/hermes/api/sessions/sess_a/chat/stream",
+        &headers,
+        FLOOD,
+    )
+    .await;
+    assert_eq!(res.status(), 200);
+    tokio::time::timeout(Duration::from_secs(60), rig.a.release.notified())
+        .await
+        .expect("the gateway gives up on a client that does not read");
+    let mut body = res.into_body();
+    let (mut bytes, mut broken) = (0, false);
+    while let Some(next) = body.frame().await {
+        match next {
+            Ok(frame) => bytes += frame.into_data().unwrap().len(),
+            Err(_) => {
+                broken = true;
+                break;
+            }
+        }
+    }
+    assert!(bytes > 0);
+    assert!(broken, "a cut answer must not look complete");
+}
+
+/// What was queued before the cut is still read, then the cut is told, once.
+#[tokio::test]
+async fn a_cut_is_told_after_everything_that_was_queued() {
+    let (tx, rx) = mpsc::channel(2);
+    let (cut, was_cut) = oneshot::channel();
+    let mut body = GatewayBody::Stream(rx, was_cut);
+    for piece in ["one", "two"] {
+        tx.try_send(Bytes::from(piece)).unwrap();
+    }
+    assert!(tx.try_send(Bytes::from("full")).is_err());
+    cut.send("response too long").unwrap();
+    drop(tx);
+    for piece in ["one", "two"] {
+        let data = body.frame().await.unwrap().unwrap().into_data().unwrap();
+        assert_eq!(data, piece);
+    }
+    let told = body.frame().await.unwrap().unwrap_err();
+    assert_eq!(told.to_string(), "response too long");
+    assert!(body.frame().await.is_none());
 }
 
 #[tokio::test]

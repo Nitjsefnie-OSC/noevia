@@ -60,14 +60,24 @@ async function withDom(server, { role = 'admin', hash = '#/chat', search = '', h
   Object.defineProperty(w.navigator, 'language', { value: language, configurable: true });
   w.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
   w.HTMLElement.prototype.scrollIntoView = () => {};
+  // jsdom has no layout: everything lies at 0 and has no height. The marks of a permission question stand where he would see them, the beginning at 100 and the end at
+  // `w.endAt`; a test that holds the end back puts it far below (v2-project-world.cjs, standInView). What holds them is as high as the window.
+  w.endAt = 400;
+  w.HTMLElement.prototype.getBoundingClientRect = function () {
+    const y = this.matches('[data-action-end], [data-request-end]') ? w.endAt : this.matches('[data-request-start]') ? 100 : null;
+    if (y === null && this.querySelector('[data-action-end], [data-request-end], [data-request-start]')) return { x: 0, y: 0, left: 0, top: 0, right: 300, bottom: w.innerHeight, width: 300, height: w.innerHeight };
+    return y === null ? w.Element.prototype.getBoundingClientRect.call(this) : { x: 0, y, left: 0, top: y, right: 300, bottom: y + 1, width: 300, height: 1 };
+  };
   w.HTMLElement.prototype.hasPointerCapture = () => false;
   w.HTMLElement.prototype.releasePointerCapture = () => {};
   const saved = {};
   const rafIds = new Set();
   const domNames = Object.getOwnPropertyNames(w).filter((k) => /^(HTML|SVG)\w*Element$|^(Element|Node|Event|MouseEvent|KeyboardEvent|MutationObserver|DocumentFragment|CustomEvent|FocusEvent|StorageEvent|HashChangeEvent|PointerEvent|File|FileReader|NodeFilter)$/.test(k));
-  const names = ['window', 'document', 'localStorage', 'sessionStorage', 'navigator', 'fetch', 'Headers', 'ResizeObserver', 'IS_REACT_ACT_ENVIRONMENT', 'getComputedStyle', 'CSS', 'requestAnimationFrame', 'cancelAnimationFrame', ...domNames];
+  const names = ['window', 'document', 'localStorage', 'sessionStorage', 'navigator', 'fetch', 'Headers', 'ResizeObserver', 'IntersectionObserver', 'IS_REACT_ACT_ENVIRONMENT', 'getComputedStyle', 'CSS', 'requestAnimationFrame', 'cancelAnimationFrame', ...domNames];
   for (const k of names) saved[k] = Object.getOwnPropertyDescriptor(global, k);
   Object.assign(global, { CSS: w.CSS || { escape: (v) => String(v).replace(/["\\]/g, '\\$&'), supports: () => true }, window: w, document: w.document, localStorage: w.localStorage, sessionStorage: w.sessionStorage, Headers: w.Headers, ResizeObserver: class { observe() {} unobserve() {} disconnect() {} }, IS_REACT_ACT_ENVIRONMENT: true, getComputedStyle: w.getComputedStyle.bind(w), requestAnimationFrame: (f) => { const id = setTimeout(() => { rafIds.delete(id); f(performance.now()); }, 16); rafIds.add(id); return id; }, cancelAnimationFrame: (id) => { rafIds.delete(id); clearTimeout(id); } });
+  // jsdom has no layout. The end of a permission card is in view at once here; a test about that holds it back with an observer of its own. Everything else is out of view.
+  global.IntersectionObserver = class { constructor(cb) { this.cb = cb; } observe(el) { this.cb([{ target: el, isIntersecting: el.hasAttribute('data-request-end') || el.hasAttribute('data-request-start') }]); } unobserve() {} disconnect() {} };
   Object.defineProperty(global, 'navigator', { value: w.navigator, configurable: true, writable: true });
   for (const k of domNames) Object.defineProperty(global, k, { value: w[k], configurable: true, writable: true });
   const requests = [];
@@ -91,6 +101,10 @@ async function withDom(server, { role = 'admin', hash = '#/chat', search = '', h
   (await ssr('/src/shared/account-session.ts')).releaseTabAccount();
   // Whether this server has the coding-agent list is module state too (#4009): each test starts by not knowing.
   (await ssr('/src/shared/harnesses-api.ts')).resetHarnessesProbe();
+  // How long the end of a question must stay in view: no time at all here, v2-seen-to-the-end.test.cjs has the real one.
+  (await ssr('/src/v2/components/use-seen.ts')).HOLD.ms = 0;
+  // The same for how long a button must stand still before a press counts: v2-half-second.test.cjs has the real one.
+  (await ssr('/src/v2/lib/answer-guard.ts')).ARM.ms = 0;
   const { SessionContext } = await ssr('/src/v2/data/session.tsx');
   const { ShellContext } = await ssr('/src/v2/shell/shell-context.tsx');
   const shell = { isMobile: false, isTablet: false, inspectorOpen: false, setInspectorOpen() {}, openHistory() {}, openSettings() {}, layout: {}, setLayout() {} };
@@ -104,11 +118,12 @@ async function withDom(server, { role = 'admin', hash = '#/chat', search = '', h
   };
   // Wait for an outcome instead of sleeping a fixed time: a loaded build machine runs lazy chunks and retry timers late (#160).
   // Returns the first truthy value of `check()`; throws after `timeout` ms so a real failure still reads as one.
+  // Measured by performance.now(): a test may stop `Date`, and by a stopped clock a failing wait would never end.
   const waitFor = async (check, { timeout = 15000, interval = 50, what = 'the expected state' } = {}) => {
-    for (const end = Date.now() + timeout; ; ) {
+    for (const end = performance.now() + timeout; ; ) {
       const v = check();
       if (v) return v;
-      if (Date.now() >= end) throw new Error(`timed out after ${timeout} ms waiting for ${what}`);
+      if (performance.now() >= end) throw new Error(`timed out after ${timeout} ms waiting for ${what}`);
       await settle(interval);
     }
   };

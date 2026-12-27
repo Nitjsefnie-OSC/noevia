@@ -8,6 +8,7 @@
 const path = require('node:path');
 const fs = require('node:fs');
 const { spawn } = require('node:child_process');
+const { takePort } = require('./ports.cjs');
 
 const ROOT = path.join(__dirname, '..');
 const DIST = path.resolve(process.env.QA_DIST || path.join(ROOT, 'dist'));
@@ -74,7 +75,9 @@ async function widthsAndFlow(browser, base) {
   const { ctx, p } = await signedInPage(browser, base, { viewport: { width: 1440, height: 900 }, colorScheme: 'light' });
   await p.goto(`${base}/ui-v2.html#/chat`);
   await p.locator('.slim-menu').waitFor({ state: 'visible', timeout: 15000 });
-  check(JSON.stringify(await segments(p)) === JSON.stringify(['agent', 'classic', 'diary', 'make', 'settings']), 'the menu is Agents, Chat, Diary, Make, Settings');
+  // The menu keeps an empty place until the server has said whether Agents is on: it is complete once that place is gone.
+  await p.locator('.slim-menu [data-waiting]').waitFor({ state: 'detached', timeout: 15000 }).catch(() => undefined);
+  check(JSON.stringify(await segments(p)) === JSON.stringify(['agent', 'classic', 'code', 'diary', 'make', 'settings']), 'the menu is Agents, Chat, Code, Diary, Make, Settings');
   check(await p.locator('.slim-menu').count() === 1, 'one menu on the page');
   check(await p.locator('[role="tablist"][aria-label="Chat or Agent"]').count() === 0, 'no second Chat | Agent segment under the composer');
   await p.locator('textarea[aria-label="Message"]').waitFor({ state: 'visible', timeout: 10000 }).catch(() => undefined);
@@ -117,7 +120,7 @@ async function widthsAndFlow(browser, base) {
   check(await phone.p.locator('.slim-menu').count() === 0, '390: no slim menu (the bottom bar is the one mode control)');
   const barNames = (await phone.p.locator('nav[data-phone-tabs] button').allInnerTexts()).map((x) => x.trim().split('\n')[0]);
   // The same order in every mode; a mode the account does not have (Agents off, Diary off) has no tab.
-  check(['Agents', 'Chat', 'Diary', 'Settings'].filter((n) => barNames.includes(n)).join() === barNames.join() && barNames.includes('Chat') && barNames.at(-1) === 'Settings', `390: the bar reads ${barNames.join(', ')} (Agents, Chat, Diary, Settings in that order)`);
+  check(['Agents', 'Chat', 'Code', 'Diary', 'Settings'].filter((n) => barNames.includes(n)).join() === barNames.join() && barNames.includes('Chat') && barNames.at(-1) === 'Settings', `390: the bar reads ${barNames.join(', ')} (Agents, Chat, Code, Diary, Settings in that order)`);
   await shot(phone.p, 'fix-f1-switch-390');
   await phone.ctx.close();
 }
@@ -185,15 +188,16 @@ async function offState(browser, base) {
 }
 
 (async () => {
-  const on = await startStub(31851, { AGENTS_BACKEND: '1', QA_AGENT_STATES: '1' });
-  const off = await startStub(31852, {});
-  const ws = await startStub(31853, { AGENTS_BACKEND: '1', QA_AGENT_STATES: '1', QA_WORKSPACES: 'hermes,n8n' });
+  const [onPort, offPort, wsPort] = [takePort(), takePort(), takePort()];
+  const on = await startStub(onPort, { AGENTS_BACKEND: '1', QA_AGENT_STATES: '1' });
+  const off = await startStub(offPort, {});
+  const ws = await startStub(wsPort, { AGENTS_BACKEND: '1', QA_AGENT_STATES: '1', QA_WORKSPACES: 'hermes,n8n' });
   let browser;
   try {
     browser = await chromium.launch(process.env.QA_CHROME_PATH ? { executablePath: process.env.QA_CHROME_PATH } : {});
-    await widthsAndFlow(browser, 'http://127.0.0.1:31851');
-    await workspaces(browser, 'http://127.0.0.1:31853');
-    await offState(browser, 'http://127.0.0.1:31852');
+    await widthsAndFlow(browser, `http://127.0.0.1:${onPort}`);
+    await workspaces(browser, `http://127.0.0.1:${wsPort}`);
+    await offState(browser, `http://127.0.0.1:${offPort}`);
   } catch (e) {
     fail(String((e && e.stack) || e));
   } finally {

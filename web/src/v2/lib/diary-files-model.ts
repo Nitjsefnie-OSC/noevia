@@ -1,6 +1,7 @@
 // Pure rules for the Diary's Markdown files (parity row E6). No React and no network; no file text is ever logged here.
 // The file routes and the rules for a path are classic's (src/diary-workspace.ts, src/components/DiaryMarkdownWorkspace.tsx):
 // a file is saved with the version it was read at, a stale version is a 409 and nothing is replaced.
+import { DIARY_DRAFT_PREFIXES } from '../../shared/diary-draft-keys';
 import { wikiLinkCandidates } from '../../shared/diary-markdown';
 import { localGraph } from '../../shared/diary-local-graph';
 import type { SaveFailure } from './diary-model';
@@ -69,7 +70,7 @@ export const moveHalfDone = (): string => t('diary.fi.moveHalfDone');
 // ── Unsaved text kept in this tab ─────────────────────────────────────────────────────────────
 
 export interface FileDraft { text: string; version: string | null }
-export const fileDraftKey = (userId: string, path: string): string => `noevia.v2.diary.filedraft:${userId}:${path}`;
+export const fileDraftKey = (userId: string, path: string): string => `${DIARY_DRAFT_PREFIXES.file}${userId}:${path}`;
 
 export function readFileDraft(store: Pick<Storage, 'getItem'>, userId: string, path: string): FileDraft | null {
   try {

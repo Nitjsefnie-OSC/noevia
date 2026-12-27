@@ -40,6 +40,17 @@ const RUST_FAILED = 'the sandbox bridge (rust) failed; closing the session';
 const BASH_EXIT_LINE = /(?:^|\n)Command exited with code (\d{1,3})$/;
 // What of a command's output goes back to noevia: its tail (the web side clips it again).
 const MAX_COMMAND_OUTPUT = 8000;
+// What a person reads when the model failed (noevia#4659). Never the engine's own words: they can name
+// addresses and models. The page shows a sentence only with a capital, at least three words, an end mark
+// and at most 160 characters; the test holds these to it.
+const MODEL_FAILED = {
+  busy: 'The model was busy with something else, so the task stopped. Try again in a moment.',
+  unreachable: 'The model did not answer, so the task stopped. Try again in a moment.',
+  tooLong: 'The task grew too long for this model, so it stopped. Try it in smaller steps.',
+  other: 'The model could not finish its answer, so the task stopped. Try again in a moment.',
+};
+// The JSON-RPC code of that answer to `session/prompt`; noevia shows its message to the person.
+const MODEL_FAILED_CODE = -32010;
 // Calls noevia allowed that pi has not finished yet; bounded like `refusals`.
 const MAX_ALLOWED_CALLS = 200;
 
@@ -116,6 +127,15 @@ function toolResultFor(event, ran) {
   return update;
 }
 
+/** Which of [`MODEL_FAILED`]'s sentences fits pi's error text. The text itself goes nowhere. */
+function modelFailure(text) {
+  const said = String(text ?? '');
+  if (/context (?:length|size|window)|exceed_context|too long|too large|\b413\b/i.test(said)) return MODEL_FAILED.tooLong;
+  if (/busy|\b(?:409|429)\b/i.test(said)) return MODEL_FAILED.busy;
+  if (/did not answer|could not be reached|connection|fetch failed|socket|tim(?:ed? ?out)|\b50[234]\b/i.test(said)) return MODEL_FAILED.unreachable;
+  return MODEL_FAILED.other;
+}
+
 function toolCallFor(payload) {
   const name = String(payload.toolName || '');
   const input = payload.input && typeof payload.input === 'object' ? payload.input : {};
@@ -154,6 +174,7 @@ function createBridge({ input, output, piCommand = 'pi', piArgs = null, spawnFn 
   let nextId = 1;
   const waiting = new Map(); // our requests to the ACP client, by id -> resolver function
   let pi = null, sessionId = null, turn = null, piSeq = 0, closed = false;
+  let modelError = null; // the running turn's last model message failed: the sentence for the person
   const piPending = new Map();
 
   const send = (message) => { try { output.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n'); } catch { /* client gone */ } };
@@ -288,10 +309,16 @@ function createBridge({ input, output, piCommand = 'pi', piArgs = null, spawnFn 
     } else if (event.type === 'tool_execution_end') {
       const ran = allowed.delete(toolCallOf({ toolCallId: event.toolCallId, toolName: event.toolName }).toolCallId);
       notify(toolResultFor(event, ran));
+    } else if (event.type === 'message_end' && event.message?.role === 'assistant') {
+      // pi keeps a failed model call as a message (`stopReason: 'error'`) and settles as usual. A later
+      // message that worked (pi's own retry, a compaction) takes it back.
+      modelError = event.message.stopReason === 'error' ? modelFailure(event.message.errorMessage) : null;
     } else if (event.type === 'agent_settled' && turn) {
       // `agent_end` finishes only one low-level run; retry, compaction or continuation may
       // follow. `agent_settled` is pi 0.87's promise that the whole user turn is actually done.
-      const done = turn; turn = null; done({ stopReason: done.cancelled ? 'cancelled' : 'end_turn' });
+      const done = turn; turn = null;
+      if (modelError && !done.cancelled) { onLog(`the model failed: ${modelError}`); done(Promise.reject(Object.assign(Error(modelError), { code: MODEL_FAILED_CODE }))); return; }
+      done({ stopReason: done.cancelled ? 'cancelled' : 'end_turn' });
     }
   }
 
@@ -329,7 +356,9 @@ function createBridge({ input, output, piCommand = 'pi', piArgs = null, spawnFn 
       if (!pi || params?.sessionId !== sessionId) throw Object.assign(Error('No such session'), { code: -32602 });
       if (turn) throw Object.assign(Error('A prompt is already running'), { code: -32602 });
       const text = (Array.isArray(params.prompt) ? params.prompt : []).filter((b) => b?.type === 'text').map((b) => b.text).join('\n');
+      modelError = null;
       const finished = new Promise((resolve) => { turn = resolve; });
+      finished.catch(() => {}); // read below, after pi's ack; a failure before that must not end the bridge
       const accepted = await piCommandWithId({ type: 'prompt', message: text });
       if (accepted && accepted.success === false) { turn = null; return { stopReason: 'refusal' }; }
       return finished;
@@ -366,7 +395,7 @@ function createBridge({ input, output, piCommand = 'pi', piArgs = null, spawnFn 
   return { get pi() { return pi; } };
 }
 
-module.exports = { createBridge, toolCallFor, toolResultFor, lines, piArgsFor, refusalReason };
+module.exports = { createBridge, toolCallFor, toolResultFor, lines, piArgsFor, refusalReason, modelFailure, MODEL_FAILED, MODEL_FAILED_CODE };
 
 if (require.main === module) {
   // stderr is what the supervisor logs ("agent: …"): why a session ended is worth a line there.

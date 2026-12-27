@@ -13,8 +13,8 @@
 'use strict';
 const path = require('node:path');
 const fs = require('node:fs');
-const net = require('node:net');
 const { spawn } = require('node:child_process');
+const { takePort } = require('./ports.cjs');
 
 const ROOT = path.join(__dirname, '..');
 const DIST = path.resolve(process.env.QA_DIST || path.join(ROOT, 'dist'));
@@ -32,18 +32,9 @@ const check = (ok, msg) => {
   console.log(`${ok ? 'PASS' : 'FAIL'}: ${msg}`);
 };
 
-const freePort = () =>
-  new Promise((res, rej) => {
-    const s = net.createServer();
-    s.once('error', rej);
-    s.listen(0, '127.0.0.1', () => {
-      const { port } = s.address();
-      s.close(() => res(port));
-    });
-  });
 
 async function startStub() {
-  const port = await freePort();
+  const port = takePort();
   const base = `http://127.0.0.1:${port}`;
   const child = spawn(process.execPath, [path.join(__dirname, 'v2-stub-server.cjs'), String(port)], {
     env: { ...process.env, QA_DIST: DIST, QA_AI_PANE: '1', QA_CLI_RUNNER: '1', QA_AGENT: '1' },
@@ -303,7 +294,8 @@ async function openAt(browser, base, size, hash, user = 'qa-v2') {
 
       await go('#/settings/appearance#appearance', '[data-settings-section="appearance"]');
       check((await p.locator('[data-settings-page] [data-restore-defaults]').count()) >= 1, `${at}: Restore defaults is offered`);
-      const motion = p.getByRole('switch', { name: /motion/i }).first();
+      await go('#/settings/general', '[data-general-pane]'); // reduce motion stands there and nowhere else
+      const motion = p.locator('[data-general-pane]').getByRole('switch', { name: /motion/i }).first();
       await motion.click();
       check((await p.locator('[data-setting-reset]').count()) === 1, `${at}: a changed row shows its reset icon`);
       await p.locator('[data-setting-reset]').first().click();

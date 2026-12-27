@@ -12,10 +12,11 @@
 const path = require('node:path');
 const fs = require('node:fs');
 const { spawn } = require('node:child_process');
+const { takePort } = require('./ports.cjs');
 
 const ROOT = path.join(__dirname, '..');
 const DIST = path.resolve(process.env.QA_DIST || path.join(ROOT, 'dist'));
-const PORT = Number(process.env.QA_PORT || 31837);
+const PORT = takePort();
 const SHOTS = process.env.QA_SHOTS || process.env.QA_SCREENSHOTS || '';
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const BASE = `http://127.0.0.1:${PORT}`;
@@ -54,7 +55,13 @@ async function signIn(p, username) {
 
 const ANSWER = 'Node.js 26 is the current LTS line.';
 const SOURCES = '[role="group"][aria-label="Sources"]';
-const CARDS = 'ul[aria-label="Tools used"]';
+const CARDS = '[data-steps-list]';
+/** The steps of the last reply, opened (A53: the tool rows are in there). */
+async function openSteps(p, tap) {
+  const toggle = p.locator('[data-live-steps="over"] [data-steps-toggle]').last();
+  await toggle.waitFor({ state: 'visible', timeout: 15000 });
+  if ((await toggle.getAttribute('aria-expanded')) !== 'true') { await tap(toggle); await p.waitForTimeout(600); }
+}
 
 /** Each link's address, new-tab and opener attributes, its hit height (its smallest line box, or the `phone:tap` ::after when that is
  *  taller) and whether it stays inside its card. */
@@ -90,9 +97,11 @@ async function send(p, tap, text) {
 }
 
 async function openCard(p, tap, name) {
-  const trigger = p.locator(`${CARDS} button`, { hasText: name }).last();
+  await openSteps(p, tap);
+  const row = p.locator(`${CARDS} li[data-step-call="${name}"]`).last();
+  const trigger = row.locator('button').first();
   if ((await trigger.getAttribute('aria-expanded')) !== 'true') await tap(trigger);
-  return trigger.locator('xpath=ancestor::li[1]');
+  return row;
 }
 
 async function checkPublic(p, tag, phone, tap, when) {
@@ -103,11 +112,11 @@ async function checkPublic(p, tag, phone, tap, when) {
   const hosts = await row.locator('a[data-web-source]').evaluateAll((els) => els.map((e) => new URL(e.href).hostname.replace(/^www\./, '')));
   check(hosts[0] === 'herodevs.com' && hosts.includes('nodejs.org') && hosts.includes('en.wikipedia.org'), `${tag} ${when}: the Sources row lists the searched sites (${hosts.join(', ')})`);
   check(/^Node\.js Versions/.test(sites[0]) && new Set(sites).size === sites.length, `${tag} ${when}: each source has its own name, the page title where there is one (${sites.join(', ')})`);
-  check(!(await row.innerText()).includes('nas.local'), `${tag} ${when}: no private address in the Sources row`);
+  check(!(await row.innerText()).includes('nas.example.test'), `${tag} ${when}: no private address in the Sources row`);
   const chips = await linkFacts(row.locator('a[data-web-source]'));
   check(chips.every((x) => x.target === '_blank' && x.rel === 'noopener noreferrer'), `${tag} ${when}: source links open a new tab with no opener`);
 
-  const search = await openCard(p, tap, 'Web search');
+  const search = await openCard(p, tap, 'tavily_search');
   await search.locator('a[data-tool-page]').first().waitFor({ state: 'visible', timeout: 10000 });
   const pages = await linkFacts(search.locator('a[data-tool-page]'));
   check(pages.length === 2 && pages[0].href.startsWith('https://www.herodevs.com/') && pages.every((x) => x.target === '_blank' && x.rel === 'noopener noreferrer'), `${tag} ${when}: the search card lists 2 page links (${pages.map((x) => x.href).join(', ')})`);
@@ -129,16 +138,16 @@ async function checkPublic(p, tag, phone, tap, when) {
   await pre.scrollIntoViewIfNeeded();
   await shot(p, `web307-search-raw-${when}-${tag}`);
 
-  const wiki = await openCard(p, tap, 'Wikipedia search');
+  const wiki = await openCard(p, tap, 'wikipedia_search');
   const wikiLinks = wiki.locator('pre a[data-tool-link]');
   await wikiLinks.first().waitFor({ state: 'visible', timeout: 10000 });
   const w = await linkFacts(wikiLinks);
   check(w.length === 2 && w[0].href === 'https://en.wikipedia.org/wiki/Node.js', `${tag} ${when}: the public text card links its addresses (${w.map((x) => x.href).join(', ')})`);
   check(w.every((x) => x.inside), `${tag} ${when}: a long address wraps inside the card`);
   if (phone) check(w.every((x) => x.tapH >= 44), `${tag} ${when}: each text link has a 44 px tap area (${w.map((x) => x.tapH).join('/')} px)`);
-  const diary = await openCard(p, tap, 'Read diary month');
-  await diary.locator('pre', { hasText: 'nas.local' }).waitFor({ state: 'visible', timeout: 10000 });
-  check(await diary.locator('a').count() === 0, `${tag} ${when}: the private card links nothing`);
+  const note = await openCard(p, tap, 'nc_notes_get_note');
+  await note.locator('pre', { hasText: 'nas.example.test' }).waitFor({ state: 'visible', timeout: 10000 });
+  check(await note.locator('a').count() === 0, `${tag} ${when}: the private card links nothing`);
   check(await p.locator('a[href^="javascript:" i], a[href^="data:" i]').count() === 0, `${tag} ${when}: no javascript: or data: link on the page`);
   const pageFits = await p.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1);
   check(pageFits, `${tag} ${when}: the page does not scroll sideways`);
@@ -179,7 +188,7 @@ async function runPage(p, opts) {
   await p.goto(`${BASE}/ui-v2.html#/chat`);
   await p.reload({ waitUntil: 'domcontentloaded' }); // a hash-only goto keeps the old page; a fresh composer takes the text
   await send(p, tap, 'QA web307 prefetch: what is the latest Node.js LTS release?');
-  const search = await openCard(p, tap, 'Web search');
+  const search = await openCard(p, tap, 'tavily_search');
   await search.locator('pre', { hasText: 'herodevs.com' }).waitFor({ state: 'visible', timeout: 10000 });
   check(await p.locator(SOURCES).count() === 0, `${tag} prefetch: no Sources row without public (noevia-rs#936)`);
   check(await search.locator('a').count() === 0, `${tag} prefetch: the card links nothing without public`);

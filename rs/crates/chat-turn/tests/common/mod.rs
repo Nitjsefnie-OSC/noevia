@@ -75,7 +75,8 @@ pub fn js_len(s: &str) -> usize {
 }
 
 /// Named difference (noevia#4498): a saved reply keeps its note and the time to its first word; Node's kept neither.
-/// Both are taken off before the comparison (tests/record_notes_4498.rs asserts them).
+/// Both are taken off before the comparison (tests/record_notes_4498.rs asserts them), and so are the model's name and the
+/// figures of noevia#4713 (asserted in src/record.rs).
 pub fn without_notes(v: &JValue) -> JValue {
     let JValue::Obj(items) = v else {
         return v.clone();
@@ -85,10 +86,27 @@ pub fn without_notes(v: &JValue) -> JValue {
     for (k, x) in items {
         let kept = match (k.as_str(), x) {
             ("warning", _) if reply => continue,
+            ("model", JValue::Str(m)) if reply => {
+                if let Some((route, _)) = m
+                    .strip_prefix("Auto (")
+                    .and_then(|rest| rest.split_once(") · "))
+                {
+                    JValue::Str(format!("Assistant · Auto ({route})"))
+                } else if m == "Stopped" || m.starts_with("Assistant · ") {
+                    x.clone()
+                } else {
+                    continue;
+                }
+            }
             ("stats", JValue::Obj(figures)) if reply => {
                 let figures: Vec<_> = figures
                     .iter()
-                    .filter(|(name, _)| name != "firstTokenSeconds")
+                    .filter(|(name, _)| {
+                        !matches!(
+                            name.as_str(),
+                            "firstTokenSeconds" | "mtpRate" | "contextUsed" | "contextSize"
+                        )
+                    })
                     .cloned()
                     .collect();
                 if figures.is_empty() {

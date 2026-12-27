@@ -50,12 +50,26 @@ fn bind(v6: bool, port: u16) -> std::io::Result<TcpListener> {
     listener.set_nonblocking(true)?;
     Ok(listener)
 }
-/// Ports already taken on the other family are skipped; this many in a row means no loopback.
-const PORT_TRIES: usize = 64;
+/// Ports already taken on the other family are skipped. A machine full of other tests' connections can be out of ports
+/// for a moment, so this goes on until one comes free; twenty seconds without one means no loopback.
+const PORT_WAIT: Duration = Duration::from_secs(20);
+/// A listener on any port of one family; `None`, after a moment, while the machine has none left.
+fn free(v6: bool) -> Option<TcpListener> {
+    match bind(v6, 0) {
+        Ok(listener) => Some(listener),
+        Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
+            std::thread::sleep(Duration::from_millis(1));
+            None
+        }
+        Err(_) => panic!("CONTROL IPv6/IPv4 loopback required"),
+    }
+}
 pub fn listener(v6: bool) -> Bound {
-    for _ in 0..PORT_TRIES {
-        let listener =
-            bind(v6, 0).unwrap_or_else(|_| panic!("CONTROL IPv6/IPv4 loopback required"));
+    let start = std::time::Instant::now();
+    while start.elapsed() < PORT_WAIT {
+        let Some(listener) = free(v6) else {
+            continue;
+        };
         let port = listener
             .local_addr()
             .unwrap_or_else(|_| unreachable!())
@@ -74,7 +88,7 @@ pub fn listener(v6: bool) -> Bound {
                     _other: other,
                 }
             }
-            Err(rustix::io::Errno::ADDRINUSE) => {}
+            Err(rustix::io::Errno::ADDRINUSE) => std::thread::sleep(Duration::from_millis(1)),
             Err(_) => panic!("CONTROL IPv6/IPv4 loopback required"),
         }
     }
@@ -82,12 +96,17 @@ pub fn listener(v6: bool) -> Bound {
 }
 /// An IPv4 and an IPv6 listener on one port.
 pub fn pair() -> (TcpListener, TcpListener) {
-    for _ in 0..PORT_TRIES {
-        let v4 = bind(false, 0).unwrap_or_else(|_| panic!("CONTROL IPv4 loopback required"));
+    let start = std::time::Instant::now();
+    while start.elapsed() < PORT_WAIT {
+        let Some(v4) = free(false) else {
+            continue;
+        };
         let port = v4.local_addr().unwrap_or_else(|_| unreachable!()).port();
         match bind(true, port) {
             Ok(v6) => return (v4, v6),
-            Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {}
+            Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
+                std::thread::sleep(Duration::from_millis(1));
+            }
             Err(_) => panic!("CONTROL IPv6 loopback required"),
         }
     }
@@ -229,12 +248,15 @@ pub fn run(
         server.join().unwrap_or_else(|_| unreachable!())
     })
 }
+/// A child whose DNS stalls, ended by a cancel or by the smaller of the two budgets. `false`: the budget ended
+/// before the child was ready, so the run says nothing about a stall (a busy machine takes its time to start a
+/// process); the caller tries a larger one.
 pub fn stalled(
     fixture: &pki::Fixture,
     cancel_during: bool,
     outer: Duration,
     request_budget: Duration,
-) {
+) -> bool {
     let admission = Admission::default();
     let permit = admission
         .try_acquire("stall")
@@ -242,12 +264,14 @@ pub fn stalled(
     let cancel = AtomicBool::new(false);
     let start = std::time::Instant::now();
     let mut before_reap = false;
-    let mut saw_ready = false;
+    let saw_ready = AtomicBool::new(false);
     let mut pid = None;
     std::thread::scope(|scope| {
         let canceller = scope.spawn(|| {
             if cancel_during {
-                std::thread::sleep(Duration::from_millis(250));
+                while !saw_ready.load(Ordering::Acquire) && start.elapsed() < outer {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
                 cancel.store(true, Ordering::Release);
             }
         });
@@ -265,7 +289,9 @@ pub fn stalled(
                 );
                 match stage {
                     NetworkObservation::BeforeReap => before_reap = true,
-                    NetworkObservation::OutputProgress(8) => saw_ready = true,
+                    NetworkObservation::OutputProgress(8) => {
+                        saw_ready.store(true, Ordering::Release)
+                    }
                     _ => {}
                 }
             },
@@ -277,12 +303,12 @@ pub fn stalled(
         );
         canceller.join().unwrap_or_else(|_| unreachable!());
     });
+    let saw_ready = saw_ready.load(Ordering::Acquire);
+    assert!(before_reap, "CONTROL held BeforeReap");
+    assert!(saw_ready || !cancel_during, "CONTROL READY");
+    // The larger budget is twenty seconds: ended by it, this would be later.
     assert!(
-        before_reap && saw_ready,
-        "CONTROL READY and held BeforeReap"
-    );
-    assert!(
-        start.elapsed() < Duration::from_secs(2),
+        start.elapsed() < Duration::from_secs(15),
         "CONTROL enclosing clamp"
     );
     assert!(
@@ -303,4 +329,5 @@ pub fn stalled(
         ),
         "CONTROL already reaped"
     );
+    saw_ready
 }

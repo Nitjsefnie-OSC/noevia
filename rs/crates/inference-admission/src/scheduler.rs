@@ -718,6 +718,19 @@ impl Scheduler {
                 .is_some_and(|l| l.status_of(&id) == Some(crate::RowStatus::Loaded))
     }
 
+    /// The state of `model` (id or alias) in the last listing.
+    pub fn row_status(&self, model: &str) -> Option<crate::RowStatus> {
+        self.listing.as_ref()?.status_of(model)
+    }
+
+    /// The class of every lease on a model that takes the chat slot.
+    pub fn lease_classes(&self) -> impl Iterator<Item = Priority> + '_ {
+        self.leases
+            .values()
+            .filter(|l| !self.exempt(&l.model))
+            .map(|l| l.class)
+    }
+
     /// Whether the engine is actively transitioning (unloading/stuck/maintenance, or a chat model
     /// is currently in `RowStatus::Loading`).
     pub fn is_transitioning(&self) -> bool {
@@ -1300,7 +1313,7 @@ impl Scheduler {
         // An exempt request queues too; the next poll grants it if it has a slot.
         let held_for_owner =
             !by_hold && meta.class != Priority::User && self.owner_hold_active(now);
-        if !yields && !held_for_owner && self.may_admit_now(now, model, meta.class) {
+        if !yields && !held_for_owner && self.may_admit_now(now, model, meta.class, by_hold) {
             self.holder = Some(model.to_owned());
             return match kind {
                 WaitKind::Request => {
@@ -1436,7 +1449,7 @@ impl Scheduler {
         if self.user_waiting() > 0
             || self.owner_hold_active(now)
             || !self.queue.is_empty()
-            || !self.may_admit_now(now, &id, meta.class)
+            || !self.may_admit_now(now, &id, meta.class, false)
         {
             return self.refuse(Refusal::EngineBusy);
         }
@@ -1668,11 +1681,12 @@ impl Scheduler {
         })
     }
 
-    fn may_admit_now(&self, now: u64, model: &str, class: Priority) -> bool {
+    /// `by_hold`: work of the holder of the maintenance hold, which the owner hold does not stop.
+    fn may_admit_now(&self, now: u64, model: &str, class: Priority, by_hold: bool) -> bool {
         if self.switching() {
             return false;
         }
-        let owner_hold = self.owner_hold_active(now);
+        let owner_hold = !by_hold && self.owner_hold_active(now);
         if owner_hold && class != Priority::User {
             return false;
         }
@@ -2851,6 +2865,14 @@ impl Scheduler {
             eta_ms: self.eta_at(&order, at),
             lane: waiter.class,
         })
+    }
+
+    /// The place of `waiter` in the service order (1 is next) and the milliseconds until it starts, as in
+    /// [`Self::waiter_status`]; `None` when it no longer waits.
+    pub fn waiter_place(&self, now: u64, waiter: WaiterKey) -> Option<(usize, Option<u64>)> {
+        let order = self.service_order(now);
+        let at = order.iter().position(|k| *k == waiter)?;
+        Some((at + 1, self.eta_at(&order, at)))
     }
 
     /// Counts for every lane, and the estimate for the last waiter to start. Nothing about models

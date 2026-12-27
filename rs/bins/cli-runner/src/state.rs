@@ -29,6 +29,9 @@ pub struct Known {
     pub plan: Option<String>,
     pub email: Option<String>,
     pub checked_at: Option<i64>,
+    /// The models the program offered the signed-in account ([`cli_runner_proto::Facts::models`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub models: Option<Vec<cli_runner_proto::models::Model>>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]

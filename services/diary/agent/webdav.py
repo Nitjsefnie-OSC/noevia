@@ -12,6 +12,7 @@ import re
 from typing import Dict, Optional, Tuple
 from urllib.parse import quote, unquote, urlparse
 
+from .read_again import reading
 from .storage_backoff import StorageReply, gate_for
 from .util import ensure_not_redirect, make_client
 
@@ -87,6 +88,9 @@ class WebDAVCorpusBackend:
 
     def get_bounded(self, remote_path: str, limit: int):
         """Stream bytes with a strict decoded-size budget."""
+        return reading(lambda: self._get_once(remote_path, limit), self.storage_gate)
+
+    def _get_once(self, remote_path: str, limit: int):
         with self._client.stream('GET', self._url(remote_path), headers={'Accept': '*/*'}) as resp:
             if resp.status_code == 404:
                 return None, None
@@ -187,6 +191,9 @@ class WebDAVCorpusBackend:
 
     def list_dir(self, remote_dir: str) -> list:
         """PROPFIND (Depth 1) — returns [{'name', 'path', 'etag', 'lastmod', 'is_dir'}]."""
+        return reading(lambda: self._list_once(remote_dir), self.storage_gate)
+
+    def _list_once(self, remote_dir: str) -> list:
         url = self._url(remote_dir.rstrip("/") + "/")
         resp = self._client.request(
             "PROPFIND",

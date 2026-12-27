@@ -1,5 +1,5 @@
 //! Private owner-filtered storage snapshot. This module accepts only the read-only Store.
-use server_store::{rusqlite::types::ValueRef, Reader, Store};
+use server_store::{former_diary::Former, rusqlite::types::ValueRef, Reader, Store};
 use zeroize::Zeroizing;
 
 pub const OWNER_BYTES: usize = 65_536;
@@ -138,6 +138,14 @@ pub(crate) fn snapshot(store: &Store, owner: &str) -> Result<Option<Snapshot>, P
         if rows.len() > 1 { return Ok(Err(ProjectionError::Row)); }
         Ok(rows.pop().transpose())
     }).map_err(|_| ProjectionError::Unavailable)?
+}
+
+/// The account's former Diary places ([`server_store::former_diary_folders`]). Read after [`snapshot`], so a change in
+/// between is seen by one of the two.
+pub(crate) fn former_places(store: &Store, owner: &str) -> Result<Vec<Former>, ProjectionError> {
+    store
+        .read(|r| server_store::former_diary_folders(r, owner))
+        .map_err(|_| ProjectionError::Unavailable)
 }
 
 /// A connection's non-secret fields, as core's `authService.getStorage(userId)` returns them

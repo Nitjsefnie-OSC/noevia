@@ -112,7 +112,12 @@ test('edit & re-run keeps the earlier version of the turn with the chat that fol
   const saved = reloaded(tv, list);
   assert.equal(saved[0].branches[0].content, 'Water daily?');
   assert.equal(saved[0].branches[0].tail[0].content, 'Yes, every day.');
-  assert.equal(saved[0].branches[1].tail[0].content, 'Once a week is enough.');
+  assert.equal(saved[1].content, 'Once a week is enough.');
+  assert.deepEqual([...saved[0].branches[1].tail], [], 'what followed the shown version is the chat itself, not saved twice');
+  // Shown again later, each version still has its chat.
+  const back = tv.selectBranch(saved, 0, 0, id);
+  assert.deepEqual(back.map((m) => m.content), ['Water daily?', 'Yes, every day.']);
+  assert.deepEqual(tv.selectBranch(back, 0, 1, id).map((m) => m.content), ['Water weekly?', 'Once a week is enough.']);
 }));
 
 test('switching to an earlier version restores its text and its chat, and the other is kept', () => load(['/src/shared/transcript-variants.ts']).then(({ '/src/shared/transcript-variants.ts': tv }) => {

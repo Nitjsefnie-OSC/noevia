@@ -31,7 +31,10 @@ pub const IDLE_MS: u64 = 10 * 365 * 24 * 60 * 60 * 1000;
 /// - claude: the API, the claude.ai sign-in pages and the token endpoints the official `claude auth login` uses.
 /// - agy: Google's sign-in and token endpoints and the Antigravity service hosts. Checked live in the release gate
 ///   (row R-AGY-HOSTS): the proxy logs every refused host, and a missing one is added here by a reviewed change.
-///   `www.googleapis.com` is left out: the live sign-in used `oauth2.googleapis.com` only.
+///   `www.googleapis.com` is left out: the live sign-in used `oauth2.googleapis.com` only, and a turn asks it just for
+///   the account's name and address (`/oauth2/v2/userinfo`) and answers without them. Models and answers come from
+///   `daily-cloudcode-pa.googleapis.com`, the address agy goes to by itself. `cloudcode-pa.googleapis.com` is
+///   left out: it refused turns (HTTP 429).
 /// - codex: OpenAI's sign-in host (`login --device-auth`, `login status`, `logout`, token refresh) and, for turns,
 ///   `chatgpt.com`, the only host the pinned build dialled for a signed-in turn with analytics and metrics off. Never
 ///   `api.openai.com`, the API a signed-out codex would fall back to.
@@ -46,7 +49,7 @@ pub fn hosts(cli: Cli) -> &'static [&'static str] {
         Cli::Agy => &[
             "=accounts.google.com",
             "=oauth2.googleapis.com",
-            "=cloudcode-pa.googleapis.com",
+            "=daily-cloudcode-pa.googleapis.com",
             "=antigravity.google",
         ],
         Cli::Freebuff => &[],
@@ -183,8 +186,25 @@ mod tests {
 
     #[test]
     fn each_cli_has_its_own_hosts_and_freebuff_none() {
-        assert!(hosts(Cli::Claude).contains(&"=api.anthropic.com"));
-        assert!(hosts(Cli::Agy).contains(&"=accounts.google.com"));
+        // Whole lists, so that a host more or less anywhere is a change of this test.
+        assert_eq!(
+            hosts(Cli::Claude),
+            &[
+                "=api.anthropic.com",
+                "=claude.ai",
+                "=platform.claude.com",
+                "=console.anthropic.com",
+            ]
+        );
+        assert_eq!(
+            hosts(Cli::Agy),
+            &[
+                "=accounts.google.com",
+                "=oauth2.googleapis.com",
+                "=daily-cloudcode-pa.googleapis.com",
+                "=antigravity.google",
+            ]
+        );
         assert!(hosts(Cli::Freebuff).is_empty());
         assert_eq!(hosts(Cli::Codex), &["=auth.openai.com", "=chatgpt.com"]);
         for (i, a) in Cli::ALL.iter().enumerate() {

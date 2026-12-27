@@ -72,7 +72,7 @@ def main():
     args = parser.parse_args()
     source = CATALOG.read_bytes()
     catalog = json.loads(source)
-    if catalog["version"] != 1 or len(catalog["features"]) != 27:
+    if catalog["version"] != 1 or len(catalog["features"]) != 26:
         raise SystemExit("unsupported feature catalog version or cardinality")
     features = catalog["features"]
     names = [row["id"] for row in features]

@@ -132,6 +132,9 @@ pub struct Settings {
     pub args: Vec<String>,
     pub tree_root: Option<String>,
     pub harness_user: Option<String>,
+    /// `CODE_APPROVAL_TIMEOUT_MS`: how long a question may hold the agent's program, 100 ms to
+    /// [`APPROVAL_TIMEOUT`] (the default). Never longer: the sandbox's bridge refuses by itself then.
+    pub question_wait: Option<Duration>,
     pub path: Option<String>,
     pub lang: Option<String>,
     /// `CODE_VERIFY_ENDPOINT`: the pipeline's verifier.
@@ -156,6 +159,7 @@ impl std::fmt::Debug for Settings {
             .field("args", &self.args)
             .field("tree_root", &self.tree_root)
             .field("harness_user", &self.harness_user)
+            .field("question_wait", &self.question_wait)
             .field("path", &self.path)
             .field("lang", &self.lang)
             .field("verify_endpoint", &shown(&self.verify_endpoint))
@@ -182,6 +186,10 @@ impl Settings {
                 .collect(),
             tree_root: set("CODE_WORKSPACE_ROOT"),
             harness_user: get("CODE_HARNESS_USER"),
+            question_wait: set("CODE_APPROVAL_TIMEOUT_MS")
+                .and_then(|ms| ms.trim().parse().ok())
+                .map(Duration::from_millis)
+                .filter(|w| (Duration::from_millis(100)..=APPROVAL_TIMEOUT).contains(w)),
             path: get("PATH"),
             lang: get("LANG"),
             verify_endpoint: set("CODE_VERIFY_ENDPOINT"),
@@ -284,7 +292,12 @@ fn refused(e: &Fail) -> Response<Body> {
         .status
         .and_then(|s| StatusCode::from_u16(s).ok())
         .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-    answer(status, &JValue::obj([("error", JValue::Str(message))]))
+    let mut body = vec![("error", JValue::Str(message))];
+    // What the page goes by; the words are for a person.
+    if let (409, code @ JValue::Str(_)) = (status.as_u16(), e.result.get("code")) {
+        body.push(("code", code.clone()));
+    }
+    answer(status, &JValue::obj(body))
 }
 
 fn answer(status: StatusCode, body: &JValue) -> Response<Body> {
@@ -927,44 +940,45 @@ pub fn service(app: &Arc<App>) -> Arc<Service> {
             let s = &app.config.code;
             let rt = tokio::runtime::Handle::current();
             let egress = front_egress(app).map(|e| e as Arc<dyn Egress>);
-            let worktree_helper = s.worktree_helper.clone().map(|c| {
-                Arc::new(c) as Arc<dyn code_harness::service::WorktreeHelper>
-            });
+            let worktree_helper = s
+                .worktree_helper
+                .clone()
+                .map(|c| Arc::new(c) as Arc<dyn code_harness::service::WorktreeHelper>);
             Service::new_with_worktree_helper(
                 Options {
                     turn_times: Some(crate::chat_prepare_shadow::server_time_zone()),
-                repos: parse_repos(&s.repos),
-                harnesses: default_harnesses(
-                    s.harness_name.as_deref(),
-                    s.harness_version.as_deref(),
-                ),
-                sandboxed: s.endpoint.is_some(),
-                transport: s.transport(),
-                tree_root: s.tree_root.clone(),
-                harness_user: parse_user(s.harness_user.as_deref()),
-                egress,
-                // Every start resolves its own engine (core's bridge); none is ever run without it.
-                engine: Arc::new(Engine::default),
-                inference: None,
-                guard: Arc::new(|| false),
-                log: Arc::new(|entry| log_code(&entry)),
-                now: Arc::new(server_projects::task_store::date_now),
-                timeout: APPROVAL_TIMEOUT,
-                base_path: s.path.clone(),
-                base_lang: s.lang.clone(),
-                new_id: Arc::new(server_projects::source_jobs::new_id),
-                epoch: server_projects::source_jobs::new_id(),
-                pipeline: Some(Arc::new(FrontPipeline {
-                    app: Arc::downgrade(app),
-                    rt: rt.clone(),
-                    verify: Arc::new(code_verify::Adapter::new(Some(Box::new(
-                        code_verify::Verify::new(code_verify::Options {
-                            log: Box::new(|e| log_code(&e.to_json())),
-                            ..code_verify::Options::new(s.verify_endpoint.clone())
-                        }),
-                    )
-                        as Box<dyn code_verify::Verifier>))),
-                })),
+                    repos: parse_repos(&s.repos),
+                    harnesses: default_harnesses(
+                        s.harness_name.as_deref(),
+                        s.harness_version.as_deref(),
+                    ),
+                    sandboxed: s.endpoint.is_some(),
+                    transport: s.transport(),
+                    tree_root: s.tree_root.clone(),
+                    harness_user: parse_user(s.harness_user.as_deref()),
+                    egress,
+                    // Every start resolves its own engine (core's bridge); none is ever run without it.
+                    engine: Arc::new(Engine::default),
+                    inference: None,
+                    guard: Arc::new(|| false),
+                    log: Arc::new(|entry| log_code(&entry)),
+                    now: Arc::new(server_projects::task_store::date_now),
+                    timeout: s.question_wait.unwrap_or(APPROVAL_TIMEOUT),
+                    base_path: s.path.clone(),
+                    base_lang: s.lang.clone(),
+                    new_id: Arc::new(server_projects::source_jobs::new_id),
+                    epoch: server_projects::source_jobs::new_id(),
+                    pipeline: Some(Arc::new(FrontPipeline {
+                        app: Arc::downgrade(app),
+                        rt: rt.clone(),
+                        verify: Arc::new(code_verify::Adapter::new(Some(Box::new(
+                            code_verify::Verify::new(code_verify::Options {
+                                log: Box::new(|e| log_code(&e.to_json())),
+                                ..code_verify::Options::new(s.verify_endpoint.clone())
+                            }),
+                        )
+                            as Box<dyn code_verify::Verifier>))),
+                    })),
                 },
                 worktree_helper,
             )
@@ -999,6 +1013,7 @@ async fn resolve(
     record: JValue,
     native: Arc<std::sync::atomic::AtomicBool>,
     named: Option<String>,
+    person: bool,
 ) -> Result<Resolved, Fail> {
     let down = || fail(503, UNAVAILABLE);
     // The whole native answer (registry, roles file, settings, core's tune state) has one deadline:
@@ -1098,6 +1113,7 @@ async fn resolve(
                 local_model,
                 engine.api_key.take(),
                 engine.context_tokens,
+                person,
             ));
         } else if engine
             .api_key
@@ -1169,8 +1185,16 @@ fn fail(status: u16, message: &str) -> Fail {
     }
 }
 
+/// Whether a person started the task: a signed-in browser session. Every start comes with a caller's identity
+/// (this route and Cowork's chat turn; no schedule, agent or flow of the front starts Code tasks), and a
+/// client's or a service's token is not a person's own word (noevia#4659).
+fn started_by_person(authn: &server_auth::Identity) -> bool {
+    matches!(authn.credential, server_auth::Credential::Session { .. })
+}
+
 /// code-service.cjs `start` for one project the caller owns: the service's answer, or `None` when
 /// the blocking task did not finish (a panic).
+#[allow(clippy::too_many_arguments)]
 async fn start(
     app: &Arc<App>,
     service: Arc<Service>,
@@ -1179,6 +1203,7 @@ async fn start(
     project_id: String,
     record: JValue,
     body: JValue,
+    person: bool,
 ) -> Option<(Result<JValue, Fail>, bool)> {
     // Admission: at most [`STARTS`] starts hold a blocking worker at once; one more is refused with
     // the "unavailable" 503 at once, never queued (each start's own waits have deadlines).
@@ -1214,6 +1239,7 @@ async fn start(
                 record.clone(),
                 Arc::clone(&flag),
                 named.clone(),
+                person,
             ))
             .map(|resolved| Resolved {
                 grants: grants.clone(),
@@ -1237,6 +1263,7 @@ pub async fn serve(
 ) -> Response<Body> {
     let admin = authn.user.role == server_auth::Role::Admin;
     let user = authn.user.id.as_str().to_owned();
+    let person = started_by_person(&authn);
     match task_routes::code_flag(app, &user, admin).await {
         None => return task_routes::unreachable(),
         Some(Facts::Off) => {
@@ -1264,6 +1291,9 @@ pub async fn serve(
     let Some(project_id) = server_projects::js::decode_uri_component(action.project()) else {
         return failed();
     };
+    if task_routes::no_code_for(&project_id) {
+        return reply::error(StatusCode::NOT_FOUND, "project not found", true);
+    }
     let record = {
         let (data_dir, user, id) = (data_dir.clone(), user.clone(), project_id.clone());
         let switch = app.config.rust_projects;
@@ -1296,7 +1326,7 @@ pub async fn serve(
                 Ok(b) => b,
                 Err(r) => return *r,
             };
-            match start(app, service, dir, user, project_id, record, body).await {
+            match start(app, service, dir, user, project_id, record, body, person).await {
                 Some((Ok(v), native)) => {
                     crate::code_facts::mark(answer(StatusCode::ACCEPTED, &v), native)
                 }
@@ -1316,8 +1346,36 @@ pub async fn serve(
                 text_of(body.get("decision")),
                 text_of(body.get("approvalId")),
             );
+            // A task whose question waited without a program goes on with what a start learns, as the
+            // person who answers.
+            let (app, rt) = (Arc::clone(app), tokio::runtime::Handle::current());
+            let caller = crate::egress::current_context().map(|c| c.detached_clone());
+            let grants = egress_for(&app, caller).map(|e| e as Arc<dyn Egress>);
             let work = tokio::task::spawn_blocking(move || {
-                service.decide(&dir, &project_id, &task, &decision, &approval)
+                let resolve = |named: Option<&str>| {
+                    rt.block_on(resolve(
+                        Arc::clone(&app),
+                        user.clone(),
+                        project_id.clone(),
+                        record.clone(),
+                        Arc::default(),
+                        named.map(str::to_string),
+                        person,
+                    ))
+                    .map(|resolved| Resolved {
+                        grants: grants.clone(),
+                        ..resolved
+                    })
+                };
+                service.decide_with(
+                    &dir,
+                    Some(&user),
+                    &project_id,
+                    &task,
+                    &decision,
+                    &approval,
+                    &resolve,
+                )
             })
             .await;
             match work {
@@ -1421,6 +1479,7 @@ pub async fn cowork(
     let data_dir = app.config.data_dir.clone()?;
     let admin = authn.user.role == server_auth::Role::Admin;
     let user = authn.user.id.as_str().to_owned();
+    let person = started_by_person(authn);
     match cowork_gate(task_routes::code_flag(app, &user, admin).await.as_ref()) {
         CoworkGate::Front => {}
         CoworkGate::Unavailable => {
@@ -1433,6 +1492,12 @@ pub async fn cowork(
     }
     let body = wtf16::parse(&String::from_utf8_lossy(bytes)).ok()?;
     let project_id = body.get("projectId").as_str()?.to_string();
+    if task_routes::no_code_for(&project_id) {
+        return Some(cowork_answer(
+            StatusCode::NOT_FOUND,
+            JValue::obj([("error", JValue::Str("project not found".into()))]),
+        ));
+    }
     let failed = || {
         cowork_answer(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -1465,7 +1530,18 @@ pub async fn cowork(
     };
     let start_body = cowork_body(&body);
     Some(
-        match start(app, service(app), dir, user, project_id, record, start_body).await {
+        match start(
+            app,
+            service(app),
+            dir,
+            user,
+            project_id,
+            record,
+            start_body,
+            person,
+        )
+        .await
+        {
             Some((Ok(task), native)) => crate::code_facts::mark(
                 answer(
                     StatusCode::ACCEPTED,

@@ -145,6 +145,77 @@ fn ssh_gets_no_command_no_forwarding_and_one_host_key() {
     assert_eq!(args.last().map(String::as_str), Some("127.0.0.1"));
 }
 
+fn speaking(dir: &Path) -> HashMap<&'static str, String> {
+    let mut env = good(dir);
+    env.extend([
+        (hear::ENABLE_ENV, "1".into()),
+        (hear::AT_ENV, "novie-hear@127.0.0.1:22".into()),
+        (hear::KEY_FILE_ENV, file(dir, "ear", RIGHT_KEY, 0o400)),
+        (
+            hear::HOST_KEY_FILE_ENV,
+            file(
+                dir,
+                "ear-host",
+                &RIGHT_HOST.replace("novie-door", "novie-hear"),
+                0o444,
+            ),
+        ),
+    ]);
+    env
+}
+
+#[test]
+fn speaking_is_off_by_default_and_has_a_key_and_an_account_of_its_own() {
+    let plain = tempfile::tempdir().unwrap();
+    assert!(!read(&good(plain.path())).unwrap().unwrap().hears());
+    let dir = tempfile::tempdir().unwrap();
+    let env = speaking(dir.path());
+    assert!(read(&env).unwrap().unwrap().hears());
+    for off in ["", "0", " "] {
+        let mut env = env.clone();
+        env.insert(hear::ENABLE_ENV, off.into());
+        assert!(!read(&env).unwrap().unwrap().hears());
+    }
+    for (name, wrong) in [
+        (hear::ENABLE_ENV, "yes".to_owned()),
+        (hear::AT_ENV, String::new()),
+        (hear::AT_ENV, "novie-hear@listener.example:22".into()),
+        (hear::AT_ENV, "novie-hear@8.8.8.8:22".into()),
+        // Her door's account, her door's key, her door's name for the host.
+        (hear::AT_ENV, env[DOOR_ENV].clone()),
+        (hear::KEY_FILE_ENV, env[KEY_FILE_ENV].clone()),
+        (hear::KEY_FILE_ENV, String::new()),
+        (hear::HOST_KEY_FILE_ENV, env[HOST_KEY_FILE_ENV].clone()),
+        (hear::WAIT_ENV, "60001".into()),
+        (hear::ARRIVES_ENV, "130001".into()),
+    ] {
+        let mut env = env.clone();
+        env.insert(name, wrong.clone());
+        let why = read(&env).unwrap_err();
+        assert!(why.starts_with(name), "{name}={wrong}: {why}");
+        assert!(!why.contains("BEGIN"), "{why}");
+    }
+    // Without her tab there is no box to speak into.
+    let mut env = env;
+    env.insert(ENABLE_ENV, "0".into());
+    assert!(read(&env).unwrap().is_none());
+}
+
+#[test]
+fn the_line_to_the_listening_service_is_as_narrow_as_hers() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = speaking(dir.path());
+    let s = read(&env).unwrap().unwrap();
+    let hers = ssh_arguments(&s).join(" ");
+    let ear = s.hear.as_ref().unwrap().arguments().join(" ");
+    let same = ear
+        .replace(&env[hear::HOST_KEY_FILE_ENV], &env[HOST_KEY_FILE_ENV])
+        .replace(&env[hear::KEY_FILE_ENV], &env[KEY_FILE_ENV])
+        .replace("HostKeyAlias=novie-hear", "HostKeyAlias=novie-door")
+        .replace("-l novie-hear ", "-l novie ");
+    assert_eq!(same, hers);
+}
+
 fn lines(id: &str, text: &str) -> Lines<&'static [u8]> {
     Lines::new(
         Box::leak(text.to_owned().into_boxed_str()).as_bytes(),
@@ -183,6 +254,7 @@ async fn the_examples_of_the_format_are_understood() {
             "stop" => "stop",
             "approval" => "approval",
             "history" => "history",
+            "seen" => "seen",
             other => {
                 assert_eq!(other, "status");
                 "status"
@@ -223,6 +295,36 @@ async fn the_examples_of_the_format_are_understood() {
         }
         assert_eq!(events[0].for_page().unwrap(), want);
     }
+    // Every reason there is; an answer without one is an older door's, and nothing of it is lost.
+    let page = |line: &Value| {
+        let text = format!("{line}\n");
+        async move { all(id, &text).await.0[0].for_page().unwrap() }
+    };
+    let mut reasons = Vec::new();
+    for line in file["why_a_reply_failed"].as_array().unwrap() {
+        let told = page(line).await;
+        assert_eq!(told["code"], line["code"]);
+        reasons.push(told["code"].as_str().unwrap().to_owned());
+    }
+    assert_eq!(
+        reasons,
+        ["kept", "away", "model", "limit", "too_long", "door", "failed"]
+    );
+    for (line, code) in file["from_an_older_door"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip([Value::Null, json!("failed")])
+    {
+        let mut want = line.clone();
+        for own in ["v", "id", "n"] {
+            want.as_object_mut().unwrap().remove(own);
+        }
+        want["code"] = code;
+        want["steps"] = Value::Null;
+        want["seconds"] = Value::Null;
+        assert_eq!(page(line).await, want);
+    }
     let mut words = Vec::new();
     for line in file["errors"].as_array().unwrap() {
         let (events, _) = all(id, &format!("{line}\n")).await;
@@ -237,7 +339,7 @@ async fn the_examples_of_the_format_are_understood() {
         assert_eq!(events[0].for_page().unwrap()["run"], line["run"]);
         words.push(code.word());
     }
-    assert_eq!(words.len(), 11);
+    assert_eq!(words.len(), 12);
 }
 
 /// The worked values of the format, and nothing but the five known fields.
@@ -378,6 +480,109 @@ async fn only_whole_lines_of_this_answer_in_order() {
     assert!(matches!(why, Err(Refusal::Odd)));
 }
 
+/// What she does is a passing line of foreign words: a closed list of fields, one short line each, nothing invisible.
+/// It is never worth her answer, so one that is wrong is left out and the answer goes on.
+#[tokio::test]
+async fn a_step_is_a_short_plain_line_or_nothing() {
+    let good = json!({"v": 1, "id": "me", "n": 0, "event": "step", "step": "s_1", "kind": "terminal", "title": "Running a command",
+        "detail": "ls photos", "since": 1_798_120_800_000u64, "state": "started"});
+    let with = |field: &str, value: Value| {
+        let mut v = good.clone();
+        v[field] = value;
+        v
+    };
+    let told = |line: Value| async move {
+        let end = json!({"v": 1, "id": "me", "n": 1, "event": "end"});
+        let (events, broken) = all("me", &format!("{line}\n{end}\n")).await;
+        assert_eq!(broken, None, "{line}");
+        let mut told: Vec<Value> = events.iter().filter_map(Event::for_page).collect();
+        assert_eq!(told.pop().unwrap()["event"], "end", "{line}");
+        told.pop()
+    };
+    let mut extra = good.clone();
+    for (name, value) in [
+        ("output", json!("MARKER")),
+        ("args", json!({"command": "MARKER"})),
+        ("preview", json!("MARKER")),
+    ] {
+        extra[name] = value;
+    }
+    assert_eq!(
+        told(extra).await.unwrap(),
+        json!({"event": "step", "step": "s_1", "kind": "terminal", "title": "Running a command", "detail": "ls photos",
+            "since": 1_798_120_800_000u64, "state": "started"})
+    );
+    // A kind of a later version still says what it is.
+    let later = told(with("kind", json!("juggling"))).await.unwrap();
+    assert_eq!(
+        (&later["kind"], &later["title"]),
+        (&json!("tool"), &json!("Running a command"))
+    );
+    for (field, most) in [("title", 40), ("detail", 60)] {
+        let exact = "ü".repeat(most);
+        let kept = told(with(field, json!(exact))).await.unwrap();
+        assert_eq!(kept[field], json!(exact));
+        let long = told(with(field, json!("ü".repeat(5000)))).await.unwrap();
+        assert_eq!(long[field], json!(format!("{}…", "ü".repeat(most - 1))));
+        let foul = "a\u{202e}b\nc\u{0}d\u{2028}e\u{200b}f\u{e0041}\u{feff}g\u{2066}";
+        let plain = told(with(field, json!(foul))).await.unwrap();
+        assert_eq!(plain[field], json!("ab c d efg"), "{field}");
+    }
+    assert_eq!(
+        told(with("detail", Value::Null)).await.unwrap()["detail"],
+        Value::Null
+    );
+    for (field, value) in [
+        ("step", json!("../x")),
+        ("step", json!(null)),
+        ("kind", json!(7)),
+        ("title", json!(["a"])),
+        ("title", json!(null)),
+        ("detail", json!({"MARKER": 1})),
+        ("since", json!(-1)),
+        ("since", json!("now")),
+        ("state", json!("paused")),
+    ] {
+        let line = with(field, value);
+        assert!(told(line.clone()).await.is_none(), "{line}");
+    }
+}
+
+/// The extras of a reply are extras: whatever stands in them, her answer arrives.
+#[tokio::test]
+async fn no_reason_and_no_number_costs_her_answer() {
+    let reply = |result: &str, more: Value| {
+        let mut v = json!({"v": 1, "id": "me", "n": 0, "event": "reply", "run": "r_1", "result": result, "text": "Hm.", "cut": false, "pictures": 0});
+        for (k, value) in more.as_object().unwrap() {
+            v[k] = value.clone();
+        }
+        async move { all("me", &format!("{v}\n")).await.0[0].for_page().unwrap() }
+    };
+    for unknown in [json!("moonstruck"), json!(7), json!(null), json!({"a": 1})] {
+        let told = reply("failed", json!({"code": unknown})).await;
+        assert_eq!(
+            (&told["code"], &told["text"]),
+            (&json!("failed"), &json!("Hm."))
+        );
+    }
+    let told = reply(
+        "completed",
+        json!({"code": "kept", "steps": -1, "seconds": "long"}),
+    )
+    .await;
+    assert_eq!(
+        (
+            &told["code"],
+            &told["steps"],
+            &told["seconds"],
+            &told["text"]
+        ),
+        (&Value::Null, &Value::Null, &Value::Null, &json!("Hm."))
+    );
+    let told = reply("stopped", json!({"steps": 3, "seconds": 61})).await;
+    assert_eq!((&told["steps"], &told["seconds"]), (&json!(3), &json!(61)));
+}
+
 #[tokio::test]
 async fn silence_is_a_broken_line() {
     let (_open, quiet) = tokio::io::duplex(64);
@@ -443,5 +648,110 @@ fn a_page_can_say_nothing_else() {
     }
     for run in ["", "a/b", "r 1", &"r".repeat(65)] {
         assert!(refused::<Stop>(&json!({"run": run})), "{run}");
+    }
+}
+
+/// What she is up to: closed lists and her own words as one plain line. What her door shouldn't have said goes no further.
+/// "There is none" and "nobody can say" are two answers, and what can't be read is the second one.
+#[test]
+fn what_she_began_is_there_or_none_or_nobody_can_say() {
+    let began = |more: Value| {
+        let mut line = json!({"event": "state", "unlocked": true});
+        for (k, v) in more.as_object().unwrap() {
+            line[k] = v.clone();
+        }
+        let Event::State { began, chat, .. } = serde_json::from_value(line).unwrap() else {
+            unreachable!()
+        };
+        (began.map(|b| json!(b)), json!(chat))
+    };
+    let good = json!({"message": "m_1", "at": "2026-12-28T10:12:07Z", "mark": "1798452727123", "seen": false});
+    assert_eq!(began(json!({})), (None, Value::Null));
+    assert_eq!(
+        began(json!({"began": null})),
+        (Some(Value::Null), Value::Null)
+    );
+    let mut more = good.clone();
+    more["text"] = json!("MARKER");
+    assert_eq!(
+        began(json!({"began": more, "chat": "t_1"})),
+        (Some(good.clone()), json!("t_1"))
+    );
+    for (field, bad) in [
+        ("mark", json!("179845272712")),
+        ("mark", json!("17984527271234")),
+        ("mark", json!("179845272712x")),
+        ("mark", json!(1798452727123u64)),
+        ("message", json!("a b")),
+        ("at", json!("yesterday")),
+        ("seen", json!("no")),
+    ] {
+        let mut odd = good.clone();
+        odd[field] = bad;
+        assert_eq!(
+            began(json!({"began": odd, "chat": "a/b"})),
+            (None, Value::Null),
+            "{field}"
+        );
+    }
+}
+
+#[test]
+fn what_she_is_doing_says_only_what_belongs_to_it() {
+    let doing = |v: Value| {
+        let Event::State { doing, .. } =
+            serde_json::from_value(json!({"event": "state", "unlocked": true, "doing": v}))
+                .unwrap()
+        else {
+            unreachable!()
+        };
+        json!(doing.map(|d| d.told()))
+    };
+    let all = |kind: &str| json!({"kind": kind, "words": "Sorting\nyour photos", "done": 214, "of": 380, "since": 7, "step": "looking", "where": "t3", "thread": "Photos", "what": "MARKER"});
+    let line = |kind: &str, over: Value| {
+        let mut v = json!({"kind": kind, "words": null, "done": null, "of": null, "since": null, "step": null, "where": null, "thread": null});
+        for (k, x) in over.as_object().unwrap() {
+            v[k] = x.clone();
+        }
+        v
+    };
+    assert_eq!(
+        doing(all("elsewhere")),
+        line(
+            "elsewhere",
+            json!({"words": "Sorting your photos", "done": 214, "of": 380, "since": 7, "step": "looking", "where": "t3", "thread": "Photos"})
+        )
+    );
+    assert_eq!(
+        doing(all("own")),
+        line(
+            "own",
+            json!({"words": "Sorting your photos", "done": 214, "of": 380, "since": 7, "step": "looking"})
+        ),
+        "no place and no thread for something of her own"
+    );
+    for quiet in ["here", "night"] {
+        assert_eq!(doing(all(quiet)), line(quiet, json!({})));
+    }
+    // Her Diary is no step, and neither is a word from a newer door. The rest still counts; so it does when a field can't be read.
+    for step in ["diary", "moonwalking"] {
+        let said = json!({"kind": "elsewhere", "since": 7, "step": step, "where": "the moon", "done": "many", "words": "  "});
+        assert_eq!(
+            doing(said),
+            line("elsewhere", json!({"since": 7})),
+            "{step}"
+        );
+    }
+    // The same for something of her own: a step she allows, never her Diary.
+    assert_eq!(
+        doing(json!({"kind": "own", "step": "drawing"})),
+        line("own", json!({"step": "drawing"}))
+    );
+    assert_eq!(
+        doing(json!({"kind": "own", "step": "diary", "words": "Drawing"})),
+        line("own", json!({"words": "Drawing"}))
+    );
+    for none in [json!(null), json!({"kind": "own_time"}), json!("own")] {
+        assert_eq!(doing(none.clone()), Value::Null, "{none}");
     }
 }

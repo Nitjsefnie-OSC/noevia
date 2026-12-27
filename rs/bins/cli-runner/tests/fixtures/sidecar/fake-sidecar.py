@@ -99,7 +99,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             {"type": "init", "model": req.get("model") or "fake"},
             {"type": "text", "text": "echo:" + prompt},
             {"type": "bogus", "secret": "never relayed"},
-            {"type": "result", "usage": {"input_tokens": 3, "output_tokens": 2}},
+            {"type": "result", "ok": True, "usage": {"input_tokens": 3, "output_tokens": 2}},
         ])
 
 
@@ -114,6 +114,11 @@ if os.path.exists(os.path.join(home, "..", "slow-start")):
 old = os.umask(0o177)
 if os.path.exists(sock):
     os.remove(sock)
-srv = Server(sock, Handler)
+srv = Server(sock, Handler, bind_and_activate=False)
+srv.server_bind()
+# A sidecar between its two steps: <account>/slow-listen holds back the listening, with the socket's file already there.
+if os.path.exists(os.path.join(home, "..", "slow-listen")):
+    time.sleep(1)
+srv.server_activate()
 os.umask(old)
 srv.serve_forever()

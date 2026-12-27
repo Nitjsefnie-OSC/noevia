@@ -7,8 +7,9 @@ import threading
 from fastapi.responses import StreamingResponse
 
 from .deadline import ExchangeTimeout
-from .llm import EMPTY_ANSWER_TEXT, LENGTH_CAP_TEXT, EmptyAnswerError, LengthCapError
+from .llm import EMPTY_ANSWER_TEXT, LENGTH_CAP_TEXT, EmptyAnswerError, EngineBusy, LengthCapError
 from .retrieval import SEARCH_UNAVAILABLE_TEXT, SearchUnavailable
+from .tenant_writer import WriterBusy
 from .temporal_native import TemporalUnavailable, UNAVAILABLE_TEXT as TEMPORAL_UNAVAILABLE_TEXT
 
 log = logging.getLogger("diary.streaming")
@@ -31,7 +32,24 @@ def describe_failure(exc):
     return " <- ".join(chain)
 
 
-def exchange_stream(work):
+class CallerLeft(Exception):
+    """The one who asked has gone (or pressed Stop): the work ends, and with it the model call."""
+
+
+class EngineAway(Exception):
+    """Nobody can answer: the model engine, or the one for vectors, gives no sign of life. Asked before any work."""
+
+
+class EntryGone(Exception):
+    """The entry an answer was asked for is not in the Diary: deleted, or (`written` false) never written there."""
+
+    def __init__(self, written=True):
+        super().__init__()
+        self.written = written
+
+
+def exchange_stream(work, on_closed=None):
+    """`on_closed` is told when the reader has gone or the stream has ended."""
     events = queue.Queue(maxsize=256)
     closed = threading.Event()
 
@@ -51,6 +69,19 @@ def exchange_stream(work):
             result = work(emit)
             emit({"type": "diary", **result})
             emit({"type": "done"})
+        except CallerLeft:
+            log.info("Diary answer ended: the caller left")
+        except EntryGone as exc:
+            emit({"type": "error", "code": "entryGone" if exc.written else "notSaved", "saved": False,
+                  "text": "The entry is no longer in the Diary." if exc.written else "The words were never written into the Diary."})
+        except EngineAway as exc:
+            log.error("Diary exchange failed: %s", describe_failure(exc))
+            emit({"type": "error", "code": "modelNotServed", "saved": False, "text": "The model engine is not there."})
+        except EngineBusy as exc:
+            log.error("Diary exchange failed: %s", describe_failure(exc))
+            emit({"type": "error", "code": "busyModel", "saved": False, "text": "The model was busy the whole time."})
+        except WriterBusy:
+            emit({"type": "error", "code": "busy", "saved": False, "text": "The Diary is busy with this account."})
         except TemporalUnavailable:
             emit({"type": "error", "code": "contextUnavailable", "saved": False,
                   "text": TEMPORAL_UNAVAILABLE_TEXT})
@@ -95,6 +126,8 @@ def exchange_stream(work):
             # The journaled operation can finish after a disconnect. Never retry
             # it implicitly; discard further UI events rather than block saving.
             closed.set()
+            if on_closed is not None:
+                on_closed()
 
     return StreamingResponse(stream(), media_type="text/event-stream", headers={
         "Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no",

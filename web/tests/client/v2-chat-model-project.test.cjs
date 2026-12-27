@@ -4,6 +4,7 @@
 // (Auto, then the installed chat models; a pick is saved ON THE CHAT and sent with each message) above the project's own controls, which stay and are
 // labelled "Project default" (what is saved to the project, for every chat in it). The server decides who wins (chat, then project, then the account default).
 // jsdom through Vite SSR with a fetch stub (not a real browser: layout, focus rings and the sheet's drag are checked in Chrome on the QA stub).
+const { mergeSaved } = require('./chat-list-stub.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -27,8 +28,8 @@ function world({ flag = true, chat = {}, free = [], slowConfig = null, models = 
   w.handler = (rel, method, body) => {
     if (rel === '/api/workspace') return { projects: [w.project], freeChats: w.free };
     if (rel === '/api/features') return { flags: flag === 'absent' ? {} : { perChatModel: flag } };
-    if (rel === '/api/freechats' && method === 'POST') { w.free = body.chats; w.freeSaves.push(body.chats); return { ok: true }; }
-    if (rel === '/api/projects/p1/chats' && method === 'POST') { w.project = { ...w.project, chats: body.chats }; w.projectChatSaves.push(body.chats); return { ok: true }; }
+    if (rel === '/api/freechats' && method === 'POST') { w.free = mergeSaved(w.free, body.chats); w.freeSaves.push(body.chats); return { ok: true }; }
+    if (rel === '/api/projects/p1/chats' && method === 'POST') { w.project = { ...w.project, chats: mergeSaved(w.project.chats, body.chats) }; w.projectChatSaves.push(body.chats); return { ok: true }; }
     if (rel === '/api/projects/p1/config' && method === 'POST') {
       w.configSaves.push(body);
       const apply = () => { w.project = { ...w.project, ...body }; return { ok: true }; };
@@ -109,7 +110,7 @@ for (const flag of [false, 'absent']) {
   });
 }
 
-test('feature on, a project chat with no choice: "This chat" on top (nothing ticked), "Project default" below; the chip is the project\'s as today', async () => {
+test('feature on, a project chat with no choice: "This chat" on top (the row the project answers with is ticked), "Project default" below; the chip is the project\'s as today', async () => {
   const w = world();
   await withDom(server, { hash: '#/chat/pc1', handler: w.handler }, async (d) => {
     await screen(d);
@@ -121,7 +122,7 @@ test('feature on, a project chat with no choice: "This chat" on top (nothing tic
     assert.equal(scopeBtn(d, 'chat').getAttribute('aria-checked'), 'true', 'This chat scope active by default');
     assert.equal(scopeBtn(d, 'project').textContent.trim(), 'Set as project default');
     assert.deepEqual(chatRows(d).map(rowText), ['Auto', 'Synthetic-Chat-A', 'Synthetic-Chat-B']);
-    assert.deepEqual(chatRows(d).map((r) => r.getAttribute('aria-checked')), ['false', 'false', 'false'], 'the chat holds no choice: nothing is ticked');
+    assert.deepEqual(chatRows(d).map((r) => r.getAttribute('aria-checked')), ['false', 'true', 'false'], 'the chat holds no choice: the project answers, and its row is ticked');
     assert.equal(pop(d).querySelector('[role="menuitem"]'), null, 'nothing to give back yet');
     // Switching scope to "Set as project default" shows the project's own model ticked in the same flat list.
     await d.click(scopeBtn(d, 'project'));
@@ -321,7 +322,7 @@ test('a free chat still works as in PR A: no project section, Auto ticked, a pic
   });
 });
 
-test('keyboard: arrows, Home and End move through the "This chat" rows and the way back; the first row is the Tab stop when nothing is ticked; Escape returns focus to the chip', async () => {
+test('keyboard: arrows, Home and End move through the "This chat" rows and the way back; without a choice the project\'s row is the Tab stop; Escape returns focus to the chip', async () => {
   const w = world({ chat: { routing: 'manual', model: 'Synthetic-Chat-B' } });
   await withDom(server, { hash: '#/chat/pc1', handler: w.handler }, async (d) => {
     await screen(d);
@@ -353,7 +354,7 @@ test('keyboard: arrows, Home and End move through the "This chat" rows and the w
   await withDom(server, { hash: '#/chat/pc1', handler: w2.handler }, async (d) => {
     await screen(d);
     await openList(d);
-    assert.deepEqual(chatRows(d).map((r) => r.tabIndex), [0, -1, -1], 'nothing ticked: Tab stops on Auto');
+    assert.deepEqual(chatRows(d).map((r) => r.tabIndex), [-1, 0, -1], 'no choice of its own: Tab stops on the row the project answers with');
   });
 });
 

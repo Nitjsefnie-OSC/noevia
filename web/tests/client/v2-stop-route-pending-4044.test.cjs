@@ -2,7 +2,7 @@
 // #4044: clicking Stop during the "This message looks sensitive" routing prompt must cancel the
 // pending turn on the server (POST /api/chat/stop before abort), clear the prompt and waiting state,
 // and return the composer from Steer/Queue to Send; while waiting for the user's choice, never show
-// "Waiting for the model…". Synthetic data only.
+// "One moment…". Synthetic data only.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { startServer, withDom, json } = require('./v2-dom-harness.cjs');
@@ -75,7 +75,7 @@ async function mountNewChat(d) {
   await d.settle(250);
 }
 
-test('#4044: route_pending hides Waiting for the model, Stop cancels server turn and unlocks Send', async () => {
+test('#4044: route_pending hides One moment…, Stop cancels server turn and unlocks Send', async () => {
   const { order, stopCalls, handler } = world();
   await withDom(server, { hash: '#/chat', handler }, async (d) => {
     const { chatHeaders } = installStreamStub(d, order, [
@@ -87,11 +87,11 @@ test('#4044: route_pending hides Waiting for the model, Stop cancels server turn
     await d.click(d.q('button[aria-label="Send"]'));
     await d.settle(300);
 
-    // 1. Sensitivity prompt is shown, and "Waiting for the model…" is NOT shown while waiting for user.
+    // 1. Sensitivity prompt is shown, and "One moment…" is NOT shown while waiting for user.
     assert.match(d.text(), /This message looks sensitive\./);
     assert.ok(d.byText('button', 'Keep local'), 'Keep local button is rendered');
     assert.ok(d.byText('button', 'Send to cloud'), 'Send to cloud button is rendered');
-    assert.doesNotMatch(d.text(), /Waiting for the model/, 'do not show Waiting for the model while awaiting user routing choice');
+    assert.doesNotMatch(d.text(), /One moment…/, 'do not show One moment… while awaiting user routing choice');
 
     // 2. Clicking Stop cancels the turn on the server before aborting and returns composer to Send.
     const stopBtn = d.q('button[aria-label="Stop generating"]');
@@ -100,7 +100,7 @@ test('#4044: route_pending hides Waiting for the model, Stop cancels server turn
     await d.settle(250);
 
     assert.doesNotMatch(d.text(), /This message looks sensitive\./, 'sensitivity prompt cleared on Stop');
-    assert.doesNotMatch(d.text(), /Waiting for the model/, 'no waiting status after Stop');
+    assert.doesNotMatch(d.text(), /One moment…/, 'no waiting status after Stop');
     assert.ok(d.q('button[aria-label="Send"]'), 'composer returns to Send button');
     assert.equal(d.q('button[aria-label="Stop generating"]'), null, 'Stop button is gone');
     assert.equal(stopCalls.length, 1, 'POST /api/chat/stop sent to cancel pending server turn');
@@ -127,13 +127,13 @@ test('#4044: Stop during route_pending after detach kept:true clears kept wait i
     await d.settle(300);
 
     assert.match(d.text(), /This message looks sensitive\./);
-    assert.doesNotMatch(d.text(), /Waiting for the model/);
+    assert.doesNotMatch(d.text(), /One moment…/);
 
     await d.click(d.q('button[aria-label="Stop generating"]'));
     await d.settle(250);
 
     assert.doesNotMatch(d.text(), /This message looks sensitive\./, 'sensitivity prompt cleared');
-    assert.doesNotMatch(d.text(), /Waiting for the model/, 'waiting text cleared immediately');
+    assert.doesNotMatch(d.text(), /One moment…/, 'waiting text cleared immediately');
     assert.ok(d.q('button[aria-label="Send"]'), 'composer immediately returns to Send (not wedged in Steer/Queue)');
     assert.equal(stopCalls.length, 1, 'POST /api/chat/stop sent');
     assert.deepEqual(order, ['stop', 'abort']);

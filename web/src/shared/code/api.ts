@@ -1,6 +1,6 @@
 import { apiFetch, postApiJson, readApiJson } from '../api';
 import { cached } from '../request-cache';
-import { announceCodeTaskAnswer } from './active-tasks';
+import { announceCodeTaskAnswer, type ActiveTask } from './active-tasks';
 
 /** noevia's own action classes, as `server/code-actions.cjs` names them. */
 export type CodeAction = 'read_repository' | 'edit_file' | 'execute_command' | 'install_dependency'
@@ -20,9 +20,23 @@ export interface CodeReview {
   corrected?: boolean; code?: string; reason?: string; files?: number | null;
 }
 
+export interface CodeCallChange { path: string | null; oldText: string | null; newText: string | null; oldCut: boolean; newCut: boolean }
+
 export interface CodeApproval {
   id: string; action: CodeAction; title: string; kind: string; command: string; paths: string[];
+  /** The assistant's program has ended while the question waits; his answer starts it again (noevia#4711). */
+  asleep?: boolean;
   reason: string; arguments: unknown; diff: { path: string; oldText: string | null; newText: string | null } | null;
+  /** Every change of the call, in order, and how many the call holds (noevia#4626). All is here exactly when the numbers agree and nothing is cut. `oldText` null: the
+   *  agent gave no old text, for a new file or for one that is written over; which, nobody says. A block that cannot be shown has no path and is cut on both sides. Neither field: a server from before them. */
+  changes?: CodeCallChange[];
+  changesTotal?: number;
+  /** The task's working folder as the assistant sees it, and for each path of the question whether the server's own check finds it inside (false also for a link it can't follow; null: it can't say).
+   *  Neither field: a server from before them, and no path is shortened. */
+  workspace?: string | null;
+  placed?: { path: string; inside: boolean | null }[];
+  /** What the assistant wrote beside a command. */
+  notes?: { text: string; cut: boolean }[];
   /** Only on a `review_change` card: the verdict, or why there is none. */
   review?: CodeReview | null;
   /** Only on a pipeline task's accept card (#705/#706). */
@@ -69,6 +83,10 @@ export interface CodeTask {
   id: string; status: 'queued' | 'running' | 'waiting_approval' | 'completed' | 'failed' | 'cancelled' | 'interrupted';
   stage: string | null; error: string | null; needsReconcile?: boolean; createdAt: number; updatedAt: number;
   task: string | null; branch: string | null;
+  /** Whether this task keeps the project's next one from starting, from a server that says it: a question whose program is stopped holds nothing (noevia#4711). */
+  holds?: boolean;
+  /** The folder it works in, from a server that says it. */
+  folder?: { id: string; name: string } | null;
   capabilities: CodeAction[]; steps: { id: string; title: string; status: string }[];
   /** Latest plan event reported by the harness; entries have no completion state. */
   plan: { status: 'proposed' | 'edited' | 'skipped'; subQuestions: string[]; truncated: boolean } | null;
@@ -94,6 +112,8 @@ export interface CodeTask {
     network?: NetworkActivity;
     /** A pipeline task's own outcome (code-pipeline.cjs): `accepted` is the person's answer on its Accept card. */
     pipeline?: boolean; accepted?: boolean; decision?: string;
+    /** Its work is in the folder: the branch the next task starts from was moved to it. */
+    merged?: boolean;
     review?: { reviewed: boolean; verdict: 'approve' | 'request_changes' | null; accepted: boolean; decision: string; headSha: string | null } } | null;
 }
 export interface Harness { id: string; label: string; version: string | null }
@@ -134,6 +154,25 @@ export const fetchCode = (projectId: string) => apiFetch(base(projectId)).then(r
  *  `fetchCode` itself stays uncached: `CodePanel`'s own polling of task status needs a fresh
  *  answer every call, not a briefly-stale one. */
 export const fetchCodeAccess = (projectId: string) => cached(`noevia:code-access:${projectId}`, () => fetchCode(projectId));
+/** One row of the Code list: a row of `/api/code/active`, of a finished task too. */
+export type CodeTaskRow = Omit<ActiveTask, 'status'> & { status: CodeTask['status'] } & Pick<CodeTask, 'folder'>;
+export interface CodeTaskList { tasks: CodeTaskRow[]; total: number }
+/** Every own project's code tasks, finished ones too. A server from before this route answers 404. */
+export const fetchCodeTasks = async (): Promise<CodeTaskList> => {
+  const body = await readApiJson<Partial<CodeTaskList> | null>(await apiFetch('/api/code/tasks'));
+  if (!body || !Array.isArray(body.tasks)) throw new Error('Task list unavailable');
+  const tasks = body.tasks.filter((x) => x && typeof x.id === 'string' && typeof x.projectId === 'string' && typeof x.status === 'string');
+  return { tasks, total: typeof body.total === 'number' ? body.total : tasks.length };
+};
+/** What a stopped task changed. `available: false` carries why, as a code. */
+export type CodeChanges = { available: false; code: string }
+  | { available: true; baseSha: string | null; headSha: string | null; files: { path: string; patch: string; truncated: boolean }[]; truncated: boolean };
+export const fetchChanges = async (projectId: string, id: string): Promise<CodeChanges> => {
+  const body = await readApiJson<CodeChanges | null>(await apiFetch(`${base(projectId)}/${id}/changes`));
+  if (body?.available === false) return { available: false, code: String(body.code) };
+  if (body?.available !== true || !Array.isArray(body.files)) throw new Error('Changes unavailable');
+  return body;
+};
 export const startTask = (projectId: string, body: StartTask) => act(base(projectId), body).then(r => readApiJson<{ taskId: string; branch: string }>(r));
 export const fetchTask = (projectId: string, id: string) => apiFetch(`${base(projectId)}/${id}`).then(r => readApiJson<CodeTask | UnreadableTask>(r));
 /** Both answers tell the header banner and the sidebar list at once (#2599), so they stop showing the task as waiting. */

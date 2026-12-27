@@ -1198,10 +1198,18 @@ fn open_lock_file(path: &Path) -> std::io::Result<std::fs::File> {
     opts.open(path)
 }
 
-/// An exclusive OS advisory lock (`flock(2)` on Unix) on the persistent lock file. Dropping the
-/// `File` closes the fd and releases the kernel lock automatically; the lock file stays on disk.
+/// An exclusive OS advisory lock (`flock(2)` on Unix) on the persistent lock file. Dropping it
+/// releases the kernel lock; the lock file stays on disk.
 struct Lock {
     _file: std::fs::File,
+}
+
+/// Unlocked by hand, then closed: a program that is being started has a copy of every open file until it runs,
+/// and closing ours alone would leave the lock taken for that long (noevia#4754).
+impl Drop for Lock {
+    fn drop(&mut self) {
+        let _ = self._file.unlock();
+    }
 }
 
 static LOCK_SERIAL: AtomicU64 = AtomicU64::new(0);
@@ -1704,6 +1712,20 @@ impl Maint {
 #[allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 mod tests {
     use super::*;
+
+    /// noevia#4754: what a program that is just being started has: a copy of the lock's open file. The lock is free the
+    /// moment its holder lets go, whatever such a copy does; while it is held, nobody else gets it.
+    #[test]
+    fn the_lock_is_free_once_let_go_whoever_still_has_a_copy_of_its_file() {
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join("state.json");
+        let held = take_lock(&file, Duration::ZERO).unwrap();
+        let copy = held._file.try_clone().unwrap();
+        assert!(take_lock(&file, Duration::ZERO).is_err());
+        drop(held);
+        assert!(take_lock(&file, Duration::ZERO).is_ok(), "free once let go");
+        drop(copy);
+    }
 
     #[test]
     fn persistent_lockfile_is_never_unlinked_and_keeps_same_inode() {

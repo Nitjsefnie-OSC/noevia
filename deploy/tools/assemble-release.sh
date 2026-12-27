@@ -26,7 +26,7 @@
 #                  when the lock has no NOEVIA_RS_SHA256 (locks from before M1).
 #   release-refs   NOEVIA_SHA / NOEVIA_WEB_SHA / NOEVIA_CORE_SHA / NOEVIA_SERVICES_SHA /
 #                  NOEVIA_RS_SHA (build/web.Dockerfile reads the first three)
-#   .dockerignore  keeps noevia/ (but build/web-supervisor.sh) and services/ out of the web image
+#   .dockerignore  keeps noevia/ (but build/web-supervisor.sh and THIRD_PARTY_NOTICES.md) and services/ out of the web image
 #                  build context
 #
 # The self-mode path lists match tools/repo-split's map exactly, so a self assembly and one from
@@ -4522,7 +4522,8 @@ if [ -f "$tree/rs/contracts/http/routes.toml" ]; then
   # noevia-rs#704: with the ungated Code pair proven above (the front runs every Code task, Core's frontOwnsCode is
   # always true and Core has no Code handler left, core#420), the Code task paths are the front's for every method
   # and need no Core refusal list; without that proof they must be listed like any other project route.
-  pr_code_all='^ALL /api/projects/[{][}]/code(/[{][}](/approve|/cancel)?)?$'
+  # `/changes` (noevia#4597) is a read Node never had: GET only, and only at that one path.
+  pr_code_all='^(ALL /api/projects/[{][}]/code(/[{][}](/approve|/cancel)?)?|GET /api/projects/[{][}]/code/[{][}]/changes)$'
   missing="$(comm -23 <(project_routes_rs "$tree/rs/contracts/http/routes.toml" | { if [ "$ec_ungated" = 1 ]; then grep -vE "$pr_code_all" || true; else cat; fi; }) <({ project_routes_core "$tree/core/server/rust-projects.cjs"; project_routes_core "$tree/core/server/rust-project-reads.cjs"; project_routes_core "$tree/core/server/rust-project-lifecycle.cjs"; project_routes_core "$tree/core/server/rust-project-files.cjs"; project_routes_core "$tree/core/server/rust-project-document-pages.cjs"; project_routes_core "$tree/core/server/rust-project-documents.cjs"; project_routes_core "$tree/core/server/rust-source-jobs.cjs"; project_routes_core "$tree/core/server/rust-project-source-work.cjs"; project_routes_core "$tree/core/server/rust-project-config.cjs"; project_routes_core "$tree/core/server/rust-research.cjs"; project_routes_core "$tree/core/server/rust-task-reads.cjs"; } | sort -u))"
   [ -z "$missing" ] || die "noevia-rs at $rs_ref owns project routes that noevia-core at $(lock_value NOEVIA_CORE_REF) does not list in server/rust-projects.cjs OWNED_ROUTES (pin a core that does): $(printf '%s' "$missing" | tr '\n' ';')"
   # sbstndalton/noevia#1071: a front that owns sign-in with no switch (routes.toml: GET
@@ -5542,10 +5543,10 @@ done
 
 printf 'NOEVIA_SHA=%s\nNOEVIA_WEB_SHA=%s\nNOEVIA_CORE_SHA=%s\nNOEVIA_SERVICES_SHA=%s\nNOEVIA_RS_SHA=%s\n' \
   "$sha" "$web_sha" "$core_sha" "$services_sha" "$rs_sha" > "$tree/release-refs"
-# The web image's entrypoint is the one file of noevia/ its build needs.
+# The web image's build needs two files of noevia/: its entrypoint, and the notices a client test reads.
 # Runtime state must never enter an assembled release, even from an old source archive.
 find "$tree" -type d -path '*/server/ui-data' -prune -exec rm -rf {} +
-printf 'noevia\n!noevia/build/web-supervisor.sh\nservices\n**/server/ui-data\n' > "$tree/.dockerignore"
+printf 'noevia\n!noevia/build/web-supervisor.sh\n!noevia/THIRD_PARTY_NOTICES.md\nservices\n**/server/ui-data\n' > "$tree/.dockerignore"
 if [ "$layout" = monorepo ]; then
   # Only the dav-parse snapshot belongs in the web image context; the other rs-pins/ serve sidecar builds. Each is
   # named (no negated pattern), so the context holds exactly rs-pins/<dav-parse ref>/.

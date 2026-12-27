@@ -149,6 +149,7 @@ impl Root {
                 Err(e) => return Err(e.into()),
             }
         }
+        let _held = HeldLock(lock);
         check_target(&tenant)?;
         cancelled(c)?;
         let tmp = "routing-mode.json.tmp";
@@ -200,6 +201,15 @@ impl Root {
         result
     }
 }
+/// The tenant's `routing-mode.lock`, locked by this process until this is dropped.
+struct HeldLock(OwnedFd);
+/// Unlocked by hand, then closed: a program that is being started has a copy of every open file until it runs,
+/// and closing ours alone would leave the lock taken for that long (noevia#4754).
+impl Drop for HeldLock {
+    fn drop(&mut self) {
+        let _ = fs::flock(&self.0, FlockOperation::Unlock);
+    }
+}
 fn check_target(tenant: impl AsFd) -> Result<(), Fault> {
     match fs::statat(tenant, FILE, AtFlags::SYMLINK_NOFOLLOW) {
         Ok(s) if FileType::from_raw_mode(s.st_mode) == FileType::RegularFile && s.st_nlink == 1 => {
@@ -232,4 +242,28 @@ fn depth_excess(bytes: &[u8]) -> bool {
         }
     }
     false
+}
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+    use super::*;
+
+    /// noevia#4754: what a program that is just being started has: a copy of the lock's open file. The lock is free the
+    /// moment its holder lets go, whatever such a copy does; while it is held, nobody else gets it.
+    #[test]
+    fn the_lock_is_free_once_let_go_whoever_still_has_a_copy_of_its_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("routing-mode.lock");
+        let open = || OwnedFd::from(File::create(&path).unwrap());
+        let take = |fd: &OwnedFd| fs::flock(fd, FlockOperation::NonBlockingLockExclusive);
+        let first = open();
+        take(&first).unwrap();
+        let copy = first.try_clone().unwrap();
+        let held = HeldLock(first);
+        let other = open();
+        assert_eq!(take(&other), Err(rustix::io::Errno::WOULDBLOCK));
+        drop(held);
+        take(&other).expect("free once let go");
+        drop(copy);
+    }
 }

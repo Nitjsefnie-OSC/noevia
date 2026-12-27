@@ -11,9 +11,9 @@ const appShell = read('v2/shell/AppShell.tsx');
 const settings = read('v2/shell/SettingsPage.tsx');
 const agents = read('v2/surfaces/Agents.tsx');
 
-test('the mobile bottom bar is Agents, Chat, Diary and Settings, one definition for every mode (L38 PR 4)', () => {
+test('the mobile bottom bar is Agents, Chat, Code, Diary and Settings, one definition for every mode (L38 PR 4)', () => {
   const tabs = appShell.slice(appShell.indexOf('const PHONE_TABS = ['), appShell.indexOf('] as const;', appShell.indexOf('const PHONE_TABS = [')));
-  assert.deepEqual([...tabs.matchAll(/surface: '([a-z]+)'/g)].map((m) => m[1]), ['agents', 'chat', 'diary'], 'the order of the desktop mode switch');
+  assert.deepEqual([...tabs.matchAll(/surface: '([a-z]+)'/g)].map((m) => m[1]), ['agents', 'chat', 'code', 'diary'], 'the order of the desktop mode switch');
   assert.match(appShell, /data-phone-tab="settings"/);
 });
 
@@ -37,5 +37,5 @@ test('the Settings page has a search field, and on a phone the list of pages is 
 
 test('searching settings jumps the content to the first match when the open page is filtered out', () => {
   assert.match(settings, /onChange=\{\(e\) => searchFor\(e\.target\.value\)\}/);
-  assert.match(settings, /if \(best && !found\.some\(\(m\) => m\.page === view\.page\)\) openPage\(best\);/);
+  assert.match(settings, /const here = found\.find\(\(m\) => m\.page === view\.page\);\s+if \(best && \(!here \|\| \(!here\.byName && found\.some\(\(m\) => m\.byName\)\)\)\) openPage\(best\);/);
 });

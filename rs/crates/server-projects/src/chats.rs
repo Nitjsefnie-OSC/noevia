@@ -11,7 +11,7 @@
 //!   merged into the stored list: same-id entries replaced keeping the stored frame, routing flags
 //!   and first `createdAt`; tombstoned ids (deleted-chats.json) never come back; ids another list
 //!   of the account holds (its free chats, its other projects) are skipped and reported
-//!   (`skipped`, #765); newest first, 1,000 at most. Then every project's instruction skills are
+//!   (`skipped`, #765); newest first, never cut (#4710). Then every project's instruction skills are
 //!   reconciled (`saveProjects`) and the file is written under the lock shared with Node.
 //! - Only reading the request is a 400 (`invalid JSON`; `chats array required` for any body that
 //!   is not an object with a `chats` array, `null` included). A save that fails once the request
@@ -20,7 +20,7 @@
 //!   save the chats; nothing was changed`.
 //!
 //! Untrusted input it hardens: the project id from the URL (`decodeURIComponent`, compared, never
-//! a path), the JSON body (at most 1 MiB, Node's readBody limit; 1,000 metas; lone surrogates kept
+//! a path), the JSON body (at most 1 MiB, Node's readBody limit; lone surrogates kept
 //! as Node keeps them), and the stored lists it reads back.
 //!
 //! Stricter than Node, as refusals: a stored list or meta of a shape Node never writes (a chat
@@ -38,8 +38,6 @@ use js_json::JValue;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-/// chat-lists.cjs LIST_CAP.
-pub const LIST_CAP: usize = 1000;
 /// http.cjs readBody's default limit.
 pub const BODY_LIMIT: usize = 1024 * 1024;
 /// chat-lists.cjs tombstoneFile.
@@ -280,7 +278,8 @@ fn choice_source(v: &JValue) -> Option<&str> {
 
 /// noevia#4074: a chat's own reasoning effort.
 fn choice_effort(v: &JValue) -> Option<&str> {
-    v.as_str().filter(|e| ["default", "low", "high"].contains(e))
+    v.as_str()
+        .filter(|e| ["default", "low", "high"].contains(e))
 }
 
 /// Per-chat model choice (`perChatModel`): the `routing`, `model`, `source` and `effort` an incoming meta carries. A
@@ -352,9 +351,7 @@ fn keep_choice(next: &mut JValue, current: Option<&JValue>, chat: &JValue) {
     let source = match source_in {
         _ if model.is_none() || source_clear => None,
         Some(s) => Some(s),
-        None if kept_model => stored("source")
-            .and_then(choice_source)
-            .map(str::to_owned),
+        None if kept_model => stored("source").and_then(choice_source).map(str::to_owned),
         None => None,
     }
     .filter(|s| s != "local");
@@ -415,7 +412,6 @@ pub(crate) fn incoming_metas_with(
     for c in chats
         .iter()
         .filter(|c| c.is_object() && c.get("id").as_str().is_some())
-        .take(LIST_CAP)
     {
         let id: String = js::id_chars(c.get("id").as_str().unwrap_or(""))
             .chars()
@@ -514,6 +510,12 @@ fn with_kept_fields(current: Option<&JValue>, chat: &JValue, per_chat_model: boo
         }
     }
     let finite = |v: &JValue| v.as_num().filter(|n| n.is_finite());
+    // When the chat was listed again: the server's own note, which no client sends.
+    match finite(&cur_get(crate::retention::RESTORED_AT)) {
+        Some(n) => store::set(&mut next, crate::retention::RESTORED_AT, JValue::Num(n)),
+        None if current.is_some() => remove(&mut next, crate::retention::RESTORED_AT),
+        None => {}
+    }
     let created = finite(&cur_get("createdAt")).or_else(|| finite(chat.get("createdAt")));
     match created {
         Some(n) => store::set(&mut next, "createdAt", JValue::Num(n)),
@@ -589,11 +591,8 @@ pub(crate) fn merge_chats_with(
     }
     // Array.prototype.sort is stable; (b - a) puts the newest first; -0 and 0 compare equal.
     keyed.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
-    Ok(keyed
-        .into_iter()
-        .take(LIST_CAP)
-        .map(|(_, chat)| chat)
-        .collect())
+    // Never cut (#4710): only a delete takes a chat out of its list.
+    Ok(keyed.into_iter().map(|(_, chat)| chat).collect())
 }
 
 /// The ids of a list's chats as `for (const c of list) if (c && typeof c.id === 'string')` reads
@@ -1145,7 +1144,8 @@ mod tests {
     /// noevia#4074: the source goes with its model; the effort is the chat's own.
     #[test]
     fn a_chats_source_stays_with_its_model_and_its_effort_is_kept() {
-        let stored = r#"{"id":"c1","routing":"manual","model":"m","source":"provider:p","effort":"high"}"#;
+        let stored =
+            r#"{"id":"c1","routing":"manual","model":"m","source":"provider:p","effort":"high"}"#;
         let after = |incoming: &str| {
             let body = format!(r#"{{"chats":[{{"id":"c1","updatedAt":5{incoming}}}]}}"#);
             let metas = incoming_metas_with(body.as_bytes(), false, 1, "New task", true).unwrap();
@@ -1154,7 +1154,11 @@ mod tests {
             (text("model"), text("source"), text("effort"))
         };
         let want = |m: Option<&str>, s: Option<&str>, e: Option<&str>| {
-            (m.map(str::to_owned), s.map(str::to_owned), e.map(str::to_owned))
+            (
+                m.map(str::to_owned),
+                s.map(str::to_owned),
+                e.map(str::to_owned),
+            )
         };
         let kept = want(Some("m"), Some("provider:p"), Some("high"));
         assert_eq!(after(""), kept);
@@ -1165,12 +1169,21 @@ mod tests {
             want(Some("c"), Some("cli:c"), Some("low"))
         );
         // Another model saved without a source is local.
-        assert_eq!(after(r#","model":"n""#), want(Some("n"), None, Some("high")));
+        assert_eq!(
+            after(r#","model":"n""#),
+            want(Some("n"), None, Some("high"))
+        );
         for local in [r#","source":"local""#, r#","source":null"#] {
             assert_eq!(after(local), want(Some("m"), None, Some("high")), "{local}");
         }
-        assert_eq!(after(r#","routing":"auto""#), want(None, None, Some("high")));
-        assert_eq!(after(r#","effort":null"#), want(Some("m"), Some("provider:p"), None));
+        assert_eq!(
+            after(r#","routing":"auto""#),
+            want(None, None, Some("high"))
+        );
+        assert_eq!(
+            after(r#","effort":null"#),
+            want(Some("m"), Some("provider:p"), None)
+        );
         // Not a source, not an effort: left out, so the stored ones stand.
         assert_eq!(after(r#","source":"elsewhere","effort":"max""#), kept);
     }
@@ -1210,7 +1223,11 @@ mod tests {
             (text("routing"), text("model"), text("source"))
         };
         let want = |r: &str, m: Option<&str>, s: Option<&str>| {
-            (Some(r.to_owned()), m.map(str::to_owned), s.map(str::to_owned))
+            (
+                Some(r.to_owned()),
+                m.map(str::to_owned),
+                s.map(str::to_owned),
+            )
         };
         assert_eq!(
             after(r#","source":"provider:p","model":"m""#),

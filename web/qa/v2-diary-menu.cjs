@@ -8,6 +8,7 @@
 const path = require('node:path');
 const fs = require('node:fs');
 const { spawn } = require('node:child_process');
+const { takePort } = require('./ports.cjs');
 
 const ROOT = path.join(__dirname, '..');
 const DIST = path.resolve(process.env.QA_DIST || path.join(ROOT, 'dist'));
@@ -150,9 +151,9 @@ async function otherSizes(browser, base) {
     const server = await startStub(port, env);
     try { for (const fn of fns) await fn(`http://127.0.0.1:${port}`).catch((e) => { failed++; console.log(`FAIL: ${e.stack || e.message}`); }); } finally { server.kill(); }
   };
-  await run(31881, { QA_DIARY_OTD: 'cards' }, [(b) => phone(browser, b, 'dark'), (b) => phone(browser, b, 'light'), (b) => computer(browser, b, 'dark'), (b) => computer(browser, b, 'light'), ...(ONLY ? [] : [(b) => otherSizes(browser, b)])]);
-  if (!ONLY) await run(31882, { QA_STORAGE: 'legacy' }, [(b) => onThisServer(browser, b)]);
-  if (!ONLY) await run(31883, { QA_STORAGE: 'backup-failed' }, [(b) => warning(browser, b)]);
+  await run(takePort(), { QA_DIARY_OTD: 'cards' }, [(b) => phone(browser, b, 'dark'), (b) => phone(browser, b, 'light'), (b) => computer(browser, b, 'dark'), (b) => computer(browser, b, 'light'), ...(ONLY ? [] : [(b) => otherSizes(browser, b)])]);
+  if (!ONLY) await run(takePort(), { QA_STORAGE: 'legacy' }, [(b) => onThisServer(browser, b)]);
+  if (!ONLY) await run(takePort(), { QA_STORAGE: 'backup-failed' }, [(b) => warning(browser, b)]);
   await browser.close();
   console.log(failed ? `RESULT: FAIL (${failed})` : 'RESULT: PASS');
   process.exit(failed ? 1 : 0);

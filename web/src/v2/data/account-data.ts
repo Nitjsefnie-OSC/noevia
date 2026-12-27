@@ -94,10 +94,21 @@ export async function saveRetention(days: number, confirmDeletes: number): Promi
   return { deleted: typeof body.deleted === 'number' ? body.deleted : 0 };
 }
 
+/** Why there is no export now, by the server's `code` (noevia-server export_routes.rs); its own sentences are English. */
+async function exportFailure(r: Response): Promise<Error> {
+  const body = (await r.clone().json().catch(() => ({}))) as { code?: unknown } | null;
+  switch (body?.code) {
+    case 'exportRunning': return new Error(t('account.data.exportRunning'));
+    case 'exportsBusy': return new Error(t('account.data.exportsBusy'));
+    case 'exportNoSpace': return new Error(t('account.data.exportNoSpace'));
+    default: return failure(r, t('account.data.couldNotExport'));
+  }
+}
+
 /** The export is a ZIP; it is handed to the browser as a download and its file name is returned. */
 export async function downloadConversations(): Promise<string> {
   const r = await apiFetch('/api/export/conversations');
-  if (!r.ok) throw await failure(r, t('account.data.couldNotExport'));
+  if (!r.ok) throw await exportFailure(r);
   if (!r.headers.get('content-type')?.startsWith('application/zip')) throw new Error(t('account.data.couldNotExport'));
   const name = /filename="([^"]+)"/.exec(r.headers.get('content-disposition') || '')?.[1] || 'noevia-conversations.zip';
   const url = URL.createObjectURL(await r.blob());

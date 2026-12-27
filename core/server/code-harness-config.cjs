@@ -133,6 +133,9 @@ function claudeSettings({ name, baseURL, apiKey }) {
   };
 }
 
+// How long pi waits for the first byte of an answer, and between two (its own default is 5 minutes). A request
+// may stand in the engine's queue; the relay in front of it gives up after 30 minutes, so pi waits longer.
+const PI_IDLE_MS = 31 * 60 * 1000;
 const PI_GATE = `// Written by noevia for this task: every tool that is not a plain read asks, with its full
 // input, and is blocked when nothing can ask. Unknown and future tools ask too. A read is only
 // plain inside the task's working directory: one that names a path outside it (absolute, \`..\`,
@@ -358,7 +361,8 @@ function pinFilesFor({ harness, model, engine, contextTokens = 32768, outputToke
     const e = endpointFor({ model, engine });
     const models = { providers: { noevia: { baseUrl: e.baseURL, api: 'openai-completions', apiKey: apiKey || 'none',
       models: [{ id: e.name, name: e.name, contextWindow: contextTokens, maxTokens: outputTokens, reasoning: false, input: ['text'] }] } } };
-    const settings = { defaultProvider: 'noevia', defaultModel: e.name, defaultProjectTrust: 'never', enableInstallTelemetry: false };
+    const settings = { defaultProvider: 'noevia', defaultModel: e.name, defaultProjectTrust: 'never', enableInstallTelemetry: false,
+      httpIdleTimeoutMs: PI_IDLE_MS };
     return { harness: id, files: [
       { base: 'home', path: '.pi/agent/models.json', content: json(models) },
       { base: 'home', path: '.pi/agent/settings.json', content: json(settings) },

@@ -1,6 +1,6 @@
 //! M4: properties of the chat-list port over generated workspaces and request bodies.
 //!
-//! - Always: a saved list is newest first, capped, never holds a tombstoned id, adds every new id
+//! - Always: a saved list is newest first, never holds a tombstoned id, adds every new id
 //!   no other list of the account holds, reports exactly those it skipped, and saving the same
 //!   body twice changes nothing the second time; reading it back returns what was stored.
 //! - With NOEVIA_CORE_CHECKOUT (CI, the job that boots core): the same generator's cases also run
@@ -269,7 +269,6 @@ fn check_invariants(c: &Case) -> Result<(), TestCaseError> {
         keys.windows(2).all(|w| w[0] >= w[1]),
         "newest first: {keys:?}"
     );
-    prop_assert!(list.len() <= chats::LIST_CAP);
     let dead: HashSet<String> = serde_json::from_str(&c.tombstones).unwrap();
     let ids: Vec<String> = list
         .iter()

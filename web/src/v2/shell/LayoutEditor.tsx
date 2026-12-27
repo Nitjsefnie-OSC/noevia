@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Check, Copy, Monitor, Redo2, RotateCcw, Smartphone, Trash2, Undo2 } from 'lucide-react';
+import { Check, Copy, Redo2, RotateCcw, Trash2, Undo2 } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
@@ -8,7 +8,6 @@ import {
   DEFAULT_LAYOUT,
   exportLayoutJson,
   importLayoutJson,
-  type Layout,
   type LayoutPreset,
   type useLayout,
 } from './layout';
@@ -188,111 +187,6 @@ export function LayoutHistoryBar({ layoutState }: { layoutState: ReturnType<type
         <RotateCcw className="size-4" strokeWidth={1.75} aria-hidden />
         {t('settings.layout.reset')}
       </Button>
-    </div>
-  );
-}
-
-/** Live Desktop / Phone schematic preview of the current layout. */
-export function LayoutPreview({ layout }: { layout: Layout }) {
-  const t = useT();
-  const [device, setDevice] = useState<'desktop' | 'phone'>('desktop');
-  const visibleNames = [t('rail.agent.everything'), t('rail.agent.tasks'), t('shell.make.title')];
-  const densityText = layout.density === 'compact' ? t('settings.opt.densityCompact') : t('settings.opt.densityComfortable');
-  const phoneTabs = visibleNames.slice(0, 3);
-
-  return (
-    <div className="flex flex-col gap-3 rounded-lg bg-surface p-3" data-layout-preview-wrap="">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="text-xs font-medium text-fg-muted">{t('settings.layout.preview')}</span>
-        <div role="radiogroup" aria-label={t('settings.layout.previewDevice')} className="inline-flex rounded-md bg-bg p-0.5">
-          <button
-            type="button"
-            role="radio"
-            aria-checked={device === 'desktop'}
-            data-layout-preview-mode="desktop"
-            onClick={() => setDevice('desktop')}
-            className={cn(
-              'inline-flex min-h-touch items-center gap-1.5 rounded-sm px-2.5 text-xs transition-colors duration-fast',
-              device === 'desktop' ? 'bg-surface-2 text-fg' : 'text-fg-muted hover:text-fg',
-            )}
-          >
-            <Monitor className="size-3.5" strokeWidth={1.75} aria-hidden />
-            {t('settings.layout.previewDesktop')}
-          </button>
-          <button
-            type="button"
-            role="radio"
-            aria-checked={device === 'phone'}
-            data-layout-preview-mode="phone"
-            onClick={() => setDevice('phone')}
-            className={cn(
-              'inline-flex min-h-touch items-center gap-1.5 rounded-sm px-2.5 text-xs transition-colors duration-fast',
-              device === 'phone' ? 'bg-surface-2 text-fg' : 'text-fg-muted hover:text-fg',
-            )}
-          >
-            <Smartphone className="size-3.5" strokeWidth={1.75} aria-hidden />
-            {t('settings.layout.previewPhone')}
-          </button>
-        </div>
-      </div>
-
-      {device === 'desktop' ? (
-        <div
-          aria-hidden="true"
-          data-layout-preview="desktop"
-          className="flex flex-col overflow-hidden rounded-md bg-bg"
-        >
-          <div className="flex min-h-32">
-            <div className="flex w-28 shrink-0 flex-col gap-1 border-r border-border bg-surface p-2">
-              {visibleNames.map((label, i) => (
-                <span
-                  key={label}
-                  className={cn(
-                    'truncate rounded-sm px-1.5 py-0.5 text-xs',
-                    i === 0 ? 'bg-surface-2 text-fg' : 'text-fg-muted',
-                  )}
-                >
-                  {label}
-                </span>
-              ))}
-              {layout.agentRecent === 'show' && (
-                <span className="mt-1 truncate border-t border-border pt-1 text-xs text-fg-subtle">
-                  {t('settings.agentRail.recent')}
-                </span>
-              )}
-            </div>
-            <div className={cn('flex min-w-0 flex-1 flex-col p-2.5', layout.density === 'compact' ? 'gap-1' : 'gap-2')}>
-              <div className="h-5 rounded-sm bg-surface-2" />
-              <div className="h-3 rounded-sm bg-surface" />
-              <div className="h-3 w-3/4 rounded-sm bg-surface" />
-              {layout.density === 'compact' && <div className="h-3 w-2/3 rounded-sm bg-surface" />}
-            </div>
-          </div>
-        </div>
-      ) : (
-        <div
-          aria-hidden="true"
-          data-layout-preview="phone"
-          className="mx-auto flex w-52 flex-col overflow-hidden rounded-lg bg-bg"
-        >
-          <div className={cn('flex min-h-36 flex-col p-2.5', layout.density === 'compact' ? 'gap-1' : 'gap-2')}>
-            <div className="h-5 rounded-sm bg-surface-2" />
-            <div className="h-3 rounded-sm bg-surface" />
-            <div className="h-3 w-3/4 rounded-sm bg-surface" />
-            {layout.density === 'compact' && <div className="h-3 w-2/3 rounded-sm bg-surface" />}
-          </div>
-          <div className="grid grid-cols-4 gap-1 border-t border-border bg-surface px-1.5 py-1.5 text-center text-xs text-fg-muted">
-            {phoneTabs.map((label) => (
-              <span key={label} className="truncate">{label}</span>
-            ))}
-            <span className="truncate">{t('settings.layout.previewMore')}</span>
-          </div>
-        </div>
-      )}
-
-      <p className="text-xs text-fg-subtle" data-layout-preview-caption="">
-        {visibleNames.length > 0 ? `${densityText} · ${visibleNames.join(', ')}` : densityText}
-      </p>
     </div>
   );
 }

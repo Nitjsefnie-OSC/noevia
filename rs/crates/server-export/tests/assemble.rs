@@ -7,13 +7,38 @@
 //! server_export::assemble against the actual Node buildExport (tools/gen-export-assembly-fixtures.cjs).
 use base64::Engine;
 use js_json::JValue;
-use server_export::assemble::{build_export, too_large_message, Error, Limits};
+use server_export::assemble::{too_large_message, Error, Hole, Limits, Messages};
+use std::io::Read;
 
-fn run(input: &JValue) -> Result<Vec<u8>, Error<()>> {
+/// The whole ZIP's bytes.
+fn build_export<'a>(
+    free: &JValue,
+    projects: &JValue,
+    read: impl FnMut(&JValue) -> Messages<'a>,
+    now: i64,
+    limits: Limits,
+) -> Result<Vec<u8>, Error> {
+    let disk = server_export::disk::Disk::new(&std::env::temp_dir(), server_export::disk::space());
+    let (mut zip, len) =
+        server_export::assemble::build_export(free, projects, read, now, limits, &disk)?;
+    let mut bytes = Vec::new();
+    zip.read_to_end(&mut bytes).unwrap();
+    assert_eq!(bytes.len() as u64, len);
+    Ok(bytes)
+}
+
+fn messages(history: JValue) -> Messages<'static> {
+    match history {
+        JValue::Arr(items) => Box::new(items.into_iter().map(Ok)),
+        _ => Box::new(std::iter::once(Err(Hole::Rest))),
+    }
+}
+
+fn run(input: &JValue) -> Result<Vec<u8>, Error> {
     let histories = input.get("histories").clone();
     let mut limits = Limits::default();
     if let Some(n) = input.get("maxBytes").as_num() {
-        limits.max_bytes = n as usize;
+        limits.max_bytes = n as u64;
     }
     if let Some(n) = input.get("maxEntries").as_num() {
         limits.max_entries = n as usize;
@@ -24,7 +49,7 @@ fn run(input: &JValue) -> Result<Vec<u8>, Error<()>> {
         input.get("projects"),
         |id: &JValue| {
             let key = js_json::to_js_string(id).unwrap();
-            Ok(match &histories {
+            messages(match &histories {
                 JValue::Obj(items) => items
                     .iter()
                     .find(|(k, _)| *k == key)
@@ -50,7 +75,7 @@ fn actual_node_bytes_and_error_classes() {
         "866139d47d51e05848b55d497596bd7d1de30f76c97c5b268d2b3ad6858a8538"
     );
     assert_eq!(fixtures["now"].as_i64().unwrap(), NOW);
-    let mut zips = 0;
+    let (mut zips, mut notes) = (0, 0);
     for case in fixtures["cases"].as_array().unwrap() {
         let id = case["id"].as_str().unwrap();
         let input = js_json::parse(case["input"].as_str().unwrap()).unwrap();
@@ -73,23 +98,54 @@ fn actual_node_bytes_and_error_classes() {
             zips += 1;
             continue;
         }
+        // noevia#4507: what Node refused as a whole for one chat's sake comes out, and says what is missing.
+        let missing = match id {
+            "too-many-bytes" => Some("no more room"),
+            "history-null-entry" => Some("a stored message is damaged"),
+            "history-object" | "history-string" | "history-null" => {
+                Some("could not be read to the end")
+            }
+            _ => None,
+        };
+        if id == "bytes-one-under" {
+            // Only README.md goes over the limit, by one byte: nothing is left out for that.
+            let zip = result.unwrap_or_else(|e| panic!("{id}: {e:?}"));
+            assert!(!String::from_utf8_lossy(&zip).contains("Not in this export"));
+            notes += 1;
+            continue;
+        }
+        if let Some(words) = missing {
+            let zip = result.unwrap_or_else(|e| panic!("{id}: {e:?}"));
+            let text = String::from_utf8_lossy(&zip);
+            let noted = text.contains("## Not in this export") && text.contains(words);
+            assert!(noted, "{id}: {text}");
+            notes += 1;
+            continue;
+        }
         match case["node"]["error"].as_str().unwrap() {
             "TooLarge" => {
                 assert_eq!(result, Err(Error::TooLarge), "{id}");
                 let mut limits = Limits::default();
                 if let Some(n) = input.get("maxBytes").as_num() {
-                    limits.max_bytes = n as usize;
+                    limits.max_bytes = n as u64;
                 }
                 if let Some(n) = input.get("maxEntries").as_num() {
                     limits.max_entries = n as usize;
                 }
-                assert_eq!(too_large_message(limits), case["node"]["message"], "{id}");
+                // Node's sentence without its size, which no longer refuses anything.
+                let node = case["node"]["message"].as_str().unwrap();
+                let chats = node.split(" and ").nth(1).unwrap();
+                assert_eq!(
+                    too_large_message(limits),
+                    format!("You have too many conversations to export in one file (the limit is {chats} and try again."),
+                    "{id}"
+                );
             }
             "TypeError" => assert_eq!(result, Err(Error::Type), "{id}"),
             other => panic!("{id}: unexpected {other}"),
         }
     }
-    assert_eq!(zips, 18, "every success case compared");
+    assert_eq!((zips, notes), (18, 6), "every success case compared");
 }
 
 #[test]
@@ -100,9 +156,9 @@ fn history_is_read_once_per_chat_in_node_order_and_never_after_the_entry_check()
     build_export(
         &chats,
         &projects,
-        |id: &JValue| -> Result<JValue, ()> {
+        |id: &JValue| {
             seen.push(id.as_str().unwrap().to_owned());
-            Ok(JValue::Arr(vec![]))
+            messages(JValue::Arr(vec![]))
         },
         NOW,
         Limits::default(),
@@ -116,19 +172,11 @@ fn history_is_read_once_per_chat_in_node_order_and_never_after_the_entry_check()
     let r = build_export(
         &chats,
         &projects,
-        |_: &JValue| -> Result<JValue, ()> { panic!("read") },
+        |_: &JValue| -> Messages<'static> { panic!("read") },
         NOW,
         limits,
     );
     assert_eq!(r, Err(Error::TooLarge));
-    let r = build_export(
-        &chats,
-        &JValue::Undefined,
-        |_: &JValue| Err("disk"),
-        NOW,
-        Limits::default(),
-    );
-    assert_eq!(r, Err(Error::History("disk")));
 }
 
 #[test]
@@ -142,7 +190,7 @@ fn ten_thousand_identical_titles_stay_linear() {
     let zip = build_export(
         &chats,
         &JValue::Undefined,
-        |_: &JValue| -> Result<JValue, ()> { Ok(JValue::Arr(vec![])) },
+        |_: &JValue| messages(JValue::Arr(vec![])),
         NOW,
         Limits::default(),
     )

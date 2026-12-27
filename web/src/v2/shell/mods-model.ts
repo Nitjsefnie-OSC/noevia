@@ -43,6 +43,8 @@ export type InstalledMod = {
   version: string;
   enabled: boolean;
   theme: ThemeModTokens;
+  /** Its colours are off because a theme was picked after it; the rest of it goes on. */
+  colorsOff?: true;
 };
 
 export type ModImportError = 'invalid' | 'keys' | 'unsafe' | 'value' | 'empty' | 'size';
@@ -184,6 +186,7 @@ export function normalizeInstalledMods(raw: unknown): InstalledMod[] {
       name,
       version,
       enabled: item.enabled === true,
+      ...(item.colorsOff === true ? { colorsOff: true as const } : {}),
       theme: themeRes.theme,
     });
   }
@@ -202,12 +205,31 @@ export function upsertMod(list: readonly InstalledMod[], mod: InstalledMod): Ins
 
 /** Turn an installed mod on or off. */
 export function toggleMod(list: readonly InstalledMod[], id: string, enabled?: boolean): InstalledMod[] {
-  return list.map((m) => (m.id === id ? { ...m, enabled: enabled === undefined ? !m.enabled : enabled } : m));
+  return list.map((m) => {
+    if (m.id !== id) return m;
+    const on = enabled === undefined ? !m.enabled : enabled;
+    const { colorsOff, ...rest } = m;
+    return { ...rest, enabled: on, ...(colorsOff && !on ? { colorsOff } : {}) }; // switching a mod on means all of it
+  });
 }
 
 /** Remove an installed mod by id. */
 export function removeMod(list: readonly InstalledMod[], id: string): InstalledMod[] {
   return list.filter((m) => m.id !== id);
+}
+
+const isColorToken = (key: ThemeTokenKey): boolean => (THEME_COLOR_TOKENS as readonly string[]).includes(key);
+/** The mods that set colours right now. `page`: only those that set the page, the cards or the text, and so decide light or dark. */
+export function coloringMods(list: readonly InstalledMod[], page = false): InstalledMod[] {
+  return list.filter((m) => m.enabled && !m.colorsOff && THEME_COLOR_TOKENS.some((k) => m.theme[k] !== undefined && (!page || k !== 'accent')));
+}
+/** Switches the colours of these mods on or off. Nothing is removed. */
+export function setModColors(list: readonly InstalledMod[], ids: readonly string[], on: boolean): InstalledMod[] {
+  return list.map((m) => {
+    if (!ids.includes(m.id)) return m;
+    const { colorsOff: _was, ...rest } = m;
+    return on ? rest : { ...rest, colorsOff: true };
+  });
 }
 
 /** Merge active theme token overrides from all enabled mods in order, or null when none are active. */
@@ -217,6 +239,7 @@ export function resolveThemeModOverrides(list: readonly InstalledMod[]): ThemeMo
   for (const mod of list) {
     if (!mod.enabled) continue;
     for (const key of THEME_TOKEN_KEYS) {
+      if (mod.colorsOff && isColorToken(key)) continue;
       const val = mod.theme[key];
       if (val !== undefined) {
         (merged as Record<string, string>)[key] = val;

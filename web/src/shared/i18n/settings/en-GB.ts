@@ -919,8 +919,6 @@ export const EN_GB_SETTINGS = {
   'features.item.routingModes.description': "Let each account choose where Auto sends its chats: only local models, a cloud provider it names, or hybrid. In hybrid a message that looks sensitive (Diary content, passwords, account or card numbers, or the router role judging it private) is never sent to the cloud without asking: you choose Send to cloud or Keep local, and a chat can be set to Force local. A model you pick by hand is used as before, and Diary text and project images still never go to a cloud provider.",
   'features.item.engineView.label': "Engine view",
   'features.item.engineView.description': "Adds a Live section to the Engine page that shows how the engine and each machine are doing right now. It only reads and changes nothing. Off until you turn it on.",
-  'features.item.agentMissions.label': "Agent missions",
-  'features.item.agentMissions.description': "Shows what agents built, fixed or undid in their sandbox tools, with one-click undo. Administrators only. Off until you turn it on.",
   'features.item.enginePlacementApply.label': "Move models (Engine view)",
   'features.item.enginePlacementApply.description': "Lets administrators change where a model runs, in the Engine view. The change is saved to the model’s settings. Needs the Engine view to be on. Off until you turn it on.",
   'features.item.perChatModel.label': "Model per chat",

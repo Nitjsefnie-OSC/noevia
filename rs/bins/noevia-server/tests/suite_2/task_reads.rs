@@ -663,6 +663,32 @@ async fn a_members_path_variants_never_read_another_project_or_act() {
     assert_eq!((s, v["status"].as_str()), (200, Some("interrupted")), "{v}");
 }
 
+/// `work` is in the answer for one task, a member's too, and not in the project's list.
+#[tokio::test]
+async fn one_task_s_answer_carries_its_work_in_numbers_and_the_list_does_not() {
+    let f = front(false).await;
+    f.journal(
+        DONE,
+        "code",
+        "p2",
+        &["job.started", "tool.started", "job.completed"],
+    );
+    for role in ["admin", "member"] {
+        f.set_role(role);
+        let (s, v) = f
+            .call("GET", &format!("/api/projects/p2/code/{DONE}"))
+            .await;
+        assert_eq!(s, 200, "{v}");
+        assert_eq!(
+            v["work"],
+            json!({"total": 1, "steps": [{"from": 1003, "to": null, "failed": null, "files": null, "lines": null}]}),
+            "{role}"
+        );
+        let (_, list) = f.call("GET", "/api/projects/p2/code").await;
+        assert!(list["tasks"][0].get("work").is_none(), "{list}");
+    }
+}
+
 /// `git` in `cwd`, with nothing of the machine's own settings.
 fn git(cwd: &std::path::Path, args: &[&str]) -> String {
     let out = std::process::Command::new("git")

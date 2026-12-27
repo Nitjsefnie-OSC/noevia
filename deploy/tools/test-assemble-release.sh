@@ -71,6 +71,7 @@ check "release-refs: version is the given sha, web/core the full sha" \
   'grep -qx "NOEVIA_SHA=$sha" "$x/release-refs" && grep -qx "NOEVIA_WEB_SHA=$full" "$x/release-refs" && grep -qx "NOEVIA_CORE_SHA=$full" "$x/release-refs"'
 check ".dockerignore keeps noevia/ out of the context" 'grep -qx noevia "$x/.dockerignore"'
 check ".dockerignore lets the web supervisor in" 'grep -qx "!noevia/build/web-supervisor.sh" "$x/.dockerignore"'
+check ".dockerignore lets the licence notices in" 'grep -qx "!noevia/THIRD_PARTY_NOTICES.md" "$x/.dockerignore"'
 check "a lock without NOEVIA_RS_SHA256 gives an empty rs/ and no NOEVIA_RS_SHA" \
   '[ -d "$x/rs" ] && [ -z "$(ls -A "$x/rs")" ] && grep -qx "NOEVIA_RS_SHA=" "$x/release-refs"'
 
@@ -3376,6 +3377,20 @@ const ENGINE_PATH: &str = "/internal/code/engine";
 RS
 ex_code 3 "" 3; ex_try code-ungated-pair
 check "Code executor new/new: an ungated front beside a Core that always yields Code assembles (area cw)" '[ $rc -eq 0 ] && [ -f "$out/noevia-release-$tsha.tar.gz" ]'
+# noevia#4597: what a finished task changed is a read Core never had. With the ungated pair it needs no Core list, by GET and at
+# this path only; without the pair it is refused like any project route Core does not list.
+code_changes_try() {
+  try_routes "$1" < <(printf '[[route]]\npath = "/api/chats/{conversationId}/move"\nowner = "rust"\nmethods = ["POST"]\n[[route]]\npath = "/api/models/autotune"\nowner = "rust"\nmethods = ["GET"]\n'
+    printf '[[route]]\npath = "/api/projects/{projectId}/code/{task}/%s"\nowner = "rust"\nmethods = ["%s"]\n' "$2" "$3")
+}
+code_changes_try code-changes-get changes GET
+check "Code changes: the read of an ungated front needs no Core list (noevia#4597)" '[ $rc -eq 0 ] && [ -f "$out/noevia-release-$tsha.tar.gz" ]'
+code_changes_try code-changes-post changes POST
+check "Code changes: a write at the same path is refused by name" 'refused "OWNED_ROUTES" && grep -qF "POST /api/projects/{}/code/{}/changes" "$work/err"'
+code_changes_try code-changes-other other GET
+check "Code changes: another Code path Core does not list is refused by name" 'refused "OWNED_ROUTES" && grep -qF "GET /api/projects/{}/code/{}/other" "$work/err"'
+ex_code 1 "" 1; code_changes_try code-changes-gated changes GET
+check "Code changes: without the ungated pair the read is refused" 'refused "OWNED_ROUTES" && grep -qF "GET /api/projects/{}/code/{}/changes" "$work/err"'
 ex_code 1 "" 3; ex_try code-ungated-front-gated-core
 check "Code executor mix: an ungated front beside a Core that still reads the switch is refused (area cw)" 'refused "do not read the same switch value"'
 ex_code 3 "" 1; ex_try code-gated-front-ungated-core

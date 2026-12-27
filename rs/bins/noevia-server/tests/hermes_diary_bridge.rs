@@ -2863,10 +2863,6 @@ async fn r5_structural_egress_chokepoint_specialists_flows_code_mcp_offsite_embe
         .unwrap();
     }
 
-    let mission_tok_file = tmp.path().join("missions-keeper-token");
-    std::fs::write(&mission_tok_file, "qa-keeper-secret").unwrap();
-    let mission_tok_path = mission_tok_file.display().to_string();
-
     let b = boot_with_env(
         tmp.path(),
         true,
@@ -2882,12 +2878,8 @@ async fn r5_structural_egress_chokepoint_specialists_flows_code_mcp_offsite_embe
             ("NOEVIA_RUST_BROWSER", "1"),
             ("NOEVIA_FEATURE_CODE_HARNESS", "true"),
             ("NOEVIA_FEATURE_DEEP_RESEARCH", "true"),
-            ("NOEVIA_FEATURE_AGENT_MISSIONS", "true"),
             ("CODE_HARNESS_ENDPOINT", "http://127.0.0.1:9"),
             ("NOEVIA_WORKSPACE_N8N_UPSTREAM", "http://127.0.0.1:9"),
-            ("NOEVIA_MISSIONS_KEEPER_URL", "http://127.0.0.1:9"),
-            ("NOEVIA_MISSIONS_KEEPER_TOKEN_FILE", &mission_tok_path),
-            ("NOEVIA_MISSIONS_OWNER", OWNER_A),
         ],
     )
     .await;

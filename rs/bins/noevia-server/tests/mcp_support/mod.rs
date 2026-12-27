@@ -66,9 +66,11 @@ pub async fn raw_text(
     s.write_all(format!("{method} {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\nCookie: {cookie}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n{extra}\r\n", body.len()).as_bytes()).await.unwrap();
     let _ = s.write_all(body).await;
     let mut bytes = Vec::new();
-    let _ = tokio::time::timeout(Duration::from_secs(40), s.read_to_end(&mut bytes)).await;
+    let read = tokio::time::timeout(Duration::from_secs(120), s.read_to_end(&mut bytes)).await;
     let text = String::from_utf8(bytes).unwrap();
-    let (h, b) = text.split_once("\r\n\r\n").unwrap();
+    let (h, b) = text.split_once("\r\n\r\n").unwrap_or_else(|| {
+        panic!("{method} {path}: no answer head, got {text:?} (the read ended with {read:?})")
+    });
     let status = h.split_whitespace().nth(1).unwrap().parse().unwrap();
     (status, h.to_ascii_lowercase(), b.to_owned())
 }

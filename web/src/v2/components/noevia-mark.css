@@ -1,0 +1,6 @@
+/* The logo (components/NoeviaMark.tsx). Its two colours, --logo-body and --logo-ring, are in tokens.css. */
+.nv-logo { display: block }
+.nv-logo > svg { display: block; width: 100%; height: 100% }
+
+/* In the menu's header the sign is large enough for its grains; the bar's height comes from its buttons and stays. */
+.phone-menu-head a.icon-btn .nv-logo { width: 32px; height: 32px }

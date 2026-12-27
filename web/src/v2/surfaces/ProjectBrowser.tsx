@@ -26,13 +26,14 @@ function BrowserApprovalCard({ approval, busy, onDecide }: { approval: BrowserAp
   const t = useT();
   const id = approval.id; // bound to the card on screen, so a click answers this card and no later one
   return (
-    <ApprovalCard role="group" aria-label={t('projects.browser.asking')} title={<>{actionWords(approval.action)}{approval.origin ? ` — ${approval.origin}` : ''}</>}
+    <ApprovalCard role="group" asks={id} aria-label={t('projects.browser.asking')} title={<>{actionWords(approval.action)}{approval.origin ? ` — ${approval.origin}` : ''}</>}
       note={t('projects.browser.askedAgain')}
       actions={<>
         <ApproveButton disabled={busy} onClick={() => onDecide('approve', id)}>{t('projects.approval.allowOnce')}</ApproveButton>
         <DenyButton disabled={busy} onClick={() => onDecide('deny', id)}>{t('projects.approval.decline')}</DenyButton>
       </>}>
       {approval.reason && <p className="break-words text-fg-muted">{plainError(new Error(approval.reason), t('projects.browser.wantsNext'))}</p>}
+      {approval.element && !approval.element.text && <><span className="text-xs text-fg-muted">{t('projects.browser.actOn')}</span><WholeText label={t('projects.browser.actOn')} text={Object.values(approval.element).filter(Boolean).join(' · ') || '?'} /></>}
       {approval.element?.text && <><span className="text-xs text-fg-muted">{t('projects.browser.actOn')}</span><WholeText label={t('projects.browser.actOn')} text={approval.element.text} /></>}
       {approval.typed !== null && approval.typed !== undefined && <><span className="text-xs text-fg-muted">{t('projects.browser.typed')}</span><WholeText label={t('projects.browser.typed')} text={approval.typed} /></>}
       {approval.url && <><span className="text-xs text-fg-muted">{t('projects.browser.goTo')}</span><WholeText label={t('projects.browser.goTo')} text={approval.url} /></>}

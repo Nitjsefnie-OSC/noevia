@@ -27,12 +27,11 @@ pub enum Feature {
     NativeClientAuth,
     SteerQueue,
     EngineView,
-    AgentMissions,
     GenerativeUi,
 }
 
 impl Feature {
-    pub const ALL: [Self; 27] = [
+    pub const ALL: [Self; 26] = [
         Self::StepSupervision,
         Self::SystemOneRouting,
         Self::ToolGate,
@@ -58,7 +57,6 @@ impl Feature {
         Self::NativeClientAuth,
         Self::SteerQueue,
         Self::EngineView,
-        Self::AgentMissions,
         Self::GenerativeUi,
     ];
 
@@ -89,7 +87,6 @@ impl Feature {
             "nativeClientAuth" => Some(Self::NativeClientAuth),
             "steerQueue" => Some(Self::SteerQueue),
             "engineView" => Some(Self::EngineView),
-            "agentMissions" => Some(Self::AgentMissions),
             "generativeUi" => Some(Self::GenerativeUi),
             _ => None,
         }
@@ -403,18 +400,6 @@ pub const fn spec(feature: Feature) -> Spec {
             legacy: None,
             label: "Engine Live",
             description: "Add a Live tab to Engine that shows what the GPU and CPU are doing right now.",
-            availability: AvailabilityKind::Static,
-        },
-        Feature::AgentMissions => Spec {
-            name: "agentMissions",
-            env: "NOEVIA_FEATURE_AGENT_MISSIONS",
-            setting: "feature:agentMissions",
-            default: false,
-            experimental: false,
-            restart: false,
-            legacy: None,
-            label: "Agent missions",
-            description: "Show what agents built, fixed or undid in their sandbox tools, with one-click undo. Administrators only.",
             availability: AvailabilityKind::Static,
         },
         Feature::GenerativeUi => Spec {

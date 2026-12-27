@@ -31,8 +31,9 @@ export function ResetIcon({ label, onReset }: { label: string; onReset: () => vo
 
 export function Row({ label, hint, children, isDefault = true, onReset }: { label: string; hint?: string; children: ReactNode; isDefault?: boolean; onReset?: () => void }) {
   return (
-    <div className="flex min-h-touch items-center gap-3 rounded-lg bg-surface p-3">
-      <span className="flex min-w-0 flex-1 flex-col">
+    // Where the control leaves the words under 10rem (a phone, a long button), it goes below them.
+    <div className="flex min-h-touch flex-wrap items-center justify-end gap-x-3 gap-y-2 rounded-lg bg-surface p-3">
+      <span className="flex min-w-0 flex-1 basis-40 flex-col">
         <span className="flex items-center gap-1.5 text-sm text-fg">{label}{onReset && !isDefault && <ResetIcon label={label} onReset={onReset} />}</span>
         {hint && <span className="break-words text-xs text-fg-subtle">{hint}</span>}
       </span>
@@ -50,7 +51,7 @@ export function Choice<T extends string>({ label, options, value, onChange, disa
       <div role="radiogroup" aria-label={label} className="flex flex-wrap gap-1 rounded-lg bg-surface p-1">
         {options.map(([id, text]) => (
           <button key={id} type="button" role="radio" aria-checked={value === id} disabled={disabled} onClick={() => onChange(id)}
-            className={`flex h-8 flex-1 items-center justify-center whitespace-nowrap rounded-md px-3 text-sm transition-colors duration-fast disabled:opacity-50 ${value === id ? 'bg-elevated font-medium text-fg shadow-raised' : 'text-fg-muted hover:text-fg'}`}>
+            className={`flex h-8 min-w-fit flex-1 items-center justify-center whitespace-nowrap rounded-md px-3 text-sm transition-colors duration-fast disabled:opacity-50 ${value === id ? 'bg-elevated font-medium text-fg shadow-raised' : 'text-fg-muted hover:text-fg'}`}>
             {text}
           </button>
         ))}

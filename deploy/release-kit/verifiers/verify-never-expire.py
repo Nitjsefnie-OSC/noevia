@@ -28,6 +28,9 @@ def load_env(path):
 
 def csrf_from_jar(cj):
     for c in cj:
+        if c.name == "__Host-noevia_csrf":
+            return urllib.parse.unquote(c.value)
+    for c in cj:
         if c.name == "cowork_csrf":
             return urllib.parse.unquote(c.value)
     return None

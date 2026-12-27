@@ -27,6 +27,18 @@ test('the partial keeps thinking written before any answer, and marks the turn i
   assert.equal(text.interrupted, true);
 });
 
+test('#4713: the kept reply holds the model, the time and the figures that the page showed', () => {
+  const record = createTurnRecord({ now: () => 0 });
+  record.observe({ type: 'meta', model: 'qa-model', route: 'fast' });
+  record.observe({ type: 'delta', text: 'answer' });
+  record.observe({ type: 'usage', completionTokens: 171, elapsedMs: 8150, drafted: 200, accepted: 198, contextUsed: 900, contextSize: 32768 });
+  const entry = JSON.parse(JSON.stringify(record.assistantEntry()));
+  assert.equal(entry.model, 'Auto (fast) · qa-model');
+  assert.deepEqual(entry.stats, { completionTokens: 171, elapsedMs: 8150, mtpRate: 0.99, contextUsed: 900, contextSize: 32768 });
+  record.observe({ type: 'meta', model: 'picked-model' });
+  assert.equal(record.assistantEntry().model, 'picked-model');
+});
+
 test('a reply with nothing to keep, or one that failed, has no partial', () => {
   assert.equal(createTurnRecord().partialEntry(), null, 'nothing was written');
   const failed = createTurnRecord();

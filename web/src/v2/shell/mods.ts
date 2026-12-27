@@ -4,6 +4,7 @@ import {
   MODS_STORAGE_KEY,
   normalizeInstalledMods,
   removeMod as removeModFromList,
+  setModColors as setModColorsInList,
   resolveThemeModOverrides,
   toggleMod as toggleModInList,
   upsertMod,
@@ -19,6 +20,7 @@ export {
   MOD_UI_FONTS,
   THEME_COLOR_TOKENS,
   THEME_TOKEN_KEYS,
+  coloringMods,
   modTokenKeys,
   normalizeInstalledMods,
   parseThemeModJson,
@@ -36,6 +38,7 @@ export function useMods(): {
   installMod: (mod: InstalledMod) => void;
   toggleMod: (id: string, enabled?: boolean) => void;
   removeMod: (id: string) => void;
+  setModColors: (ids: readonly string[], on: boolean) => void;
   clearMods: () => void;
 } {
   const [stored, setStored] = usePref<InstalledMod[]>(MODS_STORAGE_KEY, []);
@@ -54,9 +57,13 @@ export function useMods(): {
     setStored(removeModFromList(mods, id));
   }, [mods, setStored]);
 
+  const setModColors = useCallback((ids: readonly string[], on: boolean) => {
+    setStored(setModColorsInList(mods, ids, on));
+  }, [mods, setStored]);
+
   const clearMods = useCallback(() => {
     setStored([]);
   }, [setStored]);
 
-  return { mods, activeThemeOverrides, installMod, toggleMod, removeMod, clearMods };
+  return { mods, activeThemeOverrides, installMod, toggleMod, removeMod, setModColors, clearMods };
 }

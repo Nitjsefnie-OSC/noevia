@@ -32,11 +32,12 @@ test('#1616: two versions with the same text and different chats both survive a 
   for (const [a, b] of [[theirs, ours], [ours, theirs]]) {
     const merged = merge.mergeTranscripts(a, b);
     const user = merged.find((e) => e.role === 'user');
-    assert.deepEqual(user.branches.map((v) => v.tail[0].content).sort(), ['First reply', 'Second reply']);
+    // The chat of the version shown is the chat itself.
+    assert.deepEqual(user.branches.map((v, n) => (n === user.branch ? merged[1] : v.tail[0]).content).sort(), ['First reply', 'Second reply']);
   }
   // The shown transcript takes the same union.
   const current = [{ id: 'u1', role: 'user', content: 'X', branches: [version('X', T0), version('X', T1)], branch: 1 }, { id: 'r1', role: 'assistant', content: 'Second reply' }];
-  const shown = save.adoptMergedTranscript(current, merge.mergeTranscripts(theirs, ours), () => 'new', fromEntry);
+  const shown = save.adoptMergedTranscript(current, ours, () => 'new', fromEntry);
   assert.deepEqual(shown[0].branches.map((v) => v.tail[0].content), ['First reply', 'Second reply']);
   // And from the other side: this tab only has the first version, the saved copy has both.
   const mineOnly = [{ id: 'u1', role: 'user', content: 'X', branches: [version('X', T0)], branch: 0 }, { id: 'r1', role: 'assistant', content: 'First reply' }];
@@ -48,12 +49,12 @@ test('#1616: two versions with the same text and different chats both survive a 
 test('#1616: a version that only gained later turns in the other tab merges into one, keeping the longer chat', async () => {
   const [save, merge] = await load();
   const longer = [...T0, turn('user', 'And then?'), turn('assistant', 'Then this.')];
-  const theirs = [{ role: 'user', content: 'X', branches: [version('X', longer)], branch: 0 }, turn('assistant', 'First reply')];
+  const theirs = [{ role: 'user', content: 'X', branches: [version('X', longer)], branch: 0 }, ...longer];
   const ours = [{ role: 'user', content: 'X', branches: [version('X', T0)], branch: 0 }, turn('assistant', 'First reply')];
   for (const [a, b] of [[theirs, ours], [ours, theirs]]) {
-    const user = merge.mergeTranscripts(a, b).find((e) => e.role === 'user');
-    assert.equal(user.branches.length, 1);
-    assert.equal(user.branches[0].tail.length, 3);
+    const merged = merge.mergeTranscripts(a, b);
+    assert.equal(merged[0].branches.length, 1);
+    assert.deepEqual(merged.slice(1).map((e) => e.content), longer.map((e) => e.content));
   }
   const current = [{ id: 'u1', role: 'user', content: 'X', branches: [version('X', T0), version('Y', T1)], branch: 0 }, { id: 'r1', role: 'assistant', content: 'First reply' }];
   const entry = { role: 'user', content: 'X', branches: [version('X', longer)], branch: 0 };

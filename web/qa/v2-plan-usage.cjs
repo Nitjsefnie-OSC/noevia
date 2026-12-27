@@ -1,20 +1,19 @@
 #!/usr/bin/env node
-// Plan usage per provider in Settings > Providers, with the stub's made-up usage hub (QA_QUOTA=1): on a computer each sign-in has its own card, on a phone one
-// card names all three; nothing is cut or runs out of its card in three languages; an unknown number has no bar.
+// Plan usage per provider in Settings > Providers, with the stub's made-up usage hub (QA_QUOTA=1): on a computer the card stands with the coding agents (a sign-in
+// has one of its own only once it is signed in), on a phone below the sign-ins; it names all three; nothing is cut or runs out of its card in three languages; an unknown number has no bar.
 //   npm run build && QA_SHOTS=<dir> node qa/v2-plan-usage.cjs
 'use strict';
 const path = require('node:path');
 const fs = require('node:fs');
-const net = require('node:net');
 const { spawn } = require('node:child_process');
+const { takePort } = require('./ports.cjs');
 const DIST = path.resolve(process.env.QA_DIST || path.join(__dirname, '..', 'dist'));
 const SHOTS = process.env.QA_SHOTS || process.env.QA_SCREENSHOTS || '';
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 let failed = 0;
 const check = (ok, m) => { if (!ok) failed++; console.log(`${ok ? 'PASS' : 'FAIL'}: ${m}`); };
-const freePort = () => new Promise((r) => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => r(port)); }); });
 const start = async (env) => {
-  const port = await freePort(); const base = `http://127.0.0.1:${port}`;
+  const port = takePort(); const base = `http://127.0.0.1:${port}`;
   const child = spawn(process.execPath, [path.join(__dirname, 'v2-stub-server.cjs'), String(port)], { env: { ...process.env, QA_DIST: DIST, QA_AI_PANE: '1', QA_CLI_RUNNER: '1', ...env }, stdio: 'ignore' });
   for (let i = 0; i < 100; i++) { try { if ((await fetch(`${base}/api/ready`)).status < 500) break; } catch { /* not yet */ } await new Promise((r) => setTimeout(r, 100)); }
   return { base, child };
@@ -37,12 +36,17 @@ const measure = (p) => p.evaluate(() => {
       await ctx.request.post(`${on.base}/api/auth/login/password`, { data: { username: 'qa-v2', password: 'qa-v2-password' } });
       await ctx.addInitScript((v) => { if (!localStorage.getItem('noevia.v2.theme')) localStorage.setItem('noevia.v2.theme', JSON.stringify(v)); }, scheme); const p = await ctx.newPage(); const errors = []; p.on('pageerror', (e) => errors.push(e.message));
       await p.goto(`${on.base}/ui-v2.html#/settings/providers`);
-      for (const cli of phone ? ['all'] : ['claude', 'agy', 'codex']) {
-        if (!phone) await p.locator(`[data-pm-row="cli:${cli}"] button`).first().click({ timeout: 20000 });
+      for (const cli of ['all']) {
+        if (!phone) {
+          await p.locator('[data-pm-row="cli:claude"] button').first().click({ timeout: 20000 }); await p.waitForTimeout(400);
+          check(await p.locator('[data-plan-usage], [data-pm-switch^="cli:claude"]').count() === 0, `${w} ${lang} ${scheme}: before the sign-in no usage and no switch`);
+          if (SHOTS) { fs.mkdirSync(SHOTS, { recursive: true }); await p.screenshot({ path: path.join(SHOTS, `signed-out-${w}-${lang}-${scheme}.png`) }); }
+          await p.locator('[data-pm-row="agents"] button').first().click({ timeout: 20000 });
+        }
         const card = p.locator(`[data-plan-usage="${cli}"]`); await card.waitFor({ timeout: 20000 }); await p.waitForTimeout(600); /* a page opened at a section holds it in place until the person touches it */ await p.evaluate(() => window.dispatchEvent(new Event('wheel'))); await card.evaluate((e) => e.scrollIntoView({ block: 'center' })); await p.waitForTimeout(400);
         const m = await measure(p); const name = `${w} ${lang} ${scheme} ${cli}`;
         check(m && m.out.length === 0 && !m.wide, `${name}: nothing cut or outside the card ${JSON.stringify(m && m.out)}`);
-        const want = { all: [5, 2], claude: [2, 0], agy: [3, 0], codex: [0, 2] }[cli];
+        const want = [5, 2];
         check(m && m.bars === want[0] && m.unknown === want[1], `${name}: ${want[0]} bars, ${want[1]} unknown (${m && m.bars}, ${m && m.unknown})`);
         check(await card.evaluate((e) => { const b = e.getBoundingClientRect(); return b.top < innerHeight - 60 && b.bottom > 60; }), `${name}: the picture shows the card`);
         if (lang === 'en-GB') console.log(`INFO: ${name}: ${m && m.text}`);
@@ -54,7 +58,7 @@ const measure = (p) => p.evaluate(() => {
     { // Forced colours: the filled part and the edge of a bar must both be there.
       const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, forcedColors: 'active' });
       await ctx.request.post(`${on.base}/api/auth/login/password`, { data: { username: 'qa-v2', password: 'qa-v2-password' } });
-      const p = await ctx.newPage(); await p.goto(`${on.base}/ui-v2.html#/settings/providers`); const card = p.locator('[data-plan-usage="claude"]'); await card.waitFor({ timeout: 20000 }); await card.evaluate((e) => e.scrollIntoView({ block: 'center' })); await p.waitForTimeout(400);
+      const p = await ctx.newPage(); await p.goto(`${on.base}/ui-v2.html#/settings/providers`); await p.locator('[data-pm-row="agents"] button').first().click({ timeout: 20000 }); const card = p.locator('[data-plan-usage="all"]'); await card.waitFor({ timeout: 20000 }); await card.evaluate((e) => e.scrollIntoView({ block: 'center' })); await p.waitForTimeout(400);
       const c = await card.evaluate((e) => { const b = e.querySelector('[role="progressbar"]'); const f = getComputedStyle(b.firstElementChild).backgroundColor, t = getComputedStyle(b); return { fill: f, track: t.backgroundColor, edge: t.borderTopWidth }; });
       check(c.fill !== c.track && c.edge === '1px', `high contrast: the bar has an edge and a fill ${JSON.stringify(c)}`);
       if (SHOTS) await p.screenshot({ path: path.join(SHOTS, 'usage-high-contrast.png') }); await ctx.close();

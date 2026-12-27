@@ -1,6 +1,6 @@
 // Settings > Agent: the always-online agent at a glance. Read-only, administrators only. Whether its loop is running, when it last woke, the model line it
 // shares with everyone (the same counts the gate keeps), what it holds (counts only) and what it did lately. Nothing is guessed or invented: a number the server
-// did not send is not drawn, and a server without the status route is told so in words (never a fake "all good").
+// did not send is not drawn, and a server without the status route shows nothing here (never a fake "all good").
 import { useEffect, useRef, useState } from 'react';
 import { fetchAgentStatus, type AgentRead, type AgentStatus } from '../data/agent-status';
 import { useSession } from '../data/session';
@@ -110,10 +110,11 @@ export function AgentPane() {
   }, [isAdmin]);
 
   if (!isAdmin) return <p data-agent-adminonly="" role="status" className="text-sm text-fg-muted">{t('settings.agent.adminOnly')}</p>;
+  // A server that reports nothing has no agent to show: the page is then only its switches, without a sentence about what is not there.
+  if (read?.kind === 'missing') return null;
   return (
     <div data-agent-pane="" className="flex flex-col gap-4">
-      <p className="text-sm text-fg-muted">{t('settings.agent.hint')}</p>
-      {read?.kind === 'missing' && <p data-agent-missing="" role="status" className="text-sm text-fg-muted">{t('settings.agent.missing')}</p>}
+      {read?.kind === 'status' && <p data-agent-hint="" className="text-sm text-fg-muted">{t('settings.agent.hint')}</p>}
       {read?.kind === 'unsupported' && <p data-agent-unsupported="" role="status" className="text-sm text-fg-muted">{t('settings.agent.unsupported')}</p>}
       {read?.kind === 'failed' && <p data-agent-failed="" role="status" className="text-sm text-warning">{t('settings.agent.loadFailed')}</p>}
       {read?.kind === 'status' && <Body s={read.status} />}

@@ -6221,6 +6221,26 @@ mod channels_authz_tests {
         }
     }
 
+    /// An engine that never answers: a run stays where it asks for the loaded models, before it
+    /// writes a state or a `model.complete`.
+    struct HoldingEngine {
+        asked: tokio::sync::Notify,
+    }
+
+    impl crate::agents_runner::Engine for HoldingEngine {
+        fn models(&self) -> crate::agents_runner::BoxFut<'_, Option<Vec<Value>>> {
+            self.asked.notify_one();
+            Box::pin(std::future::pending())
+        }
+        fn complete(
+            &self,
+            _body: Value,
+            _timeout: std::time::Duration,
+        ) -> crate::agents_runner::BoxFut<'_, Result<Value, ()>> {
+            Box::pin(std::future::pending())
+        }
+    }
+
     #[tokio::test]
     async fn feed_reply_enforces_always_ask_schedules_channel_isolation_and_steering() {
         let tmp = tempfile::tempdir().expect("dir");
@@ -6248,9 +6268,12 @@ mod channels_authz_tests {
         let _ops_b = store
             .create_channel_with("user-b", "ops", "User B ops.", 1_700_000_000_002)
             .expect("user-b ops");
+        let engine = Arc::new(HoldingEngine {
+            asked: tokio::sync::Notify::new(),
+        });
         let svc = crate::agents_runner::Service::new(
             Arc::clone(&store),
-            None,
+            Some(Arc::clone(&engine) as Arc<dyn crate::agents_runner::Engine>),
             crate::agents_runner::Timing::default(),
             Arc::new(|| 0),
             None,
@@ -6526,6 +6549,11 @@ mod channels_authz_tests {
         assert_eq!(st, 202, "{v}");
         assert_eq!(v["action"], "task");
         assert_eq!(v["channel"], "ops");
+        // From here on the run is held in the engine and writes nothing more. The limit only ends a
+        // broken test.
+        tokio::time::timeout(std::time::Duration::from_secs(30), engine.asked.notified())
+            .await
+            .expect("the run must ask the engine");
 
         // Mark #ops run as running (before model.complete tool.started -> active & steerable, not supersedable)
         let ops_active_id = v["runId"].as_str().unwrap().to_owned();

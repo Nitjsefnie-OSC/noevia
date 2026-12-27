@@ -123,7 +123,7 @@ test('Features: a failed change never shows the server\'s junk', async () => {
   for (const j of JUNK) {
     await withDom(server, { role: 'admin', handler: paneWorld(null, j) }, async (d) => {
       await mountSwitches(d);
-      await d.click(d.q('button[role="switch"][aria-label="Previews"]'));
+      await d.click(d.q('button[role="switch"][aria-label="Preview surfaces"]')); // the page's own name for it, not the server's
       await d.settle();
       assert.match(d.text(), /could not be changed/, j);
       assert.doesNotMatch(d.text(), LEAK, j);

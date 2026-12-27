@@ -12,7 +12,7 @@
 //!   for an admin only), then merged into the stored list: same-id entries replaced keeping the
 //!   stored frame, routing flags and first `createdAt`; tombstoned ids (deleted-chats.json) never
 //!   come back; ids a project of the account holds are skipped and reported (`skipped`, #765);
-//!   newest first, 1,000 at most. Written under `free-chats.json.lock`, the lock Node's own writers
+//!   newest first, never cut (#4710). Written under `free-chats.json.lock`, the lock Node's own writers
 //!   of the file (a chat's move, a free chat's delete, the routing flags, an import, the retention
 //!   sweep) take while the slice is on (core rust-projects.cjs `createFreeChatsFile`, which merges
 //!   its saves per item, so neither side drops the other's metas). A stored value that is not a
@@ -29,7 +29,7 @@
 //!
 //! `DELETE /api/freechats/{id}` is [`crate::chat_delete`] (sbstndalton/noevia#1071 slice 6).
 //!
-//! Untrusted input it hardens: the JSON body (at most 1 MiB, Node's readBody limit; 1,000 metas;
+//! Untrusted input it hardens: the JSON body (at most 1 MiB, Node's readBody limit;
 //! lone surrogates kept as Node keeps them), and the stored lists it reads back (free-chats.json,
 //! projects.json for the other lists' ids, deleted-chats.json).
 //!
@@ -114,7 +114,7 @@ fn ids_in_projects(projects: &[JValue]) -> Result<HashSet<String>, SaveFailure> 
 
 /// The part of the POST inside Node's `try`, from `chatIdsElsewhere` on, over the stored value:
 /// the list to write and `skipped`.
-fn save(
+pub(crate) fn save(
     dir: &std::path::Path,
     projects: &[JValue],
     stored: Option<JValue>,

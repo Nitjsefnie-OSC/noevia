@@ -49,7 +49,7 @@ test('where it comes to rest: a flick by its direction, a slow finger by the hal
 const now = Date.now();
 const handler = (rel) => {
   if (rel === '/api/workspace') return { projects: [{ id: 'p1', name: 'Allotment' }], freeChats: [{ id: 'c1', title: 'Before the train', updatedAt: now, createdAt: 1 }, { id: 'c2', title: 'An old list', updatedAt: 1, createdAt: 1, archived: true }] };
-  if (rel === '/api/features') return { flags: { agents: true, workspaceHermes: true, workspaceNoviesPlace: true, workspaceNovieComputer: true, nativeWorkflows: true }, features: [] };
+  if (rel === '/api/features') return { flags: { agents: true, workspaceHermes: true, workspaceNoviesPlace: true, workspaceNovieComputer: true }, features: [] };
   if (rel === '/app/hermes/' || rel === '/app/novies-place/') return { ok: true };
   if (rel === '/api/specialists') return { specialists: [] };
   if (rel === '/api/channels') return { channels: [{ id: 'ch1', name: 'garden' }] };
@@ -89,7 +89,6 @@ const BEFORE = [
   { was: 'Make', at: ['#/agents'], find: (d) => row(d, MENU, 'Make') },
   { was: 'Everything', at: ['#/agents'], find: (d) => row(d, MENU, 'Everything') },
   { was: 'Tasks', at: ['#/agents'], find: (d) => row(d, MENU, 'Tasks') },
-  { was: 'Workflows, where they are on', at: ['#/agents'], find: (d) => row(d, MENU, 'Workflows') },
   { was: 'Channels, with adding one', at: ['#/agents'], find: (d) => d.q(`${MENU} [data-rail-channel="garden"]`) && d.q(`${MENU} [data-rail-add-channel]`) },
   { was: 'Sessions', at: ['#/agents'], find: (d) => d.q(`${MENU} [data-recent-run="r1"]`) },
   { was: 'Stop all agents', at: ['#/agents'], find: (d) => d.q(`${MENU} [data-agent-stop="running"] button`) },
@@ -159,7 +158,7 @@ test('Projects hidden in Settings > Layout still has its page in the menu', asyn
 });
 
 test('the light of the engine says on the tab, and in Settings, whether it is up', async () => {
-  for (const [up, state, words] of [[true, 'up', /Engine idle/], [false, 'down', /Engine down/]]) {
+  for (const [up, state, words] of [[true, 'up', /Engine ready/], [false, 'down', /Engine down/]]) {
     await withDom(server, { role: 'admin', hash: '#/settings', handler: (rel) => (rel === '/api/stats' ? { up } : handler(rel)) }, async (d) => {
       await phone(d);
       await d.waitFor(() => d.q(`[data-phone-tab="settings"] [data-engine-light][data-state="${state}"]`), { what: `the light: ${state}` });

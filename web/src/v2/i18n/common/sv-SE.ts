@@ -29,6 +29,9 @@ export const SV_SE_COMMON: Record<CommonKey, string> = {
   "common.preview": "Förhandsvisning.",
   "common.approvalNeeded": "Kräver godkännande",
   "common.restNotShown": "Resten visas inte.",
+  "common.foldedFirst": "En del av texten visas inte än. Visa allt först.",
+  "common.goesOnBelow": "Det fortsätter nedanför",
+  "common.beginsAbove": "Det börjar längre upp",
   "common.showAll": "Visa allt",
   "common.details": "Detaljer",
 };

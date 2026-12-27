@@ -177,7 +177,7 @@ pub fn plan(p: &Prepared, f: &Facts<'_>) -> Plan {
     // noevia#4176: a Diary turn (a `diary…` space or chat, the Diary's projects) goes only to the built-in router or an Inference
     // machine, and neither is this front's row: any row that gets here is refused for it, whatever its address (a loopback
     // address says where the first hop is, not where the text ends up). Core refuses these first; this is the front's own check.
-    if diary_frame(p) {
+    if crate::chat_graph::diary_frame(p) {
         return Plan::Refuse(DIARY_ROW);
     }
     if p.manager_enabled || p.model_lease || p.title.enabled {
@@ -247,19 +247,6 @@ pub fn plan(p: &Prepared, f: &Facts<'_>) -> Plan {
     }
 }
 
-/// Whether the frame is a Diary turn: `diary-scope.cjs` `isDiaryScope` over its space, chat and project.
-fn diary_frame(p: &Prepared) -> bool {
-    p.space_id
-        .as_deref()
-        .is_some_and(policy_leaves::diary_scope::is_diary_space)
-        || p.chat_id
-            .as_deref()
-            .is_some_and(policy_leaves::diary_scope::is_diary_chat_id)
-        || p.project_id.as_deref().is_some_and(|id| {
-            chat_prepare::retrieval::diary_project(&JValue::from(id)).unwrap_or(true)
-        })
-}
-
 /// core provider-egress.cjs `withoutUserinfo(url)`: the address without its user information (unchanged when it
 /// has none or does not parse).
 fn without_userinfo(text: &str) -> String {
@@ -297,10 +284,32 @@ pub fn egress_provider(row: &JValue, cloud: bool) -> chat_egress::Provider {
 pub fn egress_storage(
     s: &server_storage_reads::owner_secret::EgressStorage,
 ) -> chat_egress::Storage {
+    let units = |text: &str| text.encode_utf16().collect::<Vec<u16>>();
+    // A name with a space at its end can't be compared: no folder, which closes storage for the turn (noevia#4578).
+    let diary_root = |folder: &str| {
+        if storage_path::space_at_an_edge(folder) {
+            Vec::new()
+        } else {
+            units(folder)
+        }
+    };
+    let base_url = units(&without_userinfo(&s.base_url));
     chat_egress::Storage {
-        kind: Some(s.kind.encode_utf16().collect()),
-        corpus_root: s.corpus_root.encode_utf16().collect(),
-        base_url: without_userinfo(&s.base_url).encode_utf16().collect(),
+        kind: Some(units(&s.kind)),
+        corpus_root: diary_root(&s.corpus_root),
+        base_url: base_url.clone(),
+        // Below the address it had (the tools' paths start at the top of the person's files), and what it closes below this one.
+        former: s
+            .former
+            .iter()
+            .flat_map(|f| {
+                std::iter::once((units(&f.base), diary_root(&f.folder))).chain(
+                    f.shut
+                        .iter()
+                        .map(|shut| (base_url.clone(), diary_root(shut))),
+                )
+            })
+            .collect(),
     }
 }
 

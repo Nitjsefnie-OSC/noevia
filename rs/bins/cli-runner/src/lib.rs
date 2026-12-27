@@ -96,6 +96,8 @@ struct Inner {
     versions: Mutex<HashMap<Cli, String>>,
     /// Slice 3a: each account's sidecar (sidecar.rs).
     sidecars: sidecar::Sidecars,
+    /// The processes of codex and agy turns and of short CLI runs.
+    running: spawn::Running,
     /// The turn each account runs now (account hash -> turn id): one at a time per account, enforced here and not
     /// only by the sidecar (T2 #3975 L4).
     turns: Mutex<HashMap<String, Active>>,
@@ -179,16 +181,17 @@ pub struct Handle {
 }
 
 impl Handle {
-    /// Kills every login's process group and stops serving.
+    /// Kills the process group of every login, turn and short run, and stops serving.
     pub fn shutdown(self) {
         if let Ok(logins) = self.inner.logins.lock() {
             for l in logins.values() {
-                spawn::kill_group(l.pid);
+                l.kill();
             }
         }
         for t in self.tasks {
             t.abort();
         }
+        self.inner.running.end();
         self.inner.sidecars.stop_all();
         let _ = std::fs::remove_file(&self.socket);
     }
@@ -463,6 +466,7 @@ pub async fn start(mut cfg: Config) -> std::io::Result<Handle> {
         in_flight: Mutex::new(HashSet::new()),
         versions: Mutex::new(HashMap::new()),
         sidecars: sidecar::Sidecars::default(),
+        running: spawn::Running::default(),
         turns: Mutex::new(HashMap::new()),
         turn_seq: std::sync::atomic::AtomicU64::new(0),
         closing: Mutex::new(Vec::new()),
@@ -912,6 +916,7 @@ impl Inner {
             checked_at: None,
             login_id,
             turns: installed && matches!(cli, Cli::Claude | Cli::Codex | Cli::Agy),
+            models: None,
         };
         if !installed {
             f.version = None;
@@ -921,10 +926,12 @@ impl Inner {
         match uid.and_then(|u| self.known(u, cli)) {
             Some(k) => {
                 f.state = k.state;
-                f.version = k.version.or(f.version);
+                // The program that runs now, not the one of the account's last status read.
+                f.version = f.version.or(k.version);
                 f.plan = k.plan;
                 f.email = k.email;
                 f.checked_at = k.checked_at;
+                f.models = k.models;
             }
             None => {
                 f.state = match (cli, uid) {
@@ -1155,16 +1162,15 @@ impl Inner {
             .stdin(std::process::Stdio::null())
             .stdout(out)
             .stderr(err);
-        let mut child = tokio::process::Command::from(std_cmd)
-            .kill_on_drop(true)
-            .spawn()
+        let (mut child, mut entry) = self
+            .running
+            .spawn(std_cmd)
             .map_err(|_| CaptureError::Spawn)?;
         let pid = child.id();
         let mut stdout: Box<dyn tokio::io::AsyncRead + Unpin + Send> = match from {
             Stream::Stdout => Box::new(child.stdout.take().ok_or(CaptureError::Spawn)?),
             Stream::Stderr => Box::new(child.stderr.take().ok_or(CaptureError::Spawn)?),
         };
-        let waiting = &mut child;
         let run = async {
             let mut out = Vec::new();
             let mut buf = [0u8; 4096];
@@ -1178,7 +1184,7 @@ impl Inner {
                     }
                 }
             }
-            let status = waiting.wait().await.ok();
+            let status = entry.reap(&mut child).await.ok();
             (status.and_then(|s| s.code()), out)
         };
         let res = tokio::time::timeout(limit, run)
@@ -1190,7 +1196,7 @@ impl Inner {
             if let Some(pid) = pid {
                 spawn::kill_group(pid);
             }
-            let _ = child.wait().await;
+            let _ = entry.reap(&mut child).await;
         }
         // Whatever it left behind in its group.
         if let Some(pid) = pid {
@@ -1305,9 +1311,10 @@ impl Inner {
             }
         });
         let (exit_tx, exit_rx) = tokio::sync::oneshot::channel::<i32>();
+        let reaping = Arc::clone(&l);
         std::thread::spawn(move || {
             use std::os::unix::process::ExitStatusExt;
-            let code = match child.wait() {
+            let code = match reaping.reap(&mut child) {
                 Ok(s) => s.code().unwrap_or_else(|| 128 + s.signal().unwrap_or(0)),
                 Err(_) => -1,
             };
@@ -1407,7 +1414,6 @@ impl Inner {
                 },
                 c = &mut exit_rx, if code.is_none() => {
                     code = Some(c.unwrap_or(-1));
-                    l.reaped.store(true, std::sync::atomic::Ordering::SeqCst);
                     // Read what is still in the PTY, briefly; a leftover process holding it is killed.
                     drain_until = Some(tokio::time::Instant::now() + Duration::from_millis(300));
                 },
@@ -1417,12 +1423,12 @@ impl Inner {
                 },
                 () = tokio::time::sleep_until(expiry), if code.is_none() && !l.timed_out.load(std::sync::atomic::Ordering::SeqCst) => {
                     l.timed_out.store(true, std::sync::atomic::Ordering::SeqCst);
-                    spawn::kill_group(l.pid);
+                    l.kill();
                 },
                 _ = share.tick(), if code.is_none() && !l.timed_out.load(std::sync::atomic::Ordering::SeqCst) => {
                     if self.gives_way(&l) {
                         l.timed_out.store(true, std::sync::atomic::Ordering::SeqCst);
-                        spawn::kill_group(l.pid);
+                        l.kill();
                     }
                 },
                 () = tokio::time::sleep(Duration::from_millis(50)), if drain_until.is_some() => {},
@@ -1433,7 +1439,7 @@ impl Inner {
         if code.is_some() {
             spawn::kill_leftovers(l.pid);
         } else {
-            spawn::kill_group(l.pid);
+            l.kill();
         }
         let code = code.unwrap_or(-1);
         let reason = l.exited(code);
@@ -1443,6 +1449,9 @@ impl Inner {
             let mut k = self.known(l.uid, l.cli).unwrap_or_default();
             k.state = "signed_in".into();
             k.checked_at = Some(now_ms());
+            // It may be another Google account, with other models: agy does not say which one signed in. Not known until
+            // the next turn, and the server lets a pick through meanwhile (#4686).
+            k.models = None;
             self.set_known(l.uid, l.cli, k);
         } else if matches!(l.cli, Cli::Claude | Cli::Codex) {
             let _ = self.refresh(l.uid, l.cli).await;
@@ -1610,7 +1619,7 @@ impl Inner {
         } else if cli == Cli::Agy {
             let args = agy_turn::args(&dirs.cli_home);
             let command = spawn::command(&self.cfg, cli, uid, &dirs.cli_home, &args, false);
-            self.agy_run(w, command, turn, &guard.cancel).await;
+            self.agy_run(w, command, turn, uid, &guard.cancel).await;
         } else {
             let args: Vec<OsString> = codex_turn::args(&dirs.scratch)
                 .into_iter()
@@ -1619,7 +1628,7 @@ impl Inner {
             let mut command = spawn::command(&self.cfg, cli, uid, &dirs.cli_home, &args, false);
             command.current_dir(&dirs.work);
             let turn = codex_turn::Turn::new(turn, &dirs.work);
-            codex_turn::run(w, command, turn, &guard.cancel).await;
+            codex_turn::run(w, command, &self.running, turn, &guard.cancel).await;
         }
         // Nothing of the turn stays behind.
         let sweep = match cli {
@@ -1637,12 +1646,14 @@ impl Inner {
         write_line(w, &cli_runner_proto::TurnLine::End).await;
     }
 
-    /// agy's turn runs in the runner's own directory, which holds the hook that refuses its tools.
+    /// agy's turn runs in the runner's own directory, which holds the hook that refuses its tools. The models
+    /// agy offers the account are kept as soon as the session names them: the page may ask while the turn runs.
     async fn agy_run(
-        &self,
+        self: &Arc<Self>,
         w: &mut (impl AsyncWriteExt + Unpin),
         mut command: std::process::Command,
         turn: cli_runner_proto::TurnRequest,
+        uid: u32,
         cancel: &Notify,
     ) {
         let Ok(workspace) = agy_turn::workspace(&self.cfg.homes) else {
@@ -1651,8 +1662,28 @@ impl Inner {
             return;
         };
         command.current_dir(&workspace);
-        let turn = agy_turn::Turn::new(turn, &workspace);
-        codex_turn::run(w, command, turn, cancel).await;
+        // Still under the turn's guard: a sign-out waits for it, so this never outlives the sign-in.
+        let me = Arc::clone(self);
+        let turn = agy_turn::Turn::new(turn, &workspace).telling(move |models| {
+            if let Some(mut k) = me.known(uid, Cli::Agy) {
+                if k.models.as_deref() != Some(models) {
+                    k.models = Some(models.to_vec());
+                    me.set_known(uid, Cli::Agy, k);
+                }
+            }
+        });
+        let Ok(mut turn) = turn.listening(self.cfg.privileged.then_some(uid)) else {
+            let ev = codex_turn::Conversation::failed(&agy_turn::Turn::new(
+                cli_runner_proto::TurnRequest::default(),
+                &workspace,
+            ));
+            write_line(w, &cli_runner_proto::TurnLine::Turn { ev }).await;
+            return;
+        };
+        codex_turn::run(w, command, &self.running, &mut turn, cancel).await;
+        if let Some(tries) = turn.heard().await.summary() {
+            eprintln!("cli-runner: a gemini turn ended after {tries}");
+        }
     }
 
     /// Stops the account's turn on `cli` (`None`: on any), if one runs, and waits until it is gone: its home is about
@@ -1807,6 +1838,7 @@ impl Inner {
             k.state = "signed_out".into();
             k.plan = None;
             k.email = None;
+            k.models = None;
             k.checked_at = Some(now_ms());
             if let Ok(mut removals) = self.removals.lock() {
                 *removals.entry((uid, cli)).or_insert(0) += 1;
@@ -1892,10 +1924,7 @@ impl Inner {
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null());
-        let Ok(mut child) = tokio::process::Command::from(std_cmd)
-            .kill_on_drop(true)
-            .spawn()
-        else {
+        let Ok((mut child, mut entry)) = self.running.spawn(std_cmd) else {
             return Err(RevokeFailure::Unavailable);
         };
         let pid = child.id();
@@ -1932,7 +1961,7 @@ impl Inner {
         if let Some(pid) = pid {
             spawn::kill_group(pid);
         }
-        let _ = child.wait().await;
+        let _ = entry.reap(&mut child).await;
         if let Some(pid) = pid {
             spawn::kill_leftovers(pid);
         }
@@ -2269,6 +2298,29 @@ mod tests {
             serde_json::to_string(&Refusal::Starting).unwrap(),
             "\"starting\""
         );
+        runner.shutdown();
+    }
+
+    /// After a new image the account's saved version is the old program's: the one read at start is reported.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn the_version_reported_is_the_installed_one() {
+        let t = tempfile::tempdir().unwrap();
+        let runner = start(test_config(t.path())).await.unwrap();
+        let inner = Arc::clone(&runner.inner);
+        assert!(inner.probed_within(Duration::from_secs(30)).await);
+        let uid = inner.uid_for("h").unwrap();
+        inner.set_known(
+            uid,
+            Cli::Claude,
+            Known {
+                state: "signed_in".into(),
+                version: Some("0.0.1".into()),
+                checked_at: Some(now_ms()),
+                ..Known::default()
+            },
+        );
+        let version = inner.facts("h", Cli::Claude).version;
+        assert_eq!(version.as_deref(), Some("9.9.9"));
         runner.shutdown();
     }
 

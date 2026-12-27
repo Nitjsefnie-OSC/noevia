@@ -49,6 +49,10 @@ export function formatClockSeconds(v: When, locale: string = activeLocale()): st
 export function formatWeekday(v: When, locale: string = activeLocale()): string {
   const d = asDate(v); return d ? dateFormat(locale, { weekday: 'short' }).format(d) : '';
 }
+/** The whole weekday ("Tuesday"). */
+export function formatWeekdayLong(v: When, locale: string = activeLocale()): string {
+  const d = asDate(v); return d ? dateFormat(locale, { weekday: 'long' }).format(d) : '';
+}
 export function formatShortMonth(v: When, locale: string = activeLocale()): string {
   const d = asDate(v); return d ? dateFormat(locale, { month: 'short' }).format(d) : '';
 }
@@ -74,4 +78,11 @@ export function formatFixed(n: number, digits: number, locale: string = activeLo
 /** "A, B and C" in the language: a list of names joined the way that language writes it. */
 export function formatList(items: readonly string[], locale: string = activeLocale()): string {
   try { return new Intl.ListFormat(locale, { style: 'long', type: 'conjunction' }).format(items); } catch { return items.join(', '); }
+}
+/** How long ago, as a whole phrase in the reader's language ("59 min ago", "vor 3 Std."); after a week the day itself. For less than a minute the caller has its own words. */
+export function formatAgo(ms: number, now = Date.now(), locale: string = activeLocale()): string {
+  const min = Math.max(1, Math.round((now - ms) / 60000));
+  if (min >= 7 * 24 * 60) return formatMonthDay(ms, locale);
+  const [n, unit] = min < 60 ? [min, 'minute' as const] : min < 24 * 60 ? [Math.round(min / 60), 'hour' as const] : [Math.round(min / 1440), 'day' as const];
+  return new Intl.RelativeTimeFormat(locale, { style: 'short', numeric: 'always' }).format(-n, unit);
 }

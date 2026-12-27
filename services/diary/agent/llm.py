@@ -45,6 +45,31 @@ def strip_reasoning(text: str, final: bool = True) -> str:
     return text
 
 
+# The talk (the Diary as a conversation) is stricter: whatever stands between thinking tags is thought, wherever it is.
+_THINK_ANY_BLOCK_RE = re.compile(r"<(think|thinking)>.*?</\1>", re.DOTALL | re.IGNORECASE)
+_THINK_ANY_OPEN_RE = re.compile(r"<(?:think|thinking)>", re.IGNORECASE)
+_THINK_LONE_CLOSE_RE = re.compile(r".*</(?:think|thinking)>", re.DOTALL | re.IGNORECASE)
+_THINK_TAG_START_RE = re.compile(r"</?(?:t(?:h(?:i(?:n(?:k(?:i(?:n(?:g)?)?)?)?)?)?)?)?\Z", re.IGNORECASE)
+
+
+def without_thoughts(text: str, final: bool = True) -> str:
+    """The text of a talk without any of the model's thinking: whole blocks, one that never ended (nothing after it is an
+    answer), and everything before a closing tag that was never opened. With final=False (while streaming) the start
+    of a tag is held back too, so that nothing shown has to be taken away again."""
+    text = _THINK_ANY_BLOCK_RE.sub("", text)
+    opened = _THINK_ANY_OPEN_RE.search(text)
+    if opened:
+        text = text[:opened.start()]
+    text = _THINK_LONE_CLOSE_RE.sub("", text)
+    if not final:
+        text = text[:m.start()] if (m := _THINK_TAG_START_RE.search(text)) else text
+    return text.lstrip()
+
+
+# The end of a growing text that may still turn out to be the log marker, or space before it.
+_MARKER_START_RE = re.compile(r"\s*(?:\[(?:L(?:O(?:G[^\]\n]{0,24}\]?\s*)?)?)?)?\Z", re.IGNORECASE)
+
+
 class _AnswerStart:
     """services#166: the offset in a growing reply at which strip_reasoning(content, final=False).lstrip() starts.
     The leading reasoning is not scanned again on every delta: once the answer has begun the offset is fixed, and
@@ -241,6 +266,46 @@ def one_listing_per_check() -> Iterator[None]:
         _listing_scope.memo = None
 
 
+class EngineBusy(LLMError):
+    """The engine is there and works for somebody else (or loads a model) for longer than anybody should wait."""
+
+
+BUSY_STATUS = {"type": "status", "code": "busyModel", "text": "Just a moment, the model is busy."}
+# The engine has taken the request after all: nobody is waited for any more.
+THINKING_STATUS = {"type": "status", "code": "thinking", "text": "The model has read it and is thinking."}
+# A refusal comes at once; after this long without one the request was taken, though its first byte may be far away.
+TAKEN_AFTER_S = 1.5
+# The talk waits for a busy engine this long, asking again every few seconds. The inference gate does not queue a caller
+# without a person's credential: it refuses at once (409 engine_busy) while somebody else has the slot.
+BUSY_WAIT_S = 300.0
+BUSY_GAP_S = 2.0
+# Refused connections and 5xx in a row before the talk gives up: an engine that restarts or changes its model looks like that.
+HICCUPS = 4
+
+
+def _quietly(emit, event) -> None:
+    try:
+        emit(event)
+    except Exception:  # noqa: BLE001 - nobody listens any more; the call itself ends by that too
+        pass
+
+
+def refused_as(exc) -> Optional[str]:
+    """What an engine's refusal means, told by its status and the gate's error code: "busy" (the same request may succeed in a
+    moment), "away" (the gate has no engine behind it), or None (something else)."""
+    response = getattr(exc, "response", None)
+    if response is None:
+        return None
+    try:
+        error = response.json().get("error")
+    except Exception:  # noqa: BLE001 - no JSON, or a body that was not read
+        error = None
+    error = error if isinstance(error, dict) else {}
+    if error.get("code") == "engine_unavailable":
+        return "away"
+    return "busy" if response.status_code in (429, 503) or (response.status_code == 409 and error.get("retryable") is True) else None
+
+
 class EngineUnreachable(LLMError):
     """The model engine could not be contacted at all (transport failure)."""
 
@@ -389,6 +454,11 @@ class LLMClient:
             if embed_base and embed_base != self.base_url
             else make_client(base_url=self.base_url, timeout_s=timeout_s, headers=headers, follow_redirects=False)
         )
+        # In a person's lane, the vectors of the index still go in the background: nobody waits for them.
+        self._index_client = (
+            make_client(base_url=self.base_url, timeout_s=timeout_s, headers={**headers, _GATE_CLASS_HEADER: "background"}, follow_redirects=False)
+            if self._gate_token and self._gate_class == "user" and embed_base in ("", self.base_url) else None
+        )
 
     def __repr__(self) -> str:
         return (
@@ -416,6 +486,17 @@ class LLMClient:
         if memo is not None:
             memo[key] = entries
         return entries
+
+    def away(self, vectors: bool = False) -> bool:
+        """Whether the engine for chat (or, with `vectors`, the one for embeddings) cannot be reached or gives no sign
+        of life within _LIST_TIMEOUT_S. Any reply, a refusal too, means that it is there. Asked before work that
+        would otherwise wait for its own long timeouts, one after the other."""
+        client = (self._embed_client or self._client) if vectors else self._client
+        try:
+            client.get("/models", timeout=_LIST_TIMEOUT_S)
+            return False
+        except httpx.TransportError:
+            return True
 
     def _fetch_served(self) -> List[Dict[str, Any]]:
         try:
@@ -584,7 +665,7 @@ class LLMClient:
         def parse_chat(data: Any) -> str:
             content = data["choices"][0]["message"]["content"]
             if not isinstance(content, str):
-                raise LLMError(f"unexpected chat response shape: {data!r}")
+                raise LLMError("unexpected chat response shape: no text")  # never the reply itself: this reaches the log
             message = data["choices"][0]["message"]
             reasoning = message.get("reasoning_content") or message.get("reasoning") or ""
             content, cut = cap_visible(content, max_tokens)  # #164/#166: the same visible cap as the stream
@@ -632,18 +713,19 @@ class LLMClient:
         """The retry backoff: one seam per client, so a test records only this client's waits (#3150)."""
         time.sleep(seconds)
 
-    def chat_stream(self, messages, emit, temperature=0.7, alive=None, max_tokens=None):
+    def chat_stream(self, messages, emit, temperature=0.7, alive=None, max_tokens=None, flowing=False):
         """Stream real provider output once; retain log markers only for capture. `alive`, when given,
         is called on every line the provider sends (#1505: the exchange deadline counts it as progress).
-        `max_tokens` caps the answer (#127); an answer cut off there ends with SHORTENED_NOTE."""
+        `max_tokens` caps the answer (#127); an answer cut off there ends with SHORTENED_NOTE. `flowing`: every
+        word is sent as it comes; only what may be the start of a log marker waits."""
         try:
-            return self._chat_stream(messages, emit, temperature, alive, max_tokens)
+            return self._chat_stream(messages, emit, temperature, alive, max_tokens, flowing)
         except Exception:
             self.invalidate_resolution()  # the served list may have changed; look again next time
             raise
 
-    def _chat_stream(self, messages, emit, temperature, alive=None, max_tokens=None):
-        content, reasoning, finish = self._stream_before_answer(messages, temperature, max_tokens, alive, emit)
+    def _chat_stream(self, messages, emit, temperature, alive=None, max_tokens=None, flowing=False):
+        content, reasoning, finish = self._stream_before_answer(messages, temperature, max_tokens, alive, emit, flowing)
         content = strip_reasoning(content)  # #1505: the final answer never carries inline reasoning
         visible, _ = self.strip_log_marker(content)
         truncated = finish == "length"
@@ -654,15 +736,44 @@ class LLMClient:
         emit({"type": "answer", "text": with_shortened_note(visible) if truncated else visible})
         return ChatReply(content, reasoning, truncated)
 
-    def _stream_before_answer(self, messages, temperature, max_tokens, alive, emit):
+    def _stream_before_answer(self, messages, temperature, max_tokens, alive, emit, flowing=False):
         """#2940: the streamed exchange, retried like chat(alive=...) while the model server has not
         answered yet: a refused or timed-out connection or a 5xx (a model still loading after a restart).
         Nothing reached `emit` before such a failure, so a retry never repeats an event. A 4xx, a failure
         after the answer began, or a call the exchange deadline gave up is not retried; when every
         attempt fails the last failure is raised unchanged."""
+        since, hiccups, told = time.monotonic(), 0, False
+        while flowing:  # the talk: ends with the answer or an error
+            taken = threading.Timer(TAKEN_AFTER_S, _quietly, (emit, THINKING_STATUS))
+            taken.daemon = True
+            try:
+                if told:
+                    taken.start()
+                return self._stream_completion(messages, None, temperature, max_tokens, None, alive, emit, flowing)
+            except httpx.HTTPStatusError as exc:
+                taken.cancel()  # before the page is told again that the engine is busy
+                if refused_as(exc) != "busy":
+                    if exc.response.status_code < 500 or refused_as(exc) == "away" or hiccups >= HICCUPS:
+                        raise
+                    hiccups += 1
+                    self._wait_for_the_engine(alive)
+                    continue
+                hiccups = 0  # it is there
+                if time.monotonic() - since > BUSY_WAIT_S:
+                    raise EngineBusy("the engine stayed busy") from exc
+                emit(BUSY_STATUS)
+                told = True
+                self._wait_for_the_engine(alive)
+            except (httpx.ConnectError, httpx.ConnectTimeout, EngineUnreachable):
+                if hiccups >= HICCUPS:
+                    raise
+                hiccups += 1
+                self._wait_for_the_engine(alive)
+            finally:
+                taken.cancel()
         for attempt in range(max(1, self.max_retries)):
             try:
-                return self._stream_completion(messages, None, temperature, max_tokens, None, alive, emit)
+                return self._stream_completion(messages, None, temperature, max_tokens, None, alive, emit, flowing)
             except (httpx.ConnectError, httpx.ConnectTimeout, httpx.HTTPStatusError, EngineUnreachable) as exc:
                 # EngineUnreachable: the served-model listing could not connect (Python only; the Rust
                 # answer half sends the configured id without listing).
@@ -674,6 +785,13 @@ class LLMClient:
                 log.warning("chat stream attempt %d failed (%s); retrying in %.1fs", attempt + 1, type(exc).__name__, wait)
                 self._sleep(wait)
 
+    def _wait_for_the_engine(self, alive) -> None:
+        if getattr(alive, "abandoned", False):
+            raise LLMError("the answer was given up")
+        if alive is not None:
+            alive()  # a sign of life, and the end of it when the caller has gone
+        self._sleep(BUSY_GAP_S)
+
     def _request_tokens(self, answer_cap: int) -> int:
         """#164: the max_tokens sent to the model server: the visible-answer cap plus the reasoning allowance."""
         try:
@@ -682,7 +800,7 @@ class LLMClient:
             allowance = 0
         return int(answer_cap) + allowance
 
-    def _stream_completion(self, messages, model, temperature, max_tokens, stop, alive, emit):
+    def _stream_completion(self, messages, model, temperature, max_tokens, stop, alive, emit, flowing=False):
         """One streamed request: (content, reasoning, finish_reason). `emit` (optional) receives deltas and
         telemetry. #127: when `alive` offers on_abandon, the connection is shut down as soon as the
         exchange deadline gives the call up, also while waiting for the first byte."""
@@ -721,7 +839,11 @@ class LLMClient:
         try:
             with self._client.stream("POST", "/chat/completions", json=payload, extensions={"trace": trace}) as response:
                 holder["response"] = response
+                if flowing and response.status_code >= 400:
+                    response.read()  # why it was refused: refused_as
                 response.raise_for_status()
+                if flowing:
+                    emit(THINKING_STATUS)
                 if "text/event-stream" not in response.headers.get("content-type", ""):
                     data = json.loads(response.read())
                     if alive is not None:
@@ -768,8 +890,14 @@ class LLMClient:
                                 continue
                             # One visible-text computation per delta, shared by the cap and the deltas sent.
                             # services#166: lstrip, as the saved answer is stripped: joined deltas must be a prefix of it.
-                            start = answer.find(content, text)
-                            shown = "" if start is None else content[start:]
+                            if flowing:
+                                shown = without_thoughts(content, final=False)
+                                if len(shown) < sent:  # a closing tag that was never opened: what was shown was thought
+                                    sent = 0
+                                    emit({"type": "answer", "text": ""})
+                            else:
+                                start = answer.find(content, text)
+                                shown = "" if start is None else content[start:]
                             if limit is not None and len(shown.strip()) > limit + MARKER_SLACK_CHARS:
                                 completed, capped = True, True
                                 break  # leaving the block closes the stream; the cut is made below
@@ -777,7 +905,8 @@ class LLMClient:
                                 continue
                             # Keep inline reasoning and the trailing protocol marker out of visible tokens.
                             # (The 128 held back exceed MARKER_SLACK_CHARS, so no delta passes the cap.)
-                            end = max(sent, min(len(shown) - 128, limit if limit is not None else len(shown)))
+                            ready = _MARKER_START_RE.search(shown).start() if flowing else len(shown) - 128
+                            end = max(sent, min(ready, limit if limit is not None else len(shown)))
                             if end > sent:
                                 emit({"type": "delta", "text": shown[sent:end]})
                                 sent = end
@@ -786,6 +915,8 @@ class LLMClient:
                 unregister()
         if not completed:
             raise LLMError("provider stream ended before completion")
+        if flowing:
+            content = without_thoughts(content)
         content, cut = cap_visible(content, max_tokens)  # #164: exact, whatever the chunking
         if cut:
             finish = "length"
@@ -814,7 +945,7 @@ class LLMClient:
 
     # ---------------- embeddings ----------------
 
-    def embed(self, texts: List[str], model: Optional[str] = None) -> List[List[float]]:
+    def embed(self, texts: List[str], model: Optional[str] = None, for_index: bool = False) -> List[List[float]]:
         if not texts:
             return []
 
@@ -831,11 +962,13 @@ class LLMClient:
             {"model": model or self.embed_model, "input": texts},
             "embeddings",
             parse_embed,
-            client=self._embed_client,
+            client=(self._index_client if for_index else None) or self._embed_client,
             refuse_redirect=True,
             detect_too_large=True,
         )
 
     def close(self) -> None:
         self._embed_client.close()
+        if self._index_client is not None:
+            self._index_client.close()
         self._client.close()

@@ -16,7 +16,7 @@ const start = palette.indexOf("<button key={item.key}");
 const block = palette.slice(start, palette.indexOf('</button>', start));
 
 test('a file result is found by the palette and opens that file in its project on click', () => {
-  assert.match(palette, /const byName = fileHits\(projects, q\)\.map/);
+  assert.match(palette, /const byName = fileHits\(projects, q, FILE_RESULTS_MAX \+ 1\)\.map/);
   assert.match(palette, /run: \(\) => goPath\('projects', f\.projectId, 'file', f\.name\)/);
   assert.ok(start > -1 && block.length > 100, 'found the result row markup');
   assert.match(block, /onClick=\{\(\) => choose\(item\)\}/);

@@ -27,6 +27,10 @@ export const sourceChoice = (source: string, model: string, effort?: ChatEffort)
     ? { routing: 'manual', source, model, ...(effort ? { effort } : {}) }
     : { routing: 'manual', model, ...(effort ? { effort } : {}) };
 
+/** Another model, and the thinking level he set for this chat stays his. A model without levels of its own keeps it for the next one. */
+export const withLevelOf = (next: ChatModelChoice, before: ChatModelChoice | null | undefined): ChatModelChoice =>
+  !next.effort && before && isEffort(before.effort) ? { ...next, effort: before.effort } : next;
+
 /** Whether a source string names a non-local chat source (`cli:...` or `provider:...`). */
 export const isExternalSource = (source: string | null | undefined): boolean =>
   typeof source === 'string' && source.trim().length > 0 && source !== 'local';

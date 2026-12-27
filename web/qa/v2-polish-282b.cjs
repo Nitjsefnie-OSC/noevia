@@ -4,10 +4,11 @@
 const path = require('node:path');
 const fs = require('node:fs');
 const { spawn } = require('node:child_process');
+const { takePort } = require('./ports.cjs');
 
 const ROOT = path.join(__dirname, '..');
 const DIST = path.resolve(process.env.QA_DIST || path.join(ROOT, 'dist'));
-const PORT = Number(process.env.QA_PORT || 31794);
+const PORT = takePort();
 const SHOTS = process.env.QA_SHOTS || process.env.QA_SCREENSHOTS || '';
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const BASE = `http://127.0.0.1:${PORT}`;
@@ -164,15 +165,15 @@ async function runViewport(browser, opts) {
   await p.waitForTimeout(200);
   const stoppedVisible = await stoppedMarker.isVisible();
   const stoppedText = await stoppedMarker.innerText().catch(() => '');
-  check(stoppedVisible && /You stopped this reply\./.test(stoppedText), `${tag}: stopped content reply shows distinct marker`);
+  check(stoppedVisible && /Stopped\./.test(stoppedText), `${tag}: stopped content reply shows distinct marker`);
   await shot(p, `${tag}-stopped-reply`);
 
   // Check Reasoning + Why this model?
-  const reasoningTrigger = p.getByRole('button', { name: 'Reasoning' });
+  const reasoningTrigger = p.locator('[data-steps-toggle]').last();
   const whyTrigger = p.getByRole('button', { name: 'Why this model?' });
   await whyTrigger.scrollIntoViewIfNeeded();
   await p.waitForTimeout(200);
-  check(await reasoningTrigger.isVisible(), `${tag}: Reasoning trigger visible`);
+  check(await reasoningTrigger.isVisible(), `${tag}: the steps line is visible`);
   check(await whyTrigger.isVisible(), `${tag}: Why this model? trigger visible`);
   await whyTrigger.click();
   await p.waitForTimeout(200);

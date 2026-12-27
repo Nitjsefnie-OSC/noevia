@@ -870,7 +870,7 @@ function JumpNav({ admin, defaults, onOpenGet }: { admin: boolean; defaults: boo
   };
   return (
     // In the Settings dialog the chips wrap onto a second row, so none is cut off at the edge; the full page (and a phone) scrolls one row.
-    <nav data-engine-jump="" aria-label={t('engine.jump.aria')} className={cn('sticky top-0 z-sticky -mx-2 -my-2 flex gap-1 bg-bg px-2 py-2', defaults ? 'flex-wrap' : 'overflow-x-auto')}>
+    <nav data-engine-jump="" aria-label={t('engine.jump.aria')} className={cn('run-stick sticky z-sticky -mx-2 -my-2 flex gap-1 bg-bg px-2 py-2', defaults ? 'flex-wrap' : 'overflow-x-auto')}>
       {items.map(([id, key]) => (
         <button key={id} type="button" data-jump={id} onClick={() => jump(id)} className="min-h-8 shrink-0 rounded-full bg-surface px-3 text-xs font-medium text-fg-muted transition-colors duration-instant hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring phone:min-h-touch">
           {t(key)}

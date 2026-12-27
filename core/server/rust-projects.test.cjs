@@ -88,7 +88,7 @@ test('#1071: every Rust-owned project route is refused here unconditionally, bef
   }
 });
 
-test('#1264/#1071: retired context switches only warn; free-chat store limits stay unchanged', () => {
+test('#1264/#1071: retired context switches only warn', () => {
   for (const key of ['NOEVIA_RUST_PROJECT_WRITES', 'NOEVIA_RUST_PROJECT_WRITES_CONFIRMED']) {
     for (const value of ['0', '1', '', 'true']) {
       const warnings = [];
@@ -97,7 +97,6 @@ test('#1264/#1071: retired context switches only warn; free-chat store limits st
       for (const method of ['GET', 'POST']) assert.ok(rp.ownedRoute(method, '/api/chats/synthetic/context'));
     }
   }
-  assert.equal(rp.FREE_LIST_CAP, require('./chat-lists.cjs').LIST_CAP);
 });
 
 test('#1071: a workspace store without the Rust project store refuses to be made (no local writer to fall back to)', () => {
@@ -312,7 +311,7 @@ const freeFile = (dir) => path.join(dir, 'free-chats.json');
 const readFree = (file) => JSON.parse(fs.readFileSync(file, 'utf8'));
 const meta = (id, updatedAt, extra = {}) => ({ id, title: id, updatedAt, preview: '', pinned: false, archived: false, ...extra });
 
-test('free chats, merged: additions from both sides, removals from either, a meta both changed is ours, newest first, capped', async () => {
+test('free chats, merged: additions from both sides, removals from either, a meta both changed is ours, newest first, never cut', async () => {
   const base = [meta('a', 5), meta('b', 4), meta('c', 3)];
   // Here: b removed, a retitled, n added. There: c removed, a and b retitled, r added.
   const ours = [meta('n', 9), meta('a', 5, { title: 'ours' }), meta('c', 3)];
@@ -321,7 +320,7 @@ test('free chats, merged: additions from both sides, removals from either, a met
   // Equal times keep the merged order (a stable sort); a non-number time counts as 0.
   assert.deepEqual(rp.mergeFreeChats([meta('x', 1), meta('y', 'soon')], [], [meta('z', 1), meta('w', null)]).map((c) => c.id), ['z', 'x', 'w', 'y']);
   const many = Array.from({ length: 1001 }, (_, i) => meta(`m${i}`, i));
-  assert.equal(rp.mergeFreeChats(many, [], [meta('t', 5000)]).length, rp.FREE_LIST_CAP);
+  assert.equal(rp.mergeFreeChats(many, [], [meta('t', 5000)]).length, 1002, '#4710: none leaves');
   assert.equal(rp.mergeFreeChats(many, [], [meta('t', 5000)])[0].id, 't');
 });
 

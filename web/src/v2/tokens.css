@@ -36,6 +36,8 @@
   --bg: #000000;
   --surface: #0a0a0a;
   --elevated: #141414;
+  --black-surface: #0a0a0a;
+  --black-elevated: #141414;
   --hover: color-mix(in oklab, var(--text) 7%, transparent);
   --selected: color-mix(in oklab, var(--text) 11%, transparent);
   --border: #1f1f1e;
@@ -52,6 +54,8 @@
   --ambient-pct: 16%;
   --ambient: color-mix(in oklab, var(--accent) var(--ambient-pct), transparent);
   --accent-soft: color-mix(in oklab, var(--accent) 16%, transparent);
+  /* Where the newest words of a reply start (fresh ink): the accent, light enough to be read as text and not as an error. */
+  --ink-fresh: color-mix(in oklab, var(--accent) 50%, var(--text));
   --warn-soft: color-mix(in oklab, var(--warning) 11%, var(--surface));
   /* Shapes are told apart by TONE, never by an outline (2026-11-30, owner): --surface and --elevated are solid steps up from --bg,
      --field is a translucent wash (inputs, chips, tonal buttons) that lifts off whatever it sits on. Only floating layers get a shadow. */
@@ -76,13 +80,11 @@
   --control-sm: 32px;
   --control-h: 36px;
   --tap: 44px;
-  /* Glass: what is behind shows through .nv-glass at (100% - strength). A phone lets more through. The strengths are the most that keeps every text role
-     at AA over a white page (dark) or a black one (light), on every preset: tests/client/v2-glass.test.cjs. */
+  /* Glass: what is behind shows through .nv-glass at (100% - strength), dimmed or brightened first (--see-tame). Every text role stays at AA over a white page (dark)
+     or a black one (light), on every preset: tests/client/v2-glass.test.cjs. */
   --glass-base: color-mix(in oklab, var(--bg) 25%, color-mix(in oklab, #000000 71%, var(--text)));
-  --glass-strength: 64%;
-  --glass-blur: 80px;
-  --glass-edge: #ffffff24;
-  --glass-rim: #ffffff47;
+  --glass-strength: 48%;
+  --glass-blur: 26px;
   /* Solid steps on the glass: a card, a field, the chosen row. Black needs bigger steps than paper to read as the same step. */
   --glass-card: color-mix(in oklab, var(--glass-base) 88%, var(--text));
   --glass-field: color-mix(in oklab, var(--glass-base) 85%, var(--text));
@@ -157,12 +159,11 @@
   --warning: #8a5a00;
   --danger: #b3261e;
   --overlay: #0000004d;
+  --ink-fresh: color-mix(in oklab, var(--accent) 75%, var(--text));
   --ambient-pct: 9%;
   --ambient: color-mix(in oklab, var(--accent) var(--ambient-pct), transparent);
   --glass-base: var(--bg);
-  --glass-strength: 74%;
-  --glass-edge: #ffffffb0;
-  --glass-rim: #ffffff;
+  --glass-strength: 60%;
   --glass-scrim: #00000029;
   --glass-card: color-mix(in oklab, var(--glass-base) 30%, #ffffff);
   --glass-field: color-mix(in oklab, var(--glass-base) 92%, var(--text));
@@ -179,365 +180,456 @@
   --seg-dev-6: #723c7e;
 }
 
-/* Clearer glass on a phone, where the sheet covers most of what is behind it (owner, 2026-12-21). */
-@media (max-width: 767px) {
-  :root, [data-theme="dark"] { --glass-strength: 62%; --glass-blur: 64px; }
-  [data-theme="light"] { --glass-strength: 70%; --glass-blur: 64px; }
+/* The ten themes, drawn on 2026-12-24. Each colours six things, also on true black: cards, lines, the person's own message (--bubble), the quiet greys, the accent and the
+   light at Send. Approvals, warnings and Stop take nothing from here. Burgundy is the default and the absence of a data-preset; a person's own colours (data-custom) start
+   from the two blocks above and have no --bubble. How far apart any two are, the distance to the approval's amber, and every contrast: tests/client/v2-themes.test.cjs. */
+[data-theme="dark"]:not([data-preset]):not([data-custom]), [data-theme="dark"][data-preset="burgundy"] {
+  --bg: #2a1317;
+  --surface: #3b1920;
+  --elevated: #462028;
+  --black-surface: #290c13;
+  --black-elevated: #34131a;
+  --border: #5d2b36;
+  --border-strong: #956e75;
+  --bubble: #68132d;
+  --text: #f7f2f3;
+  --text-muted: #cbb8bb;
+  --text-subtle: #b19d9f;
+  --accent: #df7b90;
+  --accent-fg: #15090b;
+  --field: color-mix(in oklab, #fec2cc 7%, transparent);
+  --field-hover: color-mix(in oklab, #fec2cc 11%, transparent);
+  --hover: color-mix(in oklab, #fec2cc 7%, transparent);
+  --selected: color-mix(in oklab, #fec2cc 11%, transparent);
+  --glass-base: #250e13;
+  --glass-card: color-mix(in oklab, var(--glass-base) 88%, #fec2cc);
+  --glass-field: color-mix(in oklab, var(--glass-base) 85%, #fec2cc);
+  --glass-chosen: color-mix(in oklab, var(--glass-base) 82%, #fec2cc);
 }
-
-/* Curated presets. "burgundy" (the default) is the two blocks above. Contrast floors for every block
-   are checked in tests/client/ui-v2-shell.test.cjs. */
+[data-theme="light"]:not([data-preset]):not([data-custom]), [data-theme="light"][data-preset="burgundy"] {
+  --bg: #fff8f9;
+  --surface: #fbdbe0;
+  --elevated: #ffffff;
+  --border: #e1aeb6;
+  --border-strong: #9b747a;
+  --bubble: #efa7b1;
+  --text: #261c1e;
+  --text-muted: #5b4b4d;
+  --text-subtle: #69575a;
+  --accent: #881f38;
+  --accent-fg: #ffffff;
+  --field: color-mix(in oklab, #56212d 5%, transparent);
+  --field-hover: color-mix(in oklab, #56212d 8%, transparent);
+  --hover: color-mix(in oklab, #56212d 5%, transparent);
+  --selected: color-mix(in oklab, #56212d 8%, transparent);
+  --warn-soft: color-mix(in oklab, var(--warning) 9%, #ffffff);
+}
 [data-theme="dark"][data-preset="cobalt"] {
-  --bg: #0e1320;
-  --surface: #131a2b;
-  --elevated: #1a2236;
-  --border: #263049;
-  --border-strong: #5f6c8c;
-  --text: #eef1f8;
-  --text-muted: #b9c1d6;
-  --text-subtle: #8d97b0;
-  --accent: #7aa2ff;
-  --accent-fg: #0e1320;
+  --bg: #101b2f;
+  --surface: #162443;
+  --elevated: #1d2c4e;
+  --black-surface: #0c1833;
+  --black-elevated: #13203d;
+  --border: #2a4378;
+  --border-strong: #6b7b99;
+  --bubble: #183ea0;
+  --text: #f1f3f8;
+  --text-muted: #b4bed2;
+  --text-subtle: #98a3b8;
+  --accent: #7ba5fe;
+  --accent-fg: #070d1a;
+  --field: color-mix(in oklab, #bfd5fe 7%, transparent);
+  --field-hover: color-mix(in oklab, #bfd5fe 11%, transparent);
+  --hover: color-mix(in oklab, #bfd5fe 7%, transparent);
+  --selected: color-mix(in oklab, #bfd5fe 11%, transparent);
+  --glass-base: #0c152a;
+  --glass-card: color-mix(in oklab, var(--glass-base) 88%, #bfd5fe);
+  --glass-field: color-mix(in oklab, var(--glass-base) 85%, #bfd5fe);
+  --glass-chosen: color-mix(in oklab, var(--glass-base) 82%, #bfd5fe);
 }
 [data-theme="light"][data-preset="cobalt"] {
-  --bg: #f6f8fc;
-  --surface: #edf1f8;
+  --bg: #f8faff;
+  --surface: #dde8fe;
   --elevated: #ffffff;
-  --border: #dbe2ee;
-  --border-strong: #7d88a1;
-  --text: #141a2a;
-  --text-muted: #48526a;
-  --text-subtle: #5c6680;
-  --accent: #2f5bd3;
+  --border: #a8c1f2;
+  --border-strong: #71809f;
+  --bubble: #9dbdfe;
+  --text: #1c1f27;
+  --text-muted: #4a505c;
+  --text-subtle: #585f6d;
+  --accent: #2150c9;
   --accent-fg: #ffffff;
+  --field: color-mix(in oklab, #1f335e 5%, transparent);
+  --field-hover: color-mix(in oklab, #1f335e 8%, transparent);
+  --hover: color-mix(in oklab, #1f335e 5%, transparent);
+  --selected: color-mix(in oklab, #1f335e 8%, transparent);
+  --warn-soft: color-mix(in oklab, var(--warning) 9%, #ffffff);
 }
 [data-theme="dark"][data-preset="terracotta"] {
-  --bg: #1a1714;
-  --surface: #211d19;
-  --elevated: #29241f;
-  --border: #36302a;
-  --border-strong: #70675d;
-  --text: #f3eee7;
-  --text-muted: #c9bfb2;
-  --text-subtle: #998f83;
-  --accent: #e08a63;
-  --accent-fg: #1a1714;
+  --bg: #29150e;
+  --surface: #3a1e12;
+  --elevated: #442619;
+  --black-surface: #31180e;
+  --black-elevated: #3b2015;
+  --border: #6c402f;
+  --border-strong: #957163;
+  --bubble: #943f19;
+  --text: #f7f2f0;
+  --text-muted: #cdb9b1;
+  --text-subtle: #b39d95;
+  --accent: #eb8b61;
+  --accent-fg: #170905;
+  --field: color-mix(in oklab, #fdc6b1 7%, transparent);
+  --field-hover: color-mix(in oklab, #fdc6b1 11%, transparent);
+  --hover: color-mix(in oklab, #fdc6b1 7%, transparent);
+  --selected: color-mix(in oklab, #fdc6b1 11%, transparent);
+  --glass-base: #231009;
+  --glass-card: color-mix(in oklab, var(--glass-base) 88%, #fdc6b1);
+  --glass-field: color-mix(in oklab, var(--glass-base) 85%, #fdc6b1);
+  --glass-chosen: color-mix(in oklab, var(--glass-base) 82%, #fdc6b1);
 }
 [data-theme="light"][data-preset="terracotta"] {
-  --bg: #faf6f0;
-  --surface: #f2ece3;
-  --elevated: #fffdf9;
-  --border: #e5dccf;
-  --border-strong: #8c8273;
-  --text: #2a211b;
-  --text-muted: #5c5045;
-  --text-subtle: #6e6357;
-  --accent: #a84b28;
+  --bg: #fff9f6;
+  --surface: #ffe1d0;
+  --elevated: #ffffff;
+  --border: #eab89c;
+  --border-strong: #997865;
+  --bubble: #f8a87e;
+  --text: #261d1a;
+  --text-muted: #5b4c46;
+  --text-subtle: #6b5a54;
+  --accent: #a0421d;
   --accent-fg: #ffffff;
+  --field: color-mix(in oklab, #552706 5%, transparent);
+  --field-hover: color-mix(in oklab, #552706 8%, transparent);
+  --hover: color-mix(in oklab, #552706 5%, transparent);
+  --selected: color-mix(in oklab, #552706 8%, transparent);
+  --warn-soft: color-mix(in oklab, var(--warning) 9%, #ffffff);
 }
 [data-theme="dark"][data-preset="pine"] {
-  --bg: #101814;
-  --surface: #15201a;
-  --elevated: #1b2821;
-  --border: #26362d;
-  --border-strong: #5b7064;
-  --text: #ecf3ee;
-  --text-muted: #b6c6bb;
-  --text-subtle: #879a8d;
-  --accent: #6fc29a;
-  --accent-fg: #101814;
+  --bg: #0f1f18;
+  --surface: #132c21;
+  --elevated: #1b3529;
+  --black-surface: #081e15;
+  --black-elevated: #10271d;
+  --border: #1c4d38;
+  --border-strong: #5f8472;
+  --bubble: #035137;
+  --text: #f0f5f2;
+  --text-muted: #aec4b9;
+  --text-subtle: #93ab9f;
+  --accent: #60c599;
+  --accent-fg: #02110a;
+  --field: color-mix(in oklab, #abe3c7 7%, transparent);
+  --field-hover: color-mix(in oklab, #abe3c7 11%, transparent);
+  --hover: color-mix(in oklab, #abe3c7 7%, transparent);
+  --selected: color-mix(in oklab, #abe3c7 11%, transparent);
+  --glass-base: #091a13;
+  --glass-card: color-mix(in oklab, var(--glass-base) 88%, #abe3c7);
+  --glass-field: color-mix(in oklab, var(--glass-base) 85%, #abe3c7);
+  --glass-chosen: color-mix(in oklab, var(--glass-base) 82%, #abe3c7);
 }
 [data-theme="light"][data-preset="pine"] {
-  --bg: #f5f8f4;
-  --surface: #ecf1ea;
+  --bg: #f6fcf9;
+  --surface: #cbefdc;
   --elevated: #ffffff;
-  --border: #d9e2d6;
-  --border-strong: #78877a;
-  --text: #18231c;
-  --text-muted: #47554a;
-  --text-subtle: #5a685d;
-  --accent: #2d7a52;
+  --border: #9bcab3;
+  --border-strong: #658a78;
+  --bubble: #8dd3b1;
+  --text: #19221d;
+  --text-muted: #45544c;
+  --text-subtle: #516259;
+  --accent: #136b4b;
   --accent-fg: #ffffff;
+  --field: color-mix(in oklab, #01402b 5%, transparent);
+  --field-hover: color-mix(in oklab, #01402b 8%, transparent);
+  --hover: color-mix(in oklab, #01402b 5%, transparent);
+  --selected: color-mix(in oklab, #01402b 8%, transparent);
+  --warn-soft: color-mix(in oklab, var(--warning) 9%, #ffffff);
 }
 [data-theme="dark"][data-preset="slate"] {
-  --bg: #161a1f;
-  --surface: #1c2128;
-  --elevated: #232931;
-  --border: #2f363f;
-  --border-strong: #656e79;
-  --text: #eceff3;
-  --text-muted: #bcc3cc;
-  --text-subtle: #8e96a0;
-  --accent: #88c0d0;
-  --accent-fg: #161a1f;
+  --bg: #101b1f;
+  --surface: #16282e;
+  --elevated: #1e3138;
+  --black-surface: #16282e;
+  --black-elevated: #1e3138;
+  --border: #3c5b65;
+  --border-strong: #58828f;
+  --bubble: #345a67;
+  --text: #eff4f6;
+  --text-muted: #acc2ca;
+  --text-subtle: #8fa6ae;
+  --accent: #93c7da;
+  --accent-fg: #011015;
+  --field: color-mix(in oklab, #a0e0f4 7%, transparent);
+  --field-hover: color-mix(in oklab, #a0e0f4 11%, transparent);
+  --hover: color-mix(in oklab, #a0e0f4 7%, transparent);
+  --selected: color-mix(in oklab, #a0e0f4 11%, transparent);
+  --glass-base: #0b181d;
+  --glass-card: color-mix(in oklab, var(--glass-base) 88%, #a0e0f4);
+  --glass-field: color-mix(in oklab, var(--glass-base) 85%, #a0e0f4);
+  --glass-chosen: color-mix(in oklab, var(--glass-base) 82%, #a0e0f4);
 }
 [data-theme="light"][data-preset="slate"] {
-  --bg: #f4f6f8;
-  --surface: #eaeef2;
+  --bg: #f5fbfd;
+  --surface: #d7e6ec;
   --elevated: #ffffff;
-  --border: #d8dee5;
-  --border-strong: #7a8490;
-  --text: #1c232b;
-  --text-muted: #4a5560;
-  --text-subtle: #5c6773;
-  --accent: #3b6e8f;
+  --border: #aac3cc;
+  --border-strong: #5f8796;
+  --bubble: #b3d0db;
+  --text: #182124;
+  --text-muted: #435359;
+  --text-subtle: #4d5f65;
+  --accent: #256377;
   --accent-fg: #ffffff;
+  --field: color-mix(in oklab, #013c4b 5%, transparent);
+  --field-hover: color-mix(in oklab, #013c4b 8%, transparent);
+  --hover: color-mix(in oklab, #013c4b 5%, transparent);
+  --selected: color-mix(in oklab, #013c4b 8%, transparent);
+  --warn-soft: color-mix(in oklab, var(--warning) 9%, #ffffff);
 }
 [data-theme="dark"][data-preset="violet"] {
-  --bg: #121016;
-  --surface: #18151d;
-  --elevated: #1f1b26;
-  --border: #2c2734;
-  --border-strong: #685f74;
-  --text: #f0edf5;
-  --text-muted: #c4bcd0;
-  --text-subtle: #958ca3;
-  --accent: #b493f5;
-  --accent-fg: #121016;
+  --bg: #1e152e;
+  --surface: #2a1d43;
+  --elevated: #32254d;
+  --black-surface: #1c1031;
+  --black-elevated: #24183b;
+  --border: #4d347a;
+  --border-strong: #7d7495;
+  --bubble: #59239f;
+  --text: #f4f2f8;
+  --text-muted: #bfbad0;
+  --text-subtle: #a49eb6;
+  --accent: #b596fb;
+  --accent-fg: #0f0a18;
+  --field: color-mix(in oklab, #d9cbfd 7%, transparent);
+  --field-hover: color-mix(in oklab, #d9cbfd 11%, transparent);
+  --hover: color-mix(in oklab, #d9cbfd 7%, transparent);
+  --selected: color-mix(in oklab, #d9cbfd 11%, transparent);
+  --glass-base: #19102a;
+  --glass-card: color-mix(in oklab, var(--glass-base) 88%, #d9cbfd);
+  --glass-field: color-mix(in oklab, var(--glass-base) 85%, #d9cbfd);
+  --glass-chosen: color-mix(in oklab, var(--glass-base) 82%, #d9cbfd);
 }
 [data-theme="light"][data-preset="violet"] {
-  --bg: #f8f6fb;
-  --surface: #f0edf6;
+  --bg: #faf9fe;
+  --surface: #eee9fe;
   --elevated: #ffffff;
-  --border: #e0dbea;
-  --border-strong: #847c93;
-  --text: #1e1828;
-  --text-muted: #514862;
-  --text-subtle: #645b75;
-  --accent: #6a3fc4;
+  --border: #ccbef0;
+  --border-strong: #837a9b;
+  --bubble: #d3c3ff;
+  --text: #201e26;
+  --text-muted: #514d5b;
+  --text-subtle: #625f6e;
+  --accent: #6b32ba;
   --accent-fg: #ffffff;
+  --field: color-mix(in oklab, #3b2b59 5%, transparent);
+  --field-hover: color-mix(in oklab, #3b2b59 8%, transparent);
+  --hover: color-mix(in oklab, #3b2b59 5%, transparent);
+  --selected: color-mix(in oklab, #3b2b59 8%, transparent);
+  --warn-soft: color-mix(in oklab, var(--warning) 9%, #ffffff);
 }
 [data-theme="dark"][data-preset="espresso"] {
-  --bg: #17120e;
-  --surface: #1e1813;
-  --elevated: #261f19;
-  --border: #342a22;
-  --border-strong: #6e6053;
-  --text: #f4ede4;
-  --text-muted: #cbbfb0;
-  --text-subtle: #9c8f80;
-  --accent: #e6a94e;
-  --accent-fg: #17120e;
+  --bg: #1f1a13;
+  --surface: #2c2319;
+  --elevated: #352c20;
+  --black-surface: #1d160d;
+  --black-elevated: #261e14;
+  --border: #473726;
+  --border-strong: #8e755a;
+  --bubble: #4b3417;
+  --text: #f6f3ef;
+  --text-muted: #cbbba9;
+  --text-subtle: #b1a08e;
+  --accent: #decab0;
+  --accent-fg: #150b01;
+  --field: color-mix(in oklab, #f4cca3 7%, transparent);
+  --field-hover: color-mix(in oklab, #f4cca3 11%, transparent);
+  --hover: color-mix(in oklab, #f4cca3 7%, transparent);
+  --selected: color-mix(in oklab, #f4cca3 11%, transparent);
+  --glass-base: #1b150e;
+  --glass-card: color-mix(in oklab, var(--glass-base) 88%, #f4cca3);
+  --glass-field: color-mix(in oklab, var(--glass-base) 85%, #f4cca3);
+  --glass-chosen: color-mix(in oklab, var(--glass-base) 82%, #f4cca3);
 }
 [data-theme="light"][data-preset="espresso"] {
-  --bg: #faf6ef;
-  --surface: #f3ece1;
-  --elevated: #fffcf6;
-  --border: #e6dccb;
-  --border-strong: #8b7f6d;
-  --text: #2a1f14;
-  --text-muted: #5c4e3e;
-  --text-subtle: #6e604f;
-  --accent: #8f5a12;
+  --bg: #fef9f4;
+  --surface: #ece1d3;
+  --elevated: #ffffff;
+  --border: #c9b7a3;
+  --border-strong: #947b60;
+  --bubble: #d8c4ac;
+  --text: #241e18;
+  --text-muted: #584e43;
+  --text-subtle: #655a4e;
+  --accent: #654529;
   --accent-fg: #ffffff;
+  --field: color-mix(in oklab, #4c2e00 5%, transparent);
+  --field-hover: color-mix(in oklab, #4c2e00 8%, transparent);
+  --hover: color-mix(in oklab, #4c2e00 5%, transparent);
+  --selected: color-mix(in oklab, #4c2e00 8%, transparent);
+  --warn-soft: color-mix(in oklab, var(--warning) 9%, #ffffff);
 }
 [data-theme="dark"][data-preset="rose"] {
-  --bg: #1a1517;
-  --surface: #211a1d;
-  --elevated: #292125;
-  --border: #372d32;
-  --border-strong: #706269;
-  --text: #f6eef1;
-  --text-muted: #cdbfc5;
-  --text-subtle: #9e8f96;
-  --accent: #f0a3bc;
-  --accent-fg: #1a1517;
+  --bg: #201318;
+  --surface: #301c24;
+  --elevated: #39242d;
+  --black-surface: #301c24;
+  --black-elevated: #39242d;
+  --border: #794a5f;
+  --border-strong: #926e7d;
+  --bubble: #994a70;
+  --text: #f7f2f4;
+  --text-muted: #ceb6c0;
+  --text-subtle: #b197a1;
+  --accent: #f7b9d3;
+  --accent-fg: #17080f;
+  --field: color-mix(in oklab, #fac2d9 7%, transparent);
+  --field-hover: color-mix(in oklab, #fac2d9 11%, transparent);
+  --hover: color-mix(in oklab, #fac2d9 7%, transparent);
+  --selected: color-mix(in oklab, #fac2d9 11%, transparent);
+  --glass-base: #201117;
+  --glass-card: color-mix(in oklab, var(--glass-base) 88%, #fac2d9);
+  --glass-field: color-mix(in oklab, var(--glass-base) 85%, #fac2d9);
+  --glass-chosen: color-mix(in oklab, var(--glass-base) 82%, #fac2d9);
 }
 [data-theme="light"][data-preset="rose"] {
-  --bg: #fbf6f7;
-  --surface: #f5ecef;
+  --bg: #fef8fa;
+  --surface: #ffeef5;
   --elevated: #ffffff;
-  --border: #ebdde2;
-  --border-strong: #8f7e85;
-  --text: #2a1c21;
-  --text-muted: #5e4a52;
-  --text-subtle: #705c64;
-  --accent: #b03a65;
+  --border: #f5c9dd;
+  --border-strong: #987485;
+  --bubble: #ffcee4;
+  --text: #251c20;
+  --text-muted: #5a4b51;
+  --text-subtle: #6f5e65;
+  --accent: #ae3876;
   --accent-fg: #ffffff;
+  --field: color-mix(in oklab, #52223c 5%, transparent);
+  --field-hover: color-mix(in oklab, #52223c 8%, transparent);
+  --hover: color-mix(in oklab, #52223c 5%, transparent);
+  --selected: color-mix(in oklab, #52223c 8%, transparent);
+  --warn-soft: color-mix(in oklab, var(--warning) 9%, #ffffff);
 }
 [data-theme="dark"][data-preset="graphite"] {
-  --bg: #111111;
-  --surface: #181818;
-  --elevated: #202020;
-  --border: #2c2c2c;
-  --border-strong: #676767;
-  --text: #f2f2f2;
-  --text-muted: #c2c2c2;
-  --text-subtle: #919191;
-  --accent: #e6e6e6;
-  --accent-fg: #111111;
+  --bg: #191919;
+  --surface: #252525;
+  --elevated: #2e2e2e;
+  --black-surface: #252525;
+  --black-elevated: #2e2e2e;
+  --border: #525252;
+  --border-strong: #7a7a7a;
+  --bubble: #505050;
+  --text: #f3f3f3;
+  --text-muted: #bebebe;
+  --text-subtle: #a1a1a1;
+  --accent: #eeeeee;
+  --accent-fg: #0d0d0d;
+  --field: color-mix(in oklab, #d4d4d4 7%, transparent);
+  --field-hover: color-mix(in oklab, #d4d4d4 11%, transparent);
+  --hover: color-mix(in oklab, #d4d4d4 7%, transparent);
+  --selected: color-mix(in oklab, #d4d4d4 11%, transparent);
+  --glass-base: #161616;
+  --glass-card: color-mix(in oklab, var(--glass-base) 88%, #d4d4d4);
+  --glass-field: color-mix(in oklab, var(--glass-base) 85%, #d4d4d4);
+  --glass-chosen: color-mix(in oklab, var(--glass-base) 82%, #d4d4d4);
 }
 [data-theme="light"][data-preset="graphite"] {
   --bg: #fafafa;
-  --surface: #f1f1f1;
+  --surface: #e1e1e1;
   --elevated: #ffffff;
-  --border: #e0e0e0;
-  --border-strong: #838383;
-  --text: #161616;
-  --text-muted: #4d4d4d;
-  --text-subtle: #606060;
-  --accent: #262626;
+  --border: #b7b7b7;
+  --border-strong: #808080;
+  --bubble: #cacaca;
+  --text: #1f1f1f;
+  --text-muted: #505050;
+  --text-subtle: #5b5b5b;
+  --accent: #1f1f1f;
   --accent-fg: #ffffff;
+  --field: color-mix(in oklab, #353535 5%, transparent);
+  --field-hover: color-mix(in oklab, #353535 8%, transparent);
+  --hover: color-mix(in oklab, #353535 5%, transparent);
+  --selected: color-mix(in oklab, #353535 8%, transparent);
+  --warn-soft: color-mix(in oklab, var(--warning) 9%, #ffffff);
 }
 [data-theme="dark"][data-preset="matcha"] {
-  --bg: #141712;
-  --surface: #1a1e17;
-  --elevated: #21261d;
-  --border: #2d3328;
-  --border-strong: #64715b;
-  --text: #eef1e8;
-  --text-muted: #c0c7b5;
-  --text-subtle: #909986;
-  --accent: #a9c97a;
-  --accent-fg: #141712;
+  --bg: #191d0c;
+  --surface: #222a0e;
+  --elevated: #2a3215;
+  --black-surface: #1d240b;
+  --black-elevated: #252c12;
+  --border: #4a5530;
+  --border-strong: #757f5e;
+  --bubble: #58682d;
+  --text: #f2f4ef;
+  --text-muted: #c0c8b0;
+  --text-subtle: #a0a88f;
+  --accent: #c5dc8e;
+  --accent-fg: #0b0f02;
+  --field: color-mix(in oklab, #ccdca9 7%, transparent);
+  --field-hover: color-mix(in oklab, #ccdca9 11%, transparent);
+  --hover: color-mix(in oklab, #ccdca9 7%, transparent);
+  --selected: color-mix(in oklab, #ccdca9 11%, transparent);
+  --glass-base: #131806;
+  --glass-card: color-mix(in oklab, var(--glass-base) 88%, #ccdca9);
+  --glass-field: color-mix(in oklab, var(--glass-base) 85%, #ccdca9);
+  --glass-chosen: color-mix(in oklab, var(--glass-base) 82%, #ccdca9);
 }
 [data-theme="light"][data-preset="matcha"] {
-  --bg: #f7f6ee;
-  --surface: #efeee2;
-  --elevated: #fffef8;
-  --border: #dfddcc;
-  --border-strong: #82826d;
-  --text: #22251b;
-  --text-muted: #50543f;
-  --text-subtle: #63674f;
-  --accent: #55732a;
+  --bg: #f9fbf3;
+  --surface: #ebf5d6;
+  --elevated: #ffffff;
+  --border: #c3d2a0;
+  --border-strong: #7b8564;
+  --bubble: #d0e5a2;
+  --text: #1e2019;
+  --text-muted: #4e5245;
+  --text-subtle: #616657;
+  --accent: #57691a;
   --accent-fg: #ffffff;
+  --field: color-mix(in oklab, #2f3b00 5%, transparent);
+  --field-hover: color-mix(in oklab, #2f3b00 8%, transparent);
+  --hover: color-mix(in oklab, #2f3b00 5%, transparent);
+  --selected: color-mix(in oklab, #2f3b00 8%, transparent);
+  --warn-soft: color-mix(in oklab, var(--warning) 9%, #ffffff);
 }
 
-/* Tone ladder for every curated preset (and the default), derived from the preset's own canvas and text so each of the ten reads the
-   same: a card is a clear but soft step above the page, a floating layer one step more. Theme Studio keeps its own picked surface. */
-[data-theme="dark"]:not([data-custom]) {
-  --surface: color-mix(in oklab, var(--bg) 95%, var(--text));
-  --elevated: color-mix(in oklab, var(--bg) 91%, var(--text));
-}
-[data-theme="light"]:not([data-custom]) {
-  --surface: color-mix(in oklab, var(--bg) 95%, var(--text));
-}
+/* The light behind Send, in the theme's colour. A person's own colours have none. */
+:root { --send-glow: color-mix(in oklab, var(--send-light, transparent) var(--send-glow-pct), transparent); --send-glow-pct: 27%; }
+:root[data-theme="light"] { --send-glow-pct: 17%; }
+:root:not([data-preset]):not([data-custom]), [data-preset="burgundy"] { --send-light: #d4284f; }
+[data-preset="cobalt"] { --send-light: #326af3; }
+[data-preset="terracotta"] { --send-light: #e65018; }
+[data-preset="pine"] { --send-light: #09a976; }
+[data-preset="slate"] { --send-light: #64b1cb; }
+[data-preset="violet"] { --send-light: #8747e5; }
+[data-preset="espresso"] { --send-light: #cda273; }
+[data-preset="rose"] { --send-light: #f08dba; }
+[data-preset="graphite"] { --send-light: #dedede; }
+[data-preset="matcha"] { --send-light: #b0ca6c; }
+:root[data-theme="dark"][data-preset="graphite"] { --send-glow-pct: 19%; } /* a white light is brighter: the model's name beside it stays readable */
 
-/* True black (Settings > Appearance, dark only): the canvas is #000 for every preset and for Theme Studio colours; only the background role
-   changes. Surfaces step up from black in the preset's own text tint (the oklab mix is perceptual, so 20% and 26% land near sRGB 20 and 34, about 8% and
-   13% lighter than black), still told apart by tone and never by an outline. */
-:root[data-theme="dark"][data-oled] {
-  --bg: #000000;
+/* True black (Settings > Appearance, dark only): the page, the bars and the menus are #000 for every theme and for Theme Studio colours. A theme keeps cards in its own
+   tint on it (--black-surface); for a person's own
+   colours the cards step up from black in their text tint (the oklab mix is perceptual, so 20% and 26% land near sRGB 20 and 34). */
+:root[data-theme="dark"][data-oled] { --bg: #000000; --surface: var(--black-surface); --elevated: var(--black-elevated); --menu: #000000; --menu-slim: #000000; }
+[data-theme="dark"][data-preset][data-black] { --bg: #000000; --surface: var(--black-surface); --elevated: var(--black-elevated); } /* a theme's little picture in Settings */
+:root[data-theme="dark"][data-oled][data-custom] {
   --surface: color-mix(in oklab, #000000 80%, var(--text));
   --elevated: color-mix(in oklab, #000000 74%, var(--text));
   --border: color-mix(in oklab, #000000 78%, var(--text));
 }
 
-/* Richer colors (Settings > Themes, off until switched on): Cobalt, Pine and Terracotta with a page, cards, rows and lines of their own tint, over the preset of the same
-   name, which stays as it was. data-rich carries the theme's name. True black keeps the page #000000. Approvals, warnings and Stop take nothing from here.
-   Contrast on every surface and on the brightest point of the glow: tests/client/v2-theme-rich.test.cjs. */
-[data-theme="dark"][data-preset][data-rich="cobalt"] {
-  --glass-card: color-mix(in oklab, var(--glass-base) 88%, #b9ccff);
-  --glass-field: color-mix(in oklab, var(--glass-base) 85%, #b9ccff);
-  --glass-chosen: color-mix(in oklab, var(--glass-base) 82%, #b9ccff);
-  --field: color-mix(in oklab, #b9ccff 7%, transparent);
-  --field-hover: color-mix(in oklab, #b9ccff 11%, transparent);
-  --hover: color-mix(in oklab, #b9ccff 7%, transparent);
-  --selected: color-mix(in oklab, #b9ccff 11%, transparent);
-  --bg: #0a0f1a;
-  --surface: #101725;
-  --elevated: #141c2e;
-  --border: #26344f;
-  --border-strong: #5f6f94;
-  --text: #f5f5f5;
-  --text-muted: #bdbdbd;
-  --text-subtle: #a8a8a8;
-  --glass-base: #111827;
-  --send-glow: color-mix(in oklab, #578aff 12%, transparent);
-}
-[data-theme="light"][data-preset][data-rich="cobalt"] {
-  --field: color-mix(in oklab, #1b2c66 5.5%, transparent);
-  --field-hover: color-mix(in oklab, #1b2c66 9%, transparent);
-  --hover: color-mix(in oklab, #1b2c66 5%, transparent);
-  --selected: color-mix(in oklab, #1b2c66 8%, transparent);
-  --warn-soft: color-mix(in oklab, var(--warning) 9%, #ffffff);
-  --bg: #f4f7ff;
-  --surface: #e6edfc;
-  --elevated: #fbfcff;
-  --border: #cfdbf4;
-  --border-strong: #7484a8;
-  --text: #222222;
-  --text-muted: #555555;
-  --text-subtle: #5c5c5c;
-  --send-glow: color-mix(in oklab, #578aff 12%, transparent);
-}
-[data-theme="dark"][data-preset][data-rich="pine"] {
-  --glass-card: color-mix(in oklab, var(--glass-base) 88%, #b4e6cc);
-  --glass-field: color-mix(in oklab, var(--glass-base) 85%, #b4e6cc);
-  --glass-chosen: color-mix(in oklab, var(--glass-base) 82%, #b4e6cc);
-  --field: color-mix(in oklab, #b4e6cc 7%, transparent);
-  --field-hover: color-mix(in oklab, #b4e6cc 11%, transparent);
-  --hover: color-mix(in oklab, #b4e6cc 7%, transparent);
-  --selected: color-mix(in oklab, #b4e6cc 11%, transparent);
-  --bg: #0a120e;
-  --surface: #101c17;
-  --elevated: #14221b;
-  --border: #274034;
-  --border-strong: #57715f;
-  --text: #f5f5f5;
-  --text-muted: #bdbdbd;
-  --text-subtle: #a8a8a8;
-  --glass-base: #101914;
-  --send-glow: color-mix(in oklab, #54c794 8%, transparent);
-}
-[data-theme="light"][data-preset][data-rich="pine"] {
-  --field: color-mix(in oklab, #12402a 5.5%, transparent);
-  --field-hover: color-mix(in oklab, #12402a 9%, transparent);
-  --hover: color-mix(in oklab, #12402a 5%, transparent);
-  --selected: color-mix(in oklab, #12402a 8%, transparent);
-  --warn-soft: color-mix(in oklab, var(--warning) 9%, #ffffff);
-  --bg: #f4f8f2;
-  --surface: #e4eee6;
-  --elevated: #fbfdfa;
-  --border: #cbdccf;
-  --border-strong: #6f8777;
-  --text: #222222;
-  --text-muted: #555555;
-  --text-subtle: #5c5c5c;
-  --accent: #28704b;
-  --send-glow: color-mix(in oklab, #54c794 8%, transparent);
-}
-[data-theme="dark"][data-preset][data-rich="terracotta"] {
-  --glass-card: color-mix(in oklab, var(--glass-base) 88%, #ffd0b8);
-  --glass-field: color-mix(in oklab, var(--glass-base) 85%, #ffd0b8);
-  --glass-chosen: color-mix(in oklab, var(--glass-base) 82%, #ffd0b8);
-  --field: color-mix(in oklab, #ffd0b8 7%, transparent);
-  --field-hover: color-mix(in oklab, #ffd0b8 11%, transparent);
-  --hover: color-mix(in oklab, #ffd0b8 7%, transparent);
-  --selected: color-mix(in oklab, #ffd0b8 11%, transparent);
-  --bg: #170f0c;
-  --surface: #211713;
-  --elevated: #291c17;
-  --border: #48342a;
-  --border-strong: #806757;
-  --text: #f5f5f5;
-  --text-muted: #bdbdbd;
-  --text-subtle: #a8a8a8;
-  --glass-base: #1f1713;
-}
-[data-theme="light"][data-preset][data-rich="terracotta"] {
-  --field: color-mix(in oklab, #5a2712 5.5%, transparent);
-  --field-hover: color-mix(in oklab, #5a2712 9%, transparent);
-  --hover: color-mix(in oklab, #5a2712 5%, transparent);
-  --selected: color-mix(in oklab, #5a2712 8%, transparent);
-  --warn-soft: color-mix(in oklab, var(--warning) 9%, #ffffff);
-  --bg: #fff7ef;
-  --surface: #f4e6da;
-  --elevated: #fffcf8;
-  --border: #e6d2c1;
-  --border-strong: #93796a;
-  --text: #222222;
-  --text-muted: #555555;
-  --text-subtle: #5c5c5c;
-}
-:root[data-theme="dark"][data-oled][data-rich] { --bg: #000000; }
+:root[data-theme="dark"][data-oled][data-custom][data-own-cards] { --elevated: color-mix(in oklab, var(--surface) 90%, var(--text)); }
+
 /* An amber notice on a tinted card would lose contrast, so its ground is its own. */
-[data-theme="light"][data-rich] :is(.bg-warning\/10, .bg-warning\/15) { background-color: var(--warn-soft); }
-:root[data-rich] .composer .send.stop { background-color: color-mix(in oklab, var(--text) 11%, transparent); } /* the row tint is not for Stop */
-/* The glow behind Send: a small light at the button, inside the message box, still. It is there only when there is something to send, never behind Stop. */
-:root[data-rich]:not([data-ambient="off"]) .composer:has([data-control="send"]:enabled):not(:has(.stop)) {
-  background-image: radial-gradient(circle 112px at right 30px bottom 28px, var(--send-glow, transparent) 0%, color-mix(in oklab, var(--send-glow, transparent) 50%, transparent) 40%, color-mix(in oklab, var(--send-glow, transparent) 14%, transparent) 72%, transparent 100%);
+[data-theme="light"]:not([data-custom]) :is(.bg-warning\/10, .bg-warning\/15) { background-color: var(--warn-soft); }
+.swatch { --mini-ring: var(--accent); }
+.composer .send.stop.stop { background-color: color-mix(in oklab, var(--text) 11%, transparent); } /* the row tint is not for Stop */
+/* The glow behind Send: a small light at the button, inside the message box, still. One light at a time: an approval has it first (amber, at the shield), then what you
+   wrote, otherwise it is dark. Never behind Stop. The fade is the drawn one (reach 101px), measured from it. */
+:root:not([data-ambient="off"]):not(:has([data-approval="open"])) .composer:has([data-control="send"]:enabled):not(:has(.stop)) {
+  background-image: radial-gradient(circle var(--send-reach, 101px) at right 30px bottom 28px, var(--send-glow) 0%, color-mix(in oklab, var(--send-glow) 100%, transparent) 20%, color-mix(in oklab, var(--send-glow) 74%, transparent) 30%, color-mix(in oklab, var(--send-glow) 50%, transparent) 40%, color-mix(in oklab, var(--send-glow) 22%, transparent) 55%, color-mix(in oklab, var(--send-glow) 7%, transparent) 70%, transparent 100%);
 }
 
 /* Theme Studio: four picked colours (inline on :root), everything else derived so text stays legible. */
@@ -553,9 +645,13 @@
 }
 :root[data-custom][data-accent-fg="dark"] { --accent-fg: #111111; }
 
+/* Words that must be readable whatever own colours do (shell/SafeColors.tsx): the element carries a theme's name, so the tokens here are that theme's. */
+.safe-colors { background: var(--bg); color: var(--text); }
+.ap .safe-colors { padding: var(--sp-1) var(--sp-3); border-radius: var(--radius-lg); }
+
 /* Ambient glow strength (the empty-home radial). */
 :root[data-ambient="off"] { --ambient-pct: 0%; }
-:root[data-ambient="vivid"] { --ambient-pct: 30%; }
+:root[data-ambient="vivid"] { --ambient-pct: 30%; --send-reach: 126px; }
 :root[data-ambient="vivid"][data-theme="light"] { --ambient-pct: 18%; }
 
 :root {
@@ -570,6 +666,9 @@
   /* Font roles (Settings → Appearance). Faces are used when installed; each stack falls back cleanly. */
   --ui-font: "Inter Variable", Inter, system-ui, -apple-system, "Segoe UI", sans-serif;
   --display-font: "Fraunces Variable", Fraunces, "Source Serif 4 Variable", "Iowan Old Style", Georgia, serif;
+  /* What a Diary entry is written and read in: the serif, whatever set the rest of the app uses. */
+  --diary-font: "Fraunces Variable", Fraunces, "Source Serif 4 Variable", "Iowan Old Style", Georgia, serif;
+  --title-font: var(--ui-font);
   --mono-font: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
 
   /* Layout measures (§2.4) */
@@ -596,8 +695,9 @@
 }
 
 /* Corner radius choice. */
-:root[data-radius="sharp"] { --radius-sm: 2px; --radius-md: 3px; --radius-lg: 6px; --radius-xl: 8px; }
-:root[data-radius="soft"] { --radius-sm: 9px; --radius-md: 12px; --radius-lg: 20px; --radius-xl: 24px; }
+.shape-mini[data-radius="default"] { --radius-lg: 14px; --radius-xl: 16px; }
+.shape-mini[data-radius="sharp"], :root[data-radius="sharp"] { --radius-sm: 2px; --radius-md: 3px; --radius-lg: 6px; --radius-xl: 8px; }
+.shape-mini[data-radius="soft"], :root[data-radius="soft"] { --radius-sm: 9px; --radius-md: 12px; --radius-lg: 20px; --radius-xl: 24px; }
 /* Settings → Layout → Interface density: tighter rows, topbar and controls. */
 :root[data-density="compact"] { --row-h: 28px; --topbar-h: 42px; --control-h: 32px; --tabbar-h: 54px; }
 
@@ -605,8 +705,19 @@
 :root[data-font-ui="system"] { --ui-font: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
 :root[data-font-ui="geometric"] { --ui-font: "Plus Jakarta Sans", "Avenir Next", Avenir, "Century Gothic", system-ui, sans-serif; }
 :root[data-font-ui="technical"] { --ui-font: "IBM Plex Sans", "Helvetica Neue", Arial, system-ui, sans-serif; }
-:root[data-font-display="editorial"] { --display-font: "Iowan Old Style", Charter, "Palatino Linotype", Palatino, Georgia, serif; }
-:root[data-font-display="sans"] { --display-font: var(--ui-font); }
+:root[data-font-display="editorial"] { --display-font: "Iowan Old Style", Charter, "Palatino Linotype", Palatino, Georgia, serif; --diary-font: var(--display-font); }
+:root[data-font-display="sans"] { --display-font: var(--ui-font); --diary-font: var(--ui-font); }
+/* The classic faces by name, for the samples in Settings: there they stand inside a page that may use another set. */
+[data-font-ui="inter"] { --ui-font: "Inter Variable", Inter, system-ui, -apple-system, "Segoe UI", sans-serif; }
+[data-font-display="fraunces"] { --display-font: "Fraunces Variable", Fraunces, "Source Serif 4 Variable", "Iowan Old Style", Georgia, serif; }
+[data-font-mono="jetbrains"] { --mono-font: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; }
+/* The softer sets (shell/theme.ts FONT_SETS). Kodchasan has one weight and is for titles only. */
+[data-font-ui="onest"] { --ui-font: Onest, "Onest Stand-in", system-ui, -apple-system, "Segoe UI", sans-serif; }
+[data-font-ui="suse"] { --ui-font: SUSE, "SUSE Stand-in", system-ui, -apple-system, "Segoe UI", sans-serif; }
+[data-font-display="kodchasan"] { --display-font: Kodchasan, "Kodchasan Stand-in", var(--ui-font); --title-font: var(--display-font); }
+[data-font-display="plain"] { --display-font: var(--ui-font); }
+[data-font-mono="suse"] { --mono-font: "SUSE Mono", ui-monospace, SFMono-Regular, Menlo, monospace; }
+:root:is([data-font-display="kodchasan"], [data-font-display="plain"]) :is(.display, .sbody h1, .font-display, .journal-heading) { font-weight: var(--font-weight-heading); letter-spacing: 0; }
 :root[data-font-mono="system"] { --mono-font: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
 
 @media (pointer: coarse) {
@@ -872,7 +983,16 @@
 @utility z-toast { z-index: var(--z-toast); }
 @utility bottom-tabbar-safe { bottom: calc(var(--tabbar-h) + env(safe-area-inset-bottom, 0px) + var(--sp-3)); }
 /* The visible viewport as public/viewport.js measures it (a phone keyboard shrinks it); 100dvh where that script has not run. */
+/* "Jump to latest" lies over the talk. Where hardly anything is left of that (a phone on its side), it would cover the very lines he has to read. */
+.chat-jump { container: chat-jump / size; }
+@container chat-jump (max-height: 119px) { .chat-jump > * { display: none; } }
+/* Room below or above a question for as long as something covers its end or its beginning everywhere else (components/use-seen.ts). A block, no padding: a row that sticks to the bottom stands above that. */
+[data-question-room="below"]::after, [data-question-room="above"]::before { content: ""; display: block; flex: none; height: var(--question-room, 0px); }
 @utility h-dvh-shell { height: var(--visible-viewport-height, 100dvh); }
+/* The app on an iPhone's home screen. iOS 27 lays a soft blur over the top of a page there, for text that scrolls under the clock: the name of the page and its menu button were
+   smeared. It leaves that out where something fixed with a colour of its own stands at the top, and gives the clock that colour. Nothing moves: the shell is as high as before.
+   Twice the class, to win over shell/phone-menu.css, which makes it relative. */
+@media screen and (display-mode: standalone) { .phone-shell.phone-shell { position: fixed; top: 0; inset-inline: 0 } }
 /* Chat/Diary empty state: greeting centred at about 38% of the viewport (§4.1). The VISIBLE viewport, not 100dvh: on iOS Safari the on-screen keyboard
    does not change dvh, so a padding of 38dvh left the composer's bottom row (the model chip, Send) below the keyboard on a new chat (#223, real iOS check).
    public/viewport.js keeps --visible-viewport-height at the visible height; where it has not run, 100dvh is the same as before. */
@@ -948,8 +1068,10 @@
 @utility pl-safe { padding-left: env(safe-area-inset-left, 0px); }
 @utility pr-safe { padding-right: env(safe-area-inset-right, 0px); }
 @utility rounded-inherit { border-radius: inherit; }
-@utility pb-safe { padding-bottom: env(safe-area-inset-bottom); }
+/* The home indicator's room, but none of it where the keyboard lies over it (what the page is high, less what of it is visible). */
+@utility pb-safe { padding-bottom: max(0px, calc(env(safe-area-inset-bottom, 0px) - (100dvh - var(--visible-viewport-top, 0px) - var(--visible-viewport-height, 100dvh)))); }
 @utility pt-safe { padding-top: env(safe-area-inset-top); }
+@utility font-diary { font-family: var(--diary-font); }
 /* design-lint: allow font-weight — spec C1: the display greeting is weight 300 at opsz 48 */
 @utility font-display-greeting { font-variation-settings: "opsz" 48; font-weight: 300; }
 @utility font-display-body { font-variation-settings: "opsz" 14; }
@@ -1007,8 +1129,6 @@
 /* The Models page's live strip: the status wants the most room, then the memory line, then the load bar. */
 @utility grid-cols-telemetry { grid-template-columns: minmax(0, 1.9fr) minmax(0, 1fr) minmax(12rem, 1.3fr); }
 @utility grid-cols-label-value { grid-template-columns: minmax(0, auto) minmax(0, 1fr); }
-/* A12: the mark's spark takes the season's colour (src/v2/lib/season.ts sets --logo-spark); without one it is the accent. */
-@utility fill-spark { fill: var(--logo-spark, var(--accent)); }
 /* A5: a computer showing the phone layout (Settings > Appearance > Screen layout, public/layout-mode.js sets these attributes) shows it in a phone-wide column,
    the same honest preview classic draws, while the shell's own phone chrome (src/v2/lib/use-mobile.ts) takes over. */
 :root[data-layout="mobile"][data-device="desktop"] body { display: flex; justify-content: center; background: var(--surface); }
@@ -1074,13 +1194,13 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
 .row { display: flex; align-items: center; gap: var(--sp-2) }
 .logo { width: 22px; height: 22px; flex: none }
 .dot { width: 7px; height: 7px; border-radius: 50%; flex: none; background: var(--text-subtle) }
-.dot.ok { background: var(--success) } .dot.warn { background: var(--warning) } .dot.err { background: var(--danger) } .dot.acc { background: var(--accent) }
+.dot.ok { background: var(--dot-ok) } .dot.warn { background: var(--dot-warn) } .dot.err { background: var(--dot-bad) } .dot.acc { background: var(--accent) }
 .icon-btn { display: inline-grid; place-items: center; width: var(--control-sm); height: var(--control-sm); border-radius: var(--radius-md); color: var(--text-muted); flex: none; transition: transform var(--dur-fast) var(--ease-out), background-color var(--dur-fast) ease }
 .icon-btn.xs { width: var(--control-xs); height: var(--control-xs); border-radius: var(--radius-sm) }
 .icon-btn:active { transform: scale(.94) }
 @media (hover: hover) and (pointer: fine) { .icon-btn:hover { background: var(--hover); color: var(--text) } }
 
-.side { display: flex; flex-direction: column; flex: none; min-width: 0; height: 100%; background: var(--surface); border-right: 1px solid var(--border); overflow: hidden }
+.side { display: flex; flex-direction: column; flex: none; min-width: 0; height: 100%; background: var(--menu); border-right: 1px solid var(--border); overflow: hidden }
 .side-head { display: flex; align-items: center; gap: var(--sp-2); padding: var(--sp-3) var(--sp-3) var(--sp-2); flex: none }
 .side-scroll { flex: 1; overflow: auto; padding: 0 var(--sp-2) var(--sp-3); overscroll-behavior: contain }
 .nav-i { display: flex; align-items: center; gap: var(--row-gap); width: 100%; min-height: var(--row-h); padding: 0 var(--sp-2); border-radius: var(--radius-md); color: var(--text-muted); font-size: 14px; text-align: left; transition: background-color var(--dur-fast) ease, color var(--dur-fast) ease }
@@ -1112,7 +1232,7 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
 @media (hover: hover) and (pointer: fine) { .rail-search:hover { background: var(--hover); color: var(--text) } }
 .nav-i.primary, .nav-i.primary .i { color: var(--text) }
 .nav-i.primary { font-weight: 500 }
-.side-scroll .side-label { position: sticky; top: 0; z-index: var(--z-raise); margin-top: 0; padding-top: var(--sp-3); padding-bottom: var(--sp-1); background: var(--surface) }
+.side-scroll .side-label { position: sticky; top: 0; z-index: var(--z-raise); margin-top: 0; padding-top: var(--sp-3); padding-bottom: var(--sp-1); background: var(--menu) }
 .profile { display: flex; align-items: center; gap: var(--sp-2); width: 100%; min-height: calc(var(--row-h) + var(--sp-2)); padding: 0 var(--sp-2); border-radius: var(--radius-md); color: var(--text); font-size: var(--fs-row); text-align: left; transition: background-color var(--dur-fast) ease }
 .profile .who { flex: 1; min-width: 0 }
 @media (hover: hover) and (pointer: fine) { .profile:hover { background: var(--hover) } }
@@ -1154,7 +1274,7 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
 /* The list fills the sidebar, so Archived chats is always at its foot, over a long history as under a short one. */
 [data-shell="desktop"] [data-rail-list], [data-shell="desktop"] [data-rail-section]:last-child { flex: 1 0 auto }
 [data-shell="desktop"] [data-rail-list="chat"] { padding-bottom: 0 }
-.side-archive { position: sticky; bottom: 0; z-index: var(--z-raise); flex: none; margin-top: auto; border-radius: 0; background: var(--surface) }
+.side-archive { position: sticky; bottom: 0; z-index: var(--z-raise); flex: none; margin-top: auto; border-radius: 0; background: var(--menu) }
 @media (hover: hover) and (pointer: fine) { .side .side-archive:hover { background: var(--surface) } }
 [data-shell="desktop"] .side-foot { display: flex; align-items: center; gap: var(--sp-1); margin: 0 var(--sp-3); padding: var(--sp-2) 0 }
 [data-shell="desktop"] .profile { flex: 1 1 auto; width: auto; min-width: 0; min-height: var(--row-h); font-size: 14px }
@@ -1188,7 +1308,8 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
 .palette-field input::placeholder { color: var(--text-subtle) }
 .palette-list { flex: 0 1 auto; min-height: 0; max-height: 24rem; overflow: auto; padding: var(--sp-2) }
 .palette-label { padding: var(--sp-2) var(--sp-2) var(--sp-1); font-size: var(--fs-label); color: var(--text-subtle) }
-.palette-row { display: flex; align-items: center; gap: var(--sp-3); width: 100%; min-height: var(--row-h); padding: 0 var(--sp-2); border-radius: var(--radius-md); color: var(--text-muted); font-size: var(--fs-row); text-align: left }
+.palette-row { display: flex; align-items: center; gap: var(--sp-3); width: 100%; min-height: var(--row-h); padding: 0 var(--sp-2); border-radius: var(--radius-md); color: var(--text-muted); font-size: var(--fs-row); text-align: left; @variant phone { min-height: max(var(--row-h), var(--tap)); } }
+@media (pointer: coarse) { .palette-row { min-height: max(var(--row-h), var(--tap)) } }
 .palette-row.on { background: var(--selected); color: var(--text) }
 .palette-row .i { color: var(--text-subtle) }
 .palette-row .ell { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
@@ -1198,10 +1319,10 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
 .palette-row .excerpt { flex: none; width: 100%; padding-left: calc(16px + var(--sp-3)); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; font-size: var(--fs-meta); line-height: 1.45; color: var(--text-muted) }
 .palette-row .excerpt mark { background: none; color: var(--text); font-weight: 600 }
 .palette-note { flex: none; padding: var(--sp-2) var(--sp-4); border-top: 1px solid var(--border); font-size: var(--fs-meta); color: var(--text-muted) }
-.palette-empty { padding: var(--sp-6) var(--sp-4); font-size: var(--fs-row); color: var(--text-subtle); text-align: center }
+.palette-empty { padding: var(--sp-6) var(--sp-4); overflow-wrap: anywhere; font-size: var(--fs-row); color: var(--text-subtle); text-align: center }
 
 .top { position: relative; display: flex; align-items: center; gap: var(--sp-2); height: var(--topbar-h); padding: 0 var(--sp-3) 0 var(--sp-4); border-bottom: 1px solid var(--border); flex: none; background: var(--bg) }
-.top .title { font-size: 14px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: calc(50% - 96px); min-width: 0 }
+.top .title { font-family: var(--title-font); font-size: 14px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: calc(50% - 96px); min-width: 0 }
 /* L31 phone bar: an iOS-style navigation bar. Its height counts the notch inset (the old bar squeezed its 48 px row under it in an installed
    app). Menu or back on the left, the page name next to it once the page's own large heading has scrolled away (SurfaceLayout usePhoneBar),
    actions on the right, and a hairline only once something has scrolled under it. */
@@ -1223,7 +1344,7 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
 :root[data-layout="mobile"] .text-display { font-size: var(--fs-h1m); line-height: 1.15 }
 /* The phone's tab bar: flat on the page, no capsule, a short line above the tab you are in (approved drawing, 2026-12-21). --tabbar-h is the whole bar above the
    home indicator; the corner tray (bottom-tabbar) and the message box still clear it. */
-.tabbar { position: relative; display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: var(--sp-1); flex: none; height: calc(var(--tabbar-h) + env(safe-area-inset-bottom, 0px)); padding: 6px var(--sp-2) calc(6px + env(safe-area-inset-bottom, 0px)); background: var(--bg); box-sizing: border-box }
+.tabbar { position: relative; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(max-content, 1fr); gap: var(--sp-1); flex: none; height: calc(var(--tabbar-h) + env(safe-area-inset-bottom, 0px)); padding: 6px var(--sp-2) calc(6px + env(safe-area-inset-bottom, 0px)); background: var(--bg); box-sizing: border-box }
 .tabbar button { position: relative; display: grid; justify-items: center; align-content: center; gap: 2px; border-radius: var(--radius-lg); font-size: 12px; font-weight: 500; color: var(--text-subtle); -webkit-tap-highlight-color: transparent; user-select: none; -webkit-user-select: none; transition: transform var(--dur-fast) var(--ease-out), color var(--dur-fast) ease }
 .tabbar button:active { transform: scale(.95) }
 .tabbar button[aria-current="page"], .tabbar button.cur { color: var(--text) }
@@ -1253,6 +1374,18 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
 [data-slot="tabs-list"] { @variant narrow { display: flex; width: 100% } }
 @media (forced-colors: active) { :is([data-slot="tabs-list"], [data-flat-tabs]) > [role="tab"][aria-selected="true"]::after { forced-color-adjust: none; background: CanvasText } }
 
+/* The chat's memory while a phone's keyboard is open: gone, for the talk's sake. Only a full one keeps a line, because he has to do something about it before he can go on:
+   how full it is and Compact, or, with nothing to compact, the sentence that says to start a new chat (components/ContextMeter.tsx). */
+@media (max-width: 767px) {
+  [data-context-meter][data-under-keyboard]:not([data-context-meter="full"]) { display: none }
+  [data-under-keyboard="compact"] :is([role="meter"], [data-memory-says]) { display: none }
+  [data-under-keyboard="compact"] > div:first-child { flex-wrap: nowrap; justify-content: space-between }
+  [data-under-keyboard="say"] > div:first-child { display: none }
+}
+
+/* A small phone with its keyboard open (useLittleRoom): the talk comes first. The line that something waits (components/WaitingLine.tsx) and the small buttons under a message are there again when it closes. */
+[data-little-room] :is([data-active-tasks], [data-reply-actions]) { display: none }
+
 /* A phone held sideways is about 320px tall (L47): the bottom bar slims down, the tab labels sit beside their icons, the greeting takes one line, and a
    bottom sheet may use the whole height. Without this the composer's buttons start below the bottom bar. Every target stays at least 44px. */
 @media (max-width: 767px) and (max-height: 30rem) {
@@ -1266,6 +1399,8 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
   [data-context-meter="ok"] { display: none }
   [data-slot="drawer-content"] { max-height: calc(var(--visible-viewport-height, 100dvh) - 0.5rem) }
 }
+/* Low and narrow as well (a zoomed phone, or its keyboard open): five names do not fit beside their icons, so they stay under them. */
+@media (max-width: 479px) and (max-height: 30rem) { .tabbar button { grid-auto-flow: row; align-content: center; justify-content: stretch; gap: 0; line-height: 16px } .tabbar .i { width: 20px; height: 20px } }
 /* Only put the textarea and button row side-by-side when the short viewport is wide enough (landscape phone >= 480px);
    on a portrait phone with the software keyboard open (e.g. 390x460), keep the full-width balanced button row underneath. */
 @media (min-width: 480px) and (max-width: 767px) and (max-height: 30rem) {
@@ -1286,7 +1421,7 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
   --radix-tooltip-content-transform-origin: initial;
 }
 [data-slot="popover-content"].model-picker-pop {
-  width: min(536px, calc(100vw - 1.5rem));
+  width: min(540px, calc(100vw - 1.5rem));
   max-height: min(404px, var(--radix-popover-content-available-height, 404px), calc(100dvh - 1.5rem));
   padding: 0;
   overflow: hidden;
@@ -1296,8 +1431,15 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
   border: 1px solid var(--border);
   transform-origin: var(--radix-popover-content-transform-origin, bottom right);
 }
+/* This menu lies over the chat's text, and a list that fades in lets that text through: it is solid from its first frame and only grows. */
+[data-slot="popover-content"].model-picker-pop[data-state="open"] { animation-name: nv-picker-in; }
+@keyframes nv-picker-in {
+  from { transform: scale(0.98); }
+  to { transform: scale(1); }
+}
 [data-theme="dark"] [data-slot="popover-content"].model-picker-pop {
-  background: color-mix(in oklab, var(--bg) 90%, var(--elevated));
+  --see: color-mix(in oklab, var(--bg) 90%, var(--elevated));
+  background-color: var(--see);
 }
 [data-slot="popover-content"].model-picker-pop:has([data-no-effort="true"]) {
   width: min(404px, calc(100vw - 1.5rem));
@@ -1382,19 +1524,13 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
   flex-direction: column;
 }
 .model-picker-effort {
-  width: 148px;
+  width: 164px;
   flex: none;
   min-height: 0;
   display: flex;
   flex-direction: column;
   border-left: 1px solid var(--border);
   overflow-y: auto;
-}
-.model-picker-effort-btn {
-  transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out), transform var(--dur-instant) var(--ease-out);
-}
-.model-picker-effort-btn:active:not(:disabled) {
-  transform: scale(0.98);
 }
 .model-picker-search {
   display: flex;
@@ -1511,6 +1647,10 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
 }
 
 /* Mobile T3-faithful bottom sheet */
+/* A sheet stands on the bottom of what is really visible. An iPhone lays its keyboard over the page and leaves the page's height as it is, so a sheet at `bottom: 0` lay under
+   the keyboard, the field he typed in with it. Without a keyboard, and on Android, where the page itself gets shorter, this is 0. Important, because the sheet's own library
+   writes a `bottom` of its own into some of them, worked out from a height that Safari reports wrong while the keyboard opens. */
+[data-slot="drawer-content"] { bottom: max(0px, calc(100% - var(--visible-viewport-top, 0px) - var(--visible-viewport-height, 100%))) !important }
 [data-slot="drawer-content"].model-picker-sheet {
   height: min(82dvh, calc(var(--visible-viewport-height, 100dvh) * 0.85));
   max-height: calc(var(--visible-viewport-height, 100dvh) - env(safe-area-inset-top, 0px) - 0.5rem);
@@ -1782,11 +1922,6 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
 [data-keyboard-open="true"] .model-picker-mobile-search-wrap {
   padding: 6px 10px 6px;
 }
-@media (pointer: coarse) {
-  .model-picker-effort .model-picker-effort-btn {
-    min-height: 44px;
-  }
-}
 
 .model-picker-footer {
   display: flex;
@@ -1859,7 +1994,7 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
 }
 @media (pointer: coarse) {
   [data-slot="popover-content"].model-picker-pop {
-    width: min(536px, calc(100vw - 1.5rem));
+    width: min(540px, calc(100vw - 1.5rem));
   }
   .model-picker-rail {
     width: 56px;
@@ -1873,7 +2008,6 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
     right: -6px;
   }
   .model-picker-row-btn,
-  .model-picker-effort-btn,
   .model-picker-scope-btn,
   .model-picker-show-all {
     min-height: 44px;
@@ -2043,11 +2177,10 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
   animation: nv-fade-out var(--dur-xs) var(--ease-exit) both;
 }
 
-/* Glass, one recipe: sheets and the Settings panel, over the page you came from. The panel has its own even tone; what is behind is blurred so far that only its
-   light and colour come through, never its shape (a sharper blur read as a stain, 2026-12-22). A thin rim catches the light. Text comes first: the quiet greys step up
-   and every fill is solid, so nothing translucent stacks and every card has one tone wherever it sits. Never on approvals, warnings, messages or anything you type
-   into. Solid where the person asked for less transparency, on a device too slow for it (data-glass="solid", shell/glass.ts), without backdrop-filter, and under
-   Theme Studio colours, whose contrast nobody can promise. */
+/* Glass, one recipe: sheets and the Settings panel, over the page you came from. They are drawn solid, and that is how they stand for whoever never chose otherwise
+   (owner, 2026-12-24: "transparency is an additional feature, not defining to the ui"). Settings > Transparency only changes how much of what is behind comes through: never
+   a place, a size, a shape or a shadow. Text comes first: the quiet greys step up and every fill is solid, so nothing translucent stacks. Never on approvals. Solid where
+   less transparency is asked for, on a device too slow for it (data-glass="solid", shell/glass.ts), without backdrop-filter, and under own colours that don't allow it. */
 .nv-glass {
   --bg: var(--glass-base);
   --surface: var(--glass-card);
@@ -2063,23 +2196,156 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
   --warning: var(--warning-lift);
   --success: var(--success-lift);
   background: var(--glass-base);
-  border: 1px solid var(--glass-edge); /* a real border: cards that scroll to the rim must not cover it */
-  box-shadow: inset 0 1px 0 var(--glass-rim), var(--shadow-overlay);
+  border: 1px solid var(--border); /* a real border: cards that scroll to the rim must not cover it */
+  box-shadow: var(--shadow-overlay);
 }
 @supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
-  :root:not([data-custom], [data-glass="solid"]) .nv-glass {
+  :root[data-transparency]:not([data-transparency="off"], [data-custom], [data-glass="solid"]) .nv-glass {
     background: color-mix(in oklab, var(--glass-base) var(--glass-strength), transparent);
-    -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(2.6);
-    backdrop-filter: blur(var(--glass-blur)) saturate(2.6);
+    -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(1.4) var(--see-tame);
+    backdrop-filter: blur(var(--glass-blur)) saturate(1.4) var(--see-tame);
   }
-  @media (prefers-reduced-transparency: reduce) { :root:root:not([data-custom], [data-glass="solid"]) .nv-glass { background: var(--glass-base); -webkit-backdrop-filter: none; backdrop-filter: none; } }
+  @media (prefers-reduced-transparency: reduce) { :root:root[data-transparency]:not([data-transparency="off"], [data-custom], [data-glass="solid"]) .nv-glass { background: var(--glass-base); -webkit-backdrop-filter: none; backdrop-filter: none; } }
 }
-@media (forced-colors: active) { :root:root:root .nv-glass { background: Canvas; border: 1px solid CanvasText; -webkit-backdrop-filter: none; backdrop-filter: none; } }
-/* The glow behind Send (richer colors, above) goes with it. */
-@media (prefers-reduced-transparency: reduce) { :root:root:root[data-rich] .composer.composer.composer.composer.composer { background-image: none; } }
-@media (forced-colors: active) { :root:root:root[data-rich] .composer.composer.composer.composer.composer { background-image: none; } }
+/* Under a person's own colours the strength is worked out (lib/own-glass.ts) and set on the page; without data-own-glass it cannot be promised, and the glass is solid. */
+@supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
+  :root[data-transparency][data-custom][data-own-glass]:not([data-transparency="off"], [data-glass="solid"]) .nv-glass {
+    background: color-mix(in oklab, var(--glass-base) var(--glass-strength), transparent);
+    -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(1.4) var(--see-tame);
+    backdrop-filter: blur(var(--glass-blur)) saturate(1.4) var(--see-tame);
+  }
+  @media (prefers-reduced-transparency: reduce) { :root:root[data-transparency][data-custom][data-own-glass]:not([data-transparency="off"], [data-glass="solid"]) .nv-glass { background: var(--glass-base); -webkit-backdrop-filter: none; backdrop-filter: none; } }
+}
+@media (forced-colors: active) { :root:root:root:root:root .nv-glass { background: Canvas; border: 1px solid CanvasText; -webkit-backdrop-filter: none; backdrop-filter: none; } }
+/* The light at Send and at an approval goes with it. */
+@media (prefers-reduced-transparency: reduce) { :root:root:root .composer.composer.composer.composer.composer, :root:root .nv-approval.nv-approval { background-image: none; } }
+@media (forced-colors: active) { :root:root:root .composer.composer.composer.composer.composer, :root:root .nv-approval.nv-approval { background-image: none; } }
+/* A sheet of choices (components/ChoiceSheet.tsx) is read against its own colour, never through it. */
+.nv-drawer:has(> .choice-sheet) { --glass-strength: 100% }
 /* A bottom sheet has no bottom edge. */
+/* Settings > Transparency. Off: solid. More: lets more of the page through; the quiet greys and the signal words step up with it, so every word stays at AA over the worst
+   page there can be (tests/client/v2-glass.test.cjs measures it on every theme). */
+:root[data-transparency="more"] { --glass-blur: 18px; }
+:root[data-transparency="more"]:not([data-custom]) { --glass-strength: 30%; }
+:root[data-transparency="more"][data-theme="light"]:not([data-custom]) { --glass-strength: 42%; }
+:root[data-transparency="more"][data-own-glass] .nv-glass, :root[data-transparency="more"]:not([data-custom]) .nv-glass { --text-muted: var(--text); --text-subtle: var(--text); --danger: color-mix(in oklab, var(--danger-lift) 65%, var(--text)); --warning: color-mix(in oklab, var(--warning-lift) 48%, var(--text)); --success: color-mix(in oklab, var(--success-lift) 48%, var(--text)); }
+/* The little pictures of it: a sheet over a page, with the strengths above. */
+.glass-mini em { position: absolute; inset: 44px 6px 6px; border-radius: 9px; border: 1px solid var(--border); background: color-mix(in oklab, var(--glass-base) var(--t), transparent); }
+.glass-mini { --t: 48%; }
+[data-theme="light"] .glass-mini { --t: 60%; }
+.glass-mini[data-t="more"] { --t: 30%; }
+[data-theme="light"] .glass-mini[data-t="more"] { --t: 42%; }
+.glass-mini[data-t="off"] em { background: var(--glass-base); }
+.glass-mini:not([data-t="off"]) em { -webkit-backdrop-filter: blur(5px) saturate(1.4) var(--see-tame); backdrop-filter: blur(5px) saturate(1.4) var(--see-tame); }
 .nv-drawer.nv-glass { border-bottom: 0; }
+/* What stands around a page: the bars, the menus, the foot with the message box. Solid by itself. A page always runs on beneath them (.run below), whatever is chosen, so
+   the choice moves nothing. With Transparency chosen each lets through what is behind it: the page behind the bars, the foot and what floats, a faint light of the theme behind
+   the menus. Where nothing is behind, it looks as it does without.
+   No shade lies over the page behind them as it does behind a sheet, so the bars are filled more; every word is AA over white, black and the loudest pictures:
+   tests/client/v2-see-through.test.cjs. */
+:root { --menu: var(--surface); --menu-slim: color-mix(in oklab, var(--surface) 60%, var(--bg)); --see-strength: 76%; --see-box: 60%; --see-float: 50%; --see-blur: 22px; --see-float-blur: 22px; --see-colour: 1.3;
+  /* What shines through is tamed first: dimmed by half behind a dark surface; behind a light one black is lifted to a
+     grey and white stays white (more brightness than 2 / (1 + contrast) would wash all of it out). A white picture behind a dark window is a grey one then (a black one
+     behind a light window too), and the surface needs far less fill for the same readable words. Its blur is
+     as high as two lines of text: single lines would look like the rules between rows. The bars do without, except on True black: where nothing is under a bar it has to
+     look like the page, and only black stays the same when it is dimmed. */
+  --see-tame: brightness(0.5); --bar-tame: brightness(1);
+  /* A light that tells a state keeps its colour, also where the words around it are lifted. */
+  --dot-ok: var(--success); --dot-warn: var(--warning); --dot-bad: var(--danger); }
+:root[data-transparency="more"] { --see-box: 35%; --see-blur: 16px; --see-float-blur: 16px; --see-colour: 1.6; }
+:root[data-transparency="more"][data-theme="dark"]:not([data-custom]) { --see-strength: 68%; --see-float: 28%; }
+:root[data-theme="light"] { --see-tame: contrast(0.5) brightness(1.333); }
+:root[data-theme="light"]:not([data-custom]) { --see-strength: 75%; --see-float: 62%; }
+:root[data-transparency="more"][data-theme="light"]:not([data-custom]) { --see-strength: 62%; --see-float: 40%; }
+/* True black: the bars and the message box as well. The blur is lighter, so that lines and blocks of text stay to be seen as shapes, never as letters. */
+:root[data-theme="dark"][data-oled] { --bar-tame: brightness(0.5); --see-strength: 52%; --see-box: 45%; --see-float: 50%; --see-blur: 16px; }
+:root[data-transparency="more"][data-theme="dark"][data-oled] { --see-strength: 32%; --see-box: 20%; --see-float: 28%; --see-blur: 10px; }
+.top, .tabbar, .run-foot, [data-home-docked] .home-box { --see: var(--bg); }
+.side, .phone-menu, .side-scroll .side-label, .side-archive { --see: var(--menu); }
+.slim-menu { --see: var(--menu-slim); }
+.composer { --see: var(--elevated); --see-fill: var(--see-box); }
+/* Everything that floats over the page (components/ui: dialog, popover, menu, select, side sheet, tray, notice): one surface, so none is forgotten. A question that has to be
+   answered (alert dialog, an approval inside) and the small black name of a button (tooltip) stay solid. */
+.nv-float { --see: var(--elevated); --see-fill: var(--see-float); }
+.nv-float:is([data-slot="sheet-content"], [data-inf-dialog]) { --see: var(--surface); }
+.run-foot { background: var(--see); }
+:root { --blurs: no; } /* Settings says so (shell/glass.ts) */
+@supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
+  :root { --blurs: yes; }
+  :root:is([data-transparency="little"], [data-transparency="more"]):is(:not([data-custom]), [data-own-glass]):not([data-glass="solid"]) {
+    & :is(.top, .tabbar, .side, .phone-menu, .slim-menu, .run-foot, [data-home-docked] .home-box, .composer, .side-scroll .side-label, .side-archive, .nv-float) {
+      --text-muted: color-mix(in oklab, var(--text) 94%, var(--see)); --text-subtle: color-mix(in oklab, var(--text) 90%, var(--see));
+      --danger: var(--danger-lift); --warning: var(--warning-lift); --success: var(--success-lift);
+      background-color: color-mix(in oklab, var(--see) var(--see-fill, var(--see-strength)), transparent);
+    }
+    & :is(.top, .tabbar, .run-foot, [data-home-docked] .home-box) { -webkit-backdrop-filter: blur(var(--see-blur)) saturate(var(--see-colour)) var(--bar-tame); backdrop-filter: blur(var(--see-blur)) saturate(var(--see-colour)) var(--bar-tame); }
+    & .nv-float { -webkit-backdrop-filter: blur(var(--see-float-blur)) saturate(var(--see-colour)) var(--see-tame); backdrop-filter: blur(var(--see-float-blur)) saturate(var(--see-colour)) var(--see-tame); }
+    /* The headings that stay while a list scrolls lie on the list's own surface: they add no colour, so nothing shows where they stand, and only blur what passes beneath. */
+    & :is(.side-scroll .side-label, .side-archive) { background-color: transparent; -webkit-backdrop-filter: blur(var(--see-blur)); backdrop-filter: blur(var(--see-blur)); }
+    /* A fine light edge, where the fill alone no longer says where a surface ends. */
+    & .nv-float { box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--text) 16%, transparent), var(--shadow-overlay); }
+    & .composer { --border: color-mix(in oklab, var(--text) 18%, transparent); }
+    & :is(.top, .tabbar, .side, .phone-menu, .slim-menu) :is(.bg-success, .bg-danger, .bg-warning) { background-color: var(--dot-ok); } & :is(.top, .tabbar, .side, .phone-menu, .slim-menu) .bg-danger { background-color: var(--dot-bad); } & :is(.top, .tabbar, .side, .phone-menu, .slim-menu) .bg-warning { background-color: var(--dot-warn); }
+    /* The shade over the page behind a window lets more of it through as well: under the full one there would be nothing left to see. */
+    & :is([data-slot="dialog-overlay"], [data-slot="sheet-overlay"]) { background-color: var(--glass-scrim); }
+    /* Its close button has no fill of its own. Only one that stays while the window scrolls blurs what passes beneath it: elsewhere the blur itself would draw a square. */
+    & .nv-float [data-slot="dialog-close"]:not(:hover) { background-color: transparent; }
+    & .nv-float [data-slot="dialog-close-pin"] > :not(:hover) { -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); }
+    /* What stays at the top of one while the rest scrolls beneath it. */
+    & .nv-float :is([data-slot="dialog-header"], [data-slot="sheet-title"]) { background-color: color-mix(in oklab, var(--see) 88%, transparent); -webkit-backdrop-filter: blur(var(--see-blur)); backdrop-filter: blur(var(--see-blur)); }
+    & .top .back-btn { color: var(--text); }
+    & .top::after { background: none; }
+  }
+  :root[data-transparency="more"]:is(:not([data-custom]), [data-own-glass]):not([data-glass="solid"]) :is(.top, .tabbar, .side, .phone-menu, .slim-menu, .run-foot, [data-home-docked] .home-box, .composer, .side-scroll .side-label, .side-archive, .nv-float) {
+    --text-muted: var(--text); --text-subtle: var(--text);
+    --danger: color-mix(in oklab, var(--danger-lift) 20%, var(--text)); --warning: color-mix(in oklab, var(--warning-lift) 20%, var(--text)); --success: color-mix(in oklab, var(--success-lift) 14%, var(--text));
+  }
+}
+/* A faint light of the theme behind the menus, which have no page behind them. A solid menu covers it. */
+.shell-row > .slim-menu ~ .second-menu, .phone-shell[data-menu-out], .shell-row { --light: radial-gradient(circle 24rem at 0 100%, color-mix(in oklab, var(--accent) 38%, transparent), transparent), radial-gradient(circle 18rem at 100% 0, color-mix(in oklab, var(--accent) 24%, transparent), transparent); }
+.phone-shell[data-menu-out] { background-image: var(--light); background-size: 18rem 100%; background-repeat: no-repeat; }
+/* With True black there is no light: black stays black where nothing is behind. What the page brings under a bar shows all the same. */
+:root[data-oled] .phone-shell[data-menu-out], :root[data-oled] .shell-row { --light: none; }
+.shell-row::before { content: ""; position: absolute; inset-block: 0; inset-inline-start: 0; width: calc(var(--slim-w) + var(--rail-w)); background-image: var(--light); }
+.shell-row:not([data-menu-open])::before { width: var(--slim-w); }
+.shell-row > main { position: relative; background: var(--bg); }
+/* While something asks, the window it stands in is solid, its head and its close button too: nothing that has to be read shines through or passes beneath a blur. */
+:root:root:root:root:root .nv-float:has([data-approval="open"], [data-action-end], [data-novie-ask], [data-asks]), :root:root:root:root:root .nv-float:has([data-approval="open"], [data-action-end], [data-novie-ask], [data-asks]) :is([data-slot="dialog-header"], [data-slot="sheet-title"], [data-slot="dialog-close-pin"] > *) { background-color: var(--see); -webkit-backdrop-filter: none; backdrop-filter: none; }
+:root:root:root:root:root .nv-glass:has([data-approval="open"], [data-action-end], [data-novie-ask], [data-asks]) { background: var(--glass-base); -webkit-backdrop-filter: none; backdrop-filter: none; }
+/* Less transparency and forced colours: stronger than every rule above, for each of the surfaces and each part of a window (tests/client/v2-see-through.test.cjs works out which rule wins). */
+@media (prefers-reduced-transparency: reduce) {
+  :root:root:root:root:root :is(.top, .tabbar, .side, .phone-menu, .slim-menu, .run-foot, .home-box, .composer, .side-label, .side-archive, .nv-float), :root:root:root:root:root:root .nv-float :is([data-slot="dialog-header"], [data-slot="sheet-title"], [data-slot="dialog-close-pin"] > *) { background-color: var(--see); -webkit-backdrop-filter: none; backdrop-filter: none; }
+}
+@media (forced-colors: active) {
+  :root:root:root:root:root :is(.top, .tabbar, .side, .phone-menu, .slim-menu, .run-foot, .home-box, .composer, .side-label, .side-archive, .nv-float), :root:root:root:root:root:root .nv-float :is([data-slot="dialog-header"], [data-slot="sheet-title"], [data-slot="dialog-close-pin"] > *), :root:root:root:root:root:root .nv-glass:has([data-approval="open"], [data-action-end], [data-novie-ask], [data-asks]) { background-color: Canvas; -webkit-backdrop-filter: none; backdrop-filter: none; }
+}
+
+/* A page runs on beneath its head, and on a phone beneath the bottom bar and the message box: the scroller is as tall as the screen and keeps what they cover free inside
+   itself, so everything stands where it stood. With an approval on the page it doesn't: what has to be read before Allow is never under anything (use-seen.ts). */
+.run { position: relative; z-index: 0; display: flex; flex: 1; flex-direction: column; min-block-size: 0; isolation: isolate; }
+[data-shell] .top { z-index: var(--z-raise); }
+.phone-page > .tabbar { z-index: var(--z-raise); }
+.top + .run { --bar-top: var(--topbar-h); margin-top: calc(-1 * var(--bar-top)); }
+[data-shell="desktop"] .top + .run { --bar-top: calc(var(--topbar-h) + var(--sp-4)); }
+@media (max-height: 30rem) { [data-shell="desktop"] .top + .run { --bar-top: var(--topbar-h); } }
+.top[data-mobile] + .run { --bar-top: calc(var(--topbar-h) + env(safe-area-inset-top, 0px)); }
+.phone-page:has(> .tabbar):not(:has([data-pro-status-bar])) main .run { --bar-bottom: calc(var(--tabbar-h) + env(safe-area-inset-bottom, 0px)); margin-bottom: calc(-1 * var(--bar-bottom)); }
+.run[data-bare=""] { padding-block: var(--bar-top, 0px) var(--bar-bottom, 0px); }
+.run > [data-slot="scroll-area"] > [data-slot="scroll-area-viewport"], .run-talk > [data-slot="scroll-area-viewport"], .run-scroll {
+  padding-block: var(--bar-top, 0px) calc(var(--bar-bottom, 0px) + var(--foot-h, 0px)); scroll-padding-block: var(--bar-top, 0px) calc(var(--bar-bottom, 0px) + var(--foot-h, 0px));
+}
+.run [data-slot="scroll-area-scrollbar"][data-orientation="vertical"] { height: auto; margin-block: var(--bar-top, 0px) calc(var(--bar-bottom, 0px) + var(--foot-h, 0px)); }
+.run-scroll-feed { padding-block: calc(var(--bar-top, 0px) + var(--sp-6)) calc(var(--bar-bottom, 0px) + var(--foot-h, 0px) + var(--sp-6)); }
+/* What stands between the bar and the scroller keeps clear of the bar; the scroller below it has none over it. */
+[data-everything-feed] > :first-child:not(.run-scroll), .nt { padding-top: var(--bar-top, 0px); }
+[data-everything-feed] > :first-child:not(.run-scroll) ~ .run-scroll, .nt > .run-scroll { --bar-top: 0px; }
+.nt:not(:has(> .run-foot)) { padding-bottom: var(--bar-bottom, 0px); }
+.run-stick { top: 0; } /* what sticks in a scroller keeps clear of its padding by itself */
+/* Only the part of the talk that he sees counts for it: under 120 px there is no "Jump to latest". */
+.chat-jump { inset-block: var(--bar-top, 0px) calc(var(--bar-bottom, 0px) + var(--foot-h, 0px)); }
+.run-foot { position: relative; z-index: var(--z-raise); flex: none; margin-block: calc(-1 * (var(--foot-h, 0px) + var(--bar-bottom, 0px))) var(--bar-bottom, 0px); }
+.run:has([data-approval="open"], [data-action-end], [data-novie-ask], [data-asks]), .run:has([data-approval="open"], [data-action-end], [data-novie-ask], [data-asks]) [data-foot] { --bar-top: 0px !important; --bar-bottom: 0px !important; --foot-h: 0px !important; }
+@media print { .run, .run [data-foot] { --bar-top: 0px !important; --bar-bottom: 0px !important; --foot-h: 0px !important; } }
 /* A tint carries text too (a notice, "Restore defaults"), so on the glass it sits on the solid card colour. A button keeps its own hover and phone look. */
 .nv-glass :is(.bg-danger\/10, .bg-danger\/15):not(.max-md\:bg-transparent, .hover\:bg-hover:hover) { background-color: color-mix(in oklab, var(--danger) 12%, var(--surface)); }
 .nv-glass :is(.bg-warning\/10, .bg-warning\/15):not(.max-md\:bg-transparent, .hover\:bg-hover:hover) { background-color: color-mix(in oklab, var(--warning) 12%, var(--surface)); }
@@ -2159,6 +2425,18 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
   animation: nv-msg-in var(--dur-md) var(--ease-emphasized) backwards;
 }
 
+/* The live line (components/LiveSteps.tsx): one list with two heights. Folded, its window is one row high and stands at the current step
+   (--at rows down); opened, it is as high as the list. The movements are played by the component, and not at all under "Reduce motion". */
+.nv-steps { --step-row: 1.75rem; position: relative; }
+.nv-steps-window { overflow: hidden; }
+.nv-steps[data-open="false"] > .nv-steps-window { height: var(--step-row); }
+.nv-steps[data-open="false"] > .nv-steps-window > ol { translate: 0 calc(var(--at, 0) * -1 * var(--step-row)); }
+.nv-steps[data-open="false"] [data-step-inside] { display: none; }
+.nv-engine-numbers { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--sp-1) var(--sp-6); width: fit-content; max-width: 100%; }
+.nv-step-row { display: flex; align-items: center; gap: var(--sp-3); width: 100%; height: var(--step-row); text-align: start; }
+/* To the finger, a row that opens is as high as any button; with a mouse, and for rows that do not open, it stays as drawn. */
+@media (pointer: coarse) { .nv-steps[data-open="true"] button.nv-step-row { height: var(--tap); } }
+
 .nv-route-in {
   animation: nv-route-in var(--dur-sm) var(--ease-standard) backwards;
 }
@@ -2194,6 +2472,7 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
   --field-hover: #524427;
   --hover: #f5f0e714;
   --approval-edge: #e9b762;
+  --approval-light: #e0921e38;
   /* design-lint: allow side-tab — the approval edge in the owner's approved mockup; no other box may have one */
   border-left: 3px solid var(--approval-edge);
   border-radius: 0 var(--radius-md) var(--radius-md) 0;
@@ -2201,6 +2480,33 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
   color: var(--text);
 }
 :root[data-oled] .nv-approval { --surface: #211b12; }
+/* Novie's sun (components/NovieSign.tsx), the one colour that is hers. */
+:root { --novie-sun: #eba3ae }
+[data-theme="light"] { --novie-sun: #c2506a }
+/* The question in the place of the message box (components/Question.tsx, the only user): the one surface on its page. Like the approval above its colours are
+   its own, solid, and no preset, look or mod reaches them: tests/client/v2-question.test.cjs measures them. */
+.nv-question {
+  --surface: #222221;
+  --text: #f0efec;
+  --text-muted: #c3c2b7;
+  --text-subtle: #a3a199;
+  --hover: #f0efec14;
+  --ask: #e8b45c;
+  --ask-fg: #000000;
+  --danger: #ffa598;
+  background: var(--surface);
+  color: var(--text);
+}
+[data-theme="light"] .nv-question {
+  --surface: #f0eee8;
+  --text: #1d1b16;
+  --text-muted: #4a463c;
+  --text-subtle: #5d594e;
+  --hover: #1d1b1612;
+  --ask: #7a4a00;
+  --ask-fg: #ffffff;
+  --danger: #a81e16;
+}
 [data-theme="light"] .nv-approval {
   --bg: #fffaf0;
   --surface: #fbf0d9;
@@ -2218,7 +2524,25 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
   --field-hover: #e6cf9f;
   --hover: #2a211312;
   --approval-edge: #a96c06;
+  --approval-light: #e0921e2e;
 }
+
+/* A small amber light at the shield, not at the button, so it does not push. The card under it stays solid. */
+:root:not([data-ambient="off"]) .nv-approval {
+  background-image: radial-gradient(circle 71px at left 24px top 26px, var(--approval-light) 0%, color-mix(in oklab, var(--approval-light) 90%, transparent) 20%, color-mix(in oklab, var(--approval-light) 68%, transparent) 28%, color-mix(in oklab, var(--approval-light) 38%, transparent) 42%, color-mix(in oklab, var(--approval-light) 7%, transparent) 63%, transparent 100%);
+}
+
+/* Fresh ink: the newest words of a reply cool from the theme's light tone to the text colour in 0.7s (lib/fresh-ink.ts). Paint only. */
+::highlight(nv-ink-0) { color: color-mix(in oklab, var(--ink-fresh) 100%, var(--text)); }
+::highlight(nv-ink-1) { color: color-mix(in oklab, var(--ink-fresh) 86%, var(--text)); }
+::highlight(nv-ink-2) { color: color-mix(in oklab, var(--ink-fresh) 73%, var(--text)); }
+::highlight(nv-ink-3) { color: color-mix(in oklab, var(--ink-fresh) 61%, var(--text)); }
+::highlight(nv-ink-4) { color: color-mix(in oklab, var(--ink-fresh) 49%, var(--text)); }
+::highlight(nv-ink-5) { color: color-mix(in oklab, var(--ink-fresh) 38%, var(--text)); }
+::highlight(nv-ink-6) { color: color-mix(in oklab, var(--ink-fresh) 28%, var(--text)); }
+::highlight(nv-ink-7) { color: color-mix(in oklab, var(--ink-fresh) 19%, var(--text)); }
+::highlight(nv-ink-8) { color: color-mix(in oklab, var(--ink-fresh) 11%, var(--text)); }
+::highlight(nv-ink-9) { color: color-mix(in oklab, var(--ink-fresh) 4%, var(--text)); }
 
 .nv-list-item {
   animation: nv-list-in var(--dur-sm) var(--ease-emphasized) backwards;
@@ -2274,3 +2598,12 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
 :root[data-motion="reduce"] :is(.animate-pulse, .animate-spin, .animate-engine-flow, .nv-shimmer, .nv-shimmer-bar, .nv-mark-pulse) {
   animation: none !important;
 }
+
+/* The logo's colours: the body is the text's, the ring the accent's, or a tone of its own in the themes whose accent is too much like their text.
+   lib/logo-style.ts looks after an accent of the person's own. */
+:root { --logo-body: var(--text); --logo-ring: var(--accent); }
+:root[data-theme="dark"][data-preset="espresso"] { --logo-ring: #cda273; }
+:root[data-theme="light"][data-preset="espresso"] { --logo-ring: #8f6238; }
+:root[data-theme="dark"][data-preset="rose"] { --logo-ring: #f08dba; }
+:root[data-theme="dark"][data-preset="graphite"] { --logo-ring: #9a9a9a; }
+:root[data-theme="light"][data-preset="graphite"] { --logo-ring: #747474; }

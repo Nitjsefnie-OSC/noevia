@@ -1716,6 +1716,7 @@ pub const STORE_LIMITS: crate::serve::Limits = crate::serve::Limits {
     header_read: std::time::Duration::from_secs(10),
     keep_alive_idle: std::time::Duration::from_secs(15),
     max_connections: 1024,
+    download_stall: std::time::Duration::from_secs(60),
 };
 
 /// Whether `host` (a `Host` header value) names this listener on loopback: a `127.0.0.0/8`

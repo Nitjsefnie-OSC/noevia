@@ -1,4 +1,5 @@
-import { useCallback, useRef, useState, type DragEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type DragEvent } from 'react';
+import { heldChat, holdChat, letGoOfChat, lookForLetGo, onLetGoElsewhere } from '../../shared/new-chat-files';
 import { apiFetch, deleteProjectFile, uploadProjectFile } from '../../shared/api';
 import { fileToBase64 } from '../../shared/sources';
 import { uploadTakenNames, uploadUnderFreeName } from '../../shared/project-files';
@@ -23,6 +24,8 @@ export interface ChatAttachApi {
   ensureContext: (chatId: string) => Promise<Project | null>;
   /** Takes a saved file out of the chat's own storage. */
   deleteFile: (projectId: string, path: string) => Promise<void>;
+  /** The paths in a free chat's own storage (its list names a file by its path); null when that could not be read. */
+  filesOf?: (chatId: string) => Promise<string[] | null>;
 }
 
 export const realChatAttachApi: ChatAttachApi = {
@@ -33,27 +36,78 @@ export const realChatAttachApi: ChatAttachApi = {
     return ((await response.json()) as { project?: Project | null }).project ?? null;
   },
   deleteFile: deleteProjectFile,
+  filesOf: async (chatId) => {
+    const response = await apiFetch(`/api/chats/${encodeURIComponent(chatId)}/context`);
+    if (!response.ok) { await response.body?.cancel?.().catch(() => undefined); return null; }
+    return (((await response.json()) as { project?: Project | null }).project?.files ?? []).map((f) => f.name);
+  },
 };
 
 export interface Slot { items: Attached[]; rows: UploadRow[]; error: string | null }
 const EMPTY: Slot = { items: [], rows: [], error: null };
+const storage = (id: string | undefined): { id: string } | null => (id ? { id } : null);
+function slotHeld(chatId: string, keep: KeepFiles | undefined): Record<string, Slot> {
+  const held = keep?.unsent ? heldChat(keep.userId, chatId) : null;
+  return held ? { [chatId]: { ...EMPTY, items: held.items } } : {};
+}
+
+/** Whose files, and whether the open chat is a new one that was never sent: its files are remembered in this browser (shared/new-chat-files.ts). */
+export interface KeepFiles { userId: string; unsent: boolean }
 
 export type ChatAttachments = ReturnType<typeof useChatAttachments>;
 
 /** The next message's attachments for `chatId`. Held per chat, so an upload that finishes after the person has opened
  *  another chat lands on the chat it was started in. `project` is the open chat's project (null for a free chat). */
-export function useChatAttachments(chatId: string, project: Project | null, onProjectChanged: () => void | Promise<void> = () => undefined, api: ChatAttachApi = realChatAttachApi) {
-  const [slots, setSlots] = useState<Record<string, Slot>>({});
+export function useChatAttachments(chatId: string, project: Project | null, onProjectChanged: () => void | Promise<void> = () => undefined, api: ChatAttachApi = realChatAttachApi, keep?: KeepFiles) {
+  const [slots, setSlots] = useState<Record<string, Slot>>(() => slotHeld(chatId, keep));
   const [busyChats, setBusyChats] = useState<ReadonlySet<string>>(() => new Set());
   const working = useRef(new Set<string>());
   const contexts = useRef(new Map<string, Project>());
+  /** The storage of a chat taken up again after a reload: known by its id alone, also once the chat was sent. */
+  const homes = useRef(new Map<string, string>());
   const extraTaken = useRef(new Map<string, { name: string }[]>());
   const next = useRef(1);
-  const latest = useRef({ project, onProjectChanged, api });
-  latest.current = { project, onProjectChanged, api };
+  const latest = useRef({ project, onProjectChanged, api, unsent: false, user: keep?.userId });
+  latest.current = { project, onProjectChanged, api, unsent: keep?.unsent === true && !project, user: keep?.userId };
   const slotsRef = useRef(slots);
   slotsRef.current = slots;
   const slot = slots[chatId] ?? EMPTY;
+
+  // An unsent new chat taken up again: its files are on it as before. One that is no longer at the server is not shown.
+  const user = keep?.userId; const unsent = keep?.unsent === true && !project;
+  const kept = useRef(new Set<string>());
+  useEffect(() => {
+    const held = user && unsent ? heldChat(user, chatId) : null;
+    if (!held) return undefined;
+    kept.current.add(chatId);
+    homes.current.set(chatId, held.contextId);
+    setSlots((all) => (all[chatId] ? all : { ...all, ...slotHeld(chatId, { userId: user!, unsent }) }));
+    let live = true;
+    void Promise.resolve(latest.current.api.filesOf?.(chatId)).then((paths) => {
+      if (!live || !paths) return;
+      const gone = new Set(held.items.filter((h) => !paths.includes(h.path)).map((h) => h.path));
+      setSlots((all) => (all[chatId]?.items.some((a) => gone.has(a.path)) ? { ...all, [chatId]: { ...all[chatId], items: all[chatId].items.filter((a) => !gone.has(a.path)) } } : all));
+    }).catch(() => undefined);
+    return () => { live = false; };
+  }, [chatId, user, unsent]);
+  // What an unsent new chat holds is written down as it changes, also when an upload ends after another chat was opened.
+  const written = useRef(new Map<string, Attached[]>());
+  useEffect(() => {
+    if (!user) return;
+    for (const id of kept.current) {
+      const items = slots[id]?.items;
+      if (!items || written.current.get(id) === items) continue;
+      written.current.set(id, items);
+      const contextId = contexts.current.get(id)?.id ?? homes.current.get(id);
+      if (contextId) holdChat(user, { chatId: id, contextId, items });
+    }
+  }, [slots, user]);
+
+  // Another tab sent it: the files belong to that message now. This one shows them no longer, holds nothing, and has no way left to delete them.
+  useEffect(() => onLetGoElsewhere((ids) => {
+    for (const id of ids) { kept.current.delete(id); homes.current.delete(id); contexts.current.delete(id); written.current.delete(id); }
+    setSlots((all) => (ids.some((id) => all[id]?.items.length) ? { ...all, ...Object.fromEntries(ids.filter((id) => all[id]).map((id) => [id, { ...all[id], items: [] }])) } : all));
+  }), []);
 
   const patchSlot = useCallback((id: string, fn: (s: Slot) => Slot) => setSlots((all) => ({ ...all, [id]: fn(all[id] ?? EMPTY) })), []);
   const setBusy = (id: string, on: boolean) => setBusyChats((cur) => { const n = new Set(cur); if (on) n.add(id); else n.delete(id); return n; });
@@ -63,6 +117,7 @@ export function useChatAttachments(chatId: string, project: Project | null, onPr
     const forChat = chatId;
     if (!files.length || working.current.has(forChat)) return;
     working.current.add(forChat); setBusy(forChat, true);
+    if (latest.current.unsent) kept.current.add(forChat);
     patchSlot(forChat, (s) => ({ ...s, error: null }));
     const rowIds = files.map(() => next.current++);
     patchSlot(forChat, (s) => ({ ...s, rows: files.map((f, i) => ({ id: rowIds[i], name: f.name, stage: 'Waiting', done: false, failed: false })) }));
@@ -116,12 +171,19 @@ export function useChatAttachments(chatId: string, project: Project | null, onPr
   /** Take one file off the next message. In a free chat its own storage is cleared too; a project's file stays in the project. */
   const remove = useCallback(async (name: string): Promise<void> => {
     const forChat = chatId;
+    lookForLetGo();
     const item = slotsRef.current[forChat]?.items.find((a) => a.name === name);
     if (!item) return;
-    const ctx = latest.current.project ? null : contexts.current.get(forChat);
+    const ctx = latest.current.project ? null : contexts.current.get(forChat) ?? storage(homes.current.get(forChat));
     if (ctx) {
       try { await latest.current.api.deleteFile(ctx.id, item.path); }
-      catch (err) { patchSlot(forChat, (s) => ({ ...s, error: plainError(err, `${name} could not be removed. Try again.`) })); return; }
+      catch (err) {
+        const code = (err as { code?: unknown } | null)?.code;
+        // The server knows a sent message with it: this chat is no new one, and the file is not on the next message.
+        if (code === 'fileInMessage') { letGoOfChat(forChat); patchSlot(forChat, (s) => ({ ...s, items: withoutAttached(s.items, name), error: t('chat.attach.inMessage') })); return; }
+        if (code === 'messagesUnreadable') { patchSlot(forChat, (s) => ({ ...s, error: t('chat.attach.unreadable') })); return; }
+        patchSlot(forChat, (s) => ({ ...s, error: plainError(err, `${name} could not be removed. Try again.`) })); return;
+      }
       extraTaken.current.set(ctx.id, (extraTaken.current.get(ctx.id) ?? []).filter((n) => n.name !== name));
     }
     patchSlot(forChat, (s) => ({ ...s, items: withoutAttached(s.items, name), error: null }));
