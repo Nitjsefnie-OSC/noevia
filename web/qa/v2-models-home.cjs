@@ -42,6 +42,12 @@ async function view(browser, { w, h: tall, phone = false, theme = 'black', lang 
     await p.locator('[data-home-role=voiceIn] summary').click(); check(await p.locator('[data-home-role=voiceIn] p').isVisible(), `${at}: what is this, in one sentence`);
     await p.locator('[data-home-group=hears]').click(); await p.locator('[data-home-group=talks]').click(); await p.waitForTimeout(100); await shot('3-talks'); await whole('talks open');
     await p.locator('[data-home-act=room]').click(); check(await p.locator('.mh-bar').count() === 5, `${at}: two cards, memory, drive, speed`); await p.locator('[data-home-room]').scrollIntoViewIfNeeded(); await shot('4-room'); await whole('room');
+    if (lang === 'de-DE') {
+      await p.addStyleTag({ content: 'html{font-size:200%!important}' }); await p.waitForTimeout(200);
+      for (const g of ['finds', 'sees', 'hears', 'acts', 'checks']) if (await p.locator(`[data-home-group=${g}]`).getAttribute('aria-expanded') !== 'true') await p.locator(`[data-home-group=${g}]`).click();
+      const out = await p.evaluate(() => { const home = document.querySelector('[data-models-home]'); return [...home.querySelectorAll('*')].filter((e) => { const r = e.getBoundingClientRect(); return r.width && (r.right > innerWidth + 1 || r.left < -1); }).map((e) => `${e.className || e.tagName}: ${e.textContent.trim().slice(0, 24)}`).slice(0, 5); });
+      await shot('5-large-text'); check(out.length === 0, `${at}: text twice as large: nothing past the edge ${out.join(' | ')}`);
+    }
     if (!phone) { await p.locator('[data-home-act=novie]').focus(); await p.keyboard.press('Enter'); check(await p.locator('[data-home-novie] li').count() === 5, `${at}: Novie's, by keyboard`); }
     await ctx.close();
   } finally { server.kill(); }

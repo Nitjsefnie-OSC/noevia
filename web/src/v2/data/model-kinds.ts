@@ -3,11 +3,12 @@
 // says nothing, the page says that, never "nothing here" and never "ready".
 import type { InstalledModel } from '../../shared/types';
 import type { ServiceAssignment, ServiceId } from '../../shared/models/assignments';
-import { isResident } from '../../shared/model-residency';
+import { isChatKindRow } from '../../shared/model-kind';
+import { isResident, isSleeping } from '../../shared/model-residency';
 
 /** `ready`: it answers now. `waiting`: it is here and starts when it is needed. `idle`: here, not loaded. `rules`: fixed rules do it, no model.
  *  `none`: the server knows of none. `unknown`: the server doesn't say. */
-export type RoleState = 'ready' | 'waiting' | 'idle' | 'switching' | 'missing' | 'off' | 'rules' | 'none' | 'unknown';
+export type RoleState = 'ready' | 'waiting' | 'idle' | 'loading' | 'switching' | 'missing' | 'failed' | 'off' | 'rules' | 'none' | 'unknown';
 export type GroupId = 'talks' | 'finds' | 'sees' | 'hears' | 'acts' | 'checks' | 'cloud';
 export type RoleId = 'brain' | 'draft' | 'others' | 'meaning' | 'exact' | 'best' | 'pictures' | 'scans' | 'documents' | 'draws' | 'video' | 'space'
   | 'voiceIn' | 'voiceOut' | 'notices' | 'music' | 'makesMusic' | 'router' | 'chooses' | 'screen' | 'private' | 'sensitive' | 'form' | 'outside';
@@ -19,31 +20,42 @@ export interface KindGroup { id: GroupId; roles: KindRole[]; main: string[]; sta
 /** A helper outside the model folder, as GET /api/models/helpers lists it (hearing, speaking, drawing …). */
 export interface Helper { name: string; roles: string[]; state: RoleState; where: string | null; sizeBytes: number | null; usedBy: string[] }
 
-const NOISE = /^(v?\d+(\.\d+)+[a-z]*|v\d+|unbound|uncensored|abliterated|preview|instruct|chat|it|gguf|gsq|rco|ud|base|hf|i?q\d.*|bf16|f16|fp16|int\d+|mxfp.*|a\d+(\.\d+)?b)$/i;
+const NOISE = /^(v\d+(\.\d+)*[a-z]*|unbound|uncensored|abliterated|preview|instruct|chat|it|gguf|gsq|rco|ud|base|hf|i?q\d.*|bf16|f16|fp16|int\d+|mxfp.*|a\d+(\.\d+)?b)$/i;
 const SIZE = /^e?\d+(\.\d+)?b$/i;
-/** "Name4-35B-A3B-v1.4-Q4_K_M" → "Name4"; the size stays only where two models would be called the same (`others`). */
+const partsOf = (full: string): string[] => full.replace(/\.gguf$/i, '').split(/[-\s]+/).filter(Boolean);
+/** The words of a name before its size and its technical part; with the size, if wanted. Numbers of a version ("3.1") belong to the name. */
+function plain(full: string, withSize: boolean): string {
+  const out: string[] = [];
+  for (const [i, p] of partsOf(full).entries()) { if (i && SIZE.test(p)) { if (withSize) out.push(p); break; } if (i && NOISE.test(p)) break; out.push(p); }
+  return out.join(' ');
+}
+/** "Name4-35B-A3B-v1.4-Q4_K_M" → "Name4". Two models are never called the same: then with the size, then with what only this one has, then in full. */
 export function shortName(full: string, others: readonly string[] = []): string {
-  const parts = full.replace(/\.gguf$/i, '').split(/[-\s]+/);
-  const plain = (all: string[], withSize: boolean): string => {
-    const out: string[] = [];
-    for (const [i, p] of all.entries()) { if (i && SIZE.test(p)) { if (withSize) out.push(p); break; } if (i && NOISE.test(p) && !/^\d+$/.test(p)) break; out.push(p); }
-    return out.join(' ');
-  };
-  const short = plain(parts, false);
-  return others.some((o) => o !== full && plain(o.replace(/\.gguf$/i, '').split(/[-\s]+/), false) === short) ? plain(parts, true) : short;
+  const rest = others.filter((o) => o !== full);
+  for (const size of [false, true]) { const name = plain(full, size); if (!rest.some((o) => plain(o, size) === name)) return name; }
+  const name = plain(full, true), twins = rest.filter((o) => plain(o, true) === name).map((o) => new Set(partsOf(o).map((x) => x.toLowerCase())));
+  const own = partsOf(full).filter((x) => twins.every((t) => !t.has(x.toLowerCase())));
+  return own.length ? `${name} (${own.join(' ')})` : full;
 }
 
 /** A helper of one model is called by what it has beyond that model's name: "Name4-35B-A3B-Helper2-tap1-Q8_0" → "Helper2 tap1". */
 export function helperName(full: string, target: string): string {
-  const theirs = new Set(target.toLowerCase().split(/[-\s]+/));
-  return full.replace(/\.gguf$/i, '').split(/[-\s]+/).filter((p) => !theirs.has(p.toLowerCase()) && !NOISE.test(p) && !SIZE.test(p)).join(' ') || shortName(full);
+  const theirs = new Set(partsOf(target).map((x) => x.toLowerCase()));
+  return partsOf(full).filter((p) => !theirs.has(p.toLowerCase()) && !NOISE.test(p) && !SIZE.test(p)).join(' ') || shortName(full);
 }
 
-const of = (id: RoleId, models: KindModel[], empty: RoleState): KindRole => ({ id, models, state: models.length ? worst(models) : empty });
-/** What a line with several models says: what doesn't work first, then what is ready. */
-function worst(models: readonly KindModel[]): RoleState {
-  for (const s of ['missing', 'switching', 'ready', 'waiting', 'idle', 'off'] as const) if (models.some((m) => m.state === s)) return s;
-  return models[0]?.state ?? 'unknown';
+/** What is wrong, first; then what is on its way; then what works. */
+const ORDER: readonly RoleState[] = ['missing', 'failed', 'unknown', 'switching', 'loading', 'ready', 'waiting', 'idle', 'off'];
+const worst = (states: readonly RoleState[]): RoleState => ORDER.find((s) => states.includes(s)) ?? 'unknown';
+const of = (id: RoleId, models: KindModel[], empty: RoleState): KindRole => ({ id, models, state: models.length ? worst(models.map((m) => m.state)) : empty });
+export const WRONG: ReadonlySet<RoleState> = new Set(['missing', 'failed']);
+
+/** What the server says of one chat model. Asleep: it is there, and the next message wakes it. */
+function chatState(m: InstalledModel): RoleState {
+  if (m.failed || m.status === 'failed' || m.loadProblem) return 'failed';
+  if (m.status === 'loading') return 'loading';
+  if (isSleeping(m)) return 'waiting';
+  return isResident(m) ? 'ready' : 'idle';
 }
 
 const SERVICE: Record<ServiceAssignment['state'], RoleState> = { active: 'ready', switching: 'switching', missing: 'missing', off: 'off', unloaded: 'waiting' };
@@ -51,12 +63,13 @@ const SERVICE: Record<ServiceAssignment['state'], RoleState> = { active: 'ready'
 /** `helpers` null: the server has no such list (an older one). */
 export function modelKinds(installed: readonly InstalledModel[], services: readonly ServiceAssignment[], helpers: readonly Helper[] | null): KindGroup[] {
   const here = installed.filter((m) => !m.missingFile && !m.servedElsewhere && !m.system);
-  const drafts = here.filter((m) => m.kind === 'drafter');
-  const chat = here.filter((m) => m.chatCapable !== false && !['drafter', 'projector', 'embedding', 'reranker', 'decision', 'control', 'system'].includes(m.kind ?? ''));
-  const names = chat.map((m) => m.name);
-  const as = (m: InstalledModel, state: RoleState): KindModel => ({ name: shortName(m.name, names), full: m.name, state });
-  const loaded = chat.filter(isResident), rest = chat.filter((m) => !isResident(m));
-  const brain = loaded.map((m) => as(m, 'ready'));
+  const chat = here.filter((m) => isChatKindRow(m)).map((m) => ({ m, state: chatState(m) }));
+  const names = chat.map((x) => x.m.name), up = chat.filter((x) => x.state !== 'idle' && x.state !== 'failed'), upNames = up.map((x) => x.m.name);
+  const as = (x: { m: InstalledModel; state: RoleState }, among: readonly string[]): KindModel => ({ name: shortName(x.m.name, among), full: x.m.name, state: x.state });
+  const seeing = chat.filter((x) => x.m.kind === 'vision' || x.m.labels.includes('vision'));
+  // The list names a speed helper and its model, not whether the engine uses it: only one that is loaded itself is called ready.
+  const drafts = here.filter((m) => m.kind === 'drafter' && m.targetModel && upNames.includes(m.targetModel))
+    .map((m): KindModel => { const state = chatState(m); return { name: helperName(m.name, m.targetModel!), full: m.name, state: state === 'idle' ? 'unknown' : state }; });
   // A check that shares the decision service uses that one's model. One that works without a name has an empty one, and the page calls it built in.
   const modelOf = (s: ServiceAssignment): string => s.model ?? (s.shared ? services.find((x) => x.id === 'decision')?.model ?? '' : '');
   const service = (id: ServiceId): KindModel[] => services.filter((s) => s.id === id && (modelOf(s) || s.state !== 'off')).map((s) => ({ name: modelOf(s) && shortName(modelOf(s)), full: modelOf(s), state: SERVICE[s.state] ?? 'unknown' }));
@@ -64,20 +77,19 @@ export function modelKinds(installed: readonly InstalledModel[], services: reado
   const helper = (role: RoleId): KindModel[] => (helpers ?? []).filter((h) => h.roles.includes(role)).map((h) => ({ name: h.name, full: h.name, state: h.state }));
   const has = (id: ServiceId): RoleState => (services.some((s) => s.id === id) ? 'off' : 'unknown');
   const group = (id: GroupId, roles: KindRole[], first: RoleId[]): KindGroup => {
-    const lead = first.map((r) => roles.find((x) => x.id === r)!).filter((r) => r.models.length);
-    const broken = roles.find((r) => r.state === 'missing');
-    const main = [...new Set(lead.flatMap((r) => r.models.slice(0, 2).map((m) => m.name)))].filter(Boolean).slice(0, 3);
-    return { id, roles, main, state: broken ? 'missing' : lead[0]?.state ?? (roles.some((r) => r.models.length) ? roles.find((r) => r.models.length)!.state : roles.every((r) => r.state === 'none') ? 'none' : 'unknown') };
+    const lead = first.map((r) => roles.find((x) => x.id === r)!).filter((r) => r.models.some((m) => m.state !== 'off'));
+    const main = [...new Set(lead.flatMap((r) => r.models.filter((m) => m.state !== 'off').slice(0, 2).map((m) => m.name)))].filter(Boolean).slice(0, 3);
+    const wrong = roles.find((r) => WRONG.has(r.state)), some = roles.find((r) => r.models.length);
+    const states = lead.map((r) => r.state), moving = states.find((x) => x === 'switching' || x === 'loading' || x === 'unknown');
+    return { id, roles, main, state: wrong?.state ?? moving ?? states[0] ?? some?.state ?? (roles.every((r) => r.state === 'none') ? 'none' : 'unknown') };
   };
   return [
     group('talks', [
-      of('brain', brain, 'none'),
-      of('draft', drafts.filter((m) => m.targetModel && loaded.some((x) => x.name === m.targetModel)).map((m) => ({ ...as(m, 'ready'), name: helperName(m.name, m.targetModel!) })), 'none'),
-      of('others', rest.map((m) => as(m, m.failed ? 'missing' : 'idle')), 'none'),
-    ], [loaded.length ? 'brain' : 'others']),
+      of('brain', up.map((x) => as(x, upNames)), 'none'), of('draft', drafts, 'none'), of('others', chat.filter((x) => !up.includes(x)).map((x) => as(x, names)), 'none'),
+    ], [up.length ? 'brain' : 'others']),
     group('finds', [of('meaning', service('embedding'), has('embedding')), { id: 'exact', models: [], state: 'rules' }, of('best', service('reranker'), has('reranker'))], ['meaning', 'best']),
     group('sees', [
-      of('pictures', loaded.filter((m) => m.kind === 'vision' || m.labels.includes('vision')).map((m) => as(m, 'ready')), 'none'),
+      of('pictures', (seeing.some((x) => up.includes(x)) ? seeing.filter((x) => up.includes(x)) : seeing).map((x) => as(x, up.includes(x) ? upNames : names)), 'none'),
       of('scans', service('ocr'), has('ocr')), of('documents', service('documents'), has('documents')),
       of('draws', helper('draws'), known), of('video', helper('video'), known), of('space', helper('space'), known),
     ], ['pictures', 'draws']),
@@ -87,7 +99,7 @@ export function modelKinds(installed: readonly InstalledModel[], services: reado
   ];
 }
 
-const STATES: readonly RoleState[] = ['ready', 'waiting', 'idle', 'switching', 'missing', 'off'];
+const STATES: readonly RoleState[] = ['ready', 'waiting', 'idle', 'switching', 'loading', 'missing', 'failed', 'off'];
 const str = (v: unknown): string => (typeof v === 'string' ? v : '');
 const words = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
 /** The server's list of helpers; anything that isn't one is null, so that nothing is taken for "there is none". */

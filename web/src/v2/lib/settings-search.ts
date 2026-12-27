@@ -246,7 +246,7 @@ export function resolveSettingsRoute(slug: string, isAdmin: boolean, fragment = 
 /** Desktop and tablet list one entry per page, under the SETTINGS_GROUPS headings. This one opens when the address names none. */
 export const DEFAULT_SETTINGS_PAGE: SettingsPageName = 'Providers';
 
-const ENGINE_PART = /^(models|live|get|downloads|roles|connections|machines|add-service|who|autotune|memory|usage|ai|ai-models|ai-who)$/;
+const ENGINE_PART = /^(all|models|live|get|downloads|roles|connections|machines|add-service|who|autotune|memory|usage|ai|ai-models|ai-who)$/;
 /** Pages that are gone (Dec 22, 2026): their content moved, and a saved address opens the page it moved to. */
 export const SETTINGS_MOVED: Readonly<Record<string, SettingsPageName>> = { chat: 'General', features: 'Assistant', advanced: 'Layout' };
 const PAGE_BY_SLUG = new Map<string, SettingsPageName>([...[...SETTINGS_PAGE_LIST, ...SETTINGS_OFFERED_PAGES].map((p) => [sec(p).slug, p] as const), ...Object.entries(SETTINGS_MOVED)]);

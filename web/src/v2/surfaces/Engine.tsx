@@ -31,6 +31,7 @@ import { notifyModelsChanged, useModelsChanged } from '../../shared/models-chang
 import { CleanUpMissing, MemoryAndIdle, ModelAdminControls, type Notice } from './EngineAdmin';
 import { GetModel } from './EngineGet';
 import { ModelsHome } from './ModelsHome';
+import { openSettingsPage } from '../shell/settings-nav';
 import { useModelsHome } from '../data/models-home';
 import { Connections } from './EngineConnections';
 import { AiSurface } from './Ai';
@@ -887,7 +888,7 @@ export function EngineSurface(props: { defaultTab?: string; embedded?: EngineEmb
   useModelsChanged(reload);
   if (!wanted || home.state === 'absent' || home.state === 'failed') return <EngineEverything {...props} />;
   const body = home.state === 'reading' ? <p role="status" className="text-sm text-fg-subtle">{t('engine.loadingModels')}</p>
-    : <ModelsHome facts={home} onAgain={reload} onLive={liveOn ? () => go('engine', 'live') : undefined} onAdd={() => go('engine', 'get')} onFree={() => go('engine', 'models')} onAll={() => go('engine', 'all')} onCloud={() => { window.location.hash = '/settings/accounts-ai'; }} />;
+    : <ModelsHome facts={home} onAgain={reload} onLive={liveOn ? () => go('engine', 'live') : undefined} onAdd={() => go('engine', 'get')} onFree={() => go('engine', 'models')} onAll={() => go('engine', 'all')} onCloud={() => openSettingsPage('accounts-ai')} />;
   return props.embedded ? body : <SurfaceLayout title={t('engine.page.title')}><Column width="page" className="py-10 max-sm:py-4">{body}</Column></SurfaceLayout>;
 }
 
@@ -1005,6 +1006,7 @@ function EngineEverything({ defaultTab: routeTab, embedded }: { defaultTab?: str
   const body = (
         <div data-engine-unified="" className="flex flex-col gap-8 max-sm:gap-6">
         {/* The Settings page has its own heading, so only what it does not say is repeated there. */}
+        {isAdmin && !defaultTab && raw && !showLiveView && <Button variant="link" data-engine-home="" className="h-auto self-start px-0 text-xs phone:min-h-touch" onClick={() => go('engine')}>{t('engine.home.back')}</Button>}
         <header className="flex flex-wrap items-start justify-between gap-3">
           {(countsOnly || headed) && (
             <div className="flex min-w-0 flex-1 flex-col gap-2">

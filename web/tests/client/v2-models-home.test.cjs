@@ -19,7 +19,8 @@ const HELPERS = { helpers: [{ name: 'Listener', roles: ['voiceIn'], state: 'wait
 const card = (id, used) => ({ id, kind: 'gpu', name: `Synth ${id}`, inference: true, memTotalBytes: 16 * GIB, memUsedBytes: used });
 const DEVICES = { measuredAt: '2026-12-27T15:00:00Z', machines: [{ machineId: 'engine', name: 'BOX', kind: 'engine', source: 'agent', reason: null, devices: [card('a', 14 * GIB), card('b', 13 * GIB), { id: 'ram', kind: 'ram', name: 'RAM', memTotalBytes: 61 * GIB, memUsedBytes: 30 * GIB }] }], activity: [] };
 
-const net = ({ installed = INSTALLED, services = SERVICES, helpers = null, devices = DEVICES, drive = { free: 393 * GIB, total: 916 * GIB } } = {}) => (rel) => {
+const net = ({ installed = INSTALLED, services = SERVICES, helpers = null, devices = DEVICES, drive = { free: 393 * GIB, total: 916 * GIB }, live = false } = {}) => (rel) => {
+  if (live && rel.split('?')[0] === '/api/features') return { flags: { engineView: true } };
   if (rel === '/api/models/assignments') return typeof services === 'number' ? json({ error: 'x' }, services) : { admin: true, available: true, services };
   if (rel === '/api/models/installed') return typeof installed === 'number' ? json({ error: 'x' }, installed) : installed;
   if (rel === '/api/models/helpers') return helpers ?? json({ error: 'not found' }, 404);
@@ -43,6 +44,9 @@ test('names are short, and two models are never called the same', async () => {
     assert.deepEqual([helperName('Synth4-35B-A3B-DFlash2-tap1-Q8_0', BRAIN), helperName(BRAIN, BRAIN)], ['DFlash2 tap1', 'Synth4']);
     assert.deepEqual([BRAIN, 'pebble-4-26B-A4B-it-abliterated-Q4_K', 'pebble-4-E4B-it-Q4_K', 'Synth3.8-Flash-Next-GSQ-RCO-abliterated-IQ3_XXS', 'Chonk-Nano-95B-A7B-Preview-MXFP4_MOE', 'Ink-2-Mini-Unbound-v3.1-Q4_K_M', 'sorter-multilingual-base'].map((n) => shortName(n, all)),
       ['Synth4', 'pebble 4 26B', 'pebble 4 E4B', 'Synth3.8 Flash Next', 'Chonk Nano', 'Ink 2 Mini', 'sorter multilingual']);
+    const real = [BRAIN, 'Synth4-35B-A3B-Unbound-Q4_K_M', 'Chonk-Nano-95B-A7B-Preview-MXFP4_MOE', 'Chonk-Nano-95B-A7B-Preview-UD-IQ3_XXS', 'Lama-3.1-8B-Instruct', 'Lama-3.2-3B-Instruct', 'Muse-Glimmer-1.5-30B-INT4', 'Muse-Glimmer-1.5-8B', 'Mist-7B', 'Mist-7B-it'];
+    const called = real.map((n) => shortName(n, real)); assert.equal(new Set(called).size, real.length, called.join(' | '));
+    assert.deepEqual(called.slice(0, 8), ['Synth4 35B (v1.4)', 'Synth4-35B-A3B-Unbound-Q4_K_M', 'Chonk Nano 95B (MXFP4_MOE)', 'Chonk Nano 95B (UD IQ3_XXS)', 'Lama 3.1', 'Lama 3.2', 'Muse Glimmer 1.5 30B', 'Muse Glimmer 1.5 8B']);
   });
 });
 
@@ -53,7 +57,7 @@ test('the page: one sentence, the kinds, and behind each what the server says', 
     assert.deepEqual(['talks', 'finds', 'sees', 'hears', 'acts', 'checks'].map((g) => t.say(t.row(g).querySelector('.mh-main')) + ' | ' + t.say(t.row(g).querySelector('.mh-state'))),
       ['Synth4 | Ready', 'findembed 2, sorter | Starts when needed', 'Synth4, Painter | Ready', 'Listener, Speaker | Starts when needed', 'Way finder, tiny | Ready', 'careful | Ready']);
     for (const g of ['talks', 'sees', 'hears', 'acts', 'checks']) await t.click(t.row(g));
-    assert.match(t.say(t.role('draft')), / DFlash2 tap1.*Ready|DFlash2 tap1Ready/); assert.match(t.say(t.role('others')), /pebble 4 26B, pebble 4 E4B.*Not loaded/);
+    assert.match(t.say(t.role('draft')), /DFlash2 tap1This server can.t say yet$/, 'the list names it, not whether the engine uses it'); assert.match(t.say(t.role('others')), /pebble 4 26B, pebble 4 E4B.*Not loaded/);
     assert.doesNotMatch(t.text(), /Half|steer.vector/, 'half a model and a steering file are no models to choose');
     for (const r of ['notices', 'makesMusic', 'video', 'screen']) assert.match(t.say(t.role(r)), /Find one$/, `${r}: the server knows of none`);
     assert.match(t.say(t.role('private')), /never sends your Diary.*Fixed rules, no model.*Always on/);
@@ -71,13 +75,27 @@ test('a server without the list of helpers: said so, never "nothing here" and ne
 
 test('what is wrong is said first; what isn\'t known isn\'t made up', async () => {
   await page({ services: SERVICES.map((s) => (s.id === 'ocr' ? { ...s, state: 'missing' } : s)), devices: null, drive: null }, async (t) => {
-    await t.home(); assert.match(t.say(t.q('.mh-hero')), /^Something is missing: Reads scans\.This server doesn.t say how much room is left\.$/); assert.equal(t.q('.mh-hero').dataset.ok, undefined); assert.match(t.say(t.row('sees')), /Not there$/);
+    await t.home(); assert.match(t.say(t.q('.mh-hero')), /^This needs a look: Reads scans\.This server doesn.t say how much room is left\.$/); assert.equal(t.q('.mh-hero').dataset.ok, undefined); assert.match(t.say(t.row('sees')), /Not there$/);
   });
   await page({ installed: INSTALLED.map((x) => ({ ...x, loaded: false, status: 'unloaded' })) }, async (t) => { await t.home(); assert.match(t.say(t.q('.mh-hero')), /^No model is loaded right now/); assert.match(t.say(t.row('talks')), /Not loaded$/); });
   await page({ devices: { ...DEVICES, machines: [{ ...DEVICES.machines[0], devices: [card('a', null), card('b', 13 * GIB)] }] } }, async (t) => {
     await t.home(); assert.doesNotMatch(t.say(t.q('.mh-hero')), /graphics/); await t.click(t.q('[data-home-act=room]')); const lines = t.qa('.mh-bar').map(t.say);
     assert.deepEqual(lines, ['Graphics card 1This server can’t say yet', 'Graphics card 213 of 16 GB used', 'Drive523 of 916 GB used', 'Speed of the last answerNothing measured yet']);
   });
+});
+
+test('what each model says of itself, and "Everything is fine" only when everything was answered for', async () => {
+  const hero = (t) => t.say(t.q('.mh-hero p')), brain = (x) => INSTALLED.map((r) => (r.name === BRAIN ? { ...r, ...x } : r));
+  await page({}, async (t) => { await t.home(); assert.equal(hero(t), 'Synth4 is loaded and answers here.', 'without the list of helpers nobody knows whether everything is'); });
+  await page({ helpers: HELPERS, installed: brain({ status: 'sleeping' }) }, async (t) => { await t.home(); assert.equal(hero(t), 'Everything is fine. Synth4 is resting and wakes with the next message.'); assert.match(t.say(t.row('talks')), /Synth4Starts when needed$/); });
+  await page({ helpers: HELPERS, installed: brain({ status: 'loading' }) }, async (t) => { await t.home(); assert.match(hero(t), /^No model is loaded/); assert.match(t.say(t.row('talks')), /Synth4Being loaded$/); });
+  for (const x of [{ loaded: false, status: 'failed' }, { loaded: false, failed: true }, { loaded: false, loadProblem: 'engine_unsupported' }]) await page({ helpers: HELPERS, installed: brain(x) }, async (t) => { await t.home(); assert.match(hero(t), /^This needs a look: Others you can load/); assert.match(t.say(t.row('talks')), /Could not be loaded$/); });
+  await page({ helpers: HELPERS, installed: brain({ loaded: false, status: 'unloaded' }) }, async (t) => { await t.home(); await t.click(t.row('sees')); assert.match(t.say(t.role('pictures')), /Synth4Not loaded$/, 'it is here, only not loaded'); });
+  await page({ helpers: { helpers: [...HELPERS.helpers, { name: 'Notebook', roles: ['memory'], state: 'missing', usedBy: ['novie'] }] } }, async (t) => { await t.home(); assert.match(hero(t), /^This needs a look: Notebook\.$/); });
+  for (const state of ['odd', undefined]) await page({ helpers: { helpers: [{ ...HELPERS.helpers[0], state }] } }, async (t) => { await t.home(); assert.doesNotMatch(hero(t), /Everything is fine/); assert.match(t.say(t.row('hears')), /can.t say yet$/); });
+  await page({ services: SERVICES.map((s) => (s.id === 'reranker' ? { ...s, state: 'off' } : s.id === 'embedding' ? { ...s, state: 'switching' } : s)) }, async (t) => { await t.home(); assert.match(t.say(t.row('finds')), /findembed 2Being switched$/); });
+  await page({ devices: null }, async (t) => { await t.home(); await t.click(t.q('[data-home-act=room]')); assert.match(t.say(t.qa('.mh-bar').at(-1)), /can.t say yet$/); });
+  await page({ installed: [m('Old-7B'), m('nomic-embed-text')].map(({ kind, chatCapable, servable, ...r }) => r) }, async (t) => { await t.home(); await t.click(t.row('talks')); assert.match(t.say(t.role('others')), /Old/); assert.doesNotMatch(t.say(t.role('others')), /nomic/); });
 });
 
 test('a check that shares another service is called by its model; one that is off has none', async () => {
@@ -96,6 +114,22 @@ test('the four actions lead to where it is done; Novie\'s only with what is hers
   });
   await page({}, async (t) => { await t.home(); await t.click(t.q('[data-home-act=add]')); assert.equal(t.w.location.hash, '#/settings/engine#get'); });
   await page({}, async (t) => { await t.home(); await t.click(t.q('[data-home-all]')); assert.equal(t.w.location.hash, '#/settings/engine#all'); });
+});
+
+test('the way there and back: the full page has its own address on a wide screen too, the live view is one step from the home, and "Find one" says for what', async () => {
+  await withDom(server, {}, async (d) => { const { resolveSettingsPage } = await d.ssr('/src/v2/lib/settings-search.ts'); assert.equal(resolveSettingsPage('engine', true, 'all').canonical, null); });
+  await page({}, async (t) => { await t.click(await t.waitFor(() => t.q('[data-engine-home]'))); assert.equal(t.w.location.hash, '#/settings/engine'); }, 'admin', 'all');
+  await page({ live: true }, async (t) => { await t.home(); await t.click(t.q('[data-home-act=room]')); await t.click(await t.waitFor(() => t.q('[data-home-room] [data-engine-open-live]'))); assert.equal(t.w.location.hash, '#/settings/engine#live'); });
+  await page({}, async (t) => { await t.home(); await t.click(t.q('[data-home-act=room]')); assert.equal(t.q('[data-engine-open-live]'), null, 'no live view on this server, no way to it'); });
+  await page({ helpers: HELPERS }, async (t) => { await t.home(); await t.click(t.row('hears')); const names = t.qa('.mh-find').map((b) => b.getAttribute('aria-label')); assert.deepEqual(names, ['Find one: Notices when you talk', 'Find one: Listens to music', 'Find one: Makes music']); });
+});
+
+test('a change of the models is followed here, and asks nothing where the home isn\'t shown', async () => {
+  const asks = (t) => t.requests.filter((r) => r.url === '/api/models/helpers').length;
+  for (const [role, section, more] of [['admin', '', 1], ['admin', 'all', 0], ['member', '', 0]]) await page({}, async (t) => {
+    await t.waitFor(() => t.q(more ? '[data-models-home]' : '[data-engine-unified]')); const n = asks(t);
+    const { notifyModelsChanged } = await t.ssr('/src/shared/models-changed.ts'); await t.act(async () => { notifyModelsChanged(); }); await t.settle(120); assert.equal(asks(t) - n, more, `${role} ${section}`);
+  }, role, section);
 });
 
 test('everything else stays: an address with a part, a member, and a server that can\'t say it get the whole page', async () => {
