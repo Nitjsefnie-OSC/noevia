@@ -172,7 +172,7 @@ function holdQueue(key: string, error: string): void {
 /** What the strip still says once an item is gone or the reply has ended: "Added to queue", "Sent next" and the like are over then. That the queue is held stays
  *  true for as long as it holds something. */
 function noteAfter(cur: ChatQueueRecord, items: SessionQueueItem[] = cur.items): string | null {
-  return cur.paused && items.length > 0 ? cur.status : null;
+  return (cur.paused || cur.busyWaiting) && items.length > 0 ? cur.status : null;
 }
 
 function nextLocalQueueId(): string {

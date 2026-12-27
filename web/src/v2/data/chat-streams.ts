@@ -617,11 +617,12 @@ export async function startChatStream(opts: {
   const controller = new AbortController();
   const runToken = Symbol('chat-stream');
   const modelPick = opts.modelChoice;
+  const pickSource = modelPick?.routing === 'manual' ? modelPick.source : undefined;
   const ownStop = ownStops.get(chatId);
   const isBusyRetryAttempt = (turn.busyAttempt ?? 0) > 0;
-  const canDeferForBusy = Boolean(turn.busyRetry && !turn.uiAnswer && (isBusyRetryAttempt || canRetryBusyAfterStop(ownStop?.at, Date.now(), modelPick?.source)));
+  const canDeferForBusy = Boolean(turn.busyRetry && !turn.uiAnswer && (isBusyRetryAttempt || canRetryBusyAfterStop(ownStop?.at, Date.now(), pickSource)));
   const hideUntilAccepted = canDeferForBusy && isBusyRetryAttempt;
-  const run: Run = { kept: false, stopping: null, keptSince: null, turnId: uid(), sent: false, answered: false, readingStream: false, source: modelPick?.source };
+  const run: Run = { kept: false, stopping: null, keptSince: null, turnId: uid(), sent: false, answered: false, readingStream: false, source: pickSource };
   const initialMessages: Message[] = hideUntilAccepted
     ? [...before]
     : [...before, userMsg, { id: replyId, role: 'assistant', content: '', at: Date.now(), reasoning: '', toolCalls: [], ...(turn.notice ? { warning: turn.notice } : {}) }];
