@@ -1310,11 +1310,12 @@ test('review #4921 probes: awayUntil is set only by fresh status; cleared on ref
       void tab.send();
       await tick();
       m.say({ event: 'accepted', run: 'r_a1' }, { event: 'reply', run: 'r_a1', result: 'failed', code: 'away', text: '' }, { event: 'end' });
-      m.cut();
       await tick();
     });
+    // Check right after `reply` failed, before `m.cut()` triggers the immediate `0 ms` refresh(true) against /status.
     assert.equal(tab.awayUntil(), null, '7b-from-away: failed reply must clear awayUntil');
     assert.equal(d.q('[data-novie-away]'), null);
+    m.cut();
   });
 
   // Probe 7c: away + future wakes + active live, connection drop -> shows No connection, drops [data-novie-away]
