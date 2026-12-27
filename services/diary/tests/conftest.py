@@ -19,6 +19,15 @@ def _fresh_storage_gates(tmp_path):
     storage_backoff.configure_shared(None)
 
 
+@pytest.fixture(autouse=True)
+def _no_older_index(monkeypatch):
+    """The index run over what a connected storage already had: only in the tests about it (test_older_days.py),
+    or everywhere with DIARY_TEST_OLDER=1."""
+    app = sys.modules.get("agent.app")
+    if app is not None and os.environ.get("DIARY_TEST_OLDER") != "1":
+        monkeypatch.setattr(app, "OLDER_INDEX_S", ())
+
+
 # P0 (noevia#1071): CI builds every Diary Rust leaf at the Dockerfile's pinned noevia-rs ref and sets
 # DIARY_RUST_LEAVES_REQUIRED=1. The real-binary differential cases in these modules skip when their binary
 # variable is unset; in required mode a skip there is a failure, so a dropped variable cannot pass silently.
