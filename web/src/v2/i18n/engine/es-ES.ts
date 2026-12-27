@@ -1168,6 +1168,7 @@ export const ES_ES_ENGINE: Record<EngineKey, string> = {
   "engine.tune.untunedCount.one": "1 modelo de chat aún no se ha ajustado.",
   "engine.tune.untunedCount.other": "{count} modelos de chat aún no se han ajustado.",
   "engine.tune.tuneUntuned": "Ajustar modelos sin ajustar",
+  "engine.tune.handsOff": "El ajuste automático no se puede iniciar aquí ahora mismo. Sobrescribiría ajustes hechos a mano.",
   "engine.tune.skippedCount.one": "1 modelo omitido",
   "engine.tune.skippedCount.other": "{count} modelos omitidos",
   "engine.tune.untunedFailed": "No se pudieron comprobar los modelos sin ajustar ahora mismo.",

@@ -1168,6 +1168,7 @@ export const DE_DE_ENGINE: Record<EngineKey, string> = {
   "engine.tune.untunedCount.one": "1 Chat-Modell wurde noch nicht optimiert.",
   "engine.tune.untunedCount.other": "{count} Chat-Modelle wurden noch nicht optimiert.",
   "engine.tune.tuneUntuned": "Nicht optimierte Modelle optimieren",
+  "engine.tune.handsOff": "Die automatische Optimierung kann hier gerade nicht gestartet werden. Sie würde von Hand gemachte Einstellungen überschreiben.",
   "engine.tune.skippedCount.one": "1 übersprungenes Modell",
   "engine.tune.skippedCount.other": "{count} übersprungene Modelle",
   "engine.tune.untunedFailed": "Nicht optimierte Modelle konnten derzeit nicht geprüft werden.",

@@ -30,6 +30,8 @@ export interface TuneStatus {
 export interface UntunedScan {
   models: string[];
   skipped: { model: string; reason: string }[];
+  /** The server leaves models set up by hand and helper files out of every tune. Only its own word counts: without it nothing is started. */
+  skipsHandTuned: boolean;
 }
 
 const objs = (x: unknown): Record<string, unknown>[] =>
@@ -118,5 +120,5 @@ export function parseUntuned(v: Record<string, unknown>): UntunedScan {
   const skipped = objs(v.skipped)
     .map((s) => ({ model: String(s.model ?? ''), reason: String(s.reason ?? '') }))
     .filter((s) => s.model.length > 0);
-  return { models, skipped };
+  return { models, skipped, skipsHandTuned: v.skipsHandTuned === true };
 }

@@ -1168,6 +1168,7 @@ export const SV_SE_ENGINE: Record<EngineKey, string> = {
   "engine.tune.untunedCount.one": "1 chattmodell har inte justerats än.",
   "engine.tune.untunedCount.other": "{count} chattmodeller har inte justerats än.",
   "engine.tune.tuneUntuned": "Justera ojusterade modeller",
+  "engine.tune.handsOff": "Automatisk justering kan inte startas här just nu. Den skulle skriva över inställningar som gjorts för hand.",
   "engine.tune.skippedCount.one": "1 överhoppad modell",
   "engine.tune.skippedCount.other": "{count} överhoppade modeller",
   "engine.tune.untunedFailed": "Kunde inte kontrollera ojusterade modeller just nu.",

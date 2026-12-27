@@ -88,7 +88,7 @@ test('Item 9: Auto-Tune scans untuned, requires confirm with GPU warning, saves 
   const handler = (rel, method, body) => {
     calls.push({ rel, method, body });
     if (rel.startsWith('/api/models/autotune/untuned') && method === 'GET') {
-      return { models: ['Synthetic-8B'], skipped: [{ model: 'Synthetic-Embed', reason: 'Not a configured chat model' }] };
+      return { models: ['Synthetic-8B'], skipped: [{ model: 'Synthetic-Embed', reason: 'Not a configured chat model' }], skipsHandTuned: true };
     }
     if (rel.startsWith('/api/models/autotune?') && method === 'GET') {
       return baseStatus();
@@ -421,7 +421,7 @@ test('Item 17: MachineRemoteControls checks served models on demand, confirms re
 
 test('ATK-4: Auto-Tune settings never claim "Setting saved." when server keeps another value', async () => {
   const handler = (rel, method) => {
-    if (rel.startsWith('/api/models/autotune/untuned')) return { models: [], skipped: [] };
+    if (rel.startsWith('/api/models/autotune/untuned')) return { models: [], skipped: [], skipsHandTuned: true };
     if (rel.startsWith('/api/models/autotune?') && method === 'GET') {
       return { job: null, history: [], settings: { allowQ5Kv: false }, kvCandidates: ['bf16', 'q8_0'] };
     }
@@ -508,7 +508,7 @@ test('ATK-1: useServerJob & Auto-Tune poll sequentially (max 1 in flight), slow 
   let atMax = 0;
   let atGets = 0;
   const handler = async (rel, method) => {
-    if (rel.startsWith('/api/models/autotune/untuned')) return { models: [], skipped: [] };
+    if (rel.startsWith('/api/models/autotune/untuned')) return { models: [], skipped: [], skipsHandTuned: true };
     if (rel.startsWith('/api/models/autotune?') && method === 'GET') {
       atGets += 1;
       atInFlight += 1;
@@ -542,7 +542,7 @@ test('ATK-2: Lost connection (503) while Auto-Tune runs keeps last state, shows 
   let failPoll = false;
   let gets = 0;
   const handler = (rel, method) => {
-    if (rel.startsWith('/api/models/autotune/untuned')) return { models: [], skipped: [] };
+    if (rel.startsWith('/api/models/autotune/untuned')) return { models: [], skipped: [], skipsHandTuned: true };
     if (rel.startsWith('/api/models/autotune?') && method === 'GET') {
       gets += 1;
       if (failPoll) return json({ error: 'RAW_503_GATEWAY' }, 503);
@@ -580,7 +580,7 @@ test('ATK-2: Lost connection (503) while Auto-Tune runs keeps last state, shows 
 test('ATK-3: Two-tab 409 on Auto-Tune Start immediately refreshes and shows the other tab run with Stop', async () => {
   let job = null;
   const handler = (rel, method) => {
-    if (rel.startsWith('/api/models/autotune/untuned')) return { models: [], skipped: [] };
+    if (rel.startsWith('/api/models/autotune/untuned')) return { models: [], skipped: [], skipsHandTuned: true };
     if (rel.startsWith('/api/models/autotune?') && method === 'GET') {
       return { job, history: [], settings: { allowQ5Kv: false }, kvCandidates: ['bf16', 'q8_0'] };
     }
@@ -611,6 +611,7 @@ test('ATK-5: Untuned skip reasons and job phases never render raw server strings
     if (rel.startsWith('/api/models/autotune/untuned') && method === 'GET') {
       return {
         models: [],
+        skipsHandTuned: true,
         skipped: [
           { model: 'Synth-Long', reason: 'Long-context profile \u2014 tuned with Long mode from its model' },
           { model: 'Synth-Sys', reason: 'System routing model \u2014 not tuned' },
@@ -814,7 +815,7 @@ test('ATK-10: Real Rust 202 async cancel holds "Stopping..." until poll reports 
   let cancelPosts = 0;
   let startPosts = 0;
   const handler = (rel, method) => {
-    if (rel.startsWith('/api/models/autotune/untuned')) return { models: [], skipped: [] };
+    if (rel.startsWith('/api/models/autotune/untuned')) return { models: [], skipped: [], skipsHandTuned: true };
     if (rel.startsWith('/api/models/autotune?') && method === 'GET') {
       if (cancelling) {
         cancelling = false;
@@ -866,7 +867,7 @@ test('ATK-10: Real Rust 202 async cancel holds "Stopping..." until poll reports 
   const startGate = new Promise((r) => { releaseStart = r; });
   startPosts = 0;
   const idleHandler = async (rel, method) => {
-    if (rel.startsWith('/api/models/autotune/untuned')) return { models: [], skipped: [] };
+    if (rel.startsWith('/api/models/autotune/untuned')) return { models: [], skipped: [], skipsHandTuned: true };
     if (rel.startsWith('/api/models/autotune?') && method === 'GET') {
       return { job: null, history: [], settings: { allowQ5Kv: false }, kvCandidates: ['bf16', 'q8_0'], modes: { fast: { defaultSeconds: 120, maxSeconds: 1800 }, long: { defaultSeconds: 1800, maxSeconds: 1800 } } };
     }
@@ -1020,3 +1021,32 @@ test('Item 13: EngineDrawer shows Will it fit estimate only for admins, never fo
     assert.equal(d.w.document.querySelector('[data-estimate-toggle="Synthetic-27B"]'), null, 'member never sees admin-only estimate');
   });
 });
+
+
+for (const [name, scan] of [
+  ['a server that says nothing about hand-made settings', { models: ['Synthetic-8B', 'Synthetic-27B'], skipped: [] }],
+  ['a server that says no', { models: ['Synthetic-8B'], skipped: [], skipsHandTuned: false }],
+  ['a word that is no yes', { models: ['Synthetic-8B'], skipped: [], skipsHandTuned: 'true' }],
+  ['this model is one the server skips', { models: [], skipped: [{ model: 'Synthetic-27B', reason: 'Set up by hand' }], skipsHandTuned: true }],
+]) {
+  test(`No tune can be started over hand-made settings: ${name}`, async () => {
+    const posts = [];
+    const handler = (rel, method) => {
+      if (method === 'POST') posts.push(rel);
+      if (rel.startsWith('/api/models/autotune/untuned')) return scan;
+      if (rel.startsWith('/api/models/autotune?')) {
+        return { job: { id: 'j-old', model: 'Synthetic-27B', status: 'failed', models: [{ model: 'Synthetic-27B', status: 'failed', phases: [] }] }, history: [], settings: { allowQ5Kv: false }, kvCandidates: ['q8_0'], modes: { fast: { defaultSeconds: 120, maxSeconds: 1800 }, long: { defaultSeconds: 1800, maxSeconds: 1800 } } };
+      }
+      return undefined;
+    };
+    await withDom(server, { handler }, async (d) => {
+      const { EngineAutoTune } = await d.ssr('/src/v2/surfaces/EngineAutoTune.tsx');
+      await d.mount(d.React.createElement(EngineAutoTune, { model: 'Synthetic-27B' }));
+      await d.waitFor(() => d.w.document.querySelector('[data-autotune-hands-off]'));
+      assert.match(d.w.document.body.textContent, /made by hand/);
+      assert.equal(d.w.document.querySelector('[data-autotune-start], [data-autotune-start-untuned]'), null);
+      if (scan.skipsHandTuned !== true) assert.equal(d.w.document.querySelector('[data-autotune-resume], [data-autotune-untuned]'), null);
+      assert.deepEqual(posts, []);
+    });
+  });
+}
