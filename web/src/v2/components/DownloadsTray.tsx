@@ -5,12 +5,13 @@ import { safeLocal } from '../../shared/safe-storage';
 import { Button } from './ui/button';
 import { CornerPanel } from './ui/corner-panel';
 import { Progress } from './ui/progress';
-import { cancelDownloadJob, fetchDownloadJobs, fetchUnregistered, HandTunedError, setUpDownloaded, type DownloadJob } from '../data/engine-api';
+import { cancelDownloadJob, fetchDownloadJobs, fetchUnregistered, HandTunedError, type DownloadJob } from '../data/engine-api';
 import { downloadErrorKey } from '../data/download-errors';
+import { createWatchTracker, planDownloadActions, setUpMessageKey, setUpOnceForJobs } from '../data/download-setup';
 import { useFeature } from '../data/features';
 import { DOWNLOADS_CHANGED, fetchTuneQueue, startQueuedTune, type QueuedTune } from '../data/model-catalog';
 import { useMayTune } from '../data/tune-guard';
-import { isModelFile, sectionFor } from '../data/hf-paste';
+import { sectionFor } from '../data/hf-paste';
 import { usePolled } from '../data/poll';
 import { SessionContext } from '../data/session';
 import { useT } from '../i18n';
@@ -48,7 +49,7 @@ export function DownloadsTray({ inDialog = false }: { inDialog?: boolean } = {})
 
 function Tray({ inDialog }: { inDialog: boolean }) {
   const t = useT();
-  const { data: jobs, error: jobsError, reload } = usePolled(fetchDownloadJobs, 2000, (v) => v.some(running), { keepRetrying: true });
+  const { data: jobs, error: jobsError, status: jobsStatus, reload } = usePolled(fetchDownloadJobs, 2000, (v) => v.some(running), { keepRetrying: true });
   // The queue answer is `{ items: null }` when the server has no queue route (404); `data` itself is null only until the first answer.
   const { data: queueAnswer, reload: readQueue } = usePolled(async () => ({ items: await fetchTuneQueue() }), 5000, (v) => !!v.items?.some((q) => q.state === 'running'), { keepRetrying: true });
   // A tune that may not be started (tune-guard.ts) isn't shown as waiting for him either: there is nothing to press.
@@ -81,53 +82,50 @@ function Tray({ inDialog }: { inDialog: boolean }) {
     return () => window.removeEventListener(DOWNLOADS_CHANGED, reload);
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // A download this tray watched finish (or one that finished before reload and is still unregistered): give it safe starting settings once and
-  // tell the engine to re-read its list, then refresh every list and the auto-tune queue. Surface every outcome so nothing ends silently.
-  const watching = useRef(new Set<string>());
-  const seen = useRef(new Set<string>());
+  // Coordinate finished downloads through one shared planner/cache (download-setup.ts): once per finished download group (all parts done,
+  // never for helper/projector/drafter/steering/imatrix files), sharing the settled result with Engine's RealDownloads.
+  const tracker = useRef(createWatchTracker());
+  const queueItemsRef = useRef<QueuedTune[] | null>(null);
+  queueItemsRef.current = queueAnswer?.items ?? null;
   useEffect(() => {
     if (!jobs) return;
-    const setUpJob = (j: DownloadJob, watched: boolean) => {
-      const name = j.filename.split('/').pop() ?? j.filename;
-      void setUpDownloaded(j.filename).then((r) => {
-        if (!watched && r === 'exists') return;
-        const ok = r === 'ready' || r === 'exists' || r === 'afterUnload' || r === 'savedNoReload';
-        const text = r === 'ready' || r === 'exists'
-          ? t('engine.get.setUpReady', { name })
-          : r === 'afterUnload'
-            ? t('engine.get.setUpLater', { name })
-            : r === 'savedNoReload'
-              ? t('engine.get.setUpNoReload', { name })
-              : r === 'busy'
-                ? t('engine.get.setUpBusy', { name })
-                : r === 'removed'
-                  ? t('engine.get.setUpRemoved', { name })
-                  : t('engine.get.setUpFailed', { name });
-        setSetUpNote({ ok, text });
-        if (!phone && (r === 'afterUnload' || r === 'savedNoReload' || r === 'busy' || r === 'removed' || r === 'failed')) setOpen(true);
+    const kindOf = (j: DownloadJob) => {
+      const sec = sectionFor(j.filename);
+      const match = queueItemsRef.current?.find((q) => q.file === j.filename || q.model === sec);
+      return match?.card?.kind ?? null;
+    };
+    const runSetUp = (jobIds: string[], primaryFilename: string, watched: boolean) => {
+      const name = primaryFilename.split('/').pop() ?? primaryFilename;
+      void setUpOnceForJobs(jobIds, primaryFilename).then((r) => {
+        if (!watched && (r === 'existsReady' || r === 'exists')) return;
+        const msg = setUpMessageKey(r);
+        setSetUpNote({ ok: msg.ok, text: t(msg.key, { name }) });
+        if (!phone && msg.needsAttention) setOpen(true);
       }).finally(() => {
         notifyModelsChanged();
         readQueue();
       });
     };
-    const unwatched: DownloadJob[] = [];
-    for (const j of jobs) {
-      if (running(j)) { watching.current.add(j.id); seen.current.add(j.id); continue; }
-      if (watching.current.has(j.id)) {
-        watching.current.delete(j.id);
-        seen.current.add(j.id);
-        if (j.status === 'error' && !phone) setOpen(true);
-        if (j.status === 'done' && isModelFile(j.filename)) setUpJob(j, true);
-        else { notifyModelsChanged(); readQueue(); }
-        continue;
+    const plan = planDownloadActions(jobs, tracker.current, kindOf);
+    if (plan.watchedFailed && !phone) setOpen(true);
+    for (const action of plan.actions) {
+      if (action.kind === 'setup') {
+        runSetUp(action.jobIds, action.primaryFilename, action.watched);
+      } else if (action.kind === 'incompleteParts') {
+        setSetUpNote({ ok: false, text: t('engine.get.partsIncomplete', { name: action.displayName }) });
+        if (!phone) setOpen(true);
+        readQueue();
+      } else if (action.kind === 'helper') {
+        setSetUpNote({ ok: true, text: t('engine.get.helperDownloaded', { name: action.displayName }) });
+        notifyModelsChanged();
+        readQueue();
       }
-      if (seen.current.has(j.id)) continue;
-      seen.current.add(j.id);
-      if (j.status === 'done' && isModelFile(j.filename)) unwatched.push(j);
     }
-    if (unwatched.length) {
+    if (plan.unwatchedModels.length) {
       void fetchUnregistered().then((names) => {
-        for (const j of unwatched) if (names.includes(sectionFor(j.filename))) setUpJob(j, false);
+        for (const u of plan.unwatchedModels) {
+          if (names.includes(u.section)) runSetUp(u.jobIds, u.primaryFilename, false);
+        }
       }).catch(() => undefined);
     }
   }, [jobs]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -140,6 +138,7 @@ function Tray({ inDialog }: { inDialog: boolean }) {
   };
   const shownJobs = (jobs ?? []).filter((j) => running(j) || !hidden.includes(j.id)).slice(0, 4);
   const shownTunes = (queue ?? []).filter((q) => !hidden.includes(`tune:${q.id}`)).slice(0, 3);
+  const pollStopped = jobsStatus === 401 || jobsStatus === 403;
   if (shownJobs.length === 0 && shownTunes.length === 0 && !setUpNote) return null;
 
   const jobLine = (j: DownloadJob) => j.status === 'queued' ? t('ai.dl.waiting')
@@ -154,7 +153,7 @@ function Tray({ inDialog }: { inDialog: boolean }) {
         </button>
       </h2>
       {open && (<>
-      {jobsError && <p role="alert" data-tray-poll-error className="text-xs text-danger">{t('ai.dl.pollLost')}</p>}
+      {jobsError && <p role="alert" data-tray-poll-error className="text-xs text-danger">{t(pollStopped ? 'ai.dl.pollStopped' : 'ai.dl.pollLost')}</p>}
       {setUpNote && <p role={setUpNote.ok ? 'status' : 'alert'} data-tray-setup className={cn('text-xs break-words', setUpNote.ok ? 'text-fg-muted' : 'text-danger')}>{setUpNote.text}</p>}
       {failure && <p role="alert" className="text-xs text-danger">{failure}</p>}
       {shownJobs.map((j, i) => {

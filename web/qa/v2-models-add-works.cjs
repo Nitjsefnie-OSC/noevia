@@ -112,6 +112,8 @@ async function runViewport(browser, base, { name, width, height, locale, colorSc
   await p.click('[data-hub-result="community-lab/Whisper-Tiny-GGUF"] [data-quant-download]');
   await waitDialogSettled(p, '[data-approve-download]');
   check(await p.locator('[data-approve-untrusted]').count() === 1, `${name}: untrusted warning inside approve dialog`);
+  const warnText = await p.locator('[data-approve-untrusted]').innerText();
+  check(/MODELHOST/.test(warnText), `${name}: approve dialog names machine risk (${warnText})`);
   check(await p.locator('[data-approve-confirm]').isDisabled(), `${name}: Download disabled before extra yes`);
   await shot(p, `models-add-untrusted-dialog-${name}`);
 

@@ -1,4 +1,5 @@
-import { apiFetch } from '../../shared/api';
+import { apiFetch, fetchInstalledModels } from '../../shared/api';
+import { invalidateModelReads } from '../../shared/model-reads';
 import {
   mayTune, sameModelSet,
   parseAutotune, parseAutotuneSnapshots, parseTuneJob, parseUntuned,
@@ -45,8 +46,9 @@ async function callEngineRoute(path: string, init?: RequestInit): Promise<Record
   return v;
 }
 
-/** `bytes` is the job's total size and `done` what is on disk so far, both as the model service counts them (null: it did not say). */
-export interface DownloadJob { id: string; repo: string; filename: string; status: string; error: string | null; pct: number; speedH: string; etaH: string; bytes: number | null; done: number | null }
+/** `bytes` is the job's total size and `done` what is on disk so far, both as the model service counts them (null: it did not say).
+ *  `kind` is an optional server-reported file kind (e.g. 'chat', 'drafter', 'projector', 'control', 'imatrix'). */
+export interface DownloadJob { id: string; repo: string; filename: string; status: string; error: string | null; pct: number; speedH: string; etaH: string; bytes: number | null; done: number | null; kind?: string | null }
 const byteCount = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : null);
 
 export async function fetchDownloadJobs(): Promise<DownloadJob[]> {
@@ -57,6 +59,7 @@ export async function fetchDownloadJobs(): Promise<DownloadJob[]> {
     error: typeof j.error === 'string' ? j.error : null, pct: typeof j.pct === 'number' ? j.pct : 0,
     speedH: typeof j.speedH === 'string' ? j.speedH : '', etaH: typeof j.etaH === 'string' ? j.etaH : '',
     bytes: byteCount(j.bytes) || null, done: byteCount(j.downloaded),
+    kind: typeof j.kind === 'string' && j.kind.trim() ? j.kind.trim() : null,
   })).filter((j) => j.id);
 }
 
@@ -260,11 +263,11 @@ export async function fetchUnregistered(): Promise<string[]> {
   return Array.isArray(v.unregistered) ? v.unregistered.filter((n): n is string => typeof n === 'string') : [];
 }
 
-export type SetUpResult = 'ready' | 'afterUnload' | 'savedNoReload' | 'exists' | 'removed' | 'busy' | 'failed';
+export type SetUpResult = 'ready' | 'afterUnload' | 'savedNoReload' | 'existsReady' | 'exists' | 'removed' | 'busy' | 'failed';
 const setupInFlight = new Map<string, Promise<SetUpResult>>();
 
 /** Give a finished download safe starting settings once, then have the engine re-read its model list without unloading anything.
- *  Deduplicated per section name while in flight so both Engine's download panel and the global DownloadsTray share one request. */
+ *  On 409 "already exists", checks GET /api/models/installed before claiming ready: plain `'exists'` never means "ready to use". */
 export function setUpDownloaded(filename: string): Promise<SetUpResult> {
   const section = sectionFor(filename);
   const existing = setupInFlight.get(section);
@@ -276,7 +279,14 @@ export function setUpDownloaded(filename: string): Promise<SetUpResult> {
       if (err?.status === 409) {
         if (err?.code === 'operator_removed') return 'removed';
         if (err?.code === 'modelsBusy') return 'busy';
-        return 'exists';
+        // 409 already exists in models.ini: only say ready if the model is actually present in /api/models/installed.
+        try {
+          invalidateModelReads();
+          const installed = await fetchInstalledModels();
+          return installed.some((m) => m.name === section && !m.missingFile) ? 'existsReady' : 'exists';
+        } catch {
+          return 'exists';
+        }
       }
       return 'failed';
     }

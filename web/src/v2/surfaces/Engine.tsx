@@ -35,10 +35,10 @@ import { AiSurface } from './Ai';
 import { useNavFacts } from '../shell/nav-facts';
 import { surfaceVisible } from '../lib/unfinished-model';
 import { SessionContext } from '../data/session';
-import { cancelDownloadJob, HandTunedError, fetchDownloadJobs, fetchUnregistered, setUpDownloaded, type DownloadJob } from '../data/engine-api';
+import { cancelDownloadJob, HandTunedError, fetchDownloadJobs, fetchUnregistered, type DownloadJob } from '../data/engine-api';
 import { downloadErrorKey } from '../data/download-errors';
-import { isModelFile, sectionFor } from '../data/hf-paste';
-import { fetchTuneQueue, notifyDownloadsChanged, startQueuedTune } from '../data/model-catalog';
+import { createWatchTracker, planDownloadActions, setUpMessageKey, setUpOnceForJobs } from '../data/download-setup';
+import { DOWNLOADS_CHANGED, fetchTuneQueue, notifyDownloadsChanged, startQueuedTune } from '../data/model-catalog';
 import { useMayTune } from '../data/tune-guard';
 import { compactCount, usageGrid } from '../data/usage-grid';
 import { EngineAutoTune } from './EngineAutoTune';
@@ -332,43 +332,48 @@ const jobStatus = (status: string): string => (status === 'queued' ? t('engine.j
 
 function RealDownloads({ onFinished, refreshKey = 0 }: { onFinished?: () => void; refreshKey?: number }) {
   const t = useT();
-  const { data: jobs, error, reload } = usePolled(fetchDownloadJobs, 3000, (v) => v.some((j) => j.status === 'queued' || j.status === 'downloading'));
+  const { data: jobs, error, status, reload } = usePolled(fetchDownloadJobs, 3000, (v) => v.some((j) => j.status === 'queued' || j.status === 'downloading'));
   const [failure, setFailure] = useState('');
   const [cancelling, setCancelling] = useState<string | null>(null);
   const [asking, setAsking] = useState<DownloadJob | null>(null);
   const [setUp, setSetUp] = useState<Notice | null>(null);
-  // A new download was queued: read the list again (the page keeps this list mounted, so what it is watching and its messages stay).
+  // A new download was queued or updated elsewhere: read the list again (the page keeps this list mounted, so what it is watching and its messages stay).
   const firstKey = useRef(refreshKey);
   useEffect(() => { if (refreshKey !== firstKey.current) reload(); }, [refreshKey]); // eslint-disable-line react-hooks/exhaustive-deps
-  // A finished download becomes a model: safe starting settings once, then the engine re-reads its list (classic's DownloadTab did the
-  // same). That covers a download this page watched finish, and one that finished while nobody watched (already done on the first read)
-  // whose file the models folder still has without settings (the scan's `unregistered` list). A model deleted later is in neither the list
-  // nor that scan, so it is never set up again; a scan that cannot be read sets nothing up.
-  const watching = useRef(new Set<string>());
-  const seen = useRef(new Set<string>());
+  useEffect(() => {
+    window.addEventListener(DOWNLOADS_CHANGED, reload);
+    return () => window.removeEventListener(DOWNLOADS_CHANGED, reload);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  // Shared setup planner/cache (download-setup.ts): once per finished download group (all parts done, never for helper files),
+  // sharing the settled result with DownloadsTray so both always agree.
+  const tracker = useRef(createWatchTracker());
   useEffect(() => {
     if (!jobs) return;
-    const setUpJob = (j: DownloadJob, watched: boolean) => {
-      const name = j.filename.split('/').pop() ?? j.filename;
-      void setUpDownloaded(j.filename).then((r) => {
-        // One nobody watched that turns out to be set up already (409) needs no message: nothing changed.
-        if (!watched && r === 'exists') return;
-        setSetUp({ ok: r !== 'failed' && r !== 'removed' && r !== 'busy', text: r === 'ready' || r === 'exists' ? t('engine.get.setUpReady', { name }) : r === 'afterUnload' ? t('engine.get.setUpLater', { name }) : r === 'savedNoReload' ? t('engine.get.setUpNoReload', { name }) : r === 'busy' ? t('engine.get.setUpBusy', { name }) : r === 'removed' ? t('engine.get.setUpRemoved', { name }) : t('engine.get.setUpFailed', { name }) });
+    const runSetUp = (jobIds: string[], primaryFilename: string, watched: boolean) => {
+      const name = primaryFilename.split('/').pop() ?? primaryFilename;
+      void setUpOnceForJobs(jobIds, primaryFilename).then((r) => {
+        if (!watched && (r === 'existsReady' || r === 'exists')) return;
+        const msg = setUpMessageKey(r);
+        setSetUp({ ok: msg.ok, text: t(msg.key, { name }) });
         notifyDownloadsChanged(); notifyModelsChanged(); onFinished?.();
       });
     };
-    const unwatched: DownloadJob[] = [];
-    for (const j of jobs) {
-      if (j.status === 'queued' || j.status === 'downloading') { watching.current.add(j.id); seen.current.add(j.id); continue; }
-      const finishedModel = j.status === 'done' && isModelFile(j.filename);
-      if (watching.current.has(j.id)) { watching.current.delete(j.id); seen.current.add(j.id); if (finishedModel) setUpJob(j, true); continue; }
-      if (seen.current.has(j.id)) continue;
-      seen.current.add(j.id);
-      if (finishedModel) unwatched.push(j);
+    const plan = planDownloadActions(jobs, tracker.current);
+    for (const action of plan.actions) {
+      if (action.kind === 'setup') {
+        runSetUp(action.jobIds, action.primaryFilename, action.watched);
+      } else if (action.kind === 'incompleteParts') {
+        setSetUp({ ok: false, text: t('engine.get.partsIncomplete', { name: action.displayName }) });
+      } else if (action.kind === 'helper') {
+        setSetUp({ ok: true, text: t('engine.get.helperDownloaded', { name: action.displayName }) });
+        notifyDownloadsChanged(); notifyModelsChanged(); onFinished?.();
+      }
     }
-    if (unwatched.length) {
+    if (plan.unwatchedModels.length) {
       void fetchUnregistered().then((names) => {
-        for (const j of unwatched) if (names.includes(sectionFor(j.filename))) setUpJob(j, false);
+        for (const u of plan.unwatchedModels) {
+          if (names.includes(u.section)) runSetUp(u.jobIds, u.primaryFilename, false);
+        }
       }).catch(() => undefined);
     }
   }, [jobs]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -376,13 +381,14 @@ function RealDownloads({ onFinished, refreshKey = 0 }: { onFinished?: () => void
   if (!jobs) return <p className="px-1 py-4 text-sm text-fg-subtle">{t('engine.dl.reading')}</p>;
   const running = (j: DownloadJob) => j.status === 'queued' || j.status === 'downloading';
   const shown = [...jobs.filter(running), ...jobs.filter((j) => !running(j)).slice(0, 5)];
+  const pollStopped = status === 401 || status === 403;
   const cancel = (id: string) => { if (cancelling) return; setFailure(''); setCancelling(id); void cancelDownloadJob(id).then(reload).catch((e: unknown) => setFailure(plainError(e, t('engine.dl.cancelFailed')))).finally(() => { setCancelling(null); setAsking(null); }); };
   const jobName = (j: DownloadJob) => j.filename || j.repo;
   return (
     <div className="flex flex-col gap-4">
       <h2 className="text-sm font-medium">{t('engine.dl.title')}</h2>
       {shown.length === 0 && <p className="text-sm text-fg-subtle">{t('engine.dl.none')}</p>}
-      {error && <p role="alert" data-dl-poll-error className="text-sm text-danger">{t('ai.dl.pollLost')}</p>}
+      {error && <p role="alert" data-dl-poll-error className="text-sm text-danger">{t(pollStopped ? 'ai.dl.pollStopped' : 'ai.dl.pollLost')}</p>}
       {setUp && <p role={setUp.ok ? 'status' : 'alert'} className={cn('text-sm', setUp.ok ? 'text-fg-muted' : 'text-danger')}>{setUp.text}</p>}
       {failure && <p role="alert" className="text-sm text-danger">{failure}</p>}
       {shown.map((j) => (

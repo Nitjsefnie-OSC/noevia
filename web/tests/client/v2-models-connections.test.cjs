@@ -414,7 +414,15 @@ async function approve(d, quant) {
   await d.click(quantRow(d, quant).querySelector('[data-quant-download]'));
   await d.waitFor(() => d.q('[data-approve-where]') && /\/models/.test(d.q('[data-approve-where]').textContent), { what: 'the approve dialog' });
 }
-const confirmDownload = async (d) => { await d.click(d.q('[data-approve-confirm]')); await d.settle(150); };
+const confirmDownload = async (d) => {
+  const extra = d.q('[data-approve-untrusted-confirm]');
+  if (extra) {
+    assert.equal(d.q('[data-approve-confirm]').disabled, true, 'unverified pasted link requires second yes');
+    await d.click(extra);
+  }
+  await d.click(d.q('[data-approve-confirm]'));
+  await d.settle(150);
+};
 const queued = (d) => d.requests.filter((r) => r.url === '/api/model-manager/downloads' && r.method === 'POST');
 
 test('Get a model: a Hugging Face link shows the files with size, quant and fit before anything downloads; the pasted quant is preselected', async () => {

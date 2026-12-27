@@ -117,6 +117,8 @@ test('a file of a pasted repository downloads only through the approve dialog, w
     await d.waitFor(() => d.q('[data-approve-where]') && /\/models/.test(textOf(d.q('[data-approve-where]'))), { what: 'approve dialog' });
     assert.equal(textOf(d.q('[data-approve-size]')), 'Size: 9.0 GB');
     assert.equal(posts(d, /\/downloads$/).length, 0, 'nothing before the OK');
+    assert.equal(d.q('[data-approve-confirm]').disabled, true, 'pasted repo whose publisher was not verified requires the extra yes');
+    await d.click(d.q('[data-approve-untrusted-confirm]'));
     await d.click(d.q('[data-approve-confirm]'));
     await d.waitFor(() => d.q('[data-download-result]'), { what: 'queued notice' });
     assert.deepEqual(posts(d, /\/downloads$/).map((r) => r.body), [{ repo: 'synthetic/Paste-GGUF', path: 'Paste-Q8_0.gguf', placement: 'single-gpu', target: '' }]);
@@ -138,6 +140,8 @@ test('a pasted direct file link opens the approve dialog with its host; Download
     assert.equal(posts(d, /\/downloads$/).length, 0, 'Cancel sends nothing');
     await submit(d, 'https://files.example.net/models/tiny-Q4_0.gguf');
     await d.waitFor(() => d.q('[data-approve-confirm]'), { what: 'the dialog again' });
+    assert.equal(d.q('[data-approve-confirm]').disabled, true, 'direct URL requires the extra yes');
+    await d.click(d.q('[data-approve-untrusted-confirm]'));
     await d.click(d.q('[data-approve-confirm]'));
     await d.waitFor(() => d.q('[data-download-result]'), { what: 'queued notice' });
     assert.deepEqual(posts(d, /\/downloads$/).map((r) => r.body), [{ url: 'https://files.example.net/models/tiny-Q4_0.gguf', filename: 'tiny-Q4_0.gguf', placement: 'single-gpu', target: '' }]);

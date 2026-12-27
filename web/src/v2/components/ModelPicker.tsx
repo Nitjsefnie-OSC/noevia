@@ -110,7 +110,7 @@ export function useChatModels(): { models: InstalledModel[] | null; failed: bool
     let live = true;
     fetchInstalledModels()
       .then((rows) => { if (live) setState({ models: rows.filter((m) => !m.system && m.chatCapable !== false && isChatModelRow(m) && !m.failed && !m.missingFile), failed: false }); })
-      .catch(() => { if (live) setState({ models: [], failed: true }); });
+      .catch(() => { if (live) setState((prev) => (prev.models ? prev : { models: [], failed: true })); });
     return () => { live = false; };
   }, [rev]);
   return state;

@@ -1332,7 +1332,9 @@ export const EN_GB_ENGINE = {
   "ai.models.search.allTooBig.one": "{count} result found, but it is too big for {machine}.",
   "ai.models.search.allTooBig.other": "{count} results found, but none fit {machine}.",
   "ai.models.untrustedBadge": "Not on your trusted list",
-  "ai.models.approve.untrustedWarn": "{owner} is not on your trusted publisher list. Only download models from publishers you trust.",
+  "ai.models.unverifiedBadge": "Publisher not verified",
+  "ai.models.approve.untrustedWarn": "{owner} is not on your trusted publisher list. A model file from someone unknown runs on {machine} when you use it. Only download models from publishers you trust.",
+  "ai.models.approve.unverifiedWarn": "Could not verify whether {owner} is on your trusted list. A model file from someone unknown runs on {machine} when you use it. Only download models from publishers you trust.",
   "ai.models.approve.untrustedCheck": "I trust {owner} and want to download this model",
   "ai.models.alreadyQueued": "{file} is already queued or downloading.",
   "engine.get.setUpBusy": "{name} finished downloading, but the engine is busy right now. Reload the models list in a moment to add it.",
@@ -1346,5 +1348,9 @@ export const EN_GB_ENGINE = {
   "ai.dl.errSize": "The file size did not match what was expected, so it was discarded.",
   "ai.dl.errRedirect": "The download link redirected to an address Noevia does not allow.",
   "ai.dl.errWrite": "Could not save the file in the models folder.",
+  "engine.get.setUpExistsPending": "{name} finished downloading. Its settings already exist; it will show once the engine reloads.",
+  "engine.get.partsIncomplete": "{name} was not set up because one of its parts did not finish.",
+  "engine.get.helperDownloaded": "{name} finished downloading. It is a helper file, not a standalone chat model.",
+  "ai.dl.pollStopped": "Could not read downloads. Sign in as an administrator and reload to check again.",
 };
 export type EngineKey = keyof typeof EN_GB_ENGINE;

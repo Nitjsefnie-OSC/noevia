@@ -355,7 +355,8 @@ export function ModelSearch({ machine, fitOnly, progress, onQueued }: { machine:
 
   const confirm = async () => {
     if (!asking || busy) return;
-    if (asking.kind === 'file' && asking.trusted === false && !untrustedOk) return;
+    const requiresSecondYes = asking.kind === 'url' || asking.trusted !== true;
+    if (requiresSecondYes && !untrustedOk) return;
     setBusy(true);
     const label = asking.kind === 'url' ? asking.filename : asking.choice.path.split('/').pop() ?? asking.choice.path;
     try {
@@ -386,7 +387,10 @@ export function ModelSearch({ machine, fitOnly, progress, onQueued }: { machine:
   const hiddenUntrusted = look.state === 'ready' ? look.hiddenUntrusted : 0;
   const askBytes = asking?.kind === 'file' ? asking.choice.bytes : null;
   const noRoom = askBytes !== null && dir?.free != null && askBytes > dir.free;
-  const needsUntrustedYes = asking?.kind === 'file' && asking.trusted === false;
+  // Require a second yes whenever the publisher is NOT positively verified as trusted (untrusted, unknown/pasted link, or direct URL).
+  const needsUntrustedYes = !!asking && (asking.kind === 'url' || asking.trusted !== true);
+  const trustState: 'untrusted' | 'unknown' = asking?.kind === 'file' && asking.trusted === false ? 'untrusted' : 'unknown';
+  const trustOwner = asking?.kind === 'url' ? asking.host : (asking?.owner || asking?.repo || '');
   return (
     <div className="flex min-w-0 flex-col gap-3">
       <form role="search" className="flex gap-2" onSubmit={(e) => { e.preventDefault(); submit(q); }}>
@@ -461,9 +465,10 @@ export function ModelSearch({ machine, fitOnly, progress, onQueued }: { machine:
                   <Chevron className="mt-0.5 size-4 shrink-0 text-fg-subtle" aria-hidden />
                   <span className="flex min-w-0 flex-1 flex-col gap-1">
                     <span className="truncate text-sm font-medium text-fg" title={r.repo}>{r.repo}</span>
-                    {(r.trusted === false || r.have.length > 0 || (!want && !files && rowFit !== null)) && (
+                    {(r.trusted !== true || r.have.length > 0 || (!want && !files && rowFit !== null)) && (
                       <span className="flex flex-wrap items-center gap-1.5">
-                        {r.trusted === false && <Badge data-untrusted-publisher variant="warning" className="whitespace-normal">{t('ai.models.untrustedBadge')}</Badge>}
+                        {r.trusted === false && <Badge data-untrusted-publisher="untrusted" variant="warning" className="whitespace-normal">{t('ai.models.untrustedBadge')}</Badge>}
+                        {r.trusted === null && <Badge data-untrusted-publisher="unknown" variant="warning" className="whitespace-normal">{t('ai.models.unverifiedBadge')}</Badge>}
                         {r.have.length > 0 && <Badge variant="outline" className="whitespace-normal">{t('ai.models.installed', { machine })}</Badge>}
                         {!want && !files && rowFit !== null && (
                           <span data-result-fit={rowFit.verdict} className="inline-flex">
@@ -505,14 +510,16 @@ export function ModelSearch({ machine, fitOnly, progress, onQueued }: { machine:
                       </>
                     )}
                     {needsUntrustedYes && (
-                      <div data-approve-untrusted className="flex flex-col gap-2 rounded-md bg-field p-3 text-fg">
+                      <div data-approve-untrusted={trustState} className="flex flex-col gap-2 rounded-md bg-field p-3 text-fg">
                         <span className="flex items-start gap-2 text-xs text-warning">
                           <ShieldAlert className="mt-0.5 size-4 shrink-0" aria-hidden />
-                          <span className="min-w-0 break-words">{t('ai.models.approve.untrustedWarn', { owner: asking.owner || asking.repo })}</span>
+                          <span className="min-w-0 break-words">
+                            {t(trustState === 'untrusted' ? 'ai.models.approve.untrustedWarn' : 'ai.models.approve.unverifiedWarn', { owner: trustOwner, machine })}
+                          </span>
                         </span>
                         <label className="flex min-h-touch cursor-pointer items-center gap-2 text-xs font-medium text-fg">
                           <input type="checkbox" data-approve-untrusted-confirm checked={untrustedOk} onChange={(e) => setUntrustedOk(e.target.checked)} className="shrink-0" />
-                          <span className="min-w-0 break-words">{t('ai.models.approve.untrustedCheck', { owner: asking.owner || asking.repo })}</span>
+                          <span className="min-w-0 break-words">{t('ai.models.approve.untrustedCheck', { owner: trustOwner })}</span>
                         </label>
                       </div>
                     )}

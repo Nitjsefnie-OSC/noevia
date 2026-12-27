@@ -16,7 +16,7 @@ const LOCALES = ['en-GB', 'de-DE', 'es-ES', 'fr-FR', 'it-IT', 'nb-NO', 'nl-NL', 
 test('the model picker reports a failed model list and a failed effort read (checked in source: they render only when open)', () => {
   const picker = read('src/v2/components/ModelPicker.tsx');
   assert.doesNotMatch(picker, /fetchReasoningSettings\([^)]*\)\.then\([\s\S]{0,200}?\}\)\.catch\(\(\) => undefined\)/, 'effort load failures are not swallowed');
-  assert.match(picker, /\.catch\(\(\) => \{ if \(live\) setState\(\{ models: \[\], failed: true \}\); \}\)/);
+  assert.match(picker, /\.catch\(\(\) => \{ if \(live\) setState\((?:\(prev\) => \(prev\.models \? prev : )?\{ models: \[\], failed: true \}\)?\); \}\)/);
   assert.match(picker, /role="alert"[^>]*>\{t\('chat\.model\.loadError'\)\}/);
   assert.match(picker, /role="alert"[^>]*>\{t\('chat\.model\.effortLoadError'\)\}/);
 });
