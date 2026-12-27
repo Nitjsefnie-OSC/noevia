@@ -1,6 +1,8 @@
 """An answer is looked at a second time before he reads it: what it made up about his day goes out. Made-up words only."""
 import logging
+import threading
 import time
+from datetime import datetime
 
 import pytest
 
@@ -50,7 +52,7 @@ def test_a_true_answer_stays_as_it_is(look, said):
     assert look.told()[:2] == (FIRST, [FIRST])
 
 
-@pytest.mark.parametrize("said", [500, "No.", "OK, but the answer says he was shouted at, which is not there.", SECOND + " And then it went on and on about his day, the weather, the school and the bus."])
+@pytest.mark.parametrize("said", [500, "No.", "None of these facts are made up, so the answer stays as it is.", "Ein neunjähriges Kind hat dir etwas gezeichnet, und du hast es behalten. Das ist nicht dumm.", "OK, but the answer says he was shouted at, which is not there.", SECOND + " And then it went on and on about his day, the weather, the school and the bus."])
 def test_what_is_no_answer_leaves_the_first_one(look, said):
     look.second = said
     assert look.told()[:2] == (FIRST, [FIRST])
@@ -73,3 +75,36 @@ def test_switched_off_the_words_come_as_they_are_written(look, monkeypatch):
     monkeypatch.setattr(appmod, "TALK_CHECK_S", 0)
     shown, final, events = look.told()
     assert shown == FIRST and len([e for e in events if e["type"] == "delta"]) > 1 and len(look.asked) == 1
+
+
+@pytest.mark.parametrize("when", ["thinking", "writing", "second look"])
+def test_stop_ends_the_model_call_at_once(diary, model, look, when):  # noqa: F811
+    """The engine has one place: what nobody waits for any more must not hold his next message up."""
+    from agent.streaming import CallerLeft
+    left, long = threading.Event(), "word " * 600
+    asked = []
+
+    def answer(body):
+        asked.append(body["messages"][-1]["content"].startswith("A note from the app") and "Look at your last answer" in body["messages"][-1]["content"])
+        if when == "second look":
+            if not asked[-1]:
+                return FIRST
+            threading.Timer(0.3, left.set).start()
+            return long
+        threading.Timer(0.3, left.set).start()
+        return [long, "done"] if when == "thinking" else long
+    model.answer, model.pause = answer, 0.02
+    if when == "thinking":
+        model.think_pause = 0.02
+    xid, _ = diary.words("stop me")
+    appmod._reindex_dirty(diary.st)
+    began = time.monotonic()
+    with pytest.raises(CallerLeft):
+        appmod._companion_answer(diary.st, "stop me", [], "legacy", datetime.now().date(), "", lambda event: None, None, talk=True, gone=left.is_set)
+    assert time.monotonic() - began < 2.5 and model.gone.wait(3), "the model server's connection was closed"
+    assert asked == ([False, True] if when == "second look" else [False])
+
+
+def test_a_shortened_answer_is_not_looked_at(look, model):  # noqa: F811
+    model.answer = lambda body: look.asked.append(1) or (FIRST, "length")
+    assert "shouted" in look.told()[1][0] and len(look.asked) == 1

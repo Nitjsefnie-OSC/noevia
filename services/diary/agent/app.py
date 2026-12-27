@@ -1328,7 +1328,29 @@ def _replayable_history(messages) -> list:
 TALK_CHECK_S = 12.0
 
 
-def _only_what_stands_there(st: AppState, messages: list, answer: str, budget) -> str:
+class _WhileHeListens:
+    """The `alive` of a model call that also ends it when the person has gone (Stop): the engine has one place."""
+
+    def __init__(self, alive, gone):
+        self._alive, self._gone = alive, gone
+
+    def __call__(self):
+        if self._gone():
+            raise CallerLeft()
+        self._alive()
+
+    def __getattr__(self, name):
+        return getattr(self._alive, name)
+
+
+def _same_words(second: str, first: str) -> bool:
+    """Is it the answer with something taken out, or something else: a remark about it, another language, a new answer?"""
+    known = set(re.findall(r"\w+", first.lower()))
+    said = re.findall(r"\w+", second.lower())
+    return sum(w in known for w in said) >= 0.75 * len(said)
+
+
+def _only_what_stands_there(st: AppState, messages: list, answer: str, budget, gone=lambda: False) -> str:
     """The answer without what it made up about his day: the model reads it once more beside what he wrote. The entries
     and the talk are the same as a moment ago, so the engine has them read already. If that cannot be done in time, or
     what comes back is no answer, the first one stands. The log says how it ended, never a word of it."""
@@ -1337,21 +1359,23 @@ def _only_what_stands_there(st: AppState, messages: list, answer: str, budget) -
         return answer
     try:
         said = budget.run(lambda gate, alive: st.llm_main.chat([*messages, {"role": "assistant", "content": answer}, {"role": "user", "content": st.talk_check}],
-                                                               temperature=0.1, max_tokens=900, alive=alive), cap=TALK_CHECK_S)
+                                                               temperature=0.1, max_tokens=900, alive=_WhileHeListens(alive, gone)), cap=TALK_CHECK_S)
     except Exception as exc:  # noqa: BLE001 - an answer that was not looked at twice is better than none
+        if gone():  # the client reports whatever ended its call as a failure
+            raise CallerLeft() from exc
         log.warning("an answer was not looked at a second time: %s", describe_failure(exc))
         return answer
     second, _ = LLMClient.strip_log_marker(strip_reasoning(said))
     if re.fullmatch(r"\W*ok\W*", second.strip(), re.IGNORECASE):
         return answer
-    if getattr(said, "truncated", False) or not words * 0.3 <= len(second.split()) <= words * 1.2 or re.search(r"\bOK\b", second):
+    if getattr(said, "truncated", False) or not words * 0.3 <= len(second.split()) <= words * 1.2 or re.search(r"\bOK\b", second) or not _same_words(second, answer):
         log.info("an answer was looked at a second time: what came back was no answer")
         return answer
     log.info("an answer was looked at a second time: something was taken out")
     return second.strip()
 
 
-def _companion_answer(st: AppState, message: str, history: list, tenant_id, day, extra_context, emit, trace, talk=False, assembler=None):
+def _companion_answer(st: AppState, message: str, history: list, tenant_id, day, extra_context, emit, trace, talk=False, assembler=None, gone=lambda: False):
     """The companion's answer to `message`: the context build, the model call and the checks of what came
     back. Nothing is saved. Returns (visible, truncated, trace, budget); raises when there is no answer.
     `talk`: the Diary as a conversation, answered by this process so that every word is sent as it comes (the Rust
@@ -1409,14 +1433,20 @@ def _companion_answer(st: AppState, message: str, history: list, tenant_id, day,
         shadow = None if talk else rust_answer.begin(st, str(tenant_id or "legacy").lower(), message, snap, day,
                                                      extra_context, messages, cap)
         checked = talk and emit is not None and TALK_CHECK_S > 0
+
+        def held_back(event):  # its words wait for the second look; whoever has gone ends the call all the same
+            if event.get("type") == "status":
+                emit(event)
+            elif gone():
+                raise CallerLeft()
         try:
             if emit and not generating:
                 emit({"type": "status", "text": "Generating companion response…"})
             try:
                 if emit:
-                    reply = budget.run(lambda gate, alive: st.llm_main.chat_stream(messages, gate, temperature=TALK_TEMPERATURE if talk else 0.7, alive=alive,
+                    reply = budget.run(lambda gate, alive: st.llm_main.chat_stream(messages, gate, temperature=TALK_TEMPERATURE if talk else 0.7, alive=_WhileHeListens(alive, gone) if talk else alive,
                                                                                     max_tokens=cap, **({"flowing": True} if talk else {})),
-                                       emit=(lambda event: emit(event) if event.get("type") == "status" else None) if checked else emit, first_token=True,
+                                       emit=held_back if checked else emit, first_token=True,
                                        **({"silence": (TALK_SILENCE_S, lambda: emit(BUSY_STATUS))} if talk else {}))
                 else:
                     reply = budget.run(lambda gate, alive: st.llm_main.chat(messages, temperature=TALK_TEMPERATURE if talk else 0.7, max_tokens=cap, alive=alive))
@@ -1440,7 +1470,8 @@ def _companion_answer(st: AppState, message: str, history: list, tenant_id, day,
                     log.info("Diary answer reached the length cap and has no log marker because it was truncated; logging it by default")
                 marker = "ok"  # model omitted the marker — default to logging (never lose content)
             if checked:
-                visible = _only_what_stands_there(st, messages, visible, budget)
+                if not truncated:  # a shortened answer says so itself, and is no whole one to compare
+                    visible = _only_what_stands_there(st, messages, visible, budget, gone)
                 emit({"type": "delta", "text": visible})
         except BaseException:
             rust_answer.close(shadow)
@@ -1996,7 +2027,7 @@ async def api_entries_answer(request: Request):
         held = OPEN_DOCUMENT.set(today)
         part = SEARCH_PART.set(lambda: bool(getattr(st, "older_waiting", False)) or any(document != today for document in st.journal.dirty_documents()))
         try:
-            visible, truncated, _, _ = _companion_answer(st, (corrected or text).strip(), history, tenant_id, day, extra, told, None, talk=True, assembler=assembler)
+            visible, truncated, _, _ = _companion_answer(st, (corrected or text).strip(), history, tenant_id, day, extra, told, None, talk=True, assembler=assembler, gone=left.is_set)
         except httpx.HTTPStatusError as exc:
             if refused_as(exc) == "away":  # the gate is there, but no engine behind it
                 raise EngineAway() from exc
