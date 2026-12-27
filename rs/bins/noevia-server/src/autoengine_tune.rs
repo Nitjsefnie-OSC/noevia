@@ -1234,6 +1234,11 @@ impl Tuner {
         ]))
     }
 
+    /// Configured local models root directory, if any.
+    pub fn models_root(&self) -> Option<&std::path::Path> {
+        self.settings.models_root.as_deref()
+    }
+
     /// The untuned listing (`GET /api/models/autotune/untuned`): chat models with no autoengine
     /// tune recorded for their current file, excluding draft helpers and hand-tuned models (listed
     /// in `skipped` with reason), in router order. Fails closed if hands-off guards cannot be
