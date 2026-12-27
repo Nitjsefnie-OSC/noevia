@@ -15,9 +15,9 @@
 // recording fake fetch and a real Response, so the request it builds and the way it reads the reply are both
 // captured). Nothing touches the network. The source file's sha256 is recorded.
 //
-// Values are recorded as Node has them: where a cut splits an astral character the string ends in a lone surrogate,
-// which JSON.stringify writes as an escape (\ud83d). The Rust side reads the fixture with js_json::wtf16::parse and
-// holds such text as private-use characters (src/title.rs, "Text and units").
+// Values are recorded as Node has them: the request's clip and the bare 80-unit cut made below can split an astral
+// character and leave a lone surrogate, which JSON.stringify writes as an escape (\ud83d). The Rust side reads the
+// fixture with js_json::wtf16::parse and holds such text as private-use characters (src/title.rs, "Text and units").
 
 const crypto = require('node:crypto');
 const fs = require('node:fs');
@@ -195,11 +195,11 @@ const contents = [
   // Long titles cut through an astral character.
   `${repeat('a', 58)}${E}${repeat('b', 10)}`, `${repeat('a', 57)}${E}${repeat('b', 10)}`, `${repeat('a', 58)}${E}`, `${repeat('日', 70)}`, `${repeat('日', 59)}${E}日日`,
   `${repeat('é', 61)}`, `${repeat(FLAG, 15)}`, `a${repeat(E, 31)}`, `${repeat('a', 20)}, ${repeat('b', 37)}${E}${repeat('c', 5)}`,
-  // The same cuts with an astral letter, which cleaning keeps: Node's 59-unit cut can end in half of it.
+  // The same cuts with an astral letter, which cleaning keeps: the half a 59-unit cut leaves of it is dropped.
   `${repeat('a', 58)}${A}${repeat('b', 10)}`, `${repeat('a', 57)}${A}${repeat('b', 10)}`, `${repeat('a', 56)},;${A}${repeat('b', 10)}`,
   `${repeat('a', 10)} ${repeat('b', 45)},;${A}${repeat('c', 10)}`, `${repeat('a', 20)} ${repeat('b', 37)}${A}${repeat('c', 5)}`,
   `${repeat('a', 40)} ${repeat('b', 17)}${A}${repeat('c', 5)}`, `${repeat('a', 29)} ${repeat('b', 28)}${A}${repeat('c', 10)}`,
-  `${repeat('a', 58)}${A}`, `${repeat(A, 30)}`, `${repeat(A, 31)}`, `${repeat(A, 10)} ${repeat(A, 20)}`, `${repeat('a', 58)}${A} ${repeat('b', 5)}`,
+  `${repeat('a', 58)}${A}`, `${repeat(A, 30)}`, `${repeat(A, 31)}`, repeat('\u{20000}', 31), `${repeat(A, 10)} ${repeat(A, 20)}`, `${repeat('a', 58)}${A} ${repeat('b', 5)}`,
   `${repeat('a', 25)} ${repeat('b', 20)}, ${E}${repeat('c', 20)}`, `${repeat('a', 29)}, ${E}${repeat('b', 30)}`, `${repeat('a', 28)} ,${E}${repeat('b', 30)}`,
   `QA ${repeat('日', 70)}`, `QA ${repeat('日本', 20)} ${repeat('語', 40)}`,
   '12345', '2025', '#1234', '1234 5678', '— – -', '··· ·', 'QA ñ', 'Ñandú', 'Ωmega', 'ß', 'ǅ', 'ʰ', 'ª', '日本', 'العربية', '１２３', 'ⅷ', 'x́', 'x', '٣',
@@ -212,7 +212,7 @@ const contents = [
   '<|im_start|>assistant\nQA Template Title', '<think>QA hidden</think><|im_end|>\nQA After Token',
   'QA <b>Markup</b> Title', 'QA & Co.', 'QA "Mixed\' quotes', '"QA left only', 'QA right only"', '\'"QA both"\'', '“QA Typo”', '”QA Reversed“',
   'Title: Chat title: QA', '# Title: QA Heading Prefix', '**Title:** QA Bold Prefix', 'Title:QA', '- QA Dash Item', '– QA En Dash Item',
-  // Lone surrogates in the model's text: counted as one unit each, never stripped, never merged.
+  // Lone surrogates in the model's text: counted as one unit each, never merged, dropped only as a high half at the cut.
   'QA \ud83d Title', 'QA Title\ud83d', '\ud83d', '\ude00', '\ud83dQA', 'QA\ude00', 'QA \ude00\ud83d Pair backwards', `${repeat('a', 58)}\ud83d${repeat('b', 10)}`,
   `${repeat('a', 59)}\ud83d`, `${repeat('a', 58)}\ude00${repeat('b', 10)}`, `${repeat('a', 60)}\ud83d`, `${repeat('a', 20)} ${repeat('b', 37)}\ud83d${repeat('c', 5)}`,
   `${repeat('a', 56)},;\ud83d${repeat('b', 10)}`, '\ud83d "QA Quoted" \ud83d', '"\ud83dQA"', 'Title: \ud83dQA', '\ud83d.', '**\ud83d**', 'QA \ud83d \ud83d \ud83d',
