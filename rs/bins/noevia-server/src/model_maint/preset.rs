@@ -445,13 +445,14 @@ impl Maint {
             }
         };
         let token = hold.token();
-        // Under the hold, before anything is unloaded or written: the model must still load the
-        // file that was planned, and models.ini must still be the revision the plan was made on.
+        // Under the hold, before anything is unloaded or written: the model must still not be
+        // protected (hand-tuned or draft helper), must still load the file that was planned, and
+        // models.ini must still be the revision the plan was made on.
         let (file, wanted) = (ini.file().to_path_buf(), model.to_owned());
         let now = blocking(move || {
             read_presets(&file)
                 .ok()
-                .map(|p| (p.revision.clone(), p.files(&wanted).0))
+                .map(|p| (p.revision.clone(), p.files(&wanted).0, p.text))
         })
         .await
         .flatten();
@@ -470,14 +471,47 @@ impl Maint {
                 .and_then(|a| autotune_runner::model_path_from_args(&a)),
             Err(_) => None,
         };
-        let current_file = listed_file.or_else(|| now.as_ref().and_then(|(_, f)| f.clone()));
+        let current_file = listed_file.or_else(|| now.as_ref().and_then(|(_, f, _)| f.clone()));
+        if let Some(protection) =
+            crate::autotune_guards::check_model(self, None, None, model, current_file.as_deref())
+                .await
+        {
+            hold.release().await;
+            return error(409, protection.reason());
+        }
         let same = now
             .as_ref()
-            .is_some_and(|(rev, _)| *rev == planned.revision)
+            .is_some_and(|(rev, _, _)| *rev == planned.revision)
             && current_file.as_deref() == Some(planned.file.as_str());
         if !same {
             hold.release().await;
             return error(409, TUNED_STALE);
+        }
+        // Atomically persist the pre-tune section snapshot (preserving any earlier original
+        // pre-tune snapshot) before Auto-Tune modifies models.ini.
+        if let Some((ref rev, _, ref ini_text)) = now {
+            if self.data_dir.is_some() {
+                let maint_arc = Arc::clone(self);
+                let model_owned = model.to_owned();
+                let text_owned = ini_text.clone();
+                let rev_owned = rev.clone();
+                let saved = blocking(move || {
+                    crate::autotune_snapshots::save_if_absent(
+                        &maint_arc,
+                        &model_owned,
+                        &text_owned,
+                        &rev_owned,
+                    )
+                })
+                .await;
+                if !matches!(saved, Some(Ok(_))) {
+                    hold.release().await;
+                    return error(
+                        500,
+                        "Could not save pre-tune settings snapshot; nothing was changed.",
+                    );
+                }
+            }
         }
         if let Ok(listing) = router.models(token.as_deref()).await {
             let rows = listing
@@ -524,6 +558,140 @@ impl Maint {
                 answer
             }
         }
+    }
+
+    /// Atomically restores a model's pre-tune `models.ini` section from a saved
+    /// [`crate::autotune_snapshots::PreTuneSnapshot`] under a maintenance hold and asks the
+    /// router to re-read `models.ini`.
+    pub async fn restore_autotune_section(
+        self: &Arc<Self>,
+        model: &str,
+        snapshot: &crate::autotune_snapshots::PreTuneSnapshot,
+    ) -> Answer {
+        let (Some(router), Some(ini)) = (self.router.as_ref(), self.ini.clone()) else {
+            return error(501, UNCONFIGURED);
+        };
+        let hold = match self.acquire("", HOLD_LIMIT, false).await {
+            Ok(h) => h,
+            Err(HoldError::Busy | HoldError::Gate { status: 409, .. }) => return error(409, BUSY),
+            Err(HoldError::Gate { status, message }) => return thrown(Some(status), &message),
+            Err(HoldError::NeedsGate | HoldError::NodeUnavailable) => {
+                return error(503, super::reload::NO_ARBITER)
+            }
+        };
+        let token = hold.token();
+        if let Ok(listing) = router.models(token.as_deref()).await {
+            let rows = listing
+                .body
+                .as_ref()
+                .and_then(|b| b.get("data"))
+                .and_then(serde_json::Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            for row in rows {
+                if self.is_pinned_brain_row(&row) {
+                    continue;
+                }
+                let loaded = row
+                    .get("status")
+                    .and_then(|s| s.get("value"))
+                    .and_then(serde_json::Value::as_str)
+                    .is_some_and(|v| v != "unloaded");
+                if let (true, Some(id)) =
+                    (loaded, row.get("id").and_then(serde_json::Value::as_str))
+                {
+                    let _ = router.unload(id, token.as_deref()).await;
+                }
+            }
+        }
+        let ini_clone = ini.clone();
+        let current = match blocking(move || ini_clone.snapshot()).await {
+            Some(Ok(s)) => s,
+            Some(Err(t)) => {
+                hold.release().await;
+                return thrown(t.status, &t.message);
+            }
+            None => {
+                hold.release().await;
+                return internal();
+            }
+        };
+        let restored_text = match crate::autotune_snapshots::splice_restored_section(
+            &current.text,
+            model,
+            &snapshot.section_lines,
+        ) {
+            Ok(t) => t,
+            Err(msg) => {
+                hold.release().await;
+                return error(422, &msg);
+            }
+        };
+        let new_revision = super::ini::sha(&restored_text);
+        let candidate = super::ini::Candidate {
+            base_revision: current.revision.clone(),
+            text: restored_text.clone(),
+            before: current.text.clone(),
+        };
+        if !hold.may_start(super::calibration::PRESET_STEP) {
+            hold.release().await;
+            return thrown(Some(503), "");
+        }
+        let fence = hold.write_fence();
+        if let Err(e) = ini
+            .commit_reconciled_if(&candidate, true, std::sync::Arc::clone(&fence))
+            .await
+        {
+            hold.release().await;
+            if !fence() {
+                return thrown(Some(503), "");
+            }
+            if e.status >= 500 && e.public() {
+                let mut out = vec![("error".to_owned(), JValue::Str(e.message))];
+                if e.retryable {
+                    out.push(("retryable".to_owned(), JValue::Bool(true)));
+                }
+                return Answer {
+                    status: e.status,
+                    body: text(&JValue::Obj(out)),
+                };
+            }
+            return thrown(Some(e.status), &e.message);
+        }
+        let rollback = super::ini::Candidate {
+            base_revision: new_revision.clone(),
+            text: candidate.before.clone(),
+            before: candidate.text.clone(),
+        };
+        match self.router_reload(router, &hold, None).await {
+            Ok(Ok(reply)) if reply.ok => {
+                hold.release().await;
+                return Answer {
+                    status: 200,
+                    body: text(&JValue::obj([
+                        ("restored", JValue::Bool(true)),
+                        ("model", JValue::from(model)),
+                        ("revision", JValue::from(new_revision.as_str())),
+                        ("savedAt", JValue::Num(snapshot.saved_at as f64)),
+                    ])),
+                };
+            }
+            Ok(Err(_)) if !hold.excluded() => {
+                return self.recover_after_loss(hold, rollback).await;
+            }
+            _ => {}
+        }
+        let answer = match ini.commit_reconciled(&rollback, true).await {
+            Err(e) if e.status == 409 => error(503, super::calibration::RELOAD_UNCERTAIN),
+            Err(e) if e.retryable => error(503, super::calibration::RELOAD_STUCK),
+            Err(_) => error(503, super::calibration::RELOAD_UNCONFIRMED),
+            Ok(()) => {
+                let _ = self.router_reload(router, &hold, None).await;
+                error(503, super::calibration::RELOAD_RESTORED)
+            }
+        };
+        hold.release().await;
+        answer
     }
 
     /// The hold was lost after the write, before the router was asked to re-read it: local

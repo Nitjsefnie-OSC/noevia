@@ -104,6 +104,7 @@ fn is_true(raw: &Raw, key: &str) -> bool {
 
 fn is_drafter_arch(arch_lower: &str) -> bool {
     arch_lower.starts_with("dflash")
+        || arch_lower.starts_with("dspark")
         || arch_lower == "mtp"
         || arch_lower.starts_with("mtp_")
         || arch_lower.starts_with("mtp-")
@@ -129,7 +130,9 @@ pub fn classify_raw_header(raw: &Raw) -> Option<ModelKind> {
             "controlvector" | "control_vector" | "control-vector" => {
                 return Some(ModelKind::Control)
             }
-            "drafter" | "draft" | "dflash" | "eagle" | "mtp" => return Some(ModelKind::Drafter),
+            "drafter" | "draft" | "dflash" | "dspark" | "eagle" | "mtp" => {
+                return Some(ModelKind::Drafter)
+            }
             _ => {}
         }
     }
@@ -174,10 +177,12 @@ pub fn classify_raw_header(raw: &Raw) -> Option<ModelKind> {
     // Standalone drafter marker keys (dflash.* / eagle.* / mtp.* / is_draft / speculative.type).
     // Note: `<arch>.nextn_predict_layers` on a full chat model is an embedded MTP head, NOT a
     // standalone drafter, so it deliberately does NOT match here.
-    let has_drafter_keys = raw
-        .keys()
-        .any(|k| k.starts_with("dflash.") || k.starts_with("eagle.") || k.starts_with("mtp."))
-        || is_true(raw, "general.is_draft")
+    let has_drafter_keys = raw.keys().any(|k| {
+        k.starts_with("dflash.")
+            || k.starts_with("dspark.")
+            || k.starts_with("eagle.")
+            || k.starts_with("mtp.")
+    }) || is_true(raw, "general.is_draft")
         || is_true(raw, "speculative.is_draft")
         || raw_arch.is_some_and(|a| is_true(raw, &format!("{a}.is_draft")))
         || ["speculative.type", "general.speculative_type"]
@@ -186,7 +191,7 @@ pub fn classify_raw_header(raw: &Raw) -> Option<ModelKind> {
             .any(|v| {
                 matches!(
                     v.trim().to_ascii_lowercase().as_str(),
-                    "dflash" | "mtp" | "eagle" | "draft" | "drafter"
+                    "dflash" | "dspark" | "mtp" | "eagle" | "draft" | "drafter"
                 )
             });
     if has_drafter_keys {

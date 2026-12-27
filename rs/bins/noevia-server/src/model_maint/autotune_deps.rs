@@ -817,6 +817,46 @@ impl Deps for FrontDeps {
             .map(|(k, v)| (k.clone(), v.as_str().map(str::to_owned)))
             .collect();
         let backup = write_options.get("backup") != &JValue::Bool(false);
+        // Defense-in-depth: refuse writing any section that is (or became) hand-tuned or a draft
+        // helper between enqueue and apply.
+        let targets: Vec<&str> = match model.strip_suffix("-long") {
+            Some(base_model) if !base_model.is_empty() => vec![model.as_str(), base_model],
+            _ => vec![model.as_str()],
+        };
+        for target in targets {
+            if let Some(protection) =
+                crate::autotune_guards::check_model(&self.maint, None, None, target, None).await
+            {
+                return Err(Fail {
+                    status: Some(409),
+                    public_message: Some(protection.reason().to_owned()),
+                    ..Fail::new(protection.reason())
+                });
+            }
+        }
+        // Save the original pre-tune snapshot atomically before the trial runner modifies
+        // models.ini (never overwriting an earlier pre-tune snapshot).
+        if self.maint.data_dir.is_some() && !model.is_empty() {
+            let (ini_text, ini_rev) = snapshot_of(&self.maint);
+            if !ini_text.is_empty() {
+                let maint = Arc::clone(&self.maint);
+                let model_owned = model.clone();
+                let saved = tokio::task::spawn_blocking(move || {
+                    crate::autotune_snapshots::save_if_absent(
+                        &maint,
+                        &model_owned,
+                        &ini_text,
+                        &ini_rev,
+                    )
+                })
+                .await;
+                if !matches!(saved, Ok(Ok(_))) {
+                    return Err(Fail::public(
+                        "Could not save pre-tune settings snapshot; nothing was changed.",
+                    ));
+                }
+            }
+        }
         // applyUnlocked: `maintenance.assertCovered(PRESET_STEP_MS)` before the write and its reload.
         self.covered_for(PRESET_STEP)?;
         let reply = self
@@ -1200,12 +1240,20 @@ impl Deps for FrontDeps {
     }
 
     fn scan(&self, request: JValue) -> Result<JValue, Fail> {
+        let is_scan = request.get("op").as_str() == Some("scan");
         let (code, reply) =
             autotune_plan::scan::run_json(&wtf16::stringify(&request).unwrap_or_default());
         if code != 0 {
             return Err(Fail::new("Auto-tune scan is unavailable."));
         }
-        wtf16::parse(&reply).map_err(|_| Fail::new("Auto-tune scan is unavailable."))
+        let mut parsed =
+            wtf16::parse(&reply).map_err(|_| Fail::new("Auto-tune scan is unavailable."))?;
+        if is_scan {
+            blocking(|| {
+                crate::autotune_guards::apply_scan_guards_blocking(&self.maint, &mut parsed, false)
+            });
+        }
+        Ok(parsed)
     }
 
     fn long_pairs(&self, rows: &JValue) -> JValue {

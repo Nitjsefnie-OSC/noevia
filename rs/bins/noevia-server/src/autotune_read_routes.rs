@@ -96,9 +96,33 @@ pub async fn serve(
         Some(true) => {}
         None => return unavailable(),
     }
-    let Ok(body) = policy::response(&model, &facts) else {
+    let Ok(mut body) = policy::response(&model, &facts) else {
         return unavailable();
     };
+    if (app.config.autoengine.is_some() || app.config.autotune.is_some()) && !model.is_empty() {
+        let maint = Arc::clone(&app.config.maint);
+        let model_owned = model.clone();
+        let snap_meta = tokio::task::spawn_blocking(move || {
+            crate::autotune_snapshots::metadata(&maint, &model_owned)
+        })
+        .await
+        .ok()
+        .flatten();
+        if let js_json::JValue::Obj(ref mut fields) = body {
+            wtf16::set(
+                fields,
+                "hasPreTuneSnapshot",
+                js_json::JValue::Bool(snap_meta.is_some()),
+            );
+            if let Some(meta) = snap_meta {
+                wtf16::set(
+                    fields,
+                    "preTuneSnapshotSavedAt",
+                    js_json::JValue::Num(meta.saved_at as f64),
+                );
+            }
+        }
+    }
     let Some(body) = wtf16::stringify(&body) else {
         return unavailable();
     };

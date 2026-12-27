@@ -643,6 +643,8 @@ fn expected_ids(policy: &Value) -> (BTreeSet<String>, usize) {
                     | "/api/integrations/storage/former-folder"
                     | "/api/models/autotune/queue"
                     | "/api/models/autotune/queue/{id}/start"
+                    | "/api/models/autotune/restore"
+                    | "/api/models/autotune/snapshots"
             )
     }) {
         routes += 1;

@@ -25,6 +25,7 @@ mod system_one_roles;
 
 mod autoengine_tune;
 mod autotune_clear;
+mod autotune_hands_off;
 mod autotune_queue;
 mod autotune_resume;
 mod autotune_untuned;

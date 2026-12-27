@@ -127,5 +127,22 @@ pub async fn serve(
     if status != 0 {
         return unavailable();
     }
+    if app.config.autotune.is_some() {
+        let Some(mut parsed) = wtf16::parse(&text).ok() else {
+            return unavailable();
+        };
+        let maint = Arc::clone(&app.config.maint);
+        let filtered = tokio::task::spawn_blocking(move || {
+            crate::autotune_guards::apply_scan_guards_blocking(&maint, &mut parsed, true);
+            wtf16::stringify(&parsed)
+        })
+        .await
+        .ok()
+        .flatten();
+        return match filtered {
+            Some(out) => reply::json_text(StatusCode::OK, out, true),
+            None => unavailable(),
+        };
+    }
     reply::json_text(StatusCode::OK, text, true)
 }

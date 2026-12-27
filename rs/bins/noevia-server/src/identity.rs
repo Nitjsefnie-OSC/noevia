@@ -884,6 +884,8 @@ mod api_origin_policy_tests {
             "/api/models/machines",
             "/api/models/autotune/queue",
             "/api/models/autotune/queue/{id}/start",
+            "/api/models/autotune/restore",
+            "/api/models/autotune/snapshots",
             "/api/models/plan",
             "/api/models/preset",
             "/api/models/preset/suggest",

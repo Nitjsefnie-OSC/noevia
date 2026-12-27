@@ -319,6 +319,9 @@ pub async fn serve(
     if crate::autotune_queue_routes::matches(&path) {
         return crate::autotune_queue_routes::serve(app, req, path).await;
     }
+    if crate::autotune_restore_routes::matches(&path) {
+        return crate::autotune_restore_routes::serve(app, req, path).await;
+    }
     if path == PLAN && req.method() == Method::POST {
         return plan(app, req).await;
     }

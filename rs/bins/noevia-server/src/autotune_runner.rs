@@ -226,6 +226,29 @@ impl Native {
         false
     }
 
+    /// Whether an active tune job is currently starting or running for `model`.
+    pub fn is_tuning_model(&self, model: &str) -> bool {
+        let job = self.runner.job_record();
+        let active = self.runner.starting() || job.get("status").as_str() == Some("running");
+        if !active {
+            return false;
+        }
+        if job.get("model").as_str() == Some(model) {
+            return true;
+        }
+        autotune_runner::js::items(job.get("models"))
+            .iter()
+            .any(|item| {
+                let matches = item.get("model").as_str() == Some(model)
+                    || item.get("base").as_str() == Some(model);
+                let finished = matches!(
+                    item.get("status").as_str(),
+                    Some("passed" | "failed" | "cancelled")
+                );
+                matches && !finished
+            })
+    }
+
     /// `POST /api/models/autotune`: the route's coercion (routes/models.cjs), then `start`.
     pub async fn start(&self, body: &JValue) -> (u16, JValue) {
         // The manager's start wrapper: a budget fault refuses before anything is held.
@@ -258,10 +281,38 @@ impl Native {
                 String::new()
             }
         };
+        let untuned = body.get("untuned") == &JValue::Bool(true);
+        if !untuned && !model.is_empty() {
+            let confirm = present("confirmPause");
+            let mode = present("mode");
+            let prompt_budget = present("promptBudgetSeconds");
+            let job = self.runner.job_record();
+            let run_active =
+                self.runner.starting() || job.get("status").as_str() == Some("running");
+            if autotune_start::admit(&autotune_start::Start {
+                confirm_pause: confirm.as_ref(),
+                mode: mode.as_ref(),
+                prompt_budget_seconds: prompt_budget.as_ref(),
+                bulk: false,
+                run_active,
+                system_model: false,
+            })
+            .is_ok()
+            {
+                if let Some(protection) =
+                    crate::autotune_guards::check_model(&self.maint, None, None, &model, None).await
+                {
+                    return (
+                        409,
+                        JValue::obj([("error", JValue::from(protection.reason()))]),
+                    );
+                }
+            }
+        }
         let start = StartBody {
             confirm_pause: present("confirmPause"),
             prompt_budget_seconds: present("promptBudgetSeconds"),
-            untuned: body.get("untuned") == &JValue::Bool(true),
+            untuned,
             mode: present("mode"),
         };
         match self.runner.start(&model, start).await {

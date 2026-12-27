@@ -128,6 +128,9 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
     else {
         return error(StatusCode::NOT_FOUND, "That model is not in the queue.");
     };
+    if let Some(protection) = tuner.protection_for(&model, None).await {
+        return error(StatusCode::CONFLICT, protection.reason());
+    }
     let layout = match record.get("mode").and_then(Value::as_str) {
         Some("single-gpu") => Layout::OneCard,
         Some("all-gpus") => Layout::AllCards,
