@@ -5,6 +5,7 @@ export const DE_DE: Catalogue = {
 
   // --- account/projects/diary i18n (issue #285) ---
   'account.changedElsewhere': "Das Konto wurde in einem anderen Tab gewechselt. Seite wird neu geladen.",
+  'api.reloadForCsrf': "Bitte lade die Seite neu, um fortzufahren.",
   'account.signingInElsewhere': "In einem anderen Tab läuft gerade eine Anmeldung. Bitte gleich noch einmal versuchen.",
   'projects.modeCodeTask': "Aufgabe",
   'projects.view.saved': "Gespeichert",

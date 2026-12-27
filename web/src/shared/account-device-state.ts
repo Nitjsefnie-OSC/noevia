@@ -3,7 +3,7 @@
 // which names the previous account's chat, and the cached account preferences (#905:
 // user-preferences.ts), which are the account's language, Enter behaviour and notification choices. Appearance and the other `noevia:` preferences are
 // per device on purpose and are not touched here.
-import { MAIL_RETURN_KEY, accountChangedElsewhere, bindTabAccount, releaseTabAccount } from './account-session';
+import { MAIL_RETURN_KEY, accountChangedElsewhere, beginSignIn, bindTabAccount, releaseTabAccount } from './account-session';
 import { safeLocal, safeSession } from './safe-storage';
 import { claimDrafts, clearAllDrafts, guardDraftWrites } from './chat-drafts';
 import { claimNewChatFiles, clearNewChatFiles, guardNewChatFiles } from './new-chat-files';
@@ -34,8 +34,9 @@ function claimQueuedMessages(userId: string): void {
   for (const key of safeSession.keys()) if (key.startsWith(V2_QUEUE_PREFIX)) safeSession.remove(key);
   safeSession.set(V2_QUEUE_OWNER_KEY, userId);
 }
-function clearDiaryDrafts(): void {
-  try { for (const key of safeSession.keys()) if (V2_DIARY_DRAFT_PREFIXES.some((p) => key.startsWith(p)) || key.startsWith(V2_QUEUE_PREFIX)) safeSession.remove(key); } catch { /* nothing to clear */ }
+function clearDiaryDrafts(keepDiary: boolean): void {
+  const gone = keepDiary ? [V2_QUEUE_PREFIX] : [...V2_DIARY_DRAFT_PREFIXES, V2_QUEUE_PREFIX];
+  try { for (const key of safeSession.keys()) if (gone.some((p) => key.startsWith(p))) safeSession.remove(key); } catch { /* nothing to clear */ }
 }
 // #1643, for the Diary: at sign-in only the account's own drafts are kept, as with chat drafts.
 function claimDiaryDrafts(userId: string): void {
@@ -77,12 +78,50 @@ function claimMailReturn(userId: string): void {
   else safeSession.remove(MAIL_RETURN_KEY);
 }
 
+/** The mark every tab of the browser reads (account-session.ts, MARKER_KEY). */
+const ACCOUNT_MARK = 'noevia:session-account';
+/** Who signed in last in this browser, an id and nothing else. It outlives a sign-out: a tab that slept while somebody else came and went still learns of it. */
+const LAST_ACCOUNT = 'noevia:last-account';
+export const ACCOUNT_KEYS: readonly string[] = [ACCOUNT_MARK, LAST_ACCOUNT];
+
+/** Diary words that wait in this tab for one account go as soon as another one has signed in anywhere in this browser (Security, Dec 26, 2026), without this tab having
+ *  to be used for it. A sign-out by hand elsewhere is no other account: then they go on waiting. True: something went. */
+export function dropDiaryOfOthers(): boolean {
+  const mark = safeLocal.get(ACCOUNT_MARK), who = mark && !mark.startsWith('signing-in:') ? mark : safeLocal.get(LAST_ACCOUNT);
+  if (!who) return false;
+  const count = () => safeSession.keys().filter((key) => V2_DIARY_DRAFT_PREFIXES.some((p) => key.startsWith(p))).length;
+  const before = count();
+  claimDiaryDrafts(who);
+  if (count() === before) return false;
+  for (const run of whenCleared) run();
+  return true;
+}
+
+/** `beginSignIn`, also when the browser's storage is full: the other tabs must hear of it before this one has another account's cookie. First a cache makes room;
+ *  if that isn't enough, the old name goes, and every other tab asks the server who is signed in. */
+export function announceSignIn(): () => void {
+  const told = () => !!safeLocal.get(ACCOUNT_MARK)?.startsWith('signing-in:');
+  const restore = beginSignIn();
+  if (told() || !safeLocal.usable()) return restore;
+  safeLocal.remove(FEATURE_FLAGS_KEY);
+  const again = beginSignIn();
+  if (told()) return again;
+  safeLocal.remove(ACCOUNT_MARK);
+  return () => undefined;
+}
+
 /** Sign-in: called by AuthGate with the session's account before the app renders, so a different
  *  account's draft or last chat never shows, not even until the profile loads. */
 export function claimDeviceState(userId: string): void {
   if (!userId) return;
   // #1643: this tab now shows `userId`'s data; a tab showing anyone else's finds out through this.
   bindTabAccount(userId);
+  if (safeLocal.usable() && safeLocal.get(ACCOUNT_MARK) !== userId) {
+    // The storage is full and still names whoever was there before: their tabs would go on sending, with this account's cookie. The old name makes room for the new one.
+    safeLocal.remove(ACCOUNT_MARK);
+    bindTabAccount(userId);
+  }
+  if (safeLocal.get(LAST_ACCOUNT) !== userId) { safeLocal.remove(LAST_ACCOUNT); safeLocal.set(LAST_ACCOUNT, userId); }
   const place = readLastPlace();
   claimDrafts(userId, place?.user ?? null);
   claimFavoriteModels(userId, place?.user ?? null);
@@ -97,13 +136,23 @@ export function claimDeviceState(userId: string): void {
   claimMailReturn(userId);
 }
 
-/** Sign-out: nothing typed or opened by this account stays behind on the device. */
-export function clearDeviceState(): void {
+/** The page wants a new sign-in although the session has not ended (its token is no longer taken): the sign-in page says it that way. */
+export const SIGN_IN_AGAIN_EVENT = 'noevia:sign-in-again';
+
+const whenCleared = new Set<() => void>();
+/** What a module keeps of an account in the page's own memory goes with it: `run` is called at every sign-out and at the end of a session. */
+export function onDeviceCleared(run: () => void): void { whenCleared.add(run); }
+
+/** Sign-out: nothing typed or opened by this account stays behind on the device.
+ *  `keepDiary`: the session ended by itself. Diary words that aren't saved wait in this tab (its session storage, or the page's memory without one), under his account's name, until somebody
+ *  signs in: the same account finds it again, for any other `claimDeviceState` takes it away before anything is drawn (Security, Dec 26, 2026). */
+export function clearDeviceState({ keepDiary = false }: { keepDiary?: boolean } = {}): void {
+  for (const run of whenCleared) run();
   releaseTabAccount();
   clearAllDrafts();
   clearNewChatFiles();
   clearAllPageDrafts();
-  clearDiaryDrafts();
+  clearDiaryDrafts(keepDiary);
   clearLastPlace();
   clearPreferences();
   clearFavoriteModels();

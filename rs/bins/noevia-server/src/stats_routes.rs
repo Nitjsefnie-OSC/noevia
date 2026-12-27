@@ -426,7 +426,13 @@ pub async fn serve(
     }
     let (parts, _body) = req.into_parts();
     let creds = identity::creds_of(&parts);
-    if app.identity.authenticator().is_some() && !server_auth::request::could_authenticate(&creds) {
+    let allow_old = app
+        .identity
+        .authenticator()
+        .is_none_or(|a| a.config().old_cookie_names);
+    if app.identity.authenticator().is_some()
+        && !server_auth::request::could_authenticate_with(&creds, allow_old)
+    {
         return identity::Rejection::Refused(server_auth::Refusal::Unauthorized).into_response();
     }
     let Ok(permit) = Arc::clone(&stats.gate).try_acquire_owned() else {
@@ -485,7 +491,11 @@ pub fn invalidation(app: &App, req: &Request<Body>, whatwg: Option<&str>) -> Opt
 
 impl Invalidation {
     pub async fn run(self, app: &Arc<App>) {
-        if !server_auth::request::could_authenticate(&self.creds) {
+        let allow_old = app
+            .identity
+            .authenticator()
+            .is_none_or(|a| a.config().old_cookie_names);
+        if !server_auth::request::could_authenticate_with(&self.creds, allow_old) {
             return;
         }
         let Ok(permit) = Arc::clone(&self.stats.invalidation_gate).try_acquire_owned() else {
