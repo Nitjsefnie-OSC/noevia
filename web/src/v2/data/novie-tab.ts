@@ -454,7 +454,7 @@ export class NovieTab {
       const awayUntil = mood === 'away' ? futureIso(wakes, answered + this.skew) : null;
       const waitingOnReturn = (mood === 'away' && !!awayUntil) || (mood === 'asleep' && !!futureIso(wakes, answered + this.skew));
       const returned = (this.state.mood === 'away' || this.state.mood === 'asleep') && mood !== this.state.mood && this.owed.length > 0;
-      const page = whole || this.gap || this.unknown || returned || (!waitingOnReturn && this.owed.some((o) => o.looks)) || this.told.some((h) => !h.stream) || this.state.at !== 'open' || !run !== !live || (run && run !== live?.run) || this.isNew(status) ? await this.ask<HistoryPage>('GET', `/history?limit=${PAGE}`) : null;
+      const page = whole || this.gap || this.unknown || returned || this.owed.some((o) => o.looks && !(waitingOnReturn && o.kept)) || this.told.some((h) => !h.stream) || this.state.at !== 'open' || !run !== !live || (run && run !== live?.run) || this.isNew(status) ? await this.ask<HistoryPage>('GET', `/history?limit=${PAGE}`) : null;
       if (late()) return;
       // A question of hers doesn't wait for more pages.
       if (page && status.approval && this.state.at === 'open') this.show(status.approval);
@@ -600,9 +600,9 @@ export class NovieTab {
     const lines: Line[] = [...history], found = new Set<string>();
     this.owed = this.owed.filter((o) => {
       // It must not say that she is restarting when she is long there, or that an answer is coming when none has come for an hour.
-      // While she is due back from a planned away/sleep window, looks don't burn down yet (the hour counts from her return at the earliest).
+      // While she is due back from a planned away/sleep window, the looks for a message she keeps don't burn down yet (the hour counts from her return at the earliest). Where only the line broke, it is looked for as ever.
       if (there && o.line.why === 'kept') o.line = { ...o.line, why: 'back' };
-      if (o.looks && !waitingOnReturn) { o.looks -= 1; if (!o.looks) o.line = { ...o.line, why: o.kept ? 'silent' : 'gone' }; }
+      if (o.looks && !(waitingOnReturn && o.kept)) { o.looks -= 1; if (!o.looks) o.line = { ...o.line, why: o.kept ? 'silent' : 'gone' }; }
       const at = history.findIndex((l) => !found.has(l.id) && isIt(l, { id: o.mine.id, text: o.mine.text, since: o.since }));
       if (at === -1) {
         const after = lines.findIndex((l) => l.kind === 'said' && Date.parse(l.at) > o.since);

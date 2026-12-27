@@ -3361,3 +3361,19 @@ test('on the page: a dot beside it and a word for a screen reader, its time abov
     tab.close();
   });
 });
+
+test('review #4921: only the line broke, and she is away until later: looked for a few times with growing gaps, never without a pause, then said to be gone', async () => {
+  // (Asleep she is asked once when she wakes, as before.)
+  for (const mood of ['away']) await withDom(server, {}, async (d) => {
+    const m = madeUp(); let clock = Date.now(); m.deps.now = () => clock;
+    const { tab } = await page(d, m);
+    tab.type('Are you there?');
+    Object.assign(m.she, { novie: mood, wakes: new Date(clock + 2 * 3_600_000).toISOString() });
+    await d.act(async () => { void tab.send(); await tick(); m.say({ event: 'accepted', run: 'r_b1' }, { event: 'reply', run: 'r_b1', result: 'failed', code: 'away', text: '' }, { event: 'end' }); m.cut(); await tick(); });
+    const gaps = [];
+    for (let n = 0; n < 30 && !d.q('[data-novie-failed="gone"]'); n += 1) { const [ms] = m.waiting(); assert.ok(ms !== undefined, `${mood}: something is waited for`); gaps.push(ms); clock += ms; await d.act(async () => { await m.next(ms); }); }
+    assert.ok(d.q('[data-novie-failed="gone"]'), `${mood}: it ends (${gaps})`);
+    assert.ok(gaps.length <= 13 && gaps.filter((ms) => ms < 1000).length <= 1, `${mood}: with pauses (${gaps})`);
+    assert.ok(m.waiting().every((ms) => ms > 60_000), `${mood}: then only her return is waited for (${m.waiting()})`);
+  });
+});
