@@ -802,6 +802,62 @@ impl Deps for FrontDeps {
     }
 
     async fn presets_commit(&self, candidate: JValue, options: JValue) -> Result<(), Fail> {
+        // Defense-in-depth before `ensure_long_section` writes a newly-created section (e.g.
+        // `[M-long]`): never block rollbacks/restores that revert existing sections, but refuse
+        // creating a new section for a hand-tuned model or draft helper (fail closed).
+        if let Some(new_text) = candidate.get("text").as_str() {
+            let (before_text, _) = snapshot_of(&self.maint);
+            let before_names: std::collections::HashSet<String> =
+                crate::autotune_guards::parse_ini_sections(&before_text)
+                    .into_iter()
+                    .map(|s| s.name)
+                    .collect();
+            let added: Vec<String> = crate::autotune_guards::parse_ini_sections(new_text)
+                .into_iter()
+                .map(|s| s.name)
+                .filter(|name| name != "*" && !before_names.contains(name))
+                .collect();
+            if !added.is_empty() {
+                let token = self.current.get().and_then(|h| h.token());
+                let router_paths =
+                    crate::autotune_guards::resolve_router_paths(&self.maint, token.as_deref())
+                        .await;
+                for section in &added {
+                    let mut targets = vec![section.as_str()];
+                    if let Some(base) = section.strip_suffix("-long").filter(|b| !b.is_empty()) {
+                        targets.push(base);
+                    }
+                    for target in targets {
+                        let rpath = router_paths.get(target).map(String::as_str);
+                        match crate::autotune_guards::check_model(
+                            &self.maint,
+                            None,
+                            None,
+                            target,
+                            rpath,
+                        )
+                        .await
+                        {
+                            Ok(Some(protection)) => {
+                                return Err(Fail {
+                                    status: Some(409),
+                                    public_message: Some(protection.reason().to_owned()),
+                                    ..Fail::new(protection.reason())
+                                });
+                            }
+                            Err(err) => {
+                                return Err(Fail {
+                                    status: Some(err.status()),
+                                    public_message: Some(err.message().to_owned()),
+                                    ..Fail::new(err.message())
+                                });
+                            }
+                            Ok(None) => {}
+                        }
+                    }
+                }
+            }
+        }
         // `backup: false` only when asked (auto-tune's later writes); the writer's default otherwise.
         let backup = options.get("backup") != &JValue::Bool(false);
         commit_of(&self.maint, &self.current, &candidate, backup).await
@@ -818,20 +874,33 @@ impl Deps for FrontDeps {
             .collect();
         let backup = write_options.get("backup") != &JValue::Bool(false);
         // Defense-in-depth: refuse writing any section that is (or became) hand-tuned or a draft
-        // helper between enqueue and apply.
+        // helper between enqueue and apply, resolving router paths and failing closed on error.
+        let token = hold.token();
+        let router_paths =
+            crate::autotune_guards::resolve_router_paths(&self.maint, token.as_deref()).await;
         let targets: Vec<&str> = match model.strip_suffix("-long") {
             Some(base_model) if !base_model.is_empty() => vec![model.as_str(), base_model],
             _ => vec![model.as_str()],
         };
         for target in targets {
-            if let Some(protection) =
-                crate::autotune_guards::check_model(&self.maint, None, None, target, None).await
+            let rpath = router_paths.get(target).map(String::as_str);
+            match crate::autotune_guards::check_model(&self.maint, None, None, target, rpath).await
             {
-                return Err(Fail {
-                    status: Some(409),
-                    public_message: Some(protection.reason().to_owned()),
-                    ..Fail::new(protection.reason())
-                });
+                Ok(Some(protection)) => {
+                    return Err(Fail {
+                        status: Some(409),
+                        public_message: Some(protection.reason().to_owned()),
+                        ..Fail::new(protection.reason())
+                    });
+                }
+                Err(err) => {
+                    return Err(Fail {
+                        status: Some(err.status()),
+                        public_message: Some(err.message().to_owned()),
+                        ..Fail::new(err.message())
+                    });
+                }
+                Ok(None) => {}
             }
         }
         // Save the original pre-tune snapshot atomically before the trial runner modifies
@@ -1241,6 +1310,11 @@ impl Deps for FrontDeps {
 
     fn scan(&self, request: JValue) -> Result<JValue, Fail> {
         let is_scan = request.get("op").as_str() == Some("scan");
+        let router_paths = if is_scan {
+            crate::autotune_guards::router_paths_from_scan_rows(request.get("rows"))
+        } else {
+            std::collections::HashMap::new()
+        };
         let (code, reply) =
             autotune_plan::scan::run_json(&wtf16::stringify(&request).unwrap_or_default());
         if code != 0 {
@@ -1250,8 +1324,14 @@ impl Deps for FrontDeps {
             wtf16::parse(&reply).map_err(|_| Fail::new("Auto-tune scan is unavailable."))?;
         if is_scan {
             blocking(|| {
-                crate::autotune_guards::apply_scan_guards_blocking(&self.maint, &mut parsed, false)
-            });
+                crate::autotune_guards::apply_scan_guards_blocking(
+                    &self.maint,
+                    &router_paths,
+                    &mut parsed,
+                    false,
+                )
+            })
+            .map_err(|err| Fail::public(err.message()))?;
         }
         Ok(parsed)
     }

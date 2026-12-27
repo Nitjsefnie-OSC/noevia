@@ -251,22 +251,27 @@ pub async fn serve(
     let validate_result = policy::validate(body.get("confirmPause"), &facts);
     if app.config.maint.ini.is_some() && matches!(validate_result, Ok(()) | Err(Fault::Revision)) {
         if let JValue::Arr(models) = facts.get("job").get("models") {
+            let router_paths =
+                crate::autotune_guards::resolve_router_paths(&app.config.maint, None).await;
             for item in models {
                 if item.get("status").as_str() == Some("passed") {
                     continue;
                 }
                 for field in ["model", "base"] {
                     if let Some(name) = item.get(field).as_str().filter(|s| !s.is_empty()) {
-                        if let Some(protection) = crate::autotune_guards::check_model(
+                        let rpath = router_paths.get(name).map(String::as_str);
+                        match crate::autotune_guards::check_model(
                             &app.config.maint,
                             None,
                             None,
                             name,
-                            None,
+                            rpath,
                         )
                         .await
                         {
-                            return error(409, protection.reason());
+                            Ok(Some(protection)) => return error(409, protection.reason()),
+                            Err(err) => return error(err.status(), err.message()),
+                            Ok(None) => {}
                         }
                     }
                 }

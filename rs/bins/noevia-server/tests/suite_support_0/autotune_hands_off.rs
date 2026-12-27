@@ -1050,3 +1050,675 @@ ctx-size = 4096\n";
         "defense-in-depth must leave hand-edited models.ini untouched"
     );
 }
+
+/// Regression (C1): Guards MUST fail closed (never emit `skipsHandTuned: true`, never start a
+/// tune) when `models.ini` is unreadable/missing, contains duplicate sections, `models.roles.json`
+/// is corrupt, or a regular local GGUF file fails header parsing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reg_c1_fail_closed_on_unreadable_ini_duplicate_sections_corrupt_roles_and_corrupt_gguf() {
+    let base_ini = "\
+[*]\n\
+n-gpu-layers = 99\n\
+\n\
+[alpha]\n\
+model = /models/alpha.gguf\n\
+ctx-size = 4096\n";
+
+    let rig = rig_with(
+        base_ini,
+        None,
+        &[("alpha.gguf", cal::gguf())],
+        "cat '$PLAN'",
+        &["alpha"],
+        &[],
+        None,
+    )
+    .await;
+
+    // 1. Corrupt `models.roles.json` -> /untuned fails closed (no skipsHandTuned:true) and start refuses
+    std::fs::write(rig.dir.path().join("models.roles.json"), "{corrupt json").unwrap();
+    let (s, u) = get(rig.front.addr, UNTUNED, ADMIN).await;
+    assert!(
+        s >= 500,
+        "corrupt roles must fail closed on /untuned: {s} {u}"
+    );
+    assert_ne!(u["skipsHandTuned"], json!(true), "{u}");
+    let (s, v) = write(
+        rig.front.addr,
+        "POST",
+        TUNE,
+        ADMIN,
+        r#"{"model":"alpha","confirmPause":true}"#,
+    )
+    .await;
+    assert_eq!(s, 503, "corrupt roles must fail closed on start: {v}");
+    std::fs::remove_file(rig.dir.path().join("models.roles.json")).unwrap();
+
+    // 2. Duplicate sections in `models.ini` -> fail closed (409 on start, non-200 on /untuned)
+    let dup_ini = format!("{base_ini}\n[alpha]\nautotune = off\n");
+    std::fs::write(rig.dir.path().join("models.ini"), &dup_ini).unwrap();
+    let (s, u) = get(rig.front.addr, UNTUNED, ADMIN).await;
+    assert!(
+        s >= 400,
+        "duplicate section must fail closed on /untuned: {s} {u}"
+    );
+    assert_ne!(u["skipsHandTuned"], json!(true), "{u}");
+    let (s, v) = write(
+        rig.front.addr,
+        "POST",
+        TUNE,
+        ADMIN,
+        r#"{"model":"alpha","confirmPause":true}"#,
+    )
+    .await;
+    assert_eq!(s, 409, "duplicate section must refuse start: {v}");
+    std::fs::write(rig.dir.path().join("models.ini"), base_ini).unwrap();
+
+    // 3. Corrupt regular GGUF file -> fail closed (never skipsHandTuned:true, never start)
+    std::fs::write(
+        rig.dir.path().join("models").join("alpha.gguf"),
+        b"NOT_A_GGUF_HEADER",
+    )
+    .unwrap();
+    let (s, u) = get(rig.front.addr, UNTUNED, ADMIN).await;
+    assert!(
+        s >= 500,
+        "corrupt GGUF must fail closed on /untuned: {s} {u}"
+    );
+    assert_ne!(u["skipsHandTuned"], json!(true), "{u}");
+    let (s, v) = write(
+        rig.front.addr,
+        "POST",
+        TUNE,
+        ADMIN,
+        r#"{"model":"alpha","confirmPause":true}"#,
+    )
+    .await;
+    assert_eq!(s, 503, "corrupt GGUF must fail closed on start: {v}");
+    std::fs::write(
+        rig.dir.path().join("models").join("alpha.gguf"),
+        cal::gguf(),
+    )
+    .unwrap();
+
+    // 4. Unreadable/missing `models.ini` -> fail closed (never skipsHandTuned:true)
+    std::fs::remove_file(rig.dir.path().join("models.ini")).unwrap();
+    let (s, u) = get(rig.front.addr, UNTUNED, ADMIN).await;
+    assert!(
+        s >= 500,
+        "missing models.ini must fail closed on /untuned: {s} {u}"
+    );
+    assert_ne!(u["skipsHandTuned"], json!(true), "{u}");
+}
+
+/// Regression (C2): Router-path-only draft helper (no `model =` in `models.ini`), quoted values,
+/// `LLAMA_ARG_SPEC_TYPE`, `alias`, same-GGUF sibling section, global `[*]` hand-tuned keys, and
+/// trial-runner Long-mode `[M-long]` protection are ALL enforced.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reg_c2_router_path_only_global_star_quotes_alias_sibling_and_long_mode() {
+    // Part A: Router serves `no-ini-key` with `--model /models/dflash-only.gguf` (no `model =`
+    // line in `models.ini`!), plus quoted/alias/sibling sections.
+    let ini = "\
+[*]\n\
+n-gpu-layers = 99\n\
+\n\
+[quoted-off]\n\
+model = /models/q1.gguf\n\
+autotune = \"off\" # comment\n\
+\n\
+[llama-spec]\n\
+model = /models/q2.gguf\n\
+LLAMA_ARG_SPEC_TYPE = \"draft-dflash2\"\n\
+\n\
+[aliased-sec]\n\
+model = /models/q3.gguf\n\
+alias = router-alias\n\
+autotune = off\n\
+\n\
+[sib-hand]\n\
+model = /models/shared.gguf\n\
+env.GGML_PIN = 1\n\
+\n\
+[sib-peer]\n\
+model = /models/shared.gguf\n\
+\n\
+[normal]\n\
+model = /models/normal.gguf\n\
+ctx-size = 4096\n";
+
+    let dir = tempfile::tempdir().unwrap();
+    seed(dir.path());
+    let models = dir.path().join("models");
+    std::fs::create_dir_all(&models).unwrap();
+    for f in [
+        "q1.gguf",
+        "q2.gguf",
+        "q3.gguf",
+        "shared.gguf",
+        "normal.gguf",
+    ] {
+        std::fs::write(models.join(f), cal::gguf()).unwrap();
+    }
+    std::fs::write(
+        models.join("dflash-only.gguf"),
+        synthetic_gguf_with_arch("dflash"),
+    )
+    .unwrap();
+    let ini_path = dir.path().join("models.ini");
+    std::fs::write(&ini_path, ini).unwrap();
+
+    // Custom router serving all INI sections PLUS `no-ini-key` (only via router `--model`)
+    // and `router-alias` (served under the section's `alias =`).
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let raddr = listener.local_addr().unwrap();
+    let router_base = format!("http://{raddr}");
+    let app = axum::Router::new().fallback(move |req: Request<Body>| async move {
+        let (parts, _) = req.into_parts();
+        let respond = |code: u16, v: Value| {
+            Response::builder()
+                .status(code)
+                .header("content-type", "application/json")
+                .body(Body::from(v.to_string()))
+                .unwrap()
+        };
+        match (parts.method.as_str(), parts.uri.path()) {
+            ("POST", "/gate/v1/maintenance") => respond(
+                201,
+                json!({"hold": "0123456789abcdef0123456789abcdef", "idle_ttl_ms": 60000}),
+            ),
+            ("DELETE", _) => Response::builder().status(204).body(Body::empty()).unwrap(),
+            (_, p) if p.starts_with("/gate/") => respond(200, json!({})),
+            ("POST", "/models/unload") => respond(200, json!({"success": true})),
+            ("GET", "/models") => respond(
+                200,
+                json!({
+                    "data": [
+                        {"id": "no-ini-key", "status": {"value": "unloaded", "args": ["--model", "/models/dflash-only.gguf"]}},
+                        {"id": "quoted-off", "status": {"value": "unloaded", "args": ["--model", "/models/q1.gguf"]}},
+                        {"id": "llama-spec", "status": {"value": "unloaded", "args": ["--model", "/models/q2.gguf"]}},
+                        {"id": "router-alias", "status": {"value": "unloaded", "args": ["--model", "/models/q3.gguf"]}},
+                        {"id": "sib-peer", "status": {"value": "unloaded", "args": ["--model", "/models/shared.gguf"]}},
+                        {"id": "normal", "status": {"value": "unloaded", "args": ["--model", "/models/normal.gguf"]}}
+                    ]
+                }),
+            ),
+            _ => respond(404, json!({})),
+        }
+    });
+    tokio::spawn(async move { axum::serve(listener, app).await });
+
+    let core_up = upstream().await;
+    core_up.set(core_ok);
+    let loader_up = upstream().await;
+    loader_up.set(|r: &Seen| match r.path.as_str() {
+        "/api/v1/setups" => reply(
+            "200 OK",
+            &json!({"items": [{"section": "no-ini-key", "repo": "qa/r", "file": "d.gguf", "mode": "single-gpu"}]}).to_string(),
+        ),
+        p if p.ends_with("/card") => reply(
+            "200 OK",
+            &json!({"revision": "0123456789abcdef0123456789abcdef01234567", "files": {"generation_config.json": r#"{"temperature": 0.5}"#}}).to_string(),
+        ),
+        _ => reply("404 Not Found", "{}"),
+    });
+
+    let bin = write_planner(dir.path(), "cat '$PLAN'");
+    std::fs::write(dir.path().join("hw.json"), "{}").unwrap();
+    std::fs::write(dir.path().join("rules.json"), "{}").unwrap();
+    let front = front_env(
+        dir.path(),
+        true,
+        &[
+            ("MODEL_MANAGER_KIND", "llamacpp".into()),
+            ("MODEL_MANAGER_BASE_URL", router_base),
+            ("LLAMACPP_PRESET_PATH", ini_path.display().to_string()),
+            ("LLAMACPP_MODELS_PATH", models.display().to_string()),
+            ("INFERENCE_GATE_ADMIN_TOKEN", "synthetic-admin".into()),
+            ("NOEVIA_RUST_AUTOENGINE_PLAN", bin.display().to_string()),
+            (
+                "NOEVIA_RUST_AUTOENGINE_HW",
+                dir.path().join("hw.json").display().to_string(),
+            ),
+            (
+                "NOEVIA_RUST_AUTOENGINE_RULES",
+                dir.path().join("rules.json").display().to_string(),
+            ),
+            (
+                "NOEVIA_RUST_AUTOENGINE_CARDS_DIR",
+                dir.path().join("cards").display().to_string(),
+            ),
+            ("NOEVIA_RUST_AUTOENGINE_MODELS_PREFIX", "/models".into()),
+            ("NOEVIA_LEGACY_UPSTREAM", core_up.base()),
+            ("NOEVIA_PROJECT_STORE_TOKEN", STORE_TOKEN.into()),
+            ("MODEL_LOADER_URL", loader_up.base()),
+            ("MODEL_LOADER_TOKEN", "qa-loader-token".into()),
+        ],
+    )
+    .await;
+
+    // 1. /untuned catches router-path-only dflash helper + quoted/alias/sibling models!
+    let (s, u) = get(front.addr, UNTUNED, ADMIN).await;
+    assert_eq!(s, 200, "{u}");
+    assert_eq!(u["skipsHandTuned"], json!(true), "{u}");
+    assert_eq!(u["models"], json!(["normal"]), "{u}");
+    let skipped = u["skipped"].as_array().unwrap();
+    assert!(
+        skipped
+            .iter()
+            .any(|e| e["model"] == "no-ini-key" && e["reason"] == "Draft helper model"),
+        "{u}"
+    );
+    for m in ["quoted-off", "llama-spec", "router-alias", "sib-peer"] {
+        assert!(
+            skipped
+                .iter()
+                .any(|e| e["model"] == m && e["reason"] == "Set up by hand"),
+            "missing {m}: {u}"
+        );
+    }
+
+    // 2. Queue start refuses router-path-only draft helper BEFORE fetching/storing card files!
+    let (s, v) = write(
+        front.addr,
+        "POST",
+        &format!("{QUEUE}/no-ini-key/start"),
+        ADMIN,
+        r#"{"confirmPause":true}"#,
+    )
+    .await;
+    assert_eq!((s, v), (409, json!({"error": "Draft helper model"})));
+    assert!(
+        !dir.path().join("cards").join("no-ini-key").exists(),
+        "queue start must not store cards for router-path-only draft helper"
+    );
+
+    // 3. Global `[*]` hand-tuned key protects `normal` too!
+    let global_hand = ini.replace(
+        "n-gpu-layers = 99",
+        "n-gpu-layers = 99\nenv.GGML_GLOBAL = 1",
+    );
+    std::fs::write(&ini_path, &global_hand).unwrap();
+    let (s, v) = write(
+        front.addr,
+        "POST",
+        TUNE,
+        ADMIN,
+        r#"{"model":"normal","confirmPause":true}"#,
+    )
+    .await;
+    assert_eq!((s, v), (409, json!({"error": "Set up by hand"})));
+
+    // Part B: Trial runner Long-mode refuses immediately when `[alpha-long]` has `autotune = off`.
+    let long_ini = "\
+[*]\n\
+n-gpu-layers = 99\n\
+\n\
+[alpha]\n\
+model = /models/alpha.gguf\n\
+ctx-size = 4096\n\
+\n\
+[alpha-long]\n\
+model = /models/alpha.gguf\n\
+autotune = off\n";
+    let trial = rig_with(
+        long_ini,
+        None,
+        &[("alpha.gguf", cal::gguf())],
+        "cat '$PLAN'",
+        &[],
+        &[("AUTOTUNE_RUNNER_IMPL", "rust".into())],
+        None,
+    )
+    .await;
+    let (s, v) = write(
+        trial.front.addr,
+        "POST",
+        TUNE,
+        ADMIN,
+        r#"{"model":"alpha","mode":"long","confirmPause":true}"#,
+    )
+    .await;
+    assert_eq!((s, v), (409, json!({"error": "Set up by hand"})));
+}
+
+/// Regression (H1): When Auto-Tune creates a brand-new `[brand-new]` section that did not exist
+/// in `models.ini`, an `existed: false` snapshot is saved and `POST /api/models/autotune/restore`
+/// cleanly removes the auto-created section, restoring `models.ini` byte-for-byte.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reg_h1_newly_created_section_is_snapshotted_and_cleanly_removed_on_restore() {
+    let original_ini =
+        "[*]\nn-gpu-layers = 99\n\n[existing]\nmodel = /models/existing.gguf\nctx-size = 4096\n";
+    let dir = tempfile::tempdir().unwrap();
+    seed(dir.path());
+    let models = dir.path().join("models");
+    std::fs::create_dir_all(&models).unwrap();
+    std::fs::write(models.join("existing.gguf"), cal::gguf()).unwrap();
+    std::fs::write(models.join("brand-new.gguf"), cal::gguf()).unwrap();
+    let ini_path = dir.path().join("models.ini");
+    std::fs::write(&ini_path, original_ini).unwrap();
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let raddr = listener.local_addr().unwrap();
+    let router_base = format!("http://{raddr}");
+    let app = axum::Router::new().fallback(move |req: Request<Body>| async move {
+        let (parts, _) = req.into_parts();
+        let respond = |code: u16, v: Value| {
+            Response::builder()
+                .status(code)
+                .header("content-type", "application/json")
+                .body(Body::from(v.to_string()))
+                .unwrap()
+        };
+        match (parts.method.as_str(), parts.uri.path()) {
+            ("POST", "/gate/v1/maintenance") => respond(
+                201,
+                json!({"hold": "0123456789abcdef0123456789abcdef", "idle_ttl_ms": 60000}),
+            ),
+            ("DELETE", _) => Response::builder().status(204).body(Body::empty()).unwrap(),
+            (_, p) if p.starts_with("/gate/") => respond(200, json!({})),
+            ("POST", "/models/unload") => respond(200, json!({"success": true})),
+            ("GET", "/models") => respond(
+                200,
+                json!({
+                    "data": [
+                        {"id": "existing", "status": {"value": "unloaded", "args": ["--model", "/models/existing.gguf"]}},
+                        {"id": "brand-new", "status": {"value": "unloaded", "args": ["--model", "/models/brand-new.gguf"]}}
+                    ]
+                }),
+            ),
+            _ => respond(404, json!({})),
+        }
+    });
+    tokio::spawn(async move { axum::serve(listener, app).await });
+
+    let core_up = upstream().await;
+    core_up.set(core_ok);
+    let bin = write_planner(dir.path(), "cat '$PLAN'");
+    std::fs::write(dir.path().join("hw.json"), "{}").unwrap();
+    std::fs::write(dir.path().join("rules.json"), "{}").unwrap();
+    let front = front_env(
+        dir.path(),
+        true,
+        &[
+            ("MODEL_MANAGER_KIND", "llamacpp".into()),
+            ("MODEL_MANAGER_BASE_URL", router_base),
+            ("LLAMACPP_PRESET_PATH", ini_path.display().to_string()),
+            ("LLAMACPP_MODELS_PATH", models.display().to_string()),
+            ("INFERENCE_GATE_ADMIN_TOKEN", "synthetic-admin".into()),
+            ("NOEVIA_RUST_AUTOENGINE_PLAN", bin.display().to_string()),
+            (
+                "NOEVIA_RUST_AUTOENGINE_HW",
+                dir.path().join("hw.json").display().to_string(),
+            ),
+            (
+                "NOEVIA_RUST_AUTOENGINE_RULES",
+                dir.path().join("rules.json").display().to_string(),
+            ),
+            ("NOEVIA_RUST_AUTOENGINE_MODELS_PREFIX", "/models".into()),
+            ("NOEVIA_LEGACY_UPSTREAM", core_up.base()),
+            ("NOEVIA_PROJECT_STORE_TOKEN", STORE_TOKEN.into()),
+        ],
+    )
+    .await;
+
+    let (s, _) = write(
+        front.addr,
+        "POST",
+        TUNE,
+        ADMIN,
+        r#"{"model":"brand-new","confirmPause":true}"#,
+    )
+    .await;
+    assert_eq!(s, 202);
+    let settled = settle_job(&front, "brand-new").await;
+    assert_eq!(settled["job"]["status"], "passed", "{settled}");
+    assert_eq!(settled["hasPreTuneSnapshot"], json!(true), "{settled}");
+    assert!(cal::ini(dir.path()).contains("[brand-new]"));
+
+    let (s, body) = write(
+        front.addr,
+        "POST",
+        RESTORE,
+        ADMIN,
+        r#"{"model":"brand-new"}"#,
+    )
+    .await;
+    assert_eq!(s, 200, "{body}");
+    assert_eq!(body["restored"], json!(true));
+    assert_eq!(
+        cal::ini(dir.path()),
+        original_ini,
+        "restoring a newly-created section must remove it cleanly"
+    );
+}
+
+/// Regression (H2, M2): Restore refuses (`409`) when a non-pinned model fails to unload (never
+/// modifies `models.ini`), clears trial-runner (`AUTOTUNE_RUNNER_IMPL=rust`) history on restore,
+/// and re-invalidates `auto_roles_routes` after committing the restore.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reg_h2_m2_restore_verifies_unload_clears_trial_history_and_reinvalidates_reads() {
+    let original_ini =
+        "[*]\nn-gpu-layers = 99\n\n[alpha]\nmodel = /models/alpha.gguf\nctx-size = 4096\n";
+    let tuned_ini =
+        "[*]\nn-gpu-layers = 99\n\n[alpha]\nmodel = /models/alpha.gguf\nctx-size = 32768\n";
+    let dir = tempfile::tempdir().unwrap();
+    seed(dir.path());
+    let models = dir.path().join("models");
+    std::fs::create_dir_all(&models).unwrap();
+    std::fs::write(models.join("alpha.gguf"), cal::gguf()).unwrap();
+    let ini_path = dir.path().join("models.ini");
+    std::fs::write(&ini_path, tuned_ini).unwrap();
+
+    // Router with controllable unload failure (`stuck = true` keeps `alpha` loaded).
+    let stuck = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let stuck_srv = std::sync::Arc::clone(&stuck);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let raddr = listener.local_addr().unwrap();
+    let router_base = format!("http://{raddr}");
+    let app = axum::Router::new().fallback(move |req: Request<Body>| {
+        let stuck = std::sync::Arc::clone(&stuck_srv);
+        async move {
+            let (parts, _) = req.into_parts();
+            let respond = |code: u16, v: Value| {
+                Response::builder()
+                    .status(code)
+                    .header("content-type", "application/json")
+                    .body(Body::from(v.to_string()))
+                    .unwrap()
+            };
+            match (parts.method.as_str(), parts.uri.path()) {
+                ("POST", "/gate/v1/maintenance") => respond(
+                    201,
+                    json!({"hold": "0123456789abcdef0123456789abcdef", "idle_ttl_ms": 60000}),
+                ),
+                ("DELETE", _) => Response::builder().status(204).body(Body::empty()).unwrap(),
+                (_, p) if p.starts_with("/gate/") => respond(200, json!({})),
+                ("POST", "/models/unload") => {
+                    if stuck.load(std::sync::atomic::Ordering::Acquire) {
+                        respond(500, json!({"error": "unload failed"}))
+                    } else {
+                        respond(200, json!({"success": true}))
+                    }
+                }
+                ("GET", "/models") => {
+                    let st = if stuck.load(std::sync::atomic::Ordering::Acquire) {
+                        "loaded"
+                    } else {
+                        "unloaded"
+                    };
+                    respond(
+                        200,
+                        json!({"data": [{"id": "alpha", "status": {"value": st, "args": ["--model", "/models/alpha.gguf"]}}]}),
+                    )
+                }
+                _ => respond(404, json!({})),
+            }
+        }
+    });
+    tokio::spawn(async move { axum::serve(listener, app).await });
+
+    // Seed trial runner history + pre-tune snapshot for `alpha`.
+    let hash: String = Sha256::digest(router_base.as_bytes())
+        .iter()
+        .take(8)
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    std::fs::write(
+        dir.path().join(format!("native-autotune-{hash}.json")),
+        json!({
+            "job": null,
+            "history": { "alpha": [{"at": 1, "context": 32768}] },
+            "settings": {}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let snap_dir = dir.path().join(format!("autotune-snapshots-{hash}"));
+    std::fs::create_dir_all(&snap_dir).unwrap();
+    let file_hash: String = Sha256::digest(b"alpha")
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    std::fs::write(
+        snap_dir.join(format!("{file_hash}.json")),
+        json!({
+            "version": 1,
+            "model": "alpha",
+            "savedAt": 100,
+            "iniRevision": "origrev",
+            "existed": true,
+            "sectionLines": ["[alpha]", "model = /models/alpha.gguf", "ctx-size = 4096"]
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let core_up = upstream().await;
+    core_up.set(core_ok);
+    let front = front_env(
+        dir.path(),
+        true,
+        &[
+            ("MODEL_MANAGER_KIND", "llamacpp".into()),
+            ("MODEL_MANAGER_BASE_URL", router_base),
+            ("LLAMACPP_PRESET_PATH", ini_path.display().to_string()),
+            ("LLAMACPP_MODELS_PATH", models.display().to_string()),
+            ("INFERENCE_GATE_ADMIN_TOKEN", "synthetic-admin".into()),
+            ("AUTOTUNE_RUNNER_IMPL", "rust".into()),
+            ("NOEVIA_LEGACY_UPSTREAM", core_up.base()),
+            ("NOEVIA_PROJECT_STORE_TOKEN", STORE_TOKEN.into()),
+        ],
+    )
+    .await;
+
+    // 1. Unload failure -> restore refuses with 409 and leaves models.ini untouched!
+    let (s, v) = write(front.addr, "POST", RESTORE, ADMIN, r#"{"model":"alpha"}"#).await;
+    assert_eq!(s, 409, "failed unload must refuse restore: {v}");
+    assert_eq!(cal::ini(dir.path()), tuned_ini);
+
+    // 2. Allow unload -> restore succeeds, clears trial runner history, and re-invalidates reads!
+    stuck.store(false, std::sync::atomic::Ordering::Release);
+    let inv_before = core_up.count("/internal/auto-roles/invalidate");
+    let (s, v) = write(front.addr, "POST", RESTORE, ADMIN, r#"{"model":"alpha"}"#).await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(cal::ini(dir.path()), original_ini);
+    assert!(
+        core_up.count("/internal/auto-roles/invalidate") >= inv_before + 2,
+        "auto_roles_routes must be invalidated both before and after restore commit"
+    );
+    let (s, st) = get(front.addr, &format!("{TUNE}?model=alpha"), ADMIN).await;
+    assert_eq!(s, 200, "{st}");
+    assert_eq!(
+        st["history"],
+        json!([]),
+        "trial history must be cleared on restore"
+    );
+    assert_eq!(st["hasPreTuneSnapshot"], json!(false), "{st}");
+}
+
+/// Regression (H3, M4, L1):
+/// - H3: symlinked snapshot directory fails closed and never unlinks outside files; `linkat`
+///   no-clobber preserves original snapshot.
+/// - M4: custom `NOEVIA_RUST_AUTOENGINE_MODELS_PREFIX` is honored during under-hold apply re-check.
+/// - L1: corrupt/symlinked snapshot surfaces `preTuneSnapshotError: true` in `GET /api/models/autotune?model=`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reg_h3_m4_l1_symlink_dir_custom_prefix_under_hold_and_corrupt_snapshot_signal() {
+    let ini = "[*]\nn-gpu-layers = 99\n\n[custom-chat]\nmodel = /custom-mount/custom.gguf\nctx-size = 4096\n";
+    let rig = rig_with(
+        ini,
+        None,
+        &[("custom.gguf", cal::gguf())],
+        "DIR=\"$(dirname \"$0\")\"\ntouch \"$DIR/p-started\"\nwhile [ ! -f \"$DIR/p-go\" ]; do sleep 0.05; done\ncat '$PLAN'",
+        &[],
+        &[("NOEVIA_RUST_AUTOENGINE_MODELS_PREFIX", "/custom-mount".into())],
+        None,
+    )
+    .await;
+
+    // M4: Swap the GGUF under `/custom-mount` to a `dflash` drafter MID-PLAN -> under-hold guard
+    // using custom `models_prefix` must catch it and fail with "Draft helper model"!
+    let (s, _) = write(
+        rig.front.addr,
+        "POST",
+        TUNE,
+        ADMIN,
+        r#"{"model":"custom-chat","confirmPause":true}"#,
+    )
+    .await;
+    assert_eq!(s, 202);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !rig.dir.path().join("p-started").exists() {
+        assert!(Instant::now() < deadline, "planner did not start");
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+    std::fs::write(
+        rig.dir.path().join("models").join("custom.gguf"),
+        synthetic_gguf_with_arch("dflash"),
+    )
+    .unwrap();
+    std::fs::write(rig.dir.path().join("p-go"), "go").unwrap();
+    let settled = settle_job(&rig.front, "custom-chat").await;
+    assert_eq!(settled["job"]["status"], "failed", "{settled}");
+    assert_eq!(settled["job"]["error"], "Draft helper model", "{settled}");
+    assert_eq!(cal::ini(rig.dir.path()), ini);
+
+    // H3 + L1: Replace snapshot directory with a symlink pointing outside -> GET status surfaces
+    // `preTuneSnapshotError: true` and POST /restore refuses without touching the target directory.
+    let hash: String = Sha256::digest(rig.router_base.as_bytes())
+        .iter()
+        .take(8)
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let outside_dir = rig.dir.path().join("outside-target");
+    std::fs::create_dir_all(&outside_dir).unwrap();
+    let file_hash: String = Sha256::digest(b"custom-chat")
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let victim = outside_dir.join(format!("{file_hash}.json"));
+    std::fs::write(&victim, "{}").unwrap();
+    std::os::unix::fs::symlink(
+        &outside_dir,
+        rig.dir.path().join(format!("autotune-snapshots-{hash}")),
+    )
+    .unwrap();
+
+    let (s, st) = get(rig.front.addr, &format!("{TUNE}?model=custom-chat"), ADMIN).await;
+    assert_eq!(s, 200, "{st}");
+    assert_eq!(st["hasPreTuneSnapshot"], json!(false), "{st}");
+    assert_eq!(st["preTuneSnapshotError"], json!(true), "{st}");
+
+    let (s, _) = write(
+        rig.front.addr,
+        "POST",
+        RESTORE,
+        ADMIN,
+        r#"{"model":"custom-chat"}"#,
+    )
+    .await;
+    assert_eq!(s, 500);
+    assert!(
+        victim.exists(),
+        "symlinked snapshot dir must never be unlinked"
+    );
+}

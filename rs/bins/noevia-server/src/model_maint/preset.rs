@@ -62,11 +62,14 @@ use std::time::Duration;
 /// The model's file or models.ini changed between the plan and the save.
 pub const TUNED_STALE: &str =
     "The model or its settings changed while it was being tuned; nothing was saved. Run the tune again.";
-/// What a tune planned against: the model file and the models.ini revision.
+/// What a tune planned against: the model file, the models.ini revision, and the planner's
+/// model mount root/prefix for under-hold GGUF header verification.
 #[derive(Clone, Debug)]
 pub struct Planned {
     pub file: String,
     pub revision: String,
+    pub models_root: Option<PathBuf>,
+    pub models_prefix: Option<String>,
 }
 pub const BUSY: &str =
     "Inference is busy. Wait for requests to finish before changing native presets.";
@@ -472,45 +475,62 @@ impl Maint {
             Err(_) => None,
         };
         let current_file = listed_file.or_else(|| now.as_ref().and_then(|(_, f, _)| f.clone()));
-        if let Some(protection) =
-            crate::autotune_guards::check_model(self, None, None, model, current_file.as_deref())
-                .await
-        {
+        let Some((ref rev, _, ref ini_text)) = now else {
             hold.release().await;
-            return error(409, protection.reason());
+            return error(
+                503,
+                "Could not verify auto-tune hands-off guards; nothing was changed.",
+            );
+        };
+        match crate::autotune_guards::check_model_with_ini(
+            self,
+            ini_text,
+            planned.models_root.clone(),
+            planned.models_prefix.clone(),
+            model,
+            current_file.as_deref(),
+        )
+        .await
+        {
+            Ok(Some(protection)) => {
+                hold.release().await;
+                return error(409, protection.reason());
+            }
+            Err(err) => {
+                hold.release().await;
+                return error(err.status(), err.message());
+            }
+            Ok(None) => {}
         }
-        let same = now
-            .as_ref()
-            .is_some_and(|(rev, _, _)| *rev == planned.revision)
-            && current_file.as_deref() == Some(planned.file.as_str());
+        let same =
+            *rev == planned.revision && current_file.as_deref() == Some(planned.file.as_str());
         if !same {
             hold.release().await;
             return error(409, TUNED_STALE);
         }
         // Atomically persist the pre-tune section snapshot (preserving any earlier original
-        // pre-tune snapshot) before Auto-Tune modifies models.ini.
-        if let Some((ref rev, _, ref ini_text)) = now {
-            if self.data_dir.is_some() {
-                let maint_arc = Arc::clone(self);
-                let model_owned = model.to_owned();
-                let text_owned = ini_text.clone();
-                let rev_owned = rev.clone();
-                let saved = blocking(move || {
-                    crate::autotune_snapshots::save_if_absent(
-                        &maint_arc,
-                        &model_owned,
-                        &text_owned,
-                        &rev_owned,
-                    )
-                })
-                .await;
-                if !matches!(saved, Some(Ok(_))) {
-                    hold.release().await;
-                    return error(
-                        500,
-                        "Could not save pre-tune settings snapshot; nothing was changed.",
-                    );
-                }
+        // pre-tune snapshot, and recording `existed: false` if `[model]` did not yet exist)
+        // before Auto-Tune modifies models.ini.
+        if self.data_dir.is_some() {
+            let maint_arc = Arc::clone(self);
+            let model_owned = model.to_owned();
+            let text_owned = ini_text.clone();
+            let rev_owned = rev.clone();
+            let saved = blocking(move || {
+                crate::autotune_snapshots::save_if_absent(
+                    &maint_arc,
+                    &model_owned,
+                    &text_owned,
+                    &rev_owned,
+                )
+            })
+            .await;
+            if !matches!(saved, Some(Ok(_))) {
+                hold.release().await;
+                return error(
+                    500,
+                    "Could not save pre-tune settings snapshot; nothing was changed.",
+                );
             }
         }
         if let Ok(listing) = router.models(token.as_deref()).await {
@@ -561,12 +581,14 @@ impl Maint {
     }
 
     /// Atomically restores a model's pre-tune `models.ini` section from a saved
-    /// [`crate::autotune_snapshots::PreTuneSnapshot`] under a maintenance hold and asks the
-    /// router to re-read `models.ini`.
+    /// [`crate::autotune_snapshots::PreTuneSnapshot`] under a maintenance hold, verifies all
+    /// non-pinned models are unloaded before committing, reloads the router, and consumes the
+    /// matching snapshot inside the hold before releasing it.
     pub async fn restore_autotune_section(
         self: &Arc<Self>,
         model: &str,
         snapshot: &crate::autotune_snapshots::PreTuneSnapshot,
+        is_busy: impl Fn() -> bool,
     ) -> Answer {
         let (Some(router), Some(ini)) = (self.router.as_ref(), self.ini.clone()) else {
             return error(501, UNCONFIGURED);
@@ -579,29 +601,76 @@ impl Maint {
                 return error(503, super::reload::NO_ARBITER)
             }
         };
+        // Re-check active auto-tune / calibration state under the hold to close TOCTOU races.
+        if is_busy() {
+            hold.release().await;
+            return error(
+                409,
+                "Auto-tune is currently running for this model. Cancel it before restoring settings.",
+            );
+        }
         let token = hold.token();
-        if let Ok(listing) = router.models(token.as_deref()).await {
-            let rows = listing
-                .body
-                .as_ref()
-                .and_then(|b| b.get("data"))
-                .and_then(serde_json::Value::as_array)
-                .cloned()
-                .unwrap_or_default();
-            for row in rows {
-                if self.is_pinned_brain_row(&row) {
-                    continue;
+        let Ok(listing) = router.models(token.as_deref()).await else {
+            hold.release().await;
+            return error(503, "The model server is not responding.");
+        };
+        if !listing.ok {
+            hold.release().await;
+            return error(503, "The model server is not responding.");
+        }
+        let rows = listing
+            .body
+            .as_ref()
+            .and_then(|b| b.get("data"))
+            .and_then(serde_json::Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let mut requested_unload = false;
+        for row in rows {
+            if self.is_pinned_brain_row(&row) {
+                continue;
+            }
+            let loaded = row
+                .get("status")
+                .and_then(|s| s.get("value"))
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|v| v != "unloaded");
+            if let (true, Some(id)) = (loaded, row.get("id").and_then(serde_json::Value::as_str)) {
+                requested_unload = true;
+                match router.unload(id, token.as_deref()).await {
+                    Ok(reply) if reply.ok => {}
+                    _ => {
+                        hold.release().await;
+                        return error(409, super::calibration::UNLOAD_FIRST);
+                    }
                 }
-                let loaded = row
-                    .get("status")
-                    .and_then(|s| s.get("value"))
-                    .and_then(serde_json::Value::as_str)
-                    .is_some_and(|v| v != "unloaded");
-                if let (true, Some(id)) =
-                    (loaded, row.get("id").and_then(serde_json::Value::as_str))
-                {
-                    let _ = router.unload(id, token.as_deref()).await;
-                }
+            }
+        }
+        // Confirm every non-pinned model actually reached `unloaded` before writing `models.ini`.
+        if requested_unload {
+            let Ok(verify) = router.models(token.as_deref()).await else {
+                hold.release().await;
+                return error(503, "The model server is not responding.");
+            };
+            let still_loaded = !verify.ok
+                || verify
+                    .body
+                    .as_ref()
+                    .and_then(|b| b.get("data"))
+                    .and_then(serde_json::Value::as_array)
+                    .is_none_or(|rows| {
+                        rows.iter().any(|row| {
+                            !self.is_pinned_brain_row(row)
+                                && row
+                                    .get("status")
+                                    .and_then(|s| s.get("value"))
+                                    .and_then(serde_json::Value::as_str)
+                                    != Some("unloaded")
+                        })
+                    });
+            if still_loaded {
+                hold.release().await;
+                return error(409, super::calibration::UNLOAD_FIRST);
             }
         }
         let ini_clone = ini.clone();
@@ -619,7 +688,7 @@ impl Maint {
         let restored_text = match crate::autotune_snapshots::splice_restored_section(
             &current.text,
             model,
-            &snapshot.section_lines,
+            snapshot,
         ) {
             Ok(t) => t,
             Err(msg) => {
@@ -665,6 +734,21 @@ impl Maint {
         };
         match self.router_reload(router, &hold, None).await {
             Ok(Ok(reply)) if reply.ok => {
+                // Remove only the exact restored snapshot INSIDE the hold so a subsequent tune
+                // cannot have a fresh pre-tune snapshot deleted after hold release.
+                let maint_arc = Arc::clone(self);
+                let model_owned = model.to_owned();
+                let saved_at = snapshot.saved_at;
+                let ini_rev = snapshot.ini_revision.clone();
+                let _ = blocking(move || {
+                    crate::autotune_snapshots::remove_matching(
+                        &maint_arc,
+                        &model_owned,
+                        saved_at,
+                        &ini_rev,
+                    )
+                })
+                .await;
                 hold.release().await;
                 return Answer {
                     status: 200,

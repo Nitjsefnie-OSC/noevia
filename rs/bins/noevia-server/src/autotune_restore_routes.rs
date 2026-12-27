@@ -43,7 +43,7 @@ fn autotune_available(app: &App) -> bool {
         && app.config.maint.ini.is_some()
 }
 
-fn is_tuning_model(app: &App, model: &str) -> bool {
+fn is_tuning_or_calibrating(app: &App, model: &str) -> bool {
     if app
         .config
         .autoengine
@@ -59,6 +59,23 @@ fn is_tuning_model(app: &App, model: &str) -> bool {
         .is_some_and(|n| n.is_tuning_model(model))
     {
         return true;
+    }
+    if let Some(cal) = app.config.calibration.as_ref() {
+        if cal.starting() || cal.recovering() {
+            return true;
+        }
+        let job = cal.job();
+        if job.get("status").as_str() == Some("running") {
+            if job.get("model").as_str() == Some(model) {
+                return true;
+            }
+            if autotune_runner::js::items(job.get("models"))
+                .iter()
+                .any(|m| m.get("model").as_str() == Some(model))
+            {
+                return true;
+            }
+        }
     }
     false
 }
@@ -122,7 +139,7 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
     if autotune_snapshots::validate_model_name(model).is_err() {
         return error(StatusCode::BAD_REQUEST, "Invalid model name.");
     }
-    if is_tuning_model(app, model) {
+    if is_tuning_or_calibrating(app, model) {
         return error(
             StatusCode::CONFLICT,
             "Auto-tune is currently running for this model. Cancel it before restoring settings.",
@@ -152,20 +169,23 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
             }
         };
 
+    let app_busy = Arc::clone(app);
+    let model_busy = model.to_owned();
     let answer = app
         .config
         .maint
-        .restore_autotune_section(model, &snap)
+        .restore_autotune_section(model, &snap, move || {
+            is_tuning_or_calibrating(&app_busy, &model_busy)
+        })
         .await;
     if answer.status == 200 {
-        let maint = Arc::clone(&app.config.maint);
-        let model_owned = model.to_owned();
-        let _ =
-            tokio::task::spawn_blocking(move || autotune_snapshots::remove(&maint, &model_owned))
-                .await;
         if let Some(tuner) = app.config.autoengine.as_ref() {
             tuner.clear_model_history(model);
         }
+        if let Some(native) = app.config.autotune.as_ref() {
+            native.clear_model_history(model);
+        }
+        crate::auto_roles_routes::invalidate_model_reads(app).await;
         crate::model_manager_scan::clear(app).await;
     }
     no_store(reply::json_text(
