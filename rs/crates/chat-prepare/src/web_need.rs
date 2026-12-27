@@ -548,8 +548,8 @@ fn is_text_task(t: &str) -> bool {
 /// 4. A request to transform, edit, format, extract from, or explain supplied text/code is `No("text-task")`.
 /// 5. Short, single-line, non-personal, non-historical live/current-fact queries are `Yes("fresh-web")`
 ///    (not used by [`node_open`], which stays in exact parity with Node's `webOpenOnNode`).
-/// 6. A one-or-two-word message without `?`, or a closed-set greeting/thanks/pleasantry, is `No("chatter")`.
-/// 7. Pure arithmetic expressions (`15 * 24`, `15% of 240`, excluding tight `-` dates/phones and unverb'd tight `/` dates/idioms) are `No("math")`.
+/// 6. Pure arithmetic expressions (`15 * 24`, `15% of 240`, excluding tight `-` dates/phones and unverb'd tight `/` dates/idioms) are `No("math")`.
+/// 7. A one-or-two-word message without `?`, or a closed-set greeting/thanks/pleasantry, is `No("chatter")`.
 pub fn stage1(message: &str) -> Stage1 {
     let boxes = tools_mode::automatic_boxes_for(message);
     if boxes.iter().any(|id| chat_egress::is_personal_box(id)) {
@@ -575,14 +575,14 @@ pub fn stage1(message: &str) -> Stage1 {
     if is_fresh_web(t) {
         return Stage1::Yes("fresh-web");
     }
+    if is_math_expr(t) {
+        return Stage1::No("math");
+    }
     if t.split_whitespace().count() <= 2 && !t.contains('?') {
         return Stage1::No("chatter");
     }
     if is_chatter_phrase(t) {
         return Stage1::No("chatter");
-    }
-    if is_math_expr(t) {
-        return Stage1::No("math");
     }
     Stage1::Ask
 }
