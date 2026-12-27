@@ -59,6 +59,12 @@ opt-level = 3
 [profile.dev.package.blake2]
 opt-level = 3
 
+# A77: emit line tables only in dev/test builds (release and wasm-release profiles untouched).
+# Keeps full file:line panic and test backtraces while cutting DWARF debug info across ~647 test
+# binaries (~20 GB target dirs and link I/O). Way back: CARGO_PROFILE_DEV_DEBUG=2 or revert.
+[profile.dev]
+debug = "line-tables-only"
+
 # NGS: optimize third-party dependencies and hot pure-CPU parser/codec crates in the dev/test
 # profile only (release and wasm-release profiles are untouched). External crates compile once
 # and hit sccache across runs, while cutting hundreds of CPU-seconds from property, JSON, zip,
