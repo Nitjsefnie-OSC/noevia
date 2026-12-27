@@ -27,6 +27,7 @@ import contextlib
 import copy
 import base64
 import hashlib
+import itertools
 import json
 import os
 import re
@@ -608,77 +609,106 @@ def _recover_state(state: "AppState") -> None:
         with state.reindex_lock:
             state.reindex_running = False
         log.warning("recovery reindex not started: %s", exc)
-    if isinstance(getattr(state, "backend", None), LegacyWriteGuard) and OLDER_INDEX_S and not state.__dict__.get("older_waiting"):
-        state.older_waiting = True  # until every document is in: an answer says that some days cannot be searched yet
+    if isinstance(getattr(state, "backend", None), LegacyWriteGuard) and OLDER_INDEX_S and not state.__dict__.get("older_runs"):
+        state.older_runs = state.older_waiting = True  # until every document is in: an answer says that some days cannot be searched yet
         threading.Thread(target=_index_older, args=(state,), daemon=True, name="diary-older-index").start()
 
 
 # When the documents a connected storage already had are looked for after a start, and again while some are left.
 OLDER_INDEX_S = (20.0, 60.0, 600.0, 3600.0, 21600.0)
+OLDER_AGAIN_S = 86400.0
 
 
 def _index_older(st: "AppState") -> None:
     """The days that stand in a storage somebody connected. Only what is written here marks itself for the index, so
     without this the search never knew of what was there before. Newest first, one document at a time, aside from
     everything: while an answer is written it stands still, and nothing is marked as waiting, so no request waits for it.
-    The log has numbers only."""
+    What the search has already is read again after a start and once a day: he may have changed or deleted it outside
+    the app. The log has numbers only."""
     try:
         empty: set = set()  # nothing in them that can be searched; read once
-        for pause in OLDER_INDEX_S:
+        known: set = set()
+        pauses = itertools.chain(OLDER_INDEX_S, itertools.repeat(OLDER_INDEX_S[-1]))
+        while True:
+            pause = next(pauses)
             until = time.monotonic() + pause
             while time.monotonic() < until:
-                if _store_gone(st):
+                if _store_gone(st) or _replaced(st):
                     return
                 time.sleep(min(1.0, max(0.0, until - time.monotonic())))
             if not getattr(st.retrieval, "vec_available", False):
                 return
             try:
-                left = _index_older_once(st, empty)
+                left = _index_older_once(st, empty, known)
             except Exception as exc:  # noqa: BLE001 - the storage or the engine is away: the next pass
                 log.warning("older documents not in the search yet: %s", describe_failure(exc))
                 continue
             if not left:
                 st.older_waiting = False
-                return
+                pauses = itertools.chain((OLDER_AGAIN_S,), OLDER_INDEX_S[1:], itertools.repeat(OLDER_INDEX_S[-1]))
+                empty.clear()
+                known.clear()
     except Exception as exc:  # noqa: BLE001 - closed or deleted meanwhile
         log.warning("index of older documents stopped: %s", describe_failure(exc))
 
 
-def _index_older_once(st: "AppState", empty: set) -> int:
-    """One pass; how many documents are left for the next."""
+def _replaced(st: "AppState") -> bool:
+    """The account has been used with another storage since: the index is that one's now."""
+    uid = getattr(st, "tenant_id", None)
+    return any(s is not st and getattr(s, "tenant_id", None) == uid and s.last_used > st.last_used for s in list(_tenant_states.values()))
+
+
+def _index_older_once(st: "AppState", empty: set, known: Optional[set] = None) -> int:
+    """One pass; how many documents are left for the next. `known`: what stands in the index as it stands in the storage."""
     errors: list = []
     found = sorted(st.store.discover_documents(errors=errors), key=lambda d: (d.year, d.month, d.day or 0), reverse=True)
     waiting = set(st.journal.dirty_documents())  # they have a run of their own
     missing = [d.path for d in found if d.path not in empty and d.path not in waiting and not st.retrieval.holds(d.path)]
-    done = failed = 0
-    for path in missing:
+    known = set() if known is None else known
+    held = {f for f in st.retrieval.files() if f not in waiting and f not in known}
+    root = (st.store.remote_root or "").strip("/")
+
+    def inside(path):  # a file outside the folder he has chosen now is none of his Diary any more
+        return not root or path.startswith(root + "/")
+
+    def now(path):
+        return st.store.backend.get_text(path)[0] if inside(path) else None
+
+    if not found and any(map(inside, held)):  # a storage that shows nothing at all is away, or the wrong one: that empties no search
+        errors.append(StorageUnread())
+        held = {f for f in held if not inside(f)}
+    done = 0
+    for path in [*sorted(held), *missing]:
         while getattr(st, "talk_answers", 0) > 0 and not _store_gone(st):
             time.sleep(0.2)
-        if _store_gone(st):
+        if _store_gone(st) or _replaced(st):
             return 0
-        if st.llm_main.away(vectors=True):
+        if path not in held and st.llm_main.away(vectors=True):
             break
         try:
-            text, _ = st.store.backend.get_text(path)
+            text = now(path)
+            if path in held:
+                as_it_is = st.retrieval.prepare_reindex(path, text, embed="later")
+                if {row[3] for row in as_it_is.rows} == st.retrieval.hashes(path):
+                    known.add(path)
+                    continue
             plan = st.retrieval.prepare_reindex(path, text)
             if plan.pending:  # all of a document or nothing: a half one would count as indexed
-                failed += 1
                 continue
-            if not plan.rows:
+            if not plan.rows and path not in held:
                 empty.add(path)
                 continue
             with st.store._write_lock:
-                if _store_gone(st):
+                if _store_gone(st) or _replaced(st):
                     return 0
-                if st.store.backend.get_text(path)[0] != text:
-                    failed += 1
+                if now(path) != text:
                     continue
                 st.retrieval.apply_reindex(plan)
-                done += 1
+            known.add(path)
+            done += path not in held
         except Exception as exc:  # noqa: BLE001 - the others still go
-            failed += 1
             log.warning("an older document is not in the search yet: %s", describe_failure(exc))
-    left = len(missing) - done - len(empty.intersection(missing))
+    left = len(missing) + len(held - known) - done - len(empty.intersection(missing))
     log.info("older documents: %d in the storage, %d newly in the search, %d without searchable text, %d left%s",
              len(found), done, len(empty), left, "; a folder could not be listed" if errors else "")
     return left + len(errors)

@@ -18,6 +18,10 @@ def running():
     return [t for t in threading.enumerate() if t.name == "diary-older-index"]
 
 
+def all_in(diary):
+    until(lambda: diary.st.__dict__.get("older_waiting") is False, 20)
+
+
 @pytest.fixture
 def older(diary, server, monkeypatch):  # noqa: F811
     """Three days that were never written through the app, in the current year and the one before."""
@@ -31,6 +35,8 @@ def older(diary, server, monkeypatch):  # noqa: F811
         days[text] = path
     diary.days = days
     yield diary
+    for st in list(appmod._tenant_states.values()):
+        st.store.closed = True
     until(lambda: not running(), 20)
 
 
@@ -38,7 +44,7 @@ def test_days_that_were_there_before_come_into_the_search(older, server, model, 
     caplog.set_level(logging.INFO)
     assert indexed(older) == ""
     xid, _ = older.words("what do you remember?")
-    until(lambda: not running(), 20)
+    all_in(older)
     assert [text for text in older.days if text not in indexed(older)] == []
     assert not older.st.older_waiting and not [d for d in older.st.journal.dirty_documents() if d in older.days.values()]
     assert [e["reply"] for e in older.answer("what do you remember?", xid) if e["type"] == "diary"] == [ANSWER]
@@ -58,7 +64,7 @@ def test_until_they_are_in_the_answer_knows_that_days_are_missing(older, model, 
 
 def test_nothing_is_embedded_twice_and_nothing_is_written(older, server):  # noqa: F811
     older.words("one")
-    until(lambda: not running(), 20)
+    all_in(older)
     before = {p: older.st.store.backend.get_text(p) for p in older.days.values()}
     asked = []
     real = older.st.retrieval._embed_one
@@ -77,7 +83,7 @@ def test_it_stands_still_while_an_answer_is_written(older, monkeypatch):
     time.sleep(1.5)
     assert "heron" not in indexed(older)
     st.talk_answers = 0
-    until(lambda: not running(), 20)
+    all_in(older)
 
 
 def test_one_without_vectors_is_taken_later_and_whole(older, monkeypatch):
@@ -90,13 +96,13 @@ def test_one_without_vectors_is_taken_later_and_whole(older, monkeypatch):
         return real(self, text, *a, **k)
     monkeypatch.setattr(older.st.retrieval.__class__, "_embed_one", sometimes)
     older.words("one")
-    until(lambda: not running(), 20)
+    all_in(older)
     assert tries and "the boat at noon" in indexed(older) and not older.st.older_waiting
 
 
 def test_a_listing_that_fails_is_tried_again(older, monkeypatch):
     older.words("one")
-    until(lambda: not running(), 20)
+    all_in(older)
     real = older.st.store.discover_documents
     monkeypatch.setattr(older.st.store, "discover_documents", lambda *a, errors=None, **k: (errors.append(OSError("away")), real(*a, **k))[1])
     assert appmod._index_older_once(older.st, set()) == 1
@@ -112,4 +118,79 @@ def test_his_next_message_does_not_wait_for_it(older, monkeypatch):
     began = time.monotonic()
     assert older.words("two")[1].status_code == 200 and time.monotonic() - began < 2
     slow.set()
+    all_in(older)
+
+
+def put(diary, path, text):
+    backend = diary.st.store.backend
+    etag = backend.get_text(path)[1]
+    assert backend.put(path, text.encode(), if_match=etag)[0]
+
+
+def test_what_he_deletes_or_changes_outside_the_app_leaves_the_search(older, server, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(appmod, "OLDER_AGAIN_S", 0.3)
+    older.words("one")
+    all_in(older)
+    gone, changed = older.days["the boat at noon"], older.days["the blue lamp"]
+    put(older, changed, older.st.store.backend.get_text(changed)[0].replace("the blue lamp", "the green lamp"))
+    real = older.st.store.backend.get_text
+    found = older.st.store.discover_documents
+    monkeypatch.setattr(older.st.store.backend, "get_text", lambda p: (None, None) if p == gone else real(p), raising=False)
+    monkeypatch.setattr(older.st.store, "discover_documents", lambda *a, **k: [d for d in found(*a, **k) if d.path != gone])
+    until(lambda: "the boat" not in indexed(older) and "the green lamp" in indexed(older), 20)
+    assert "the blue lamp" not in indexed(older) and "the heron on the roof" in indexed(older)
+
+
+def test_a_storage_that_shows_nothing_empties_no_search(older, monkeypatch):
+    older.words("one")
+    all_in(older)
+    before = indexed(older)
+    monkeypatch.setattr(older.st.store, "discover_documents", lambda *a, **k: [])
+    monkeypatch.setattr(older.st.store.backend, "get_text", lambda p: (None, None), raising=False)
+    assert appmod._index_older_once(older.st, set()) == 1 and indexed(older) == before
+
+
+def test_a_file_outside_the_chosen_folder_is_none_of_his_diary(older, monkeypatch):
+    older.words("one")
+    all_in(older)
+    old = older.days["the boat at noon"]
+    older.st.retrieval._conn.execute("UPDATE chunks SET file = 'Elsewhere/' || file WHERE file = ?", (old,))
+    older.st.retrieval._conn.commit()
+    monkeypatch.setattr(older.st.store, "remote_root", "Entries")
+    appmod._index_older_once(older.st, set())
+    assert not [r for r in older.st.retrieval.files() if r.startswith("Elsewhere/")]
+
+
+def test_with_another_storage_the_old_run_ends(older, monkeypatch):
+    monkeypatch.setattr(appmod, "OLDER_INDEX_S", (0.6, 0.2))
+    older.words("one")
+    st = older.st
+
+    class Newer:
+        tenant_id, last_used = st.tenant_id, st.last_used + 1000
+    states = {**appmod._tenant_states, "newer": Newer()}
+    monkeypatch.setattr(appmod, "_tenant_states", states)
     until(lambda: not running(), 20)
+    assert "heron" not in "\n".join(r[0] for r in st.retrieval._conn.execute("SELECT body FROM chunks"))
+    states.pop("newer")
+
+
+def test_it_goes_on_until_all_are_in(older, monkeypatch):
+    """The engine was away longer than all the pauses: they are in the search when it is back."""
+    back = threading.Event()
+    real = older.st.retrieval.__class__._embed_one
+    monkeypatch.setattr(older.st.retrieval.__class__, "_embed_one", lambda self, text, *a, **k: real(self, text, *a, **k) if back.is_set() else None)
+    older.words("one")
+    time.sleep(2)
+    assert "heron" not in indexed(older) and older.st.older_waiting
+    back.set()
+    all_in(older)
+    assert "heron" in indexed(older)
+
+
+def test_a_second_recovery_starts_no_second_run(older):
+    older.words("one")
+    all_in(older)
+    older.st.recovered = False
+    older.words("two")
+    assert len(running()) == 1

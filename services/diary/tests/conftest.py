@@ -21,9 +21,10 @@ def _fresh_storage_gates(tmp_path):
 
 @pytest.fixture(autouse=True)
 def _no_older_index(monkeypatch):
-    """The index run over what a connected storage already had: only in the tests about it (test_older_days.py)."""
+    """The index run over what a connected storage already had: only in the tests about it (test_older_days.py),
+    or everywhere with DIARY_TEST_OLDER=1."""
     app = sys.modules.get("agent.app")
-    if app is not None:
+    if app is not None and os.environ.get("DIARY_TEST_OLDER") != "1":
         monkeypatch.setattr(app, "OLDER_INDEX_S", ())
 
 
