@@ -27,7 +27,7 @@ WORKDIR /src
 # NOEVIA_RS_REF to rs-pins/<ref>.tar in this build context; NOEVIA_RS_SHA256 is that tar's sha256, checked before
 # anything is built. No token or secret is involved.
 RUN --mount=type=bind,source=rs-pins,target=/pins \
-    --mount=type=cache,id=noevia-cargo-registry,target=/usr/local/cargo/registry,sharing=shared \
+    --mount=type=cache,id=noevia-mm-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
     echo "${NOEVIA_RS_SHA256}  /pins/${NOEVIA_RS_REF}.tar" | sha256sum -c - \
  && tar -xf "/pins/${NOEVIA_RS_REF}.tar" --strip-components=1 \
  && printf '%s\n' "${NOEVIA_RS_REF}" > /src/.noevia-rs-ref \
@@ -82,7 +82,7 @@ WORKDIR /src
 # LEGACY_ORACLE_REF to rs-pins/<ref>.tar in this build context; LEGACY_ORACLE_SHA256 is that tar's sha256, checked before
 # anything is built. No token or secret is involved.
 RUN --mount=type=bind,source=rs-pins,target=/pins \
-    --mount=type=cache,id=noevia-cargo-registry,target=/usr/local/cargo/registry,sharing=shared \
+    --mount=type=cache,id=noevia-mm-legacy-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
     echo "${LEGACY_ORACLE_SHA256}  /pins/${LEGACY_ORACLE_REF}.tar" | sha256sum -c - \
  && tar -xf "/pins/${LEGACY_ORACLE_REF}.tar" --strip-components=1 \
  && cargo build --release --locked -p gguf-meta -p model-files-cli -p model-autoconfig-cli -p noevia-model-manager --features noevia-model-manager/native-host,noevia-model-manager/native-sections,noevia-model-manager/native-prompts,noevia-model-manager/native-diagnose
