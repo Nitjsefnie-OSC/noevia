@@ -1,6 +1,4 @@
-// #1662: what each model-backed service uses (GET /api/models/assignments), and the one write
-// the overview and the delete flow share: switching the embedding model (#1636's
-// POST /api/embedding migration: set-next → switch → finish). Kept React-free.
+// #1662: what each model-backed service uses (GET /api/models/assignments). Kept React-free.
 import { apiFetch } from '../api';
 
 export type ServiceId = 'embedding' | 'reranker' | 'decision' | 'sensitivity' | 'ocr' | 'documents';
@@ -59,44 +57,10 @@ export function diaryHalf(diary: EmbedReply['diary']): DiaryHalf {
   if (diary.code === 'notConfigured') return 'none';
   return diary.code === 'notReady' ? 'pending' : 'failed';
 }
-async function embeddingAction(body: Record<string, unknown>): Promise<{ ok: boolean; status: number; code?: string; error?: string; diary: DiaryHalf; diaryError?: string }> {
-  const r = await apiFetch('/api/embedding', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-  const v = await r.json().catch(() => ({})) as EmbedReply & { error?: string };
-  // 207: one half refused. The projects half decides whether the step went on; the Diary's half is
-  // reported with it, never counted as success.
-  const projectsError = v.projects?.error;
-  return { ok: (r.ok || r.status === 207) && !projectsError, status: r.status, code: v.projects?.code, error: projectsError || v.error, diary: diaryHalf(v.diary), diaryError: v.diary?.error };
-}
 
 /** The outcome of a switch whose projects half finished, given the Diary's half of each step. */
 export function finished(steps: { diary: DiaryHalf }[]): SwitchOutcome {
   if (steps.some((s) => s.diary === 'failed')) return 'diaryFailed';
   if (steps.some((s) => s.diary === 'pending')) return 'diaryPending';
   return 'done';
-}
-
-/**
- * Switches the embedding service to `target`. Resolves 'done' when search now uses it (the old
- * model is free to delete), 'reindexing' when the re-index has started but is not finished yet.
- */
-export async function switchEmbedding(target: { model: string; profile: string }, baseUrl: string | null | undefined): Promise<SwitchOutcome> {
-  const next = await embeddingAction({ action: 'set-next', target: { baseUrl: baseUrl ?? '', model: target.model, profile: target.profile } });
-  if (!next.ok && next.code !== 'alreadyActive') throw Error(next.error || `HTTP ${next.status}`);
-  const sw = await embeddingAction({ action: 'switch' });
-  if (!sw.ok) {
-    if (sw.code === 'notReady') return 'reindexing';
-    throw Error(sw.error || `HTTP ${sw.status}`);
-  }
-  const fin = await embeddingAction({ action: 'finish' });
-  if (!fin.ok) throw Error(fin.error || `HTTP ${fin.status}`);
-  return finished([next, sw, fin]);
-}
-
-/** Finishes a switch that was re-indexing (the overview's "Finish switch"). */
-export async function finishEmbeddingSwitch(): Promise<SwitchOutcome> {
-  const sw = await embeddingAction({ action: 'switch' });
-  if (!sw.ok) { if (sw.code === 'notReady') return 'reindexing'; throw Error(sw.error || `HTTP ${sw.status}`); }
-  const fin = await embeddingAction({ action: 'finish' });
-  if (!fin.ok) throw Error(fin.error || `HTTP ${fin.status}`);
-  return finished([sw, fin]);
 }

@@ -1,6 +1,6 @@
 'use strict';
-// A83 Piece C tests: Settings admin controls (10 embedding, 11 reranker, 12 decision service, 15 allowed routing modes).
-// Includes all 10 reviewer adversarial scenarios + static proof that web/src never calls service-switch or service-off.
+// A83 Piece C tests: Settings admin controls (10 read-only embedding, 11 reranker, 12 decision service, 15 allowed routing modes).
+// Includes all Round 1 & Round 2 reviewer proofs + static proof that web/src never sends POST /api/embedding.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -41,24 +41,37 @@ function walkFiles(dir, out = []) {
   return out;
 }
 
-// ── Static guard (Decision 1): zero service-switch or service-off calls anywhere in web/src ──
+// ── Static guard (Round 2 Decision 1): ZERO POST to /api/embedding anywhere in web/src ───────
 
-test('Attack 1 (static): no call to service-switch or service-off anywhere in web/src', () => {
+test('Static guard: no POST to /api/embedding and no service-switch/service-off anywhere in web/src', () => {
   const files = walkFiles(path.join(ROOT, 'src'));
   assert.ok(files.length > 50, 'expected web/src files to be scanned');
-  const hits = [];
+  const postHits = [];
+  const serviceActionHits = [];
   for (const file of files) {
     const text = fs.readFileSync(file, 'utf8');
     if (/['"`]service-(switch|off)['"`]/.test(text)) {
-      hits.push(path.relative(ROOT, file));
+      serviceActionHits.push(path.relative(ROOT, file));
+    }
+    // Check any call referencing /api/embedding with a write method nearby
+    const re = /\/api\/embedding/g;
+    let match;
+    while ((match = re.exec(text)) !== null) {
+      const windowText = text.slice(Math.max(0, match.index - 80), Math.min(text.length, match.index + 240));
+      if (/method\s*:\s*['"`](POST|PUT|PATCH|DELETE)['"`]/i.test(windowText)) {
+        postHits.push(path.relative(ROOT, file));
+        break;
+      }
     }
   }
-  assert.deepEqual(hits, [], `service-switch / service-off must not appear anywhere in web/src: ${hits.join(', ')}`);
+  assert.deepEqual(serviceActionHits, [], `service-switch / service-off must not appear anywhere in web/src: ${serviceActionHits.join(', ')}`);
+  assert.deepEqual(postHits, [], `POST /api/embedding must not appear anywhere in web/src: ${postHits.join(', ')}`);
+  assert.equal(fs.existsSync(path.join(ROOT, 'src/v2/data/server-job.ts')), false, 'server-job.ts must not be shipped unused in this PR');
 });
 
-// ── Attack 9: Non-admin gating: zero controls and zero admin requests ────────────────────────
+// ── Non-admin gating: zero controls and zero admin requests ──────────────────────────────────
 
-test('Attack 9 (admin guard): member sees none of 10/11/12/15 and triggers zero admin API calls', async () => {
+test('Admin guard: member sees none of 10/11/12/15 and triggers zero admin API calls', async () => {
   const seen = [];
   const handler = (rel, method) => {
     const p = rel.split('?')[0];
@@ -106,297 +119,166 @@ test('Attack 9 (admin guard): member sees none of 10/11/12/15 and triggers zero 
   assert.deepEqual(forbidden, [], `member must never probe admin routes: ${forbidden.join(', ')}`);
 });
 
-// ── Attack 1: Managed embedding service is read-only with exact Diary sentence ───────────────
+// ── Round 2 Proofs 1A..1D & 2: Read-only embedding (always read-only, truthful one sentence) ──
 
-test('Attack 1 (10 Embedding managed): read-only active model + answering state + Diary sentence; NO switch or Turn off', async () => {
-  const posts = [];
-  let serviceStale = false;
-  const handler = (rel, method, body) => {
-    const p = rel.split('?')[0];
-    if (p === '/api/embedding' && method === 'POST') { posts.push(body); return json(409, { error: 'should never post' }); }
-    if (p === '/api/embedding' && method === 'GET') {
-      return {
-        projects: {
-          active: { profile: 'nomic-v1', model: 'Synthetic-Embed-V1', baseUrl: null },
-          next: null, previous: null, source: 'saved',
-          coverage: { active: { indexes: 2, chunks: 100, vectors: 100, unavailable: 0, complete: true, ready: true }, next: null },
-          running: false, nextServed: null, stale: false,
-        },
-        diary: { active: { profile: 'nomic-v1', model: 'Synthetic-Embed-V1' }, error: 'RAW_DIARY_SECRET' },
-        service: { managed: true, enabled: true, models: [{ model: 'Synthetic-Embed-V1' }], stale: serviceStale },
-      };
-    }
-    if (p === '/api/models/assignments' && method === 'GET') {
-      return {
-        admin: true,
-        services: [{
-          id: 'embedding', model: 'Synthetic-Embed-V1', state: 'active', canChange: true, managed: true, canTurnOff: true, baseUrl: null,
-          options: [
-            { model: 'Synthetic-Embed-V1', profile: 'nomic-v1', served: true },
-            { model: 'Synthetic-Embed-V2', profile: 'embeddinggemma-2', served: true },
-          ],
-        }],
-      };
-    }
-    return undefined;
-  };
-  await withDom(server, { role: 'admin', handler }, async (d) => {
-    const { EmbeddingAdminSection } = await d.ssr('/src/v2/shell/EmbeddingAdminSection.tsx');
-    await d.mount(d.React.createElement(EmbeddingAdminSection));
-    await d.settle(120);
-
-    assert.match(d.q('[data-embedding-active]').textContent, /Synthetic-Embed-V1/);
-    assert.match(d.q('[data-embedding-state]').textContent, /Answering/i);
-    assert.equal(
-      d.q('[data-embedding-managed-note]').textContent.trim(),
-      "Your Diary searches with this model too, so it can't be changed here.",
-      'exact Diary-shared sentence required on managed service',
-    );
-    assert.equal(d.q('[data-embedding-start]'), null, 'managed service offers NO choose/switch button');
-    assert.equal(d.q('[data-embedding-select]'), null, 'managed service offers NO model picker');
-    assert.equal(d.q('[data-embedding-off]'), null, 'Turn off is gone entirely');
-    assert.ok(!d.w.document.body.textContent.includes('RAW_DIARY_SECRET'), 'Diary half discarded');
-
-    // When service stops answering (stale: true), badge reports Not answering
-    serviceStale = true;
-    await d.click(d.q('[data-embedding-refresh]'));
-    await d.settle(80);
-    assert.match(d.q('[data-embedding-state]').textContent, /Not answering/i);
-  });
-  assert.deepEqual(posts, [], 'managed embedding view issues zero POSTs');
-});
-
-// ── Attack 4: External embedding address (scope: projects, truly without Diary) ──────────────
-
-test('Attack 4 (10 Embedding external): scope:projects only, warns before start, real progress, cancel/switch/rollback/finish, ignores Diary', async () => {
-  const posts = [];
+test('Round 2 proofs (10 Embedding): ALWAYS read-only; Diary-shared sentence ONLY when server says Diary uses the same address', async () => {
+  const SHARED_URL = 'http://embed-shared.example:8080/v1';
   const EXT_URL = 'http://embed-ext.example:8080/v1';
-  let stage = 'idle'; // idle -> reindexing -> ready -> switched -> finished
-  const makeStatus = () => {
-    const base = {
-      active: { profile: 'nomic-v1', model: stage === 'switched' || stage === 'finished' ? 'Synthetic-Embed-V2' : 'Synthetic-Embed-V1', baseUrl: EXT_URL },
-      next: stage === 'reindexing' || stage === 'ready' ? { profile: 'embeddinggemma-2', model: 'Synthetic-Embed-V2', baseUrl: EXT_URL } : null,
-      previous: stage === 'switched' ? { profile: 'nomic-v1', model: 'Synthetic-Embed-V1', baseUrl: EXT_URL } : null,
-      source: 'saved',
-      coverage: {
-        active: { indexes: 2, chunks: 1000, vectors: 1000, unavailable: 0, complete: true, ready: true },
-        next: stage === 'reindexing'
-          ? { indexes: 2, chunks: 1000, vectors: 420, unavailable: 1, complete: false, ready: false }
-          : stage === 'ready'
-            ? { indexes: 2, chunks: 1000, vectors: 1000, unavailable: 0, complete: true, ready: true }
-            : null,
+  const OTHER_URL = 'http://diary-embed.example:8080/v1';
+  const DIARY_SENTENCE = "Your Diary searches with this model too, so it can't be changed here.";
+  const GENERIC_SENTENCE = "It can't be changed here yet.";
+
+  const scenarios = [
+    {
+      name: 'R2-1B: same address on projects & Diary (managed or external) -> Diary sentence, read-only',
+      embed: {
+        projects: { active: { profile: 'nomic-v1', model: 'Synthetic-Embed-V1', baseUrl: SHARED_URL } },
+        diary: { active: { profile: 'nomic-v1', model: 'Synthetic-Embed-V1', base_url: `${SHARED_URL}/` } },
+        service: { managed: true, enabled: true, stale: false },
       },
-      running: stage === 'reindexing',
-      nextServed: true,
-      nextHeld: null,
-      lastPass: null,
-      stale: false,
-    };
-    return { projects: base, diary: { error: 'DIARY_SECRET_MARKER_DO_NOT_SHOW', code: 'notReady' } };
-  };
+      assign: { admin: true, services: [{ id: 'embedding', model: 'Synthetic-Embed-V1', state: 'active', canChange: true, managed: true, baseUrl: SHARED_URL }] },
+      expectedNote: DIARY_SENTENCE,
+      expectedBadge: /Answering/i,
+    },
+    {
+      name: 'R2-1B-ext: external address shared with Diary by hand (service absent, managed:false) -> Diary sentence, read-only',
+      embed: {
+        projects: { active: { profile: 'nomic-v1', model: 'Synthetic-Embed-V1', baseUrl: EXT_URL } },
+        diary: { active: { profile: 'nomic-v1', model: 'Synthetic-Embed-V1', base_url: 'http://embed-ext.example:8080' } },
+      },
+      assign: { admin: true, services: [{ id: 'embedding', model: 'Synthetic-Embed-V1', state: 'active', canChange: true, managed: false, baseUrl: EXT_URL }] },
+      expectedNote: DIARY_SENTENCE,
+      expectedBadge: /Answering/i,
+    },
+    {
+      name: 'R2-2: Diary notConfigured -> generic read-only sentence (NEVER claims Diary searches with this model)',
+      embed: {
+        projects: { active: { profile: 'nomic-v1', model: 'Synthetic-Embed-V1', baseUrl: SHARED_URL } },
+        diary: { error: 'The Diary sidecar is not configured.', code: 'notConfigured' },
+        service: { managed: true, enabled: true, stale: false },
+      },
+      assign: { admin: true, services: [{ id: 'embedding', model: 'Synthetic-Embed-V1', state: 'active', canChange: true, managed: true, baseUrl: SHARED_URL }] },
+      expectedNote: GENERIC_SENTENCE,
+      expectedBadge: /Answering/i,
+    },
+    {
+      name: 'R2-1A: assignments 503 + service absent + no Diary address -> read-only, generic sentence',
+      embed: {
+        projects: { active: { profile: 'nomic-v1', model: 'Synthetic-Embed-V1', baseUrl: EXT_URL } },
+        diary: { active: { profile: 'nomic-v1', model: 'Synthetic-Embed-V1', base_url: null } },
+      },
+      assignStatus: 503,
+      expectedNote: GENERIC_SENTENCE,
+      expectedBadge: /Answering/i,
+    },
+    {
+      name: 'R2-1C: Diary unreachable/errored -> read-only, generic sentence, raw Diary error never shown',
+      embed: {
+        projects: { active: { profile: 'nomic-v1', model: 'Synthetic-Embed-V1', baseUrl: EXT_URL } },
+        diary: { error: 'RAW_DIARY_SECRET_ERR_DO_NOT_SHOW', status: 502 },
+      },
+      assign: { admin: true, services: [{ id: 'embedding', model: 'Synthetic-Embed-V1', state: 'active', canChange: true, managed: false, baseUrl: EXT_URL }] },
+      expectedNote: GENERIC_SENTENCE,
+      expectedBadge: /Answering/i,
+    },
+    {
+      name: 'R2-1D: old server omitting service and diary -> read-only, generic sentence',
+      embed: {
+        projects: { active: { profile: 'nomic-v1', model: 'Synthetic-Embed-V1', baseUrl: EXT_URL } },
+      },
+      assign: { admin: true, services: [{ id: 'embedding', model: 'Synthetic-Embed-V1', state: 'active', canChange: true, baseUrl: EXT_URL }] },
+      expectedNote: GENERIC_SENTENCE,
+      expectedBadge: /Answering/i,
+    },
+    {
+      name: 'External address different from Diary address -> still ALWAYS read-only, generic sentence',
+      embed: {
+        projects: { active: { profile: 'nomic-v1', model: 'Synthetic-Embed-V1', baseUrl: EXT_URL } },
+        diary: { active: { profile: 'nomic-v1', model: 'Synthetic-Embed-V1', base_url: OTHER_URL } },
+      },
+      assign: { admin: true, services: [{ id: 'embedding', model: 'Synthetic-Embed-V1', state: 'active', canChange: true, managed: false, baseUrl: EXT_URL, options: [{ model: 'Synthetic-Embed-V2', profile: 'gemma', served: true }] }] },
+      expectedNote: GENERIC_SENTENCE,
+      expectedBadge: /Answering/i,
+    },
+    {
+      name: 'Both baseUrls null (server did not give an address) -> generic sentence, never claims Diary shares it',
+      embed: {
+        projects: { active: { profile: 'nomic-v1', model: 'Synthetic-Embed-V1', baseUrl: null } },
+        diary: { active: { profile: 'nomic-v1', model: 'Synthetic-Embed-V1', base_url: null } },
+        service: { managed: true, enabled: true, stale: false },
+      },
+      assign: { admin: true, services: [{ id: 'embedding', model: 'Synthetic-Embed-V1', state: 'active', canChange: true, managed: true, baseUrl: null }] },
+      expectedNote: GENERIC_SENTENCE,
+      expectedBadge: /Answering/i,
+    },
+  ];
+
+  const posts = [];
+  let current = scenarios[0];
+  let failRefresh = false;
+
   const handler = (rel, method, body) => {
     const p = rel.split('?')[0];
-    if (p === '/api/embedding' && method === 'GET') return makeStatus();
-    if (p === '/api/models/assignments' && method === 'GET') {
-      return {
-        admin: true,
-        services: [{
-          id: 'embedding',
-          model: stage === 'switched' || stage === 'finished' ? 'Synthetic-Embed-V2' : 'Synthetic-Embed-V1',
-          state: stage === 'reindexing' || stage === 'ready' ? 'switching' : 'active',
-          canChange: true,
-          managed: false,
-          baseUrl: EXT_URL,
-          options: [
-            { model: 'Synthetic-Embed-V1', profile: 'nomic-v1', served: true },
-            { model: 'Synthetic-Embed-V2', profile: 'embeddinggemma-2', served: true },
-            { model: 'Synthetic-Unserved', profile: 'other', served: false },
-          ],
-        }],
-      };
-    }
     if (p === '/api/embedding' && method === 'POST') {
       posts.push(body);
-      assert.equal(body.scope, 'projects', `every embedding action must pass scope:projects, got ${JSON.stringify(body)}`);
-      assert.notEqual(body.action, 'service-switch');
-      assert.notEqual(body.action, 'service-off');
-      if (body.action === 'set-next') { stage = 'reindexing'; return { projects: makeStatus().projects }; }
-      if (body.action === 'clear-next') { stage = 'idle'; return { projects: makeStatus().projects }; }
-      if (body.action === 'switch') { stage = 'switched'; return { projects: makeStatus().projects }; }
-      if (body.action === 'rollback') { stage = 'idle'; return { projects: makeStatus().projects }; }
-      if (body.action === 'finish') { stage = 'finished'; return { projects: makeStatus().projects }; }
+      return json(409, { error: 'should never post' });
     }
-    return undefined;
-  };
-  await withDom(server, { role: 'admin', handler }, async (d) => {
-    const { EmbeddingAdminSection } = await d.ssr('/src/v2/shell/EmbeddingAdminSection.tsx');
-    await d.mount(d.React.createElement(EmbeddingAdminSection));
-    await d.settle(120);
-
-    assert.ok(!d.w.document.body.textContent.includes('DIARY_SECRET_MARKER_DO_NOT_SHOW'), 'Diary half must never be rendered');
-    assert.equal(d.q('[data-embedding-off]'), null, 'no Turn off button even on external address');
-
-    // Attack 2a: active model and unserved model must NOT be offered in the picker
-    const optionValues = d.qa('[data-embedding-select] option').map((o) => o.value);
-    assert.deepEqual(optionValues, ['Synthetic-Embed-V2'], 'active model and unserved models excluded from picker');
-
-    // Click Choose next model -> opens warning dialog BEFORE sending POST
-    await d.click(d.q('[data-embedding-start]'));
-    await d.settle(40);
-    assert.equal(posts.length, 0, 'must ask confirmation before posting set-next');
-    const dlg = d.q('[role="alertdialog"]');
-    assert.ok(dlg, 'confirmation dialog opened');
-    assert.match(dlg.textContent, /read in again/i, 'dialog warns everything searchable is read in again');
-    assert.match(dlg.textContent, /weaker/i, 'dialog warns search is weaker until done');
-
-    // Confirm -> POSTs set-next with scope:projects + external baseUrl
-    await d.click(dialogConfirmButton(d));
-    await d.settle(120);
-    assert.equal(posts.length, 1);
-    assert.equal(posts[0].action, 'set-next');
-    assert.equal(posts[0].scope, 'projects');
-    assert.equal(posts[0].target.baseUrl, EXT_URL);
-    assert.equal(posts[0].target.model, 'Synthetic-Embed-V2');
-
-    // Shows real server progress (42%) and Switch disabled until ready
-    assert.match(d.q('[data-embedding-pct]').textContent, /42/);
-    assert.match(d.q('[data-embedding-counts]').textContent, /420.*1,000.*2 indexes/);
-    assert.equal(d.q('[data-embedding-switch]').disabled, true, 'switch disabled while not ready');
-
-    // Cancel re-indexing returns to idle
-    await d.click(d.q('[data-embedding-cancel]'));
-    await d.settle(40);
-    await d.click(dialogConfirmButton(d));
-    await d.settle(120);
-    assert.equal(posts[1].action, 'clear-next');
-    assert.equal(posts[1].scope, 'projects');
-    assert.equal(d.q('[data-embedding-progress]'), null);
-
-    // Start again, mark ready, switch -> rollback -> switch -> finish
-    await d.click(d.q('[data-embedding-start]'));
-    await d.settle(40);
-    await d.click(dialogConfirmButton(d));
-    await d.settle(120);
-    stage = 'ready';
-    await d.click(d.q('[data-embedding-refresh]'));
-    await d.settle(120);
-    assert.equal(d.q('[data-embedding-switch]').disabled, false, 'switch enabled once ready');
-
-    await d.click(d.q('[data-embedding-switch]'));
-    await d.settle(40);
-    await d.click(dialogConfirmButton(d));
-    await d.settle(120);
-    assert.ok(d.q('[data-embedding-previous]'), 'previous model rollback panel shown');
-
-    // Roll back
-    await d.click(d.q('[data-embedding-rollback]'));
-    await d.settle(40);
-    await d.click(dialogConfirmButton(d));
-    await d.settle(120);
-    assert.equal(posts.at(-1).action, 'rollback');
-    assert.match(d.q('[data-embedding-active]').textContent, /Synthetic-Embed-V1/);
-
-    // Switch and finish
-    stage = 'switched';
-    await d.click(d.q('[data-embedding-refresh]'));
-    await d.settle(120);
-    await d.click(d.q('[data-embedding-finish]'));
-    await d.settle(40);
-    await d.click(dialogConfirmButton(d));
-    await d.settle(120);
-    assert.equal(posts.at(-1).action, 'finish');
-    assert.equal(d.q('[data-embedding-previous]'), null);
-  });
-});
-
-// ── Attack 2 & Attack 3: Never 100% before ready, stalled/held/lastPass, connection lost ─────
-
-test('Attacks 2 & 3 (10 Embedding): never 100% before ready; stalled/held/lastPass plain sentences; lost connection reported while polling & Cancel stay alive', async () => {
-  const EXT_URL = 'http://embed-ext.example:8080/v1';
-  let mode = 'near100'; // near100 | held | lastPass | fail500 | recovered
-  let gets = 0;
-  const handler = (rel, method) => {
-    const p = rel.split('?')[0];
     if (p === '/api/embedding' && method === 'GET') {
-      gets += 1;
-      if (mode === 'fail500') return json(503, { error: 'RAW_SERVER_503_DO_NOT_ECHO' });
-      return {
-        projects: {
-          active: { profile: 'nomic-v1', model: 'Synthetic-Embed-V1', baseUrl: EXT_URL },
-          next: { profile: 'embeddinggemma-2', model: 'Synthetic-Embed-V2', baseUrl: EXT_URL },
-          previous: null,
-          source: 'saved',
-          coverage: {
-            active: { indexes: 1, chunks: 1000, vectors: 1000, unavailable: 0, complete: true, ready: true },
-            next: mode === 'recovered'
-              ? { indexes: 1, chunks: 1000, vectors: 1000, unavailable: 0, complete: true, ready: true }
-              : { indexes: 1, chunks: 1000, vectors: 999, unavailable: 0, complete: false, ready: false },
-          },
-          running: false,
-          nextServed: mode === 'held' ? false : true,
-          nextHeld: mode === 'held' ? { code: 'modelNotServed', error: 'RAW_HELD_INTERNAL_TEXT' } : null,
-          lastPass: mode === 'lastPass' ? { at: 1, embedded: 10, failed: 2, refused: 0, error: 'RAW_LAST_PASS_STACK', aborted: false } : null,
-          stale: false,
-        },
-      };
+      if (failRefresh) return json(503, { error: 'RAW_REFRESH_503_DO_NOT_SHOW' });
+      return current.embed;
     }
     if (p === '/api/models/assignments' && method === 'GET') {
-      return {
-        admin: true,
-        services: [{ id: 'embedding', model: 'Synthetic-Embed-V1', state: 'switching', canChange: true, managed: false, baseUrl: EXT_URL, options: [] }],
-      };
+      if (current.assignStatus) return json(current.assignStatus, { error: 'unavailable' });
+      return current.assign;
     }
     return undefined;
   };
+
   await withDom(server, { role: 'admin', handler }, async (d) => {
     const { EmbeddingAdminSection } = await d.ssr('/src/v2/shell/EmbeddingAdminSection.tsx');
-    await d.mount(d.React.createElement(EmbeddingAdminSection));
-    await d.settle(120);
+    for (let i = 0; i < scenarios.length; i++) {
+      current = scenarios[i];
+      failRefresh = false;
+      await d.mount(d.React.createElement(EmbeddingAdminSection, { key: `s-${i}` }));
+      await d.settle(100);
 
-    // Attack 2b: 999/1000 with ready:false MUST show 99%, never 100%, and stalled sentence!
-    assert.match(d.q('[data-embedding-pct]').textContent, /99/);
-    assert.doesNotMatch(d.q('[data-embedding-pct]').textContent, /100/);
-    assert.equal(d.q('[data-embedding-switch]').disabled, true);
-    assert.ok(d.q('[data-embedding-stalled]'), 'stalled state gets a plain sentence');
+      assert.match(d.q('[data-embedding-active]').textContent, /Synthetic-Embed-V1/, current.name);
+      assert.match(d.q('[data-embedding-state]').textContent, current.expectedBadge, current.name);
+      assert.equal(d.q('[data-embedding-readonly-note]').textContent.trim(), current.expectedNote, current.name);
+      // Zero write controls anywhere in the card
+      assert.equal(d.q('[data-admin-embedding] select'), null, `${current.name}: no model select`);
+      const buttons = d.qa('[data-admin-embedding] button');
+      assert.equal(buttons.length, 1, `${current.name}: only Refresh button allowed`);
+      assert.ok(buttons[0].hasAttribute('data-embedding-refresh'), `${current.name}: sole button is Refresh`);
+      assert.ok(!d.w.document.body.textContent.includes('RAW_DIARY_SECRET_ERR_DO_NOT_SHOW'), `${current.name}: raw Diary error never echoed`);
+    }
 
-    // Attack 2c: nextHeld shows plain sentence, never raw server error
-    mode = 'held';
+    // Answering -> Not answering via Refresh, then Refresh 503 keeps last model visible without echoing raw text
+    current = {
+      embed: {
+        projects: { active: { profile: 'nomic-v1', model: 'Synthetic-Embed-V1', baseUrl: SHARED_URL } },
+        diary: { active: { profile: 'nomic-v1', model: 'Synthetic-Embed-V1', base_url: SHARED_URL } },
+        service: { managed: true, enabled: true, stale: true },
+      },
+      assign: { admin: true, services: [{ id: 'embedding', model: 'Synthetic-Embed-V1', state: 'active', canChange: true, managed: true, baseUrl: SHARED_URL }] },
+    };
     await d.click(d.q('[data-embedding-refresh]'));
-    await d.settle(120);
-    assert.ok(d.q('[data-embedding-held]'), 'held state gets a plain sentence');
-    assert.ok(!d.w.document.body.textContent.includes('RAW_HELD_INTERNAL_TEXT'), 'raw held error never echoed');
+    await d.settle(100);
+    assert.match(d.q('[data-embedding-state]').textContent, /Not answering/i, 'stale service shows Not answering');
 
-    // Attack 2d: lastPass error shows plain sentence, never raw server error
-    mode = 'lastPass';
+    failRefresh = true;
     await d.click(d.q('[data-embedding-refresh]'));
-    await d.settle(120);
-    assert.ok(d.q('[data-embedding-last-pass]'), 'lastPass error gets a plain sentence');
-    assert.ok(!d.w.document.body.textContent.includes('RAW_LAST_PASS_STACK'), 'raw lastPass error never echoed');
-
-    // Attack 3: server goes away (503) mid-flight -> keeps last progress, shows connection-lost banner, Cancel stays enabled, recovers cleanly!
-    mode = 'fail500';
-    await d.click(d.q('[data-embedding-refresh]'));
-    await d.settle(120);
-    assert.ok(d.q('[data-embedding-connection-lost]'), 'lost connection is shown instead of swallowed');
-    assert.ok(d.q('[data-embedding-progress]'), 'last known progress stays visible while disconnected');
-    assert.equal(d.q('[data-embedding-cancel]').disabled, false, 'Cancel stays available while disconnected');
-    assert.ok(!d.w.document.body.textContent.includes('RAW_SERVER_503_DO_NOT_ECHO'), 'raw 503 error never echoed');
-
-    // Server answers again with ready: true -> connection-lost clears, 100% now shown, Switch enabled!
-    const getsBefore = gets;
-    mode = 'recovered';
-    await d.click(d.q('[data-embedding-refresh]'));
-    await d.settle(120);
-    assert.ok(gets > getsBefore);
-    assert.equal(d.q('[data-embedding-connection-lost]'), null, 'connection-lost clears on next good answer');
-    assert.match(d.q('[data-embedding-pct]').textContent, /100/);
-    assert.equal(d.q('[data-embedding-switch]').disabled, false);
+    await d.settle(100);
+    assert.match(d.q('[data-embedding-active]').textContent, /Synthetic-Embed-V1/, 'keeps last model on Refresh error');
+    assert.ok(d.q('[data-embedding-feedback]'), 'shows plain error on Refresh failure');
+    assert.ok(!d.w.document.body.textContent.includes('RAW_REFRESH_503_DO_NOT_SHOW'), 'never echoes raw server 503');
   });
+  assert.deepEqual(posts, [], 'EmbeddingAdminSection must issue ZERO POSTs');
 });
 
-// ── Attacks 7 & 8: Search reranker (clean choice:null initial state, save, off-list preserve, reset) ──
+// ── Search reranker (clean choice:null initial state, save, off-list preserve, reset) ────────
 
-test('Attacks 7 & 8 (11 Reranker): choice:null is NOT dirty on load; toggle, save, off-list preservation, reset', async () => {
+test('11 Reranker: choice:null is NOT dirty on load; toggle, save, off-list preservation, reset', async () => {
   const calls = [];
   let state = {
     enabled: false,
@@ -427,11 +309,9 @@ test('Attacks 7 & 8 (11 Reranker): choice:null is NOT dirty on load; toggle, sav
     await d.mount(d.React.createElement(RerankerAdminSection));
     await d.settle(120);
 
-    // Attack 8: choice: null with options present MUST NOT be dirty on initial load!
     assert.equal(d.q('[data-reranker-save]').disabled, true, 'nothing changed on load -> Save must be disabled');
     assert.equal(d.q('[data-reranker-reset]'), null, 'reset hidden when source is deployment');
 
-    // Turn on -> auto-selects first option, now dirty, pick BGE and save
     await d.click(d.q('[data-reranker-switch]'));
     await d.settle(40);
     assert.equal(d.q('[data-reranker-save]').disabled, false, 'Save enabled after user toggles switch');
@@ -441,7 +321,6 @@ test('Attacks 7 & 8 (11 Reranker): choice:null is NOT dirty on load; toggle, sav
     assert.deepEqual(calls[0], { method: 'PUT', body: { enabled: true, choice: 'llamacpp:Synthetic-BGE' } });
     assert.ok(d.q('[data-reranker-reset]'), 'reset appears once source is admin');
 
-    // Attack 7: Reset calls DELETE and returns to deployment default
     await d.click(d.q('[data-reranker-reset]'));
     await d.settle(40);
     await d.click(dialogConfirmButton(d));
@@ -452,7 +331,7 @@ test('Attacks 7 & 8 (11 Reranker): choice:null is NOT dirty on load; toggle, sav
   });
 });
 
-test('Attack 8b (11 Reranker): turning off an off-list saved choice omits choice key so server preserves it', async () => {
+test('11 Reranker: turning off an off-list saved choice omits choice key so server preserves it', async () => {
   const puts = [];
   const state = {
     enabled: true,
@@ -487,9 +366,9 @@ test('Attack 8b (11 Reranker): turning off an off-list saved choice omits choice
   });
 });
 
-// ── Attacks 6, 7 & 10: Decision service (machine locked, dishonest save, reset, credential guard) ──
+// ── Decision service (machine locked, dishonest save, reset, credential guard) ───────────────
 
-test('Attacks 6, 7 & 10 (12 Decision service): machine address non-editable; saved only if server echoed it; credentials blocked; reset works', async () => {
+test('12 Decision service: machine address non-editable; saved only if server echoed it; credentials blocked; reset works', async () => {
   const calls = [];
   let state = { url: 'http://127.0.0.1:8040', timeoutMs: 1500, source: 'deployment' };
   let serverOverrideUrl = null;
@@ -525,7 +404,6 @@ test('Attacks 6, 7 & 10 (12 Decision service): machine address non-editable; sav
     await d.mount(d.React.createElement(DecisionServiceSection));
     await d.settle(120);
 
-    // Attack 10: URL with credentials blocked client-side (zero network, zero echo)
     const secretUrl = 'http://alice:super-secret-pw@decision-alt.example:8040';
     await d.setValue(d.q('[data-decision-url]'), secretUrl);
     await d.click(d.q('[data-decision-test]'));
@@ -533,7 +411,6 @@ test('Attacks 6, 7 & 10 (12 Decision service): machine address non-editable; sav
     assert.equal(calls.length, 0, 'URL with credentials must NEVER be sent to server');
     assert.ok(!d.q('[data-decision-feedback]').textContent.includes('super-secret-pw'), 'secret never echoed');
 
-    // Valid test mentions /health only & no inference
     await d.setValue(d.q('[data-decision-url]'), 'http://decision-alt.example:8040');
     await d.setValue(d.q('[data-decision-timeout]'), '850');
     await setSelect(d, d.q('[data-decision-model]'), 'Synthetic-Decision-Standard');
@@ -541,13 +418,11 @@ test('Attacks 6, 7 & 10 (12 Decision service): machine address non-editable; sav
     await d.settle(100);
     assert.match(d.q('[data-decision-feedback]').textContent, /ready.*\/health/i);
 
-    // Save when server returns what was typed -> says saved
     await d.click(d.q('[data-decision-save]'));
     await d.settle(120);
     assert.match(d.q('[data-decision-feedback]').textContent, /saved/i);
     assert.ok(d.q('[data-decision-reset]'));
 
-    // Attack 6a: Concurrent machine override during PUT -> server returns machine URL instead of typed URL -> MUST NOT say "saved"!
     serverOverrideUrl = 'http://decision-machine.example:8040';
     await d.setValue(d.q('[data-decision-url]'), 'http://decision-other.example:8040');
     await d.click(d.q('[data-decision-save]'));
@@ -556,12 +431,10 @@ test('Attacks 6, 7 & 10 (12 Decision service): machine address non-editable; sav
     assert.doesNotMatch(d.q('[data-decision-feedback]').textContent, /settings saved/i, 'must NOT claim saved when server returned a different URL');
     assert.match(d.q('[data-decision-feedback]').textContent, /different setting/i);
 
-    // Attack 6b: Now source === 'machine' -> URL input is disabled/read-only with one-sentence explanation!
     assert.equal(d.q('[data-decision-url]').disabled, true, 'machine-supplied address must not be editable');
     assert.ok(d.q('[data-decision-machine-note]'), 'shows one sentence explaining why address cannot be edited');
     assert.match(d.q('[data-decision-machine-note]').textContent, /inference machine/i);
 
-    // Attack 7: Reset when source === 'admin'
     serverOverrideUrl = null;
     state = { url: 'http://decision-alt.example:8040', timeoutMs: 850, source: 'admin' };
     await d.mount(d.React.createElement(DecisionServiceSection, { key: 'reset-check' }));
@@ -575,9 +448,9 @@ test('Attacks 6, 7 & 10 (12 Decision service): machine address non-editable; sav
   });
 });
 
-// ── Attack 5: Allowed routing modes (exact Local copy, fallback-to-local in PrivacyPane, confirm) ──
+// ── Round 2 Proof R2-4: Allowed routing modes & truthful fallback sentences ──────────────────
 
-test('Attack 5 (15 Allowed routing modes): accurate Local copy, disallowing current mode falls back visibly to Local, confirms on cloud/local-off, blocks empty', async () => {
+test('Round 2 proof R2-4 (15 Allowed routing modes): accurate Local copy, fallback with project qualification, and Local-disallowed never contradicts itself', async () => {
   const puts = [];
   let allowed = ['local', 'hybrid', 'cloud'];
   let storedMode = 'cloud';
@@ -614,20 +487,50 @@ test('Attack 5 (15 Allowed routing modes): accurate Local copy, disallowing curr
       /Auto keeps chats on this server\. A cloud model you pick yourself still goes out\./,
     );
 
-    // Disallowing 'cloud' while storedMode is 'cloud' saves without needing cloud-allow prompt,
-    // AND PrivacyPane immediately selects Local (never 0 radios selected) + shows fallback explanation!
+    // Case A: Disallowing 'cloud' while storedMode is 'cloud' -> server effective mode is 'local' (which IS allowed).
+    // Local radio IS checked + fallback sentence qualifies projects with their own allowed setting.
     await d.click(d.q('[data-routing-allowed-mode="cloud"] input'));
     await d.settle(30);
     await d.click(d.q('[data-routing-allowed-save]'));
     await d.settle(140);
     assert.deepEqual(puts[0], { allowed: ['local', 'hybrid'] });
-    const radios = d.qa('[role="radiogroup"]')[0].querySelectorAll('[role="radio"]');
-    const checkedLabels = [...radios].filter((r) => r.getAttribute('aria-checked') === 'true').map((r) => r.textContent.trim());
-    assert.deepEqual(checkedLabels, ['Local'], 'disallowing current mode must show Local selected (never 0 selected)');
-    assert.ok(d.q('[data-routing-fallback]'), 'shows fallback explanation that Auto now uses Local');
-    assert.match(d.q('[data-routing-fallback]').textContent, /Cloud.*Local/i);
+    const checkedAfterCloudOff = [...d.qa('[role="radiogroup"]')[0].querySelectorAll('[role="radio"]')]
+      .filter((r) => r.getAttribute('aria-checked') === 'true')
+      .map((r) => r.textContent.trim());
+    assert.deepEqual(checkedAfterCloudOff, ['Local'], 'disallowing Cloud selects Local');
+    const fbA = d.q('[data-routing-fallback]').textContent.trim();
+    assert.match(fbA, /Cloud.*not allowed.*Auto uses Local/i, 'reports Cloud -> Local fallback');
+    assert.match(fbA, /Projects with their own allowed setting keep it\./, 'qualifies projects with their own allowed setting');
 
-    // Re-allowing cloud -> requires confirmation explaining it changes where words are sent
+    // Case B (R2-4): Disallowing 'local' when storedMode is 'local' and allowed = ['cloud'].
+    // Server returns mode:'local', storedMode:'local', allowed:['cloud'].
+    // 0 radios checked AND sentence says "No allowed choice is set. Auto uses Local until you pick one." (NEVER "Local is not allowed, so Auto uses Local"!)
+    allowed = ['cloud'];
+    storedMode = 'local';
+    await d.mount(d.React.createElement(PrivacyPane, { key: 'local-disallowed' }));
+    await d.settle(140);
+    const radiosB = [...d.qa('[role="radiogroup"]')[0].querySelectorAll('[role="radio"]')];
+    const checkedB = radiosB.filter((r) => r.getAttribute('aria-checked') === 'true');
+    assert.equal(checkedB.length, 0, 'when Local is disallowed and server falls back to Local, no allowed radio is checked');
+    const fbB = d.q('[data-routing-fallback]').textContent.trim();
+    assert.match(fbB, /No allowed choice is set\. Auto uses Local until you pick one\./, 'explains why no radio is checked');
+    assert.match(fbB, /Projects with their own allowed setting keep it\./, 'qualifies projects with their own allowed setting');
+    assert.doesNotMatch(fbB, /Local.*not allowed.*uses Local/i, 'MUST NEVER say Local is not allowed so Auto uses Local');
+
+    // Case C: Disallowing 'local' and 'hybrid' when storedMode is 'hybrid' and allowed = ['cloud'].
+    // Server still falls back to 'local', which is not allowed -> same truthful sentence, 0 radios checked.
+    allowed = ['cloud'];
+    storedMode = 'hybrid';
+    await d.mount(d.React.createElement(PrivacyPane, { key: 'hybrid-cloud-only' }));
+    await d.settle(140);
+    const fbC = d.q('[data-routing-fallback]').textContent.trim();
+    assert.match(fbC, /No allowed choice is set\. Auto uses Local until you pick one\./, 'hybrid -> local fallback when only cloud allowed');
+
+    // Confirmation prompts & cannot uncheck last mode
+    allowed = ['local', 'hybrid'];
+    storedMode = 'local';
+    await d.mount(d.React.createElement(PrivacyPane, { key: 'confirm-checks' }));
+    await d.settle(140);
     await d.click(d.q('[data-routing-allowed-mode="cloud"] input'));
     await d.settle(30);
     await d.click(d.q('[data-routing-allowed-save]'));
@@ -637,7 +540,6 @@ test('Attack 5 (15 Allowed routing modes): accurate Local copy, disallowing curr
     await d.click(dialogCancelButton(d));
     await d.settle(40);
 
-    // Untick cloud back, then untick local -> confirms before turning local off
     await d.click(d.q('[data-routing-allowed-mode="cloud"] input'));
     await d.click(d.q('[data-routing-allowed-mode="local"] input'));
     await d.settle(30);
@@ -649,7 +551,6 @@ test('Attack 5 (15 Allowed routing modes): accurate Local copy, disallowing curr
     await d.settle(120);
     assert.deepEqual(puts[1], { allowed: ['hybrid'] });
 
-    // Untick last remaining mode -> Save disabled & warning shown
     await d.click(d.q('[data-routing-allowed-mode="hybrid"] input'));
     await d.settle(30);
     assert.equal(d.q('[data-routing-allowed-save]').disabled, true);
@@ -659,7 +560,7 @@ test('Attack 5 (15 Allowed routing modes): accurate Local copy, disallowing curr
 
 // ── Edge states & pure helpers ───────────────────────────────────────────────────────────────
 
-test('Piece C edge states: double-click guard, credential stripping, progress cap, active filter, i18n zero em dashes', async () => {
+test('Piece C edge states: address normalization, Diary-shared check, credential stripping, double-click guard, i18n zero em dashes', async () => {
   await withDom(server, { role: 'admin' }, async (d) => {
     const api = await d.ssr('/src/v2/data/admin-services-api.ts');
     assert.equal(api.hasUrlCredentials('http://user:pass@host.example:8040'), true);
@@ -668,19 +569,20 @@ test('Piece C edge states: double-click guard, credential stripping, progress ca
     assert.equal(api.hasUrlCredentials('http://127.0.0.1:8040'), false);
     assert.equal(api.stripUrlCredentials('http://user:secret@host.example:8040/path'), 'http://host.example:8040');
 
-    assert.equal(api.embeddingProgressPct({ indexes: 1, chunks: 1000, vectors: 999, unavailable: 0, complete: false, ready: false }), 99);
-    assert.equal(api.embeddingProgressPct({ indexes: 1, chunks: 1000, vectors: 1000, unavailable: 1, complete: false, ready: false }), 99);
-    assert.equal(api.embeddingProgressPct({ indexes: 1, chunks: 1000, vectors: 1000, unavailable: 0, complete: true, ready: true }), 100);
+    assert.equal(api.normalizeEmbeddingAddress('http://Embed.Example:8080/v1/'), 'http://embed.example:8080');
+    assert.equal(api.normalizeEmbeddingAddress('http://embed.example:8080'), 'http://embed.example:8080');
+    assert.equal(api.normalizeEmbeddingAddress('   '), null);
+    assert.equal(api.normalizeEmbeddingAddress(null), null);
 
-    const opts = api.embeddingServedOptions({
-      id: 'embedding', model: 'A', state: 'active', canChange: true,
-      options: [
-        { model: 'A', profile: 'p1', served: true },
-        { model: 'B', profile: 'p2', served: true },
-        { model: 'C', profile: 'p3', served: false },
-      ],
-    }, 'A');
-    assert.deepEqual(opts, [{ model: 'B', profile: 'p2' }]);
+    assert.equal(api.diarySharesEmbeddingAddress(
+      { projects: { active: { profile: 'p', model: 'm', baseUrl: 'http://embed.example:8080/v1' }, damaged: false }, service: null, diaryActiveAddress: 'http://embed.example:8080' },
+    ), true);
+    assert.equal(api.diarySharesEmbeddingAddress(
+      { projects: { active: { profile: 'p', model: 'm', baseUrl: null }, damaged: false }, service: { managed: true, enabled: true, stale: false }, diaryActiveAddress: null },
+    ), false, 'null === null must NOT claim Diary shares the address');
+    assert.equal(api.diarySharesEmbeddingAddress(
+      { projects: { active: { profile: 'p', model: 'm', baseUrl: 'http://a.example:8080/v1' }, damaged: false }, service: null, diaryActiveAddress: 'http://b.example:8080' },
+    ), false);
 
     assert.equal(api.decisionMatchesSubmitted(
       { url: 'http://decision-alt.example:8040/', timeoutMs: 900, model: '' },
@@ -692,7 +594,7 @@ test('Piece C edge states: double-click guard, credential stripping, progress ca
     ), false);
   });
 
-  // Double-click guard: two clicks while PUT is pending produce exactly 1 POST/PUT
+  // Double-click guard: two clicks while PUT is pending produce exactly 1 PUT
   let putCount = 0;
   let releasePut = null;
   const handler = (rel, method, body) => {
@@ -723,10 +625,10 @@ test('Piece C edge states: double-click guard, credential stripping, progress ca
     await d.settle(100);
   });
 
-  // All 9 locales have all Piece C keys with zero em dashes
+  // All 9 locales have all Piece C keys with zero em dashes and no removed embedding write keys
   const dir = path.join(ROOT, 'src/v2/i18n/settings');
   const locales = ['en-GB', 'de-DE', 'es-ES', 'fr-FR', 'it-IT', 'nb-NO', 'nl-NL', 'pt-BR', 'sv-SE'];
-  const prefixes = ['settings.admin.', 'settings.embed.', 'settings.reranker.', 'settings.decision.', 'settings.routingAllowed.', 'settings.privacy.modeFallback'];
+  const prefixes = ['settings.admin.', 'settings.embed.', 'settings.reranker.', 'settings.decision.', 'settings.routingAllowed.', 'settings.privacy.modeFallback', 'settings.privacy.modeNoneAllowed'];
   const extract = (loc) => {
     const text = fs.readFileSync(path.join(dir, `${loc}.ts`), 'utf8');
     const out = new Map();
@@ -737,7 +639,11 @@ test('Piece C edge states: double-click guard, credential stripping, progress ca
     return out;
   };
   const en = extract('en-GB');
-  assert.ok(en.size >= 145, `expected >= 145 Piece C keys in en-GB, found ${en.size}`);
+  assert.ok(en.size >= 85, `expected >= 85 Piece C keys in en-GB, found ${en.size}`);
+  assert.equal(en.has('settings.embed.switchBtn'), false, 'removed embedding write keys must stay gone');
+  assert.equal(en.has('settings.embed.sharedWithDiaryNote'), true);
+  assert.equal(en.has('settings.embed.readOnlyNote'), true);
+  assert.equal(en.has('settings.privacy.modeNoneAllowed'), true);
   for (const loc of locales) {
     const map = extract(loc);
     for (const key of en.keys()) {

@@ -2454,7 +2454,7 @@ http.createServer(async (req, res) => {
     if (!state.a83cEmbed) {
       const stage = process.env.QA_A83C_EMBED_STAGE || 'idle';
       const managed = process.env.QA_A83C_EMBED_MANAGED !== '0';
-      const baseUrl = managed ? null : (process.env.QA_A83C_EMBED_URL || 'http://embed-ext.example:8080/v1');
+      const baseUrl = process.env.QA_A83C_EMBED_URL || 'http://embed-shared.example:8080/v1';
       state.a83cEmbed = {
         managed,
         baseUrl,
@@ -2464,7 +2464,7 @@ http.createServer(async (req, res) => {
         next: stage === 'reindexing' || stage === 'ready' ? { profile: 'embeddinggemma-2', model: 'Synthetic-Embed-V2', baseUrl } : null,
         previous: stage === 'switched' ? { profile: 'nomic-v1', model: 'Synthetic-Embed-V1', baseUrl } : null,
         diary: {
-          active: { profile: 'nomic-v1', model: 'Synthetic-Embed-V1', base_url: null },
+          active: { profile: 'nomic-v1', model: 'Synthetic-Embed-V1', base_url: baseUrl },
           next: null,
           previous: null,
         },
@@ -2688,10 +2688,24 @@ http.createServer(async (req, res) => {
     ensureA83cState();
     if (typeof b.managed === 'boolean') {
       state.a83cEmbed.managed = b.managed;
-      const base = b.managed ? null : (typeof b.baseUrl === 'string' && b.baseUrl ? b.baseUrl : 'http://embed-ext.example:8080/v1');
+      const base = typeof b.baseUrl === 'string' && b.baseUrl
+        ? b.baseUrl
+        : b.managed
+          ? 'http://embed-shared.example:8080/v1'
+          : 'http://embed-ext.example:8080/v1';
       state.a83cEmbed.baseUrl = base;
       state.a83cEmbed.active = { ...state.a83cEmbed.active, baseUrl: base };
     }
+    if (b.diaryNotConfigured === true) {
+      state.a83cEmbed.diary = { error: 'The Diary sidecar is not configured.', code: 'notConfigured' };
+    } else if ('diaryBaseUrl' in b) {
+      state.a83cEmbed.diary = {
+        active: { profile: 'nomic-v1', model: state.a83cEmbed.active.model, base_url: b.diaryBaseUrl || null },
+        next: null,
+        previous: null,
+      };
+    }
+    if (typeof b.serviceStale === 'boolean') state.a83cEmbed.serviceStale = b.serviceStale;
     if (typeof b.ready === 'boolean') {
       state.a83cEmbed.ready = b.ready;
       if (b.ready) state.a83cEmbed.vectors = state.a83cEmbed.chunks;

@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 // Playwright browser suite + screenshots for A83 Piece C: Settings admin controls
-// (10 embedding model, 11 search reranker, 12 Decision service, 15 allowed routing modes).
-// Covers managed read-only Diary-shared embedding, own external embedding switch/rollback/stalled,
-// reranker clean initial state & save/reset, decision machine-locked & credential/private-network
-// checks, allowed routing modes with accurate Local copy & fallback-to-local, light/dark/True Black,
-// German locale, 1280 / 393 / 320 px, 44px touch targets, zero horizontal overflow, and member isolation.
+// (10 read-only embedding model, 11 search reranker, 12 Decision service, 15 allowed routing modes).
+// Covers both read-only embedding sentences (shared with Diary vs generic read-only), answering vs
+// not-answering + Refresh, reranker clean initial state & save/reset, decision machine-locked &
+// credential/private-network checks, allowed routing modes with accurate Local copy & both fallback
+// states (Cloud -> Local and Local disallowed -> no radio checked + plain sentence), light/dark/
+// True Black, German locale, 1280 / 393 / 320 px, 44px touch targets, zero overflow, member isolation.
 'use strict';
 const path = require('node:path');
 const fs = require('node:fs');
@@ -166,63 +167,30 @@ async function runMain(browser) {
       }));
       check(oledCheck.hasOled && oledCheck.bodyBg === 'rgb(0, 0, 0)', `true-black: stays pure black (data-oled=${oledCheck.hasOled}, bg=${oledCheck.bodyBg})`);
 
-      // (10a) Managed embedding service: read-only, exact Diary sentence, NO turn off, NO switch
-      const managedNote = await p.locator('[data-embedding-managed-note]').textContent();
-      check(managedNote.includes("Your Diary searches with this model too, so it can't be changed here."), `10a: managed service shows Diary shared sentence (${managedNote})`);
-      check((await p.locator('[data-embedding-start]').count()) === 0, '10a: managed service offers no model switch');
-      check((await p.locator('[data-embedding-off]').count()) === 0, '10a: no Turn off button anywhere');
-      await shot(p, 'a83c-embed-managed-trueblack-1280.png');
+      // (10a) Read-only embedding when server confirms Diary uses the same address
+      const sharedNote = (await p.locator('[data-embedding-readonly-note]').textContent()).trim();
+      check(sharedNote === "Your Diary searches with this model too, so it can't be changed here.", `10a: Diary-shared sentence shown (${sharedNote})`);
+      check((await p.locator('[data-admin-embedding] select').count()) === 0, '10a: zero embedding pickers');
+      check((await p.locator('[data-admin-embedding] button').count()) === 1, '10a: Refresh is the sole button');
+      check(/Answering/i.test(await p.locator('[data-embedding-state]').textContent()), '10a: Answering badge shown');
+      await shot(p, 'a83c-embed-shared-trueblack-1280.png');
 
-      // (10b) External projects-only embedding address: active model excluded, 999/1000 never 100%, confirm, reindex, switch, finish
-      await qaPost(p, { managed: false, baseUrl: 'http://embed-ext.example:8080/v1' });
+      // (10b) Read-only embedding when Diary is not configured & service not answering -> generic sentence, never claims Diary
+      await qaPost(p, { managed: false, baseUrl: 'http://embed-ext.example:8080/v1', diaryNotConfigured: true });
       await p.locator('[data-embedding-refresh]').click();
-      await p.locator('[data-embedding-start]').waitFor({ state: 'visible', timeout: 10000 });
-      const optTexts = await p.locator('[data-embedding-select] option').allTextContents();
-      check(!optTexts.some((x) => /Synthetic-Embed-V1/.test(x)), `10b: active model excluded from next-model options (${optTexts.join(', ')})`);
-      await shot(p, 'a83c-engine-trueblack-1280.png');
+      await p.waitForTimeout(350);
+      const genericNote = (await p.locator('[data-embedding-readonly-note]').textContent()).trim();
+      check(genericNote === "It can't be changed here yet.", `10b: generic read-only sentence when Diary notConfigured (${genericNote})`);
+      check((await p.locator('[data-admin-embedding] select').count()) === 0, '10b: external address is also read-only');
+      check((await p.locator('[data-admin-embedding] button').count()) === 1, '10b: Refresh is sole button on external address too');
+      await shot(p, 'a83c-embed-readonly-dark-1280.png');
 
-      await p.locator('[data-embedding-start]').click();
-      await p.locator('[role="alertdialog"]').waitFor({ state: 'visible', timeout: 5000 });
-      const dlgBody = await p.locator('[role="alertdialog"]').textContent();
-      check(/read in again/i.test(dlgBody) && /weaker/i.test(dlgBody), '10b: confirmation warns about re-indexing and weaker search');
-      await shot(p, 'a83c-embed-confirm-dark-1280.png');
-      await p.locator('[role="alertdialog"] button').last().click();
-      await p.locator('[role="alertdialog"]').waitFor({ state: 'hidden', timeout: 5000 });
-      await p.locator('[data-embedding-progress]').waitFor({ state: 'visible', timeout: 10000 });
-      await p.waitForTimeout(250);
-      const pct = await p.locator('[data-embedding-pct]').textContent();
-      check(/42/.test(pct), `10b: shows real server progress (${pct})`);
-      const countsText = await p.locator('[data-embedding-counts]').textContent();
-      check(/2 indexes\./.test(countsText) && !/index\(es\)/i.test(countsText), `10b: clean plural index count (${countsText})`);
-      check(await p.locator('[data-embedding-switch]').isDisabled(), '10b: switch button disabled while re-indexing');
-      await shot(p, 'a83c-embed-reindexing-dark-1280.png');
-
-      // 999/1000 with ready:false must show 99%, never 100%, and stalled state gets plain sentence
-      await qaPost(p, { vectors: 999, ready: false, running: false });
+      // (10c) Stale service shows Not answering on Refresh
+      await qaPost(p, { managed: true, serviceStale: true, diaryBaseUrl: 'http://embed-shared.example:8080/v1' });
       await p.locator('[data-embedding-refresh]').click();
-      await p.waitForTimeout(400);
-      const pct99 = await p.locator('[data-embedding-pct]').textContent();
-      check(/99/.test(pct99) && !/100/.test(pct99), `10b: 999/1000 not ready shows 99%, never 100% (${pct99})`);
-      check((await p.locator('[data-embedding-stalled]').count()) === 1, '10b: stalled worker shows plain status sentence');
-
-      // Mark ready on stub and switch -> rollback/finish
-      await qaPost(p, { ready: true, running: false });
-      await p.locator('[data-embedding-refresh]').click();
-      await p.waitForTimeout(500);
-      check(!(await p.locator('[data-embedding-switch]').isDisabled()), '10b: switch enabled when server reports ready');
-      await p.locator('[data-embedding-switch]').click();
-      await p.locator('[role="alertdialog"] button').last().click();
-      await p.locator('[role="alertdialog"]').waitFor({ state: 'hidden', timeout: 5000 });
-      await p.locator('[data-embedding-previous]').waitFor({ state: 'visible', timeout: 10000 });
-      await p.waitForTimeout(250);
-      await shot(p, 'a83c-embed-switched-dark-1280.png');
-
-      // Finish switch
-      await p.locator('[data-embedding-finish]').click();
-      await p.locator('[role="alertdialog"] button').last().click();
-      await p.locator('[role="alertdialog"]').waitFor({ state: 'hidden', timeout: 5000 });
-      await p.waitForTimeout(400);
-      check((await p.locator('[data-embedding-previous]').count()) === 0, '10b: finish clears previous model rollback state');
+      await p.waitForTimeout(350);
+      check(/Not answering/i.test(await p.locator('[data-embedding-state]').textContent()), '10c: stale service reports Not answering');
+      await qaPost(p, { serviceStale: false });
 
       // (11) Reranker flow: Save disabled on load when choice: null; enable, pick model, save, reset
       await p.locator('[data-admin-reranker]').scrollIntoViewIfNeeded();
@@ -276,7 +244,7 @@ async function runMain(browser) {
       await shot(p, 'a83c-decision-machine-dark-1280.png');
       await qaPost(p, { decisionMachineUrl: null });
 
-      // (15) Allowed routing modes on Privacy page: accurate Local copy, fallback when current mode disallowed, confirm on cloud
+      // (15a) Allowed routing modes on Privacy page: accurate Local copy, Cloud -> Local fallback + project qualification
       await qaPost(p, { routingAllowed: ['local', 'hybrid', 'cloud'], routingStoredMode: 'cloud' });
       await p.goto(BASE + '/#/settings/privacy');
       await p.locator('[data-admin-routing-allowed]').waitFor({ state: 'visible', timeout: 10000 });
@@ -285,30 +253,48 @@ async function runMain(browser) {
       await checkNoOverflow(p, 'admin-privacy-dark-1280');
       await checkTouchTargets(p, '[data-admin-routing-allowed]', 'routing-allowed-touch');
       const localHintText = await p.locator('[data-routing-allowed-mode="local"]').textContent();
-      check(localHintText.includes('Auto keeps chats on this server. A cloud model you pick yourself still goes out.'), `15: Local copy matches policy (${localHintText})`);
+      check(localHintText.includes('Auto keeps chats on this server. A cloud model you pick yourself still goes out.'), `15a: Local copy matches policy (${localHintText})`);
 
-      // Disallow cloud while storedMode is cloud -> falls back visibly to Local!
       await p.locator('[data-routing-allowed-mode="cloud"] input').click();
       await p.locator('[data-routing-allowed-save]').click();
       await p.locator('[data-routing-fallback]').waitFor({ state: 'visible', timeout: 5000 });
       await p.waitForTimeout(300);
       const localRadioChecked = await p.locator('[role="radiogroup"] [role="radio"]').first().getAttribute('aria-checked');
-      check(localRadioChecked === 'true', `15: disallowing current mode falls back visibly to Local (aria-checked=${localRadioChecked})`);
+      check(localRadioChecked === 'true', `15a: disallowing Cloud selects Local (aria-checked=${localRadioChecked})`);
+      const fbA = await p.locator('[data-routing-fallback]').textContent();
+      check(/Cloud.*Auto uses Local.*Projects with their own allowed setting keep it\./i.test(fbA), `15a: fallback sentence accurate (${fbA})`);
       const dialogText = await p.locator('[role="dialog"]').first().textContent();
-      check(/Auto:\s*Local/i.test(dialogText) && !/Auto:\s*Cloud/i.test(dialogText), `15: Settings sidebar updates to Auto: Local after Cloud disallowed`);
+      check(/Auto:\s*Local/i.test(dialogText) && !/Auto:\s*Cloud/i.test(dialogText), '15a: Settings sidebar updates to Auto: Local');
       await shot(p, 'a83c-privacy-allowed-dark-1280.png');
 
-      // Re-allow cloud -> asks confirmation explaining it changes where words are sent
+      // (15b) Local disallowed (allowed: ['cloud'], storedMode: 'local') -> 0 radios checked + truthful sentence (never self-contradictory)
+      await qaPost(p, { routingAllowed: ['cloud'], routingStoredMode: 'local' });
+      await p.reload({ waitUntil: 'domcontentloaded' });
+      await p.goto(BASE + '/#/settings/privacy');
+      await p.locator('[data-routing-fallback]').waitFor({ state: 'visible', timeout: 10000 });
+      await p.waitForTimeout(300);
+      const checkedCount = await p.locator('[role="radiogroup"]').first().locator('[role="radio"][aria-checked="true"]').count();
+      check(checkedCount === 0, `15b: no radio checked when Local disallowed and server falls back to Local (count=${checkedCount})`);
+      const fbB = await p.locator('[data-routing-fallback]').textContent();
+      check(/No allowed choice is set\. Auto uses Local until you pick one\./.test(fbB), `15b: truthful none-allowed sentence (${fbB})`);
+      check(!/Local.*not allowed.*uses Local/i.test(fbB), '15b: never self-contradicts');
+      await shot(p, 'a83c-privacy-none-allowed-dark-1280.png');
+
+      // (15c) Re-allowing cloud / turning off local asks confirmation explaining it changes where words are sent
+      await qaPost(p, { routingAllowed: ['local', 'hybrid'], routingStoredMode: 'local' });
+      await p.reload({ waitUntil: 'domcontentloaded' });
+      await p.goto(BASE + '/#/settings/privacy');
+      await p.locator('[data-admin-routing-allowed]').waitFor({ state: 'visible', timeout: 10000 });
       await p.locator('[data-routing-allowed-mode="cloud"] input').click();
       await p.locator('[data-routing-allowed-save]').click();
       await p.locator('[role="alertdialog"]').waitFor({ state: 'visible', timeout: 5000 });
       const routeDlg = await p.locator('[role="alertdialog"]').textContent();
-      check(/changes where words are sent/i.test(routeDlg), '15: confirmation explains changing where words are sent');
+      check(/changes where words are sent/i.test(routeDlg), '15c: confirmation explains changing where words are sent');
       await shot(p, 'a83c-routing-confirm-dark-1280.png');
       await p.locator('[role="alertdialog"] button').last().click();
       await p.locator('[role="alertdialog"]').waitFor({ state: 'hidden', timeout: 5000 });
       await p.waitForTimeout(400);
-      check(/saved/i.test(await p.locator('[data-routing-allowed-feedback]').textContent()), '15: allowed routing modes saved');
+      check(/saved/i.test(await p.locator('[data-routing-allowed-feedback]').textContent()), '15c: allowed routing modes saved');
 
       check(errors.length === 0, `admin-1280: no page errors (${errors.join(' | ')})`);
       await ctx.close();
@@ -319,18 +305,18 @@ async function runMain(browser) {
       const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 }, colorScheme: theme });
       const p = await ctx.newPage();
       await signInAs(p, 'qa-v2', theme, oled);
-      await qaPost(p, { reset: true, managed: false, baseUrl: 'http://embed-ext.example:8080/v1' });
+      await qaPost(p, { reset: true, managed: true });
       await p.goto(BASE + '/#/settings/engine');
       await p.locator('[data-admin-embedding]').waitFor({ state: 'visible', timeout: 15000 });
       await p.locator('[data-admin-decision]').waitFor({ state: 'visible', timeout: 15000 });
-      await p.locator('[data-admin-decision]').scrollIntoViewIfNeeded();
+      await p.locator('[data-admin-embedding]').scrollIntoViewIfNeeded();
       await p.waitForTimeout(400);
       await checkNoOverflow(p, `admin-engine-${label}-1280`);
       await shot(p, `a83c-engine-${label}-1280.png`);
       await ctx.close();
     }
 
-    // 4. German locale (longest language) at 393px and 320px!
+    // 4. German locale (longest language) at 393px and 320px
     for (const width of [393, 320]) {
       const ctx = await browser.newContext({ viewport: { width, height: 844 }, colorScheme: 'dark', locale: 'de-DE' });
       const p = await ctx.newPage();
@@ -346,7 +332,7 @@ async function runMain(browser) {
       const embedTop = await p.locator('[data-admin-embedding]').evaluate((el) => Math.round(el.getBoundingClientRect().top));
       check(embedTop >= 0 && embedTop < 400, `de-${width}: embedding card scrolled into view (top=${embedTop})`);
       const deText = await p.locator('[data-admin-embedding]').textContent();
-      check(/Aktives Modell/i.test(deText) && /Tagebuch/i.test(deText), `de-${width}: German managed embedding & Diary sentence rendered`);
+      check(/Aktives Modell/i.test(deText) && /Tagebuch/i.test(deText), `de-${width}: German read-only embedding & Diary sentence rendered`);
       await checkNoOverflow(p, `de-engine-${width}`);
       await checkTouchTargets(p, '[data-admin-embedding]', `de-embedding-touch-${width}`);
       await checkTouchTargets(p, '[data-admin-reranker]', `de-reranker-touch-${width}`);

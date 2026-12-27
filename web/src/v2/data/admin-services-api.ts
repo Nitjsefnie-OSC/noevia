@@ -1,13 +1,13 @@
 // Admin-only API clients and pure validation helpers for Settings Piece C:
-// (10) Embedding model (/api/embedding, /api/models/assignments)
+// (10) Embedding model (read-only GET /api/embedding, GET /api/models/assignments)
 // (11) Search reranker (/api/models/reranker)
 // (12) Decision service (/api/admin/decision-settings, /api/admin/decision-settings/test)
 // (15) Allowed routing modes (/api/routing-mode/allowed)
 //
 // Security and privacy boundaries:
-// - Never touch Diary embedding state: this client never calls managed service actions,
-//   only calls /api/embedding writes for an own external embedding address with scope: 'projects',
-//   and discards the diary half of GET /api/embedding at parse time.
+// - Embedding is strictly read-only here: this client never sends POST /api/embedding.
+//   Only compares normalized active addresses to tell whether the server confirmed the Diary
+//   uses the same address, and discards all Diary text/notes/errors at parse time.
 // - Never log or echo typed URLs (which may contain credentials) in error objects or messages.
 // - Map every HTTP status and server error code to a stable i18n key; never pass raw server text to UI.
 
@@ -42,7 +42,7 @@ function errorCodeOf(body: Record<string, unknown>): string {
   return '';
 }
 
-// ── (10) Embedding model ─────────────────────────────────────────────────────────────────────
+// ── (10) Embedding model (read-only) ─────────────────────────────────────────────────────────
 
 export interface EmbeddingTarget {
   profile: string;
@@ -50,57 +50,39 @@ export interface EmbeddingTarget {
   baseUrl: string | null;
 }
 
-export interface EmbeddingCoverage {
-  indexes: number;
-  chunks: number;
-  vectors: number;
-  unavailable: number;
-  complete: boolean;
-  ready: boolean;
-}
-
-export type EmbeddingHeldCode = 'endpointUnverified' | 'modelNotServed' | 'other';
-
-export interface EmbeddingLastPass {
-  embedded: number;
-  failed: number;
-  refused: number;
-  hasError: boolean;
-  aborted: boolean;
-}
-
 export interface EmbeddingProjectsStatus {
   active: EmbeddingTarget | null;
-  next: EmbeddingTarget | null;
-  previous: EmbeddingTarget | null;
-  source: 'saved' | 'environment' | 'locked';
-  coverage: {
-    active: EmbeddingCoverage | null;
-    next: EmbeddingCoverage | null;
-  };
-  running: boolean;
-  nextServed: boolean | null;
-  nextHeldCode: EmbeddingHeldCode | null;
-  lastPass: EmbeddingLastPass | null;
-  stale: boolean;
   damaged: boolean;
 }
 
 export interface EmbeddingServiceStatus {
   managed: boolean;
   enabled: boolean;
-  models: { model: string }[];
   stale: boolean;
 }
 
 export interface EmbeddingAdminStatus {
   projects: EmbeddingProjectsStatus;
   service: EmbeddingServiceStatus | null;
+  /** Normalized explicit Diary active address only when the server returned a reachable Diary half with an address. */
+  diaryActiveAddress: string | null;
 }
 
-export interface EmbeddingOption {
-  model: string;
-  profile: string;
+/** Matches Rust embedding-worker `same_address`: strips credentials, trailing slashes, and trailing `/v1`. */
+export function normalizeEmbeddingAddress(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  let s = raw.trim().replace(/\/+$/, '');
+  if (!s) return null;
+  try {
+    const parsed = new URL(s);
+    parsed.username = '';
+    parsed.password = '';
+    s = `${parsed.origin}${parsed.pathname}`.replace(/\/+$/, '');
+  } catch {
+    // Keep trimmed text for non-URL comparisons.
+  }
+  s = s.replace(/\/v1$/i, '').replace(/\/+$/, '');
+  return s || null;
 }
 
 function parseTarget(raw: unknown): EmbeddingTarget | null {
@@ -113,61 +95,10 @@ function parseTarget(raw: unknown): EmbeddingTarget | null {
   return { profile, model, baseUrl };
 }
 
-function parseCoverage(raw: unknown): EmbeddingCoverage | null {
-  if (!raw || typeof raw !== 'object') return null;
-  const o = raw as Record<string, unknown>;
-  const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : 0);
-  return {
-    indexes: num(o.indexes),
-    chunks: num(o.chunks),
-    vectors: num(o.vectors),
-    unavailable: num(o.unavailable),
-    complete: o.complete === true,
-    ready: o.ready === true,
-  };
-}
-
-function parseHeldCode(raw: unknown): EmbeddingHeldCode | null {
-  if (!raw || typeof raw !== 'object') return null;
-  const o = raw as Record<string, unknown>;
-  if (o.code === 'endpointUnverified') return 'endpointUnverified';
-  if (o.code === 'modelNotServed') return 'modelNotServed';
-  return 'other';
-}
-
-function parseLastPass(raw: unknown): EmbeddingLastPass | null {
-  if (!raw || typeof raw !== 'object') return null;
-  const o = raw as Record<string, unknown>;
-  const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : 0);
-  const hasError = typeof o.error === 'string' && o.error.trim().length > 0;
-  const aborted = o.aborted === true;
-  const embedded = num(o.embedded);
-  const failed = num(o.failed);
-  const refused = num(o.refused);
-  if (embedded === 0 && failed === 0 && refused === 0 && !hasError && !aborted && o.at === undefined) {
-    return null;
-  }
-  return { embedded, failed, refused, hasError, aborted };
-}
-
 function parseProjectsStatus(raw: unknown): EmbeddingProjectsStatus {
   const o = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
-  const cov = o.coverage && typeof o.coverage === 'object' ? (o.coverage as Record<string, unknown>) : {};
-  const src = o.source === 'saved' || o.source === 'locked' ? o.source : 'environment';
   return {
     active: parseTarget(o.active),
-    next: parseTarget(o.next),
-    previous: parseTarget(o.previous),
-    source: src,
-    coverage: {
-      active: parseCoverage(cov.active),
-      next: parseCoverage(cov.next),
-    },
-    running: o.running === true,
-    nextServed: typeof o.nextServed === 'boolean' ? o.nextServed : null,
-    nextHeldCode: parseHeldCode(o.nextHeld),
-    lastPass: parseLastPass(o.lastPass),
-    stale: o.stale === true,
     damaged: typeof o.damaged === 'string' && o.damaged.length > 0,
   };
 }
@@ -176,137 +107,52 @@ function parseServiceStatus(raw: unknown): EmbeddingServiceStatus | null {
   if (!raw || typeof raw !== 'object') return null;
   const o = raw as Record<string, unknown>;
   if (o.managed !== true) return null;
-  const models = Array.isArray(o.models)
-    ? o.models
-        .filter((e): e is Record<string, unknown> => !!e && typeof e === 'object' && typeof (e as Record<string, unknown>).model === 'string')
-        .map((e) => ({ model: e.model as string }))
-    : [];
   return {
     managed: true,
     enabled: o.enabled === true,
-    models,
     stale: o.stale === true,
   };
 }
 
-/** Own external embedding address configured for projects (never the managed Diary-shared service). */
-export function externalEmbeddingBaseUrl(
+/** Extracts only a normalized explicit address when the Diary half answered without error; discards all Diary text/errors. */
+function parseDiaryActiveAddress(raw: unknown): string | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const o = raw as Record<string, unknown>;
+  if (o.error) return null;
+  if (!o.active || typeof o.active !== 'object') return null;
+  const active = o.active as Record<string, unknown>;
+  return normalizeEmbeddingAddress(active.baseUrl ?? active.base_url);
+}
+
+/** True only when the server explicitly returned matching non-empty addresses for both projects and the Diary. */
+export function diarySharesEmbeddingAddress(
   status: EmbeddingAdminStatus,
-  assignment: ServiceAssignment | undefined,
-): string | null {
-  if (status.service?.managed || assignment?.managed) return null;
-  const raw = assignment?.baseUrl ?? status.projects.active?.baseUrl ?? status.projects.next?.baseUrl ?? '';
-  const trimmed = typeof raw === 'string' ? raw.trim() : '';
-  return trimmed ? trimmed : null;
-}
-
-/** Served embedding options excluding the currently active model so it is never offered as "next". */
-export function embeddingServedOptions(
-  assignment: ServiceAssignment | undefined,
-  activeModel?: string | null,
-): EmbeddingOption[] {
-  const active = typeof activeModel === 'string' ? activeModel.trim() : '';
-  return (assignment?.options ?? [])
-    .filter(
-      (o): o is { model: string; profile: string; served: true } =>
-        typeof o === 'object' && !!o && typeof o.model === 'string' && typeof o.profile === 'string' && o.served === true,
-    )
-    .filter((o) => !active || o.model.trim() !== active)
-    .map(({ model, profile }) => ({ model, profile }));
-}
-
-/** Whole-percent re-index progress; never reaches 100% until the server reports ready and all parts indexed. */
-export function embeddingProgressPct(cov: EmbeddingCoverage | null): number {
-  if (!cov || cov.chunks <= 0) return 0;
-  if (cov.ready && cov.vectors >= cov.chunks) return 100;
-  if (cov.vectors >= cov.chunks) return 99;
-  return Math.min(99, Math.floor((cov.vectors / cov.chunks) * 100));
+  assignment?: ServiceAssignment,
+): boolean {
+  const diaryAddr = status.diaryActiveAddress;
+  if (!diaryAddr) return false;
+  const projectsAddr = normalizeEmbeddingAddress(status.projects.active?.baseUrl ?? assignment?.baseUrl);
+  if (!projectsAddr) return false;
+  return projectsAddr === diaryAddr;
 }
 
 export async function fetchEmbeddingStatus(): Promise<EmbeddingAdminStatus> {
   const res = await apiFetch('/api/embedding');
   const body = await readJsonSafe(res);
   if (!res.ok) throw new AdminServiceError(res.status, errorCodeOf(body));
-  // Discard body.diary intentionally: Diary has its own search and stays out of this UI.
   return {
     projects: parseProjectsStatus(body.projects),
     service: parseServiceStatus(body.service),
+    diaryActiveAddress: parseDiaryActiveAddress(body.diary),
   };
-}
-
-async function postProjectsEmbedding(payload: Record<string, unknown>): Promise<Partial<EmbeddingAdminStatus>> {
-  const res = await apiFetch('/api/embedding', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ ...payload, scope: 'projects' }),
-  });
-  const body = await readJsonSafe(res);
-  const projectsObj = body.projects && typeof body.projects === 'object' ? (body.projects as Record<string, unknown>) : null;
-  const projectsHasError = !!projectsObj && typeof projectsObj.error === 'string' && projectsObj.error.length > 0;
-  if (!res.ok || res.status === 207 || projectsHasError) {
-    const code = projectsHasError ? errorCodeOf(projectsObj) : errorCodeOf(body);
-    const status = projectsHasError && typeof projectsObj.status === 'number' ? projectsObj.status : res.status;
-    throw new AdminServiceError(status, code);
-  }
-  const out: Partial<EmbeddingAdminStatus> = {};
-  if (projectsObj) out.projects = parseProjectsStatus(projectsObj);
-  if ('service' in body) out.service = parseServiceStatus(body.service);
-  return out;
-}
-
-/** Starts re-indexing for projects only on an own external embedding address (never touches the Diary). */
-export async function startEmbeddingNext(
-  target: EmbeddingOption,
-  baseUrl: string,
-): Promise<Partial<EmbeddingAdminStatus>> {
-  const trimmed = baseUrl.trim();
-  if (!trimmed) throw new AdminServiceError(409, 'notExternal');
-  return postProjectsEmbedding({
-    action: 'set-next',
-    target: { baseUrl: trimmed, model: target.model, profile: target.profile },
-  });
-}
-
-export function cancelEmbeddingNext(): Promise<Partial<EmbeddingAdminStatus>> {
-  return postProjectsEmbedding({ action: 'clear-next' });
-}
-
-export function switchEmbeddingToNext(): Promise<Partial<EmbeddingAdminStatus>> {
-  return postProjectsEmbedding({ action: 'switch' });
-}
-
-export function rollbackEmbeddingSwitch(): Promise<Partial<EmbeddingAdminStatus>> {
-  return postProjectsEmbedding({ action: 'rollback' });
-}
-
-export function finishEmbeddingMigration(): Promise<Partial<EmbeddingAdminStatus>> {
-  return postProjectsEmbedding({ action: 'finish' });
 }
 
 export function embeddingErrorKey(err: unknown): V2Key {
   if (!(err instanceof AdminServiceError)) return 'settings.admin.errFailed';
   if (err.status === 401 || err.status === 403) return 'settings.admin.errForbidden';
   if (err.status === 503 || err.status === 429) return 'settings.admin.errBusy';
-  if (err.status === 504 || err.code === 'serviceNotLoaded') return 'settings.embed.errLoadTimeout';
-  switch (err.code) {
-    case 'alreadyActive': return 'settings.embed.errAlreadyActive';
-    case 'notReady': return 'settings.embed.errNotReady';
-    case 'noNext': return 'settings.embed.errNoNext';
-    case 'noPrevious': return 'settings.embed.errNoPrevious';
-    case 'reindexUnderway': return 'settings.embed.errReindexUnderway';
-    case 'finishFirst': return 'settings.embed.errFinishFirst';
-    case 'notManaged':
-    case 'notExternal': return 'settings.embed.errNotManaged';
-    case 'tooManyModels': return 'settings.embed.errTooManyModels';
-    case 'badState': return 'settings.embed.errDamaged';
-    case 'locked': return 'settings.embed.errLocked';
-    case 'notServed':
-    case 'modelNotInstalled': return 'settings.embed.errNotServed';
-    case 'parityFailed': return 'settings.embed.errParity';
-    case 'publicEndpoint': return 'settings.embed.errPrivateOnly';
-    case 'serviceRefused': return 'settings.admin.errBusy';
-    default: return 'settings.admin.errFailed';
-  }
+  if (err.code === 'badState') return 'settings.embed.errDamaged';
+  return 'settings.admin.errFailed';
 }
 
 // ── (11) Search reranker ─────────────────────────────────────────────────────────────────────

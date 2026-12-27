@@ -270,14 +270,14 @@ export function PrivacyPane({ onOpenData }: { onOpenData?: () => void } = {}) {
   const fail = (e: unknown) => setStatus(plainError(e, t('common.didNotSave')));
   const allowed = routing?.allowed ?? ['local'];
   const storedMode = (routing?.storedMode ?? routing?.mode ?? 'local') as 'local' | 'cloud' | 'hybrid';
-  const mode = (
-    routing?.mode && allowed.includes(routing.mode)
-      ? routing.mode
-      : allowed.includes(storedMode)
-        ? storedMode
-        : 'local'
-  ) as 'local' | 'cloud' | 'hybrid';
-  const fellBackToAllowed = Boolean(routing?.storedMode && !allowed.includes(routing.storedMode));
+  const mode = (routing?.mode ?? 'local') as 'local' | 'cloud' | 'hybrid';
+  const effectiveAllowed = allowed.includes(mode);
+  const fellBackToAllowed =
+    effectiveAllowed &&
+    Boolean(routing?.storedMode) &&
+    !allowed.includes(routing.storedMode!) &&
+    storedMode !== mode;
+  const noAllowedChoice = !effectiveAllowed;
   const cloudProviderId = isAdmin && routing?.enabled && (mode === 'cloud' || mode === 'hybrid') ? routing.cloud?.providerId ?? '' : '';
   useEffect(() => {
     if (!isAdmin || !cloudProviderId) { setProviders(null); return; }
@@ -308,6 +308,11 @@ export function PrivacyPane({ onOpenData }: { onOpenData?: () => void } = {}) {
           <>
             <Choice label={t('settings.privacy.routing')} value={mode} onChange={(v) => saveRouting({ mode: v })}
               options={([['local', modeLabels.local], ['hybrid', modeLabels.hybrid], ['cloud', modeLabels.cloud]] as const).filter(([id]) => allowed.includes(id))} />
+            {noAllowedChoice && (
+              <p role="status" data-routing-fallback="" className="text-xs text-fg-muted">
+                {t('settings.privacy.modeNoneAllowed')}
+              </p>
+            )}
             {fellBackToAllowed && (
               <p role="status" data-routing-fallback="" className="text-xs text-fg-muted">
                 {t('settings.privacy.modeFallback', { saved: modeLabels[storedMode], active: modeLabels[mode] })}
@@ -332,10 +337,9 @@ export function PrivacyPane({ onOpenData }: { onOpenData?: () => void } = {}) {
         <AllowedRoutingModesSection
           allowed={allowed}
           onSaved={(nextAllowed) => {
-            const nextEffective = routing.storedMode && nextAllowed.includes(routing.storedMode)
-              ? routing.storedMode
-              : 'local';
-            setRouting({ ...routing, allowed: nextAllowed, mode: nextEffective });
+            const stored = routing.storedMode ?? routing.mode ?? null;
+            const nextEffective = stored && nextAllowed.includes(stored) ? stored : 'local';
+            setRouting({ ...routing, allowed: nextAllowed, storedMode: stored, mode: nextEffective });
             void fetchRoutingMode().then((fresh) => setRouting(fresh)).catch(() => undefined);
           }}
           onErrorRefresh={() => {
