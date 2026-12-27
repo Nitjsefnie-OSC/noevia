@@ -1,0 +1,106 @@
+'use strict';
+// The Models page (surfaces/ModelsHome.tsx, data/model-kinds.ts): every kind of model with what really does it here, and four things to do. Answers shaped like
+// the real server's; made-up names. Above all: nothing is called ready, missing or absent that the server didn't say.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { startServer, withDom, json } = require('./v2-dom-harness.cjs');
+let server;
+test.before(async () => { server = await startServer(); });
+test.after(async () => { await server.close(); });
+
+const GIB = 1024 ** 3;
+const m = (name, x = {}) => ({ name, sizeGB: 5, loaded: false, labels: [], maxContext: null, suggested: false, status: 'unloaded', kind: 'chat', chatCapable: true, servable: true, missingFile: false, servedElsewhere: false, ...x });
+const BRAIN = 'Synth4-35B-A3B-Unbound-v1.4-Q4_K_M';
+const INSTALLED = [m(BRAIN, { loaded: true, status: 'loaded', kind: 'vision', labels: ['vision'] }), m('Synth4-35B-A3B-DFlash2-tap1-Q8_0', { kind: 'drafter', targetModel: BRAIN, chatCapable: false }),
+  m('pebble-4-26B-A4B-it-abliterated-Q4_K'), m('pebble-4-E4B-it-Q4_K'), m('Half-7B-Q4_K_M', { missingFile: true }), m('steer-vector', { kind: 'control', chatCapable: false }), m('findembed-2-Q8_0', { kind: 'embedding', chatCapable: false })];
+const SERVICES = [{ id: 'embedding', model: 'findembed-2-Q8_0', state: 'unloaded', canChange: true }, { id: 'reranker', model: 'sorter-base', state: 'active', canChange: true }, { id: 'decision', model: 'tiny-0.8b', state: 'active', canChange: false },
+  { id: 'sensitivity', model: 'careful', state: 'active', canChange: false }, { id: 'ocr', model: null, state: 'active', canChange: false }, { id: 'documents', model: null, state: 'active', canChange: false }];
+const HELPERS = { helpers: [{ name: 'Listener', roles: ['voiceIn'], state: 'waiting', where: 'processor', usedBy: ['chat'] }, { name: 'Speaker', roles: ['voiceOut'], state: 'waiting', where: 'processor', usedBy: ['novie'] }, { name: 'Painter', roles: ['draws'], state: 'waiting', usedBy: ['novie'] }, { name: 'Way finder', roles: ['router'], state: 'ready', where: 'AI chip', usedBy: ['chat'] }] };
+const card = (id, used) => ({ id, kind: 'gpu', name: `Synth ${id}`, inference: true, memTotalBytes: 16 * GIB, memUsedBytes: used });
+const DEVICES = { measuredAt: '2026-12-27T15:00:00Z', machines: [{ machineId: 'engine', name: 'BOX', kind: 'engine', source: 'agent', reason: null, devices: [card('a', 14 * GIB), card('b', 13 * GIB), { id: 'ram', kind: 'ram', name: 'RAM', memTotalBytes: 61 * GIB, memUsedBytes: 30 * GIB }] }], activity: [] };
+
+const net = ({ installed = INSTALLED, services = SERVICES, helpers = null, devices = DEVICES, drive = { free: 393 * GIB, total: 916 * GIB } } = {}) => (rel) => {
+  if (rel === '/api/models/assignments') return typeof services === 'number' ? json({ error: 'x' }, services) : { admin: true, available: true, services };
+  if (rel === '/api/models/installed') return typeof installed === 'number' ? json({ error: 'x' }, installed) : installed;
+  if (rel === '/api/models/helpers') return helpers ?? json({ error: 'not found' }, 404);
+  if (rel === '/api/engine/devices') return devices ?? json({ error: 'x' }, 502);
+  if (rel === '/api/model-manager/overview') return drive ? { modelsDir: { disk: drive } } : json({ error: 'x' }, 502);
+  return undefined;
+};
+async function page(options, fn, role = 'admin', section = '') {
+  await withDom(server, { role, hash: '#/settings/engine', handler: net(options) }, async (d) => {
+    (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache();
+    const { EngineSurface } = await d.ssr('/src/v2/surfaces/Engine.tsx');
+    await d.mount(d.React.createElement(EngineSurface, { embedded: { section, lead: null } }));
+    const row = (g) => d.q(`[data-home-group="${g}"]`), role_ = (r) => d.q(`[data-home-role="${r}"]`);
+    await fn({ ...d, row, role: role_, home: () => d.waitFor(() => d.q('[data-models-home]')), say: (el) => el.textContent.replace(/\s+/g, ' ').trim() });
+  });
+}
+
+test('names are short, and two models are never called the same', async () => {
+  await withDom(server, {}, async (d) => {
+    const { shortName, helperName } = await d.ssr('/src/v2/data/model-kinds.ts'); const all = INSTALLED.filter((x) => x.chatCapable).map((x) => x.name);
+    assert.deepEqual([helperName('Synth4-35B-A3B-DFlash2-tap1-Q8_0', BRAIN), helperName(BRAIN, BRAIN)], ['DFlash2 tap1', 'Synth4']);
+    assert.deepEqual([BRAIN, 'pebble-4-26B-A4B-it-abliterated-Q4_K', 'pebble-4-E4B-it-Q4_K', 'Synth3.8-Flash-Next-GSQ-RCO-abliterated-IQ3_XXS', 'Chonk-Nano-95B-A7B-Preview-MXFP4_MOE', 'Ink-2-Mini-Unbound-v3.1-Q4_K_M', 'sorter-multilingual-base'].map((n) => shortName(n, all)),
+      ['Synth4', 'pebble 4 26B', 'pebble 4 E4B', 'Synth3.8 Flash Next', 'Chonk Nano', 'Ink 2 Mini', 'sorter multilingual']);
+  });
+});
+
+test('the page: one sentence, the kinds, and behind each what the server says', async () => {
+  await page({ helpers: HELPERS }, async (t) => {
+    await t.home();
+    assert.match(t.say(t.q('.mh-hero')), /^Everything is fine\. Synth4 is loaded and answers here\.5\.0 GB free on the graphics cards\. 393 GB free on the drive\.$/);
+    assert.deepEqual(['talks', 'finds', 'sees', 'hears', 'acts', 'checks'].map((g) => t.say(t.row(g).querySelector('.mh-main')) + ' | ' + t.say(t.row(g).querySelector('.mh-state'))),
+      ['Synth4 | Ready', 'findembed 2, sorter | Starts when needed', 'Synth4, Painter | Ready', 'Listener, Speaker | Starts when needed', 'Way finder, tiny | Ready', 'careful | Ready']);
+    for (const g of ['talks', 'sees', 'hears', 'acts', 'checks']) await t.click(t.row(g));
+    assert.match(t.say(t.role('draft')), / DFlash2 tap1.*Ready|DFlash2 tap1Ready/); assert.match(t.say(t.role('others')), /pebble 4 26B, pebble 4 E4B.*Not loaded/);
+    assert.doesNotMatch(t.text(), /Half|steer.vector/, 'half a model and a steering file are no models to choose');
+    for (const r of ['notices', 'makesMusic', 'video', 'screen']) assert.match(t.say(t.role(r)), /Find one$/, `${r}: the server knows of none`);
+    assert.match(t.say(t.role('private')), /never sends your Diary.*Fixed rules, no model.*Always on/);
+    await t.click(t.role('makesMusic').querySelector('button')); assert.equal(t.w.location.hash, '#/settings/engine#get');
+  });
+});
+
+test('a server without the list of helpers: said so, never "nothing here" and never a card for Novie', async () => {
+  await page({}, async (t) => {
+    await t.home(); assert.match(t.say(t.row('hears')), /This server can.t say yet$/); await t.click(t.row('hears')); await t.click(t.row('sees'));
+    assert.equal(t.qa('.mh-find').length, 0); assert.doesNotMatch(t.text(), /Nothing here yet/); assert.ok(!t.q('[data-home-act=novie]'));
+  });
+  await page({ helpers: { helpers: 'broken' } }, async (t) => { await t.home(); assert.match(t.say(t.row('hears')), /can.t say yet$/); });
+});
+
+test('what is wrong is said first; what isn\'t known isn\'t made up', async () => {
+  await page({ services: SERVICES.map((s) => (s.id === 'ocr' ? { ...s, state: 'missing' } : s)), devices: null, drive: null }, async (t) => {
+    await t.home(); assert.match(t.say(t.q('.mh-hero')), /^Something is missing: Reads scans\.This server doesn.t say how much room is left\.$/); assert.equal(t.q('.mh-hero').dataset.ok, undefined); assert.match(t.say(t.row('sees')), /Not there$/);
+  });
+  await page({ installed: INSTALLED.map((x) => ({ ...x, loaded: false, status: 'unloaded' })) }, async (t) => { await t.home(); assert.match(t.say(t.q('.mh-hero')), /^No model is loaded right now/); assert.match(t.say(t.row('talks')), /Not loaded$/); });
+  await page({ devices: { ...DEVICES, machines: [{ ...DEVICES.machines[0], devices: [card('a', null), card('b', 13 * GIB)] }] } }, async (t) => {
+    await t.home(); assert.doesNotMatch(t.say(t.q('.mh-hero')), /graphics/); await t.click(t.q('[data-home-act=room]')); const lines = t.qa('.mh-bar').map(t.say);
+    assert.deepEqual(lines, ['Graphics card 1This server can’t say yet', 'Graphics card 213 of 16 GB used', 'Drive523 of 916 GB used', 'Speed of the last answerNothing measured yet']);
+  });
+});
+
+test('a check that shares another service is called by its model; one that is off has none', async () => {
+  await page({ services: SERVICES.map((s) => (s.id === 'sensitivity' ? { ...s, model: null, shared: true } : s.id === 'reranker' ? { ...s, model: null, state: 'off' } : s)) }, async (t) => {
+    await t.home(); await t.click(t.row('checks')); assert.match(t.say(t.role('sensitive')), /tinyReady$/); await t.click(t.row('finds')); assert.match(t.say(t.role('best')), /Off$/); await t.click(t.row('sees')); assert.match(t.say(t.role('scans')), /Built inReady$/);
+  });
+});
+
+test('the four actions lead to where it is done; Novie\'s only with what is hers', async () => {
+  await page({ helpers: HELPERS }, async (t) => {
+    await t.home(); assert.deepEqual(t.qa('[data-home-act]').map((b) => b.dataset.homeAct), ['add', 'room', 'free', 'novie']);
+    await t.click(t.q('[data-home-act=novie]')); assert.deepEqual(t.qa('[data-home-novie] li').map(t.say), ['SpeakerprocessorStarts when needed', 'PainterStarts when needed']);
+    await t.click(t.q('[data-home-act=room]')); assert.ok(!t.q('[data-home-novie]')); assert.match(t.say(t.q('.mh-when')), /^Read at .*Read again$/);
+    const n = t.requests.filter((r) => r.url === '/api/engine/devices').length; await t.click(t.q('[data-home-again]')); await t.waitFor(() => t.requests.filter((r) => r.url === '/api/engine/devices').length === n + 1);
+    await t.click(t.q('[data-home-act=free]')); assert.equal(t.w.location.hash, '#/settings/engine#models');
+  });
+  await page({}, async (t) => { await t.home(); await t.click(t.q('[data-home-act=add]')); assert.equal(t.w.location.hash, '#/settings/engine#get'); });
+  await page({}, async (t) => { await t.home(); await t.click(t.q('[data-home-all]')); assert.equal(t.w.location.hash, '#/settings/engine#all'); });
+});
+
+test('everything else stays: an address with a part, a member, and a server that can\'t say it get the whole page', async () => {
+  await page({}, async (t) => { await t.waitFor(() => t.q('[data-engine-unified]')); assert.ok(!t.q('[data-models-home]')); }, 'admin', 'all');
+  await page({}, async (t) => { await t.waitFor(() => t.q('[data-engine-unified]')); assert.ok(!t.requests.some((r) => r.url === '/api/models/helpers')); }, 'member');
+  for (const services of [404, 403, 500]) await page({ services }, async (t) => { await t.waitFor(() => t.q('[data-engine-unified]')); });
+  await page({ installed: 502 }, async (t) => { await t.waitFor(() => t.q('[data-engine-unified]')); });
+});

@@ -1,0 +1,56 @@
+// What the Models page reads: the installed models, the services, the helpers, the cards and the drive. Each part fails alone.
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { apiFetch, fetchInstalledModels } from '../../shared/api';
+import { fetchAssignments } from '../../shared/models/assignments';
+import type { InstalledModel } from '../../shared/types';
+import { fetchDevices } from './engine-devices';
+import { engineGpus, engineMachine, engineRam } from './engine-health';
+import { siliconFrame } from './engine-silicon';
+import { modelKinds, parseHelpers, type Helper, type KindGroup } from './model-kinds';
+
+export interface Share { used: number | null; total: number | null }
+export interface Room { cards: (Share & { name: string })[]; ram: Share | null; drive: { free: number | null; total: number | null } | null; speed: number | null; at: string | null }
+export interface HomeFacts { groups: KindGroup[]; loaded: string[]; helpers: Helper[] | null; room: Room; count: number }
+/** `absent`: this server doesn't say what its services use, so there is no such page. */
+export type Home = { state: 'reading' } | { state: 'absent' } | { state: 'failed' } | ({ state: 'ready' } & HomeFacts);
+
+const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+
+async function readDrive(): Promise<Room['drive']> {
+  const r = await apiFetch('/api/model-manager/overview').catch(() => null);
+  const disk = r?.ok ? ((await r.json().catch(() => null)) as { modelsDir?: { disk?: Record<string, unknown> } } | null)?.modelsDir?.disk : null;
+  return disk ? { free: num(disk.free), total: num(disk.total) } : null;
+}
+async function readRoom(): Promise<Room> {
+  const [devices, drive] = await Promise.all([fetchDevices().catch(() => null), readDrive()]);
+  const reading = devices?.available ? devices.reading : null, machine = reading ? engineMachine(reading, null) : null, ram = machine ? engineRam(machine) : null;
+  return {
+    cards: machine ? engineGpus(machine).inference.map((d) => ({ name: d.name ?? d.id, used: d.memUsedBytes ?? null, total: d.memTotalBytes ?? null })) : [],
+    ram: ram ? { used: ram.memUsedBytes ?? null, total: ram.memTotalBytes ?? null } : null,
+    drive, speed: siliconFrame(reading, true).tokensPerSecond, at: reading?.measuredAt ?? null,
+  };
+}
+async function readHelpers(): Promise<Helper[] | null> {
+  const r = await apiFetch('/api/models/helpers').catch(() => null);
+  return r?.ok ? parseHelpers(await r.json().catch(() => null)) : null;
+}
+
+export function useModelsHome(on: boolean): { home: Home; reload: () => void } {
+  const [home, setHome] = useState<Home>({ state: 'reading' });
+  const asked = useRef(0);
+  const reload = useCallback(() => {
+    const mine = ++asked.current;
+    void (async () => {
+      const services = await fetchAssignments().catch((e: Error) => (/HTTP 40[0-9]/.test(e.message) ? 'absent' as const : 'failed' as const));
+      if (mine !== asked.current) return;
+      if (services === 'absent' || (services !== 'failed' && services.available === false)) { setHome({ state: 'absent' }); return; }
+      const [installed, helpers, room] = await Promise.all([fetchInstalledModels().catch(() => null as InstalledModel[] | null), readHelpers(), readRoom()]);
+      if (mine !== asked.current) return;
+      if (services === 'failed' || !installed) { setHome((h) => (h.state === 'ready' ? h : { state: 'failed' })); return; }
+      const groups = modelKinds(installed, services.services, helpers);
+      setHome({ state: 'ready', groups, helpers, room, loaded: groups[0]!.roles[0]!.models.map((m) => m.name), count: installed.filter((m) => !m.missingFile).length + (helpers?.length ?? 0) });
+    })();
+  }, []);
+  useEffect(() => { if (on) reload(); return () => { asked.current += 1; }; }, [on, reload]);
+  return { home, reload };
+}
