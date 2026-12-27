@@ -387,3 +387,47 @@ test('CLI supports --base/--head using git diff --name-only', () => {
     cleanup(dir);
   }
 });
+
+test('camelCase auth/sign-in, oauth, webauthn, and passkey paths force fullRun while authority stays clear', () => {
+  for (const f of [
+    'web/src/v2/surfaces/CliSignInTerminal.tsx',
+    'core/server/chatgpt-oauth.cjs',
+    'rs/bins/noevia-server/src/chatgpt_oauth_routes.rs',
+    'rs/crates/passkey/tests/fixtures/simplewebauthn-v14.json',
+    'web/qa/run.cjs',
+  ]) {
+    const r = selectAffectedTests({ repoRoot: REPO_ROOT, mode: 'working', files: [f] });
+    assert.equal(r.fullRun, true, `expected fullRun for ${f}`);
+  }
+  assert.equal(selectAffectedTests({ repoRoot: REPO_ROOT, mode: 'working', files: ['web/src/v2/authority-label.ts'] }).fullRun, false);
+});
+
+test('fail-safe escalates unhandled nested/JSON/CSS/unmatched files instead of returning empty commands', () => {
+  for (const f of [
+    'core/server/feature-catalog.json',
+    'core/tests/server/oracles/example.json',
+    'core/server/dav-settings.cjs',
+  ]) {
+    const r = selectAffectedTests({ repoRoot: REPO_ROOT, mode: 'working', files: [f] });
+    assert.equal(r.core.serverFull, true, `expected serverFull for ${f}`);
+    assert.ok(r.commands.length > 0, `expected non-empty commands for ${f}`);
+  }
+  for (const f of [
+    'web/qa/cu/cu.cjs',
+    'web/tests/client/fakes/xterm.js',
+    'web/src/v2/surfaces/code.css',
+  ]) {
+    const r = selectAffectedTests({ repoRoot: REPO_ROOT, mode: 'working', files: [f] });
+    assert.ok(r.commands.length > 0, `expected non-empty commands for ${f}`);
+  }
+});
+
+test('skip.txt non-room QA helpers (v2-stub-server) are never emitted as runnable pageRooms', () => {
+  const r = selectAffectedTests({ repoRoot: REPO_ROOT, mode: 'working', files: ['web/qa/mail-stub.cjs'] });
+  assert.ok(!r.web.pageRooms.includes('v2-stub-server'), `v2-stub-server must not be in pageRooms: ${r.web.pageRooms}`);
+  assert.ok(r.web.pageRooms.includes('v2-code-tab'), 'expected base page rooms fallback');
+});
+
+test('CLI rejects missing option values with exit code 2', () => {
+  assert.throws(() => execFileSync(process.execPath, [SELECT_CLI, '--base'], { stdio: 'pipe' }), (err) => err.status === 2);
+});

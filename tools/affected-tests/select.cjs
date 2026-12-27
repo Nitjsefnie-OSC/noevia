@@ -57,6 +57,7 @@ const EXACT_FULL_RUN_FILES = new Set([
   'core/tests/hermetic-network.cjs',
   'web/qa/ports.cjs',
   'web/qa/v2-stub-server.cjs',
+  'web/qa/run.cjs',
   'web/scripts/qa-ci/run.cjs',
   'web/scripts/run-page-rooms.cjs',
   'web/qa/ci-buildhost.sh',
@@ -74,15 +75,19 @@ const FULL_RUN_PATTERNS = Object.freeze([
 ]);
 
 // Sensitive auth / sign-in / security paths always force a full run.
-// Uses boundary matching so words like "authority" do not false-trigger.
+// Uses boundary matching after splitting camelCase/PascalCase so words like
+// "authority" do not false-trigger while "CliSignInTerminal" and "oauth" do.
 const SENSITIVE_PATTERNS = Object.freeze([
-  { pattern: '**/auth*', regex: /(?:^|[-_])auth(?:n|z)?(?=$|[-_.])/i },
-  { pattern: '**/signin*', regex: /(?:^|[-_])signin/i },
-  { pattern: '**/sign-in*', regex: /(?:^|[-_])sign-in/i },
-  { pattern: '**/session*', regex: /(?:^|[-_])session/i },
-  { pattern: '**/cookie*', regex: /(?:^|[-_])cookie/i },
-  { pattern: '**/security*', regex: /(?:^|[-_])security/i },
-  { pattern: '**/csrf*', regex: /(?:^|[-_])csrf/i },
+  { pattern: '**/auth*', regex: /(?:^|[-_.])auth(?:n|z)?(?=$|[-_.])/i },
+  { pattern: '**/oauth*', regex: /(?:^|[-_.])oauth\d*(?=$|[-_.])/i },
+  { pattern: '**/webauthn*', regex: /(?:^|[-_.])webauthn(?=$|[-_.])/i },
+  { pattern: '**/passkey*', regex: /(?:^|[-_.])passkeys?(?=$|[-_.])/i },
+  { pattern: '**/signin*', regex: /(?:^|[-_.])signin/i },
+  { pattern: '**/sign-in*', regex: /(?:^|[-_.])sign-in/i },
+  { pattern: '**/session*', regex: /(?:^|[-_.])session/i },
+  { pattern: '**/cookie*', regex: /(?:^|[-_.])cookie/i },
+  { pattern: '**/security*', regex: /(?:^|[-_.])security/i },
+  { pattern: '**/csrf*', regex: /(?:^|[-_.])csrf/i },
 ]);
 
 const WEB_CORE_ENTRY_BASENAMES = new Set([
@@ -140,7 +145,7 @@ const GENERIC_TOKENS = new Set([
   'download', 'upload', 'export', 'import', 'backup', 'restore', 'setup',
 ]);
 
-const WEB_SOURCE_EXTS = ['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.json'];
+const WEB_SOURCE_EXTS = ['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.json', '.css'];
 const CORE_SOURCE_EXTS = ['.cjs', '.js', '.json'];
 
 function toPosix(p) {
@@ -231,8 +236,11 @@ function stripComments(source) {
 function matchSensitivePattern(relPath) {
   const segments = relPath.split('/');
   for (const seg of segments) {
+    const norm = seg
+      .replace(/([a-z0-9])([A-Z])/g, '$1-$2')
+      .replace(/([A-Z]+)([A-Z][a-z])/g, '$1-$2');
     for (const entry of SENSITIVE_PATTERNS) {
-      if (entry.regex.test(seg)) {
+      if (entry.regex.test(norm)) {
         return entry.pattern;
       }
     }
@@ -477,6 +485,19 @@ function isWebCoreEntry(relPath) {
   return WEB_CORE_ENTRY_PREFIXES.some((p) => stem.startsWith(p));
 }
 
+function readQaSkippedSet(repoRoot) {
+  const skipFile = path.join(repoRoot, 'web', 'scripts', 'qa-ci', 'skip.txt');
+  const skipped = new Set(['v2-stub-server']);
+  const text = readTextSafe(skipFile);
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line || line.startsWith('#')) continue;
+    const m = /^(\S+)\s+/.exec(line);
+    if (m) skipped.add(m[1].replace(/\.cjs$/, ''));
+  }
+  return skipped;
+}
+
 function analyzeWeb(repoRoot, webChangedFiles) {
   const result = {
     typecheck: false,
@@ -492,6 +513,7 @@ function analyzeWeb(repoRoot, webChangedFiles) {
   const srcRoot = path.join(webRoot, 'src');
   const clientTestDir = path.join(webRoot, 'tests', 'client');
   const qaDir = path.join(webRoot, 'qa');
+  const skippedQaRooms = readQaSkippedSet(repoRoot);
 
   const directTests = new Set();
   const changedHelpers = new Set();
@@ -503,7 +525,7 @@ function analyzeWeb(repoRoot, webChangedFiles) {
   let needBaseRooms = false;
 
   const knownQaShared = new Set([
-    'steady.cjs', 'live-proxy.cjs', 'mail-stub.cjs',
+    'steady.cjs', 'live-proxy.cjs', 'mail-stub.cjs', 'diary-talk-play.cjs',
     'novie-screen-stub.cjs', 'novie-tab-stub.cjs', 'project-was.cjs',
   ]);
 
@@ -537,17 +559,34 @@ function analyzeWeb(repoRoot, webChangedFiles) {
       });
     } else if (/^web\/qa\/[^/]+\.cjs$/.test(rel)) {
       const base = path.posix.basename(rel);
+      const stem = base.replace(/\.cjs$/, '');
       if (knownQaShared.has(base)) {
         changedSharedQa.add(rel);
+      } else if (skippedQaRooms.has(stem)) {
+        needBaseRooms = true;
+        result.escalationReasons.push({
+          code: 'web_qa_skipped_helper',
+          detail: `Non-room QA helper/library changed: ${rel}`,
+          file: rel,
+        });
       } else {
-        changedPageRooms.add(base.replace(/\.cjs$/, ''));
+        changedPageRooms.add(stem);
       }
+    } else {
+      // Fail-safe: nested or non-.cjs web/tests/client/* or web/qa/* files escalate cleanly.
+      needClientFull = true;
+      needBaseRooms = true;
+      result.escalationReasons.push({
+        code: 'web_unmapped_file',
+        detail: `Unhandled web test/QA file changed; escalating to full web suite: ${rel}`,
+        file: rel,
+      });
     }
   }
 
   // Only scan the web graph if we have source files, helper files, or shared QA files to trace.
   if (!needClientFull && (changedSrcFiles.size > 0 || changedHelpers.size > 0)) {
-    const srcAbsFiles = walkFiles(srcRoot, (f) => /\.(?:ts|tsx|js|jsx|mjs|cjs|json)$/.test(f));
+    const srcAbsFiles = walkFiles(srcRoot, (f) => /\.(?:ts|tsx|js|jsx|mjs|cjs|json|css)$/.test(f));
     const srcRelSet = new Set(srcAbsFiles.map((f) => toPosix(path.relative(repoRoot, f))));
     const reverseSrc = new Map(); // targetRel -> Set<importerRel>
     for (const r of srcRelSet) reverseSrc.set(r, new Set());
@@ -723,6 +762,7 @@ function analyzeWeb(repoRoot, webChangedFiles) {
       const qaFiles = walkFiles(qaDir, (f) => /^v2-.+\.cjs$/.test(path.basename(f)));
       for (const abs of qaFiles) {
         const base = path.basename(abs, '.cjs');
+        if (skippedQaRooms.has(base)) continue;
         const content = readTextSafe(abs);
         const target = `${base}\n${content}`;
         for (const rx of qaTokenRes) {
@@ -734,7 +774,7 @@ function analyzeWeb(repoRoot, webChangedFiles) {
       }
     }
 
-    // Escalate if a changed helper matched nothing at all (fail-safe)
+    // Escalate if a changed helper or production source file matched nothing at all (fail-safe)
     if (changedHelpers.size > 0 && directTests.size === 0) {
       needClientFull = true;
       result.escalationReasons.push({
@@ -742,9 +782,17 @@ function analyzeWeb(repoRoot, webChangedFiles) {
         detail: `Changed web test helper had no traced test importers: ${Array.from(changedHelpers).join(', ')}`,
       });
     }
+    if (changedSrcFiles.size > 0 && directTests.size === 0 && changedPageRooms.size === 0) {
+      needClientFull = true;
+      needBaseRooms = true;
+      result.escalationReasons.push({
+        code: 'web_source_unmatched',
+        detail: `Changed web source had no traced tests/rooms; escalating to full web suite: ${Array.from(changedSrcFiles).join(', ')}`,
+      });
+    }
   }
 
-  // Shared QA harness files trace to v2-*.cjs referencing them (or base 4 rooms if none)
+  // Shared QA harness files trace to runnable v2-*.cjs referencing them (or base 4 rooms if referenced by stub/none)
   if (changedSharedQa.size > 0) {
     const qaFiles = walkFiles(qaDir, (f) => /^v2-.+\.cjs$/.test(path.basename(f)));
     let hits = 0;
@@ -752,9 +800,14 @@ function analyzeWeb(repoRoot, webChangedFiles) {
       const sharedBase = path.posix.basename(sharedRel, '.cjs');
       const rx = new RegExp(`\\b${escapeRegExp(sharedBase)}(?:\\.cjs)?\\b`);
       for (const abs of qaFiles) {
+        const room = path.basename(abs, '.cjs');
         if (rx.test(readTextSafe(abs))) {
-          changedPageRooms.add(path.basename(abs, '.cjs'));
-          hits++;
+          if (skippedQaRooms.has(room)) {
+            needBaseRooms = true;
+          } else {
+            changedPageRooms.add(room);
+            hits++;
+          }
         }
       }
     }
@@ -839,6 +892,14 @@ function analyzeCore(repoRoot, coreChangedFiles) {
           file: rel,
         });
       }
+    } else {
+      // Fail-safe: non-.cjs data/JSON/oracle files under core/server or core/tests/server escalate to full core:server.
+      needServerFull = true;
+      result.escalationReasons.push({
+        code: 'core_unmapped_file',
+        detail: `Unhandled core file changed; escalating to full core:server: ${rel}`,
+        file: rel,
+      });
     }
   }
 
@@ -852,7 +913,7 @@ function analyzeCore(repoRoot, coreChangedFiles) {
 
     for (const abs of allAbs) {
       const impRel = toPosix(path.relative(repoRoot, abs));
-      const content = readTextSafe(abs);
+      const content = stripComments(readTextSafe(abs));
       for (const spec of extractRequires(content)) {
         if (!spec.startsWith('./') && !spec.startsWith('../')) continue;
         const cand = toPosix(path.relative(repoRoot, path.resolve(path.dirname(abs), spec)));
@@ -894,6 +955,14 @@ function analyzeCore(repoRoot, coreChangedFiles) {
     }
   }
 
+  if (!needServerFull && changedSources.size > 0 && selectedTests.size === 0) {
+    needServerFull = true;
+    result.escalationReasons.push({
+      code: 'core_source_unmatched',
+      detail: `Changed core source had no traced tests; escalating to full core:server: ${Array.from(changedSources).join(', ')}`,
+    });
+  }
+
   if (selectedTests.size > SERVER_TEST_ESCALATION_THRESHOLD) {
     needServerFull = true;
     result.escalationReasons.push({
@@ -919,7 +988,7 @@ function buildCommands(selection) {
   if (selection.fullRun) {
     cmds.push('cd web && npm run typecheck');
     cmds.push('cd web && npm run test:client');
-    cmds.push('cd web && npm run build && node scripts/qa-ci/run.cjs');
+    cmds.push(`cd web && npm run build && node scripts/run-page-rooms.cjs -- ${BASE_PAGE_ROOMS.join(' ')}`);
     cmds.push('cd core && node --require ./tests/hermetic-network.cjs --test --test-concurrency=1 --test-timeout=120000 server/*.test.cjs server/routes/*.test.cjs server/decision/*.test.cjs tests/server/*.test.cjs');
     cmds.push('cd rs && cargo nextest run --workspace --locked');
     for (const svc of selection.services) {
@@ -938,7 +1007,7 @@ function buildCommands(selection) {
     cmds.push(`cd web && node --require ./tests/hermetic-network.cjs --test --test-timeout=120000 ${rel.join(' ')}`);
   }
   if (selection.web.pageRooms.length > 0) {
-    cmds.push(`cd web && npm run build && QA_SCRIPTS="${selection.web.pageRooms.join(' ')}" node scripts/qa-ci/run.cjs`);
+    cmds.push(`cd web && npm run build && node scripts/run-page-rooms.cjs -- ${selection.web.pageRooms.join(' ')}`);
   }
 
   if (selection.core.serverFull) {
@@ -1189,22 +1258,30 @@ function parseArgs(argv) {
     help: false,
   };
 
-  for (let i = 0; i < argv.length; i++) {
+  let i = 0;
+  const needVal = (flag) => {
+    const val = argv[++i];
+    if (val === undefined || val.startsWith('-')) {
+      throw new Error(`Missing value for ${flag}`);
+    }
+    return val;
+  };
+  for (; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === '--help' || arg === '-h') {
       opts.help = true;
     } else if (arg === '--json') {
       opts.json = true;
     } else if (arg === '--base') {
-      opts.base = argv[++i];
+      opts.base = needVal('--base');
     } else if (arg === '--head') {
-      opts.head = argv[++i];
+      opts.head = needVal('--head');
     } else if (arg === '--mode') {
-      opts.mode = argv[++i];
+      opts.mode = needVal('--mode');
     } else if (arg === '--repo') {
-      opts.repoRoot = path.resolve(argv[++i]);
+      opts.repoRoot = path.resolve(needVal('--repo'));
     } else if (arg === '--files') {
-      const raw = argv[++i] || '';
+      const raw = needVal('--files');
       const parts = raw.split(',').map((s) => s.trim()).filter(Boolean);
       opts.files = (opts.files || []).concat(parts);
     } else {
