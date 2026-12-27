@@ -26,7 +26,7 @@ const WRITES: Readonly<Record<Key, RegExp>> = {
   signIn: /^\/api\/cli-providers(\/|$)/,
   style: /^\/api\/account\/instructions$/,
   agent: /^\/api\/agent/,
-  routing: /^\/api\/routing-mode$/,
+  routing: /^\/api\/routing-mode(\/|$)/,
   devices: /^\/api\/auth\/(devices|sessions|logout)/,
 };
 

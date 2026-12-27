@@ -291,8 +291,11 @@ async function runMain(browser) {
       await p.locator('[data-routing-allowed-mode="cloud"] input').click();
       await p.locator('[data-routing-allowed-save]').click();
       await p.locator('[data-routing-fallback]').waitFor({ state: 'visible', timeout: 5000 });
+      await p.waitForTimeout(300);
       const localRadioChecked = await p.locator('[role="radiogroup"] [role="radio"]').first().getAttribute('aria-checked');
       check(localRadioChecked === 'true', `15: disallowing current mode falls back visibly to Local (aria-checked=${localRadioChecked})`);
+      const dialogText = await p.locator('[role="dialog"]').first().textContent();
+      check(/Auto:\s*Local/i.test(dialogText) && !/Auto:\s*Cloud/i.test(dialogText), `15: Settings sidebar updates to Auto: Local after Cloud disallowed`);
       await shot(p, 'a83c-privacy-allowed-dark-1280.png');
 
       // Re-allow cloud -> asks confirmation explaining it changes where words are sent

@@ -527,15 +527,15 @@ test('Attacks 6, 7 & 10 (12 Decision service): machine address non-editable; sav
 
     // Attack 10: URL with credentials blocked client-side (zero network, zero echo)
     const secretUrl = 'http://alice:super-secret-pw@decision-alt.example:8040';
-    await d.setVal(d.q('[data-decision-url]'), secretUrl);
+    await d.type(d.q('[data-decision-url]'), secretUrl);
     await d.click(d.q('[data-decision-test]'));
     await d.settle(60);
     assert.equal(calls.length, 0, 'URL with credentials must NEVER be sent to server');
     assert.ok(!d.q('[data-decision-feedback]').textContent.includes('super-secret-pw'), 'secret never echoed');
 
     // Valid test mentions /health only & no inference
-    await d.setVal(d.q('[data-decision-url]'), 'http://decision-alt.example:8040');
-    await d.setVal(d.q('[data-decision-timeout]'), '850');
+    await d.type(d.q('[data-decision-url]'), 'http://decision-alt.example:8040');
+    await d.type(d.q('[data-decision-timeout]'), '850');
     await setSelect(d, d.q('[data-decision-model]'), 'Synthetic-Decision-Standard');
     await d.click(d.q('[data-decision-test]'));
     await d.settle(100);
@@ -549,7 +549,7 @@ test('Attacks 6, 7 & 10 (12 Decision service): machine address non-editable; sav
 
     // Attack 6a: Concurrent machine override during PUT -> server returns machine URL instead of typed URL -> MUST NOT say "saved"!
     serverOverrideUrl = 'http://decision-machine.example:8040';
-    await d.setVal(d.q('[data-decision-url]'), 'http://decision-other.example:8040');
+    await d.type(d.q('[data-decision-url]'), 'http://decision-other.example:8040');
     await d.click(d.q('[data-decision-save]'));
     await d.settle(120);
     assert.equal(d.q('[data-decision-url]').value, 'http://decision-machine.example:8040');
