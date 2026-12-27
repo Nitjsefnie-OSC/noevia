@@ -234,6 +234,7 @@ export function useSteerQueue({
   streaming,
   loading = false,
   canAutoDrain,
+  holdAutoDrain = false,
   turnKey = '',
   onSendPrompt,
   onStopForSteer,
@@ -245,6 +246,8 @@ export function useSteerQueue({
   streaming: boolean;
   loading?: boolean;
   canAutoDrain: boolean;
+  /** True when auto-drain waits only for an unanswered question card (nothing broke), so the queue is held without pausing. */
+  holdAutoDrain?: boolean;
   turnKey?: string;
   onSendPrompt: (text: string) => boolean;
   onStopForSteer: () => Promise<SteerStop>;
@@ -271,6 +274,7 @@ export function useSteerQueue({
     hermesSessionId,
     streaming,
     canAutoDrain,
+    holdAutoDrain,
     turnKey,
     onSendPrompt,
     onStopForSteer,
@@ -282,6 +286,7 @@ export function useSteerQueue({
     hermesSessionId,
     streaming,
     canAutoDrain,
+    holdAutoDrain,
     turnKey,
     onSendPrompt,
     onStopForSteer,
@@ -325,7 +330,7 @@ export function useSteerQueue({
   // Track streaming edges per scope: a new reply starting arms post-reply auto-drain. It never un-pauses: after Stop, only
   // Send next or Send now start the queue again, so a normal Send does not set paused messages going.
   useEffect(() => {
-    if (!active || !scopeKey) return;
+    if (!active || !scopeKey || loading) return;
     const prev = prevStreamingByScope.get(scopeKey) === true;
     prevStreamingByScope.set(scopeKey, streaming);
     if (streaming && !prev) {
@@ -337,7 +342,7 @@ export function useSteerQueue({
       }));
     } else if (!streaming && prev) {
       patchRecord(scopeKey, (cur) => {
-        const shouldPause = !latestRef.current.canAutoDrain && cur.items.length > 0 && !cur.paused;
+        const shouldPause = !latestRef.current.canAutoDrain && !latestRef.current.holdAutoDrain && cur.items.length > 0 && !cur.paused;
         const nextStatus = noteAfter(cur);
         if (!shouldPause && nextStatus === cur.status) return cur;
         return {
@@ -349,7 +354,7 @@ export function useSteerQueue({
     } else if (streaming && !getRecord(scopeKey).armedForDrain) {
       patchRecord(scopeKey, (cur) => ({ ...cur, armedForDrain: true }));
     }
-  }, [active, scopeKey, streaming]);
+  }, [active, loading, scopeKey, streaming]);
 
   const pauseDrain = useCallback(() => {
     if (!active || !scopeKey) return;
