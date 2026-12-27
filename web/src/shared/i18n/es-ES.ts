@@ -5,6 +5,7 @@ export const ES_ES: Catalogue = {
 
   // --- account/projects/diary i18n (issue #285) ---
   'account.changedElsewhere': "La cuenta cambió en otra pestaña. Recargando.",
+  'api.reloadForCsrf': "Recarga la página para continuar.",
   'account.signingInElsewhere': "Se está iniciando sesión en otra pestaña. Vuelve a intentarlo en un momento.",
   'projects.modeCodeTask': "Tarea",
   'projects.view.saved': "Guardado",

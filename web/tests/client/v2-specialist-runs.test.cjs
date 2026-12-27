@@ -120,7 +120,7 @@ test('happy path: POST /runs then SSE stream renders thinking, text, and finishe
     return w.handler(rel, method, body);
   };
   await withDom(server, { hash: '#/assistants/cw1', handler }, async (d) => {
-    d.w.document.cookie = 'cowork_csrf=test-csrf-123';
+    d.w.document.cookie = 'cowork_csrf=test-csrf-123-xxxxxxxxxxxxxxxxxxxxxxxxxxxxx';
     const origFetch = global.fetch;
     global.fetch = (input, init = {}) => {
       capturedHeaders.push({ url: String(input), method: init.method || 'GET', headers: Object.fromEntries(new Headers(init.headers).entries()) });
@@ -134,7 +134,7 @@ test('happy path: POST /runs then SSE stream renders thinking, text, and finishe
       assert.match(d.text(), /Thought for/);
       assert.equal(d.q('[data-testid="specialist-run-error"]'), null);
       const post = capturedHeaders.find((r) => r.url.endsWith('/api/specialists/cw1/runs') && r.method === 'POST');
-      assert.equal(post.headers['x-csrf-token'], 'test-csrf-123');
+      assert.equal(post.headers['x-csrf-token'], 'test-csrf-123-xxxxxxxxxxxxxxxxxxxxxxxxxxxxx');
     } finally {
       global.fetch = origFetch;
     }
@@ -206,7 +206,7 @@ test('INTERRUPT approval_pending: approve posts exact body, disables while in-fl
   };
 
   await withDom(server, { hash: '#/assistants/cw1', handler }, async (d) => {
-    d.w.document.cookie = 'cowork_csrf=csrf-int-1';
+    d.w.document.cookie = 'cowork_csrf=csrf-int-1-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx';
     const origFetch = global.fetch;
     global.fetch = (input, init = {}) => {
       capturedHeaders.push({ url: String(input), method: init.method || 'GET', headers: Object.fromEntries(new Headers(init.headers).entries()) });
@@ -233,7 +233,7 @@ test('INTERRUPT approval_pending: approve posts exact body, disables while in-fl
         approved: true,
       }]);
       const intReq = capturedHeaders.find((r) => r.url.endsWith('/api/specialists/cw1/runs/run-3/interrupt') && r.method === 'POST');
-      assert.equal(intReq.headers['x-csrf-token'], 'csrf-int-1');
+      assert.equal(intReq.headers['x-csrf-token'], 'csrf-int-1-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx');
 
       resolvePost();
       const decision = await d.waitFor(() => d.q('[data-testid="specialist-run-interrupt-decision"]'), { what: 'approved decision text' });

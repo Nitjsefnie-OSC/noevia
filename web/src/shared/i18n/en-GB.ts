@@ -8,6 +8,7 @@ export const EN_GB = {
 
   // --- account/projects/diary i18n (issue #285) ---
   'account.changedElsewhere': 'The account changed in another tab. Reloading.',
+  'api.reloadForCsrf': 'Please reload the page to continue.',
   'account.signingInElsewhere': 'Signing in on another tab. Try again in a moment.',
   'projects.modeCodeTask': "Task",
   'projects.view.saved': 'Saved',

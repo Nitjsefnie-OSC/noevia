@@ -9,6 +9,7 @@ Decision sequence per exchange:
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Optional
@@ -17,7 +18,7 @@ from . import deadline as _deadline
 from . import corpus_write_native as native_write
 from .corpus_store import CorpusStore
 from .deadline import ExchangeBudget
-from .llm import LLMClient
+from .llm import LLMClient, strip_reasoning, without_thoughts
 
 log = logging.getLogger(__name__)
 
@@ -34,6 +35,20 @@ class LogOutcome:
     reason: str
 
 
+# talk_summary: words a model gives instead of a note ("skip", "None.", "[LOG: skip] ok"); never a note, however short the
+# answer is.
+MARKER_RE = re.compile(r"\[\s*log\b", re.I)
+NO_NOTE_RE = re.compile(r"^\W*(?:(?:log|skip(?:ped)?|ok(?:ay)?|none|null|nil|nothing|n/?a|no|yes|done|empty|undefined|"
+                        r"no (?:note|summary|text|output)|not applicable|nichts|keine?r?|ja|nein)\W*)+$", re.I)
+# talk_summary: a note speaks about the person. "I" and "you" outside of quoted words mean that the answer was only said again.
+_QUOTED_RE = re.compile(r'"[^"]*"|\u201c[^\u201d]*\u201d')
+_SPOKEN_TO_RE = re.compile(r"\bI(?:['\u2019]m|['\u2019]d|['\u2019]ll|['\u2019]ve)?\b|\b(?:[Yy]ou(?:rs?|rself)?|[Mm]y)\b")
+# talk_summary: up to this many characters an answer is so short that a note may be the same words.
+SHORT_ANSWER = 300
+NOTE_HINT = ("\n\nYour last text could not be used: it was empty, longer than the answer, the answer word for word, or it spoke to him (\"you\", \"I\") instead of about him. Say the thought of the "
+             "answer about him, shorter than the answer and so that it can be understood without it. Output only the text.")
+
+
 class LoggingPipeline:
     def __init__(self, store: CorpusStore, llm_main: LLMClient, llm_aux: LLMClient, templates: dict):
         self.store = store
@@ -43,14 +58,14 @@ class LoggingPipeline:
 
     # ---------------- LLM template calls (aux server) ----------------
 
-    def _aux_call(self, template_key: str, system_prompt: str, budget: Optional[ExchangeBudget] = None, **fields) -> str:
-        prompt = self.templates[template_key].format(**fields)
+    def _aux_call(self, template_key: str, system_prompt: str, budget: Optional[ExchangeBudget] = None, hint: str = "", client: Optional[LLMClient] = None, **fields) -> str:
+        prompt = self.templates[template_key].format(**fields) + hint
 
         def call(gate, alive):
             # #1505: nothing of an aux call reaches the user (no gate is passed on). #172: with the deadline's
             # `alive` the call is streamed internally and its connection is closed when the deadline gives it
             # up, so the model server stops generating instead of holding its slot until max_tokens.
-            return self.llm_aux.chat(
+            return (client or self.llm_aux).chat(
                 messages=[
                     {"role": "system", "content": system_prompt},
                     {"role": "user", "content": prompt},
@@ -104,6 +119,42 @@ class LoggingPipeline:
         except Exception as exc:  # noqa: BLE001 — summary failure must not drop the exchange
             log.error("summarizer failed (%s); logging verbatim assistant reply", exc)
             return assistant_message.strip()
+
+    def talk_summary(self, user_message: str, assistant_message: str, budget: Optional[ExchangeBudget] = None,
+                     waited_for: bool = False) -> str:
+        """The short note under the person's words. Unlike `summarize` it never falls back to the whole answer: a call
+        that fails, a cut note or an empty one is an error, and the caller says so. A note that is none is asked for
+        once more, with a hint. The whole answer is kept with the exchange and nowhere else, so its text said again
+        is no note either, except for an answer of one or two sentences (SHORT_ANSWER) at the second try: there
+        is little left to shorten, and such an entry would never get one."""
+        budget, repeated, spoken, spoke = budget or ExchangeBudget(), False, None, False
+        for hint in ("", NOTE_HINT):
+            out = self._aux_call("talk_summary", THINKING_MODEL_HINT, budget=budget, hint=hint,
+                                 client=getattr(self, "llm_note", None) if waited_for else None,
+                                 user_message=user_message, assistant_message=assistant_message)
+            if getattr(out, "truncated", False):
+                raise RuntimeError("the note reached its length cap")
+            note, _ = LLMClient.strip_log_marker(without_thoughts(strip_reasoning(out)))
+            if note.startswith('"') and note.endswith('"') and len(note) >= 2:
+                note = note[1:-1].strip()
+            # What the model says decides nothing but this text, so a word like "skip" or something longer than what
+            # it is a note of is no note.
+            if MARKER_RE.search(note) or NO_NOTE_RE.match(note[:80]) or not note or (len(note) < 12 and len(assistant_message) > 60) or len(note) > max(1200, len(assistant_message)):
+                continue
+            said, whole = (" ".join(x.split()).casefold() for x in (note, assistant_message))
+            repeated = said == whole or (len(whole) >= 60 and whole in said)
+            to_him = bool(_SPOKEN_TO_RE.search(_QUOTED_RE.sub("", note)))
+            longer = len(note.split()) > max(12, len(assistant_message.split()))
+            if not hint and not repeated and (to_him or longer):
+                spoken, spoke = note, to_him  # asked for once more; this alone never leaves an entry without a note
+                continue
+            if spoken and not spoke and longer and len(spoken) <= len(note):
+                return spoken
+            if not repeated or (hint and len(assistant_message.strip()) <= SHORT_ANSWER):
+                return note
+        if spoken:
+            return spoken
+        raise RuntimeError("the note is the answer itself" if repeated else "the note is not usable")
 
     def maintain_index(self, user_message: str, assistant_summary: str, today: str, budget: Optional[ExchangeBudget] = None) -> bool:
         """Gate then edit INDEX.md standing sections. Returns True if INDEX.md changed."""

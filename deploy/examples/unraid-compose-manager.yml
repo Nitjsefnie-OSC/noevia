@@ -274,6 +274,9 @@ services:
       NOEVIA_DIARY_TAINT_MIN_CLEAR_HOURS: ${NOEVIA_DIARY_TAINT_MIN_CLEAR_HOURS:-}
       NOEVIA_DIARY_PERSISTENT_GRANT: ${NOEVIA_DIARY_PERSISTENT_GRANT:-}
       NOEVIA_DIARY_BACKGROUND_JOBS: ${NOEVIA_DIARY_BACKGROUND_JOBS:-}
+      NOEVIA_DIARY_TALK: ${NOEVIA_DIARY_TALK:-}
+      # Host-locked session/CSRF cookie transition switch (default on; 0 disables legacy names and clears them).
+      NOEVIA_OLD_COOKIE_NAMES: ${NOEVIA_OLD_COOKIE_NAMES:-}
       # Owner-account loop (default-off; requires Rust web-supervisor and a dedicated named volume
       # outside UI_DATA_DIR and excluded from offsite backups, writable by the web UID in every profile):
       # NOEVIA_OWNER_LOOP: "1"

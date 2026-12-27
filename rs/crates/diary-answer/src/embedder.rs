@@ -16,7 +16,7 @@ use diary_retrieval::index::{Embedder, Kind};
 use diary_retrieval::migration::Embed;
 use diary_retrieval::Target;
 
-use crate::model::{Client, Config, EmbedError};
+use crate::model::{clean_gate_class, Client, Config, EmbedError};
 
 /// Where the active target comes from: the shared configuration, or a value the caller read from
 /// the configuration Python holds in memory (its refusals and runtime changes included).
@@ -29,7 +29,8 @@ pub struct HttpEmbedder {
     /// `llm.base_url`, `llm.api_key`, `llm.timeout_s`, `llm.max_retries`.
     engine: Config,
     active: Active,
-    clients: Mutex<HashMap<String, Arc<Client>>>,
+    /// By address and gate class.
+    clients: Mutex<HashMap<(String, String), Arc<Client>>>,
     handle: tokio::runtime::Handle,
 }
 
@@ -63,8 +64,23 @@ impl HttpEmbedder {
         }
     }
 
-    fn client(&self, target: &Target) -> Result<Arc<Client>, String> {
-        let key = target.base_url.clone().unwrap_or_default();
+    /// In a person's lane only a search is waited for; the index's own vectors go in the background.
+    fn gate_class(&self, target: &Target, kind: &str) -> String {
+        if target.base_url.is_some()
+            || (kind != "query" && clean_gate_class(&self.engine.gate_class) == "user")
+        {
+            "background".into()
+        } else {
+            self.engine.gate_class.clone()
+        }
+    }
+
+    fn client(&self, target: &Target, kind: &str) -> Result<Arc<Client>, String> {
+        let gate_class = self.gate_class(target, kind);
+        let key = (
+            target.base_url.clone().unwrap_or_default(),
+            gate_class.clone(),
+        );
         let mut clients = locked(&self.clients);
         if let Some(c) = clients.get(&key) {
             return Ok(c.clone());
@@ -83,12 +99,8 @@ impl HttpEmbedder {
                 } else {
                     None
                 },
-                gate_class: if target.base_url.is_none() {
-                    self.engine.gate_class.clone()
-                } else {
-                    "background".into()
-                },
-                embed_base_url: key.clone(),
+                gate_class,
+                embed_base_url: key.0.clone(),
                 timeout_s: self.engine.timeout_s,
                 max_retries: self.engine.max_retries,
                 retry_backoff_s: self.engine.retry_backoff_s,
@@ -109,7 +121,7 @@ impl HttpEmbedder {
     ) -> Result<Vec<Vec<f64>>, String> {
         // Fail closed on an unknown profile before any call.
         frame::<String>(&target.profile, &[], Kinds::One(kind), None).map_err(|e| e.to_string())?;
-        let client = self.client(target)?;
+        let client = self.client(target, kind)?;
         let mut send = |texts: &[String],
                         kinds: &[String],
                         titles: &[Option<String>]|

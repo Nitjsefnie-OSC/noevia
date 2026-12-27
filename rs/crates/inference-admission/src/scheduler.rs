@@ -1313,7 +1313,7 @@ impl Scheduler {
         // An exempt request queues too; the next poll grants it if it has a slot.
         let held_for_owner =
             !by_hold && meta.class != Priority::User && self.owner_hold_active(now);
-        if !yields && !held_for_owner && self.may_admit_now(now, model, meta.class) {
+        if !yields && !held_for_owner && self.may_admit_now(now, model, meta.class, by_hold) {
             self.holder = Some(model.to_owned());
             return match kind {
                 WaitKind::Request => {
@@ -1449,7 +1449,7 @@ impl Scheduler {
         if self.user_waiting() > 0
             || self.owner_hold_active(now)
             || !self.queue.is_empty()
-            || !self.may_admit_now(now, &id, meta.class)
+            || !self.may_admit_now(now, &id, meta.class, false)
         {
             return self.refuse(Refusal::EngineBusy);
         }
@@ -1681,11 +1681,12 @@ impl Scheduler {
         })
     }
 
-    fn may_admit_now(&self, now: u64, model: &str, class: Priority) -> bool {
+    /// `by_hold`: work of the holder of the maintenance hold, which the owner hold does not stop.
+    fn may_admit_now(&self, now: u64, model: &str, class: Priority, by_hold: bool) -> bool {
         if self.switching() {
             return false;
         }
-        let owner_hold = self.owner_hold_active(now);
+        let owner_hold = !by_hold && self.owner_hold_active(now);
         if owner_hold && class != Priority::User {
             return false;
         }
