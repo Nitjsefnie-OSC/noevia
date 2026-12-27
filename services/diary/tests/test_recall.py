@@ -91,3 +91,8 @@ def test_an_index_that_cannot_be_read_never_costs_the_answer(diary, model, monke
     model.answer = "Good night."
     xid, _ = diary.words("I called Nora about the boat today")
     assert any(e["type"] == "diary" for e in diary.answer("I called Nora about the boat today", xid))
+
+
+def test_a_day_told_without_its_date_is_told_too():
+    told = "Two weeks ago you were so nervous that you hung up on Nora twice. Not today."
+    assert days("the boat with Nora is all I think about", answers=[told, "Good.", "Sleep well."]) == [14]

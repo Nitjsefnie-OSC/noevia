@@ -95,6 +95,9 @@ class Model:
                 try:
                     for piece in re.findall(r".{1,12}", thought, re.S):
                         self.wfile.write(("data: " + json.dumps({"choices": [{"delta": {outer.field: piece}}]}) + "\n\n").encode())
+                        if getattr(outer, "think_pause", 0):
+                            self.wfile.flush()
+                            time.sleep(outer.think_pause)
                     for piece in re.findall(r".{1,%d}" % outer.size, text, re.S):
                         self.wfile.write(("data: " + json.dumps({"choices": [{"delta": {"content": piece}}]}) + "\n\n").encode())
                         self.wfile.flush()
