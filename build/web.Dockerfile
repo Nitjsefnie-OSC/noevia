@@ -107,7 +107,8 @@ RUN set -e; . ./release-refs; \
       echo "COWORK_VERSION=$COWORK_VERSION but the assembled tree is noevia $NOEVIA_SHA" >&2; exit 1; fi
 COPY web/package.json web/package-lock.json ./
 # Prefer IPv4 for registry lookups: hosts with a broken IPv6 route otherwise time out.
-RUN NODE_OPTIONS=--dns-result-order=ipv4first npm ci --no-fund --no-audit
+RUN --mount=type=cache,id=noevia-web-npm,target=/root/.npm,sharing=locked \
+    NODE_OPTIONS=--dns-result-order=ipv4first npm ci --no-fund --no-audit
 # Lay web/ and core/ out as the old monorepo's apps/web was, so the same test gate and build command run.
 COPY web/ ./
 COPY core/server ./server
@@ -201,7 +202,8 @@ COPY --from=build /app/dist ./dist
 # /api/ready reads dist/version.json; package.json (web's) is the fallback (#337).
 COPY web/package.json ./
 COPY core/server/package.json core/server/package-lock.json* ./server/
-RUN cd server && NODE_OPTIONS=--dns-result-order=ipv4first npm ci --no-fund --no-audit
+RUN --mount=type=cache,id=noevia-core-npm,target=/root/.npm,sharing=locked \
+    cd server && NODE_OPTIONS=--dns-result-order=ipv4first npm ci --no-fund --no-audit
 COPY --from=server-source /server ./server
 COPY --from=dav-parse /out/dav-parse.wasm ./server/wasm/dav-parse.wasm
 # core owns contracts/; server/ requires it as ../contracts.
