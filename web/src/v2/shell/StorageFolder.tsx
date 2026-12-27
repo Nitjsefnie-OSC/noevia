@@ -32,6 +32,7 @@ export function StorageFolder({ storage, onSaved, onCancel }: { storage: Storage
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState('');
   const [folderNote, setFolderNote] = useState('');
+  const [creatingFolder, setCreatingFolder] = useState(false);
   // A typed folder the storage does not have: said once, and a second Save uses it all the same (it may be made later).
   const [notThere, setNotThere] = useState('');
   const heading = useRef<HTMLParagraphElement>(null);
@@ -91,10 +92,12 @@ export function StorageFolder({ storage, onSaved, onCancel }: { storage: Storage
               {folders.map((f) => (
                 <li key={f.path}>
                   <button type="button" disabled={busy} onClick={() => open(f.path)}
-                    className="flex min-h-touch w-full min-w-0 items-center gap-2 rounded-md px-2 text-left text-sm text-fg outline-none hover:bg-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:opacity-50">
+                    className="flex min-h-touch w-full min-w-0 items-center gap-2 rounded-md px-2 py-1 text-left text-sm text-fg outline-none hover:bg-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:opacity-50">
                     <Folder aria-hidden className="size-4 shrink-0 text-fg-subtle" strokeWidth={1.75} />
-                    <span className="min-w-0 flex-1 truncate"><bdi>{f.name}</bdi></span>
-                    {f.path === current && <span className="shrink-0 text-xs text-fg-subtle">{t('account.storage.folderInUse')}</span>}
+                    <div className="min-w-0 flex-1">
+                      <span className="block truncate"><bdi>{f.name}</bdi></span>
+                      {f.path === current && <span className="block truncate text-xs text-fg-subtle">{t('account.storage.folderInUse')}</span>}
+                    </div>
                     <ChevronRight aria-hidden className="size-4 shrink-0 text-fg-subtle" strokeWidth={1.75} />
                   </button>
                 </li>
@@ -107,6 +110,7 @@ export function StorageFolder({ storage, onSaved, onCancel }: { storage: Storage
             <NewFolderControl
               parentPath={path}
               disabled={busy}
+              onOpenChange={setCreatingFolder}
               onCreated={({ name, existed }) => {
                 setProblem('');
                 setFolderNote(t(existed ? 'account.storage.newFolderExisted' : 'account.storage.newFolderCreated', { name }));
@@ -117,13 +121,15 @@ export function StorageFolder({ storage, onSaved, onCancel }: { storage: Storage
           {folderNote && <p role="status" data-new-folder-status="" className="text-xs text-fg-muted wrap-anywhere"><bdi>{folderNote}</bdi></p>}
         </>
       )}
-      <div className="flex flex-wrap gap-2">
-        {typing
-          ? <Button variant="brand" className="phone:min-h-touch" disabled={busy || tidy(typed) === current || !tidy(typed)} onClick={() => void saveTyped()}>{busy ? t('account.devices.working') : t('common.save')}</Button>
-          : moved && path && folders && <Button variant="brand" className="max-w-full shrink phone:min-h-touch" disabled={busy || path === current} onClick={() => void save(path)}><bdi className="truncate">{busy ? t('account.devices.working') : path === current ? t('account.storage.folderInUse') : t('account.storage.folderUse', { name: here })}</bdi></Button>}
-        {!typing && listProblem && <Button variant="outline" className="phone:min-h-touch" onClick={() => { heading.current?.focus(); setAttempt((n) => n + 1); }}>{t('common.tryAgain')}</Button>}
-        <Button variant="outline" className="phone:min-h-touch" disabled={busy} onClick={onCancel}>{t('common.cancel')}</Button>
-      </div>
+      {!creatingFolder && (
+        <div className="flex flex-wrap gap-2">
+          {typing
+            ? <Button variant="brand" className="phone:min-h-touch" disabled={busy || tidy(typed) === current || !tidy(typed)} onClick={() => void saveTyped()}>{busy ? t('account.devices.working') : t('common.save')}</Button>
+            : moved && path && folders && <Button variant="brand" className="max-w-full shrink phone:min-h-touch" disabled={busy || path === current} onClick={() => void save(path)}><bdi className="truncate">{busy ? t('account.devices.working') : path === current ? t('account.storage.folderInUse') : t('account.storage.folderUse', { name: here })}</bdi></Button>}
+          {!typing && listProblem && <Button variant="outline" className="phone:min-h-touch" onClick={() => { heading.current?.focus(); setAttempt((n) => n + 1); }}>{t('common.tryAgain')}</Button>}
+          <Button variant="outline" className="phone:min-h-touch" disabled={busy} onClick={onCancel}>{t('common.cancel')}</Button>
+        </div>
+      )}
       {typing && !problem && notThere && notThere === tidy(typed) && <p role="alert" className="text-xs text-warning">{t('account.storage.folderNotThere', { name: notThere })}</p>}
       {problem && <p role="alert" className="text-xs text-danger">{problem}</p>}
       {canList && <button type="button" disabled={busy} className="flex items-center self-start text-xs text-brand underline-offset-4 hover:underline phone:min-h-touch" onClick={() => { setProblem(''); setTyping(!typing); }}>{typing ? t('account.storage.folderPick') : t('account.storage.folderType')}</button>}

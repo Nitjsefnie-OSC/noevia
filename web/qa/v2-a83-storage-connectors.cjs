@@ -148,12 +148,16 @@ async function runScenario(browser, name, { viewport, isMobile = false, theme = 
     await p.locator('[data-storage-copy-file="readme.md"]').waitFor({ timeout: 10000 });
     await p.waitForTimeout(200);
 
-    // Select root readme.md + RTL + long name
+    // Select root readme.md + RTL + odd-chars + long filename
     await p.locator('[data-storage-copy-file="readme.md"]').click();
     await p.locator('[data-storage-copy-file="מחשבות_2026.md"]').click();
+    const longFile = 'synthetic_very_long_quarterly_report_archive_2026_12_27_draft_review_notes_extra_segment_final_copy.md';
+    await p.locator(`[data-storage-copy-file="${longFile}"]`).scrollIntoViewIfNeeded();
+    await p.locator(`[data-storage-copy-file="${longFile}"]`).click();
     await checkLayout('3-storage-file-picker', '[data-storage-file-picker]');
 
     // Go into Notes, select duplicate readme.md + truncated big-log.txt + broken.txt
+    await p.locator('[data-storage-copy-dir="Notes"]').scrollIntoViewIfNeeded();
     await p.locator('[data-storage-copy-dir="Notes"]').click();
     await p.locator('[data-storage-copy-file="Notes/readme.md"]').waitFor({ timeout: 10000 });
     await p.locator('[data-storage-copy-file="Notes/readme.md"]').click();
@@ -161,12 +165,13 @@ async function runScenario(browser, name, { viewport, isMobile = false, theme = 
     await p.locator('[data-storage-copy-file="Notes/broken.txt"]').click();
     await p.locator('[data-storage-copy-submit]').click();
     await p.locator('[data-storage-copy-result]').waitFor({ timeout: 15000 });
+    await p.locator('[data-storage-copy-result]').scrollIntoViewIfNeeded();
     await p.waitForTimeout(250);
     await checkLayout('4-storage-copy-result', '[data-storage-file-picker]');
 
     const inText = await p.locator('[data-storage-copy-in]').innerText();
     const failText = await p.locator('[data-storage-copy-failed]').innerText();
-    check(inText.includes('readme (2).md') && inText.includes('מחשבות_2026.md') && inText.includes('big-log.txt'), `${name}: copied list names all 4 files including duplicate & RTL`);
+    check(inText.includes('readme (2).md') && inText.includes('מחשבות_2026.md') && inText.includes('big-log.txt') && inText.includes('synthetic_very_long_quarterly_report'), `${name}: copied list names all 5 files including duplicate, RTL & long name`);
     check(failText.includes('broken.txt') && !failText.includes('WebDAV returned'), `${name}: failed list names broken.txt with plain sentence`);
 
     // Close picker and open Link folder picker -> create new folder

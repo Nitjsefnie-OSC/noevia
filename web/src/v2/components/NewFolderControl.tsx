@@ -20,10 +20,12 @@ export function NewFolderControl({
   parentPath,
   disabled = false,
   onCreated,
+  onOpenChange,
 }: {
   parentPath: string;
   disabled?: boolean;
   onCreated: (result: CreatedFolderInfo) => void | Promise<void>;
+  onOpenChange?: (open: boolean) => void;
 }) {
   const t = useT();
   const [open, setOpen] = useState(false);
@@ -33,8 +35,13 @@ export function NewFolderControl({
   const submitting = useRef(false);
   const opener = useRef<HTMLButtonElement>(null);
 
+  const setExpanded = (next: boolean) => {
+    setOpen(next);
+    onOpenChange?.(next);
+  };
+
   const close = () => {
-    setOpen(false);
+    setExpanded(false);
     setDraft('');
     setProblem('');
     queueMicrotask(() => opener.current?.focus());
@@ -53,7 +60,7 @@ export function NewFolderControl({
     try {
       const made = await createStorageFolder(targetPath);
       const createdName = made.path.split('/').filter(Boolean).pop() || trimmed;
-      setOpen(false);
+      setExpanded(false);
       setDraft('');
       await onCreated({ path: made.path, name: createdName, existed: made.existed === true });
       queueMicrotask(() => opener.current?.focus());
@@ -84,7 +91,7 @@ export function NewFolderControl({
         className="phone:min-h-touch"
         data-new-folder-open=""
         disabled={disabled}
-        onClick={() => { setProblem(''); setOpen(true); }}
+        onClick={() => { setProblem(''); setExpanded(true); }}
       >
         <FolderPlus className="size-4 shrink-0" aria-hidden strokeWidth={1.75} />
         {t('account.storage.newFolder')}

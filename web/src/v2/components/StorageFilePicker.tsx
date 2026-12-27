@@ -174,7 +174,7 @@ export function StorageFilePicker({
 
           {canBrowse && (
             <>
-              <div className="flex min-w-0 flex-wrap items-center gap-1.5 rounded-md bg-surface px-2.5 py-1.5">
+              <div className="flex min-w-0 flex-wrap items-center gap-1.5 rounded-md bg-field px-2.5 py-1.5">
                 {path && (
                   <Button
                     type="button"
@@ -194,28 +194,36 @@ export function StorageFilePicker({
                   data-storage-copy-path={path}
                   className="min-w-0 flex-1 text-xs text-fg-muted outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 >
-                  <button
-                    type="button"
-                    disabled={copying || !path}
-                    onClick={() => navigate('')}
-                    className={cn('rounded-sm px-1 py-0.5 text-left phone:min-h-touch', path ? 'text-brand hover:underline' : 'font-medium text-fg')}
-                  >
-                    {t('projects.storageCopy.root')}
-                  </button>
+                  {path ? (
+                    <button
+                      type="button"
+                      disabled={copying}
+                      onClick={() => navigate('')}
+                      className="rounded-sm px-1 py-0.5 text-left text-brand hover:underline phone:min-h-touch"
+                    >
+                      {t('projects.storageCopy.root')}
+                    </button>
+                  ) : (
+                    <span className="inline-block px-1 py-1 font-medium text-fg">{t('projects.storageCopy.root')}</span>
+                  )}
                   {segments.map((seg, i) => {
                     const target = segments.slice(0, i + 1).join('/');
                     const last = i === segments.length - 1;
                     return (
                       <span key={target} className="inline-flex max-w-full items-center">
                         <span aria-hidden className="px-0.5 text-fg-subtle">/</span>
-                        <button
-                          type="button"
-                          disabled={copying || last}
-                          onClick={() => navigate(target)}
-                          className={cn('max-w-full rounded-sm px-1 py-0.5 text-left wrap-anywhere phone:min-h-touch', last ? 'font-medium text-fg' : 'text-brand hover:underline')}
-                        >
-                          <bdi>{seg}</bdi>
-                        </button>
+                        {last ? (
+                          <span className="max-w-full px-1 py-1 font-medium text-fg wrap-anywhere"><bdi>{seg}</bdi></span>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={copying}
+                            onClick={() => navigate(target)}
+                            className="max-w-full rounded-sm px-1 py-0.5 text-left text-brand hover:underline wrap-anywhere phone:min-h-touch"
+                          >
+                            <bdi>{seg}</bdi>
+                          </button>
+                        )}
                       </span>
                     );
                   })}
@@ -240,7 +248,7 @@ export function StorageFilePicker({
               )}
 
               {entries !== null && !browseError && (dirs.length > 0 || files.length > 0) && (
-                <div className="flex max-h-72 flex-col gap-1 overflow-y-auto pr-0.5">
+                <div className={cn('flex flex-col gap-1 overflow-y-auto pr-0.5', result ? 'max-h-36 sm:max-h-52' : 'max-h-56 sm:max-h-72')}>
                   {dirs.length > 0 && (
                     <ul aria-label={t('projects.storageCopy.foldersAria')} className="flex flex-col gap-0.5">
                       {dirs.map((dir) => (
@@ -286,14 +294,18 @@ export function StorageFilePicker({
                                 aria-hidden
                                 className={cn(
                                   'flex size-4 shrink-0 items-center justify-center rounded-sm border',
-                                  checked ? 'border-brand bg-brand text-brand-fg' : 'border-border bg-field',
+                                  supported
+                                    ? (checked
+                                      ? 'border-brand bg-brand text-brand-fg'
+                                      : 'border-fg-subtle/50 bg-field')
+                                    : 'border-border/50 bg-transparent',
                                 )}
                               >
                                 {checked && <Check className="size-3" strokeWidth={2.5} />}
                               </span>
                               <FileText className="size-4 shrink-0 text-fg-subtle" aria-hidden strokeWidth={1.75} />
-                              <span className="flex min-w-0 flex-1 flex-col">
-                                <bdi className="wrap-anywhere">{file.name}</bdi>
+                              <span className="flex min-w-0 flex-1 flex-col text-left">
+                                <span className="wrap-anywhere"><bdi>{file.name}</bdi></span>
                                 <span className="text-xs text-fg-subtle">
                                   {supported
                                     ? (file.size != null ? sizeText(file.size) : '')
@@ -323,15 +335,15 @@ export function StorageFilePicker({
                 <div
                   data-storage-copy-result=""
                   role={result.notCopied.length > 0 ? 'alert' : 'status'}
-                  className="flex min-w-0 flex-col gap-2 rounded-md bg-surface p-3 text-xs"
+                  className="flex min-w-0 flex-col gap-2.5 rounded-lg border border-border/60 bg-field p-3 text-xs"
                 >
                   {result.copied.length > 0 && (
-                    <div data-storage-copy-in="" className="flex min-w-0 flex-col gap-1">
+                    <div data-storage-copy-in="" className="flex min-w-0 flex-col gap-1.5">
                       <span className="font-medium text-fg">{t.plural('projects.storageCopy.copiedHeading', result.copied.length)}</span>
-                      <ul className="flex flex-col gap-1">
+                      <ul className="flex flex-col gap-1.5">
                         {result.copied.map((item) => (
-                          <li key={item.path} className="flex min-w-0 flex-col text-fg-muted">
-                            <bdi className="text-fg wrap-anywhere">{item.savedName}</bdi>
+                          <li key={item.path} className="flex min-w-0 flex-col text-left text-fg-muted">
+                            <span className="text-fg wrap-anywhere"><bdi>{item.savedName}</bdi></span>
                             {item.renamed && <span>{t('projects.storageCopy.renamedNote', { original: item.originalName })}</span>}
                             {item.truncated && <span className="text-warning">{t('projects.storageCopy.truncatedNote')}</span>}
                           </li>
@@ -340,12 +352,12 @@ export function StorageFilePicker({
                     </div>
                   )}
                   {result.notCopied.length > 0 && (
-                    <div data-storage-copy-failed="" className="flex min-w-0 flex-col gap-1">
+                    <div data-storage-copy-failed="" className={cn('flex min-w-0 flex-col gap-1.5', result.copied.length > 0 && 'border-t border-border pt-2')}>
                       <span className="font-medium text-danger">{t.plural('projects.storageCopy.failedHeading', result.notCopied.length)}</span>
-                      <ul className="flex flex-col gap-1">
+                      <ul className="flex flex-col gap-1.5">
                         {result.notCopied.map((item) => (
-                          <li key={item.path} className="flex min-w-0 flex-col text-fg-muted">
-                            <bdi className="text-fg wrap-anywhere">{item.originalName}</bdi>
+                          <li key={item.path} className="flex min-w-0 flex-col text-left text-fg-muted">
+                            <span className="text-fg wrap-anywhere"><bdi>{item.originalName}</bdi></span>
                             <span className="text-danger wrap-anywhere">{item.reason}</span>
                           </li>
                         ))}
@@ -357,7 +369,7 @@ export function StorageFilePicker({
             </>
           )}
 
-          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
+          <div className="sticky -bottom-6 -mx-6 -mb-6 flex flex-wrap items-center justify-between gap-2 border-t border-border bg-popover px-6 pt-3 pb-5">
             <span className="text-xs text-fg-subtle">
               {selectedCount > 0 ? t.plural('projects.storageCopy.selectedCount', selectedCount) : ''}
             </span>

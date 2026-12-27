@@ -45,10 +45,11 @@ function ModeControl({ tool, busy, onChange }: { tool: ConnTool; busy: boolean; 
   const t = useT();
   const modes = modesFor(tool.write);
   return (
-    <span role="radiogroup" aria-label={t('account.conn.mayDo', { tool: tool.label })} className="inline-flex max-w-full flex-wrap rounded-md p-0.5 text-xs bg-field">
+    <span role="radiogroup" aria-label={t('account.conn.mayDo', { tool: tool.label })}
+      className={cn('inline-flex max-w-full rounded-md p-0.5 text-xs bg-field max-sm:grid max-sm:w-full', modes.length === 3 ? 'max-sm:grid-cols-3' : 'max-sm:grid-cols-2')}>
       {modes.map((m) => (
         <button key={m} type="button" role="radio" aria-checked={tool.mode === m} disabled={busy} onClick={() => tool.mode !== m && onChange(m)}
-          className={cn('min-h-7 whitespace-nowrap rounded-sm px-2 phone:min-h-touch disabled:opacity-50', tool.mode === m ? 'bg-selected text-fg' : 'text-fg-muted hover:text-fg')}>{modeWords(m)}</button>
+          className={cn('min-h-7 rounded-sm px-2 text-center leading-tight sm:whitespace-nowrap phone:min-h-touch phone:px-1.5 disabled:opacity-50', tool.mode === m ? 'bg-selected text-fg' : 'text-fg-muted hover:text-fg')}>{modeWords(m)}</button>
       ))}
     </span>
   );
@@ -167,7 +168,7 @@ function DriveCard({ drive, isAdmin, onChange, reload, pollMs }: { drive: DriveI
       )}
       {drive.state !== 'not-configured' && (
         <>
-          <Button variant="ghost" size="sm" className="self-start" aria-expanded={open} onClick={() => setOpen((v) => !v)}>{open ? t('account.conn.hideChoices') : t('account.conn.showChoices')}</Button>
+          <Button variant="ghost" size="sm" className="-ml-2 self-start px-2 phone:ml-0 phone:px-3" aria-expanded={open} onClick={() => setOpen((v) => !v)}>{open ? t('account.conn.hideChoices') : t('account.conn.showChoices')}</Button>
           {open && <ToolPermissions tools={drive.tools} busy={!!busy} onSet={(names, mode) => void act(`policy:${names.join(',')}`, () => setDrivePolicy(names, mode), connectorFailure('policy'))} />}
           {!connected && <p className={note}>{t('account.conn.choicesKeptDrive')}</p>}
         </>
@@ -243,7 +244,7 @@ function NextcloudCard({ nc, onChange, reload }: { nc: NextcloudInfo; onChange: 
       )}
       {showToolsToggle && (
         <>
-          <Button type="button" variant="ghost" size="sm" className="self-start phone:min-h-touch" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
+          <Button type="button" variant="ghost" size="sm" className="-ml-2 self-start px-2 phone:ml-0 phone:min-h-touch phone:px-3" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
             {open ? t('account.conn.hideChoices') : t('account.conn.showChoices')}
           </Button>
           {open && <ToolPermissions tools={nc.tools} busy={busy} onSet={(names, mode) => void setPolicy(names, mode)} />}
