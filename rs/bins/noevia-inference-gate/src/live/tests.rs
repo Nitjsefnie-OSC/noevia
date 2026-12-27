@@ -200,6 +200,7 @@ fn reading(total: u64, kept: u64, steps: &[(u64, u64)]) -> Read {
                 kept,
                 done: *done,
                 ms: *at,
+                why: None,
             },
         );
     }
@@ -261,6 +262,38 @@ fn how_much_is_read_anew_and_why() {
     assert_eq!(anew(180_000, 100_000, true), is("partly", Some("slept")));
     assert_eq!(anew(180_000, 17_999, false), is("all", Some("unknown")));
     assert_eq!(anew(180_000, 0, true), is("all", Some("slept")));
+}
+
+#[test]
+fn the_engine_may_know_why() {
+    let why = |kept: u64, word: &Value, woke| {
+        let line = json!({ "choices": [], "prompt_progress":
+            { "total": 180_000, "cache": kept, "processed": kept, "time_ms": 1, "why": word } });
+        let said = read_payload(line.to_string().as_bytes());
+        let mut read = Read::default();
+        read.step(0, said.progress.unwrap());
+        read.json(woke)["why"].as_str().map(str::to_owned)
+    };
+    for (word, awake, woke) in [
+        (json!("pushed_out"), "pushed_out", "pushed_out"),
+        (json!("no_match"), "no_match", "slept"),
+        (json!("slept"), "slept", "slept"),
+        // Not one of the agreed words: as if it had said nothing.
+        (json!("unknown"), "unknown", "slept"),
+        (json!("Pushed_out"), "unknown", "slept"),
+        (json!("pushed_out "), "unknown", "slept"),
+        (json!("a word of tomorrow"), "unknown", "slept"),
+        (json!(""), "unknown", "slept"),
+        (json!(null), "unknown", "slept"),
+        (json!(7), "unknown", "slept"),
+        (json!(["no_match"]), "unknown", "slept"),
+        (json!({ "no_match": true }), "unknown", "slept"),
+    ] {
+        assert_eq!(why(0, &word, false).as_deref(), Some(awake), "{word}");
+        assert_eq!(why(0, &word, true).as_deref(), Some(woke), "{word}");
+        // Almost all kept: there is nothing to explain.
+        assert_eq!(why(178_000, &word, false), None, "{word}");
+    }
 }
 
 #[test]
