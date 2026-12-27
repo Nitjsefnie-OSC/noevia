@@ -23,6 +23,17 @@
 // on an empty engine. The pre-load's own load holds a lease only while it runs.
 const PRELOAD_ROLES = Object.freeze(['fast', 'smart', 'code', 'creative']);
 
+/**
+ * Optional pinned brain model id (`NOEVIA_PINNED_BRAIN_MODEL`, trimmed; default empty = off).
+ * When set, `releaseIfUnused()` skips unloading the pinned model so an aborted/re-routed turn
+ * never evicts the brain immediately after loading it (A97 M9).
+ */
+function pinnedBrainModel(env = process.env) {
+  const raw = env?.NOEVIA_PINNED_BRAIN_MODEL;
+  if (typeof raw !== 'string') return '';
+  return raw.trim();
+}
+
 /** The shared Fast/Smart local model when a pre-load is safe for this turn, or null. */
 function preloadTarget({ roles, remoteRole = () => null, hasImages = false, contextHigh = false, likelyCode = false } = {}) {
   if (!roles || hasImages || contextHigh) return null;
@@ -77,6 +88,11 @@ async function startPreload({ manager, model, signal, busy = () => false, log = 
     const releaseIfUnused = async ({ idle = () => false, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), settleMs = 1000, waitMs = 120000 } = {}) => {
       if (used || released) return false;
       released = true;
+      const pinned = pinnedBrainModel();
+      if (pinned && model === pinned) {
+        log(`[preload] ${model}: pinned brain, skipping unused unload`);
+        return false;
+      }
       cancel();
       try {
         await settled;
@@ -102,4 +118,4 @@ async function startPreload({ manager, model, signal, busy = () => false, log = 
   }
 }
 
-module.exports = { preloadTarget, startPreload, PRELOAD_ROLES };
+module.exports = { preloadTarget, startPreload, pinnedBrainModel, PRELOAD_ROLES };

@@ -19,10 +19,14 @@
 //! ([`STORE_FILE`]) and wins over the environment, which only seeds it. llama.cpp reads the key
 //! when the router (re)reads its presets, so noevia asks the router to reload after a change.
 use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 /// The deployment seed. Empty or unset means [`DEFAULT_SECONDS`]; `0` disables idle unload.
 pub const ENV: &str = "CHAT_MODEL_IDLE_UNLOAD_SECONDS";
+/// Optional comma-separated list of model section names that must carry `sleep-idle-seconds = 0`
+/// so they never inherit a global idle-sleep timeout (A97 M1). Empty/unset = no per-model changes.
+pub const PINNED_ENV: &str = "CHAT_MODEL_PINNED_IDS";
 /// noevia#1863: 30 minutes (was 15, #1747).
 pub const DEFAULT_SECONDS: u32 = 1800;
 /// noevia#1863: the range an admin may choose (5 min to 24 h), plus 0 for "Never".
@@ -90,23 +94,75 @@ fn is_key_line(line: &str) -> bool {
     key == KEY
 }
 
+/// Parses [`PINNED_ENV`] (comma-separated model section names, trimmed, ignoring blanks and the
+/// global `*` section). Empty or unset returns an empty set (no behavior change).
+pub fn parse_pinned_ids(raw: Option<&str>) -> BTreeSet<String> {
+    raw.unwrap_or_default()
+        .split(',')
+        .map(str::trim)
+        .filter(|id| !id.is_empty() && *id != GLOBAL_NAME)
+        .map(str::to_owned)
+        .collect()
+}
+
 /// The preset text with the global idle key set to `setting` (or removed when disabled), or
 /// `None` when the text already matches. An existing key is replaced where it stands; every
 /// other line, comment and section (including a model's own `sleep-idle-seconds`) is kept.
 pub fn apply(text: &str, setting: Option<u32>) -> Option<String> {
+    apply_with_pinned(text, setting, &BTreeSet::new())
+}
+
+/// Like [`apply`], and for every existing model section whose exact name appears in `pinned`,
+/// ensures that section carries `sleep-idle-seconds = 0` (overriding any global `[*]` idle sleep)
+/// while preserving all other lines, comments, formatting, and non-pinned sections.
+/// When `pinned` is empty, behavior is byte-for-byte identical to [`apply`].
+pub fn apply_with_pinned(
+    text: &str,
+    setting: Option<u32>,
+    pinned: &BTreeSet<String>,
+) -> Option<String> {
     let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
     let wanted = setting.map(|n| format!("{KEY} = {n}"));
+    let pinned_line = format!("{KEY} = 0");
     let mut lines: Vec<String> = Vec::new();
     let mut in_global = false;
     let mut global_at: Option<usize> = None;
     let mut first_header: Option<usize> = None;
     let mut placed = false;
+    let mut in_pinned = false;
+    let mut pinned_header_at: Option<usize> = None;
+    let mut pinned_placed = false;
+
+    let flush_pinned = |lines: &mut Vec<String>,
+                        in_pinned: &mut bool,
+                        pinned_header_at: &mut Option<usize>,
+                        pinned_placed: &mut bool| {
+        if *in_pinned && !*pinned_placed {
+            if let Some(at) = *pinned_header_at {
+                lines.insert(at + 1, pinned_line.clone());
+            }
+        }
+        *in_pinned = false;
+        *pinned_header_at = None;
+        *pinned_placed = false;
+    };
+
     for line in text.lines() {
         if let Some(h) = header(line) {
+            flush_pinned(
+                &mut lines,
+                &mut in_pinned,
+                &mut pinned_header_at,
+                &mut pinned_placed,
+            );
             first_header.get_or_insert(lines.len());
             in_global = h == GLOBAL_NAME;
             if in_global {
                 global_at.get_or_insert(lines.len());
+            } else if !pinned.is_empty() && pinned.contains(h) {
+                in_pinned = true;
+                pinned_header_at = Some(lines.len());
+                pinned_placed = false;
             }
         } else if in_global && is_key_line(line) {
             if let (Some(w), false) = (&wanted, placed) {
@@ -114,9 +170,21 @@ pub fn apply(text: &str, setting: Option<u32>) -> Option<String> {
                 placed = true;
             }
             continue;
+        } else if in_pinned && is_key_line(line) {
+            if !pinned_placed {
+                lines.push(pinned_line.clone());
+                pinned_placed = true;
+            }
+            continue;
         }
         lines.push(line.to_owned());
     }
+    flush_pinned(
+        &mut lines,
+        &mut in_pinned,
+        &mut pinned_header_at,
+        &mut pinned_placed,
+    );
     if let (Some(w), false) = (wanted, placed) {
         match global_at {
             Some(at) => lines.insert(at + 1, w),
@@ -302,11 +370,13 @@ struct Current {
     source: Source,
 }
 
-/// Keeps the chat preset's global idle key in line with the setting.
+/// Keeps the chat preset's global idle key (and optional per-model pinned exemptions) in line
+/// with the setting.
 pub struct Reconciler {
     path: PathBuf,
     fallback: Current,
     store: Option<PathBuf>,
+    pinned: BTreeSet<String>,
     /// Shared with the save's blocking job (noevia#2018), which sets it once the store write has
     /// committed, whether or not the request that started the save is still there.
     current: std::sync::Arc<std::sync::Mutex<Current>>,
@@ -343,9 +413,18 @@ impl Reconciler {
             path,
             fallback,
             store,
+            pinned: BTreeSet::new(),
             current: std::sync::Arc::new(std::sync::Mutex::new(current)),
             lock: std::sync::Arc::new(tokio::sync::Mutex::new(())),
         }
+    }
+    /// Sets the optional pinned model IDs whose sections receive `sleep-idle-seconds = 0`.
+    pub fn with_pinned(mut self, pinned: BTreeSet<String>) -> Self {
+        self.pinned = pinned;
+        self
+    }
+    pub fn pinned(&self) -> &BTreeSet<String> {
+        &self.pinned
     }
     fn now(&self) -> Current {
         *self
@@ -379,6 +458,7 @@ impl Reconciler {
         let path = self.path.clone();
         let fallback = self.fallback;
         let current = self.current.clone();
+        let pinned = self.pinned.clone();
         // noevia#2006: admitted (as the reconcile in it) when it runs inside a request.
         crate::docker::spawn_blocking_admitted(move || {
             let saved = write_store(&store, value);
@@ -399,7 +479,7 @@ impl Reconciler {
             // noevia#2015 review: the view is taken while the guard is still held, so a write
             // that follows once the reconcile drops it cannot show up in this request's answer.
             let view = View::of(next, fallback);
-            let reconciled = reconcile_guarded(&path, next.setting);
+            let reconciled = reconcile_guarded(&path, next.setting, &pinned);
             drop(guard);
             let preset = match reconciled {
                 Ok(Some(_)) => Preset::Written,
@@ -426,11 +506,12 @@ impl Reconciler {
     ) -> Result<Option<String>, &'static str> {
         let path = self.path.clone();
         let setting = self.setting();
+        let pinned = self.pinned.clone();
         // noevia#2006: admitted inside a request (a preset write, the setting's PUT); at startup
         // there is no request and it is only detached. noevia#2015: the job owns the lock guard
         // and drops it once the file is reconciled.
         crate::docker::spawn_blocking_admitted(move || {
-            let reconciled = reconcile_file(&path, setting);
+            let reconciled = reconcile_file_with_pinned(&path, setting, &pinned);
             drop(guard);
             reconciled
         })
@@ -439,11 +520,15 @@ impl Reconciler {
     }
 }
 
-/// [`reconcile_file`] inside a save's job: a panic there is the reconcile's failure, as it was
-/// when the reconcile was a job of its own, and the save (already committed) still answers.
-fn reconcile_guarded(path: &Path, setting: Option<u32>) -> Result<Option<String>, &'static str> {
+/// [`reconcile_file_with_pinned`] inside a save's job: a panic there is the reconcile's failure,
+/// as it was when the reconcile was a job of its own, and the save (already committed) still answers.
+fn reconcile_guarded(
+    path: &Path,
+    setting: Option<u32>,
+    pinned: &BTreeSet<String>,
+) -> Result<Option<String>, &'static str> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        reconcile_file(path, setting)
+        reconcile_file_with_pinned(path, setting, pinned)
     }))
     .unwrap_or(Err("idle unload reconcile failed"))
 }
@@ -489,16 +574,36 @@ enum Round {
 /// the round is retried (at most [`ATTEMPTS`] times). Where exchange is unsupported, the file's
 /// bytes are compared right before an ordinary rename (a much smaller window).
 pub fn reconcile_file(path: &Path, setting: Option<u32>) -> Result<Option<String>, &'static str> {
-    reconcile_with(path, setting, true, &mut |_, _| {})
+    reconcile_file_with_pinned(path, setting, &BTreeSet::new())
 }
 
+/// Reconciles the chat preset with both the global idle setting and optional per-model pinned IDs.
+pub fn reconcile_file_with_pinned(
+    path: &Path,
+    setting: Option<u32>,
+    pinned: &BTreeSet<String>,
+) -> Result<Option<String>, &'static str> {
+    reconcile_with_pinned(path, setting, pinned, true, &mut |_, _| {})
+}
+
+#[cfg(test)]
 fn reconcile_with(
     path: &Path,
     setting: Option<u32>,
     exchange: bool,
     hook: &mut dyn FnMut(u32, Stage),
 ) -> Result<Option<String>, &'static str> {
-    reconcile_inner(path, setting, exchange, hook, &mut swap)
+    reconcile_with_pinned(path, setting, &BTreeSet::new(), exchange, hook)
+}
+
+fn reconcile_with_pinned(
+    path: &Path,
+    setting: Option<u32>,
+    pinned: &BTreeSet<String>,
+    exchange: bool,
+    hook: &mut dyn FnMut(u32, Stage),
+) -> Result<Option<String>, &'static str> {
+    reconcile_inner(path, setting, pinned, exchange, hook, &mut swap)
 }
 
 type Swap<'a> = dyn FnMut(&Path, &Path) -> rustix::io::Result<()> + 'a;
@@ -506,6 +611,7 @@ type Swap<'a> = dyn FnMut(&Path, &Path) -> rustix::io::Result<()> + 'a;
 fn reconcile_inner(
     path: &Path,
     setting: Option<u32>,
+    pinned: &BTreeSet<String>,
     exchange: bool,
     hook: &mut dyn FnMut(u32, Stage),
     swapper: &mut Swap<'_>,
@@ -518,6 +624,7 @@ fn reconcile_inner(
         match round(
             path,
             setting,
+            pinned,
             exchange,
             &mut |stage| hook(attempt, stage),
             swapper,
@@ -546,6 +653,7 @@ fn sync_dir(dir: &Path) {
 fn round(
     path: &Path,
     setting: Option<u32>,
+    pinned: &BTreeSet<String>,
     exchange: bool,
     hook: &mut dyn FnMut(Stage),
     swapper: &mut Swap<'_>,
@@ -554,7 +662,7 @@ fn round(
         return Ok(Round::Done(None));
     };
     let text = std::str::from_utf8(&before).map_err(|_| "chat preset is not UTF-8")?;
-    let Some(next) = apply(text, setting) else {
+    let Some(next) = apply_with_pinned(text, setting, pinned) else {
         return Ok(Round::Done(None));
     };
     let revision = hex(&Sha256::digest(next.as_bytes()));
@@ -955,7 +1063,14 @@ mod tests {
             }
         };
         assert_eq!(
-            reconcile_inner(&path, Some(900), true, &mut hook, &mut swapper),
+            reconcile_inner(
+                &path,
+                Some(900),
+                &BTreeSet::new(),
+                true,
+                &mut hook,
+                &mut swapper
+            ),
             Err("chat preset restore failed")
         );
         // Python's acknowledged save was displaced by our exchange and could not be swapped
@@ -1226,5 +1341,126 @@ sleep-idle-seconds = 1800
             let parser = crate::section_writes::cfg::header_match(line).map(|(a, b)| &line[a..b]);
             assert_eq!(header(line), parser, "{line:?}");
         }
+    }
+
+    #[test]
+    fn pinned_env_unset_or_blank_leaves_behavior_unchanged() {
+        for raw in [None, Some(""), Some("   "), Some(" , , "), Some("*")] {
+            let pinned = parse_pinned_ids(raw);
+            assert!(pinned.is_empty(), "{raw:?}");
+            let text = "[*]\nsleep-idle-seconds = 1800\n\n[Brain-35B]\nmodel = brain.gguf\n";
+            assert_eq!(apply_with_pinned(text, Some(1800), &pinned), None);
+        }
+    }
+
+    #[test]
+    fn pinned_models_get_zero_idle_sleep_while_non_pinned_keep_global() {
+        let pinned = parse_pinned_ids(Some("  Brain-35B , , Side-Pinned  , * "));
+        assert_eq!(
+            pinned.iter().map(String::as_str).collect::<Vec<_>>(),
+            vec!["Brain-35B", "Side-Pinned"]
+        );
+        let text = concat!(
+            "; top comment\n",
+            "[*] ; global\n",
+            "parallel = 2\n",
+            "\n",
+            "[Brain-35B] ; primary brain\n",
+            "; keep comment\n",
+            "model = brain.gguf\n",
+            "\n",
+            "[Helper-4B]\n",
+            "model = helper.gguf\n",
+            "\n",
+            "[Side-Pinned]\n",
+            "sleep-idle-seconds = 600\n",
+            "sleep-idle-seconds = 900\n",
+            "model = side.gguf\n",
+        );
+        let expected = concat!(
+            "; top comment\n",
+            "[*] ; global\n",
+            "sleep-idle-seconds = 1800\n",
+            "parallel = 2\n",
+            "\n",
+            "[Brain-35B] ; primary brain\n",
+            "sleep-idle-seconds = 0\n",
+            "; keep comment\n",
+            "model = brain.gguf\n",
+            "\n",
+            "[Helper-4B]\n",
+            "model = helper.gguf\n",
+            "\n",
+            "[Side-Pinned]\n",
+            "sleep-idle-seconds = 0\n",
+            "model = side.gguf\n",
+        );
+        let once = apply_with_pinned(text, Some(1800), &pinned).unwrap();
+        assert_eq!(once, expected);
+        // Idempotent: second apply returns None.
+        assert_eq!(apply_with_pinned(&once, Some(1800), &pinned), None);
+    }
+
+    #[test]
+    fn pinned_matching_is_case_sensitive_and_handles_section_before_global_and_crlf() {
+        let pinned = parse_pinned_ids(Some("Brain-35B"));
+        let text = concat!(
+            "[Brain-35B]\r\n",
+            "model = brain.gguf\r\n",
+            "[brain-35b]\r\n",
+            "model = lower.gguf\r\n",
+            "[*]\r\n",
+            "parallel = 1\r\n",
+        );
+        let expected = concat!(
+            "[Brain-35B]\r\n",
+            "sleep-idle-seconds = 0\r\n",
+            "model = brain.gguf\r\n",
+            "[brain-35b]\r\n",
+            "model = lower.gguf\r\n",
+            "[*]\r\n",
+            "sleep-idle-seconds = 1800\r\n",
+            "parallel = 1\r\n",
+        );
+        let once = apply_with_pinned(text, Some(1800), &pinned).unwrap();
+        assert_eq!(once, expected);
+        assert_eq!(apply_with_pinned(&once, Some(1800), &pinned), None);
+        // Non-existent pinned model ID does not invent a section.
+        let missing = parse_pinned_ids(Some("NoSuchModel"));
+        let base = "[*]\nsleep-idle-seconds = 1800\n[Other]\nmodel = other.gguf\n";
+        assert_eq!(apply_with_pinned(base, Some(1800), &missing), None);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn reconciler_with_pinned_preserves_zero_idle_sleep_on_reconcile_and_update() {
+        let dir = tempfile::tempdir().unwrap();
+        let preset = dir.path().join("models.ini");
+        let store = dir.path().join(STORE_FILE);
+        std::fs::write(
+            &preset,
+            "[*]\nsleep-idle-seconds = 1800\n\n[Brain-35B]\nmodel = brain.gguf\n\n[Other]\nmodel = other.gguf\n",
+        )
+        .unwrap();
+        let reconciler = Reconciler::with_store(
+            preset.clone(),
+            (Some(DEFAULT_SECONDS), Source::Default),
+            Some(store),
+        )
+        .with_pinned(parse_pinned_ids(Some("Brain-35B")));
+        assert!(reconciler.reconcile().await.unwrap().is_some());
+        let text = std::fs::read_to_string(&preset).unwrap();
+        assert_eq!(
+            text,
+            "[*]\nsleep-idle-seconds = 1800\n\n[Brain-35B]\nsleep-idle-seconds = 0\nmodel = brain.gguf\n\n[Other]\nmodel = other.gguf\n"
+        );
+        // Second reconcile is a no-op (idempotent).
+        assert_eq!(reconciler.reconcile().await.unwrap(), None);
+        // Updating global timeout keeps Brain-35B pinned at 0.
+        reconciler.update(Some(Some(3600))).await.unwrap();
+        let updated = std::fs::read_to_string(&preset).unwrap();
+        assert_eq!(
+            updated,
+            "[*]\nsleep-idle-seconds = 3600\n\n[Brain-35B]\nsleep-idle-seconds = 0\nmodel = brain.gguf\n\n[Other]\nmodel = other.gguf\n"
+        );
     }
 }

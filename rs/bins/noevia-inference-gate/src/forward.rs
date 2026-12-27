@@ -47,6 +47,12 @@ const GATE_HEADERS: &[&str] = &[
     "x-noevia-wake-token",
 ];
 
+/// Crate-internal request extension set only by [`crate::clear_kept`] so its privacy-hygiene
+/// unload-and-reload cycle continues working when `INFERENCE_GATE_PINNED_MODEL` is enabled.
+/// External HTTP callers can never supply Axum request extensions.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct InternalClearKeptUnload;
+
 enum Outgoing {
     Buffered(Bytes),
     /// GET, HEAD and DELETE: the gate reads no body of theirs, so it sends none.
@@ -252,6 +258,18 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
                         ("class", meta.class.as_str().into()),
                     ],
                 );
+            }
+            // Opt-in pinned brain protection (A97 G1): when INFERENCE_GATE_PINNED_MODEL is set,
+            // refuse any chat/model request naming a DIFFERENT chat model BEFORE admission can
+            // queue a switch or emit Action::Unload on the pinned brain. Requests for the pinned
+            // model itself (from User, HermesAgent, etc.) and non-chat/exempt models proceed
+            // completely unimpeded.
+            if gate.cfg.admission.pinned_model.is_some() && following.is_none() {
+                let _ = gate.known(&model).await;
+                let blocked = gate.with(|inner, _| inner.sched.blocks_model_for_pinned(&model));
+                if blocked {
+                    return refuse(&gate, &parts, Refusal::PinnedModelProtected);
+                }
             }
             // Binding owner rule: automated/background callers (non-user, non-Hermes, non-hold,
             // non-User-lease, plus any caller explicitly asking for `x-noevia-class: background`)
@@ -534,7 +552,12 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
                 Err(refusal) => refuse(&gate, &parts, refusal),
             }
         }
-        Class::Unload { model, force, .. } => {
+        Class::Unload {
+            model,
+            force,
+            allow_pinned_unload,
+            ..
+        } => {
             let admin = gate.admin(&parts.headers);
             if force && !admin {
                 log(
@@ -546,6 +569,27 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
                 );
                 return refuse(&gate, &parts, Refusal::AdminRequired);
             }
+            if gate.cfg.admission.pinned_model.is_some() {
+                let _ = gate.known(&model).await;
+            }
+            let clear_kept_internal = parts.extensions.get::<InternalClearKeptUnload>().is_some();
+            let allow_pinned = clear_kept_internal || allow_pinned_unload;
+            let (canonical, is_pinned) = gate.with(|inner, _| {
+                let canon = inner.sched.canon(&model);
+                let pinned = inner.sched.is_pinned_model(&canon);
+                (canon, pinned)
+            });
+            if is_pinned && !allow_pinned {
+                log(
+                    "gate.unload_refused",
+                    &[
+                        ("model", canonical.as_str().into()),
+                        ("code", Refusal::PinnedModelProtected.code().into()),
+                        ("client", crate::client_label(&parts.headers).into()),
+                    ],
+                );
+                return refuse(&gate, &parts, Refusal::PinnedModelProtected);
+            }
             let outgoing = if gate.cfg.lane_slot_affinity {
                 match sanitize_outgoing_json(outgoing) {
                     Ok(o) => o,
@@ -554,9 +598,19 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
             } else {
                 outgoing
             };
-            let canonical = gate.lock().sched.canon(&model);
-            let allowed =
-                gate.with(|inner, now| inner.sched.admin_unload_by(now, &model, force, by_hold));
+            let outgoing = if allow_pinned_unload {
+                match strip_allow_pinned_unload(outgoing) {
+                    Ok(o) => o,
+                    Err(_) => return refuse(&gate, &parts, Refusal::InvalidJson),
+                }
+            } else {
+                outgoing
+            };
+            let allowed = gate.with(|inner, now| {
+                inner
+                    .sched
+                    .admin_unload_with_break_glass(now, &model, force, by_hold, allow_pinned)
+            });
             if let Err(refusal) = allowed {
                 log(
                     "gate.unload_refused",
@@ -568,6 +622,17 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
                 );
                 emit_refused(&gate, &parts, refusal);
                 return respond::refusal(refusal);
+            }
+            if is_pinned && allow_pinned_unload && !clear_kept_internal {
+                gate.emit_log(
+                    "gate.pinned_unload_break_glass",
+                    &[
+                        ("model", canonical.as_str().into()),
+                        ("force", force.into()),
+                        ("admin", admin.into()),
+                        ("client", crate::client_label(&parts.headers).into()),
+                    ],
+                );
             }
             log(
                 if force {
@@ -2077,6 +2142,20 @@ fn rewrite_body_model(outgoing: Outgoing, target_model: &str) -> Result<Outgoing
         "model".to_owned(),
         serde_json::Value::String(target_model.to_owned()),
     );
+    let encoded = crate::body_json::encode(&raw, &val).map_err(|_| ())?;
+    Ok(Outgoing::Buffered(Bytes::from(encoded)))
+}
+
+/// Strips the gate-only break-glass field `allow_pinned_unload` from `POST /models/unload`
+/// bodies before forwarding to the upstream router.
+fn strip_allow_pinned_unload(outgoing: Outgoing) -> Result<Outgoing, ()> {
+    let Outgoing::Buffered(raw) = outgoing else {
+        return Ok(outgoing);
+    };
+    let mut val: serde_json::Value = serde_json::from_slice(&raw).map_err(|_| ())?;
+    if let Some(obj) = val.as_object_mut() {
+        obj.remove("allow_pinned_unload");
+    }
     let encoded = crate::body_json::encode(&raw, &val).map_err(|_| ())?;
     Ok(Outgoing::Buffered(Bytes::from(encoded)))
 }

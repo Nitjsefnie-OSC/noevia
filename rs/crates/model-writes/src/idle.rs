@@ -220,6 +220,58 @@ pub fn global_idle_seconds(text: &str) -> Option<f64> {
     Some(0.0)
 }
 
+/// Extracts the section name from an INI header line (accepting optional trailing `;`/`#`
+/// comments), matching the model manager's section matcher.
+fn section_header(raw: &str) -> Option<&str> {
+    let trimmed = raw.trim_start();
+    let inner = trimmed.strip_prefix('[')?;
+    let end = inner.find([']', '\r', '\n'])?;
+    if end == 0 || inner.as_bytes().get(end) != Some(&b']') {
+        return None;
+    }
+    let after = inner.get(end + 1..)?.trim_start();
+    (after.is_empty() || after.starts_with([';', '#'])).then_some(inner.get(..end)?)
+}
+
+/// Effective `sleep-idle-seconds` for a specific model section `model`: returns that section's own
+/// `sleep-idle-seconds` override if present (e.g. `0` for a pinned brain model), otherwise falls
+/// back to [`global_idle_seconds`].
+pub fn model_idle_seconds(text: &str, model: &str) -> Option<f64> {
+    if model.is_empty() || model == "*" {
+        return global_idle_seconds(text);
+    }
+    let mut in_model = false;
+    for raw in text.split('\n') {
+        let raw = raw.strip_suffix('\r').unwrap_or(raw);
+        if let Some(name) = section_header(raw) {
+            in_model = name == model;
+            continue;
+        }
+        if !in_model {
+            continue;
+        }
+        let Some(at) = raw.find('=') else { continue };
+        let key = chat_turn::js::trim(raw.get(..at).unwrap_or(""));
+        let key = key
+            .strip_prefix("--")
+            .or_else(|| key.strip_prefix('-'))
+            .unwrap_or(key);
+        if key != "sleep-idle-seconds" {
+            continue;
+        }
+        let value = chat_turn::js::trim(raw.get(at + 1..).unwrap_or(""));
+        return (!value.is_empty() && value.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| value.parse().unwrap_or(f64::NAN));
+    }
+    global_idle_seconds(text)
+}
+
+/// Whether `model` is effectively exempt from idle sleep (`sleep-idle-seconds = 0` on its section
+/// or globally disabled).
+pub fn is_model_idle_exempt(text: &str, model: &str) -> bool {
+    model_idle_seconds(text, model) == Some(0.0)
+}
+
 /// Why a maintenance hold was not taken (nothing is held then).
 #[derive(Debug, Clone, PartialEq)]
 pub enum HoldRefusal {
@@ -415,4 +467,40 @@ pub fn put(admin: bool, body: Option<&[u8]>, host: &mut impl Host) -> Option<Put
             no_store: true,
         },
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn model_idle_seconds_respects_pinned_override_without_changing_global() {
+        let ini = concat!(
+            "[*]\n",
+            "sleep-idle-seconds = 1800\n",
+            "\n",
+            "[Brain-35B] ; pinned\n",
+            "sleep-idle-seconds = 0\n",
+            "model = brain.gguf\n",
+            "\n",
+            "[Helper-4B]\n",
+            "model = helper.gguf\n",
+        );
+        assert_eq!(global_idle_seconds(ini), Some(1800.0));
+        assert_eq!(model_idle_seconds(ini, "Brain-35B"), Some(0.0));
+        assert!(is_model_idle_exempt(ini, "Brain-35B"));
+        assert_eq!(model_idle_seconds(ini, "Helper-4B"), Some(1800.0));
+        assert!(!is_model_idle_exempt(ini, "Helper-4B"));
+        // Case-sensitive section name matching:
+        assert_eq!(model_idle_seconds(ini, "brain-35b"), Some(1800.0));
+        assert!(!is_model_idle_exempt(ini, "brain-35b"));
+    }
+
+    #[test]
+    fn model_idle_seconds_falls_back_to_global_disabled() {
+        let ini = "[Brain-35B]\nmodel = brain.gguf\n";
+        assert_eq!(global_idle_seconds(ini), Some(0.0));
+        assert_eq!(model_idle_seconds(ini, "Brain-35B"), Some(0.0));
+        assert!(is_model_idle_exempt(ini, "Brain-35B"));
+    }
 }
