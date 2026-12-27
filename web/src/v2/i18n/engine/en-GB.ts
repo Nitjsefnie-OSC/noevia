@@ -1167,6 +1167,7 @@ export const EN_GB_ENGINE = {
   "engine.tune.untunedCount.one": "1 chat model has not been tuned yet.",
   "engine.tune.untunedCount.other": "{count} chat models have not been tuned yet.",
   "engine.tune.tuneUntuned": "Tune untuned models",
+  "engine.tune.handsOff": "Auto-tune can't be started here right now. It would overwrite engine settings that were made by hand.",
   "engine.tune.skippedCount.one": "1 skipped model",
   "engine.tune.skippedCount.other": "{count} skipped models",
   "engine.tune.untunedFailed": "Could not check untuned models right now.",

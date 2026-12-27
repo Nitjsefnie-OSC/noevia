@@ -2395,7 +2395,8 @@ http.createServer(async (req, res) => {
   };
   if (p === '/api/models/autotune/untuned' && req.method === 'GET') {
     if (USER.role !== 'admin') return json({ error: 'Administrator required' }, 403);
-    return json({ models: ['Synthetic-Flash'], skipped: [{ model: 'Synthetic-Embed', reason: 'Not a configured chat model' }] });
+    // QA_TUNE_UNGUARDED: a server that does not say yet that it leaves hand-made settings alone
+    return json({ models: ['Synthetic-Flash'], skipped: [{ model: 'Synthetic-Embed', reason: 'Not a configured chat model' }], ...(process.env.QA_TUNE_UNGUARDED ? {} : { skipsHandTuned: true }) });
   }
   if (p === '/api/models/autotune/settings' && req.method === 'POST') {
     if (USER.role !== 'admin') return json({ error: 'Administrator required' }, 403);

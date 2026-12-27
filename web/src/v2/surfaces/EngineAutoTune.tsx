@@ -9,10 +9,11 @@ import {
   AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from '../components/ui/alert-dialog';
 import {
-  cancelAutotune, clearAutotune, EngineAccessError, fetchAutotuneStatus, fetchUntunedModels,
+  cancelAutotune, clearAutotune, EngineAccessError, HandTunedError, fetchAutotuneStatus, fetchUntunedModels,
   resumeAutotune, saveAutotuneSettings, startAutotune,
   type TuneJob, type TuneMode, type TuneStatus, type UntunedScan,
 } from '../data/engine-api';
+import { mayTune } from '../data/autotune-parse';
 import { useServerJob } from '../data/server-job';
 import { useT } from '../i18n';
 import { formatCount, formatDay, formatFixed } from '../i18n/format';
@@ -27,6 +28,7 @@ type ConfirmAction =
   | { kind: 'resume'; model: string };
 
 function autotuneErrorMessage(e: unknown, fallback: string, t: ReturnType<typeof useT>): string {
+  if (e instanceof HandTunedError) return t('engine.tune.handsOff');
   if (e instanceof EngineAccessError) {
     if (e.status === 401 || e.status === 403) return t('engine.tune.errForbidden');
     if (e.status === 404) return t('engine.tune.notAvailable');
@@ -178,6 +180,15 @@ export function EngineAutoTune({ model }: { model: string }) {
       ? job.modelDetails.some((m) => (m.model === model || m.base === model) && m.status !== 'passed')
       : job.model === model);
 
+  // A tune writes its own settings over what stands in the engine's file, and there is no way back from the page. So a start is
+  // offered only while the server itself says that it leaves hand-made settings alone, and never for a model it skips.
+  const canStart = mayTune(untuned, [model]);
+  const jobModels = shownJob ? [...new Set([shownJob.model, ...shownJob.models.flatMap((m) => [m.base, m.model])].filter((m): m is string => !!m))] : [];
+  const canResume = jobModels.length > 0 && mayTune(untuned, jobModels);
+  // A question already open is taken back when the server's answer changes meanwhile (the send asks once more itself).
+  const stillAllowed = !confirming || (confirming.kind === 'resume' ? canResume : mayTune(untuned, confirming.kind === 'start-single' ? [confirming.model] : []));
+  useEffect(() => { if (!stillAllowed && !opBusy) setConfirming(null); }, [stillAllowed, opBusy]);
+
   const maxSeconds = modes ? modes[mode].maxSeconds : 1800;
   const rawSeconds = secondsByMode[mode].trim();
   const parsedSeconds = Number(rawSeconds);
@@ -219,7 +230,7 @@ export function EngineAutoTune({ model }: { model: string }) {
   };
 
   const runConfirmed = async () => {
-    if (!confirming || opBusy) return;
+    if (!confirming || opBusy || !stillAllowed) return;
     const action = confirming;
     setOpNotice(null);
     setSettingsNotice(null);
@@ -233,7 +244,7 @@ export function EngineAutoTune({ model }: { model: string }) {
           })
           : action.kind === 'start-untuned'
             ? await startAutotune({ untuned: true, confirmPause: true })
-            : await resumeAutotune();
+            : await resumeAutotune(jobModels);
         return withJob(nextJob);
       });
       if (!mountedRef.current) return;
@@ -311,7 +322,7 @@ export function EngineAutoTune({ model }: { model: string }) {
   return (
     <div className="flex flex-col gap-4" data-autotune-panel="">
       {/* 1. Untuned models discovery & bulk start */}
-      {!untunedUnavailable && (
+      {!untunedUnavailable && (untuned ? untuned.skipsHandTuned : !!untunedError) && (
         <Card data-autotune-untuned="" className="bg-field/50">
           <CardHeader className="flex flex-wrap items-center justify-between gap-2">
             <CardTitle>{t('engine.tune.untunedTitle')}</CardTitle>
@@ -437,7 +448,7 @@ export function EngineAutoTune({ model }: { model: string }) {
                     {stopping ? t('engine.tune.stopping') : t('engine.tune.stop')}
                   </Button>
                 )}
-                {!anyRunning && resumable && (
+                {!anyRunning && resumable && canResume && (
                   <Button
                     type="button"
                     size="sm"
@@ -528,7 +539,10 @@ export function EngineAutoTune({ model }: { model: string }) {
         )}
 
         {/* Mode, prompt time budget, and Start button (never offered while any run is active) */}
-        {!anyRunning && model && (
+        {!anyRunning && model && untuned && !canStart && (
+          <p data-autotune-hands-off="" className="border-t border-border pt-3 text-sm text-fg-muted">{t('engine.tune.handsOff')}</p>
+        )}
+        {!anyRunning && model && canStart && (
           <div className="flex flex-col gap-3 border-t border-border pt-3" data-autotune-start-controls="">
             {modes && (
               <div className="flex flex-col gap-3 sm:flex-row sm:items-end">

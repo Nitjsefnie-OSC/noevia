@@ -35,7 +35,7 @@ const REPOS = {
 };
 const INSTALLED = [{ name: 'synth-chat-8b', sizeGB: 5, loaded: false, labels: [], maxContext: 8192, suggested: false }];
 
-function fixture({ role = 'admin', catalog = true, devices = true, jobs = [], queue = [] } = {}) {
+function fixture({ guarded = true, skipped = [], role = 'admin', catalog = true, devices = true, jobs = [], queue = [] } = {}) {
   const member = role !== 'admin';
   return (rel, method) => {
     const p = rel.split('?')[0];
@@ -57,6 +57,7 @@ function fixture({ role = 'admin', catalog = true, devices = true, jobs = [], qu
     if (p === '/api/model-manager/downloads' && method === 'POST') return { queued: ['x'] };
     if (/^\/api\/model-manager\/downloads\/[^/]+\/cancel$/.test(p)) return { ok: true };
     if (p === '/api/models/autotune/queue') return { items: queue };
+    if (p === '/api/models/autotune/untuned') return { models: [], skipped, ...(guarded ? { skipsHandTuned: true } : {}) };
     if (/^\/api\/models\/autotune\/queue\/[^/]+\/start$/.test(p)) return { ok: true };
     if (p === '/api/models/auto-roles') return { roles: {} };
     return undefined;
@@ -299,3 +300,24 @@ test("#4035: member view never fetches /api/models/machines, and Ready count exc
     assert.match(failedHeading.textContent, /1/, "Failed count is 1");
   });
 });
+
+
+for (const [name, extra] of [['a server that says nothing', { guarded: false }], ['a model the server skips', { skipped: [{ model: 'synth-new-8b', reason: 'Set up by hand' }] }]]) {
+  test(`the tray and the queue never start a tune over hand-made settings: ${name}`, async () => {
+    const queue = [{ id: 't1', model: 'synth-new-8b', repo: 'r', file: 'f.gguf', state: 'waiting', card: null }, { id: 't2', model: 'synth-old', repo: 'r', file: 'g.gguf', state: 'running', card: null }];
+    await withDom(server, { role: 'admin', hash: '#/chat', handler: fixture({ queue, ...extra }) }, async (d) => {
+      await openTray(d);
+      await d.waitFor(() => d.requests.some((r) => /autotune\/untuned/.test(r.url)), { what: 'the server is asked' });
+      assert.equal(await trayShown(d), true, 'the tray, for the running one');
+      await d.settle(300);
+      assert.equal(d.q('[data-tray-toggle]').getAttribute('aria-expanded'), 'false', 'and it does not open for something he cannot start');
+      await d.click(d.q('[data-tray-toggle]'));
+      await d.waitFor(() => d.q('[data-tray-tune="t2"]'), { what: 'the running tune' });
+      assert.equal(d.q('[data-tray-tune="t1"]'), null, 'nothing waits for him that he may not start');
+      assert.equal(d.q('[data-tune-start]'), null);
+      const { startQueuedTune } = await d.ssr('/src/v2/data/model-catalog.ts');
+      await assert.rejects(startQueuedTune('t1', 'synth-new-8b'));
+      assert.equal(posts(d, /\/start$/).length, 0, 'and nothing was sent');
+    });
+  });
+}

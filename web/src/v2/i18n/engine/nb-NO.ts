@@ -1168,6 +1168,7 @@ export const NB_NO_ENGINE: Record<EngineKey, string> = {
   "engine.tune.untunedCount.one": "1 chattemodell er ikke kalibrert ennå.",
   "engine.tune.untunedCount.other": "{count} chattemodeller er ikke kalibrert ennå.",
   "engine.tune.tuneUntuned": "Kalibrer ikke-kalibrerte modeller",
+  "engine.tune.handsOff": "Automatisk kalibrering kan ikke startes her akkurat nå. Den ville overskrive innstillinger som er gjort for hånd.",
   "engine.tune.skippedCount.one": "1 hoppet over",
   "engine.tune.skippedCount.other": "{count} hoppet over",
   "engine.tune.untunedFailed": "Kunne ikke sjekke ikke-kalibrerte modeller akkurat nå.",

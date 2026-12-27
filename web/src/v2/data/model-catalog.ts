@@ -1,5 +1,6 @@
 // S5 "Get a model with fit" (plan 2026-12-02-single-pane-models-providers §5 S5, A3, A5, A7): searching the hub through the server, and the auto-tune queue a
 // finished download joins. The browser never calls the hub: the model service's `search` route does (administrators only, through /api/model-manager).
+import { assertMayTune } from './engine-api';
 import { apiFetch } from '../../shared/api';
 import { mm } from '../../shared/models/mm';
 import { GetModelError, hubRefusal } from './engine-api';
@@ -138,7 +139,8 @@ export async function fetchTuneQueue(): Promise<QueuedTune[] | null> {
 }
 
 /** The owner's OK for one queued auto-tune: POST /api/models/autotune/queue/{id}/start (local chat pauses while it runs, which the button says). */
-export async function startQueuedTune(id: string): Promise<void> {
+export async function startQueuedTune(id: string, model: string): Promise<void> {
+  await assertMayTune([model]);
   const r = await apiFetch(`/api/models/autotune/queue/${encodeURIComponent(id)}/start`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ confirmPause: true }) });
   if (!r.ok) throw new GetModelError(r.status);
 }

@@ -5,9 +5,10 @@ import { safeLocal } from '../../shared/safe-storage';
 import { Button } from './ui/button';
 import { CornerPanel } from './ui/corner-panel';
 import { Progress } from './ui/progress';
-import { cancelDownloadJob, fetchDownloadJobs, setUpDownloaded, type DownloadJob } from '../data/engine-api';
+import { cancelDownloadJob, HandTunedError, fetchDownloadJobs, setUpDownloaded, type DownloadJob } from '../data/engine-api';
 import { useFeature } from '../data/features';
 import { DOWNLOADS_CHANGED, fetchTuneQueue, startQueuedTune, type QueuedTune } from '../data/model-catalog';
+import { useMayTune } from '../data/tune-guard';
 import { isModelFile } from '../data/hf-paste';
 import { usePolled } from '../data/poll';
 import { SessionContext } from '../data/session';
@@ -49,7 +50,9 @@ function Tray({ inDialog }: { inDialog: boolean }) {
   const { data: jobs, reload } = usePolled(fetchDownloadJobs, 2000, (v) => v.some(running), { keepRetrying: true });
   // The queue answer is `{ items: null }` when the server has no queue route (404); `data` itself is null only until the first answer.
   const { data: queueAnswer, reload: readQueue } = usePolled(async () => ({ items: await fetchTuneQueue() }), 5000, (v) => !!v.items?.some((q) => q.state === 'running'), { keepRetrying: true });
-  const queue: QueuedTune[] | null = queueAnswer?.items ?? null;
+  // A tune that may not be started (tune-guard.ts) isn't shown as waiting for him either: there is nothing to press.
+  const { may } = useMayTune(!!queueAnswer?.items?.some((q) => q.state === 'waiting'));
+  const queue: QueuedTune[] | null = queueAnswer?.items?.filter((q) => q.state !== 'waiting' || may([q.model])) ?? null;
   const [hidden, setHidden] = useState<string[]>(readHidden);
   const [failure, setFailure] = useState('');
   const [busy, setBusy] = useState<string | null>(null);
@@ -70,7 +73,7 @@ function Tray({ inDialog }: { inDialog: boolean }) {
     const fresh = now.filter((id) => !known.current!.has(id));
     for (const id of fresh) known.current.add(id);
     if (fresh.length && !phone) setOpen(true);
-  }, [jobs, queueAnswer]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [jobs, queueAnswer, may]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     window.addEventListener(DOWNLOADS_CHANGED, reload);
     return () => window.removeEventListener(DOWNLOADS_CHANGED, reload);
@@ -94,7 +97,7 @@ function Tray({ inDialog }: { inDialog: boolean }) {
   const act = (id: string, fn: () => Promise<void>, fallback: string, after: () => void) => {
     if (busy) return;
     setBusy(id); setFailure('');
-    fn().then(after).catch((e: unknown) => setFailure(plainError(e, fallback))).finally(() => setBusy(null));
+    fn().then(after).catch((e: unknown) => setFailure(e instanceof HandTunedError ? t('engine.tune.handsOff') : plainError(e, fallback))).finally(() => setBusy(null));
   };
   const shownJobs = (jobs ?? []).filter((j) => running(j) || !hidden.includes(j.id)).slice(0, 4);
   const shownTunes = (queue ?? []).filter((q) => !hidden.includes(`tune:${q.id}`)).slice(0, 3);
@@ -150,7 +153,7 @@ function Tray({ inDialog }: { inDialog: boolean }) {
           </div>
           {q.state === 'waiting' && (
             <div className="flex flex-wrap items-center gap-2">
-              <Button size="sm" data-tune-start disabled={busy !== null} onClick={() => act(`tune:${q.id}`, () => startQueuedTune(q.id), t('ai.tune.startFailed'), readQueue)}>{t('ai.tune.start')}</Button>
+              <Button size="sm" data-tune-start disabled={busy !== null} onClick={() => act(`tune:${q.id}`, () => startQueuedTune(q.id, q.model), t('ai.tune.startFailed'), readQueue)}>{t('ai.tune.start')}</Button>
               <Button size="sm" variant="ghost" onClick={() => hide(`tune:${q.id}`)}>{t('ai.tune.later')}</Button>
               <span className="text-xs text-fg-subtle">{t('ai.tune.startNote')}</span>
             </div>

@@ -35,9 +35,10 @@ import { AiSurface } from './Ai';
 import { useNavFacts } from '../shell/nav-facts';
 import { surfaceVisible } from '../lib/unfinished-model';
 import { SessionContext } from '../data/session';
-import { cancelDownloadJob, fetchDownloadJobs, fetchUnregistered, setUpDownloaded, type DownloadJob } from '../data/engine-api';
+import { cancelDownloadJob, HandTunedError, fetchDownloadJobs, fetchUnregistered, setUpDownloaded, type DownloadJob } from '../data/engine-api';
 import { isModelFile, sectionFor } from '../data/hf-paste';
 import { fetchTuneQueue, startQueuedTune } from '../data/model-catalog';
+import { useMayTune } from '../data/tune-guard';
 import { compactCount, usageGrid } from '../data/usage-grid';
 import { EngineAutoTune } from './EngineAutoTune';
 import { EngineCalibration } from './EngineCalibration';
@@ -420,10 +421,11 @@ function TuneQueue() {
   const { data, error, reload } = usePolled(async () => ({ items: await fetchTuneQueue() }), 5000, (v) => !!v.items?.some((q) => q.state === 'running'));
   const [busy, setBusy] = useState<string | null>(null);
   const [failure, setFailure] = useState('');
-  const start = (id: string) => {
+  const { may, answered } = useMayTune(!!data?.items?.some((q) => q.state === 'waiting'));
+  const start = (id: string, model: string) => {
     if (busy) return;
     setBusy(id); setFailure('');
-    startQueuedTune(id).then(reload).catch((e: unknown) => setFailure(plainError(e, t('ai.tune.startFailed')))).finally(() => setBusy(null));
+    startQueuedTune(id, model).then(reload).catch((e: unknown) => setFailure(e instanceof HandTunedError ? t('engine.tune.handsOff') : plainError(e, t('ai.tune.startFailed')))).finally(() => setBusy(null));
   };
   const items = data?.items ?? null;
   return (
@@ -441,10 +443,11 @@ function TuneQueue() {
                         <span className="truncate text-sm text-fg" title={q.repo}>{q.model || q.file}</span>
                         <span className="text-xs text-fg-muted">{t(`ai.tune.${q.state}` as 'ai.tune.waiting')}</span>
                       </span>
-                      {q.state === 'waiting' && (
+                      {q.state === 'waiting' && answered && !may([q.model]) && <span data-queued-hands-off className="text-xs text-fg-subtle">{t('engine.tune.handsOff')}</span>}
+                      {q.state === 'waiting' && may([q.model]) && (
                         <span className="flex flex-wrap items-center gap-2">
                           <span className="text-xs text-fg-subtle">{t('ai.tune.startNote')}</span>
-                          <Button size="sm" className="min-h-touch" disabled={busy !== null} onClick={() => start(q.id)}>{t('ai.tune.start')}</Button>
+                          <Button size="sm" className="min-h-touch" disabled={busy !== null} onClick={() => start(q.id, q.model)}>{t('ai.tune.start')}</Button>
                         </span>
                       )}
                     </li>

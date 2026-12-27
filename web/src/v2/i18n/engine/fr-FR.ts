@@ -1168,6 +1168,7 @@ export const FR_FR_ENGINE: Record<EngineKey, string> = {
   "engine.tune.untunedCount.one": "1 modèle de discussion n’a pas encore été optimisé.",
   "engine.tune.untunedCount.other": "{count} modèles de discussion n’ont pas encore été optimisés.",
   "engine.tune.tuneUntuned": "Optimiser les modèles non réglés",
+  "engine.tune.handsOff": "L’optimisation automatique ne peut pas être lancée ici pour le moment. Elle écraserait des réglages faits à la main.",
   "engine.tune.skippedCount.one": "1 modèle ignoré",
   "engine.tune.skippedCount.other": "{count} modèles ignorés",
   "engine.tune.untunedFailed": "Impossible de vérifier les modèles non optimisés pour le moment.",

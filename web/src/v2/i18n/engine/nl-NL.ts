@@ -1168,6 +1168,7 @@ export const NL_NL_ENGINE: Record<EngineKey, string> = {
   "engine.tune.untunedCount.one": "1 chatmodel is nog niet afgestemd.",
   "engine.tune.untunedCount.other": "{count} chatmodellen zijn nog niet afgestemd.",
   "engine.tune.tuneUntuned": "Niet-afgestemde modellen afstemmen",
+  "engine.tune.handsOff": "Automatisch afstemmen kan hier nu niet worden gestart. Het zou instellingen overschrijven die met de hand zijn gemaakt.",
   "engine.tune.skippedCount.one": "1 overgeslagen model",
   "engine.tune.skippedCount.other": "{count} overgeslagen modellen",
   "engine.tune.untunedFailed": "Kon niet-afgestemde modellen nu niet controleren.",
