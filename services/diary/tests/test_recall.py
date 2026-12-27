@@ -174,3 +174,16 @@ def test_a_real_page_goes_through_the_real_index(diary):  # noqa: F811
     plan = r.prepare_reindex("Entries/2026-12-08.md", "Sang in the choir. I was so scared.\n")
     r.apply_reindex(plan)
     assert [recall.pieces(p) for p in r.passages()] == [["Sang in the choir. I was so scared."]]
+
+
+@pytest.mark.parametrize("text", [
+    "about the choir\n\nBen: the choir scares me to death\n\nMara: me too", "[8:04 PM] Ben: the choir scares me to death",
+    "ChatGPT said:\nThe choir scares you to death.", "Claude Opus: the choir scares you", "KI: der choir macht dir Angst",
+    "From: Ben\nSubject: choir\n\nthe choir scares me to death", "> the choir scares me to death"])
+def test_what_somebody_else_said_on_a_page_without_labels_never_passes_as_theirs(text):
+    kept = " ".join(recall.pieces(page(8, text)))
+    assert "scares" not in kept and "Angst" not in kept
+
+
+def test_a_page_with_one_label_of_their_own_loses_only_that_paragraph():
+    assert recall.pieces(page(8, "Dinner: soup\n\nSang in the choir.")) == ["Sang in the choir."]

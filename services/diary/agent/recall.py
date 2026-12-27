@@ -42,7 +42,10 @@ def words(text: str) -> set:
     return {stem(w) for w in _WORD.findall(text) if w.casefold() not in _FILLER}
 
 
-_SOMEBODY_ELSE = re.compile(r"^\W*(?:assistant|claude|chatgpt|gpt|companion|novie|ai|user|me|you)\W*:", re.I | re.M)
+_SOMEBODY_ELSE = re.compile(r"^\W*(?:assistant|assistent|claude|chatgpt|gpt|gemini|companion|novie|ai|ki|user|me|you|ich)\b[^\n:]{0,20}:", re.I | re.M)
+# "Ben: ...", "[9:03 PM] Ben: ...", "From: Ben", a quoted line. It may be a label of their own ("Dinner: soup"); then a passage is
+# missing, which is less bad than somebody else's words told back as theirs.
+_SPOKEN = re.compile(r"^(?:[ \t]*>|[\W\d]*(?:[AP]M\W+)?[^\W\d_][\w.'-]*(?:[ \t][^\W\d_][\w.'-]*){0,2}[ \t]*:(?:[ \t]|$))", re.M)
 
 
 def pieces(passage: dict) -> List[str]:
@@ -53,10 +56,10 @@ def pieces(passage: dict) -> List[str]:
     if passage.get("header") != "Entry" or _ME.search(body):
         return [own_words(body)]
     body = re.sub(r"\A\[\d{4}-\d\d-\d\d\] ?", "", body)
-    if _SOMEBODY_ELSE.search(body):
+    if _SOMEBODY_ELSE.search(body) or len(_SPOKEN.findall(body)) > 1:
         return []
     body = re.sub(r"(?m)^#{1,6} .*$|^<!--.*?-->$", "", body)
-    return [p.strip() for p in re.split(r"\n[ \t]*\n", body) if p.strip()]
+    return [p.strip() for p in re.split(r"\n[ \t]*\n", body) if p.strip() and not _SPOKEN.search(p)]
 
 
 def own_words(body: str) -> str:
