@@ -104,7 +104,7 @@ export const NB_NO_DIARY: Record<DiaryKey, string> = {
   "diary.ed.discardTitle": "Forkaste endringene dine?",
   "diary.ed.useSavedTitle": "Bruke den lagrede versjonen?",
   "diary.ed.replaceTitle": "Erstatte den lagrede versjonen?",
-  "diary.ed.clearBody": "Feltet er tomt, så lagring fjerner alt som er skrevet for denne dagen.",
+  "diary.ed.clearBody": "Feltet er tomt, så lagring tømmer siden for denne dagen. Hvis du snakket med dagboken din denne dagen, blir de fullstendige svarene liggende lagret på din egen server. De kan ikke slettes her ennå.",
   "diary.ed.discardBody": "Den ulagrede teksten din blir kastet, og feltet går tilbake til det som er lagret.",
   "diary.ed.useSavedBody": "Teksten din i feltet erstattes av det som er lagret. Den kan ikke hentes tilbake.",
   "diary.ed.keepMineBody": "Det som er lagret for denne dagen, erstattes av teksten i feltet. Det kan ikke hentes tilbake.",

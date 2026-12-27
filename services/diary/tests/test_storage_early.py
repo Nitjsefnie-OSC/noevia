@@ -60,14 +60,18 @@ NAMES = {"today": r" %d, \d{4}\.md$" % TODAY.day, "another day": r" %d, \d{4}\.m
 LISTINGS = {"the month's folder": f"/{TODAY.strftime('%B')}/$", "the entries' folder": "/Entries/$", "the root": "/$"}
 
 
+BEFORE = set()  # threads an earlier test has left running: not ours to wait for
+
+
 def nobody_else():
-    until(lambda: not [t for t in threading.enumerate() if t.name in ("diary-recovery-reindex", "words-index", "diary-read-ahead")], 30)
+    until(lambda: not [t for t in threading.enumerate() if t not in BEFORE and t.name in ("diary-recovery-reindex", "words-index", "diary-read-ahead")], 30)
 
 
 @pytest.fixture(autouse=True)
 def quiet(monkeypatch):
     """No index work beside a test, and none that runs on into the next one."""
-    nobody_else()
+    BEFORE.clear()
+    BEFORE.update(threading.enumerate())
     monkeypatch.setattr(appmod, "_index_later", lambda st: None)
     monkeypatch.setattr(appmod, "_reindex_recovered", lambda st: setattr(st, "reindex_running", False))
     yield
@@ -275,6 +279,7 @@ def test_an_answer_goes_on_and_the_model_is_told_what_could_not_be_read(days, se
 def test_work_nobody_waits_for_asks_once(server):
     store = webdav.WebDAVCorpusBackend("https://qa-cloud.invalid" + SPACE_HOME, "qa-user", "qa-token")
     server.busy[("GET", ".")] = [EVER, 425]
+    read_again.TIME.set(None)  # an earlier test may have asked for an account in this thread
     with pytest.raises(httpx.HTTPStatusError):
         store.get_text("a.md")
     assert len(server.seen) == 1

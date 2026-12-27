@@ -123,6 +123,8 @@ pub struct FakeConfig {
     pub props_delay_ms: u64,
     /// When true, `GET /props?model=...` returns 503 while the model is `St::Loading`.
     pub props_503_while_loading: bool,
+    /// What the listing says of a model whose process is stopping.
+    pub stopping_says: &'static str,
 }
 
 /// How the fake's session lookup answers.
@@ -161,6 +163,7 @@ impl Default for FakeConfig {
             props_total_slots: Some(serde_json::json!(1)),
             props_delay_ms: 0,
             props_503_while_loading: false,
+            stopping_says: "loaded",
         }
     }
 }
@@ -412,7 +415,8 @@ fn listing(state: &State) -> serde_json::Value {
             let value = match m.status {
                 St::Unloaded => "unloaded",
                 St::Loading => "loading",
-                St::Loaded | St::Stopping => "loaded",
+                St::Loaded => "loaded",
+                St::Stopping => state.cfg.stopping_says,
                 St::Sleeping => "sleeping",
             };
             let args: Vec<&str> = if m.small {

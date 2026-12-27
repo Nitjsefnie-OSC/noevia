@@ -104,7 +104,7 @@ export const FR_FR_DIARY: Record<DiaryKey, string> = {
   "diary.ed.discardTitle": "Abandonner vos modifications ?",
   "diary.ed.useSavedTitle": "Utiliser la version enregistrée ?",
   "diary.ed.replaceTitle": "Remplacer la version enregistrée ?",
-  "diary.ed.clearBody": "La zone est vide, donc enregistrer supprime tout ce qui est écrit pour ce jour.",
+  "diary.ed.clearBody": "La zone est vide, donc enregistrer vide la page de ce jour. Si vous avez parlé avec votre journal ce jour-là, les réponses complètes restent enregistrées sur votre propre serveur. Elles ne peuvent pas encore être supprimées ici.",
   "diary.ed.discardBody": "Votre texte non enregistré sera abandonné et la zone revient à ce qui est enregistré.",
   "diary.ed.useSavedBody": "Votre texte dans la zone est remplacé par ce qui est enregistré. Il ne peut pas être récupéré.",
   "diary.ed.keepMineBody": "Ce qui est enregistré pour ce jour est remplacé par le texte de la zone. Cela ne peut pas être récupéré.",

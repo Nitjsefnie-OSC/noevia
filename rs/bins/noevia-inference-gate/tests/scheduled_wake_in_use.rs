@@ -64,6 +64,7 @@ async fn setup(
         claims_file: p,
         timeout: Duration::from_secs(wake_s),
         last_round: LastRound::default(),
+        clear: noevia_inference_gate::clear_kept::ClearKept::default(),
     });
     let gate = start_gate(cfg).await;
     assert!(eventually(2_000, || router.listings() > 0).await);
