@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { useId, useRef, useState } from 'react';
 import { ChevronDown, ChevronRight, Loader2 } from 'lucide-react';
 import { Button, buttonVariants } from '../components/ui/button';
 import { Badge } from '../components/ui/badge';
@@ -11,6 +11,7 @@ import {
   abortMachineTune, fetchMachineModels, fetchMachineTune, MachineError, startMachineTune,
   type Machine, type MachineMeasured, type MachineService, type MachineServiceId, type MachineTuneStatus,
 } from '../../shared/machines-api';
+import { useServerJob } from '../data/server-job';
 import { useT, type V2Key } from '../i18n';
 import { formatCount, formatFixed } from '../i18n/format';
 import '../i18n/engine';
@@ -58,131 +59,105 @@ function tuneOutcomeText(s: MachineTuneStatus, t: ReturnType<typeof useT>): stri
   return t('engine.mach.tuneFailed', { machine });
 }
 
-/** Shared hook for remote-machine tuning state (GET /api/models/machines?tune=1, start, abort). */
+interface MachineTuneEnvelope { tune: MachineTuneStatus | null }
+
+/** Shared hook for remote-machine tuning state (GET /api/models/machines?tune=1, start, abort),
+ *  backed by the shared useServerJob state machine. */
 export function useRemoteMachineTune(onFinished: () => void, enabled = true) {
   const t = useT();
-  const [tune, setTune] = useState<MachineTuneStatus | null>(null);
-  const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const busyRef = useRef(false);
-  const mountedRef = useRef(true);
-  const wasRunningRef = useRef(false);
-  const onFinishedRef = useRef(onFinished);
-  onFinishedRef.current = onFinished;
 
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => { mountedRef.current = false; };
-  }, []);
+  const jobState = useServerJob<MachineTuneEnvelope>({
+    read: async () => ({ tune: await fetchMachineTune() }),
+    isRunning: (s) => s?.tune?.state === 'running',
+    enabled,
+    pollMs: 2500,
+    hiddenPollMs: 12000,
+    onFinished,
+  });
 
-  const refresh = useCallback(async () => {
-    try {
-      const next = await fetchMachineTune();
-      if (!mountedRef.current) return;
-      setTune(next);
-      const nowRunning = next?.state === 'running';
-      if (wasRunningRef.current && !nowRunning) onFinishedRef.current();
-      wasRunningRef.current = nowRunning;
-    } catch {
-      // Older server or transient poll error: stay calm and keep last known state.
-    }
-  }, []);
-
-  useEffect(() => {
-    if (enabled) void refresh();
-  }, [enabled, refresh]);
-
+  const tune = jobState.data?.tune ?? null;
   const running = tune?.state === 'running';
-  useEffect(() => {
-    if (!running) return;
-    const id = window.setInterval(() => { void refresh(); }, 2500);
-    return () => window.clearInterval(id);
-  }, [running, refresh]);
+  const busy = jobState.mutating;
+  const stopping = jobState.stopping;
+  const connectionLost = jobState.connectionLost;
 
   const start = async (service: MachineServiceId): Promise<boolean> => {
-    if (busyRef.current || running) return false;
-    busyRef.current = true;
-    setBusy(true);
+    if (busy || running) return false;
     setError('');
     try {
-      const next = await startMachineTune(service);
-      if (!mountedRef.current) return false;
-      setTune(next);
-      wasRunningRef.current = next.state === 'running';
+      await jobState.runStart(async () => ({ tune: await startMachineTune(service) }));
       return true;
     } catch (e) {
-      if (mountedRef.current) setError(machineErrText(e, t('engine.mach.tuneStartFailed'), t));
+      setError(machineErrText(e, t('engine.mach.tuneStartFailed'), t));
       return false;
-    } finally {
-      busyRef.current = false;
-      if (mountedRef.current) setBusy(false);
     }
   };
 
   const abort = async () => {
-    if (busyRef.current || !running) return;
-    busyRef.current = true;
-    setBusy(true);
+    if (busy || stopping || !running) return;
     setError('');
     try {
-      const next = await abortMachineTune();
-      if (!mountedRef.current) return;
-      setTune(next);
-      wasRunningRef.current = next?.state === 'running';
+      await jobState.runStop(async () => ({ tune: await abortMachineTune() }));
     } catch (e) {
-      if (mountedRef.current) setError(machineErrText(e, t('engine.mach.tuneAbortFailed'), t));
-    } finally {
-      busyRef.current = false;
-      if (mountedRef.current) setBusy(false);
+      setError(machineErrText(e, t('engine.mach.tuneAbortFailed'), t));
     }
   };
 
-  return { tune, running, busy, error, setError, start, abort };
+  return { tune, running, busy, stopping, connectionLost, error, setError, start, abort };
 }
 
-/** Running remote-machine measurement banner with always-available Stop button. */
+/** Running remote-machine measurement banner with always-available Stop button and lost-connection notice. */
 export function MachineTuneRunningBanner({
-  tune, busy, onAbort,
-}: { tune: MachineTuneStatus; busy: boolean; onAbort: () => void }) {
+  tune, busy, stopping = false, connectionLost = false, onAbort,
+}: { tune: MachineTuneStatus; busy: boolean; stopping?: boolean; connectionLost?: boolean; onAbort: () => void }) {
   const t = useT();
   const roleLabel = t(SERVICE_KEY[tune.service] ?? 'engine.svc.chatFast');
   return (
     <div
-      role="status"
       data-machine-tune-running=""
-      className="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-surface px-3 py-2.5 text-xs"
+      className="flex flex-col gap-2 rounded-lg bg-surface px-3 py-2.5 text-xs"
     >
-      <div className="flex min-w-0 flex-1 items-center gap-2">
-        <Loader2 className="size-4 shrink-0 text-brand motion-safe:animate-spin" aria-hidden />
-        <div className="min-w-0 flex-1">
-          <p className="font-medium text-fg break-words">
-            {t('engine.mach.tuneRunningLine', {
-              machine: tune.machine.name,
-              role: roleLabel,
-              model: tune.model || roleLabel,
-            })}
-          </p>
-          {tune.steps > 0 && (
-            <p className="tabular-nums text-fg-muted">
-              {t('engine.mach.tuneStepProgress', {
-                index: String(tune.stepIndex),
-                total: String(tune.steps),
-              })}
+      <div role="status" className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex min-w-0 flex-1 items-center gap-2">
+          <Loader2 className="size-4 shrink-0 text-brand motion-safe:animate-spin" aria-hidden />
+          <div className="min-w-0 flex-1">
+            <p className="font-medium text-fg break-words">
+              {stopping
+                ? t('engine.mach.tuneStopping')
+                : t('engine.mach.tuneRunningLine', {
+                  machine: tune.machine.name,
+                  role: roleLabel,
+                  model: tune.model || roleLabel,
+                })}
             </p>
-          )}
+            {tune.steps > 0 && !stopping && (
+              <p className="tabular-nums text-fg-muted">
+                {t('engine.mach.tuneStepProgress', {
+                  index: String(tune.stepIndex),
+                  total: String(tune.steps),
+                })}
+              </p>
+            )}
+          </div>
         </div>
+        <Button
+          type="button"
+          size="sm"
+          variant="destructive"
+          className="min-h-touch shrink-0"
+          data-machine-tune-abort=""
+          disabled={busy || stopping}
+          onClick={onAbort}
+        >
+          {stopping ? t('engine.mach.tuneStopping') : t('engine.mach.tuneStop')}
+        </Button>
       </div>
-      <Button
-        type="button"
-        size="sm"
-        variant="destructive"
-        className="min-h-touch shrink-0"
-        data-machine-tune-abort=""
-        disabled={busy}
-        onClick={onAbort}
-      >
-        {busy ? t('engine.mach.tuneStopping') : t('engine.mach.tuneStop')}
-      </Button>
+      {connectionLost && (
+        <p role="alert" data-machine-tune-connection-lost="" className="rounded-md bg-warning/10 px-2.5 py-1.5 text-xs text-warning">
+          {t('engine.mach.connectionLost')}
+        </p>
+      )}
     </div>
   );
 }
@@ -215,12 +190,14 @@ export function MachineRemoteControls({
   const [modelsOpen, setModelsOpen] = useState(false);
   const [portText, setPortText] = useState(defaultPort);
   const [checking, setChecking] = useState(false);
-  const [models, setModels] = useState<string[] | null>(null);
+  // Store the exact port that answered alongside its list so editing the input never falsifies the message.
+  const [checked, setChecked] = useState<{ port: number; models: string[] } | null>(null);
   const [modelsError, setModelsError] = useState('');
   const [confirmService, setConfirmService] = useState<MachineService | null>(null);
   const lastConfirmRef = useRef<MachineService | null>(null);
   if (confirmService) lastConfirmRef.current = confirmService;
   const dialogService = confirmService ?? lastConfirmRef.current;
+  const modelsReqRef = useRef(0);
 
   const tunable = services.filter((sv) => TUNABLE_MACHINE_SERVICES.includes(sv.id));
   const disabled = machine.enabled === false;
@@ -231,16 +208,19 @@ export function MachineRemoteControls({
       setModelsError(t('engine.mach.errPort'));
       return;
     }
+    const reqId = ++modelsReqRef.current;
     setChecking(true);
     setModelsError('');
     try {
       const list = await fetchMachineModels(machine.id, port);
-      setModels(list);
+      if (reqId !== modelsReqRef.current) return;
+      setChecked({ port, models: list });
     } catch (e) {
-      setModels(null);
+      if (reqId !== modelsReqRef.current) return;
+      setChecked(null);
       setModelsError(machineErrText(e, t('engine.mach.modelsFailed'), t));
     } finally {
-      setChecking(false);
+      if (reqId === modelsReqRef.current) setChecking(false);
     }
   };
 
@@ -288,13 +268,15 @@ export function MachineRemoteControls({
               </Button>
             </div>
             {modelsError && <p role="alert" className="text-danger">{modelsError}</p>}
-            {models !== null && models.length === 0 && (
-              <p className="text-fg-subtle">{t('engine.mach.modelsEmpty', { port: portText.trim() })}</p>
+            {checked !== null && checked.models.length === 0 && (
+              <p data-machine-models-empty={machine.id} className="text-fg-subtle">
+                {t('engine.mach.modelsEmpty', { port: String(checked.port) })}
+              </p>
             )}
-            {models !== null && models.length > 0 && (
+            {checked !== null && checked.models.length > 0 && (
               <ul data-machine-models-list={machine.id} aria-label={t('engine.mach.servedModels')} className="flex flex-wrap gap-1.5">
-                {models.map((id) => (
-                  <li key={id} className="max-w-full truncate rounded-md bg-field px-2 py-1 font-mono text-xs text-fg" title={id}>
+                {checked.models.map((id, idx) => (
+                  <li key={`${idx}-${id}`} className="max-w-full truncate rounded-md bg-field px-2 py-1 font-mono text-xs text-fg" title={id}>
                     {id}
                   </li>
                 ))}

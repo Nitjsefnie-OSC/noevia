@@ -115,9 +115,15 @@ const overflowPx = (p) => p.evaluate(() => document.documentElement.scrollWidth 
       check(true, 'Item 9: Q5 KV setting updates from server response');
       await shot(p, '01-desktop-autotune-idle');
 
-      // Item 9: start auto-tune -> confirm dialog -> running -> stop -> resume -> stop -> dismiss
+      // Item 9: start auto-tune -> confirm dialog -> running -> stop (202 async Stopping... -> cancelled) -> dismiss
       await p.locator('[data-autotune-start]').click();
       await p.locator('[data-autotune-confirm-go]').waitFor({ state: 'visible', timeout: 10000 });
+      // Wait until the AlertDialog fade-in animation (--dur-md: 240ms) finishes so the dialog is fully opaque.
+      await p.waitForFunction(() => {
+        const dlg = document.querySelector('[role="alertdialog"]');
+        return !!dlg && parseFloat(getComputedStyle(dlg).opacity) >= 0.99;
+      }, { timeout: 5000 });
+      await p.waitForTimeout(80);
       const confirmTxt = await p.locator('[role="alertdialog"]').innerText();
       check(/graphics cards/i.test(confirmTxt) && /slower or wait/i.test(confirmTxt), 'Item 9: start confirm warns about GPU & chat slowdown');
       await shot(p, '02-desktop-autotune-confirm');
@@ -128,9 +134,12 @@ const overflowPx = (p) => p.evaluate(() => document.documentElement.scrollWidth 
       check((await p.locator('[data-autotune-start]').count()) === 0, 'Item 9: start hidden while running');
       await shot(p, '03-desktop-autotune-running');
       await p.locator('[data-autotune-cancel]').click();
+      // Real Rust returns 202 with status:'running' first: UI must hold "Stopping..." until the follow-up poll reports cancelled.
+      await p.locator('[data-autotune-cancel]:has-text("Stopping")').waitFor({ state: 'visible', timeout: 5000 });
+      check(true, 'Item 9: cancel holds Stopping... while server answers 202 running');
       await p.locator('[data-autotune-resume]').waitFor({ state: 'visible', timeout: 10000 });
       await p.locator('[data-autotune-clear]').waitFor({ state: 'visible', timeout: 10000 });
-      check(true, 'Item 9: cancel leads to resume and dismiss controls');
+      check(true, 'Item 9: cancel transitions to resume and dismiss once server reports cancelled');
       await p.locator('[data-autotune-clear]').click();
       await p.locator('[data-autotune-start]').waitFor({ state: 'visible', timeout: 10000 });
       check(true, 'Item 9: dismiss clears finished run');

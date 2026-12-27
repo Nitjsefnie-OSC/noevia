@@ -13,6 +13,7 @@ import {
   resumeAutotune, saveAutotuneSettings, startAutotune,
   type TuneJob, type TuneMode, type TuneStatus, type UntunedScan,
 } from '../data/engine-api';
+import { useServerJob } from '../data/server-job';
 import { useT } from '../i18n';
 import { formatCount, formatDay, formatFixed } from '../i18n/format';
 import '../i18n/engine';
@@ -50,15 +51,35 @@ function statusWord(status: string, t: ReturnType<typeof useT>): string {
   return t('engine.tune.unknown');
 }
 
+/** Map known Rust scan skip reasons to localized sentences; unknown reasons get a plain fallback (never raw server text). */
+function skipReasonText(reason: string, t: ReturnType<typeof useT>): string {
+  const norm = reason.trim().toLowerCase();
+  if (norm.startsWith('long-context profile')) return t('engine.tune.skip.longProfile');
+  if (norm.startsWith('system routing model')) return t('engine.tune.skip.systemModel');
+  if (norm.startsWith('model file missing')) return t('engine.tune.skip.missingFile');
+  if (norm === 'not a configured chat model') return t('engine.tune.skip.notChat');
+  if (norm === 'current tune already applied') return t('engine.tune.skip.alreadyTuned');
+  return t('engine.tune.skip.unknown');
+}
+
+/** Map known Auto-Tune phase identifiers to localized labels; unknown slugs are never shown verbatim. */
+function phaseLabel(phase: string, t: ReturnType<typeof useT>): string {
+  switch (phase.trim().toLowerCase()) {
+    case 'sampling': return t('engine.tune.phase.sampling');
+    case 'kv': return t('engine.tune.phase.kv');
+    case 'context': return t('engine.tune.phase.context');
+    case 'drafting': return t('engine.tune.phase.drafting');
+    case 'batch': return t('engine.tune.phase.batch');
+    case 'verify': return t('engine.tune.phase.verify');
+    case 'restore': return t('engine.tune.phase.restore');
+    default: return '';
+  }
+}
+
 export function EngineAutoTune({ model }: { model: string }) {
   const t = useT();
   const q5Id = useId();
   const budgetId = useId();
-
-  const [status, setStatus] = useState<TuneStatus | null>(null);
-  const [unavailable, setUnavailable] = useState(false);
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState<string | null>(null);
 
   const [untuned, setUntuned] = useState<UntunedScan | null>(null);
   const [untunedLoading, setUntunedLoading] = useState(true);
@@ -75,57 +96,16 @@ export function EngineAutoTune({ model }: { model: string }) {
   const lastConfirmRef = useRef<ConfirmAction | null>(null);
   if (confirming) lastConfirmRef.current = confirming;
   const dialogAction = confirming ?? lastConfirmRef.current;
-  const [opBusy, setOpBusy] = useState(false);
+
   const [opNotice, setOpNotice] = useState<{ ok: boolean; text: string } | null>(null);
 
-  const busyRef = useRef(false);
   const mountedRef = useRef(true);
-  const statusReqRef = useRef(0);
   const untunedReqRef = useRef(0);
-  const settingsReqRef = useRef(0);
-  const savingSettingsRef = useRef(false);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => { mountedRef.current = false; };
   }, []);
-
-  const loadStatus = useCallback(async (quiet = false) => {
-    const reqId = ++statusReqRef.current;
-    const settingsAt = settingsReqRef.current;
-    if (!quiet) { setLoading(true); setLoadError(null); }
-    try {
-      const next = await fetchAutotuneStatus(model);
-      if (!mountedRef.current || reqId !== statusReqRef.current) return;
-      if (next === null) {
-        setStatus(null);
-        setUnavailable(true);
-        setLoadError(null);
-      } else {
-        setUnavailable(false);
-        setLoadError(null);
-        setStatus((prev) => {
-          // Do not overwrite freshly saved settings with a stale poll answer.
-          if (savingSettingsRef.current || settingsAt !== settingsReqRef.current) {
-            return { ...next, settings: prev?.settings ?? next.settings, kvCandidates: prev?.kvCandidates ?? next.kvCandidates };
-          }
-          return next;
-        });
-        if (next.modes) {
-          const m = next.modes;
-          setSecondsByMode((prev) => ({
-            fast: prev.fast || String(m.fast.defaultSeconds),
-            long: prev.long || String(m.long.defaultSeconds),
-          }));
-        }
-      }
-    } catch (e) {
-      if (!mountedRef.current || reqId !== statusReqRef.current) return;
-      setLoadError(autotuneErrorMessage(e, t('engine.tune.loadFailed'), t));
-    } finally {
-      if (mountedRef.current && reqId === statusReqRef.current) setLoading(false);
-    }
-  }, [model, t]);
 
   const loadUntuned = useCallback(async () => {
     const reqId = ++untunedReqRef.current;
@@ -149,27 +129,39 @@ export function EngineAutoTune({ model }: { model: string }) {
     }
   }, [t]);
 
+  const jobState = useServerJob<TuneStatus>({
+    read: () => fetchAutotuneStatus(model),
+    isRunning: (s) => s?.job?.status === 'running',
+    pollMs: 3000,
+    hiddenPollMs: 12000,
+    resetKey: model,
+    onFinished: () => { void loadUntuned(); },
+  });
+
+  const status = jobState.data;
+  const modes = status?.modes ?? null;
+
   useEffect(() => {
-    setStatus(null);
-    setUnavailable(false);
-    setLoadError(null);
+    if (!modes) return;
+    setSecondsByMode((prev) => ({
+      fast: prev.fast || String(modes.fast.defaultSeconds),
+      long: prev.long || String(modes.long.defaultSeconds),
+    }));
+  }, [modes]);
+
+  useEffect(() => {
     setMode('fast');
     setSecondsByMode({ fast: '', long: '' });
     setSettingsNotice(null);
     setOpNotice(null);
     setConfirming(null);
-    void loadStatus(false);
     void loadUntuned();
-  }, [loadStatus, loadUntuned]);
+  }, [model, loadUntuned]);
 
   const job = status?.job ?? null;
   const anyRunning = job?.status === 'running';
-
-  useEffect(() => {
-    if (!anyRunning) return;
-    const id = window.setInterval(() => { void loadStatus(true); }, 3000);
-    return () => window.clearInterval(id);
-  }, [anyRunning, loadStatus]);
+  const stopping = jobState.stopping;
+  const opBusy = jobState.mutating;
 
   const matchesModel = (j: TuneJob | null) =>
     !!j && (!model || j.models.some((m) => m.model === model || m.base === model) || (j.models.length === 0 && j.model === model));
@@ -186,65 +178,65 @@ export function EngineAutoTune({ model }: { model: string }) {
       ? job.modelDetails.some((m) => (m.model === model || m.base === model) && m.status !== 'passed')
       : job.model === model);
 
-  const modes = status?.modes ?? null;
   const maxSeconds = modes ? modes[mode].maxSeconds : 1800;
   const rawSeconds = secondsByMode[mode].trim();
   const parsedSeconds = Number(rawSeconds);
   const secondsValid = !modes || (/^\d+$/.test(rawSeconds) && parsedSeconds >= MIN_SECONDS && parsedSeconds <= maxSeconds);
 
+  const withJob = (nextJob: TuneJob | null): TuneStatus => ({
+    job: nextJob,
+    history: status?.history ?? [],
+    longId: status?.longId ?? '',
+    longHistory: status?.longHistory ?? [],
+    settings: status?.settings ?? null,
+    kvCandidates: status?.kvCandidates ?? [],
+    modes: status?.modes ?? null,
+  });
+
   const onToggleQ5 = async (nextAllow: boolean) => {
-    if (!model || savingSettingsRef.current || settingsLocked) return;
-    const reqId = ++settingsReqRef.current;
-    savingSettingsRef.current = true;
+    if (!model || savingSettings || opBusy || settingsLocked) return;
     setSavingSettings(true);
     setSettingsNotice(null);
     try {
-      const updated = await saveAutotuneSettings(model, nextAllow);
-      if (!mountedRef.current || reqId !== settingsReqRef.current) return;
-      // Display strictly what the server returned, never just what was toggled.
-      setStatus(updated);
-      setSettingsNotice({ ok: true, text: t('engine.tune.settingsSaved') });
+      const updated = await jobState.runAction(async () => {
+        const res = await saveAutotuneSettings(model, nextAllow);
+        return { result: res, next: res };
+      });
+      if (!mountedRef.current) return;
+      // Only say "Saved" when the server returned what the user chose; otherwise report what holds.
+      if (updated.settings?.allowQ5Kv === nextAllow) {
+        setSettingsNotice({ ok: true, text: t('engine.tune.settingsSaved') });
+      } else {
+        const holds = updated.settings?.allowQ5Kv ? t('engine.tune.q5On') : t('engine.tune.q5Off');
+        setSettingsNotice({ ok: false, text: t('engine.tune.settingsKept', { state: holds }) });
+      }
     } catch (e) {
-      if (!mountedRef.current || reqId !== settingsReqRef.current) return;
+      if (!mountedRef.current) return;
       setSettingsNotice({ ok: false, text: autotuneErrorMessage(e, t('engine.tune.settingsFailed'), t) });
     } finally {
-      if (reqId === settingsReqRef.current) {
-        savingSettingsRef.current = false;
-        if (mountedRef.current) setSavingSettings(false);
-      }
+      if (mountedRef.current) setSavingSettings(false);
     }
   };
 
   const runConfirmed = async () => {
-    if (!confirming || busyRef.current) return;
+    if (!confirming || opBusy) return;
     const action = confirming;
-    busyRef.current = true;
-    setOpBusy(true);
     setOpNotice(null);
     setSettingsNotice(null);
     try {
-      let nextJob: TuneJob;
-      if (action.kind === 'start-single') {
-        nextJob = await startAutotune({
-          model: action.model,
-          confirmPause: true,
-          ...(modes ? { mode: action.mode, promptBudgetSeconds: action.seconds } : {}),
-        });
-      } else if (action.kind === 'start-untuned') {
-        nextJob = await startAutotune({ untuned: true, confirmPause: true });
-      } else {
-        nextJob = await resumeAutotune();
-      }
+      await jobState.runStart(async () => {
+        const nextJob = action.kind === 'start-single'
+          ? await startAutotune({
+            model: action.model,
+            confirmPause: true,
+            ...(modes ? { mode: action.mode, promptBudgetSeconds: action.seconds } : {}),
+          })
+          : action.kind === 'start-untuned'
+            ? await startAutotune({ untuned: true, confirmPause: true })
+            : await resumeAutotune();
+        return withJob(nextJob);
+      });
       if (!mountedRef.current) return;
-      setStatus((prev) => ({
-        job: nextJob,
-        history: prev?.history ?? [],
-        longId: prev?.longId ?? '',
-        longHistory: prev?.longHistory ?? [],
-        settings: prev?.settings ?? null,
-        kvCandidates: prev?.kvCandidates ?? [],
-        modes: prev?.modes ?? null,
-      }));
       setConfirming(null);
       setOpNotice({ ok: true, text: action.kind === 'resume' ? t('engine.tune.resumed') : t('engine.tune.started') });
     } catch (e) {
@@ -254,44 +246,37 @@ export function EngineAutoTune({ model }: { model: string }) {
         ok: false,
         text: autotuneErrorMessage(e, action.kind === 'resume' ? t('engine.tune.resumeFailed') : t('engine.tune.startFailed'), t),
       });
-    } finally {
-      busyRef.current = false;
-      if (mountedRef.current) setOpBusy(false);
     }
   };
 
   const onCancel = async () => {
-    if (busyRef.current || !anyRunning) return;
-    busyRef.current = true;
-    setOpBusy(true);
+    if (opBusy || stopping || !anyRunning) return;
     setOpNotice(null);
-    setSettingsNotice(null);
     try {
-      const nextJob = await cancelAutotune();
+      const next = await jobState.runStop(async () => withJob(await cancelAutotune()));
       if (!mountedRef.current) return;
-      setStatus((prev) => (prev ? { ...prev, job: nextJob } : prev));
-      setOpNotice({ ok: true, text: t('engine.tune.cancelRequested') });
-      void loadStatus(true);
+      if (next?.job?.status === 'running') {
+        setOpNotice({ ok: true, text: t('engine.tune.cancelRequested') });
+      }
     } catch (e) {
       if (!mountedRef.current) return;
       setOpNotice({ ok: false, text: autotuneErrorMessage(e, t('engine.tune.cancelFailed'), t) });
-    } finally {
-      busyRef.current = false;
-      if (mountedRef.current) setOpBusy(false);
     }
   };
 
   const onClear = async () => {
-    if (busyRef.current || anyRunning || !finished) return;
-    busyRef.current = true;
-    setOpBusy(true);
+    if (opBusy || anyRunning || !finished) return;
     setOpNotice(null);
-    setSettingsNotice(null);
     try {
-      const res = await clearAutotune();
+      const res = await jobState.runAction(async () => {
+        const cleared = await clearAutotune();
+        return {
+          result: cleared,
+          ...(cleared.cleared ? { next: withJob(null) } : { keepState: true }),
+        };
+      });
       if (!mountedRef.current) return;
       if (res.cleared) {
-        setStatus((prev) => (prev ? { ...prev, job: null } : prev));
         setOpNotice({ ok: true, text: t('engine.tune.dismissed') });
         void loadUntuned();
       } else {
@@ -300,23 +285,20 @@ export function EngineAutoTune({ model }: { model: string }) {
     } catch (e) {
       if (!mountedRef.current) return;
       setOpNotice({ ok: false, text: autotuneErrorMessage(e, t('engine.tune.dismissFailed'), t) });
-    } finally {
-      busyRef.current = false;
-      if (mountedRef.current) setOpBusy(false);
     }
   };
 
-  if (loading && !status && !unavailable && !loadError) {
+  if (jobState.loading && !status && !jobState.unavailable && !jobState.initialError) {
     return <p className="px-1 py-4 text-sm text-fg-subtle">{t('engine.tune.reading')}</p>;
   }
-  if (unavailable) {
+  if (jobState.unavailable) {
     return <p data-tune-unavailable="" className="px-1 py-4 text-sm text-fg-subtle">{t('engine.tune.notAvailable')}</p>;
   }
-  if (loadError && !status) {
+  if (jobState.initialError && !status) {
     return (
       <div role="alert" className="flex flex-wrap items-center gap-2 rounded-lg bg-surface px-3 py-3 text-sm text-danger">
-        <span>{loadError}</span>
-        <Button size="sm" variant="outline" className="min-h-touch" onClick={() => void loadStatus(false)}>{t('common.tryAgain')}</Button>
+        <span>{autotuneErrorMessage(jobState.initialError, t('engine.tune.loadFailed'), t)}</span>
+        <Button size="sm" variant="outline" className="min-h-touch" onClick={() => void jobState.refresh({ showLoading: true })}>{t('common.tryAgain')}</Button>
       </div>
     );
   }
@@ -324,6 +306,7 @@ export function EngineAutoTune({ model }: { model: string }) {
   const history = status?.history ?? [];
   const longHistory = status?.longHistory ?? [];
   const activeHistory = mode === 'long' && longHistory.length > 0 ? longHistory : history;
+  const shownPhase = shownJob && shownJob.steps.length === 0 ? phaseLabel(shownJob.phase, t) : '';
 
   return (
     <div className="flex flex-col gap-4" data-autotune-panel="">
@@ -392,7 +375,7 @@ export function EngineAutoTune({ model }: { model: string }) {
                       {untuned.skipped.map((s) => (
                         <li key={s.model} className="flex flex-wrap justify-between gap-x-2">
                           <span className="truncate font-mono text-fg" title={s.model}>{s.model}</span>
-                          <span className="text-fg-subtle">{s.reason}</span>
+                          <span className="text-fg-subtle">{skipReasonText(s.reason, t)}</span>
                         </li>
                       ))}
                     </ul>
@@ -412,7 +395,7 @@ export function EngineAutoTune({ model }: { model: string }) {
           </CardTitle>
           {shownJob && (
             <Badge variant={statusBadgeVariant(shownJob.status)} data-autotune-status={shownJob.status}>
-              {statusWord(shownJob.status, t)}
+              {stopping && anyRunning ? t('engine.tune.stopping') : statusWord(shownJob.status, t)}
             </Badge>
           )}
         </CardHeader>
@@ -424,10 +407,12 @@ export function EngineAutoTune({ model }: { model: string }) {
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="min-w-0 flex-1 text-sm text-fg">
                 <p className="font-medium break-words">
-                  {otherRunning
-                    ? (shownJob.model ? t('engine.tune.otherModelNamed', { model: shownJob.model }) : t('engine.tune.otherModel'))
-                    : statusWord(shownJob.status, t)}
-                  {shownJob.phase && shownJob.steps.length === 0 ? ` · ${shownJob.phase}` : ''}
+                  {stopping && anyRunning
+                    ? t('engine.tune.stopping')
+                    : otherRunning
+                      ? (shownJob.model ? t('engine.tune.otherModelNamed', { model: shownJob.model }) : t('engine.tune.otherModel'))
+                      : statusWord(shownJob.status, t)}
+                  {shownPhase ? ` · ${shownPhase}` : ''}
                 </p>
                 {shownJob.queueProgress && shownJob.queueProgress.total > 1 && (
                   <p className="text-xs tabular-nums text-fg-muted">
@@ -446,10 +431,10 @@ export function EngineAutoTune({ model }: { model: string }) {
                     variant="destructive"
                     className="min-h-touch"
                     data-autotune-cancel=""
-                    disabled={opBusy}
+                    disabled={opBusy || stopping}
                     onClick={() => void onCancel()}
                   >
-                    {opBusy ? t('engine.tune.stopping') : t('engine.tune.stop')}
+                    {stopping ? t('engine.tune.stopping') : t('engine.tune.stop')}
                   </Button>
                 )}
                 {!anyRunning && resumable && (
@@ -481,6 +466,12 @@ export function EngineAutoTune({ model }: { model: string }) {
               </div>
             </div>
 
+            {jobState.connectionLost && (anyRunning || stopping) && (
+              <p role="alert" data-autotune-connection-lost="" className="rounded-md bg-warning/10 px-2.5 py-1.5 text-xs text-warning">
+                {t('engine.tune.connectionLost')}
+              </p>
+            )}
+
             {shownJob.error && (
               <p role="alert" className="text-xs text-danger">{t('engine.tune.problem')}</p>
             )}
@@ -510,7 +501,7 @@ export function EngineAutoTune({ model }: { model: string }) {
                   type="checkbox"
                   data-autotune-q5=""
                   checked={status.settings.allowQ5Kv}
-                  disabled={savingSettings || settingsLocked}
+                  disabled={savingSettings || opBusy || settingsLocked}
                   onChange={(e) => void onToggleQ5(e.target.checked)}
                   className="mt-0.5 size-4 shrink-0 accent-brand"
                 />

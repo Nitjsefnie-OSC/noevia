@@ -352,7 +352,13 @@ function MachinesPanel({ onChanged, onFailed }: { onChanged: (v: MachinesView) =
       {error && !view && <p role="alert" className="text-xs text-danger">{error} <Button size="sm" variant="ghost" onClick={load}>{t('common.tryAgain')}</Button></p>}
       {!error && !view && <p className={note}>{t('engine.mach.reading')}</p>}
       {remoteTune.running && remoteTune.tune && (
-        <MachineTuneRunningBanner tune={remoteTune.tune} busy={remoteTune.busy} onAbort={() => void remoteTune.abort()} />
+        <MachineTuneRunningBanner
+          tune={remoteTune.tune}
+          busy={remoteTune.busy}
+          stopping={remoteTune.stopping}
+          connectionLost={remoteTune.connectionLost}
+          onAbort={() => void remoteTune.abort()}
+        />
       )}
       {remoteTune.error && <p role="alert" className="text-xs text-danger">{remoteTune.error}</p>}
       {merged && (
