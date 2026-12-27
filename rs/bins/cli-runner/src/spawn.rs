@@ -400,15 +400,21 @@ mod running_tests {
         let rt = tokio::runtime::Runtime::new().unwrap();
         let _in = rt.enter();
         let running = Running::default();
+        // It runs until `running_on` is closed.
+        let (input, running_on) = std::io::pipe().unwrap();
         let mut command = Command::new("/bin/sh");
-        command.args(["-c", "exit 3"]).process_group(0);
+        command.args(["-c", "read x; exit 3"]).process_group(0);
+        command.stdin(input);
         let (mut child, mut entry) = running.spawn(command).unwrap();
         let pid = child.id().unwrap();
         std::thread::scope(|s| {
+            let reaping = s.spawn(|| rt.block_on(entry.reap(&mut child)));
+            // Time for it to look once, find the CLI running, and wait: only then its next look is the one that reaps.
+            std::thread::sleep(std::time::Duration::from_millis(200));
             // As if the runner were ending just now.
             let ending = running.groups();
             assert!(ending.pids.contains(&pid));
-            let reaping = s.spawn(|| rt.block_on(entry.reap(&mut child)));
+            drop(running_on);
             stays_unreaped(pid);
             drop(ending);
             assert_eq!(reaping.join().unwrap().unwrap().code(), Some(3));
