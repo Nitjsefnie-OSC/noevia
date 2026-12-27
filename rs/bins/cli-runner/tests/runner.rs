@@ -156,6 +156,9 @@ impl Runner {
         Runner::start_via(root, extra, r#"exec "$0""#)
     }
 
+    /// Returns once this very runner serves: it says so in its log, which is empty at its start, after its key and its
+    /// socket are in place. That the two files are there says nothing in a folder used before: a runner that was killed
+    /// leaves both behind.
     fn start_via(root: &Path, extra: &[(&str, &str)], then: &str) -> Runner {
         let log = root.join(format!("runner-{}.log", std::process::id()));
         let child = Runner::command_via(root, &log, extra, then)
@@ -167,7 +170,7 @@ impl Runner {
             log,
         };
         let deadline = Instant::now() + Duration::from_secs(10);
-        while !(r.sock().exists() && r.key_path().exists()) {
+        while !r.log_text().contains("cli-runner: listening\n") {
             assert!(
                 Instant::now() < deadline,
                 "the runner did not start: {}",
@@ -431,6 +434,23 @@ fn a_restarted_runner_has_a_new_key_and_refuses_the_old_one() {
     let old_key = r.key();
     r.stop();
     let r2 = Runner::start(t.path());
+    assert_ne!(old_key, r2.key());
+    let (a, _, _) = r2.call(&old);
+    assert_eq!(a.refusal, Some(Refusal::Forbidden));
+}
+
+/// A runner that was killed leaves its key and its socket behind. The next one in that folder, slow to start, is waited
+/// for: what is read then is its key, and it is the one that answers.
+#[test]
+fn a_start_waits_for_its_own_runner_not_for_the_files_of_the_one_before() {
+    let t = tempfile::tempdir().unwrap();
+    let mut r = Runner::start(t.path());
+    let old = r.ready(&r.req(A, Op::Status, None));
+    let old_key = r.key();
+    r.child.kill().unwrap();
+    r.child.wait().unwrap();
+    assert!(r.sock().exists() && r.key_path().exists());
+    let r2 = Runner::start_via(t.path(), &[], r#"sleep 1; exec "$0""#);
     assert_ne!(old_key, r2.key());
     let (a, _, _) = r2.call(&old);
     assert_eq!(a.refusal, Some(Refusal::Forbidden));
