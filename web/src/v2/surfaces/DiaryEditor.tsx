@@ -33,7 +33,7 @@ function draftStore(): SafeStorage {
  * else the server answers 409 and nothing is replaced until the person chooses. The text is kept in this tab as it is typed
  * and comes back after a reload; it is removed when the entry is saved or discarded. Entry text is never logged.
  */
-export function DiaryEditor({ userId, day, today, onSaved, onClose, onOpen, layout = 'page' }: {
+export function DiaryEditor({ userId, day, today, onSaved, onClose, onOpen, onTalk, layout = 'page' }: {
   userId: string;
   day: string;
   today: string;
@@ -45,6 +45,8 @@ export function DiaryEditor({ userId, day, today, onSaved, onClose, onOpen, layo
   onClose?: () => void;
   /** True while the day's text is in the writing box, so the reader does not show the same day twice. */
   onOpen?: (open: boolean) => void;
+  /** Set when the Diary is a conversation: where a day without a page of its own is read and changed. */
+  onTalk?: () => void;
 }) {
   const t = useT();
   const path = entryPath(day);
@@ -232,8 +234,8 @@ export function DiaryEditor({ userId, day, today, onSaved, onClose, onOpen, layo
       )}
       {load.phase === 'elsewhere' && (
         <div role="note" className="flex flex-col items-start gap-2 text-sm text-fg-muted">
-          <p>{t('diary.ed.elsewhere')}</p>
-          <Button variant="outline" size="sm" onClick={() => go('diary', 'files')}>{t('diary.ed.openFiles')}</Button>
+          <p>{t(onTalk ? 'diary.talk.dayIsTalk' : 'diary.ed.elsewhere')}</p>
+          <Button variant="outline" size="sm" onClick={() => (onTalk ? onTalk() : go('diary', 'files'))}>{t(onTalk ? 'diary.talk.openTalk' : 'diary.ed.openFiles')}</Button>
         </div>
       )}
 

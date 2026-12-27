@@ -137,7 +137,7 @@ test('everything that floats has the one shared surface; only questions, approva
 test('every page that runs on beneath a foot has a scroller that keeps the foot\'s height free: the end of a talk is never under the message box', () => {
   const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(dir, e.name)) : [path.join(dir, e.name)]));
   const feet = walk(path.join(V2, 'surfaces')).filter((f) => f.endsWith('.tsx') && /className="run-foot/.test(fs.readFileSync(f, 'utf8')));
-  assert.deepEqual(feet.map((f) => path.basename(f)).sort(), ['Chat.tsx', 'Code.tsx', 'EverythingFeed.tsx', 'NovieChat.tsx']);
+  assert.deepEqual(feet.map((f) => path.basename(f)).sort(), ['Chat.tsx', 'Code.tsx', 'DiaryTalk.tsx', 'EverythingFeed.tsx', 'NovieChat.tsx']);
   for (const f of feet) assert.match(fs.readFileSync(f, 'utf8'), /className="(?:[^"]* )?run-(?:scroll|talk)\b/, path.basename(f));
   assert.match(css, /\.run-talk > \[data-slot="scroll-area-viewport"\], \.run-scroll \{\s*padding-block: var\(--bar-top, 0px\) calc\(var\(--bar-bottom, 0px\) \+ var\(--foot-h, 0px\)\)/);
 });

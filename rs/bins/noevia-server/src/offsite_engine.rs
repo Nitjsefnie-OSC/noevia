@@ -4,7 +4,7 @@
 //! here and the other way round.
 //!
 //! - `backup`: seals `config` once, then walks every backed-up root (never following a symlink,
-//!   skipping `-wal`/`-shm`/`-journal` files), stores each file as sealed 4 MiB chunks named by their
+//!   skipping `-wal`/`-shm`/`-journal` files and the records of single exchanges), stores each file as sealed 4 MiB chunks named by their
 //!   keyed hash (a chunk the store already has is not sent again), and last writes the sealed
 //!   manifest. A live SQLite file (`.db`, `.sqlite`, `.sqlite3`) is read from a consistent copy
 //!   (`VACUUM INTO` on a read-only connection, core used the online backup API); when no consistent
@@ -255,7 +255,9 @@ struct Walked {
 /// `-journal` files left out, and so are the snapshots Node publishes for the front and the demand
 /// marker (`crate::snapshot::PUBLISHED_STATE`, with their temporary files) at the top of a root: they
 /// describe the running process and age out in seconds, so a copy of them is noise that a restore
-/// would put back as if it were current. A root that cannot be listed is an error; anything below it that
+/// would put back as if it were current. An account's records of single exchanges
+/// (`server_diary::exchanges::DIR`) are left out wherever they stand and not looked into: what is meant to last is
+/// saved elsewhere, with its own backup. A root that cannot be listed is an error; anything below it that
 /// cannot be read is counted in `skipped`. A name that is not UTF-8 cannot be written to a manifest
 /// (two such names would collapse into one path and make every restore refuse), so it is skipped.
 fn walk(root: &Path, leave_out: Option<&Path>) -> Result<Walked, std::io::Error> {
@@ -290,7 +292,9 @@ fn walk(root: &Path, leave_out: Option<&Path>) -> Result<Walked, std::io::Error>
             };
             let path = entry.path();
             if kind.is_dir() {
-                visit(&path, out, leave_out, false);
+                if name != server_diary::exchanges::DIR {
+                    visit(&path, out, leave_out, false);
+                }
             } else if kind.is_file() {
                 if ["-wal", "-shm", "-journal"]
                     .iter()

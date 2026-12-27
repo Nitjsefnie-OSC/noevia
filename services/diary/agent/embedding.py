@@ -575,6 +575,11 @@ def guard_seeded_addresses(config: "EmbeddingConfig", *, check: Callable[[str], 
         recheck(which)
 
 
+def _lane(client, kinds) -> Dict[str, bool]:
+    """Only a search is waited for: a client in a person's lane sends the index's own vectors in the background."""
+    return {"for_index": True} if getattr(client, "_index_client", None) is not None and set(kinds) != {"query"} else {}
+
+
 class Embedder:
     """Embeds framed text for any target. Clients are cached per endpoint and closed with the embedder."""
 
@@ -608,7 +613,7 @@ class Embedder:
               titles: Optional[Sequence[Optional[str]]] = None) -> List[List[float]]:
         frame(target.profile, [], kind, titles)  # fail closed on an unknown profile before any call
         client = self._client(target)
-        return embed_fitting(lambda ts, ks, tis: client.embed(frame(target.profile, ts, ks, tis), model=target.model),
+        return embed_fitting(lambda ts, ks, tis: client.embed(frame(target.profile, ts, ks, tis), model=target.model, **_lane(client, ks)),
                              texts, kind, titles)
 
     def close(self) -> None:
@@ -639,7 +644,7 @@ class EmbeddingView:
               titles: Optional[Sequence[Optional[str]]] = None) -> List[List[float]]:
         if self.own_llm is not None and (self.embedder is None or target == self.own_target):
             own = self.own_llm
-            return embed_fitting(lambda ts, ks, tis: own.embed(frame(target.profile, ts, ks, tis), model=target.model),
+            return embed_fitting(lambda ts, ks, tis: own.embed(frame(target.profile, ts, ks, tis), model=target.model, **_lane(own, ks)),
                                  texts, kind, titles)
         return self.embedder.embed(target, texts, kind, titles)
 

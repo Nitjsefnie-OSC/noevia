@@ -369,6 +369,7 @@ pub fn from_env_os_with_writer(
                     claims_file: claims.into(),
                     timeout: Duration::from_secs(300),
                     last_round: crate::scheduled_wake::LastRound::default(),
+                    clear: crate::clear_kept::ClearKept::default(),
                 })
             }
             _ => return Err("INFERENCE_GATE_SCHEDULED_WAKE_TOKEN, INFERENCE_GATE_SCHEDULED_WAKE_MODEL and INFERENCE_GATE_SCHEDULED_WAKE_CLAIMS_FILE go together".into()),
