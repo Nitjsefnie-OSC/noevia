@@ -68,7 +68,10 @@ async function runCase({ browser, base, name, width, height, locale, colorScheme
     if (!login.ok()) throw new Error(`login failed: ${login.status()}`);
     await setLanguage(ctx, base, locale);
     const page = await ctx.newPage();
-    await ctx.addInitScript(() => { Document.prototype.hasFocus = () => false; });
+    await ctx.addInitScript((s) => {
+      Document.prototype.hasFocus = () => false;
+      try { localStorage.setItem('noevia.v2.theme', JSON.stringify(s)); } catch {}
+    }, colorScheme);
     await addPasskey(ctx, page, base);
 
     const state = { novie: 'away', wakes: new Date(Date.now() + wakesOffsetMs).toISOString() };
@@ -82,11 +85,10 @@ async function runCase({ browser, base, name, width, height, locale, colorScheme
       await route.fulfill({ response: res, json: body });
     });
 
-    await page.goto(`${base}/ui-v2.html#/agents`);
+    await page.goto(`${base}/#/agents`);
     const unlock = page.locator('[data-novie-unlock]');
-    if (await unlock.isVisible({ timeout: 3000 }).catch(() => false)) {
-      await unlock.click();
-    }
+    await unlock.waitFor({ state: 'visible', timeout: 15000 });
+    await unlock.click();
     await page.locator('[data-novie-tab="open"]').waitFor({ state: 'visible', timeout: 15000 });
     await page.locator('[data-novie-away]').waitFor({ state: 'visible', timeout: 10000 });
 
