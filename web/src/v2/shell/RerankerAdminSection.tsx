@@ -5,6 +5,7 @@
 import { useCallback, useContext, useEffect, useId, useRef, useState } from 'react';
 import { modelDisplayName } from '../../shared/model-display-name';
 import { notifyModelsChanged } from '../../shared/models-changed';
+import { Badge } from '../components/ui/badge';
 import { Button, buttonVariants } from '../components/ui/button';
 import { Switch } from '../components/ui/switch';
 import {
@@ -186,9 +187,11 @@ function RerankerAdminBody() {
   return (
     <Section title={t('settings.reranker.title')} hint={t('settings.reranker.hint')}>
       <div data-admin-reranker="" className="flex min-w-0 flex-col gap-3 rounded-lg bg-surface p-3.5">
-        <p data-reranker-source="" className="text-xs text-fg-subtle">
-          {t(saved.source === 'admin' ? 'settings.reranker.sourceAdmin' : 'settings.reranker.sourceDefault')}
-        </p>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <Badge variant={saved.source === 'admin' ? 'brand' : 'outline'} data-reranker-source="">
+            {t(saved.source === 'admin' ? 'settings.reranker.sourceAdmin' : 'settings.reranker.sourceDefault')}
+          </Badge>
+        </div>
 
         <div className="flex min-h-touch flex-wrap items-center justify-between gap-3">
           <span className="flex min-w-0 flex-1 basis-40 flex-col">

@@ -147,7 +147,7 @@ function AllowedRoutingModesBody({
                   checked={checked}
                   disabled={busy}
                   onChange={(e) => toggle(mode, e.target.checked)}
-                  className="size-4 shrink-0 accent-brand"
+                  className="size-[18px] shrink-0 accent-brand"
                 />
                 <span className="flex min-w-0 flex-1 flex-col">
                   <span className="text-sm font-medium text-fg">{t(MODE_LABEL[mode])}</span>

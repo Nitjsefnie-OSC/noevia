@@ -2616,7 +2616,7 @@ http.createServer(async (req, res) => {
       state.a83cReranker = null;
       state.a83cDecision = null;
       ensureA83cState();
-      if (state.routingMode) state.routingMode.allowed = (process.env.QA_ROUTING_ALLOWED || 'local,hybrid').split(',').filter(Boolean);
+      state.routingAllowed = (process.env.QA_ROUTING_ALLOWED || 'local,hybrid').split(',').map((s) => s.trim()).filter(Boolean);
     }
     if (state.a83cEmbed && typeof b.ready === 'boolean') {
       state.a83cEmbed.ready = b.ready;

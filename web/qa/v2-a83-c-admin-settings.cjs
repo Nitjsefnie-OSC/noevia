@@ -88,13 +88,20 @@ async function checkTouchTargets(p, containerSel, tag) {
 }
 
 async function openMobileEngine(p) {
-  await p.goto(BASE + '/#/settings/accounts-ai#engine');
+  await p.goto(BASE + '/#/settings/accounts-ai');
   await p.waitForTimeout(700);
   const toggle = p.locator('[data-section-toggle="engine"]');
-  if (await toggle.count()) {
-    const expanded = await toggle.getAttribute('aria-expanded');
-    if (expanded !== 'true') { await toggle.click(); await p.waitForTimeout(500); }
-  }
+  await toggle.waitFor({ state: 'visible', timeout: 10000 });
+  const expanded = await toggle.getAttribute('aria-expanded');
+  if (expanded !== 'true') { await toggle.click(); await p.waitForTimeout(600); }
+}
+
+async function scrollCardIntoView(p, selector) {
+  await p.locator(selector).evaluate((el) => {
+    const target = el.closest('section') || el;
+    target.scrollIntoView({ behavior: 'instant', block: 'start' });
+  });
+  await p.waitForTimeout(300);
 }
 
 async function runMain(browser) {
@@ -281,8 +288,7 @@ async function runMain(browser) {
       await p.locator('[data-admin-embedding]').waitFor({ state: 'visible', timeout: 15000 });
       await p.locator('[data-admin-decision]').waitFor({ state: 'visible', timeout: 15000 });
       await p.waitForTimeout(400);
-      await p.locator('[data-admin-embedding]').evaluate((el) => el.scrollIntoView({ behavior: 'instant', block: 'start' }));
-      await p.waitForTimeout(300);
+      await scrollCardIntoView(p, '[data-admin-embedding]');
       const embedTop = await p.locator('[data-admin-embedding]').evaluate((el) => Math.round(el.getBoundingClientRect().top));
       check(embedTop >= 0 && embedTop < 400, `de-${width}: embedding card scrolled into view (top=${embedTop})`);
       const deText = await p.locator('[data-admin-embedding]').textContent();
@@ -293,14 +299,14 @@ async function runMain(browser) {
       await checkTouchTargets(p, '[data-admin-decision]', `de-decision-touch-${width}`);
       await shot(p, `a83c-engine-de-${width}.png`);
 
-      await p.locator('[data-admin-decision]').evaluate((el) => el.scrollIntoView({ behavior: 'instant', block: 'start' }));
-      await p.waitForTimeout(300);
+      await scrollCardIntoView(p, '[data-admin-decision]');
+      const decTop = await p.locator('[data-admin-decision]').evaluate((el) => Math.round(el.getBoundingClientRect().top));
+      check(decTop >= 0 && decTop < 400, `de-${width}: decision card scrolled into view (top=${decTop})`);
       await shot(p, `a83c-decision-de-${width}.png`);
 
       await p.goto(BASE + '/#/settings/privacy-data');
       await p.locator('[data-admin-routing-allowed]').waitFor({ state: 'visible', timeout: 15000 });
-      await p.locator('[data-admin-routing-allowed]').evaluate((el) => el.scrollIntoView({ behavior: 'instant', block: 'start' }));
-      await p.waitForTimeout(400);
+      await scrollCardIntoView(p, '[data-admin-routing-allowed]');
       await checkNoOverflow(p, `de-privacy-${width}`);
       await checkTouchTargets(p, '[data-admin-routing-allowed]', `de-routing-touch-${width}`);
       await shot(p, `a83c-privacy-de-${width}.png`);

@@ -8,6 +8,7 @@ import { useCallback, useContext, useEffect, useId, useRef, useState } from 'rea
 import { fetchAssignments } from '../../shared/models/assignments';
 import { modelDisplayName } from '../../shared/model-display-name';
 import { notifyModelsChanged } from '../../shared/models-changed';
+import { Badge } from '../components/ui/badge';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
 import {
@@ -204,7 +205,11 @@ function DecisionServiceBody() {
         className="flex min-w-0 flex-col gap-3 rounded-lg bg-surface p-3.5"
         onSubmit={(e) => { e.preventDefault(); void handleSave(); }}
       >
-        <p data-decision-source="" className="break-words text-xs text-fg-subtle">{t(sourceKey)}</p>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <Badge variant={saved.source === 'admin' ? 'brand' : 'outline'} data-decision-source="">
+            {t(sourceKey)}
+          </Badge>
+        </div>
 
         <div className="flex min-w-0 flex-col gap-1.5">
           <label htmlFor={urlId} className="text-xs text-fg-muted">{t('settings.decision.urlLabel')}</label>
