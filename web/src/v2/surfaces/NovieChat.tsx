@@ -10,6 +10,7 @@ import { useFeature } from '../data/features';
 import { Hearing, putIn, type HearDeps, type HearWhy } from '../data/hearing';
 import { SessionContext } from '../data/session';
 import { useHeldPlace } from '../lib/held-place';
+import { JustBefore } from '../lib/just-before';
 import { useRunFoot } from '../lib/run-foot';
 import { LONGEST_S } from '../lib/plain-sound';
 import { useIsMobile } from '../lib/use-mobile';
@@ -177,6 +178,8 @@ function Talk({ state, tab, name }: { state: NovieState; tab: NovieTab; name: st
     const el = scroll.current;
     if (el && el.scrollTop < top.current - 1 && stillBelow(el) >= 48 && (shapeOf(el) === shape.current || byHand())) atEnd.current = false;
   });
+  // The browser may just have moved the page by itself, still to the end (just-before.ts): that is where it stands now, and no way up of his.
+  const stands = () => { const el = scroll.current; if (el && atEnd.current && stillBelow(el) < 48) top.current = el.scrollTop; };
   // Before the next one, which may move the page: what counts is where he was when it came.
   useLayoutEffect(() => {
     if (started.current && !atEnd.current) fresh.current = true;
@@ -308,6 +311,7 @@ function Talk({ state, tab, name }: { state: NovieState; tab: NovieTab; name: st
 
   return (
     <>
+      <JustBefore look={stands} what={[lines, live, card, waiting]} />
       <div ref={scroll} className="nt-scroll run-scroll" tabIndex={-1} onPointerDownCapture={touch} onKeyDownCapture={touch} onWheel={() => { hand.current = performance.now(); }} onTouchMove={() => { hand.current = performance.now(); }} onScroll={(e) => scrolled(e.currentTarget)}>
         <div className="nt-col">
           {state.older && <Button type="button" variant="ghost" size="sm" className="nt-older pointer-coarse:min-h-touch" disabled={state.loadingOlder} onClick={() => void older()}>{t('novie.older')}</Button>}

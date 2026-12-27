@@ -9,6 +9,7 @@
 //   QA_CONNECT=drive|nextcloud sets how Settings > Integrations starts (drive: Drive connected with a backup copy switch; default: Drive not connected, Nextcloud sign-in needs repair); QA_CHATGPT=1 turns Sign in with ChatGPT on (device code QA-CHATGPT-1234, approved on the third check); QA_FAIL_CONNECT=1 makes every connection write answer 500; QA_BACKUP_SLOT=unclaimed|unreadable makes an administrator see the backup Drive as having no owner or as unreachable (flags only, no copy switch) until Claim backup is pressed.
 //   QA_VERSION=<id> makes /version.json report that build (a page built with another STAMP_VERSION then reloads once, as a phone home-screen app does after a deploy); old addresses such as /c/<chat> answer with the page.
 //   QA_SPACES=off|fail and QA_ASSISTANTS=off|fail: Spaces and Assistants are on by default (two Spaces with pages, one assistant); off makes /api/spaces or /api/specialists answer 404 like an older server (the rail entry is absent), fail makes them answer 500. POST /api/qa-spaces {externalEdit:{space,page,title?,content?}} edits a page as another tab would (its version moves on), {failNext:'save'|'save-409'} refuses the next page write, {deletePage:{space,page}} removes one.
+//   QA_DIARY_TALK=1 opens the Diary as a conversation (diary-talk-play.cjs plays its server; old: the Diary service is too old for it); POST /api/qa-diary {talk:{next,days,records,slow,first}} says what happens next.
 //   QA_STORAGE=down|slow|legacy|backup-failed sets the Diary's storage health (down: the status read and every Diary write answer 503; slow: the status read takes 3.5 s; legacy: the old Diary on the server's own disk, with the copy offer, 3 synthetic files; backup-failed: the backup line fails); POST /api/qa-diary {storage:'ok'|'down'|'slow'|'legacy'|'backup-failed'} changes it while the page is open.
 //   Project tabs (D8 to D11, synthetic; state in memory, QA project 'QA HomeLab'): QA_RESEARCH=1|off|fail|unavailable (deepResearch switch on / off / the research routes answer 500 / research cannot start; a started job runs 9 s: three questions, then a saved report file; stopping it offers a partial report; QA_FAIL_RESEARCH=1 makes a start answer 500); QA_BROWSER=1|off|noproxy|down (browserExecutor on / off / no network proxy set up / proxy not answering; a started task asks to submit a form after 3 s, then finishes 3 s after the answer); QA_SKILLS=1 also serves the skills list (a skill to review, one on, one with scripts, one that needs fixing; QA_SKILLS_CONFLICT=1 makes the first switch answer 409 with a changed file); QA_CODE=1 turns the code harness on and QA_PIPELINE=1 also adds a planned, audited task with its accept card (plan, audit, evidence, reviewer findings, merge offered); the harness's own start also works (POST /api/projects/proj-qa1/code).
 //   QA_SYNC=1 gives the QA project one linked folder (its sources/sync route counts calls: /api/qa-sync-count); QA_APPEARANCE=light|dark|system is the account's saved appearance (/api/profile/appearance); a message containing 'review-events' streams the routing, scope, remembered-route and first-word events.
@@ -53,6 +54,7 @@
 //   /api/models/plan (a scripted plan for the repository's file under the asked mode) and GET /api/model-manager/card.
 //   QA_WORKSPACES=hermes,n8n serves those apps on /app/<id>/ for the workspace switcher; POST /api/qa-workspaces {down:[..]} / {up:[..]} stops and starts one.
 //   QA_CLI_RUNNER=1 (#334) serves the subscription sign-in routes (/api/cli-providers…) with a fake login; see the block above http.createServer. Use with QA_AI_PANE=1.
+//   QA_MAIL=1 serves a made-up mail service for Settings > Mail (mail-stub.cjs; POST /api/qa-mail sets what it says).
 //   QA_SLOTS=1|routing serves "Who answers what" (/api/providers/slots, /slots/{slot}, /slots/status; aiPane + aiProviders on, routing = aiSlots on); POST /api/qa-slots-bump is an edit made elsewhere (the next save answers 409); POST /api/qa-slots-damage makes the stored slots unreadable (500 slots_damaged until Reset all); POST /api/qa-slots-conflict puts two always-loaded slots on one card without a write (both read device_conflict).
 'use strict';
 const http = require('node:http');
@@ -679,6 +681,8 @@ function body(req) {
 const MD_REPLY = '## Plan\n\nHere is **bold**, *italic* and `inline code`, plus a [link](https://example.com).\n\n- first item\n- second item\n  - nested item\n\n1. one\n2. two\n\n```js\nconst kv = "f16";\nconsole.log(kv);\n```\n\n| Card | VRAM |\n| --- | --- |\n| B50 | 16 GB |\n| B50 #2 | 16 GB |\n\n> a quoted note\n\nDone.';
 
 // Generative-UI fixtures (QA_GENUI, see the header): a message starting "/ui <kind>" streams one `ui` event in the shape Backend B4 plans.
+const talkPlay = require('./diary-talk-play.cjs');
+const TALK = process.env.QA_DIARY_TALK ? talkPlay.play({ first: process.env.QA_DIARY_TALK !== 'old', slow: 30 }) : null;
 const GENUI = process.env.QA_GENUI === '1';
 const UI_FIXTURES = {
   choices: { v: 1, nodes: [{ type: 'choices', id: 'pick', mode: 'single', prompt: 'Which KV layout should I test first?', options: [{ id: 'a', label: 'f16 on card 2', description: 'Fastest, needs 12 GB' }, { id: 'b', label: 'Spill to RAM', description: 'Slower, fits anywhere' }, { id: 'c', label: 'Compaction' }] }] },
@@ -1214,6 +1218,7 @@ const workspaces = new Set((process.env.QA_WORKSPACES || '').split(',').filter((
 // QA_NOVIE_SCREEN=live|4001|4002|4004 serves her computer's screen as the front does (novie-screen-stub.cjs); POST /api/qa-novie-screen {mode, hand} changes it. QA_NOVIE_HAND=0: watching only.
 const novieScreen = require('./novie-screen-stub.cjs')(process.env.QA_NOVIE_SCREEN);
 // QA_NOVIE_TAB=1 makes the Agents tab a chat with a made-up Novie (novie-tab-stub.cjs); POST /api/qa-novie-tab {set:{...}} changes her, and its answer holds the made-up passkey.
+const mail = require('./mail-stub.cjs')(process.env.QA_MAIL === '1'); // Settings > Mail; see that file
 const novieTab = require('./novie-tab-stub.cjs')(process.env.QA_NOVIE_TAB === '1', Number(process.argv[2]), process.env.QA_NOVIE_HEAR === '1');
 // Configured workspaces, as the server publishes them in /api/features (workspaceHermes / workspaceN8n). Fixed at start-up: POST /api/qa-workspaces only takes an app down, the flag stays, so the switcher still probes and shows the drop-out.
 const configuredWorkspaces = new Set(workspaces);
@@ -1403,7 +1408,9 @@ http.createServer(async (req, res) => {
     ACCOUNTS[b.username] = USER; state.setupDone = true; state.signedIn = true;
     return json({ user: USER });
   }
+  if (p === '/api/mail/google/back' && mail.serve(req, res, p, b, url.searchParams)) return undefined;
   if (!state.signedIn) return json({ error: 'not signed in' }, 401);
+  if (mail.serve(req, res, p, b, url.searchParams)) return undefined;
   if (p === '/api/admin/quota-hub') return quotaHub(json);
   if (cliRoute(req, res, p, url, b, USER.username, json)) return;
   if (p === '/api/profile' && req.method === 'GET') return json({ user: USER, passkeys: state.passkeys, sessions: qaSessions(now) });
@@ -1429,7 +1436,7 @@ http.createServer(async (req, res) => {
   } }
   if (p === '/api/profile') { USER.displayName = b.displayName || USER.displayName; return json({ user: USER }); }
   if (p === '/api/profile/onboarding' && req.method === 'POST') { USER.onboarded = true; return json({ onboarded: true }); }
-  if (p === '/api/features' && req.method === 'GET') return json({ flags: { ...novieTab.flag, ...(AGENT_STATES ? { agents: true } : {}), nativeClientAuth: process.env.QA_NATIVE === '1', chatFraming: process.env.QA_FRAMING === '1', codeHarness: CODE_ON || HARNESSES_ON, deepResearch: ['1', 'fail', 'unavailable'].includes(RESEARCH), browserExecutor: ['1', 'noproxy', 'down'].includes(BROWSER), chatgptOAuth: process.env.QA_CHATGPT === '1', engineView: ENGINE_VIEW, perChatModel: PER_CHAT_MODEL, memorySettings: MEMORY_SETTINGS, generativeUi: GENUI, steerQueue: STEER_QUEUE, ...(configuredWorkspaces.has('hermes') ? { workspaceHermes: true } : {}), ...(configuredWorkspaces.has('novies-place') ? { workspaceNoviesPlace: true } : {}), ...(configuredWorkspaces.has('n8n') ? { workspaceN8n: true } : {}), ...(novieScreen.on ? { workspaceNovieComputer: true, workspaceNovieHand: process.env.QA_NOVIE_HAND !== '0' } : {}), ...(AI_PANE ? { aiPane: true, aiProviders: true } : {}), ...(CATALOG ? { modelCatalog: true } : {}), ...(CLI_RUNNER ? { cliSignIn: true } : {}), ...(SLOTS ? { aiPane: true, aiProviders: true, aiSlots: SLOTS === 'routing' } : {}) } });
+  if (p === '/api/features' && req.method === 'GET') return json({ flags: { ...(TALK ? { diaryTalk: true } : {}), ...novieTab.flag, ...mail.flag, ...(AGENT_STATES ? { agents: true } : {}), nativeClientAuth: process.env.QA_NATIVE === '1', chatFraming: process.env.QA_FRAMING === '1', codeHarness: CODE_ON || HARNESSES_ON, deepResearch: ['1', 'fail', 'unavailable'].includes(RESEARCH), browserExecutor: ['1', 'noproxy', 'down'].includes(BROWSER), chatgptOAuth: process.env.QA_CHATGPT === '1', engineView: ENGINE_VIEW, perChatModel: PER_CHAT_MODEL, memorySettings: MEMORY_SETTINGS, generativeUi: GENUI, steerQueue: STEER_QUEUE, ...(configuredWorkspaces.has('hermes') ? { workspaceHermes: true } : {}), ...(configuredWorkspaces.has('novies-place') ? { workspaceNoviesPlace: true } : {}), ...(configuredWorkspaces.has('n8n') ? { workspaceN8n: true } : {}), ...(novieScreen.on ? { workspaceNovieComputer: true, workspaceNovieHand: process.env.QA_NOVIE_HAND !== '0' } : {}), ...(AI_PANE ? { aiPane: true, aiProviders: true } : {}), ...(CATALOG ? { modelCatalog: true } : {}), ...(CLI_RUNNER ? { cliSignIn: true } : {}), ...(SLOTS ? { aiPane: true, aiProviders: true, aiSlots: SLOTS === 'routing' } : {}) } });
   if (p === '/api/profile/sharing') {
     const available = process.env.QA_SHARING !== 'unavailable';
     if (req.method === 'PUT') { state.sharing.scope = b.scope === 'lan' ? 'lan' : 'off'; }
@@ -1692,6 +1699,16 @@ http.createServer(async (req, res) => {
     if (req.method === 'POST' && ['old', 'new'].includes(b.stopAnswer)) detach.stopAnswer = b.stopAnswer;
     return json({ mode: detach.mode, stops: detach.stops, appends: detach.appends, posts: detach.posts, running: [...detach.running.keys()] });
   }
+  if (TALK) {
+    const said = TALK.handle(p + url.search, req.method, b);
+    if (said?.events) {
+      res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
+      for await (const ev of said.events) res.write(talkPlay.line(ev));
+      return res.end();
+    }
+    if (said) return json(said.json, said.status);
+  }
+  if (p === '/api/chat' && b?.probe === true) return json({ wordsFirst: false, wordsRoute: false, why: 'off' });
   if (p === '/api/chat') {
     state.chatCalls += 1;
     state.lastChat = b;
@@ -2769,7 +2786,7 @@ http.createServer(async (req, res) => {
     return json({ fingerprint: 'qa-zip-1', destination: `Imports/${name}`, fileCount: 1, bytes: 120, files: ['Imported note.md'], directories: [], conflicts: taken ? [`Imports/${name}`] : [], duplicates: [] });
   }
   if (p === '/api/diary/source' && req.method === 'GET') {
-    const ids = [...new Set(Object.keys(state.diary.files).map((f) => /^Entries\/(\d{4}-\d{2})-\d{2}\.md$/.exec(f)).filter(Boolean).map((m) => m[1]))].sort().reverse();
+    const ids = [...new Set([...(TALK ? Object.keys(TALK.st.days).map((d) => `Entries/${d}.md`) : []), ...Object.keys(state.diary.files)].map((f) => /^Entries\/(\d{4}-\d{2})-\d{2}\.md$/.exec(f)).filter(Boolean).map((m) => m[1]))].sort().reverse();
     return json({ source: 'synthetic', months: ids.map((id) => ({ id, label: new Date(`${id}-01T12:00:00`).toLocaleDateString('en-US', { month: 'long', year: 'numeric' }) })) });
   }
   if (p === '/api/diary/on-this-day' && req.method === 'GET') {
@@ -2805,6 +2822,7 @@ http.createServer(async (req, res) => {
     return json({ path: b.path, content: state.diary.files[b.path].content, version: state.diary.files[b.path].version });
   }
   if (p === '/api/qa-diary' && req.method === 'POST') {
+    if (TALK && b.talk) { if (b.talk.next) TALK.st.next.push(...b.talk.next); Object.assign(TALK.st.days, b.talk.days); for (const r of b.talk.records || []) TALK.st.records.set(r.id, r); if (b.talk.slow !== undefined) TALK.st.slow = b.talk.slow; if (b.talk.first !== undefined) TALK.st.first = b.talk.first; }
     if (b.failNext !== undefined) state.diary.failNext = b.failNext;
     if (b.storage !== undefined) { const h = b.storage; state.diaryStorage.health = ['down', 'slow', 'backup-failed'].includes(h) ? h : 'ok'; if (h === 'legacy') { state.diaryStorage.mode = 'legacy'; state.storage = { ...state.storage, kind: 'local' }; } else if (h === 'ok') state.diaryStorage.mode = 'managed'; }
     if (b.externalEdit) { state.diary.counter += 1; state.diary.files[b.externalEdit.path] = { content: b.externalEdit.content, version: `v${state.diary.counter}` }; }

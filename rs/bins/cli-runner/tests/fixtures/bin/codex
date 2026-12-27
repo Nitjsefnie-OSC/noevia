@@ -102,6 +102,7 @@ case "$1" in
     ;;
   logout)
     if [ -f "$CODEX_HOME/../hang-logout" ]; then
+      printf '%s' "$$" > "$CODEX_HOME/../codex.pid"
       echo "sk-proj-SECRETTOKEN4110"
       sleep 30
     fi

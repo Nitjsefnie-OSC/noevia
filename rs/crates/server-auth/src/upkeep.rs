@@ -63,21 +63,23 @@ impl Authenticator {
         w.write(|tx| {
             let r = tx.reader();
             // A service token is looked at whatever the nativeClientAuth switch says (identity.rs).
+            let allow_old = self.config().old_cookie_names;
             if let Some(raw) = request::service_bearer_token(creds) {
-                if request::has_session_cookie(creds) {
+                if request::has_session_cookie_with(creds, allow_old) {
                     return Ok((Upkept::Nothing, None));
                 }
                 return device_upkeep(tx, raw, now_ms, true);
             }
             let bearer = request::bearer_token(creds);
             if !bearer.is_empty() && self.native_client_auth(&r)? {
-                if request::has_session_cookie(creds) {
+                if request::has_session_cookie_with(creds, allow_old) {
                     return Ok((Upkept::Nothing, None));
                 }
                 return device_upkeep(tx, bearer, now_ms, false);
             }
-            let Some(raw) = creds.cookie("cowork_session").filter(|v| !v.is_empty()) else {
-                return Ok((Upkept::Nothing, None));
+            let raw = match creds.session_cookie(allow_old) {
+                request::AuthCookie::Value { value, .. } if !value.is_empty() => value,
+                _ => return Ok((Upkept::Nothing, None)),
             };
             let id_hash = js::digest(&raw);
             let row = r.row(
@@ -221,6 +223,7 @@ mod tests {
             trust_proxy: true,
             native_client_auth_env: Some(native),
             origin_from_settings: false,
+            old_cookie_names: true,
         });
         (dir, node, writer, auth)
     }

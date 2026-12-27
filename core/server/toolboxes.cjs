@@ -472,17 +472,19 @@ function createToolboxes({
     const offered = mcpTools().get(name);
     return !!offered && serverRemote(offered.serverId) === true;
   }
-  /** Diary scope or a chat that has used the Diary; any doubt about either counts as yes. */
-  async function diaryRestricted(project, chatKey, options) {
+  /** Why a remote tool may not run here, as the fixed answer to it, or null: a Diary scope or a chat that has used the Diary; any
+   *  doubt about either holds it back too, but is not said to be the Diary. */
+  async function diaryHold(project, chatKey, options) {
     const diary = require('./diary-scope.cjs');
     try {
       // The turn's own answer first (chat.cjs reads the space, the project and the chat id together); then the same
       // rule over what the call carries: the chat key as chat and as space, and the turn's space and project.
-      if (options?.diaryScope === true) return true;
-      if (diary.isDiaryScope({ spaceId: chatKey, projectId: project?.id || options?.projectId, chatId: chatKey })) return true;
-      if (diary.isDiaryScope({ spaceId: options?.spaceId })) return true;
-      return await diary.diaryTouched({ workspace: workspace(), chatId: chatKey, spaceId: chatKey, history: [] });
-    } catch { return true; }
+      if (options?.diaryScope === true) return diary.REMOTE_TOOL_TEXT;
+      if (diary.isDiaryScope({ spaceId: chatKey, projectId: project?.id || options?.projectId, chatId: chatKey })) return diary.REMOTE_TOOL_TEXT;
+      if (diary.isDiaryScope({ spaceId: options?.spaceId })) return diary.REMOTE_TOOL_TEXT;
+      const used = await diary.diaryUse({ workspace: workspace(), chatId: chatKey, spaceId: chatKey, history: [] });
+      return used === 'no' ? null : used === 'yes' ? diary.REMOTE_TOOL_TEXT : diary.REMOTE_TOOL_UNCHECKED_TEXT;
+    } catch { return diary.REMOTE_TOOL_UNCHECKED_TEXT; }
   }
 
   async function executeToolCall(project, name, rawArgs, allowed, signal, outcome = {}, options = {}) {
@@ -504,7 +506,7 @@ function createToolboxes({
       // noevia#4159: a tool that sends its request off this server is not run in a Diary scope or a chat that has used the
       // Diary (a Diary tool itself always runs: the model's own Diary use stays on this server).
       const remote = !unmarked && !diary.isDiaryTool(name) && remoteMcp(name, options);
-      const heldBack = remote && await diaryRestricted(project, options?.chatKey, options);
+      const heldBack = remote ? await diaryHold(project, options?.chatKey, options) : null;
       // noevia#4670: a file tool that touches the Diary folder, or can't be told not to, marks the chat the same way. A call that
       // is refused unread anyway (held back, or not offered) marks nothing: a mark is never taken back.
       const place = require('./diary-place.cjs');
@@ -522,7 +524,7 @@ function createToolboxes({
         text = fail('ERROR: The Diary tool was not run, because this chat could not be marked as using the Diary. Nothing was read.');
       } else if (heldBack) {
         outcome.notRun = true;
-        text = fail(diary.REMOTE_TOOL_TEXT);
+        text = fail(heldBack);
       } else text = await fence.run(options?.writeFence, () => fence.send(() => runToolCall(project, name, rawArgs, allowed, signal, fail, options || {})));
     } catch (e) {
       if (e?.code !== require('./tool-write-fence.cjs').CODE) throw e;

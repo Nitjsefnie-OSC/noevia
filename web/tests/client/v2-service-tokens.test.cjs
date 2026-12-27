@@ -190,7 +190,7 @@ test('create enforces owner-scope rule client-side, shows explanation, sends CSR
       return undefined;
     },
   }, async (d) => {
-    d.w.document.cookie = 'noevia_csrf=qa-csrf-token-123';
+    d.w.document.cookie = 'cowork_csrf=qa-csrf-token-123-xxxxxxxxxxxxxxxxxxxxxxxxx';
     const origFetch = global.fetch;
     global.fetch = async (input, init = {}) => {
       seenHeaders.push({
@@ -243,7 +243,7 @@ test('create enforces owner-scope rule client-side, shows explanation, sends CSR
       days: 30,
     });
     const postHeader = seenHeaders.find((h) => h.method === 'POST' && h.url.includes('/api/admin/service-tokens'));
-    assert.equal(postHeader?.csrf, 'qa-csrf-token-123', 'POST sends X-CSRF-Token via shared apiFetch');
+    assert.equal(postHeader?.csrf, 'qa-csrf-token-123-xxxxxxxxxxxxxxxxxxxxxxxxx', 'POST sends X-CSRF-Token via shared apiFetch');
 
     const once = d.q('[data-service-token-once]');
     assert.ok(once, 'show-once region is rendered');
@@ -281,7 +281,7 @@ test('revoke requires confirmation, sends DELETE with CSRF on confirm, and remov
       return undefined;
     },
   }, async (d) => {
-    d.w.document.cookie = 'noevia_csrf=qa-csrf-del-456';
+    d.w.document.cookie = 'cowork_csrf=qa-csrf-del-456-xxxxxxxxxxxxxxxxxxxxxxxxxxx';
     const origFetch = global.fetch;
     global.fetch = async (input, init = {}) => {
       seenHeaders.push({
@@ -314,7 +314,7 @@ test('revoke requires confirmation, sends DELETE with CSRF on confirm, and remov
 
     const delHeader = seenHeaders.find((h) => h.method === 'DELETE' && h.url.includes('22222222222222222222222222222222'));
     assert.ok(delHeader, 'DELETE request sent for token id');
-    assert.equal(delHeader.csrf, 'qa-csrf-del-456', 'DELETE sends X-CSRF-Token');
+    assert.equal(delHeader.csrf, 'qa-csrf-del-456-xxxxxxxxxxxxxxxxxxxxxxxxxxx', 'DELETE sends X-CSRF-Token');
     assert.equal(d.q('[data-service-token-row="qa-hermes"]'), null, 'revoked token removed from list');
     assert.equal(d.qa('[data-service-token-row]').length, 1);
   });
@@ -476,7 +476,7 @@ test('the switch in a row takes the end off a key in use, and off again asks for
   const tokens = seedTokens();
   const { sent, handler } = expiryBackend(tokens);
   await withDom(server, { role: 'admin', handler }, async (d) => {
-    d.w.document.cookie = 'noevia_csrf=qa-csrf-exp-789';
+    d.w.document.cookie = 'cowork_csrf=qa-csrf-exp-789-xxxxxxxxxxxxxxxxxxxxxxxxxxx';
     const csrf = [];
     const origFetch = global.fetch;
     global.fetch = async (input, init = {}) => {
@@ -494,7 +494,7 @@ test('the switch in a row takes the end off a key in use, and off again asks for
     await d.click(sw());
     await d.settle();
     assert.deepEqual(sent, [{ id: '1'.repeat(32), body: { days: 'never' } }]);
-    assert.deepEqual(csrf, ['qa-csrf-exp-789']);
+    assert.deepEqual(csrf, ['qa-csrf-exp-789-xxxxxxxxxxxxxxxxxxxxxxxxxxx']);
     assert.equal(sw().getAttribute('aria-checked'), 'true');
     assert.equal(expires(), 'Never');
     assert.ok(row().querySelector('[role="status"]').textContent.includes('no longer expires'));

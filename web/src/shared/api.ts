@@ -25,7 +25,7 @@ import type { PublicKeyCredentialCreationOptionsJSON, PublicKeyCredentialRequest
 import { cached, invalidateCached, clearRequestCache } from './request-cache';
 import { AUTO_ROLES_KEY, INSTALLED_MODELS_KEY, MODEL_READ_TTL_MS, REASONING_KEY_PREFIX, REASONING_TTL_MS, invalidateModelReads, invalidateReasoningSettings, isModelWritePath, isReasoningWritePath } from './model-reads';
 import { clearDeviceState } from './account-device-state';
-import { accountBlockReason, accountChangedElsewhere } from './account-session';
+import { accountBlockReason, accountChangedElsewhere, isLegacyCsrfCookieAllowed, setLegacyCsrfCookieAllowed } from './account-session';
 import { t } from './i18n';
 import { rememberSystemModels } from './model-system';
 import { readLoopAdapter } from './loop-adapter';
@@ -35,14 +35,55 @@ import { API_MAJOR, hasApiMajorMismatch, hasApiMajorMismatchHeader, type SkillPi
 import { withPartialTurn } from './interrupted-reply';
 import { createProjectFileTextSearch, type ProjectFileTextSearch } from './sidebar-search';
 
-function cookie(name: string): string {
-  const item = document.cookie.split(';').map((x) => x.trim()).find((x) => x.startsWith(`${name}=`));
-  return item ? decodeURIComponent(item.slice(name.length + 1)) : '';
+const CSRF_TOKEN_RE = /^[A-Za-z0-9_-]{43}$/;
+
+function readCookie(name: string): { present: boolean; value: string } {
+  let found: string | null = null;
+  let count = 0;
+  for (const part of document.cookie.split(';')) {
+    const trimmed = part.trim();
+    if (!trimmed.startsWith(`${name}=`)) continue;
+    count += 1;
+    if (count > 1) return { present: true, value: '' };
+    found = trimmed.slice(name.length + 1);
+  }
+  if (count === 0 || found === null) return { present: false, value: '' };
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(found);
+  } catch {
+    return { present: true, value: '' };
+  }
+  if (decoded.length !== 43 || !CSRF_TOKEN_RE.test(decoded)) {
+    return { present: true, value: '' };
+  }
+  return { present: true, value: decoded };
 }
 
-/** The CSRF token the server set: the Noevia cookie first, then the old one, so it works before and after the server renames it. */
+export { setLegacyCsrfCookieAllowed };
+
+/** The CSRF token the server set: the Noevia cookie first, then the old one only while the server still uses old cookie names. */
 export function csrfToken(): string {
-  return cookie(CSRF_COOKIE) || cookie(LEGACY_CSRF_COOKIE);
+  const fresh = readCookie(CSRF_COOKIE);
+  if (fresh.present) return fresh.value;
+  if (!isLegacyCsrfCookieAllowed()) return '';
+  return readCookie(LEGACY_CSRF_COOKIE).value;
+}
+
+function isSignedOutWritePath(pathname: string): boolean {
+  return pathname.startsWith('/api/auth/login/')
+    || pathname.startsWith('/api/setup/')
+    || pathname === '/api/auth/invitations/accept'
+    || pathname === '/api/auth/recovery/complete'
+    || pathname === '/api/auth/device/code'
+    || pathname === '/api/auth/device/token';
+}
+
+function reloadForCsrfMessage(): string {
+  return t('api.reloadForCsrf');
+}
+function isInvalidCsrfError(status: number, message: unknown): boolean {
+  return status === 403 && typeof message === 'string' && /invalid csrf token/i.test(message);
 }
 
 // #422: `fetchProfile()` is called independently by every component that needs the signed-in
@@ -68,7 +109,11 @@ export class AccountChangedError extends Error {
 export async function readApiJson<T>(response: Response): Promise<T> {
   let body: unknown = null;
   try { body = await response.json(); } catch { /* empty */ }
-  if (!response.ok) throw Object.assign(new Error((body as { error?: string } | null)?.error || `Request failed (${response.status})`), { status: response.status, ...(typeof (body as { code?: unknown } | null)?.code === 'string' ? { code: (body as { code: string }).code } : {}) });
+  if (!response.ok) {
+    const raw = (body as { error?: string } | null)?.error;
+    const message = isInvalidCsrfError(response.status, raw) ? reloadForCsrfMessage() : (raw || `Request failed (${response.status})`);
+    throw Object.assign(new Error(message), { status: response.status, ...(typeof (body as { code?: unknown } | null)?.code === 'string' ? { code: (body as { code: string }).code } : {}) });
+  }
   return body as T;
 }
 
@@ -78,6 +123,17 @@ export const postApiJson = (url: string, body?: unknown) =>
 /** A write whose answer is only its status. The body is read anyway: a fetch whose body is never read stays open in the browser until the page goes away,
  *  and then shows as an aborted request even though the server finished (PB41 R4-1). */
 async function settleWrite(r: Response, failure: string): Promise<void> {
+  if (!r.ok && r.status === 403) {
+    const raw = await r.text().catch(() => '');
+    const msg = reloadForCsrfMessage();
+    try {
+      const parsed = JSON.parse(raw) as { error?: unknown };
+      if (isInvalidCsrfError(r.status, parsed?.error)) throw new Error(msg);
+    } catch (e) {
+      if (e instanceof Error && e.message === msg) throw e;
+    }
+    throw new Error(failure);
+  }
   await r.arrayBuffer().catch(() => undefined);
   if (!r.ok) throw new Error(failure);
 }
@@ -90,8 +146,12 @@ export async function apiFetch(input: RequestInfo | URL, init: RequestInit = {})
   if (accountChangedElsewhere()) throw new AccountChangedError();
   const headers = new Headers(init.headers);
   const method = (init.method || 'GET').toUpperCase();
-  const csrf = csrfToken();
-  if (csrf && !['GET', 'HEAD', 'OPTIONS'].includes(method)) headers.set('X-CSRF-Token', csrf);
+  const rawUrl = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+  const reqPath = new URL(rawUrl, 'http://noevia.invalid').pathname;
+  if (!['GET', 'HEAD', 'OPTIONS'].includes(method) && !isSignedOutWritePath(reqPath)) {
+    const csrf = csrfToken();
+    if (csrf) headers.set('X-CSRF-Token', csrf);
+  }
   const response = await fetch(input, { ...init, headers, credentials: 'same-origin' });
   if (hasApiMajorMismatch(response)) {
     window.dispatchEvent(new Event('noevia:api-mismatch'));
@@ -133,13 +193,19 @@ export const fetchMfa = () => getJson<MfaState>('/api/auth/mfa');
 export const startMfaEnrolment = () => postJson<MfaEnrolment>('/api/auth/mfa/enroll', {});
 export const confirmMfa = (code: string) => postJson<{ enabled: true; recoveryCodes: string[] }>('/api/auth/mfa/confirm', { code });
 export const disableMfa = (code: string) => postJson<MfaState>('/api/auth/mfa/disable', { code });
-export const fetchSession = () => getJson<{ user: AuthUser }>('/api/auth/session');
+export const fetchSession = () => getJson<{ user: AuthUser; oldCookieNames?: boolean }>('/api/auth/session').then((j) => {
+  if (typeof j.oldCookieNames === 'boolean') setLegacyCsrfCookieAllowed(j.oldCookieNames);
+  return j;
+});
 /** Session probe that stays quiet on 401 (no noevia:unauthorized event) — used
  *  by the setup wizard, where "no session yet" is the normal fresh-deployment
  *  case, not an auth failure. Returns the user, or null when signed out. */
 export const probeSession = (): Promise<AuthUser | null> =>
   fetch('/api/auth/session', { credentials: 'same-origin' })
-    .then((r) => (r.ok ? r.json().then((j: { user: AuthUser }) => j.user) : null))
+    .then((r) => (r.ok ? r.json().then((j: { user: AuthUser; oldCookieNames?: boolean }) => {
+      if (typeof j.oldCookieNames === 'boolean') setLegacyCsrfCookieAllowed(j.oldCookieNames);
+      return j.user;
+    }) : null))
     .catch(() => null);
 // #791: drafts and the last place are this account's; they do not outlive its session here.
 export const logout = () => postJson<{ ok: true }>('/api/auth/logout', {}).then((v) => { clearRequestCache(); clearDeviceState(); return v; });
@@ -374,7 +440,10 @@ export const RETRY_AFTER_CAP_SECONDS = 86400;
 /** The error for a failed request: the server's message, and its stable `code` when it sent one (#1428). */
 async function failureFromResponse(res: Response, fallback: string): Promise<Error & { code?: string; retryAfter?: number; status?: number }> {
   const payload = await res.clone().json().catch(() => null) as { error?: unknown; code?: unknown; retryAfter?: unknown } | null;
-  const err: Error & { code?: string; retryAfter?: number; status?: number } = failureWithCode(typeof payload?.error === 'string' && payload.error ? payload.error : `${fallback}: ${res.status}`, payload?.code);
+  const message = isInvalidCsrfError(res.status, payload?.error)
+    ? reloadForCsrfMessage()
+    : (typeof payload?.error === 'string' && payload.error ? payload.error : `${fallback}: ${res.status}`);
+  const err: Error & { code?: string; retryAfter?: number; status?: number } = failureWithCode(message, payload?.code);
   err.status = res.status;
   // #2252: a throttle's wait in seconds (storageThrottled: body field, and the Retry-After header) so the screen can say how long.
   const raw = res.headers?.get?.('retry-after');
@@ -388,7 +457,9 @@ async function failureFromResponse(res: Response, fallback: string): Promise<Err
 async function describeFailure(res: Response, fallback: string): Promise<string> {
   try {
     const body = await res.clone().json();
-    if (typeof body?.error === 'string' && body.error) return body.error;
+    if (typeof body?.error === 'string' && body.error) {
+      return isInvalidCsrfError(res.status, body.error) ? reloadForCsrfMessage() : body.error;
+    }
   } catch {
     // non-JSON body; fall through to the generic message
   }

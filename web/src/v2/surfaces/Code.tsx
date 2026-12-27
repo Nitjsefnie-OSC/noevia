@@ -22,6 +22,7 @@ import { rememberStart, startAgain } from '../data/code-again';
 import { CODE_DRAFT } from '../data/code-draft';
 import { readDraft, writeDraft } from '../../shared/chat-drafts';
 import { actionLines, questionWords } from '../lib/question-model';
+import { JustBefore } from '../lib/just-before';
 import { useRunFoot } from '../lib/run-foot';
 import { goPath, useHashParts } from '../shell/routes';
 import { SurfaceLayout } from '../shell/SurfaceLayout';
@@ -197,6 +198,8 @@ function CodePage({ head, project, projects, code, canAct, taskId, found, task, 
     el.scrollTop = from - 12;
     follow(el, true);
   };
+  // Right before anything is drawn the page looks where it stands: still at the end is still its own place, also when the browser moved it (just-before.ts).
+  const look = () => { const el = scroller.current; if (el && follows.current && put.current !== null && nearEnd(el)) put.current = el.scrollTop; };
   useEffect(() => { place.current(); }, [task, read]);
   const foot = useRunFoot(() => place.current()); // the box below grew: the same rule
   useEffect(() => {
@@ -218,6 +221,7 @@ function CodePage({ head, project, projects, code, canAct, taskId, found, task, 
     <div ref={page} className="code-page" data-code-page={taskId ? 'task' : 'new'} data-asks={approval ? '' : undefined} data-code-split={split ? '' : undefined} data-code-wide={head ? '' : undefined}>
       <div className="code-side">
         {head}
+        <JustBefore look={look} what={[task, read]} />
         <div ref={scroller} tabIndex={-1} className="code-scroll run-scroll" onPointerDownCapture={touch} onKeyDownCapture={touch} onScroll={scrolled}>
           <div className="code-column" data-task-id={found?.id} data-status={task?.status}>
             {!state && !missing && <p className="code-quiet">{t('common.loading')}</p>}

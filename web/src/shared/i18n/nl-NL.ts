@@ -5,6 +5,7 @@ export const NL_NL: Catalogue = {
 
   // --- account/projects/diary i18n (issue #285) ---
   'account.changedElsewhere': "Het account is gewijzigd in een ander tabblad. Opnieuw laden.",
+  'api.reloadForCsrf': "Laad de pagina opnieuw om door te gaan.",
   'account.signingInElsewhere': "Er wordt ingelogd in een ander tabblad. Probeer het zo opnieuw.",
   'projects.modeCodeTask': "Taak",
   'projects.view.saved': "Opgeslagen",
