@@ -108,3 +108,9 @@ def test_stop_ends_the_model_call_at_once(diary, model, look, when):  # noqa: F8
 def test_a_shortened_answer_is_not_looked_at(look, model):  # noqa: F811
     model.answer = lambda body: look.asked.append(1) or (FIRST, "length")
     assert "shouted" in look.told()[1][0] and len(look.asked) == 1
+
+
+@pytest.mark.parametrize("head", ["Corrected answer:\n\n", "**Corrected answer:** ", "Here is the answer: "])
+def test_a_heading_before_the_answer_is_taken_off(look, head):
+    look.second = head + SECOND
+    assert look.told()[1] == [SECOND]

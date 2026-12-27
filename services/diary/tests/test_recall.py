@@ -64,7 +64,7 @@ def test_three_at_most_and_none_is_long():
     past = [entry(d, "the violin " + "very long " * 200) for d in (1, 4, 7, 9, 12)] + [entry(d, "soup") for d in range(13, 25)]
     found = recall.find("played the violin tonight again", [], past, TODAY, [])
     assert len(found) == 3 and found[-1]["day"].day == 12 and all(len(f["text"]) < 610 for f in found)
-    assert "Saturday, December 12, 2026 (14 days ago)" in recall.block(found, TODAY)
+    assert "Saturday, December 12, 2026 (about two weeks ago)" in recall.block(found, TODAY)
 
 
 @pytest.mark.parametrize("raw,clean", [("Fine is new \u2014 you drove past.", "Fine is new, you drove past."), ("9\u201311 days", "9-11 days"),
@@ -96,3 +96,19 @@ def test_an_index_that_cannot_be_read_never_costs_the_answer(diary, model, monke
 def test_a_day_told_without_its_date_is_told_too():
     told = "Two weeks ago you were so nervous that you hung up on Nora twice. Not today."
     assert days("the boat with Nora is all I think about", answers=[told, "Good.", "Sleep well."]) == [14]
+
+
+@pytest.mark.parametrize("then,said", [(date(2026, 12, 25), "yesterday"), (date(2026, 12, 21), "last Monday"), (date(2026, 12, 18), "about a week ago"),
+                                       (date(2026, 12, 11), "about two weeks ago"), (date(2026, 11, 1), "about eight weeks ago"),
+                                       (date(2026, 7, 4), "in July"), (date(2024, 7, 4), "in July 2024")])
+def test_when_it_was_is_said_the_way_one_says_it(then, said):
+    assert recall._ago(then, TODAY) == said
+
+
+def test_what_it_came_back_to_is_named_once_and_only_then():
+    talk = [{"role": "user", "content": "no lunch today"}, {"role": "assistant", "content": "Did you miss lunch altogether?"},
+            {"role": "user", "content": "shouted at the printer"}]
+    assert recall.said_already(talk[:2]) == "", "its own answer to a message is not coming back to it"
+    talk += [{"role": "assistant", "content": "Without lunch I'd shout too."}, {"role": "user", "content": "Nora called"}, {"role": "assistant", "content": "Good."}]
+    note = recall.said_already(talk)
+    assert "- no lunch today" in note and "printer" not in note and "Nora" not in note

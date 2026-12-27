@@ -1355,7 +1355,7 @@ def _only_what_stands_there(st: AppState, messages: list, answer: str, budget, g
     and the talk are the same as a moment ago, so the engine has them read already. If that cannot be done in time, or
     what comes back is no answer, the first one stands. The log says how it ended, never a word of it."""
     words = len(answer.split())
-    if words < 8:
+    if words < 5:
         return answer
     try:
         said = budget.run(lambda gate, alive: st.llm_main.chat([*messages, {"role": "assistant", "content": answer}, {"role": "user", "content": st.talk_check}],
@@ -1366,6 +1366,9 @@ def _only_what_stands_there(st: AppState, messages: list, answer: str, budget, g
         log.warning("an answer was not looked at a second time: %s", describe_failure(exc))
         return answer
     second, _ = LLMClient.strip_log_marker(strip_reasoning(said))
+    head = re.match(r"\W*([^\n:]{1,40}):\W*?\s+(?=\S)", second)
+    if head and head.group(1) not in answer:  # "Corrected answer:" is not something to read in a diary
+        second = second[head.end():]
     if re.fullmatch(r"\W*ok\W*", second.strip(), re.IGNORECASE):
         return answer
     if getattr(said, "truncated", False) or not words * 0.3 <= len(second.split()) <= words * 1.2 or re.search(r"\bOK\b", second) or not _same_words(second, answer):
@@ -1380,7 +1383,7 @@ def _remembered(st: AppState, assembler, message: str, turns: list, day) -> str:
     try:
         found = recall.find(message, [t["content"] for t in turns if t.get("role") == "user"], st.retrieval.passages(), day,
                             [t["content"] for t in turns if t.get("role") == "assistant"], getattr(assembler, "found", None))
-        return recall.block(found, day)
+        return "\n\n".join(filter(None, (recall.block(found, day), recall.said_already(turns))))
     except Exception as exc:  # noqa: BLE001
         log.warning("nothing was looked up for an answer: %s", describe_failure(exc))
         return ""
