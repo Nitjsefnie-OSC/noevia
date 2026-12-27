@@ -56,6 +56,7 @@ fn cfg() -> Config {
     Config {
         exempt: [EMBED.to_owned()].into_iter().collect(),
         not_chat: Default::default(),
+        pinned_model: None,
         max_waiters: 6,
         max_leases: 3,
         max_wait_ms: 4_000,

@@ -20,6 +20,7 @@ fn cfg(owner_hold_ms: u64) -> Config {
     Config {
         exempt: [EMBED.to_owned()].into_iter().collect(),
         not_chat: Default::default(),
+        pinned_model: None,
         max_waiters: 32,
         max_leases: 16,
         max_wait_ms: 600_000,

@@ -66,6 +66,7 @@ autotune-plan = { path = "../../crates/autotune-plan" }
 autotune-runner = { path = "../../crates/autotune-runner" }
 autoengine-link = { path = "../../crates/autoengine-link" }
 autotune-start = { path = "../../crates/autotune-start" }
+hw-baseline = { path = "../../crates/hw-baseline" }
 model-card-settings = { path = "../../crates/model-card-settings" }
 chat-graph-writer = { path = "../../crates/chat-graph-writer" }
 chat-mirror-sched = { path = "../../crates/chat-mirror-sched" }
