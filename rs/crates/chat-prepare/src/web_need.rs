@@ -345,7 +345,9 @@ fn is_math_expr(t: &str) -> bool {
                 .ok()
         })
         .as_ref()
-        .map_or(t, |r| r.replace(t, "").into_owned());
+        .and_then(|r| r.find(t))
+        .and_then(|m| t.get(m.end()..))
+        .unwrap_or(t);
     let expr = stripped.trim_end_matches(|c: char| c.is_whitespace() || matches!(c, '?' | '='));
     let expr = expr.trim();
     if expr.is_empty() {
