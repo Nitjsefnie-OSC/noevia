@@ -80,7 +80,7 @@ import { isResident } from '../../shared/model-residency';
 import { isSystemModel } from '../../shared/model-system';
 import { linkParts, parseSearchResults, publicRead, readableResult, sourceChips, webSources } from '../../shared/source-chips';
 import { GenUi } from '../genui/Renderer';
-import { validateSpec } from '../genui/schema';
+import { specAsksQuestion, validateSpec } from '../genui/schema';
 import type { Message, Project, ToolCallView } from '../../shared/types';
 
 const SUGGESTION_ICON: Record<(typeof STARTERS)[number]['icon'], LucideIcon> = {
@@ -672,8 +672,10 @@ function ChatScreen() {
   const queueSendRef = useRef<(text: string, hooks?: QueueSendHooks) => boolean>(() => false);
   const steerQueueOn = useFeature('steerQueue').on;
   const lastReply = messages[messages.length - 1];
-  const hasOpenUiCard = Boolean(chat.genUi && lastReply?.ui?.v === 1 && lastReply.ui.spec !== undefined && !lastReply.uiAnswered && !lastReply.uiClosed);
-  const canAutoDrain = !chat.historyFailed && !chat.tooLong && lastReply?.role === 'assistant' && !lastReply.stopped && !lastReply.error && !lastReply.failure && !lastReply.interrupted && !lastReply.paused && !hasOpenUiCard;
+  const hasOpenUiCard = Boolean(chat.genUi && lastReply?.ui?.v === 1 && lastReply.ui.spec !== undefined && !lastReply.uiAnswered && !lastReply.uiClosed && specAsksQuestion(lastReply.ui.spec));
+  const replyBroken = lastReply?.role !== 'assistant' || Boolean(lastReply.stopped || lastReply.error || lastReply.failure || lastReply.interrupted || lastReply.paused);
+  const holdForQuestion = hasOpenUiCard && !chat.historyFailed && !chat.tooLong && !replyBroken;
+  const canAutoDrain = !chat.historyFailed && !chat.tooLong && !replyBroken && !hasOpenUiCard;
   const steerTurnKey = `${chatId}:${messages.length}:${lastReply?.id ?? ''}`;
   const steerQueue = useSteerQueue({
     chatId,
@@ -681,6 +683,7 @@ function ChatScreen() {
     streaming: chat.streaming,
     loading: chat.loading,
     canAutoDrain,
+    holdAutoDrain: holdForQuestion,
     turnKey: steerTurnKey,
     onSendPrompt: useCallback((text: string, hooks?: QueueSendHooks) => queueSendRef.current(text, hooks), []),
     onStopForSteer: chat.stopForSteer,
