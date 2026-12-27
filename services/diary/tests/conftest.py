@@ -28,6 +28,14 @@ def _no_older_index(monkeypatch):
         monkeypatch.setattr(app, "OLDER_INDEX_S", ())
 
 
+@pytest.fixture(autouse=True)
+def _no_second_look(monkeypatch):
+    """The second look at an answer asks the model once more: only in the tests about it (test_second_look.py)."""
+    app = sys.modules.get("agent.app")
+    if app is not None and hasattr(app, "TALK_CHECK_S"):
+        monkeypatch.setattr(app, "TALK_CHECK_S", 0)
+
+
 # P0 (noevia#1071): CI builds every Diary Rust leaf at the Dockerfile's pinned noevia-rs ref and sets
 # DIARY_RUST_LEAVES_REQUIRED=1. The real-binary differential cases in these modules skip when their binary
 # variable is unset; in required mode a skip there is a failure, so a dropped variable cannot pass silently.

@@ -180,6 +180,7 @@ class AppState:
         # The Diary as a conversation (words first): its own voice and its own note, beside the old way's.
         self.talk_prompt = templates_path.with_name("talk.md").read_text(encoding="utf-8")
         self.talk_now = templates_path.with_name("talk-now.md").read_text(encoding="utf-8")
+        self.talk_check = templates_path.with_name("talk-check.md").read_text(encoding="utf-8")
         templates["talk_summary"] = templates_path.with_name("talk-note.md").read_text(encoding="utf-8")
         self.pipeline = LoggingPipeline(self.store, self.llm_main, self.llm_aux, templates)
         self.pipeline.llm_note = self.llm_note
@@ -1323,6 +1324,33 @@ def _replayable_history(messages) -> list:
     return pairs
 
 
+# How long an answer is looked at a second time before he reads it. 0: not at all, and its words are sent as they come.
+TALK_CHECK_S = 12.0
+
+
+def _only_what_stands_there(st: AppState, messages: list, answer: str, budget) -> str:
+    """The answer without what it made up about his day: the model reads it once more beside what he wrote. The entries
+    and the talk are the same as a moment ago, so the engine has them read already. If that cannot be done in time, or
+    what comes back is no answer, the first one stands. The log says how it ended, never a word of it."""
+    words = len(answer.split())
+    if words < 8:
+        return answer
+    try:
+        said = budget.run(lambda gate, alive: st.llm_main.chat([*messages, {"role": "assistant", "content": answer}, {"role": "user", "content": st.talk_check}],
+                                                               temperature=0.1, max_tokens=900, alive=alive), cap=TALK_CHECK_S)
+    except Exception as exc:  # noqa: BLE001 - an answer that was not looked at twice is better than none
+        log.warning("an answer was not looked at a second time: %s", describe_failure(exc))
+        return answer
+    second, _ = LLMClient.strip_log_marker(strip_reasoning(said))
+    if re.fullmatch(r"\W*ok\W*", second.strip(), re.IGNORECASE):
+        return answer
+    if getattr(said, "truncated", False) or not words * 0.3 <= len(second.split()) <= words * 1.2 or re.search(r"\bOK\b", second):
+        log.info("an answer was looked at a second time: what came back was no answer")
+        return answer
+    log.info("an answer was looked at a second time: something was taken out")
+    return second.strip()
+
+
 def _companion_answer(st: AppState, message: str, history: list, tenant_id, day, extra_context, emit, trace, talk=False, assembler=None):
     """The companion's answer to `message`: the context build, the model call and the checks of what came
     back. Nothing is saved. Returns (visible, truncated, trace, budget); raises when there is no answer.
@@ -1380,17 +1408,18 @@ def _companion_answer(st: AppState, message: str, history: list, tenant_id, day,
         # outcome is logged. It is closed on every path, and finished before the save.
         shadow = None if talk else rust_answer.begin(st, str(tenant_id or "legacy").lower(), message, snap, day,
                                                      extra_context, messages, cap)
+        checked = talk and emit is not None and TALK_CHECK_S > 0
         try:
             if emit and not generating:
                 emit({"type": "status", "text": "Generating companion response…"})
             try:
                 if emit:
-                    reply = budget.run(lambda gate, alive: st.llm_main.chat_stream(messages, gate, temperature=0.7, alive=alive,
+                    reply = budget.run(lambda gate, alive: st.llm_main.chat_stream(messages, gate, temperature=TALK_TEMPERATURE if talk else 0.7, alive=alive,
                                                                                     max_tokens=cap, **({"flowing": True} if talk else {})),
-                                       emit=emit, first_token=True,
+                                       emit=(lambda event: emit(event) if event.get("type") == "status" else None) if checked else emit, first_token=True,
                                        **({"silence": (TALK_SILENCE_S, lambda: emit(BUSY_STATUS))} if talk else {}))
                 else:
-                    reply = budget.run(lambda gate, alive: st.llm_main.chat(messages, temperature=0.7, max_tokens=cap, alive=alive))
+                    reply = budget.run(lambda gate, alive: st.llm_main.chat(messages, temperature=TALK_TEMPERATURE if talk else 0.7, max_tokens=cap, alive=alive))
             except ExchangeTimeout as exc:
                 exc.nothing_saved = True  # the answer comes first; no save has begun
                 raise
@@ -1410,6 +1439,9 @@ def _companion_answer(st: AppState, message: str, history: list, tenant_id, day,
                 if truncated:
                     log.info("Diary answer reached the length cap and has no log marker because it was truncated; logging it by default")
                 marker = "ok"  # model omitted the marker — default to logging (never lose content)
+            if checked:
+                visible = _only_what_stands_there(st, messages, visible, budget)
+                emit({"type": "delta", "text": visible})
         except BaseException:
             rust_answer.close(shadow)
             raise
@@ -1766,6 +1798,8 @@ TALK_PATIENCE_S = 2.5
 TALK_QUERY_PATIENCE_S = 15.0
 # One answer in all, a busy engine's other work included, and how long it may give no sign before the page is told.
 TALK_ANSWER_S = 600.0
+# Lower than elsewhere: an answer about his day must not fill in what he did not write.
+TALK_TEMPERATURE = 0.4
 TALK_SILENCE_S = 10.0
 
 
