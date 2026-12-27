@@ -161,7 +161,9 @@ test('signin-busy-retry: classifies only runner busy refusals and caps backoff a
     assert.equal(h.canRetryBusyAfterStop(now - 500, now, 'cli:claude-cli'), true);
     assert.equal(h.canRetryBusyAfterStop(now - 500, now, 'cli:codex-cli'), true);
     assert.equal(h.canRetryBusyAfterStop(now - 500, now, 'cli:gemini-cli'), true);
-    assert.equal(h.canRetryBusyAfterStop(now - 500, now, undefined), true);
+    assert.equal(h.canRetryBusyAfterStop(now - 500, now, undefined), false);
+    assert.equal(h.canRetryBusyAfterStop(now - 500, now, null), false);
+    assert.equal(h.canRetryBusyAfterStop(now - 500, now, ''), false);
   });
 });
 
@@ -571,5 +573,179 @@ test('Chat.tsx: Home model (local) engine_busy after stop is NOT retried automat
     await d.click(d.q('button[aria-label="Stop and send now"]'));
     await d.settle(600);
     assert.equal(calls, 1, 'Home model must remain unchanged and not auto-retry');
+  });
+});
+
+test('Review #4892 Finding 1: accepted kept:false sign-in steer never writes a stale keptTurn (Stop stays clean)', async () => {
+  const cid = 'c_r4892_f1';
+  const w = makeWorld({
+    chatId: cid,
+    onChat: (body, _n, makeStream) => {
+      if (body.message !== 'Steer kept false') return null;
+      const s = makeStream();
+      s.push({ type: 'detach', kept: false });
+      s.push({ type: 'delta', text: 'Streaming reply...' });
+      return { stream: s, response: s.response() };
+    },
+  });
+  await withDom(server, { hash: `#/chat/${cid}`, handler: w.handler }, async (d) => {
+    const { isKeptTurnPending } = await d.ssr('/src/v2/data/chat-streams.ts');
+    await mountChat(d);
+    await startFirstStream(d, w);
+    await d.setValue(d.q('textarea[aria-label="Message"]'), 'Steer kept false');
+    await d.click(d.q('button[aria-label="Stop and send now"]'));
+    await d.settle(120);
+
+    assert.equal(isKeptTurnPending(cid), false, 'accepted kept:false turn must never leave keptTurn pending');
+    assert.equal(d.w.sessionStorage.getItem(`noevia:kept-turn:${cid}`), null, 'sessionStorage kept-turn must stay clear');
+
+    // Stopping mid-stream must NOT lock the chat in kept-turn polling
+    await d.click(d.q('button[aria-label="Stop generating"]'));
+    await d.settle(80);
+    assert.equal(isKeptTurnPending(cid), false, 'stopping accepted kept:false turn must leave keptTurn clear');
+    assert.ok(d.q('button[aria-label="Send"]'), 'Send button must return immediately, not stay stuck streaming');
+  });
+});
+
+test('Review #4892 Finding 2: Remove during in-flight retry aborts fetch and never sends removed text', async () => {
+  const cid = 'c_r4892_f2';
+  let attempt = 0;
+  let retryAborted = false;
+  let releaseRetry;
+  const w = makeWorld({
+    chatId: cid,
+    onChat: (body, _n, makeStream) => {
+      if (body.message !== 'Abort me in flight') return null;
+      attempt += 1;
+      if (attempt === 1) return { response: json({ error: 'Busy, try again in a moment.', code: 'busy' }, 429) };
+      return {
+        response: new Promise((resolve) => {
+          releaseRetry = (ok) => {
+            if (!ok) { retryAborted = true; resolve(Promise.reject(Object.assign(new Error('aborted'), { name: 'AbortError' }))); return; }
+            const s = makeStream();
+            s.push({ type: 'detach', kept: false });
+            s.push({ type: 'delta', text: 'Should never appear.' });
+            s.push({ type: 'done' });
+            s.end();
+            resolve(s.response());
+          };
+        }),
+      };
+    },
+  });
+  await withDom(server, { hash: `#/chat/${cid}`, handler: w.handler }, async (d) => {
+    const origFetch = global.fetch;
+    global.fetch = (input, init = {}) => {
+      if (String(input).endsWith('/api/chat') && init.signal && attempt === 1) {
+        init.signal.addEventListener('abort', () => { retryAborted = true; releaseRetry?.(false); });
+      }
+      return origFetch(input, init);
+    };
+    try {
+      await mountChat(d);
+      await startFirstStream(d, w);
+      await d.setValue(d.q('textarea[aria-label="Message"]'), 'Abort me in flight');
+      await d.click(d.q('button[aria-label="Stop and send now"]'));
+      await d.waitFor(() => attempt === 2, { timeout: 3000, what: 'retry attempt in flight' });
+      // Click Remove while attempt 2 fetch is still hanging
+      await d.click(d.q('button[aria-label="Remove queued message 1"]'));
+      await d.settle(120);
+      assert.equal(retryAborted, true, 'Remove during in-flight retry must abort the request');
+      assert.equal(d.qa('[data-queue-item]').length, 0);
+      assert.doesNotMatch(d.text(), /Should never appear\./);
+      assert.equal(d.qa('[data-role="user"]').filter((el) => (el.textContent || '').includes('Abort me in flight')).length, 0);
+    } finally {
+      global.fetch = origFetch;
+    }
+  });
+});
+
+test('Review #4892 Finding 3: Attempt #0 words are stored immediately; pagehide & offline pause cleanly', async () => {
+  const cid = 'c_r4892_f3';
+  let attempt = 0;
+  const w = makeWorld({
+    chatId: cid,
+    onChat: (body) => {
+      if (body.message !== 'Saved before fetch') return null;
+      attempt += 1;
+      return { response: new Promise(() => {}) }; // hangs before answering
+    },
+  });
+  await withDom(server, { hash: `#/chat/${cid}`, handler: w.handler }, async (d) => {
+    await mountChat(d);
+    await startFirstStream(d, w);
+    await d.setValue(d.q('textarea[aria-label="Message"]'), 'Saved before fetch');
+    await d.click(d.q('button[aria-label="Stop and send now"]'));
+    await d.settle(60);
+
+    // Words MUST already be in queue strip AND sessionStorage while Attempt #0 is still in flight
+    assert.equal(attempt, 1);
+    assert.match(d.q('[data-queue-strip="true"]')?.textContent || '', /Saved before fetch/);
+    assert.ok(d.w.sessionStorage.getItem(`noevia:steer-queue:${cid}`)?.includes('Saved before fetch'));
+
+    // pagehide during Attempt #0 pauses cleanly instead of freezing on "waiting"
+    await d.act(async () => { d.w.dispatchEvent(new d.w.Event('pagehide')); });
+    await d.settle(80);
+    assert.equal(d.q('[data-queue-strip="true"]')?.getAttribute('data-queue-waiting') ?? null, null);
+    assert.match(d.q('[data-queue-strip="true"]')?.textContent || '', /Queue paused \(1\)/);
+    assert.match(d.q('[data-queue-strip="true"]')?.textContent || '', /Saved before fetch/);
+  });
+
+  // offline during retry timer wait pauses cleanly with no further POSTs
+  const cid2 = 'c_r4892_f3_off';
+  let offCalls = 0;
+  const w2 = makeWorld({
+    chatId: cid2,
+    onChat: (body) => {
+      if (body.message === 'Offline wait') {
+        offCalls += 1;
+        return { response: json({ error: 'Busy, try again in a moment.', code: 'busy' }, 429) };
+      }
+      return null;
+    },
+  });
+  await withDom(server, { hash: `#/chat/${cid2}`, handler: w2.handler }, async (d) => {
+    await mountChat(d);
+    await startFirstStream(d, w2);
+    await d.setValue(d.q('textarea[aria-label="Message"]'), 'Offline wait');
+    await d.click(d.q('button[aria-label="Stop and send now"]'));
+    await d.settle(60);
+    assert.equal(d.q('[data-queue-strip="true"]')?.getAttribute('data-queue-waiting'), 'busy');
+    await d.act(async () => { d.w.dispatchEvent(new d.w.Event('offline')); });
+    await d.settle(500);
+    assert.equal(offCalls, 1, 'offline during wait must cancel timer and stop sending');
+    assert.equal(d.q('[data-queue-strip="true"]')?.getAttribute('data-queue-waiting') ?? null, null);
+    assert.match(d.q('[data-queue-strip="true"]')?.textContent || '', /Queue paused \(1\)/);
+  });
+});
+
+test('Review #4892 Finding 4: Auto/Home chat (source undefined) stopped before detach never enters busy retry', async () => {
+  const cid = 'c_r4892_f4';
+  let steerCalls = 0;
+  const w = makeWorld({
+    chatId: cid,
+    modelMeta: { routing: 'auto' },
+    onChat: (body, _n, makeStream) => {
+      if (body.message === 'Early auto prompt') {
+        const s = makeStream(); // NO detach sent yet
+        return { stream: s, response: s.response() };
+      }
+      if (body.message === 'Auto steer') {
+        steerCalls += 1;
+        return { response: json({ error: 'Busy, try again in a moment.', code: 'busy' }, 429) };
+      }
+      return null;
+    },
+  });
+  await withDom(server, { hash: `#/chat/${cid}`, handler: w.handler }, async (d) => {
+    await mountChat(d);
+    await d.setValue(d.q('textarea[aria-label="Message"]'), 'Early auto prompt');
+    await d.click(d.q('button[aria-label="Send"]'));
+    await d.settle(40);
+    await d.setValue(d.q('textarea[aria-label="Message"]'), 'Auto steer');
+    await d.click(d.q('button[aria-label="Stop and send now"]'));
+    await d.settle(600);
+    assert.equal(steerCalls, 1, 'Auto/Home chat with undefined source must never auto-retry busy');
+    assert.equal(d.q('[data-queue-strip="true"]')?.getAttribute('data-queue-waiting') ?? null, null);
   });
 });

@@ -109,7 +109,7 @@ export function clearGeneratedTitle(chatId: string): void {
 }
 
 /** `files` and `turnImageIds` are the message's attachments (shown on it, and the pictures the model looks at). */
-export interface Turn { /** The same message sent again (Retry): it keeps its mark, so another device's copy of it is known as this one. */ again?: Message; resend?: ResendOutcome; variantOf?: VariantSource; files?: string[]; turnImageIds?: string[]; /** C27: a one-line note shown with the reply (a Task that fell back to Chat). */ notice?: string | null; /** C28: one reviewed skill version for this message (`skill_<id>@<sha256>`); Retry, Regenerate and Edit send the same one again. */ skill?: SkillPin; /** This turn answers a card (plan §5); its text is the readable line. */ uiAnswer?: UiAnswer; /** Steer/queue caller opts in to post-stop 429 busy retry for sign-in turns. */ busyRetry?: boolean; /** Retry index (0-based): attempts > 0 keep transcript untouched until accepted so retries never flicker. */ busyAttempt?: number; onBusyDeferred?: () => void; onAccepted?: () => void; onBusyRetry?: (message: string) => void; onFailed?: () => void }
+export interface Turn { /** The same message sent again (Retry): it keeps its mark, so another device's copy of it is known as this one. */ again?: Message; resend?: ResendOutcome; variantOf?: VariantSource; files?: string[]; turnImageIds?: string[]; /** C27: a one-line note shown with the reply (a Task that fell back to Chat). */ notice?: string | null; /** C28: one reviewed skill version for this message (`skill_<id>@<sha256>`); Retry, Regenerate and Edit send the same one again. */ skill?: SkillPin; /** This turn answers a card (plan §5); its text is the readable line. */ uiAnswer?: UiAnswer; /** Steer/queue caller opts in to post-stop 429 busy retry for known sign-in (`cli:*`) turns. */ busyRetry?: boolean; /** Retry index (0-based). */ busyAttempt?: number; onBusyDeferred?: () => void; onAttemptStart?: (abortAndWait: () => Promise<'accepted' | 'not_accepted'>) => void; onAccepted?: () => void; onBusyRetry?: (message: string) => void; onFailed?: () => void; onAborted?: () => void }
 
 /** What became of a send. `started` is false when nothing was sent (a reply was already streaming, or the chat takes no more messages).
  *  `refused`: a card answer the server refused, or that never reached it, before any reply began. The turn is then taken back out of
@@ -617,11 +617,19 @@ export async function startChatStream(opts: {
   const controller = new AbortController();
   const runToken = Symbol('chat-stream');
   const modelPick = opts.modelChoice;
-  const pickSource = modelPick?.routing === 'manual' ? modelPick.source : undefined;
+  const pickSource = (modelPick?.routing === 'manual' ? modelPick.source : undefined) ?? opts.getChat()?.source ?? undefined;
   const ownStop = ownStops.get(chatId);
   const isBusyRetryAttempt = (turn.busyAttempt ?? 0) > 0;
-  const canDeferForBusy = Boolean(turn.busyRetry && !turn.uiAnswer && (isBusyRetryAttempt || canRetryBusyAfterStop(ownStop?.at, Date.now(), pickSource)));
-  const hideUntilAccepted = canDeferForBusy && isBusyRetryAttempt;
+  // Strictly allow only known sign-in (`cli:*`) turns after an own stop on a sign-in turn.
+  const canDeferForBusy = Boolean(
+    turn.busyRetry
+    && !turn.uiAnswer
+    && isSignInSource(pickSource)
+    && (isBusyRetryAttempt || canRetryBusyAfterStop(ownStop?.at, Date.now(), pickSource)),
+  );
+  // A manual send (not a queue/steer busy retry) clears any prior own-stop marker so concurrent turns elsewhere are not retried.
+  if (!turn.busyRetry) ownStops.delete(chatId);
+  const hideUntilAccepted = canDeferForBusy;
   const run: Run = { kept: false, stopping: null, keptSince: null, turnId: uid(), sent: false, answered: false, readingStream: false, source: pickSource };
   const initialMessages: Message[] = hideUntilAccepted
     ? [...before]
@@ -637,11 +645,31 @@ export async function startChatStream(opts: {
   }
   markChatStreaming(chatId, true);
   emitEntry(entry);
-  if (canDeferForBusy) turn.onBusyDeferred?.();
+  let cancelledBeforeAccept = false;
+  let resolveAttempt: ((outcome: 'accepted' | 'not_accepted') => void) | null = null;
+  let attemptResolved = false;
+  const attemptDone = canDeferForBusy
+    ? new Promise<'accepted' | 'not_accepted'>((resolve) => { resolveAttempt = resolve; })
+    : null;
+  const finishAttempt = (outcome: 'accepted' | 'not_accepted') => {
+    if (attemptResolved) return;
+    attemptResolved = true;
+    resolveAttempt?.(outcome);
+  };
+  let accepted = !turn.uiAnswer && !canDeferForBusy;
+  if (canDeferForBusy) {
+    // Queue words are saved in the strip & sessionStorage synchronously BEFORE the first request leaves.
+    turn.onBusyDeferred?.();
+    turn.onAttemptStart?.(() => {
+      if (accepted) return Promise.resolve('accepted');
+      cancelledBeforeAccept = true;
+      controller.abort();
+      return attemptDone ?? Promise.resolve('not_accepted');
+    });
+  }
   // A card answer is saved once the server has taken it (its first event): the server checks the answer against the saved chat (B6),
   // and a refused answer must leave no turn behind. Likewise a post-stop sign-in busy-retry turn waits until accepted so a 429 busy
   // never writes a duplicate user message to server history.
-  let accepted = !turn.uiAnswer && !canDeferForBusy;
   let sawAnyOutput = false;
   let upserted = false;
   const ensureShown = () => {
@@ -662,7 +690,7 @@ export async function startChatStream(opts: {
   };
   if (accepted) persistEntry(entry, [...before, userMsg]);
   // noevia-rs#1034: the server keeps a turn whose page goes before any answer, so the reloaded page is told at once to wait
-  // for it. Not a card answer: its message is not saved until the server takes it.
+  // for it. Not a card answer or a deferred sign-in busy retry (whose words live in the queue strip until accepted).
   if (accepted) writeKeptTurn(chatId, { message: text, partial: '', finished: false, ended: false, since: Date.now(), turn: run.turnId, unanswered: true });
   let refused: StreamOutcome['refused'];
   let busyRetry = false;
@@ -687,11 +715,24 @@ export async function startChatStream(opts: {
       persistEntry(entry, entry.messages.filter((m) => m.id !== replyId));
     } else {
       emitEntry(entry);
-      persistEntry(entry, [...before, userMsg]);
-      writeKeptTurn(chatId, { message: text, partial: '', finished: false, ended: false, since: Date.now(), turn: run.turnId, unanswered: true });
+      // Never touch kept-turn state here: the server already answered (if run.kept is true, `detach` wrote it;
+      // if run.kept is false, no kept turn may ever be written for it).
+      if (!run.kept) persistEntry(entry, [...before, userMsg]);
       void doUpsert();
     }
     turn.onAccepted?.();
+    finishAttempt('accepted');
+  };
+  const rollbackUnaccepted = () => {
+    settled = true;
+    entry.streaming = false;
+    if (entry.controller === controller) entry.controller = null;
+    if (entry.streamingReplyId === replyId) entry.streamingReplyId = null;
+    markChatStreaming(chatId, false);
+    dropUnanswered(chatId, run.turnId);
+    entry.messages = before;
+    emitEntry(entry);
+    maybeDropEntry(chatId, entry);
   };
   const settle = () => {
     if (settled || !isCurrentRun()) return;
@@ -739,6 +780,7 @@ export async function startChatStream(opts: {
         if (ev.type !== 'detach') dropUnanswered(chatId, run.turnId);
       }
       if (!accepted && (turn.uiAnswer || (ev.type !== 'detach' && ev.type !== 'error'))) {
+        if (cancelledBeforeAccept) return { started: true };
         markAccepted();
       }
       if (ev.type === 'delta' || ev.type === 'reasoning' || ev.type === 'tool' || ev.type === 'tool_result' || ev.type === 'ui') {
@@ -871,20 +913,31 @@ export async function startChatStream(opts: {
     // No end mark here: streamChat throws when a stream closes without `done` or `error` (a proxy timeout looks the same as a real
     // end), so that lands in `catch` and keeps the long wait; the loop ends normally only after a `done`, which already marked it.
   } catch (err) {
-    if (!settled && isCurrentRun() && !accepted && !sawAnyOutput && canDeferForBusy && !pageUnloading && !controller.signal.aborted && isSignInBusyError(err)) {
-      const msg = err instanceof Error ? err.message : '';
-      busyRetry = true;
-      refused = { code: 'busy', message: msg };
-      settled = true;
-      entry.streaming = false;
-      if (entry.controller === controller) entry.controller = null;
-      if (entry.streamingReplyId === replyId) entry.streamingReplyId = null;
-      markChatStreaming(chatId, false);
-      dropUnanswered(chatId, run.turnId);
-      entry.messages = before;
-      emitEntry(entry);
-      maybeDropEntry(chatId, entry);
-      turn.onBusyRetry?.(msg);
+    if (!settled && isCurrentRun() && !accepted && !sawAnyOutput && canDeferForBusy) {
+      if (cancelledBeforeAccept) {
+        rollbackUnaccepted();
+      } else if (pageUnloading) {
+        rollbackUnaccepted();
+        turn.onAborted?.();
+      } else if (!controller.signal.aborted && isSignInBusyError(err)) {
+        const msg = err instanceof Error ? err.message : '';
+        busyRetry = true;
+        refused = { code: 'busy', message: msg };
+        rollbackUnaccepted();
+        turn.onBusyRetry?.(msg);
+      } else if (controller.signal.aborted) {
+        rollbackUnaccepted();
+        turn.onAborted?.();
+      } else {
+        ownStops.delete(chatId);
+        ensureShown();
+        void doUpsert();
+        turn.onFailed?.();
+        const stale = staleRolesOf(err);
+        patchEntryReply(entry, replyId, (m) => (stale ? failedReply(m, staleRolesSentence(stale.missing), 'auto-roles') : failedReply(m, failureCopy(err, sharedT, Boolean(m.content.trim())), isChatModelRefusal(err) && modelPick ? 'chat-model' : undefined)));
+        notifyIfAway(t('chat.notify.failedTitle'), t('chat.notify.failedBody'), `reply-${chatId}`, 'replyFinished');
+      }
+      finishAttempt(accepted ? 'accepted' : 'not_accepted');
     } else if (!settled && isCurrentRun() && !accepted && !pageUnloading && !controller.signal.aborted && turn.uiAnswer) {
       // A card answer the server refused (409, 400, 403) or that never reached it: the turn is taken back out, nothing was saved.
       const code = (err as { code?: unknown } | null)?.code;
@@ -933,6 +986,7 @@ export async function startChatStream(opts: {
   } finally {
     run.readingStream = false;
     settle();
+    finishAttempt(accepted ? 'accepted' : 'not_accepted');
     maybeDropEntry(chatId, entry);
   }
   return { started: true, ...(busyRetry ? { busyRetry: true } : {}), ...(refused ? { refused } : {}) };
@@ -991,7 +1045,7 @@ function stopChatStreamInternal(chatId: string): Promise<Stopped> {
     });
   }
   emitEntry(entry);
-  if (run && (!run.kept || isSignInSource(run.source))) {
+  if (run && isSignInSource(run.source)) {
     ownStops.set(chatId, { at: Date.now(), source: run.source });
   }
   if (run?.kept) {

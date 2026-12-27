@@ -38,13 +38,12 @@ export function isSignInBusyError(err: unknown): boolean {
   return CLI_BUSY_SENTENCE.test(message) || SERVER_BUSY_SENTENCE.test(message);
 }
 
-/** Whether a post-stop busy retry is allowed right now for this chat's source. */
+/** Whether a post-stop busy retry is allowed right now. Only turns whose source is known to be a sign-in model (`cli:*`) qualify. */
 export function canRetryBusyAfterStop(stoppedAtMs: number | undefined, nowMs: number, source?: string | null): boolean {
+  if (!isSignInSource(source)) return false;
   if (stoppedAtMs === undefined || !Number.isFinite(stoppedAtMs)) return false;
   const sinceStop = nowMs - stoppedAtMs;
-  if (sinceStop < 0 || sinceStop > OWN_STOP_WINDOW_MS) return false;
-  if (typeof source === 'string' && source.trim().length > 0 && !isSignInSource(source)) return false;
-  return true;
+  return sinceStop >= 0 && sinceStop <= OWN_STOP_WINDOW_MS;
 }
 
 /** Delay in ms before retry `attempt` (0-based), or `null` once the retry steps or 15 s budget are spent. */
