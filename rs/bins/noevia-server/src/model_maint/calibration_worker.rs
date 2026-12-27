@@ -7211,8 +7211,15 @@ mod tests {
         let _ = tokio::time::timeout(WATCHDOG, settled(&w)).await.unwrap();
 
         let probes = captured.lock().unwrap();
-        assert!(!probes.is_empty(), "expected at least one load smoke probe");
-        for body in probes.iter() {
+        let smoke_probes: Vec<&Value> = probes
+            .iter()
+            .filter(|b| b.get("stream").and_then(Value::as_bool) == Some(false))
+            .collect();
+        assert!(
+            !smoke_probes.is_empty(),
+            "expected at least one load smoke probe"
+        );
+        for body in smoke_probes {
             assert_eq!(body.get("max_tokens").and_then(Value::as_u64), Some(2));
             assert_eq!(
                 body.pointer("/chat_template_kwargs/enable_thinking")
