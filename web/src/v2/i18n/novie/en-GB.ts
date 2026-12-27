@@ -4,6 +4,8 @@ export const EN_GB_NOVIE = {
   "novie.checking": "One moment…",
   "novie.locked": "Locked",
   "novie.away": "Not answering right now",
+  "novie.awayShort": "Away until about {time}",
+  "novie.awayKept": "Novie is trying something out and is away until about {time}. What you write is kept, and she answers when she’s back.",
   "novie.answering": "Answering",
   "novie.doing.elsewhere": "Busy in another chat",
   "novie.doing.own": "Doing something of her own",

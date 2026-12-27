@@ -5,6 +5,8 @@ export const NB_NO_NOVIE: Record<NovieKey, string> = {
   "novie.checking": "Et øyeblikk…",
   "novie.locked": "Låst",
   "novie.away": "Svarer ikke akkurat nå",
+  "novie.awayShort": "Borte til omtrent {time}",
+  "novie.awayKept": "Novie prøver ut noe og er borte til omtrent {time}. Det du skriver blir tatt vare på, og hun svarer når hun er tilbake.",
   "novie.answering": "Svarer",
   "novie.doing.elsewhere": "Opptatt i en annen samtale",
   "novie.doing.own": "Gjør noe eget",

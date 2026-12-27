@@ -5,6 +5,8 @@ export const ES_ES_NOVIE: Record<NovieKey, string> = {
   "novie.checking": "Un momento…",
   "novie.locked": "Bloqueado",
   "novie.away": "No responde en este momento",
+  "novie.awayShort": "Ausente hasta aprox. {time}",
+  "novie.awayKept": "Novie está probando algo y estará ausente hasta aprox. {time}. Lo que escribas se guarda y responderá cuando vuelva.",
   "novie.answering": "Respondiendo",
   "novie.doing.elsewhere": "Ocupada en otro chat",
   "novie.doing.own": "Haciendo algo suyo",

@@ -384,7 +384,7 @@ export class NovieTab {
 
   /** How she is, now and then: "Awake" must not stand there from hours ago. Not while something else asks or waits; the wait until she wakes doesn't count, she may wake sooner. */
   look(quiet = false): Promise<void> {
-    return this.state.at === 'open' && !this.closed && !this.now?.stream && !this.asking && (!this.waiting || this.state.mood === 'asleep') && this.deps.visible() ? this.refresh(false, quiet) : Promise.resolve();
+    return this.state.at === 'open' && !this.closed && !this.now?.stream && !this.asking && (!this.waiting || this.state.mood === 'asleep' || !!this.awayUntil()) && this.deps.visible() ? this.refresh(false, quiet) : Promise.resolve();
   }
 
   /** When she was last asked, when a look got an answer, and when the page told him something under his box. */
@@ -395,6 +395,14 @@ export class NovieTab {
   doing(): Doing | null { return Math.abs(this.deps.now() - this.looked) <= DOING_MS ? this.state.doing : null; }
   /** Whether anybody knows how she is: a look got an answer, or her line spoke, not too long ago. */
   sure(): boolean { return Math.abs(this.deps.now() - Math.max(this.looked, this.lastHeard)) <= KNOWN_MS; }
+  /** This device's clock adjusted to the server's, for comparing timestamps like `wakes`. */
+  clock(): number { return this.deps.now() + this.skew; }
+  /** When she is back from a planned away window (`novie: 'away'` with a future `wakes`), or null. Never reads `until` (that is his unlock). */
+  awayUntil(): string | null {
+    if (this.state.at !== 'open' || this.state.mood !== 'away' || !this.state.wakes) return null;
+    const at = Date.parse(this.state.wakes);
+    return Number.isFinite(at) && at > this.clock() ? this.state.wakes : null;
+  }
   private drawn = '';
   /** Draws again when something has become too old to stand there. */
   private age(): void {
@@ -407,7 +415,7 @@ export class NovieTab {
   glance(): Promise<void> {
     this.age();
     const { doing, mood, note } = this.state, busy = doing?.kind === 'elsewhere' || doing?.kind === 'own', now = this.deps.now();
-    const every = !this.listeners.size ? PASSING_MS : mood === 'asleep' ? LOOK_MS : busy ? GLANCE_MS : AWAKE_MS;
+    const every = !this.listeners.size ? PASSING_MS : mood === 'asleep' || this.awayUntil() ? LOOK_MS : busy ? GLANCE_MS : AWAKE_MS;
     // From the asking, not from the answer: one that takes a second would let every other look go by.
     return now - this.askedAt >= every - 500 ? this.look(!!note && now - this.noted < LOOK_MS) : Promise.resolve();
   }
@@ -478,7 +486,7 @@ export class NovieTab {
       if (this.unknown && !this.unknown.back) this.giveBack(this.unknown, code, retryAfter);
       if (this.state.at !== 'open') this.set({ at: 'unreachable', why: code });
       else if (this.state.live) { this.gap = true; this.set({ live: { ...this.state.live, attached: false, lost: true } }); }
-      else { this.set({ mood: 'away' }); if (first && !this.unknown) this.set({ note: { code, cameBack: false, retryAfter } }); }
+      else { this.set({ mood: 'away', wakes: null }); if (first && !this.unknown) this.set({ note: { code, cameBack: false, retryAfter } }); }
       if (code !== 'update') this.again(RETRY_MS[Math.min(this.fails, RETRY_MS.length) - 1]!);
     }
   }
@@ -573,7 +581,7 @@ export class NovieTab {
     if (running && (mood !== 'asleep' || this.state.live?.stopping)) { this.again(this.polls < 10 ? 2000 : 5000); this.polls += 1; }
     else if (mood === 'asleep') this.again(running ? Math.min(Math.max(left + 1000, 5000) || 60_000, 60_000) : left > 0 ? left + 2000 : AWAY_MS);
     else if (missing && this.polls < 13) { this.again(2000); this.polls += 1; }
-    else { const ms = Math.min(this.owedMs(), mood === 'away' ? AWAY_MS : Infinity); if (ms < Infinity) this.again(ms); }
+    else { const ms = Math.min(this.owedMs(), mood === 'away' ? (left > 0 ? left + 2000 : AWAY_MS) : Infinity); if (ms < Infinity) this.again(ms); }
   }
 
   /** What ended badly stays in its place until she has answered it: the history doesn't say that it failed, and a message she keeps may not be in it yet. */

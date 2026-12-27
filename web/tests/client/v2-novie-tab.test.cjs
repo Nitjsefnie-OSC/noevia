@@ -1169,6 +1169,86 @@ test('asleep, and found again: the page says until when, and stops saying it whe
   });
 });
 
+test('away with future wakes: says away until about time, keeps message note once, asks again at wakes, never reads until, ignores past wakes', async () => {
+  // 1. Same-day future wakes: header + single quiet note + single status announcement + asks again at wakes + clears when back
+  await withDom(server, {}, async (d) => {
+    const m = madeUp();
+    const backAt = new Date(Date.now() + 600_000).toISOString();
+    Object.assign(m.she, { novie: 'away', wakes: backAt });
+    const { tab } = await page(d, m);
+    const bar = d.q('.nt-bar small').textContent;
+    assert.match(bar, /^Away until about \d+:\d\d/);
+    assert.equal(d.qa('[data-novie-away]').length, 1, 'quiet line appears once in open chat');
+    assert.match(d.q('[data-novie-away]').textContent, /^Novie is trying something out and is away until about \d+:\d\d.*\. What you write is kept, and she answers when she’s back\.$/);
+    assert.equal(d.qa('[role="status"]').filter((el) => /Away until about/.test(el.textContent || '')).length, 1, 'screen reader hears the change once');
+    assert.equal(d.q('[data-novie-kept]'), null, 'must never use asleep wording for away');
+    assert.equal(tab.awayUntil(), backAt);
+    const [ms] = m.waiting();
+    assert.ok(m.waiting().length === 1 && ms > 590_000 && ms < 603_000, `must ask again at wakes, got ${JSON.stringify(m.waiting())}`);
+
+    // Still away after wakes passes: falls back to AWAY_MS (30 s) and ordinary away wording
+    m.she.wakes = new Date(Date.now() - 1000).toISOString();
+    await d.act(async () => { await m.next(ms); });
+    assert.deepEqual(m.waiting(), [30_000]);
+    assert.match(d.q('.nt-bar small').textContent, /Not answering right now/);
+    assert.equal(d.q('[data-novie-away]'), null);
+
+    // Back awake: line goes, no idle polling
+    Object.assign(m.she, { novie: 'awake', wakes: null });
+    await d.act(async () => { await m.next(30_000); });
+    assert.match(d.q('.nt-bar small').textContent, /Awake/);
+    assert.equal(d.q('[data-novie-away]'), null);
+    assert.deepEqual(m.waiting(), []);
+  });
+
+  // 2. Another-day future wakes includes the day
+  await withDom(server, {}, async (d) => {
+    const m = madeUp();
+    const later = new Date(Date.now() + 2 * 86_400_000);
+    Object.assign(m.she, { novie: 'away', wakes: later.toISOString() });
+    await page(d, m);
+    const bar = d.q('.nt-bar small').textContent;
+    const dayNum = String(later.getDate());
+    assert.ok(bar.startsWith('Away until about ') && bar.includes(dayNum) && bar.includes(','), `another day must include the day: ${bar}`);
+    assert.ok(d.q('[data-novie-away]').textContent.includes(dayNum));
+  });
+
+  // 3. `until` (unlock expiry) is NEVER read when `wakes` is absent
+  await withDom(server, {}, async (d) => {
+    const m = madeUp();
+    Object.assign(m.she, { novie: 'away', wakes: null });
+    const { tab } = await page(d, m);
+    assert.equal(tab.awayUntil(), null);
+    assert.match(d.q('.nt-bar small').textContent, /Not answering right now/);
+    assert.equal(d.q('[data-novie-away]'), null);
+    assert.deepEqual(m.waiting(), [30_000]);
+  });
+
+  // 4. Past `wakes` behaves identically to ordinary away (even with future `until`)
+  await withDom(server, {}, async (d) => {
+    const m = madeUp();
+    Object.assign(m.she, { novie: 'away', wakes: new Date(Date.now() - 60_000).toISOString() });
+    const { tab } = await page(d, m);
+    assert.equal(tab.awayUntil(), null);
+    assert.match(d.q('.nt-bar small').textContent, /Not answering right now/);
+    assert.equal(d.q('[data-novie-away]'), null);
+    assert.deepEqual(m.waiting(), [30_000]);
+  });
+
+  // 5. Connection loss after asleep clears wakes so it never shows "Away until about..."
+  await withDom(server, {}, async (d) => {
+    const m = madeUp();
+    Object.assign(m.she, { novie: 'asleep', wakes: new Date(Date.now() + 600_000).toISOString() });
+    const { tab } = await page(d, m);
+    assert.match(d.q('.nt-bar small').textContent, /Asleep until/);
+    m.she.down = true;
+    await d.act(async () => { await tab.look(); });
+    assert.equal(tab.awayUntil(), null);
+    assert.match(d.q('.nt-bar small').textContent, /Not answering right now/);
+    assert.equal(d.q('[data-novie-away]'), null);
+  });
+});
+
 /** He says "Hello" and her answer fails, for this reason. */
 async function ends(m, tab, code, text = 'Half', words = 'Hello') {
   tab.type(words);
