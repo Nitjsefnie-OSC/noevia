@@ -74,7 +74,7 @@ import '../i18n/chat';
 import { useT, type Translate } from '../i18n';
 import { formatCount } from '../i18n/format';
 import { MarkdownPreview } from '../../shared/markdown-preview';
-import { useFreshInk } from '../lib/fresh-ink';
+import { ReplyProse } from '../components/ReplyProse';
 import { serverHas, serverHasMessage } from '../data/server-copy';
 import { isResident } from '../../shared/model-residency';
 import { isSystemModel } from '../../shared/model-system';
@@ -347,12 +347,6 @@ function cardAnnouncement(t: Translate, spec: unknown): string {
 export function PausedNote({ pause }: { pause: NonNullable<Message['paused']> }) {
   const t = useSharedT();
   return <p role="note" data-paused={pause.reason} className="break-words text-sm text-fg-muted">{pausedNoteText(t, pause)}</p>;
-}
-/** The answer itself. Its newest words cool from the theme's light tone while it is being written. */
-function ReplyProse({ text, live }: { text: string; live: boolean }) {
-  const ref = useRef<HTMLDivElement>(null);
-  useFreshInk(ref, text.length, live);
-  return <div ref={ref} dir="auto" className={live ? 'break-words text-prose text-fg nv-streaming-prose' : 'break-words text-prose text-fg'}><MarkdownPreview text={text} autolink /></div>;
 }
 /** Waits of the engine itself (PR 2 words them in the same line). */
 const ENGINE_WAITS: readonly string[] = ['loadingModel', 'waitingForModel', 'waitingEngine', 'loadingLongContext'];

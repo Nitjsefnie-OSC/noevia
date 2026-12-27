@@ -816,6 +816,7 @@ function createLlamaCppManager({ budgetWatchDir = null, baseUrl, apiKey, fetchJs
     trackDownload: Object.freeze({ requested: model => tracker.requested(model), rejected: model => tracker.rejected(model) }),
     enterInference: maintenance.enter,
     enterInferenceWithin: maintenance.enterWithin,
+    enterInferenceBackground: maintenance.enterBackground, // work that gives way as soon as maintenance waits
     // #1785: read-only. Busy when the maintenance gate is held, more inference requests than the caller's own `own`
     // are in flight, or this process is waiting for a lease (another model may be about to load; noevia#2115).
     // Optional work (a chat title) checks it and skips.

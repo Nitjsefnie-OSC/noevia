@@ -21,6 +21,14 @@ function release(dir,rel){
  // Best effort: a stale name only keeps a finished record from being dismissed until the next publish.
  try{publish(dir);}catch{/* the next start or finish writes the whole set again */}
 }
+/** Names `rel` as running, before its record is first written (diary-talk.cjs); release() takes it back. */
+function hold(dir,rel){
+ if(!running.has(dir))running.set(dir,new Set());
+ running.get(dir).add(rel);
+ publish(dir);
+}
+/** Whether this process runs the exchange of `rel`. */
+const runs=(dir,rel)=>!!running.get(dir)?.has(rel);
 const validDay=day=>typeof day==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(day)&&Number.isFinite(Date.parse(day+'T12:00:00Z'))&&new Date(day+'T12:00:00Z').toISOString().slice(0,10)===day;
 function location(workspace,day,id){
  if(!validDay(day)||!/^[a-zA-Z0-9-]{16,80}$/.test(id||''))throw Object.assign(Error('Valid diary day and exchange ID required.'),{status:400});
@@ -90,4 +98,4 @@ function start(workspace,{entryDay,exchangeId,message,kind,preparationId},{saveI
   finish(){try{const interrupted=row.state==='running';if(interrupted)row.state='uncertain';if(interrupted||dirty)save();}finally{if(timer){clearTimer(timer);timer=null;}release(dir,rel);}},
  };
 }
-module.exports={start,validDay,SIGNAL};
+module.exports={start,validDay,SIGNAL,hold,release,runs};

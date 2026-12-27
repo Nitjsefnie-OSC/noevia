@@ -65,5 +65,16 @@ export const EN_GB_AUTH = {
   "auth.linkSignedIn.signingOut": "Signing out…",
   "auth.linkSignedIn.stay": "Keep me signed in",
   "auth.linkSignedIn.signOutFailed": "You’re still signed in. Check your connection and try again.",
+  "auth.session.wordsWaiting": "Unsaved words from your Diary are waiting in this tab. They come back when you sign in with the same account.",
+  "auth.unsaved.title": "Your Diary has unsaved words",
+  "auth.unsaved.body": "If you sign out now, they are gone. Stay to save them, or copy them first.",
+  "auth.unsaved.savedTitle": "Your Diary words are saved now",
+  "auth.unsaved.savedBody": "You can sign out.",
+  "auth.unsaved.stay": "Stay",
+  "auth.unsaved.copy": "Copy",
+  "auth.unsaved.anyway": "Sign out anyway",
+  "auth.unsaved.copied": "Copied.",
+  "auth.unsaved.copyFailed": "That couldn’t be copied.",
+  "auth.session.signInAgain": "Sign in again to go on. Until then you’re still signed in in this browser.",
 };
 export type AuthKey = keyof typeof EN_GB_AUTH;
