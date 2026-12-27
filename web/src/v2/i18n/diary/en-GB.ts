@@ -104,7 +104,7 @@ export const EN_GB_DIARY = {
   "diary.ed.discardTitle": "Discard your changes?",
   "diary.ed.useSavedTitle": "Use the saved version?",
   "diary.ed.replaceTitle": "Replace the saved version?",
-  "diary.ed.clearBody": "The box is empty, so saving removes everything written for this day.",
+  "diary.ed.clearBody": "The box is empty, so saving empties this day’s page. If you talked with your Diary on this day, the full answers stay stored on your own server. They can’t be deleted here yet.",
   "diary.ed.discardBody": "Your unsaved text will be thrown away and the box goes back to what is saved.",
   "diary.ed.useSavedBody": "Your text in the box is replaced by what is saved. It cannot be brought back.",
   "diary.ed.keepMineBody": "What is saved for this day is replaced by the text in the box. It cannot be brought back.",

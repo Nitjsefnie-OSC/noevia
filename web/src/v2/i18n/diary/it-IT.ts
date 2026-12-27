@@ -104,7 +104,7 @@ export const IT_IT_DIARY: Record<DiaryKey, string> = {
   "diary.ed.discardTitle": "Scartare le tue modifiche?",
   "diary.ed.useSavedTitle": "Usare la versione salvata?",
   "diary.ed.replaceTitle": "Sostituire la versione salvata?",
-  "diary.ed.clearBody": "La casella è vuota, quindi salvare elimina tutto ciò che è scritto per questo giorno.",
+  "diary.ed.clearBody": "La casella è vuota, quindi salvare svuota la pagina di questo giorno. Se quel giorno hai parlato con il tuo diario, le risposte complete restano salvate sul tuo server. Per ora non si possono eliminare qui.",
   "diary.ed.discardBody": "Il tuo testo non salvato verrà scartato e la casella tornerà a ciò che è salvato.",
   "diary.ed.useSavedBody": "Il tuo testo nella casella viene sostituito da ciò che è salvato. Non si può recuperare.",
   "diary.ed.keepMineBody": "Ciò che è salvato per questo giorno viene sostituito dal testo nella casella. Non si può recuperare.",
