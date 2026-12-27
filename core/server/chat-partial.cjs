@@ -130,17 +130,52 @@ function startPartialSaves({ dir, chatId, record, everyMs = PARTIAL_SAVE_MS, del
   clearPartial(dir, id);
   active.add(id);
   let done = false;
-  const save = () => {
-    if (done || deleted()) return;
+  let knownDeleted = false;
+  let watchInFlight = false;
+  let saveInFlight = false;
+  const writeNow = () => {
+    if (done || knownDeleted) return;
     const entry = record.partialEntry();
     if (entry) {
       try { writePartial(dir, id, entry); } catch (error) { console.warn('[chat] could not save the partial reply:', error?.message || error); }
     }
   };
+  const markDeleted = () => {
+    knownDeleted = true;
+    clearInterval(watch);
+    clearInterval(timer);
+  };
+  const save = () => {
+    if (done || knownDeleted || saveInFlight) return;
+    let check;
+    try { check = deleted(); } catch { return; }
+    if (check && typeof check.then === 'function') {
+      saveInFlight = true;
+      check.then((isDel) => {
+        if (isDel === true) { markDeleted(); return; }
+        writeNow();
+      }, () => {}).finally(() => { saveInFlight = false; });
+      return;
+    }
+    if (check === true) { markDeleted(); return; }
+    writeNow();
+  };
   const timer = setInterval(save, everyMs);
   timer.unref?.();
   // A delete ends the turn within about a second, not only at the next save (noevia#2977).
-  const watch = setInterval(() => { if (deleted()) clearInterval(watch); }, watchMs);
+  const watch = setInterval(() => {
+    if (done || knownDeleted || watchInFlight) return;
+    let check;
+    try { check = deleted(); } catch { return; }
+    if (check && typeof check.then === 'function') {
+      watchInFlight = true;
+      check.then((isDel) => {
+        if (isDel === true) markDeleted();
+      }, () => {}).finally(() => { watchInFlight = false; });
+      return;
+    }
+    if (check === true) markDeleted();
+  }, watchMs);
   watch.unref?.();
   return {
     // `keep`: the reply's final partial entry when the transcript did not take it (store failure,
@@ -152,9 +187,13 @@ function startPartialSaves({ dir, chatId, record, everyMs = PARTIAL_SAVE_MS, del
       clearInterval(timer);
       clearInterval(watch);
       active.delete(id);
-      if (keep && !deleted()) {
-        const outcome = writeUnmarked(fileFor(dir, id), JSON.stringify({ ...bounded(keep), interrupted: true }));
-        if (outcome === 'unmarked') return;
+      if (keep && !knownDeleted) {
+        let isDeleted = false;
+        try { isDeleted = deleted() === true; } catch { isDeleted = false; }
+        if (!isDeleted) {
+          const outcome = writeUnmarked(fileFor(dir, id), JSON.stringify({ ...bounded(keep), interrupted: true }));
+          if (outcome === 'unmarked') return;
+        }
       }
       endPartial(dir, id);
     },

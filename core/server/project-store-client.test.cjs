@@ -544,9 +544,57 @@ test('takeTokenFromEnv reads from NOEVIA_PROJECT_STORE_TOKEN_FD, closes it, and 
     assert.ok(!res.probe.includes(TOKEN), `child must never see store token in /proc environ or fds:\n${res.probe}`);
     assert.ok(!res.probe.includes('NOEVIA_PROJECT_STORE_TOKEN='), res.probe);
     assert.ok(res.probe.includes('CHILD_FD=CLOSED'), res.probe);
-    assert.equal(res.fdClosedImmediately, true, 'fd must be closed immediately by takeTokenFromEnv');
-    assert.ok(!res.probe.includes('unlinked-secret'), res.probe);
+  assert.equal(res.fdClosedImmediately, true, 'fd must be closed immediately by takeTokenFromEnv');
+  assert.ok(!res.probe.includes('unlinked-secret'), res.probe);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('#2977: chatDeleted / transcriptsFor.isDeleted queries /v1/chat/deleted bound to one account and propagates busy/auth failures', async (t) => {
+  const sent = [];
+  const answers = [];
+  const fetchImpl = async (url, init) => {
+    sent.push({ url, body: JSON.parse(init.body), token: init.headers['x-noevia-store-token'] });
+    const a = answers.shift();
+    if (a instanceof Error) throw a;
+    return { status: a.status, json: async () => a.body };
+  };
+  const client = psc.createClient({ port: 1, token: TOKEN, fetchImpl });
+  const mine = psc.transcriptsFor(client, USER);
+  answers.push({ status: 200, body: { deleted: false } });
+  assert.equal(await mine.isDeleted('qa-c1'), false);
+  assert.deepEqual(sent.pop(), { url: 'http://127.0.0.1:1/v1/chat/deleted', token: TOKEN, body: { user: USER, chat: 'qa-c1' } });
+  answers.push({ status: 200, body: { deleted: true } });
+  assert.equal(await mine.isDeleted('qa-c1'), true);
+  answers.push({ status: 503, body: { error: 'The project store is busy. Try again shortly.', code: 'PROJECTS_BUSY' } });
+  await assert.rejects(mine.isDeleted('qa-c1'), (e) => e.status === 503 && e.code === 'PROJECTS_BUSY');
+  answers.push(new Error('ECONNREFUSED'));
+  await assert.rejects(mine.isDeleted('qa-c1'), (e) => e.status === 503 && e.code === 'PROJECTS_BUSY');
+  answers.push({ status: 410, body: { error: 'account no longer exists' } });
+  await assert.rejects(mine.isDeleted('qa-c1'), (e) => e.status === 410);
+  answers.push({ status: 400, body: { error: 'invalid chat id' } });
+  await assert.rejects(mine.isDeleted(''), (e) => e.status === 400);
+  answers.push({ status: 401, body: { error: 'unauthorised' } });
+  await assert.rejects(mine.isDeleted('qa-c1'), (e) => e.status === 500 && e.code === 'PROJECT_STORE_FAILED');
+  assert.ok(sent.every((s) => s.body.user === USER), 'every call names the bound account only');
+
+  // Loopback stand-in end-to-end: cross-account isolation and token check.
+  const { startProjectStore } = require('../tests/server/project-store-server.cjs');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'noevia-chat-deleted-store-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const OTHER = '99999999-2222-4333-8444-555555555555';
+  for (const u of [USER, OTHER]) fs.mkdirSync(path.join(root, 'users', u), { recursive: true });
+  const store = await startProjectStore(root);
+  t.after(() => store.close());
+  const live = psc.createClient({ port: store.port, token: store.token, timeoutMs: 2000 });
+  const a = psc.transcriptsFor(live, USER);
+  const b = psc.transcriptsFor(live, OTHER);
+  assert.equal(await a.isDeleted('qa-shared'), false);
+  assert.equal(await b.isDeleted('qa-shared'), false);
+  require('./chat-lists.cjs').addTombstone(path.join(root, 'users', OTHER), 'qa-shared');
+  assert.equal(await b.isDeleted('qa-shared'), true);
+  assert.equal(await a.isDeleted('qa-shared'), false, 'tombstone in account B must not report deleted for account A');
+  const bad = psc.transcriptsFor(psc.createClient({ port: store.port, token: 'synthetic-wrong-token-0123456789abcdef' }), USER);
+  await assert.rejects(bad.isDeleted('qa-shared'), (e) => e.status === 500 && e.code === 'PROJECT_STORE_FAILED');
 });

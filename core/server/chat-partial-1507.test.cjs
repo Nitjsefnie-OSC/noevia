@@ -257,3 +257,41 @@ test('noevia#2977: a delete is looked for between two saves too', async () => {
   assert.equal(asked, 3, 'asked until the chat is deleted, then no more');
   saves.finish();
 });
+
+test('noevia#2977: async deleted check does not stack overlapping watch ticks and stops once deleted', async () => {
+  const dir = temp(), record = createTurnRecord();
+  record.observe({ type: 'delta', text: 'Synthetic words.' });
+  let inFlight = 0, maxConcurrent = 0, calls = 0;
+  let releaseFirst;
+  const firstPending = new Promise((resolve) => { releaseFirst = resolve; });
+  const saves = partial.startPartialSaves({
+    dir,
+    chatId: 'c-2977-async',
+    record,
+    everyMs: 60000,
+    watchMs: 5,
+    deleted: async () => {
+      calls += 1;
+      inFlight += 1;
+      maxConcurrent = Math.max(maxConcurrent, inFlight);
+      try {
+        if (calls === 1) {
+          await firstPending;
+          return false;
+        }
+        return true;
+      } finally {
+        inFlight -= 1;
+      }
+    },
+  });
+  await wait(45);
+  assert.equal(calls, 1, 'overlapping ticks must not start a second check while one is in flight');
+  assert.equal(maxConcurrent, 1);
+  releaseFirst();
+  await wait(45);
+  assert.equal(calls, 2, 'stops polling once async check confirms deleted');
+  assert.equal(maxConcurrent, 1);
+  saves.finish({ keep: record.partialEntry() });
+  assert.equal(partial.readPartial(dir, 'c-2977-async'), null, 'confirmed delete prevents keep write at finish');
+});

@@ -404,6 +404,7 @@ function createChatHandler({
       }
       // #1507: the reply has ended (completed, failed, or kept above), so its saved partial is cleared.
       // A reply the transcript did not take keeps its partial (unmarked) as the only copy.
+      if (keep && !execution.isChatDeleted?.()) await execution.stopIfDeleted?.();
       execution.partials?.finish(keep ? { keep } : undefined);
       // A chat deleted while this reply ran leaves no context state (summaries hold conversation text).
       const id=typeof body?.chatId==='string'?require('./chat-lists.cjs').safeChatId(body.chatId):null;
@@ -411,7 +412,13 @@ function createChatHandler({
       // the meter, transcript, brain note and partial under the transcript lock; Node removes none itself.
       try {
         const ws = currentWorkspace();
-        if (id && require('./chat-lists.cjs').readTombstones(ws.dir).has(id)) {
+        const deletedAtEnd = !!id && (
+          execution.isChatDeleted?.()
+          || (typeof ws?.transcripts?.isDeleted === 'function'
+            ? await ws.transcripts.isDeleted(id).catch(() => false)
+            : require('./chat-lists.cjs').readTombstones(ws.dir).has(id))
+        );
+        if (deletedAtEnd) {
           require('./chat-context.cjs').deleteCompactionCheckpoint(ws.dir, id);
           Promise.resolve(ws.transcripts.deleteChat(id, { kind: 'unlisted', origin: 'turn' })).catch(() => {});
         }
@@ -565,20 +572,55 @@ function createChatHandler({
     // what the async context looks like by then.
     const chatWorkspace = (() => { try { return currentWorkspace(); } catch { return null; } })();
     // noevia#2977: a chat deleted while it answers gets nothing written again, and its turn ends as if its client had left,
-    // so the model stops too. Asked before each write of the chat's files.
+    // so the model stops too. Asked via the Rust front under chat-transcripts.lock when the project store client is wired.
     const turnChat = typeof body.chatId === 'string' ? require('./chat-lists.cjs').safeChatId(body.chatId) : '';
     let chatDeleted = false;
-    const stopIfDeleted = () => {
+    let deleteCheckInFlight = null;
+    const markChatDeleted = () => {
       if (chatDeleted) return true;
-      if (!turnChat || !chatWorkspace?.dir || !require('./chat-lists.cjs').readTombstones(chatWorkspace.dir).has(turnChat)) return false;
       chatDeleted = true;
       cardWait.clientLeft();
       if (!res.destroyed) res.destroy?.();
       return true;
     };
+    const frontDeleteCheck = typeof chatWorkspace?.transcripts?.isDeleted === 'function'
+      ? chatWorkspace.transcripts.isDeleted
+      : null;
+    // Coalesces overlapping ticks via deleteCheckInFlight; transient busy/network errors fail safe
+    // ('unknown') and never kill a live turn.
+    const queryFrontDeleted = () => {
+      if (chatDeleted) return Promise.resolve('deleted');
+      if (!turnChat || !chatWorkspace?.dir || !frontDeleteCheck) return Promise.resolve('active');
+      if (deleteCheckInFlight) return deleteCheckInFlight;
+      deleteCheckInFlight = Promise.resolve()
+        .then(() => frontDeleteCheck(turnChat))
+        .then((deleted) => (deleted === true ? 'deleted' : 'active'))
+        .catch(() => 'unknown')
+        .finally(() => { deleteCheckInFlight = null; });
+      return deleteCheckInFlight;
+    };
+    const stopIfDeleted = () => {
+      if (chatDeleted) return true;
+      if (!turnChat || !chatWorkspace?.dir) return false;
+      if (!frontDeleteCheck) {
+        if (!require('./chat-lists.cjs').readTombstones(chatWorkspace.dir).has(turnChat)) return false;
+        return markChatDeleted();
+      }
+      return queryFrontDeleted().then((state) => (state === 'deleted' ? markChatDeleted() : false));
+    };
+    execution.stopIfDeleted = stopIfDeleted;
+    execution.isChatDeleted = () => chatDeleted;
     const assertWorkspaceActive = () => {
       chatWorkspace?.assertActive?.();
-      if (stopIfDeleted()) throw Object.assign(new Error('This chat was deleted.'), { name: 'AbortError', code: 'CHAT_DELETED' });
+      if (!frontDeleteCheck) {
+        if (stopIfDeleted()) throw Object.assign(new Error('This chat was deleted.'), { name: 'AbortError', code: 'CHAT_DELETED' });
+        return;
+      }
+      if (chatDeleted) throw Object.assign(new Error('This chat was deleted.'), { name: 'AbortError', code: 'CHAT_DELETED' });
+    };
+    const assertWorkspaceActiveAsync = async () => {
+      chatWorkspace?.assertActive?.();
+      if (await stopIfDeleted()) throw Object.assign(new Error('This chat was deleted.'), { name: 'AbortError', code: 'CHAT_DELETED' });
     };
 
     // An applied-write entry (#658) may have an empty result; it still says the change is done.
@@ -2107,12 +2149,17 @@ function createChatHandler({
         }
         // The tools the turn may offer: the list as sent, and what more_tools widens to.
         const mayOffer = widen ? [...activeTools, ...widen.tools] : activeTools;
+        const deletedBeforeHandoff = !handoffCaps.has('deleted') && !!chatId && !!chatWorkspace?.dir && (
+          frontDeleteCheck
+            ? (await queryFrontDeleted()) === 'deleted'
+            : require('./chat-lists.cjs').readTombstones(chatWorkspace.dir).has(require('./chat-lists.cjs').safeChatId(chatId))
+        );
         refusalInput = {
           // A chat deleted while this turn was prepared: the cleanup below runs at the cut, the executor would write it back.
           chatIdNotText: chatId !== null && typeof chatId !== 'string',
           // A front naming `deleted` ends such a turn as handleChatTurn's finally does (crates/chat-turn after.rs: the
           // tombstoned chat's state is removed again after the reply), so the chat is not written back (track R16).
-          deleted: !handoffCaps.has('deleted') && !!chatId && !!chatWorkspace?.dir && require('./chat-lists.cjs').readTombstones(chatWorkspace.dir).has(require('./chat-lists.cjs').safeChatId(chatId)),
+          deleted: deletedBeforeHandoff,
           // A Diary turn (the extras project or a 'diary…' space; spaceId 'diary' itself never gets here) is the
           // executor's for a front naming `diary`: its Diary tools run through the execute bridge as here, and the frame
           // carries what differs (no record, no supervision, no title, declineEndsReply) (track R16).
@@ -2414,6 +2461,7 @@ function createChatHandler({
           providerFetch=turnLease.fetch(providerFetch);
         }
       }
+      await assertWorkspaceActiveAsync();
       ({limit,limitSource}=await context.resolveRuntimeLimit({
         manager:provider.id===DEFAULT_PROVIDER_ID?modelManager:null,model,dir:chatWorkspace.dir,
         scope:require('node:crypto').createHash('sha256').update(JSON.stringify([provider.baseUrl,provider.apiKey,modelManager.baseUrl])).digest('hex'),
@@ -2438,6 +2486,7 @@ function createChatHandler({
         };
       // Only the typed message of a subscription turn is measured here, so nothing is compacted (H2). What goes along of the chat is the front's.
       if(cliTurn.isCliTurnProvider(provider))wire=[{role:'user',content:message}];
+      await assertWorkspaceActiveAsync();
       prepared=await context.prepare({dir:chatWorkspace.dir,id:contextId,messages:wire,tools:activeTools,limit,limitSource,model,force:body.compactOnly===true,
         onStatus:(text,id)=>send({type:'status',text,...(id?{id}:{})}),summarize:summarizeContext,assertActive:assertWorkspaceActive,
         unansweredNote:ABANDONED_TURN_NOTE});
@@ -2658,6 +2707,7 @@ function createChatHandler({
           if (fresh.length) { revokedInHistory = [...revokedInHistory, ...fresh]; send({ type: 'warning', text: replyWarning() }); }
         }
       }
+      await assertWorkspaceActiveAsync();
       const roundPolicy=context.compactionPolicy(limit);
       let roundBudget=context.measure(roundMessages,activeTools,limit,limitSource,model),roundCompacted=false;
       if(roundBudget.used>roundPolicy.threshold && roundBudget.used<=roundPolicy.hardCeiling) {
@@ -2675,6 +2725,7 @@ function createChatHandler({
           if(roundCompacted){continuationCompactedAt=Date.now();continuationCovered=continuation.covered;send({type:'context',...roundBudget,historyCount:prepared.meter.historyCount,compactedAt:continuationCompactedAt,covered:continuationCovered});}
         } catch(error) { send({type:'error',text:error.message}); break; }
       }
+      if(roundCompacted)await assertWorkspaceActiveAsync();
       context.logRound({dir:chatWorkspace.dir,chatId:contextId,model,limit,round,compacted:!!continuationCompactedAt||!!prepared.meter.compactedAt&&prepared.meter.compactedAt>=requestStartedAt,messages:roundMessages,tools:activeTools,assertActive:assertWorkspaceActive});
       const snapshot=context.read(chatWorkspace.dir,contextId);snapshot.meter={...roundBudget,historyCount:prepared.meter.historyCount,compactedAt:continuationCompactedAt||prepared.meter.compactedAt,covered:continuationCompactedAt?continuationCovered:prepared.meter.covered};context.save(chatWorkspace.dir,contextId,snapshot,assertWorkspaceActive);
       // #1551: the meter counts this round's tool output, so it goes out after each tool round (and at the first
@@ -2759,6 +2810,7 @@ function createChatHandler({
             continuationCompactedAt = Date.now(); continuationCovered = recovered.covered;
             const snap = context.read(chatWorkspace.dir, contextId);
             snap.meter = { ...recovered.meter, historyCount: prepared.meter.historyCount, compactedAt: continuationCompactedAt, covered: continuationCovered };
+            await assertWorkspaceActiveAsync();
             context.save(chatWorkspace.dir, contextId, snap, assertWorkspaceActive);
             send({ type: 'context', ...snap.meter });
             round--; continue;
@@ -3225,7 +3277,11 @@ function createChatHandler({
                 ask: (abortSignal) => awaitApproval({ id: approvalId, userId, chatId: grantChat, scope: writeGrantScope, binding: permissionBinding, abortSignal, once: specialistPageSave.neverStanding(tc.name) }),
                 keep: cardKept && keptChat && turnMark && typeof chatWorkspace?.transcripts?.read === 'function' ? {
                   position: () => require('./chat-card-wait.cjs').endsWithUser(chatWorkspace.transcripts, keptChat, message),
-                  withdrawn: () => !turnMark.latest() || require('./chat-lists.cjs').readTombstones(chatWorkspace.dir).has(keptChat),
+                  withdrawn: () => {
+                    if (!turnMark.latest() || chatDeleted) return true;
+                    if (frontDeleteCheck) { void stopIfDeleted(); return false; }
+                    return require('./chat-lists.cjs').readTombstones(chatWorkspace.dir).has(keptChat);
+                  },
                   waiting: () => { res.emit('noevia:card-wait'); },
                 } : null,
               });
@@ -3501,6 +3557,7 @@ function createChatHandler({
         if (compacted.state?.covered > 0 && compacted.state.summary) Object.assign(snap, compacted.state);
         const nowTs = Date.now();
         snap.meter = { ...compacted.meter, historyCount: prepared.meter.historyCount + (roundHasContent ? 1 : 0), compactedAt: compacted.compacted ? nowTs : null, covered: compacted.covered };
+        await assertWorkspaceActiveAsync();
         context.save(chatWorkspace.dir, contextId, snap, assertWorkspaceActive);
         send({ type: 'context', ...snap.meter });
       } catch { /* post-step compaction never cuts off a completed reply */ }

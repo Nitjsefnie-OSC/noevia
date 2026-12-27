@@ -52,6 +52,8 @@ function createStubStore(root, { flat = false } = {}) {
     historyRemoveIf: (user, chat, history, options) => transcripts(user).removeIf(chat, history, options),
     // #1071 slice 6: a chat's whole delete, as the stand-in answers it.
     chatDelete: (user, chat, options) => transcripts(user).deleteChat(chat, options),
+    // noevia#2977: locked deleted-state check, as the stand-in answers it.
+    chatDeleted: (user, chat) => transcripts(user).isDeleted(chat),
   };
 }
 

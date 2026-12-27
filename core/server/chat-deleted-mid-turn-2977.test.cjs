@@ -100,3 +100,191 @@ test('a chat deleted while a tool runs: the model is not asked again, nothing is
     if (remove) assert.deepEqual(holding(dir), []);
   }
 });
+
+function makeFrontDeps(dir, fetch, { isDeleted, executeToolCall, tools = [] }) {
+  return {
+    modelManager: { enabled: true, health: async () => ({ ok: true, body: { all_models_loaded: [{ model_name: 'answer-model', loaded: true, recipe_options: { ctx_size: 32768 } }] } }) },
+    reasoningEffort: require('./reasoning-effort.cjs'), authService: { audit() {} }, crypto: require('node:crypto'), path, fs, fetch,
+    HISTORY_CAP: 20, DEFAULT_PROVIDER_ID: 'default', createToolExchange: () => executeToolCall || (async () => 'unused'),
+    currentWorkspace: () => ({ userId: 'synthetic-user', dir, assetDir: () => '/synthetic-only', transcripts: { appendIfLast: async () => 'deleted', deleteChat: async () => {}, isDeleted } }),
+    getProject: () => ({ id: 'fixture-project', model: 'answer-model', assets: [] }),
+    skillsIndexFor: () => [], getProvider: () => ({ id: 'default', baseUrl: 'http://default.invalid' }), providerHeaders: () => ({}), autoRoles: () => null,
+    visionDescriptions: new Map(), visionProbe: async () => ({ supported: false, reason: 'synthetic' }),
+    chatSkillRouter: { select: async () => ({ loaded: [] }) }, oauthServerIds: () => new Set(), accountReady: () => true, mcpOAuth: { connected: () => false },
+    chatToolRouter: { select: async (ids) => ({ ids, routed: false }) }, DEFAULT_TOOLBOXES: [], CONNECTOR_BOXES: new Set(), connectedBoxes: () => [],
+    toolPolicy: { mode: () => 'allow' }, requestScope: { getStore: () => ({}) },
+    resolveTools: () => ({ tools, dropped: [] }), isWriteTool: () => false,
+    rag: { filesContext: async () => null }, prefill: { recordSample() {} }, reduceToolResult: () => ({ text: 'reduced' }), diaryExtras: require('./diary-extras.cjs'),
+    DIARY_BASE: 'http://fixture.invalid', TOOL_RESULT_CAP: 8000, json: () => {}, saveChats() {}, endpointApproved: () => true, diaryHeaders: () => ({}),
+    lastLoadedModel: () => null, classifyFastOrSmart: async () => 'fast', servedCatalogue: async () => [], modelsInstalled: async () => [], missingRoles: () => [], staleRolesError: () => null,
+    allToolboxes: () => [], grantContext: async raw => require('../tests/server/chat-grant-fixture.cjs').context(raw, { holder: { kind: 'absent' } }), chatWideApproved: () => false, recordUsage() {}, recordToolUse() {}, executeToolCall: executeToolCall || (async () => 'unused'), awaitApproval: async () => 'deny',
+  };
+}
+
+function makeRes() {
+  const res = new EventEmitter();
+  res.writeHead = () => {};
+  res.write = () => true;
+  res.end = () => { res.writableEnded = true; res.emit('finish'); };
+  res.destroy = () => { res.destroyed = true; res.emit('close'); };
+  return res;
+}
+
+test('front configured: stopIfDeleted asks the front endpoint and ignores raw unlocked deleted-chats.json', { timeout: 40000 }, async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'noevia-deleted-front-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  // Write an unlocked tombstone file directly on disk (simulating a transient rolled-back tombstone).
+  fs.writeFileSync(path.join(dir, 'deleted-chats.json'), JSON.stringify(['qa-chat-2977']));
+  const res = makeRes();
+  let frontDeleted = false, frontCalls = 0, words = 0, over = false;
+  t.after(() => { over = true; });
+  const fetch = async (_url, init) => ({ ok: true, body: (async function* () {
+    while (!over) {
+      if (init.signal?.aborted) throw Object.assign(new Error('aborted'), { name: 'AbortError' });
+      await wait(50);
+      words += 1;
+      yield Buffer.from('data: ' + JSON.stringify({ choices: [{ delta: { content: `${words} ` } }] }) + '\n\n');
+    }
+  })() });
+  const { handleChat } = createChatHandler(makeFrontDeps(dir, fetch, {
+    isDeleted: async (chat) => {
+      assert.equal(chat, 'qa-chat-2977');
+      frontCalls += 1;
+      return frontDeleted;
+    },
+  }));
+  let ended = false;
+  const turn = Promise.resolve(handleChat({}, res, { projectId: 'fixture-project', chatId: 'qa-chat-2977', message: 'Keep streaming.', history: [] })).finally(() => { ended = true; });
+  // Wait for multiple front checks while raw deleted-chats.json holds the chat id.
+  for (let i = 0; i < 150 && frontCalls < 4; i++) await wait(50);
+  assert.ok(frontCalls >= 4, `expected front endpoint calls, got ${frontCalls}`);
+  assert.equal(ended, false, 'unlocked deleted-chats.json must not kill a live turn when front says deleted: false');
+  assert.ok(!res.destroyed);
+  assert.ok(words >= 5, 'turn keeps streaming');
+
+  // Now front confirms deleted: true (even after removing the raw disk file!).
+  fs.rmSync(path.join(dir, 'deleted-chats.json'), { force: true });
+  frontDeleted = true;
+  for (let i = 0; i < 300 && !ended; i++) await wait(20);
+  assert.equal(ended, true, 'confirmed front deleted: true must stop the turn');
+  assert.equal(res.destroyed, true);
+  await turn;
+});
+
+test('front configured: transient 503 busy and network errors fail safe without killing a live turn and retry', { timeout: 40000 }, async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'noevia-deleted-busy-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const res = makeRes();
+  let calls = 0, streamCalls = 0, streamStarted = false, words = 0, over = false;
+  t.after(() => { over = true; });
+  const fetch = async (_url, init) => ({ ok: true, body: (async function* () {
+    streamStarted = true;
+    while (!over) {
+      if (init.signal?.aborted) throw Object.assign(new Error('aborted'), { name: 'AbortError' });
+      await wait(50);
+      words += 1;
+      yield Buffer.from('data: ' + JSON.stringify({ choices: [{ delta: { content: `${words} ` } }] }) + '\n\n');
+    }
+  })() });
+  const { handleChat } = createChatHandler(makeFrontDeps(dir, fetch, {
+    isDeleted: async () => {
+      calls += 1;
+      if (!streamStarted) {
+        if (calls === 1) throw Object.assign(new Error('The project store is busy.'), { status: 503, code: 'PROJECTS_BUSY' });
+        return false;
+      }
+      streamCalls += 1;
+      if (streamCalls === 1) throw Object.assign(new Error('The project store is busy.'), { status: 503, code: 'PROJECTS_BUSY' });
+      if (streamCalls === 2) throw Object.assign(new Error('ECONNREFUSED'), { status: 503, code: 'PROJECTS_BUSY' });
+      if (streamCalls === 3) return false;
+      return true;
+    },
+  }));
+  let ended = false;
+  const turn = Promise.resolve(handleChat({}, res, { projectId: 'fixture-project', chatId: 'qa-chat-2977', message: 'Stay alive.', history: [] })).finally(() => { ended = true; });
+  // Wait through the streaming transient 503 + ECONNREFUSED + active check.
+  for (let i = 0; i < 200 && streamCalls < 3; i++) await wait(50);
+  assert.equal(streamCalls, 3, `expected retries across transient streaming failures, got ${streamCalls}`);
+  assert.equal(ended, false, 'transient 503/network errors must never stop a live turn');
+  assert.ok(!res.destroyed);
+  assert.ok(words >= 5);
+  // Next watch tick returns true and stops the turn cleanly.
+  for (let i = 0; i < 300 && !ended; i++) await wait(20);
+  assert.equal(ended, true, 'confirmed deleted: true after retries stops the turn');
+  assert.equal(res.destroyed, true);
+  await turn;
+});
+
+test('front configured: overlapping 1s watch ticks do not stack concurrent front delete checks', { timeout: 40000 }, async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'noevia-deleted-overlap-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const res = makeRes();
+  let calls = 0, inFlight = 0, maxConcurrent = 0, watchCalls = 0, streamStarted = false, over = false;
+  let releaseSlow;
+  const slowDone = new Promise((resolve) => { releaseSlow = resolve; });
+  t.after(() => { over = true; releaseSlow?.(); });
+  const fetch = async (_url, init) => ({ ok: true, body: (async function* () {
+    streamStarted = true;
+    while (!over) {
+      if (init.signal?.aborted) throw Object.assign(new Error('aborted'), { name: 'AbortError' });
+      await wait(50);
+      yield Buffer.from('data: ' + JSON.stringify({ choices: [{ delta: { content: 'word ' } }] }) + '\n\n');
+    }
+  })() });
+  const { handleChat } = createChatHandler(makeFrontDeps(dir, fetch, {
+    isDeleted: async () => {
+      calls += 1;
+      inFlight += 1;
+      maxConcurrent = Math.max(maxConcurrent, inFlight);
+      try {
+        if (!streamStarted) return false;
+        watchCalls += 1;
+        if (watchCalls === 1) {
+          await slowDone;
+          return false;
+        }
+        return true;
+      } finally {
+        inFlight -= 1;
+      }
+    },
+  }));
+  let ended = false;
+  const turn = Promise.resolve(handleChat({}, res, { projectId: 'fixture-project', chatId: 'qa-chat-2977', message: 'Slow front.', history: [] })).finally(() => { ended = true; });
+  // Wait for the first watch tick during streaming to start and block.
+  for (let i = 0; i < 200 && watchCalls < 1; i++) await wait(25);
+  assert.equal(watchCalls, 1, 'first watch tick started');
+  // Hold the first watch check open across >2 full 1s watch ticks!
+  await wait(2200);
+  assert.equal(watchCalls, 1, 'overlapping 1s ticks must not stack concurrent front checks');
+  assert.equal(maxConcurrent, 1, 'at most one delete check in flight at a time');
+  assert.equal(ended, false);
+  releaseSlow();
+  for (let i = 0; i < 300 && !ended; i++) await wait(20);
+  assert.equal(ended, true, 'subsequent watch tick confirms deleted and stops turn');
+  assert.equal(maxConcurrent, 1);
+  assert.ok(calls >= 2);
+  await turn;
+});
+
+test('front configured: a chat deleted on the front during a tool call stops before asking the model again', { timeout: 40000 }, async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'noevia-deleted-front-tool-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const res = makeRes();
+  let frontDeleted = false, ran = 0, asked = 0;
+  const fetch = async () => {
+    asked += 1;
+    const delta = asked === 1 ? { tool_calls: [{ index: 0, id: 'qa-1', type: 'function', function: { name: 'qa_look', arguments: '{}' } }] } : { content: 'Synthetic end.' };
+    return { ok: true, body: (async function* () { yield Buffer.from('data: ' + JSON.stringify({ choices: [{ delta, finish_reason: asked === 1 ? 'tool_calls' : 'stop' }] }) + '\n\n'); })() };
+  };
+  const { handleChat } = createChatHandler(makeFrontDeps(dir, fetch, {
+    isDeleted: async () => frontDeleted,
+    tools: [{ type: 'function', function: { name: 'qa_look', description: 'QA', parameters: { type: 'object', properties: {} } } }],
+    executeToolCall: async () => { ran += 1; frontDeleted = true; return `${CANARY} result`; },
+  }));
+  await handleChat({}, res, { projectId: 'fixture-project', chatId: 'qa-chat-2977', message: 'Look it up.', history: [] });
+  assert.equal(ran, 1, 'the tool ran');
+  assert.equal(asked, 1, 'front delete during tool must stop before asking the model again');
+  assert.equal(res.destroyed, true);
+  assert.deepEqual(holding(dir), []);
+});

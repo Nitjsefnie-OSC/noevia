@@ -55,7 +55,7 @@ const crypto = require('node:crypto');
 const { spawnSync } = require('node:child_process');
 
 const FILES = new Set(['projects.json', 'free-chats.json']);
-const HISTORY_OPS = new Set(['/v1/history/read', '/v1/history/write', '/v1/history/append-if-last', '/v1/history/remove-if', '/v1/chat/delete', '/v1/chat/move', '/v1/chat/grant-context']);
+const HISTORY_OPS = new Set(['/v1/history/read', '/v1/history/write', '/v1/history/append-if-last', '/v1/history/remove-if', '/v1/chat/delete', '/v1/chat/deleted', '/v1/chat/move', '/v1/chat/grant-context']);
 const ORIGINS = new Set(['history', 'import', 'turn', 'remove', 'other']);
 const JOURNAL = 'chat-changes.jsonl';
 const STORE_START = crypto.randomBytes(16).toString('hex');
@@ -202,6 +202,7 @@ function historyOp(url, body, dir) {
   if (url === '/v1/chat/move' || url === '/v1/chat/grant-context') return chatMoveOp(body,dir,url === '/v1/chat/move');
   const chat = typeof body.chat === 'string' ? body.chat.replace(/[^a-zA-Z0-9_-]/g, '') : '';
   if (!chat) return [400, { error: typeof body.chat === 'string' ? 'invalid chat id' : 'user and chat required' }];
+  if (url === '/v1/chat/deleted') return [200, { deleted: server('chat-lists.cjs').readTombstones(dir).has(chat) }];
   const origin = body.origin === undefined || body.origin === null ? 'other' : body.origin;
   if (url !== '/v1/history/read' && !ORIGINS.has(origin)) return [400, { error: 'origin must be one of history, import, turn, remove, other' }];
   const file = path.join(dir, `history-${chat}.json`);
@@ -491,6 +492,7 @@ function localTranscripts(dir, calls = []) {
       if (status !== 200) throw Object.assign(new Error(answer.error || 'store failed'), { status: 500 });
       return answer;
     },
+    isDeleted: async (chat) => run('/v1/chat/deleted', { chat }).answer.deleted,
   };
 }
 
