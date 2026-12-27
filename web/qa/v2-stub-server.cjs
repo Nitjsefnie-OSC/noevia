@@ -77,6 +77,7 @@ function zipStored(name, content) {
 // answers the same 307 with no `current` flag (an older server). Unset: the two-session default.
 // QA_DEVICES=1: six devices with real browser texts, which signing out really removes. QA_DEVICES=some keeps one of the others, QA_DEVICES=fail refuses with 500.
 const DEVICES = process.env.QA_DEVICES || '';
+const A83_B = process.env.QA_A83_B === '1';
 const chromeText = 'AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0';
 let qaDevices = !DEVICES ? null : [
   ['d1', 4 * 60000, `Mozilla/5.0 (Windows NT 10.0; Win64; x64) ${chromeText} Safari/537.36`],
@@ -2196,6 +2197,56 @@ http.createServer(async (req, res) => {
     if (typeof b.enabled !== 'boolean') return json({ error: 'enabled must be true or false.', code: 'invalidEnabled' }, 400);
     if (b.enabled) machinesOff.delete(b.id); else machinesOff.add(b.id);
   }
+  if (p === '/api/models/machines' && req.method === 'POST' && (b.action === 'tune' || b.action === 'tuneAbort')) {
+    if (USER.role !== 'admin') return json({ error: 'Administrator required' }, 403);
+    if (b.action === 'tune') {
+      const TUNABLE_SERVICES = new Set(['chatFast', 'chatSmart', 'chatCode', 'chatCreative', 'vision']);
+      const svc = typeof b.service === 'string' ? b.service : '';
+      if (!TUNABLE_SERVICES.has(svc)) return json({ error: 'Invalid service', code: 'invalidService' }, 400);
+      if (b.confirm !== true) return json({ error: 'Confirm required', code: 'confirmRequired' }, 400);
+      // Match real Rust machine_service.rs: verify service is assigned to a remote enabled machine.
+      const a83b = A83_B;
+      let assigned = null;
+      if (AI_PANE && process.env.QA_ROLES === '1') {
+        if (svc === 'chatFast') assigned = { machine: { id: 'modelhost', name: 'MODELHOST' }, model: 'Synthetic-Flash' };
+        else if (svc === 'chatSmart') assigned = { machine: { id: 'modelhost', name: 'MODELHOST' }, model: 'Synthetic-27B' };
+        else if (svc === 'vision') assigned = { machine: { id: 'modelhost', name: 'MODELHOST' }, model: 'Synthetic-Vision' };
+      } else if (a83b && svc === 'chatSmart') {
+        assigned = { machine: { id: 'qa-m1', name: 'Garage box' }, model: 'Synthetic-Remote-70B' };
+      }
+      if (!assigned) return json({ error: 'This role does not run on a remote machine.', code: 'notOnMachine' }, 404);
+      if (machinesOff.has(assigned.machine.id)) return json({ error: 'This machine is disabled.', code: 'machineDisabled' }, 409);
+      if (state.machineTune && state.machineTune.state === 'running') return json({ error: 'Already running', code: 'tuneRunning' }, 409);
+      state.machineTune = {
+        id: 'qa-mt-1',
+        service: svc,
+        machine: assigned.machine,
+        model: assigned.model,
+        state: 'running',
+        step: 'decode:list',
+        stepIndex: 2,
+        steps: 7,
+        startedAt: new Date().toISOString(),
+      };
+      return json({ tune: state.machineTune }, 202);
+    }
+    if (state.machineTune && state.machineTune.state === 'running') {
+      state.machineTune = { ...state.machineTune, state: 'aborted', code: 'aborted', finishedAt: new Date().toISOString() };
+    }
+    return json({ tune: state.machineTune || null }, 200);
+  }
+  if (p === '/api/models/machines' && req.method === 'GET' && url.searchParams.has('models')) {
+    if (USER.role !== 'admin') return json({ error: 'Administrator required' }, 403);
+    const machineId = url.searchParams.get('models') || '';
+    const port = Number(url.searchParams.get('port') || '');
+    if (!Number.isInteger(port) || port < 1 || port > 65535) return json({ error: 'Invalid port', code: 'invalidPort' }, 400);
+    if (machineId !== 'qa-m1' && machineId !== 'modelhost') return json({ error: 'Unknown machine', code: 'unknownMachine' }, 404);
+    return json({ models: ['Synthetic-Remote-70B', 'Synthetic-Remote-8B'] });
+  }
+  if (p === '/api/models/machines' && req.method === 'GET' && url.searchParams.get('tune') === '1') {
+    if (USER.role !== 'admin') return json({ error: 'Administrator required' }, 403);
+    return json({ tune: state.machineTune || null });
+  }
   const jsonMachines = (v) => json({ ...v, machines: v.machines.map((m) => (machinesOff.has(m.id) ? { ...m, enabled: false } : m)) });
   if (p === '/api/models/machines' && (req.method === 'GET' || (req.method === 'POST' && b.action === 'enable'))) {
     if (USER.role !== 'admin') return json({ error: 'Administrator access is required.' }, 403);
@@ -2203,9 +2254,38 @@ http.createServer(async (req, res) => {
     if (AI_PANE) return jsonMachines({ machines: [{ id: 'web', builtIn: true, kind: 'server', name: 'Apphost', address: '127.0.0.1', services: ['reranker'] }, { id: 'modelhost', engineHost: true, roles: ['engine'], name: 'MODELHOST', address: 'http://10.250.0.133:18000', services: ['chatFast', 'chatSmart', 'embedding'] }],
       // QA_ROLES=1 (L47): jobs with models on them, so the Models page's "Who answers what" table has rows.
       services: process.env.QA_ROLES === '1' ? [{ id: 'chatFast', mode: 'chat', machine: 'modelhost', model: 'Synthetic-Flash' }, { id: 'chatSmart', mode: 'chat', machine: 'modelhost', model: 'Synthetic-27B' }, { id: 'vision', mode: 'chat', machine: 'modelhost' }, { id: 'embedding', mode: 'reindex', machine: 'modelhost', model: 'Synthetic-Embed' }, { id: 'reranker', mode: 'runtime', machine: 'web' }] : [], health: { services: {}, machines: { web: 'up', modelhost: 'up' } } });
-    return jsonMachines({ machines: [{ id: 'local', builtIn: true, name: null, address: null, services: [] }, { id: 'qa-m1', name: 'Garage box', address: '10.0.0.42', services: ['embedding'] }],
-      services: [{ id: 'chatFast', mode: 'chat', machine: 'local' }, { id: 'chatSmart', mode: 'chat', machine: 'local' }, { id: 'vision', mode: 'chat', machine: 'local' }, { id: 'embedding', mode: 'reindex', machine: 'qa-m1', model: 'Synthetic-Embed' }, { id: 'reranker', mode: 'runtime', machine: 'local' }],
-      health: { services: {}, machines: { local: 'up', 'qa-m1': 'up' } } });
+    const a83b = A83_B;
+    return jsonMachines({ machines: [{ id: 'local', builtIn: true, name: null, address: null, services: [] }, { id: 'qa-m1', name: 'Garage box', address: '10.0.0.42', services: a83b ? ['chatSmart', 'embedding'] : ['embedding'] }],
+      services: [
+        { id: 'chatFast', mode: 'chat', machine: 'local' },
+        a83b ? { id: 'chatSmart', mode: 'chat', machine: 'qa-m1', port: 18080, model: 'Synthetic-Remote-70B' } : { id: 'chatSmart', mode: 'chat', machine: 'local' },
+        { id: 'vision', mode: 'chat', machine: 'local' },
+        { id: 'embedding', mode: 'reindex', machine: 'qa-m1', model: 'Synthetic-Embed' },
+        { id: 'reranker', mode: 'runtime', machine: 'local' },
+      ],
+      health: {
+        services: {},
+        machines: { local: 'up', 'qa-m1': 'up' },
+        ...(a83b ? {
+          measured: {
+            chatSmart: {
+              contextTokens: 32768,
+              thinking: false,
+              vision: false,
+              tune: {
+                machineId: 'qa-m1',
+                model: 'Synthetic-Remote-70B',
+                measuredAt: '2026-12-27T00:00:00Z',
+                contextTokens: 32768,
+                decode: { tokensPerSecond: 34.5, workloads: [{ id: 'list', tokensPerSecond: 34.5, source: 'server' }] },
+                prefill: [{ tokens: 4096, tokensPerSecond: 410.0, source: 'server' }],
+                speculative: { measured: false, drafted: 0, accepted: 0, acceptance: null },
+                recommendations: [],
+              },
+            },
+          },
+        } : {}),
+      } });
   }
   // Engine page, Auto-tune and Usage tabs (synthetic). Shapes follow parseAutotune (src/v2/data/autotune-parse.ts) and parseUsage (src/shared/settings-data.ts).
   if (p === '/api/models/calibration') {
@@ -2231,21 +2311,167 @@ http.createServer(async (req, res) => {
     state.calJob = { ...state.calJob, status: 'cancelled', finishedAt: Date.now() };
     return json(state.calJob, 202);
   }
-  if (p === '/api/models/evidence' && req.method === 'GET') {
-    const model = url.searchParams.get('model') || 'Synthetic-Chat';
-    return json({
-      model,
-      tracked: true,
-      identityHash: 'a'.repeat(64),
-      categories: [
+  const evidencePayload = (model) => ({
+    model,
+    tracked: true,
+    identityHash: 'a'.repeat(64),
+    categories: A83_B
+      ? [
+        { category: 'context_capacity', state: 'verified', value: { ctx: 65536 }, result: 'passed', at: Date.now() - 86400000, suite: 'native', limitations: [] },
+        { category: 'throughput', state: 'unverified', value: null, result: null, at: null, suite: null, limitations: [] },
+        { category: 'vision', state: state.visionRechecked ? 'verified' : 'unverified', value: null, result: state.visionRechecked ? 'passed' : null, at: state.visionRechecked ? Date.now() : null, suite: state.visionRechecked ? 'vision-probe' : null, limitations: state.visionRechecked ? ['1x1 image accepted; not an accuracy test'] : [] },
+      ]
+      : [
         { category: 'context_limit', state: 'measured', value: 65536, result: null, at: Date.now() - 86400000, suite: 'native', limitations: [] },
         { category: 'throughput', state: 'unmeasured', value: null, result: null, at: null, suite: null, limitations: [] },
       ],
+    external: state.evidenceImported
+      ? {
+        category: 'external_model_card',
+        state: 'reported',
+        value: {
+          license: 'Apache-2.0',
+          cardExcerpt: 'Synthetic chat model card with open weights.',
+          evaluationClaims: [{ task: 'Reasoning', dataset: 'Synthetic-Eval', metric: 'accuracy', value: '84.2%' }],
+        },
+        at: Date.now(),
+        provenance: { sourceUrl: 'https://huggingface.co/synthetic/model' },
+        limitations: [],
+      }
+      : { category: 'external_model_card', state: 'unverified', value: null, at: null, provenance: null, limitations: [] },
+  });
+  if (p === '/api/models/evidence' && req.method === 'GET') {
+    const model = url.searchParams.get('model') || 'Synthetic-Chat';
+    return json(evidencePayload(model));
+  }
+  if (p === '/api/models/evidence/import' && req.method === 'POST') {
+    if (USER.role !== 'admin') return json({ error: 'administrator required' }, 403);
+    const model = String(b.model || 'Synthetic-Chat');
+    state.evidenceImported = true;
+    return json(evidencePayload(model));
+  }
+  if (p === '/api/models/evidence/recheck' && req.method === 'POST') {
+    if (USER.role !== 'admin') return json({ error: 'administrator required' }, 403);
+    if (b.category !== 'vision') return json({ error: 'Only vision can be rechecked here.' }, 400);
+    const model = String(b.model || 'Synthetic-Chat');
+    state.visionRechecked = true;
+    return json(evidencePayload(model));
+  }
+  if (p === '/api/models/estimate' && req.method === 'GET') {
+    if (USER.role !== 'admin') return json({ error: 'Administrator required' }, 403);
+    const model = url.searchParams.get('model') || '';
+    if (!model) return json({ error: 'Choose a model' }, 400);
+    return json({
+      model,
+      budgetGib: 24,
+      chat: true,
+      sizeable: true,
+      arch: 'qwen2',
+      nativeCtx: 32768,
+      modelGib: 14.5,
+      pinnedGib: 0.4,
+      reserveGib: 1.0,
+      safety: 1.05,
+      moe: false,
+      rows: [
+        { ctx: 8192, kvQ8Gib: 2.0 },
+        { ctx: 16384, kvQ8Gib: 4.0 },
+        { ctx: 32768, kvQ8Gib: 8.5 },
+      ],
+      current: { ctx: 8192, kv: 'q8_0' },
+      cacheRamGib: 0,
     });
   }
+  const autotuneStatusPayload = (model) => {
+    const allow = state.allowQ5Kv === true;
+    return {
+      job: state.autotuneJob || null,
+      history: [{ at: Date.now() - 2 * 86400000, specLabel: `Synthetic ${model || 'model'} · 8k context`, generation: 41.7 }, { at: Date.now() - 9 * 86400000, specLabel: 'Synthetic model · 4k context', generation: 38.2 }],
+      kvCandidates: allow ? ['bf16', 'q8_0', 'q5_1', 'q5_0'] : ['bf16', 'q8_0'],
+      settings: { allowQ5Kv: allow },
+      modes: { fast: { defaultSeconds: 120, maxSeconds: 1800 }, long: { defaultSeconds: 1800, maxSeconds: 1800 } },
+      ...(model ? { longId: `${model}-long`, longHistory: [] } : {}),
+    };
+  };
+  if (p === '/api/models/autotune/untuned' && req.method === 'GET') {
+    if (USER.role !== 'admin') return json({ error: 'Administrator required' }, 403);
+    return json({ models: ['Synthetic-Flash'], skipped: [{ model: 'Synthetic-Embed', reason: 'Not a configured chat model' }] });
+  }
+  if (p === '/api/models/autotune/settings' && req.method === 'POST') {
+    if (USER.role !== 'admin') return json({ error: 'Administrator required' }, 403);
+    if (typeof b.allowQ5Kv !== 'boolean' || typeof b.model !== 'string' || !b.model.trim()) return json({ error: 'Invalid settings' }, 400);
+    // Match real Rust autotune_settings.rs: refuse changes while model sits unfinished in an active/resumable tune.
+    const j = state.autotuneJob;
+    if (j && ['running', 'cancelled', 'interrupted', 'failed'].includes(j.status)) {
+      const locked = Array.isArray(j.models) && j.models.length > 0
+        ? j.models.some((m) => (m.model === b.model || m.base === b.model) && m.status !== 'passed')
+        : j.model === b.model;
+      if (locked) return json({ error: 'Wait until the current tune finishes or is dismissed.' }, 409);
+    }
+    state.allowQ5Kv = b.allowQ5Kv;
+    return json(autotuneStatusPayload(String(b.model)));
+  }
+  if (p === '/api/models/autotune/cancel' && req.method === 'POST') {
+    if (USER.role !== 'admin') return json({ error: 'administrator required' }, 403);
+    if (!state.autotuneJob || state.autotuneJob.status !== 'running') return json({ error: 'No auto-tune is running.' }, 409);
+    // Match real Rust autotune_cancel_routes.rs: 202 with status:'running' first while restoring settings; transitions to 'cancelled' on subsequent GET poll.
+    state.autotuneCancelling = true;
+    return json(state.autotuneJob, 202);
+  }
+  if (p === '/api/models/autotune/resume' && req.method === 'POST') {
+    if (USER.role !== 'admin') return json({ error: 'administrator required' }, 403);
+    if (b.confirmPause !== true) return json({ error: 'Confirm pause required' }, 400);
+    if (!state.autotuneJob || !['cancelled', 'interrupted', 'failed'].includes(state.autotuneJob.status)) return json({ error: 'No resumable auto-tune' }, 409);
+    state.autotuneCancelling = false;
+    state.autotuneJob = { ...state.autotuneJob, status: 'running', phase: 'context' };
+    return json(state.autotuneJob, 202);
+  }
+  if (p === '/api/models/autotune/clear' && req.method === 'POST') {
+    if (USER.role !== 'admin') return json({ error: 'administrator required' }, 403);
+    if (!state.autotuneJob || state.autotuneJob.status === 'running') return json({ error: 'Cannot clear' }, 409);
+    state.autotuneCancelling = false;
+    state.autotuneJob = null;
+    return json({ cleared: true });
+  }
+  if (p === '/api/models/autotune' && req.method === 'POST') {
+    if (USER.role !== 'admin') return json({ error: 'administrator required' }, 403);
+    // Match real Rust autotune-start/src/lib.rs admission checks.
+    if (b.confirmPause !== true) return json({ error: 'Confirm pause required' }, 400);
+    if (b.mode !== undefined && b.mode !== 'fast' && b.mode !== 'long') return json({ error: 'Invalid mode' }, 400);
+    const mode = b.mode === undefined ? 'fast' : b.mode;
+    if (mode === 'long' && b.untuned === true) return json({ error: 'Long mode cannot be used with untuned bulk run.' }, 400);
+    if (b.promptBudgetSeconds !== undefined && b.promptBudgetSeconds !== null) {
+      if (typeof b.promptBudgetSeconds !== 'number' || !Number.isInteger(b.promptBudgetSeconds) || b.promptBudgetSeconds < 15 || b.promptBudgetSeconds > 1800) {
+        return json({ error: 'Choose a prompt time limit between 15 and 1800 seconds.' }, 400);
+      }
+    }
+    if (state.autotuneJob && state.autotuneJob.status === 'running') return json({ error: 'Already running' }, 409);
+    if (!b.untuned) {
+      if (typeof b.model !== 'string' || !b.model.trim()) return json({ error: 'Choose a model' }, 400);
+      if (state.models.some((m) => m.name === b.model && m.system)) return json({ error: 'System routing model cannot be tuned.' }, 400);
+    }
+    const targetModel = b.untuned ? 'Synthetic-Flash' : String(b.model);
+    state.autotuneCancelling = false;
+    state.autotuneJob = {
+      id: 'qa-at-1',
+      model: targetModel,
+      bulk: Boolean(b.untuned),
+      mode,
+      status: 'running',
+      phase: 'kv',
+      startedAt: Date.now(),
+      models: [{ model: targetModel, status: 'running', phases: [{ id: 'kv', label: 'KV cache', status: 'running', steps: [{ id: 'kv-q8', label: 'KV cache q8_0', status: 'running' }] }] }],
+    };
+    return json(state.autotuneJob, 202);
+  }
   if (p === '/api/models/autotune' && req.method === 'GET') {
+    if (USER.role !== 'admin') return json({ error: 'administrator required' }, 403);
+    if (state.autotuneJob && state.autotuneJob.status === 'running' && state.autotuneCancelling) {
+      state.autotuneJob = { ...state.autotuneJob, status: 'cancelled', finishedAt: Date.now() };
+      state.autotuneCancelling = false;
+    }
     const model = url.searchParams.get('model') || '';
-    return json({ job: null, history: [{ at: Date.now() - 2 * 86400000, specLabel: `Synthetic ${model || 'model'} · 8k context`, generation: 41.7 }, { at: Date.now() - 9 * 86400000, specLabel: 'Synthetic model · 4k context', generation: 38.2 }] });
+    return json(autotuneStatusPayload(model));
   }
   if ((p === '/api/usage' || p === '/api/usage/aggregate') && req.method === 'GET') {
     const agg = p === '/api/usage/aggregate';

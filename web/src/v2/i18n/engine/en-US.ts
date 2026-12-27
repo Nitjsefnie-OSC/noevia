@@ -8,4 +8,5 @@ export const EN_US_ENGINE: Partial<Record<EngineKey, string>> = {
   "ai.providers.savedAccent": "Color saved.",
   "ai.dl.cancelled": "Canceled",
   "ai.cli.sheet.cancelled": "Sign-in canceled.",
+  "engine.ev.license": "License: {license}",
 };

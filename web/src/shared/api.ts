@@ -1254,12 +1254,34 @@ export interface ModelEvidenceCategory {
   at: number | null;
   suite: string | null;
   limitations: string[];
+  limitationKeys?: string[];
+}
+export interface ModelEvidenceClaim {
+  task?: string;
+  dataset?: string;
+  metric?: string;
+  value?: string | number;
+}
+export interface ModelEvidenceExternal {
+  category?: string;
+  state: string;
+  value: {
+    license?: string;
+    cardExcerpt?: string;
+    evaluationClaims?: ModelEvidenceClaim[];
+  } | null;
+  at: number | null;
+  suite?: unknown;
+  provenance?: { sourceUrl?: string } | null;
+  limitations: string[];
+  limitationKeys?: string[];
 }
 export interface ModelEvidence {
   model: string;
   tracked: boolean;
   identityHash: string | null;
   categories: ModelEvidenceCategory[];
+  external?: ModelEvidenceExternal | null;
 }
 export const fetchCalibration = (model?: string) =>
   getJson<CalibrationState>(model ? `/api/models/calibration?model=${encodeURIComponent(model)}` : '/api/models/calibration');
@@ -1283,3 +1305,21 @@ export async function cancelCalibration(): Promise<CalibrationJob> {
 }
 export const fetchModelEvidence = (model: string) =>
   getJson<ModelEvidence>(`/api/models/evidence?model=${encodeURIComponent(model)}`);
+export async function importModelEvidence(model: string): Promise<ModelEvidence> {
+  const res = await apiFetch('/api/models/evidence/import', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ model }),
+  });
+  if (!res.ok) throw await failureFromResponse(res, 'POST /api/models/evidence/import failed');
+  return res.json() as Promise<ModelEvidence>;
+}
+export async function recheckModelVision(model: string): Promise<ModelEvidence> {
+  const res = await apiFetch('/api/models/evidence/recheck', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ model, category: 'vision' }),
+  });
+  if (!res.ok) throw await failureFromResponse(res, 'POST /api/models/evidence/recheck failed');
+  return res.json() as Promise<ModelEvidence>;
+}

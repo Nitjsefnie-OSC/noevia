@@ -57,6 +57,20 @@ export interface MachineTuneResult {
   speculative: { measured: boolean; drafted: number; accepted: number; acceptance: number | null };
   recommendations: { key: 'contextTokens' | 'speculative'; value: number | string; flag: string; reason: string; fillSeconds?: number; acceptance?: number }[];
 }
+export type MachineTuneState = 'running' | 'done' | 'aborted' | 'interrupted' | 'failed';
+export interface MachineTuneStatus {
+  id: string;
+  service: MachineServiceId;
+  machine: { id: string; name: string };
+  model: string;
+  state: MachineTuneState;
+  step: string | null;
+  stepIndex: number;
+  steps: number;
+  startedAt: string;
+  finishedAt?: string;
+  code?: string;
+}
 export interface MachineMeasured { contextTokens: number | null; thinking: boolean | null; vision: boolean | null; /** Engine-only measurements never taken on a machine. */ notMeasured?: string[]; /** #1880 */ tune?: MachineTuneResult }
 export interface MachinesHealth { services: Partial<Record<MachineServiceId | 'engine', { state: HealthState; reason?: string }>>; machines: Record<string, MachineHealthState>; /** #1856: why a machine is not healthy (its worst service's reason). */ reasons?: Record<string, string>; /** #1861: the service behind that reason ('engine' = this machine's own engine). */ failing?: Record<string, string>; /** #1854: per chat role on a machine that answers. */ measured?: Partial<Record<MachineServiceId, MachineMeasured>> }
 export interface MachinesView { machines: Machine[]; services: MachineService[]; health?: MachinesHealth }
@@ -96,4 +110,70 @@ export async function machineAction(body: MachineAction): Promise<MachinesView> 
   const v = await r.json().catch(() => null) as (MachinesView & { error?: string; code?: string; target?: EmbeddingTarget }) | null;
   if (!r.ok) throw new MachineError(v?.error || `HTTP ${r.status}`, r.status, v?.code, v?.target);
   return shape(v);
+}
+
+/** Models an OpenAI-compatible server on `machineId:port` currently serves (GET /api/models/machines?models=&port=). */
+export async function fetchMachineModels(machineId: string, port: number): Promise<string[]> {
+  const q = new URLSearchParams({ models: machineId, port: String(port) });
+  const r = await apiFetch(`${MACHINES_PATH}?${q.toString()}`);
+  const v = await r.json().catch(() => null) as { models?: unknown; error?: string; code?: string } | null;
+  if (!r.ok) throw new MachineError(v?.error || `HTTP ${r.status}`, r.status, v?.code);
+  return Array.isArray(v?.models) ? v.models.filter((m): m is string => typeof m === 'string' && m.length > 0) : [];
+}
+
+function shapeTune(raw: unknown): MachineTuneStatus | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const o = raw as Record<string, unknown>;
+  const id = typeof o.id === 'string' ? o.id : '';
+  const service = typeof o.service === 'string' ? (o.service as MachineServiceId) : null;
+  const state = typeof o.state === 'string' ? (o.state as MachineTuneState) : null;
+  const m = o.machine && typeof o.machine === 'object' ? (o.machine as Record<string, unknown>) : null;
+  if (!id || !service || !state || !m) return null;
+  return {
+    id,
+    service,
+    machine: { id: String(m.id ?? ''), name: String(m.name ?? m.id ?? '') },
+    model: typeof o.model === 'string' ? o.model : '',
+    state,
+    step: typeof o.step === 'string' ? o.step : null,
+    stepIndex: typeof o.stepIndex === 'number' ? o.stepIndex : 0,
+    steps: typeof o.steps === 'number' ? o.steps : 0,
+    startedAt: typeof o.startedAt === 'string' ? o.startedAt : '',
+    ...(typeof o.finishedAt === 'string' ? { finishedAt: o.finishedAt } : {}),
+    ...(typeof o.code === 'string' ? { code: o.code } : {}),
+  };
+}
+
+/** Current or latest remote-machine speed measurement (GET /api/models/machines?tune=1). */
+export async function fetchMachineTune(): Promise<MachineTuneStatus | null> {
+  const r = await apiFetch(`${MACHINES_PATH}?tune=1`);
+  const v = await r.json().catch(() => null) as { tune?: unknown; error?: string; code?: string } | null;
+  if (!r.ok) throw new MachineError(v?.error || `HTTP ${r.status}`, r.status, v?.code);
+  return shapeTune(v?.tune);
+}
+
+/** Start a confirmed speed measurement of a chat/vision role assigned to a remote machine (POST action:'tune'). */
+export async function startMachineTune(service: MachineServiceId): Promise<MachineTuneStatus> {
+  const r = await apiFetch(MACHINES_PATH, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'tune', service, confirm: true }),
+  });
+  const v = await r.json().catch(() => null) as { tune?: unknown; error?: string; code?: string } | null;
+  if (!r.ok) throw new MachineError(v?.error || `HTTP ${r.status}`, r.status, v?.code);
+  const tune = shapeTune(v?.tune);
+  if (!tune) throw new MachineError('Unexpected tune reply', 502);
+  return tune;
+}
+
+/** Stop the active remote-machine speed measurement (POST action:'tuneAbort'). */
+export async function abortMachineTune(): Promise<MachineTuneStatus | null> {
+  const r = await apiFetch(MACHINES_PATH, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'tuneAbort' }),
+  });
+  const v = await r.json().catch(() => null) as { tune?: unknown; error?: string; code?: string } | null;
+  if (!r.ok) throw new MachineError(v?.error || `HTTP ${r.status}`, r.status, v?.code);
+  return shapeTune(v?.tune);
 }
