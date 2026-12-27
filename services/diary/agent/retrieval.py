@@ -202,6 +202,14 @@ class Retriever:
         """Whether the index has anything of this file."""
         return self._conn.execute("SELECT 1 FROM chunks WHERE file = ? LIMIT 1", (file_name,)).fetchone() is not None
 
+    @synchronized
+    def files(self) -> list:
+        return [r[0] for r in self._conn.execute("SELECT DISTINCT file FROM chunks").fetchall()]
+
+    @synchronized
+    def hashes(self, file_name: str) -> set:
+        return {r[0] for r in self._conn.execute("SELECT content_hash FROM chunks WHERE file = ?", (file_name,)).fetchall()}
+
     def _indexed(self, file_name: str, target: Optional[Target] = None) -> dict:
         """{content_hash: (chunk id, has a current vector for ``target``)} for one file. Read-only."""
         slot = slots.find_slot(self._conn, target) if (self.vec_available and target is not None) else None
@@ -251,7 +259,7 @@ class Retriever:
                     dim = len(emb)  # the first vector fixes a new slot's width
                 if emb is None or len(emb) != dim:
                     pending = True
-                    log.warning("embedding failed for a chunk in %s — will retry on next reindex", file_name)
+                    log.warning("embedding failed for a chunk — will retry on next reindex")  # the file's name is a date
                     continue
                 embeddings[h] = emb
         return ReindexPlan(file_name, rows, embeddings, pending, target)

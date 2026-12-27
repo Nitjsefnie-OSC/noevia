@@ -104,7 +104,7 @@ export const ES_ES_DIARY: Record<DiaryKey, string> = {
   "diary.ed.discardTitle": "¿Descartar tus cambios?",
   "diary.ed.useSavedTitle": "¿Usar la versión guardada?",
   "diary.ed.replaceTitle": "¿Reemplazar la versión guardada?",
-  "diary.ed.clearBody": "El cuadro está vacío, así que guardar elimina todo lo escrito para este día.",
+  "diary.ed.clearBody": "El cuadro está vacío, así que guardar vacía la página de este día. Si hablaste con tu diario ese día, las respuestas completas siguen guardadas en tu propio servidor. Todavía no se pueden eliminar aquí.",
   "diary.ed.discardBody": "Tu texto sin guardar se descartará y el cuadro volverá a lo guardado.",
   "diary.ed.useSavedBody": "Tu texto del cuadro se reemplaza por lo guardado. No se puede recuperar.",
   "diary.ed.keepMineBody": "Lo guardado para este día se reemplaza por el texto del cuadro. No se puede recuperar.",

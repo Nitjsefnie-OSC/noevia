@@ -104,7 +104,7 @@ export const NL_NL_DIARY: Record<DiaryKey, string> = {
   "diary.ed.discardTitle": "Je wijzigingen weggooien?",
   "diary.ed.useSavedTitle": "De opgeslagen versie gebruiken?",
   "diary.ed.replaceTitle": "De opgeslagen versie vervangen?",
-  "diary.ed.clearBody": "Het veld is leeg, dus opslaan verwijdert alles wat voor deze dag is geschreven.",
+  "diary.ed.clearBody": "Het veld is leeg, dus opslaan maakt de pagina van deze dag leeg. Als je op deze dag met je dagboek hebt gepraat, blijven de volledige antwoorden op je eigen server bewaard. Ze kunnen hier nog niet worden verwijderd.",
   "diary.ed.discardBody": "Je niet-opgeslagen tekst wordt weggegooid en het veld toont weer wat is opgeslagen.",
   "diary.ed.useSavedBody": "Je tekst in het veld wordt vervangen door wat is opgeslagen. Hij kan niet worden teruggehaald.",
   "diary.ed.keepMineBody": "Wat voor deze dag is opgeslagen, wordt vervangen door de tekst in het veld. Het kan niet worden teruggehaald.",

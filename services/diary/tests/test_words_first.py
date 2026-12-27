@@ -790,7 +790,8 @@ def test_the_evening_before_is_held_against_its_own_file(diary, model):
 
 def indexed(diary):
     """What the search has of the Diary."""
-    return "\n".join(r[0] for r in diary.st.retrieval._conn.execute("SELECT body FROM chunks"))
+    with diary.st.retrieval._lock:  # the connection is shared: without its lock two threads can stop each other for good
+        return "\n".join(r[0] for r in diary.st.retrieval._conn.execute("SELECT body FROM chunks").fetchall())
 
 
 @pytest.mark.parametrize("how", ["stopped", "failed", "never asked", "no note"])
@@ -951,7 +952,8 @@ def test_the_first_word_does_not_wait_for_the_index_and_all_is_found_afterwards(
     assert diary.summary(xid).status_code == 200
     until(lambda: not diary.st.words_waiting and diary.st.journal.dirty_documents() == [])
     until(lambda: NOTE in indexed(diary))
-    rows = diary.st.retrieval._conn.execute("SELECT body FROM chunks").fetchall()
+    with diary.st.retrieval._lock:
+        rows = diary.st.retrieval._conn.execute("SELECT body FROM chunks").fetchall()
     assert [sum(t in r[0] for r in rows) for t in ("the lamp by the door", "the words of now", "nobody shall find this")] == [1, 1, 0]
     assert len(model.embedded) == len(set(model.embedded)), "no text was sent twice"
 

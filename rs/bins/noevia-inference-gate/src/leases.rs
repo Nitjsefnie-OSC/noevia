@@ -75,6 +75,9 @@ pub(crate) async fn gate_endpoint(gate: Arc<Gate>, request: Request) -> Response
         (Method::GET, crate::agent_status::PATH) => {
             crate::agent_status::serve(&gate, request.headers()).await
         }
+        (Method::GET | Method::POST, crate::clear_kept::PATH) => {
+            crate::clear_kept::serve(&gate, request.method(), request.headers())
+        }
         (Method::POST, crate::scheduled_wake::PATH) => {
             crate::scheduled_wake::serve(gate, request).await
         }

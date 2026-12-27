@@ -104,7 +104,7 @@ export const PT_BR_DIARY: Record<DiaryKey, string> = {
   "diary.ed.discardTitle": "Descartar suas alterações?",
   "diary.ed.useSavedTitle": "Usar a versão salva?",
   "diary.ed.replaceTitle": "Substituir a versão salva?",
-  "diary.ed.clearBody": "A caixa está vazia, então salvar remove tudo o que foi escrito para este dia.",
+  "diary.ed.clearBody": "A caixa está vazia, então salvar esvazia a página deste dia. Se você conversou com seu diário neste dia, as respostas completas continuam guardadas no seu próprio servidor. Ainda não é possível excluí-las aqui.",
   "diary.ed.discardBody": "Seu texto não salvo será descartado e a caixa volta ao que está salvo.",
   "diary.ed.useSavedBody": "Seu texto na caixa é substituído pelo que está salvo. Ele não pode ser recuperado.",
   "diary.ed.keepMineBody": "O que está salvo para este dia é substituído pelo texto da caixa. Não pode ser recuperado.",

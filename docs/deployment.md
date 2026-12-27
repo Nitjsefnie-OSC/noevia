@@ -328,6 +328,21 @@ read-only that says `none` or `open`, a space and the time in Unix seconds, writ
   at most one wake every five minutes (429 `too_soon` with `Retry-After`). A model that is already awake and
   a refused wake do not count; the planned task has no such limit.
 
+**Clearing kept chats.** The engine keeps read chats in memory until newer ones push them out.
+`POST /gate/v1/clear-kept` with the same `X-Noevia-Wake-Token` puts all of them out: the gate unloads the
+chat model once nobody needs it, waits until it is gone, and loads it again. No body, no setting of its own.
+
+- The answer comes at once: `202 {"state": "noted", "asked_at": …, "done_at": null, "reload": "none"}` (Unix seconds). Asking
+  again while it is open changes nothing. `GET` says `noted`, `done` with `done_at`, or `none`.
+- `none` after a request means that the gate was restarted in between: ask again.
+- `reload` beside it says whether the model came back: `loading`, `loaded`, `failed`, `skipped` (somebody
+  claimed the GPU in between) or `none` (there was nothing to load). `done` speaks of the kept chats alone;
+  after `failed` and `skipped` the next request or wake loads the model.
+- It never cuts an answer. It waits for a minute without chat work (after half an hour, for any idle
+  moment), for the end of a maintenance hold and of a claim on the GPU. Messages that come meanwhile wait
+  for the model, about as long as it takes to load.
+- It clears everybody's kept chats: the next message in each is read from the start once.
+
 **Live status.** `INFERENCE_GATE_LIVE_STATUS=1` (off otherwise) lets a client follow its own request:
 `GET /gate/v1/events` with the request's ticket (`X-Noevia-Ticket`) and the credential of its lane
 (`X-Noevia-Class-Token`) is an event stream: waiting, loading, reading, writing, and how it ended.
