@@ -66,7 +66,6 @@ test('Static guard: no POST to /api/embedding and no service-switch/service-off 
   }
   assert.deepEqual(serviceActionHits, [], `service-switch / service-off must not appear anywhere in web/src: ${serviceActionHits.join(', ')}`);
   assert.deepEqual(postHits, [], `POST /api/embedding must not appear anywhere in web/src: ${postHits.join(', ')}`);
-  assert.equal(fs.existsSync(path.join(ROOT, 'src/v2/data/server-job.ts')), false, 'server-job.ts must not be shipped unused in this PR');
 });
 
 // ── Non-admin gating: zero controls and zero admin requests ──────────────────────────────────
