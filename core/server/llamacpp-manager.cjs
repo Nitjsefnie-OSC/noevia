@@ -48,7 +48,11 @@ function createLlamaCppManager({ budgetWatchDir = null, baseUrl, apiKey, fetchJs
   // engine carry it (set once the maintenance gate exists, below).
   let holdHeaders = () => ({});
   function headers(extra) {
-    return { 'Content-Type': 'application/json', ...(apiKey && apiKey !== 'local' ? { Authorization: `Bearer ${apiKey}` } : {}), ...holdHeaders(), ...(extra || {}) };
+    const out = { 'Content-Type': 'application/json', ...(apiKey && apiKey !== 'local' ? { Authorization: `Bearer ${apiKey}` } : {}), ...holdHeaders(), ...(extra || {}) };
+    if (!Object.keys(out).some((k) => k.toLowerCase() === 'x-noevia-client')) {
+      out['X-Noevia-Client'] = 'model-mgr';
+    }
+    return out;
   }
   // Delta review P1: every engine dispatch of this process, while it holds a lease of the front's
   // authority, starts only while that lease covers it and carries the lease's loss signal, so work in

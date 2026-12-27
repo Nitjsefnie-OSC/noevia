@@ -58,10 +58,10 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
     let path = parts.uri.path().to_owned();
     let query = parts.uri.query().map(str::to_owned);
     if !inference_admission::classify::valid_path(&path) {
-        return refuse(&gate, Refusal::InvalidPath);
+        return refuse(&gate, &parts, Refusal::InvalidPath);
     }
     if !inference_admission::classify::allowed_method_path(parts.method.as_str(), &path) {
-        return refuse(&gate, Refusal::PathNotAllowed);
+        return refuse(&gate, &parts, Refusal::PathNotAllowed);
     }
     // noevia#4178: in strict mode, reject unauthenticated POST/DELETE and download endpoints
     // before buffering any request body so unauthenticated callers cannot consume gate buffers.
@@ -72,19 +72,19 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
             || path == "/models/sse";
         if admin_only {
             if !gate.admin(&parts.headers) {
-                return refuse(&gate, Refusal::TokenRequired);
+                return refuse(&gate, &parts, Refusal::TokenRequired);
             }
         } else if matches!(parts.method, Method::POST | Method::DELETE)
             && !gate.has_valid_token(&parts.headers)
         {
-            return refuse(&gate, Refusal::TokenRequired);
+            return refuse(&gate, &parts, Refusal::TokenRequired);
         }
     }
     let buffered = matches!(parts.method, Method::POST | Method::PUT | Method::PATCH);
     let (outgoing, permit) = if buffered {
         match read_body(&gate, body, &parts.headers).await {
             Ok((bytes, permit)) => (Outgoing::Buffered(bytes), permit),
-            Err(refusal) => return refuse(&gate, refusal),
+            Err(refusal) => return refuse(&gate, &parts, refusal),
         }
     } else {
         drop(body);
@@ -97,7 +97,7 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
     let body_kib = body_bytes.map_or(0, |b| b.len().div_ceil(gate.buffer_unit));
     let class = classify(parts.method.as_str(), &path, query.as_deref(), body_bytes);
     if let Class::Invalid(refusal) = class {
-        return refuse(&gate, refusal);
+        return refuse(&gate, &parts, refusal);
     }
     if gate.cfg.require_token {
         let authorized = match &class {
@@ -112,7 +112,7 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
             Class::Passthrough | Class::Invalid(_) => true,
         };
         if !authorized {
-            return refuse(&gate, Refusal::TokenRequired);
+            return refuse(&gate, &parts, Refusal::TokenRequired);
         }
     }
     // The maintenance hold the request carries (its holder's work), checked for every class that
@@ -121,13 +121,13 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
         Class::Model { .. } | Class::Unload { .. } | Class::Reload => {
             match hold_from_headers(&gate, &parts.headers) {
                 Ok(by_hold) => by_hold,
-                Err(refusal) => return refuse(&gate, refusal),
+                Err(refusal) => return refuse(&gate, &parts, refusal),
             }
         }
         _ => None,
     };
     match class {
-        Class::Invalid(refusal) => refuse(&gate, refusal),
+        Class::Invalid(refusal) => refuse(&gate, &parts, refusal),
         Class::Passthrough => {
             if path == "/props" {
                 if let Some(alias) = gate.cfg.active_model_alias.as_deref() {
@@ -137,7 +137,7 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
                         .is_some_and(|q| q.split('&').any(|p| p == named))
                         && is_active_alias(&gate, alias).await
                     {
-                        let active = match active_chat_model(&gate) {
+                        let active = match active_chat_model(&gate, &parts) {
                             Ok(active) => active,
                             Err(response) => return *response,
                         };
@@ -148,7 +148,7 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
             let outgoing = if gate.cfg.lane_slot_affinity {
                 match sanitize_outgoing_json(outgoing) {
                     Ok(o) => o,
-                    Err(_) => return refuse(&gate, Refusal::InvalidJson),
+                    Err(_) => return refuse(&gate, &parts, Refusal::InvalidJson),
                 }
             } else {
                 outgoing
@@ -158,7 +158,7 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
         Class::Download { model } => {
             // Rebuild a canonical `{"model":...}` body so no extra fields can ever reach the router.
             let Ok(canonical) = serde_json::to_vec(&serde_json::json!({ "model": model })) else {
-                return refuse(&gate, Refusal::InvalidJson);
+                return refuse(&gate, &parts, Refusal::InvalidJson);
             };
             send(
                 &gate,
@@ -189,12 +189,12 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
             if is_alias && is_owner_without_lease(&gate, &parts.headers) {
                 following = Some(autoload && path == "/v1/chat/completions");
             } else if is_alias {
-                let active = match active_chat_model(&gate) {
+                let active = match active_chat_model(&gate, &parts) {
                     Ok(active) => active,
                     Err(response) => return *response,
                 };
                 let Ok(rewritten) = rewrite_body_model(outgoing, &active) else {
-                    return refuse(&gate, Refusal::InvalidJson);
+                    return refuse(&gate, &parts, Refusal::InvalidJson);
                 };
                 outgoing = rewritten;
                 alias_rerouted = Some((model.clone(), active.clone()));
@@ -204,32 +204,40 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
             }
             let lease = match lease_from_headers(&gate, &parts.headers) {
                 Ok(lease) => lease,
-                Err(refusal) => return refuse(&gate, refusal),
+                Err(refusal) => return refuse(&gate, &parts, refusal),
             };
             let max_wait = match max_wait_from_headers(&gate, &parts.headers) {
                 Ok(wait) => wait,
-                Err(refusal) => return refuse(&gate, refusal),
+                Err(refusal) => return refuse(&gate, &parts, refusal),
             };
             let lane = crate::queue::lane_of_request(&gate, &parts.headers);
             let explicit_class = crate::queue::explicit_class_of(&parts.headers);
             // R2-H3: Validate any supplied X-Noevia-Lease BEFORE automated_no_load so an expired
             // interactive user lease returns 409 `lease_unknown` (allowing renewal) instead of
             // being misclassified as `Lane::Unproven` / `automated_load_denied`.
-            let lease_class = if let Some(l) = lease {
+            let (lease_class, lease_lane) = if let Some(l) = lease {
                 let check = gate.with(|inner, _| {
                     let canon_req = inner.sched.canon(&model);
                     match inner.sched.lease_model(l) {
                         None => Err(Refusal::LeaseUnknown),
                         Some(lm) if lm != canon_req => Err(Refusal::LeaseModelMismatch),
-                        Some(_) => Ok(inner.sched.lease_class(l)),
+                        Some(_) => Ok((
+                            inner.sched.lease_class(l),
+                            inner.lane_by_lease.get(&l).copied(),
+                        )),
                     }
                 });
                 match check {
-                    Ok(cls) => cls,
-                    Err(refusal) => return refuse(&gate, refusal),
+                    Ok(info) => info,
+                    Err(refusal) => return refuse(&gate, &parts, refusal),
                 }
             } else {
-                None
+                (None, None)
+            };
+            let effective_lane = if lane == crate::queue::Lane::Unproven {
+                lease_lane.unwrap_or(lane)
+            } else {
+                lane
             };
             let mut meta = crate::queue::meta_for(&gate, &parts.headers, lane);
             // Asking for a load is no use of the model that is loaded: it waits for the owner like any other.
@@ -282,7 +290,7 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
                                 ("code", refusal.code().into()),
                             ],
                         );
-                        return refuse(&gate, refusal);
+                        return refuse(&gate, &parts, refusal);
                     };
                     if canon_req != active {
                         // H3: never rewrite non-chat paths (/v1/embeddings, /tokenize, /models/load).
@@ -297,6 +305,7 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
                                 ],
                             );
                             gate.count_refusal(Refusal::AutomatedLoadDenied);
+                            emit_refused(&gate, &parts, Refusal::AutomatedLoadDenied);
                             return respond::refusal_with(
                                 Refusal::AutomatedLoadDenied,
                                 "Automated callers cannot reroute non-chat requests onto a different GPU model.",
@@ -320,6 +329,7 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
                                 ],
                             );
                             gate.count_refusal(Refusal::AutomatedLoadDenied);
+                            emit_refused(&gate, &parts, Refusal::AutomatedLoadDenied);
                             return respond::refusal_with(
                                 Refusal::AutomatedLoadDenied,
                                 "The active GPU model does not support the capabilities required by this request, and automated callers cannot switch models.",
@@ -328,7 +338,7 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
                             );
                         }
                         let Ok(rewritten) = rewrite_body_model(outgoing, &active) else {
-                            return refuse(&gate, Refusal::AutomatedLoadDenied);
+                            return refuse(&gate, &parts, Refusal::AutomatedLoadDenied);
                         };
                         outgoing = rewritten;
                         rerouted = Some((model.clone(), active.clone()));
@@ -364,6 +374,7 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
                 body_kib,
                 by_hold,
                 meta.clone(),
+                effective_lane,
                 &client,
                 client_source,
                 following,
@@ -383,7 +394,7 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
                         let active = guard.model().unwrap_or_default().to_owned();
                         let Ok(rewritten) = rewrite_body_model(outgoing, &active) else {
                             guard.mark_upstream_ended();
-                            return refuse(&gate, Refusal::InvalidJson);
+                            return refuse(&gate, &parts, Refusal::InvalidJson);
                         };
                         outgoing = rewritten;
                         // Never a load, also when the model stopped since. One that is asleep still
@@ -448,7 +459,7 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
                         if let Some(turn) = turn.take() {
                             turn.refused(Refusal::AutomatedLoadDenied);
                         }
-                        return refuse(&gate, Refusal::AutomatedLoadDenied);
+                        return refuse(&gate, &parts, Refusal::AutomatedLoadDenied);
                     }
                     if let Some(turn) = &turn {
                         turn.sent();
@@ -475,20 +486,10 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
                     if let Some(turn) = turn.take() {
                         turn.refused(refusal);
                     }
-                    // Nothing else tells why a request never shows up in the log.
-                    gate.emit_log(
-                        "gate.refused",
-                        &[
-                            ("code", refusal.code().into()),
-                            ("lane", lane.label().into()),
-                            ("class", meta.class.as_str().into()),
-                            ("client", client.as_str().into()),
-                        ],
-                    );
                     if refusal == Refusal::AutomatedLoadDenied && following.is_some() {
-                        no_chat_model(&gate, false)
+                        no_chat_model(&gate, &parts, false)
                     } else {
-                        refuse(&gate, refusal)
+                        refuse(&gate, &parts, refusal)
                     }
                 }
             }
@@ -503,9 +504,11 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
                     .map(str::to_owned);
                 inner.sched.attach(model.as_deref())
             });
+            let lane = crate::queue::lane_of_request(&gate, &parts.headers);
             let (client, client_source) = crate::client_label_with_source(&parts.headers);
             let guard = ticket.map(|ticket| {
                 let mut guard = InflightGuard::new(Arc::clone(&gate), ticket)
+                    .with_lane(lane)
                     .with_client(client.clone(), client_source);
                 if let Some(conv_id) = conv_id {
                     guard.set_resume_of(conv_id);
@@ -528,7 +531,7 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
                     }
                     respond_with(upstream, None, gate.cfg.emit_no_persist, None, None)
                 }
-                Err(refusal) => refuse(&gate, refusal),
+                Err(refusal) => refuse(&gate, &parts, refusal),
             }
         }
         Class::Unload { model, force, .. } => {
@@ -541,12 +544,12 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
                         ("code", Refusal::AdminRequired.code().into()),
                     ],
                 );
-                return refuse(&gate, Refusal::AdminRequired);
+                return refuse(&gate, &parts, Refusal::AdminRequired);
             }
             let outgoing = if gate.cfg.lane_slot_affinity {
                 match sanitize_outgoing_json(outgoing) {
                     Ok(o) => o,
-                    Err(_) => return refuse(&gate, Refusal::InvalidJson),
+                    Err(_) => return refuse(&gate, &parts, Refusal::InvalidJson),
                 }
             } else {
                 outgoing
@@ -563,6 +566,7 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
                         ("client", crate::client_label(&parts.headers).into()),
                     ],
                 );
+                emit_refused(&gate, &parts, refusal);
                 return respond::refusal(refusal);
             }
             log(
@@ -593,7 +597,7 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
                     Ok(upstream) => {
                         respond_with(upstream, None, task_gate.cfg.emit_no_persist, None, None)
                     }
-                    Err(refusal) => refuse(&task_gate, refusal),
+                    Err(refusal) => refuse(&task_gate, &parts, refusal),
                 };
                 let _ = tx.send(response);
             });
@@ -605,6 +609,7 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
             if let Err(refusal) =
                 gate.with(|inner, now| inner.sched.begin_maintenance_by(now, force, by_hold))
             {
+                emit_refused(&gate, &parts, refusal);
                 return respond::refusal(refusal);
             }
             gate.clear_model_caps();
@@ -623,7 +628,7 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
                     Ok(upstream) => {
                         buffer_response(upstream, timeout, task_gate.cfg.emit_no_persist).await
                     }
-                    Err(refusal) => refuse(&task_gate, refusal),
+                    Err(refusal) => refuse(&task_gate, &parts, refusal),
                 };
                 drop(maintenance);
                 let _ = tx.send(response);
@@ -693,8 +698,55 @@ async fn buffer_response(
     response
 }
 
-fn refuse(gate: &Arc<Gate>, refusal: Refusal) -> Response {
+/// Maximum byte/character length of a sanitized request path emitted on `gate.refused`.
+pub(crate) const MAX_LOG_PATH_BYTES: usize = 128;
+/// Maximum byte/character length of a sanitized HTTP method emitted on `gate.refused`.
+const MAX_LOG_METHOD_BYTES: usize = 16;
+
+/// Sanitizes a request URI path for structured refusal logs: strips query strings and fragments,
+/// strips control and non-ASCII characters (including CR/LF/NUL/tabs), and caps length at
+/// [`MAX_LOG_PATH_BYTES`].
+pub(crate) fn sanitize_log_path(raw: &str) -> String {
+    let base = raw.split(['?', '#']).next().unwrap_or("");
+    base.chars()
+        .filter(|c| c.is_ascii() && !c.is_ascii_control())
+        .take(MAX_LOG_PATH_BYTES)
+        .collect()
+}
+
+fn sanitize_log_method(raw: &str) -> String {
+    raw.chars()
+        .filter(|c| c.is_ascii_graphic())
+        .take(MAX_LOG_METHOD_BYTES)
+        .collect()
+}
+
+/// Emits a structured `gate.refused` event with code, HTTP method, sanitized bounded path,
+/// validated client label + source, authenticated lane, and effective class. Never logs request
+/// bodies, query strings, auth tokens, or raw headers.
+fn emit_refused(gate: &Arc<Gate>, parts: &Parts, refusal: Refusal) {
+    let (client, client_source) = crate::client_label_with_source(&parts.headers);
+    let lane = crate::queue::lane_of_request(gate, &parts.headers);
+    let class = crate::queue::class_for(&parts.headers, gate.cfg.default_class, lane);
+    let method = sanitize_log_method(parts.method.as_str());
+    let path = sanitize_log_path(parts.uri.path());
+    gate.emit_log(
+        "gate.refused",
+        &[
+            ("code", refusal.code().into()),
+            ("method", method.into()),
+            ("path", path.into()),
+            ("client", client.into()),
+            ("client_source", client_source.as_str().into()),
+            ("lane", lane.label().into()),
+            ("class", class.as_str().into()),
+        ],
+    );
+}
+
+fn refuse(gate: &Arc<Gate>, parts: &Parts, refusal: Refusal) -> Response {
     gate.count_refusal(refusal);
+    emit_refused(gate, parts, refusal);
     respond::refusal(refusal)
 }
 
@@ -886,7 +938,7 @@ async fn send_model_request(
                     if let Some(mut g) = guard {
                         g.mark_upstream_ended();
                     }
-                    return refuse(gate, Refusal::InvalidJson);
+                    return refuse(gate, parts, Refusal::InvalidJson);
                 }
             }
         } else {
@@ -901,7 +953,7 @@ async fn send_model_request(
             if let Some(mut g) = guard {
                 g.mark_upstream_ended();
             }
-            return refuse(gate, Refusal::InvalidJson);
+            return refuse(gate, parts, Refusal::InvalidJson);
         }
         let mut resp = send(gate, parts, outgoing, guard, None, eof_watch, permit).await;
         attach_reroute_headers(&mut resp, rerouted.as_ref());
@@ -914,7 +966,7 @@ async fn send_model_request(
                 if let Some(mut g) = guard {
                     g.mark_upstream_ended();
                 }
-                return refuse(gate, Refusal::InvalidJson);
+                return refuse(gate, parts, Refusal::InvalidJson);
             }
         }
     } else {
@@ -1022,7 +1074,7 @@ async fn send_model_request(
                     if let Some(mut g) = guard {
                         g.mark_upstream_ended();
                     }
-                    return refuse(gate, Refusal::InvalidJson);
+                    return refuse(gate, parts, Refusal::InvalidJson);
                 }
                 Err(_) => raw_bytes,
             }
@@ -1122,7 +1174,7 @@ async fn send_model_request(
             if let Some(mut g) = guard {
                 g.mark_upstream_ended();
             }
-            return refuse(gate, Refusal::InvalidJson);
+            return refuse(gate, parts, Refusal::InvalidJson);
         }
         Err(_) => raw_bytes.clone(),
     };
@@ -1141,7 +1193,7 @@ async fn send_model_request(
             if let Some(mut guard) = guard {
                 guard.mark_upstream_ended();
             }
-            return refuse(gate, refusal);
+            return refuse(gate, parts, refusal);
         }
     };
 
@@ -1208,7 +1260,7 @@ async fn send_model_request(
                     if let Some(mut g) = guard {
                         g.mark_upstream_ended();
                     }
-                    return refuse(gate, Refusal::InvalidJson);
+                    return refuse(gate, parts, Refusal::InvalidJson);
                 }
                 Err(_) => raw_bytes,
             };
@@ -1226,7 +1278,7 @@ async fn send_model_request(
                     if let Some(mut guard) = guard {
                         guard.mark_upstream_ended();
                     }
-                    refuse(gate, refusal)
+                    refuse(gate, parts, refusal)
                 }
             }
         } else {
@@ -1292,7 +1344,7 @@ async fn send(
             if let Some(mut guard) = guard {
                 guard.mark_upstream_ended();
             }
-            refuse(gate, refusal)
+            refuse(gate, parts, refusal)
         }
     }
 }
@@ -2053,17 +2105,17 @@ fn is_owner_without_lease(gate: &Arc<Gate>, headers: &axum::http::HeaderMap) -> 
 
 /// The strictly loaded chat model that stands for the active-model alias, or the refusal to
 /// send: `engine_busy` while a load is in progress, else `automated_load_denied`.
-fn active_chat_model(gate: &Arc<Gate>) -> Result<String, Box<Response>> {
+fn active_chat_model(gate: &Arc<Gate>, parts: &Parts) -> Result<String, Box<Response>> {
     let (loaded, transitioning) = gate.with(|inner, _| {
         (
             inner.sched.loaded_chat_model().map(str::to_owned),
             inner.sched.is_transitioning(),
         )
     });
-    loaded.ok_or_else(|| Box::new(no_chat_model(gate, transitioning)))
+    loaded.ok_or_else(|| Box::new(no_chat_model(gate, parts, transitioning)))
 }
 
-fn no_chat_model(gate: &Arc<Gate>, transitioning: bool) -> Response {
+fn no_chat_model(gate: &Arc<Gate>, parts: &Parts, transitioning: bool) -> Response {
     let refusal = if transitioning {
         Refusal::EngineBusy
     } else {
@@ -2074,6 +2126,7 @@ fn no_chat_model(gate: &Arc<Gate>, transitioning: bool) -> Response {
         &[("code", refusal.code().into())],
     );
     gate.count_refusal(refusal);
+    emit_refused(gate, parts, refusal);
     respond::refusal_with(
         refusal,
         "No model is loaded. Choose a model by name to load one.",
@@ -2973,5 +3026,22 @@ mod body_order_tests {
             sent.unwrap_or_default(),
             br#"{"tools":[{"b":1,"a":2}],"prompt":"x"}"#.as_slice()
         );
+    }
+
+    #[test]
+    fn sanitize_log_path_strips_query_controls_non_ascii_and_caps_length() {
+        assert_eq!(
+            sanitize_log_path("/slots?api_key=secret&x=1#frag"),
+            "/slots"
+        );
+        assert_eq!(
+            sanitize_log_path("/v1/bad\r\nInjected: yes\t\x00\x1f/path"),
+            "/v1/badInjected: yes/path"
+        );
+        assert_eq!(sanitize_log_path("/v1/utf8-é-🚀/end"), "/v1/utf8--/end");
+        let long = format!("/{}", "a".repeat(250));
+        let sanitized = sanitize_log_path(&long);
+        assert_eq!(sanitized.len(), MAX_LOG_PATH_BYTES);
+        assert!(sanitized.starts_with("/aaa"));
     }
 }

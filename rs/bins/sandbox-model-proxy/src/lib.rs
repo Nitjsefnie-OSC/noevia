@@ -42,6 +42,10 @@ pub const MAX_BODY: usize = 4 * 1024 * 1024;
 const MAX_STATUS_BODY: usize = 256 * 1024;
 /// The agent lane's credential header at the inference gate.
 pub const GATE_TOKEN_HEADER: &str = "x-noevia-class-token";
+/// The client-label header sent on every inference-gate call.
+pub const GATE_CLIENT_HEADER: &str = "x-noevia-client";
+/// Static client label identifying sandbox-model-proxy in inference-gate logs.
+pub const GATE_CLIENT_LABEL: &str = "sandbox-proxy";
 /// The gate route that says whether the owner is using the models.
 pub const GATE_PATH: &str = "/gate/v1/user-active";
 /// The gate route that says it is up; it needs no credential.
@@ -387,7 +391,10 @@ async fn get_verified_gate_json(
     header: Option<(&str, &str)>,
     timeout: Duration,
 ) -> GateAnswer {
-    let mut headers: Vec<(&str, &str)> = header.into_iter().collect();
+    let mut headers: Vec<(&str, &str)> = vec![(GATE_CLIENT_HEADER, GATE_CLIENT_LABEL)];
+    if let Some(h) = header {
+        headers.push(h);
+    }
     let nonce = if cfg.gate_pubkey.is_some() {
         let Some(n) = fresh_nonce() else {
             return GateAnswer::BadIdentity;
@@ -703,8 +710,19 @@ pub async fn verify_gate(cfg: &Config) -> Result<(), &'static str> {
         (None, StatusCode::UNAUTHORIZED, "token_required"),
         (wrong, StatusCode::FORBIDDEN, "forbidden"),
     ] {
+        let mut headers = vec![(GATE_CLIENT_HEADER, GATE_CLIENT_LABEL)];
+        if let Some(h) = header {
+            headers.push(h);
+        }
         let refused = matches!(
-            get_answer(gate, GATE_PATH, header, timeout).await,
+            get_raw(gate, GATE_PATH, &headers, timeout)
+                .await
+                .map(|(st, _, body)| {
+                    (
+                        st,
+                        serde_json::from_slice::<serde_json::Value>(&body).unwrap_or_default(),
+                    )
+                }),
             Some((got, body)) if got == status
                 && body.pointer("/error/code").and_then(serde_json::Value::as_str) == Some(code)
         );
