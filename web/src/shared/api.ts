@@ -407,7 +407,7 @@ export async function uploadProjectFile(id: string, body: SourceUploadBody, prog
       const job = await getJson<{ done: boolean; stage?: string; status?: number; body?: { error?: string; code?: string; name: string; path: string; bytes: number; unchanged?: boolean; attachment?: { reduction?: { note: string }; assetId?: string; state?: string; group?: string; reason?: string; reasonId?: string; reasonParams?: Record<string, string | number> }; document?: { state?: string; error?: string; errorId?: string } } }>(response.poll);
       if (job.done) {
         if (job.status === 429 && used.n < BUSY_RETRY_DELAYS_MS.length) { await waitForBusy(progress, used); break; }
-        if ((job.status || 500) >= 400) throw failureWithCode(job.body?.error || 'Source processing failed', job.body?.code);
+        if ((job.status || 500) >= 400) throw failureWithCode(job.body?.error || 'Source processing failed', job.body?.code, job.status || 500);
         invalidateCached(WORKSPACE_KEY);
         progress({ stage: 'Saved', stageKey: 'saved', percent: 100 }); return job.body!;
       }

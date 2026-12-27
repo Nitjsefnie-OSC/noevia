@@ -766,4 +766,11 @@ export const SV_SE_PROJECTS: Record<ProjectsKey, string> = {
   "projects.storageCopy.errUnreachable": "Det gick inte att nå lagringen. Kontrollera anslutningen och försök igen.",
   "projects.storageCopy.errNoFreeName": "Det finns redan för många kopior med det namnet i det här projektet.",
   "projects.storageCopy.errProjectFull": "Det här projektet har nått sin filgräns. Ta bort en fil först och försök igen.",
+  "projects.storageCopy.maybeLongFileHint": "Kan vara för lång för att få plats hel.",
+  "projects.storageCopy.unknownHeading.one": "Oklar status (1)",
+  "projects.storageCopy.unknownHeading.other": "Oklar status ({count})",
+  "projects.storageCopy.errUploadUnknown": "Noevia fick inget tydligt svar från det här projektet. Tryck på Försök igen för att kontrollera först så att inget kopieras två gånger.",
+  "projects.storageCopy.errProjectUnreachable": "Det gick inte att nå det här projektet för att spara filen. Kontrollera anslutningen och försök igen.",
+  "projects.storageCopy.errProjectTimeout": "Det tog för lång tid att spara i det här projektet. Tryck på Försök igen för att kontrollera först så att inget kopieras två gånger.",
+  "projects.storageCopy.errProjectNotAllowed": "Du har inte behörighet att lägga till filer i det här projektet.",
 };

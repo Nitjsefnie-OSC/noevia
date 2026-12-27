@@ -1514,7 +1514,7 @@ http.createServer(async (req, res) => {
     if (!b.relativePath && pr.files.some((f) => (!f.source || f.source === folder) && (f.name.split('/').pop() || f.name).toLowerCase() === reqName.toLowerCase())) {
       return json({ error: 'A source with that name already exists.', code: 'sourceExists' }, 409);
     }
-    if (pr.files.length >= 1000) return json({ error: 'This project has reached the source limit.' }, 400);
+    if (pr.files.length >= 1000) return json({ error: 'A project holds at most 1000 sources.', code: 'projectLimit' }, 400);
     const bytes = Buffer.from(String(b.dataBase64 || ''), 'base64').length;
     pr.projectFolder = folder;
     pr.files = pr.files.filter((f) => f.name !== stored);
@@ -2532,6 +2532,7 @@ http.createServer(async (req, res) => {
           'Notes': [
             { name: 'Work', path: 'Notes/Work', isDir: true, size: null, ext: '' },
             { name: 'readme.md', path: 'Notes/readme.md', isDir: false, size: 150, ext: '.md' },
+            { name: 'medium-hebrew.txt', path: 'Notes/medium-hebrew.txt', isDir: false, size: 350000, ext: '.txt' },
             { name: 'big-log.txt', path: 'Notes/big-log.txt', isDir: false, size: 950000, ext: '.txt' },
             { name: 'broken.txt', path: 'Notes/broken.txt', isDir: false, size: 80, ext: '.txt' },
           ],
@@ -2543,6 +2544,7 @@ http.createServer(async (req, res) => {
           'synthetic_very_long_quarterly_report_archive_2026_12_27_draft_review_notes_extra_segment_final_copy.md': { name: 'synthetic_very_long_quarterly_report_archive_2026_12_27_draft_review_notes_extra_segment_final_copy.md', content: 'Long filename synthetic content.', truncated: false },
           'Noevia/list.txt': { name: 'list.txt', content: 'Item 1\nItem 2', truncated: false },
           'Notes/readme.md': { name: 'readme.md', content: 'Second readme from Notes folder.', truncated: false },
+          'Notes/medium-hebrew.txt': { name: 'medium-hebrew.txt', content: 'טקסט בינוני שמתאים במלואו.', truncated: false },
           'Notes/big-log.txt': { name: 'big-log.txt', content: 'First 200000 units of a long synthetic log...', truncated: true },
         },
         failReadPaths: { 'Notes/broken.txt': { status: 502, error: 'storage returned 404' } },

@@ -765,5 +765,12 @@ export const EN_GB_PROJECTS = {
   "projects.storageCopy.errUnreachable": "Storage could not be reached. Check your connection and try again.",
   "projects.storageCopy.errNoFreeName": "Too many copies with that name already exist in this project.",
   "projects.storageCopy.errProjectFull": "This project has reached its file limit. Remove a file first, then try again.",
+  "projects.storageCopy.maybeLongFileHint": "May be too long to fit whole.",
+  "projects.storageCopy.unknownHeading.one": "Status unclear (1)",
+  "projects.storageCopy.unknownHeading.other": "Status unclear ({count})",
+  "projects.storageCopy.errUploadUnknown": "Noevia did not get a clear answer from this project. Press Try again to check first so nothing is copied twice.",
+  "projects.storageCopy.errProjectUnreachable": "Could not reach this project to save the file. Check your connection and try again.",
+  "projects.storageCopy.errProjectTimeout": "Saving into this project took too long. Press Try again to check first so nothing is copied twice.",
+  "projects.storageCopy.errProjectNotAllowed": "You do not have permission to add files to this project.",
 };
 export type ProjectsKey = keyof typeof EN_GB_PROJECTS;

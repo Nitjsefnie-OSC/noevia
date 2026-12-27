@@ -156,13 +156,16 @@ async function runScenario(browser, name, { viewport, isMobile = false, theme = 
     await p.locator(`[data-storage-copy-file="${longFile}"]`).click();
     await checkLayout('3-storage-file-picker', '[data-storage-file-picker]');
 
-    // Go into Notes, verify pre-copy long-file warning on big-log.txt, select duplicate readme.md + truncated big-log.txt + broken.txt
+    // Go into Notes, verify two-tier pre-copy long warnings (200k..800k maybe vs >800k truncated), select duplicate readme.md + truncated big-log.txt + broken.txt
     await p.locator('[data-storage-copy-dir="Notes"]').scrollIntoViewIfNeeded();
     await p.locator('[data-storage-copy-dir="Notes"]').click();
     await p.locator('[data-storage-copy-file="Notes/readme.md"]').waitFor({ timeout: 10000 });
+    const medRow = p.locator('[data-storage-copy-file="Notes/medium-hebrew.txt"]');
+    const medHint = await medRow.locator('[data-storage-copy-long="maybe"]').innerText();
+    check(/May be too long to fit whole|Vielleicht zu lang, um ganz zu passen/i.test(medHint), `${name}: medium-hebrew.txt (350 kB) shows uncertain hint (${medHint})`);
     const bigLogRow = p.locator('[data-storage-copy-file="Notes/big-log.txt"]');
-    const bigLogLong = await bigLogRow.locator('[data-storage-copy-long]').innerText();
-    check(/Only the first part fits|Nur der erste Teil passt/i.test(bigLogLong), `${name}: big-log.txt warns before copying (${bigLogLong})`);
+    const bigLogLong = await bigLogRow.locator('[data-storage-copy-long="truncated"]').innerText();
+    check(/Only the first part fits|Nur der erste Teil passt/i.test(bigLogLong), `${name}: big-log.txt (>800 kB) warns before copying (${bigLogLong})`);
     await p.locator('[data-storage-copy-file="Notes/readme.md"]').click();
     await bigLogRow.click();
     await p.locator('[data-storage-copy-file="Notes/broken.txt"]').click();

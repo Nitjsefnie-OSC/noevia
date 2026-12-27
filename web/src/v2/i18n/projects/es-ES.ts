@@ -766,4 +766,11 @@ export const ES_ES_PROJECTS: Record<ProjectsKey, string> = {
   "projects.storageCopy.errUnreachable": "No se pudo alcanzar el almacenamiento. Comprueba tu conexión e inténtalo de nuevo.",
   "projects.storageCopy.errNoFreeName": "Ya existen demasiadas copias con ese nombre en este proyecto.",
   "projects.storageCopy.errProjectFull": "Este proyecto alcanzó su límite de archivos. Quita un archivo primero e inténtalo de nuevo.",
+  "projects.storageCopy.maybeLongFileHint": "Puede ser demasiado largo para caber entero.",
+  "projects.storageCopy.unknownHeading.one": "Estado incierto (1)",
+  "projects.storageCopy.unknownHeading.other": "Estado incierto ({count})",
+  "projects.storageCopy.errUploadUnknown": "Noevia no recibió una respuesta clara de este proyecto. Pulsa Intentar de nuevo para comprobarlo primero y no copiar nada dos veces.",
+  "projects.storageCopy.errProjectUnreachable": "No se pudo alcanzar este proyecto para guardar el archivo. Comprueba tu conexión e inténtalo de nuevo.",
+  "projects.storageCopy.errProjectTimeout": "Guardar en este proyecto tardó demasiado. Pulsa Intentar de nuevo para comprobarlo primero y no copiar nada dos veces.",
+  "projects.storageCopy.errProjectNotAllowed": "No tienes permiso para añadir archivos a este proyecto.",
 };

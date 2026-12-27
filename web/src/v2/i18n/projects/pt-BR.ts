@@ -766,4 +766,11 @@ export const PT_BR_PROJECTS: Record<ProjectsKey, string> = {
   "projects.storageCopy.errUnreachable": "Não foi possível alcançar o armazenamento. Verifique sua conexão e tente novamente.",
   "projects.storageCopy.errNoFreeName": "Já existem muitas cópias com esse nome neste projeto.",
   "projects.storageCopy.errProjectFull": "Este projeto atingiu o limite de arquivos. Remova um arquivo primeiro e tente novamente.",
+  "projects.storageCopy.maybeLongFileHint": "Pode ser longo demais para caber inteiro.",
+  "projects.storageCopy.unknownHeading.one": "Status incerto (1)",
+  "projects.storageCopy.unknownHeading.other": "Status incerto ({count})",
+  "projects.storageCopy.errUploadUnknown": "Noevia não recebeu uma resposta clara deste projeto. Pressione Tentar novamente para verificar primeiro e não copiar nada duas vezes.",
+  "projects.storageCopy.errProjectUnreachable": "Não foi possível alcançar este projeto para salvar o arquivo. Verifique sua conexão e tente novamente.",
+  "projects.storageCopy.errProjectTimeout": "Salvar neste projeto demorou demais. Pressione Tentar novamente para verificar primeiro e não copiar nada duas vezes.",
+  "projects.storageCopy.errProjectNotAllowed": "Você não tem permissão para adicionar arquivos a este projeto.",
 };

@@ -766,4 +766,11 @@ export const NB_NO_PROJECTS: Record<ProjectsKey, string> = {
   "projects.storageCopy.errUnreachable": "Kunne ikke nå lagringen. Sjekk tilkoblingen og prøv igjen.",
   "projects.storageCopy.errNoFreeName": "Det finnes allerede for mange kopier med det navnet i dette prosjektet.",
   "projects.storageCopy.errProjectFull": "Dette prosjektet har nådd filgrensen. Fjern en fil først, og prøv igjen.",
+  "projects.storageCopy.maybeLongFileHint": "Kan være for lang til å få plass i sin helhet.",
+  "projects.storageCopy.unknownHeading.one": "Ukjent status (1)",
+  "projects.storageCopy.unknownHeading.other": "Ukjent status ({count})",
+  "projects.storageCopy.errUploadUnknown": "Noevia fikk ikke et tydelig svar fra dette prosjektet. Trykk Prøv igjen for å sjekke først slik at ingenting kopieres to ganger.",
+  "projects.storageCopy.errProjectUnreachable": "Kunne ikke nå dette prosjektet for å lagre filen. Sjekk tilkoblingen og prøv igjen.",
+  "projects.storageCopy.errProjectTimeout": "Lagring til dette prosjektet tok for lang tid. Trykk Prøv igjen for å sjekke først slik at ingenting kopieres to ganger.",
+  "projects.storageCopy.errProjectNotAllowed": "Du har ikke tillatelse til å legge til filer i dette prosjektet.",
 };

@@ -766,4 +766,11 @@ export const FR_FR_PROJECTS: Record<ProjectsKey, string> = {
   "projects.storageCopy.errUnreachable": "Impossible de joindre le stockage. Vérifiez votre connexion et réessayez.",
   "projects.storageCopy.errNoFreeName": "Trop de copies portant ce nom existent déjà dans ce projet.",
   "projects.storageCopy.errProjectFull": "Ce projet a atteint sa limite de fichiers. Retirez d’abord un fichier puis réessayez.",
+  "projects.storageCopy.maybeLongFileHint": "Peut être trop long pour tenir en entier.",
+  "projects.storageCopy.unknownHeading.one": "État incertain (1)",
+  "projects.storageCopy.unknownHeading.other": "État incertain ({count})",
+  "projects.storageCopy.errUploadUnknown": "Noevia n’a pas reçu de réponse claire de ce projet. Appuyez sur Réessayer pour vérifier d’abord afin de ne rien copier deux fois.",
+  "projects.storageCopy.errProjectUnreachable": "Impossible de joindre ce projet pour enregistrer le fichier. Vérifiez votre connexion et réessayez.",
+  "projects.storageCopy.errProjectTimeout": "L’enregistrement dans ce projet a pris trop de temps. Appuyez sur Réessayer pour vérifier d’abord afin de ne rien copier deux fois.",
+  "projects.storageCopy.errProjectNotAllowed": "Vous n’avez pas l’autorisation d’ajouter des fichiers à ce projet.",
 };

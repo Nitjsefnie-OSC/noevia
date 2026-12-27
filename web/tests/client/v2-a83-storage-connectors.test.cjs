@@ -210,8 +210,9 @@ test('Item 7 pure rules (Attacks 4 & 5): strips bidi/control marks, rejects . an
   assert.equal(m.uniqueProjectFileName('README.MD', ['readme.md', 'README (2).md']), 'README (3).MD');
 
   // Attack 4: Truncated long files carry "(first part)" in name (in any language) and stay <= 200 units
-  assert.equal(m.isLongStorageFile({ isDir: false, size: 950000 }), true);
-  assert.equal(m.isLongStorageFile({ isDir: false, size: 1200 }), false);
+  assert.equal(m.storageFileLengthHint({ isDir: false, size: 950000 }), 'truncated');
+  assert.equal(m.storageFileLengthHint({ isDir: false, size: 350000 }), 'maybe');
+  assert.equal(m.storageFileLengthHint({ isDir: false, size: 1200 }), 'none');
   assert.equal(m.uniqueProjectFileName('big-log.txt', [], { truncated: true, firstPartTag: 'first part' }), 'big-log (first part).txt');
   assert.equal(m.uniqueProjectFileName('big-log.txt', [], { truncated: true, firstPartTag: 'erster Teil' }), 'big-log (erster Teil).txt');
   assert.equal(m.uniqueProjectFileName('big-log.txt', ['big-log (first part).txt'], { truncated: true, firstPartTag: 'first part' }), 'big-log (first part) (2).txt');
@@ -706,5 +707,290 @@ test('Item 8 (Attack 7): New folder is shown ONLY for webdav and nextcloud (neve
     await d.click(d.q('[data-new-folder-submit]'));
     await d.waitFor(() => d.q('[data-browse-link="Research 2027"]'));
     assert.match(d.q('[data-new-folder-status]').textContent, /Created “Research 2027”/);
+  });
+});
+
+// ── 7. Round 2 Review Attacks (Attacks 11–17) ───────────────────────────────────────────────
+
+test('Item 7 (Attack 11 / R2-B1): ambiguous upload is "unknown" (blaming project, not storage), reloads to check name+size, and "Try again" checks first so nothing lands twice', async () => {
+  const m = await server.ssrLoadModule('/src/v2/lib/storage-picker-model.ts');
+
+  // Case A: upload saves file on server, poll drops with network error, immediate loadProject succeeds -> counts as copied immediately!
+  const srvFilesA = [];
+  let uploadCallsA = 0;
+  const resA = await m.copyStorageFilesToProject({
+    project: { id: 'p1', projectFolder: 'QA/Projects/p1', files: [] },
+    selected: [{ path: 'report.md', name: 'report.md' }],
+    readFile: async () => ({ name: 'report.md', content: 'hello world', truncated: false }),
+    uploadFile: async (_id, body) => {
+      uploadCallsA++;
+      const bytes = Buffer.from(body.dataBase64, 'base64').length;
+      srvFilesA.push({ name: `QA/Projects/p1/Text/${body.name}`, source: 'QA/Projects/p1', attachment: { bytes, group: 'Text', state: 'extracted' } });
+      throw new TypeError('Failed to fetch');
+    },
+    loadProject: async () => ({ id: 'p1', projectFolder: 'QA/Projects/p1', files: [...srvFilesA] }),
+  });
+  assert.equal(uploadCallsA, 1);
+  assert.equal(resA.copied.length, 1, 'confirmed via fresh project load as copied');
+  assert.equal(resA.copied[0].savedName, 'report.md');
+  assert.equal(resA.unknown.length, 0);
+  assert.equal(resA.notCopied.length, 0);
+
+  // Case B: upload saves file on server, BOTH poll AND immediate loadProject drop -> "unknown" (blaming project, not storage),
+  // stays ticked with "Try again"; when user clicks "Try again", loadProject checks first, sees report.md (same name + bytes),
+  // and marks it copied with ZERO second upload (no report (2).md duplicate!).
+  const serverState = { projectFolder: 'QA/Projects/p1', files: [] };
+  let dropPhase = true;
+  let uploadCallsB = 0;
+  const uploadSrvB = {
+    plan: async () => { throw new Error('unused'); },
+    upload: async (_id, body) => {
+      uploadCallsB++;
+      const bytes = Buffer.from(body.dataBase64, 'base64').length;
+      if (dropPhase) {
+        serverState.files.push({ name: `QA/Projects/p1/Text/${body.name}`, source: 'QA/Projects/p1', attachment: { bytes, group: 'Text', state: 'extracted' } });
+        throw new Error('Upload timed out; retry.');
+      }
+      throw new Error('SHOULD NOT UPLOAD A SECOND TIME');
+    },
+  };
+  let workspaceCalls = 0;
+  const projectSnap = () => ({ id: 'p1', name: 'QA', goal: '', instructions: '', memories: [], projectFolder: serverState.projectFolder, files: [...serverState.files], sourceFolders: [], routing: 'auto', chats: [] });
+  const handler = (rel, method) => {
+    if (rel === '/api/workspace') {
+      workspaceCalls++;
+      // Fail the immediate reload during dropPhase (after initial mount's load)
+      if (dropPhase && workspaceCalls > 1) return Promise.reject(new TypeError('Failed to fetch'));
+      return { projects: [projectSnap()], freeChats: [] };
+    }
+    if (rel === '/api/integrations/storage') return { kind: 'nextcloud', baseUrl: 'https://cloud.invalid/dav', username: 'qa', corpusRoot: 'Noevia/Diary', secretConfigured: true, secretNeedsReauth: false };
+    if (rel.startsWith('/api/integrations/storage/files')) return { entries: [{ name: 'report.md', path: 'report.md', isDir: false, size: 11, ext: '.md' }] };
+    if (rel === '/api/integrations/storage/file' && method === 'POST') return { name: 'report.md', content: 'hello world', truncated: false };
+    return undefined;
+  };
+  await withDom(server, { handler }, async (d) => {
+    await fresh(d);
+    const { FilesCard } = await d.ssr('/src/v2/surfaces/ProjectFiles.tsx');
+    const { WorkspaceProvider } = await d.ssr('/src/v2/data/workspace.tsx');
+    const E = d.React.createElement;
+    await d.mount(E(WorkspaceProvider, null, E(FilesCard, { project: projectSnap(), api: uploadSrvB })));
+    await d.waitFor(() => d.q('[data-storage-file-pick]'));
+    await d.click(d.q('[data-storage-file-pick]'));
+    await d.waitFor(() => d.q('[data-storage-copy-file="report.md"]'));
+    await d.click(d.q('[data-storage-copy-file="report.md"]'));
+    await d.click(d.q('[data-storage-copy-submit]'));
+    await d.waitFor(() => d.q('[data-storage-copy-unknown]'));
+
+    const unk = d.q('[data-storage-copy-unknown]');
+    assert.match(unk.textContent, /Status unclear \(1\)/);
+    assert.match(unk.textContent, /project/i, 'blames the project, not storage');
+    assert.ok(!/\bstorage\b/i.test(unk.textContent), 'never blames storage for a project upload timeout');
+    assert.equal(d.q('[data-storage-copy-failed]'), null, 'unknown is separate from failed');
+    assert.equal(d.q('[data-storage-copy-close]').textContent.trim(), 'Done');
+    assert.equal(d.q('[data-storage-copy-submit]').textContent.trim(), 'Try again');
+
+    // Network recovers -> press Try again -> checks project first, recognizes report.md, ZERO second upload!
+    dropPhase = false;
+    await d.click(d.q('[data-storage-copy-submit]'));
+    await d.waitFor(() => d.q('[data-storage-copy-in]'));
+    assert.equal(uploadCallsB, 1, 'Try again never uploaded a second copy');
+    assert.equal(serverState.files.length, 1, 'no report (2).md duplicate landed');
+    assert.match(d.q('[data-storage-copy-in]').textContent, /report\.md/);
+    assert.equal(d.q('[data-storage-copy-unknown]'), null);
+  });
+});
+
+test('Item 7 (Attack 12 / R2-B2): Stop aborts between uploadUnderFreeName 409 attempts and Stop during the last file counts as stopped', async () => {
+  const m = await server.ssrLoadModule('/src/v2/lib/storage-picker-model.ts');
+
+  // Part A: Stop pressed while attempt 1 is in flight and attempt 1 returns 409 sourceExists -> ZERO attempt 2!
+  const ctrl1 = new AbortController();
+  let attempts1 = 0;
+  const r1 = await m.copyStorageFilesToProject({
+    project: { id: 'p1', projectFolder: 'QA/Projects/p1', files: [] },
+    selected: [{ path: 'clash.md', name: 'clash.md' }],
+    readFile: async () => ({ name: 'clash.md', content: 'data', truncated: false }),
+    uploadFile: async () => {
+      attempts1++;
+      ctrl1.abort(); // user pressed Stop while attempt 1 was in flight
+      throw Object.assign(new Error('A source with that name already exists.'), { status: 409, code: 'sourceExists' });
+    },
+    signal: ctrl1.signal,
+  });
+  assert.equal(attempts1, 1, 'never fires attempt 2..10 after Stop');
+  assert.equal(r1.stopped, true, 'stopped is true');
+  assert.equal(r1.notCopied.length, 0, 'no spurious notCopied error after Stop');
+
+  // Part B: Stop pressed while the ONLY / LAST file's upload succeeds -> file counts as copied AND stopped is true!
+  const ctrl2 = new AbortController();
+  const r2 = await m.copyStorageFilesToProject({
+    project: { id: 'p1', projectFolder: 'QA/Projects/p1', files: [] },
+    selected: [{ path: 'last.md', name: 'last.md' }],
+    readFile: async () => ({ name: 'last.md', content: 'data', truncated: false }),
+    uploadFile: async (_id, body) => {
+      ctrl2.abort();
+      return { name: body.name, path: `QA/Projects/p1/Text/${body.name}`, bytes: 4 };
+    },
+    signal: ctrl2.signal,
+  });
+  assert.equal(r2.copied.length, 1);
+  assert.equal(r2.stopped, true, 'Stop pressed during the last file still reports stopped: true');
+});
+
+test('Item 7 (Attacks 13 & 14 / R2-B3): projectLimit / 404 / 403 end batch immediately with one translated sentence; job.status preserved in api.ts; non-English locales leak zero English', async () => {
+  const m = await server.ssrLoadModule('/src/v2/lib/storage-picker-model.ts');
+
+  // Fatal project errors: projectLimit (exact Rust code+message), 404 (project gone), 403 (not allowed)
+  for (const [label, errObj, expectRe] of [
+    ['projectLimit', Object.assign(new Error('A project holds at most 1000 sources.'), { status: 400, code: 'projectLimit' }), /file limit/i],
+    ['404 gone', Object.assign(new Error('no such project'), { status: 404 }), /no longer available/i],
+    ['403 forbidden', Object.assign(new Error('Forbidden'), { status: 403 }), /permission to add files to this project/i],
+  ]) {
+    const reads = [];
+    const uploads = [];
+    const res = await m.copyStorageFilesToProject({
+      project: { id: 'p1', projectFolder: 'QA/Projects/p1', files: [] },
+      selected: [
+        { path: 'a.txt', name: 'a.txt' },
+        { path: 'b.txt', name: 'b.txt' },
+        { path: 'c.txt', name: 'c.txt' },
+      ],
+      readFile: async (p) => { reads.push(p); return { name: p, content: 'x', truncated: false }; },
+      uploadFile: async (_id, body) => { uploads.push(body.name); throw errObj; },
+    });
+    assert.deepEqual(reads, ['a.txt'], `${label}: stops immediately without reading b.txt or c.txt`);
+    assert.deepEqual(uploads, ['a.txt'], `${label}: stops immediately without uploading b.txt or c.txt`);
+    assert.equal(res.notCopied.length, 3, `${label}: all 3 files listed as not copied`);
+    assert.match(res.batchError || '', expectRe, `${label}: single batch sentence matches`);
+  }
+
+  // Verify api.ts uploadProjectFile preserves job.status (404 & 413) on background job failures
+  const fs = require('node:fs');
+  const apiSrc = fs.readFileSync(require('node:path').join(__dirname, '..', '..', 'src', 'shared', 'api.ts'), 'utf8');
+  assert.match(apiSrc, /throw failureWithCode\(job\.body\?\.error \|\| 'Source processing failed', job\.body\?\.code, job\.status \|\| 500\)/, 'api.ts preserves job.status');
+  assert.match(m.projectSaveProblem(Object.assign(new Error('That file is larger than the 25 MB limit.'), { status: 413 })), /too large/i);
+
+  // Non-English locale (de-DE): EVERY code translates via v2 i18n (zero hardcoded English from storageCodeText!)
+  await withDom(server, { language: 'de-DE' }, async (d) => {
+    const { wantLocale, isReady } = await d.ssr('/src/v2/i18n/registry.ts');
+    const mod = await d.ssr('/src/v2/lib/storage-picker-model.ts');
+    wantLocale('de-DE');
+    await d.waitFor(() => isReady('de-DE'));
+    const timeoutDe = mod.projectSaveProblem({ code: 'storageTimeout' });
+    const limitDe = mod.projectSaveProblem({ status: 400, code: 'projectLimit', message: 'A project holds at most 1000 sources.' });
+    const goneDe = mod.projectSaveProblem({ status: 404, message: 'no such project' });
+    const unreachDe = mod.projectSaveProblem(new TypeError('Failed to fetch'));
+    assert.match(timeoutDe, /zu lange/i, `de-DE storageTimeout translated (${timeoutDe})`);
+    assert.match(limitDe, /Dateilimit/i, `de-DE projectLimit translated (${limitDe})`);
+    assert.match(goneDe, /nicht mehr verfügbar/i, `de-DE 404 translated (${goneDe})`);
+    assert.match(unreachDe, /Projekt/i, `de-DE unreachable blames project in German (${unreachDe})`);
+    assert.ok(!/Storage did not answer/i.test(timeoutDe), 'no hardcoded English from storageCodeText');
+  });
+});
+
+test('Item 7 (Attack 15 / R2-B4): single formatProjectFileName keeps extension, "(first part)", and " (2)" intact around 200 UTF-16 units', async () => {
+  const m = await server.ssrLoadModule('/src/v2/lib/storage-picker-model.ts');
+
+  // 1. Already-tagged >200-unit name keeps BOTH "(first part)" AND ".md"
+  const alreadyTaggedLong = `${'a'.repeat(200)} (first part).md`;
+  const f1 = m.formatProjectFileName(alreadyTaggedLong, { truncated: true, firstPartTag: 'first part' });
+  assert.ok(f1.length <= 200, `already-tagged <= 200 (${f1.length})`);
+  assert.ok(f1.endsWith(' (first part).md'), `keeps tag and ext: ${f1.slice(-24)}`);
+
+  // 2. 200-unit truncated name with copyNumber 2 keeps "(first part)", " (2)", AND ".md" (never shredded!)
+  const f2 = m.formatProjectFileName(alreadyTaggedLong, { truncated: true, copyNumber: 2, firstPartTag: 'first part' });
+  assert.ok(f2.length <= 200, `collision <= 200 (${f2.length})`);
+  assert.ok(f2.endsWith(' (first part) (2).md'), `keeps tag, (2), and ext: ${f2.slice(-28)}`);
+
+  // 3. Exact boundary sweep from 175..205 with emoji right at cut point: zero lone surrogates, always <=200, always ends with tag + (2) + .txt
+  for (let len = 175; len <= 205; len++) {
+    const withEmoji = `${'b'.repeat(len)}😀tail.txt`;
+    const out = m.formatProjectFileName(withEmoji, { truncated: true, copyNumber: 2, firstPartTag: 'first part' });
+    assert.ok(out.length <= 200, `len=${len} -> ${out.length} <= 200`);
+    assert.ok(out.endsWith(' (first part) (2).txt'), `len=${len} keeps suffix (${out.slice(-25)})`);
+    for (let i = 0; i < out.length; i++) {
+      const c = out.charCodeAt(i);
+      if (c >= 0xd800 && c <= 0xdbff) {
+        const next = out.charCodeAt(i + 1);
+        assert.ok(next >= 0xdc00 && next <= 0xdfff, `len=${len} no lone high surrogate at ${i}`);
+        i += 1;
+      } else {
+        assert.ok(!(c >= 0xdc00 && c <= 0xdfff), `len=${len} no lone low surrogate at ${i}`);
+      }
+    }
+  }
+
+  // 4. Live 409 sourceExists retry on a 200-unit truncated file through copyStorageFilesToProject preserves "(first part) (2).md"
+  const hugeName = `${'x'.repeat(210)}.md`;
+  const existing200 = m.formatProjectFileName(hugeName, { truncated: true, firstPartTag: 'first part' });
+  const srvState = { projectFolder: 'QA/Projects/p1', files: [{ name: `QA/Projects/p1/Text/${existing200}`, source: 'QA/Projects/p1', attachment: { bytes: 5 } }] };
+  const upSrv = makeUploadServer(srvState);
+  const res = await m.copyStorageFilesToProject({
+    project: { id: 'p1', projectFolder: 'QA/Projects/p1', files: [] }, // stale Tab A does not know existing200 exists!
+    selected: [{ path: hugeName, name: hugeName }],
+    readFile: async () => ({ name: hugeName, content: 'cut', truncated: true }),
+    uploadFile: upSrv.upload,
+  });
+  assert.equal(res.copied.length, 1);
+  assert.ok(res.copied[0].savedName.length <= 200, `savedName <= 200 (${res.copied[0].savedName.length})`);
+  assert.ok(res.copied[0].savedName.endsWith(' (first part) (2).md'), `409 retry keeps intact tag + (2) + .md: ${res.copied[0].savedName.slice(-30)}`);
+});
+
+test('Item 7 (Attacks 16 & 17 / R2-B5): two-tier pre-copy length hint (>800k vs 200k..800k vs <200k), and server truncated flag decides on copy', async () => {
+  const m = await server.ssrLoadModule('/src/v2/lib/storage-picker-model.ts');
+  assert.equal(m.storageFileLengthHint({ isDir: false, size: 199_999 }), 'none');
+  assert.equal(m.storageFileLengthHint({ isDir: false, size: 200_000 }), 'maybe');
+  assert.equal(m.storageFileLengthHint({ isDir: false, size: 350_000 }), 'maybe');
+  assert.equal(m.storageFileLengthHint({ isDir: false, size: 800_000 }), 'maybe');
+  assert.equal(m.storageFileLengthHint({ isDir: false, size: 800_001 }), 'truncated');
+  assert.equal(m.storageFileLengthHint({ isDir: true, size: 999_999 }), 'none');
+
+  // 350 kB multi-byte UTF-8 file shows "May be too long to fit whole." before copy,
+  // and if server says truncated: false, lands WITHOUT "(first part)"!
+  // Meanwhile a 50 kB file that grew before copy and returns truncated: true DOES get "(first part)"!
+  const srvState = { projectFolder: 'QA/Projects/p1', files: [] };
+  const upSrv = makeUploadServer(srvState);
+  const project = { id: 'p1', name: 'QA', goal: '', instructions: '', memories: [], projectFolder: 'QA/Projects/p1', files: [], sourceFolders: [], routing: 'auto', chats: [] };
+  const handler = (rel, method, body) => {
+    if (rel === '/api/workspace') return { projects: [{ ...project, files: [...srvState.files] }], freeChats: [] };
+    if (rel === '/api/integrations/storage') return { kind: 'nextcloud', baseUrl: 'https://cloud.invalid/dav', username: 'qa', corpusRoot: 'Noevia/Diary', secretConfigured: true, secretNeedsReauth: false };
+    if (rel.startsWith('/api/integrations/storage/files')) {
+      return {
+        entries: [
+          { name: 'small.txt', path: 'small.txt', isDir: false, size: 50_000, ext: '.txt' },
+          { name: 'hebrew-350k.txt', path: 'hebrew-350k.txt', isDir: false, size: 350_000, ext: '.txt' },
+          { name: 'huge-900k.txt', path: 'huge-900k.txt', isDir: false, size: 900_000, ext: '.txt' },
+        ],
+      };
+    }
+    if (rel === '/api/integrations/storage/file' && method === 'POST') {
+      if (body.path === 'small.txt') return { name: 'small.txt', content: 'grew after listing', truncated: true };
+      if (body.path === 'hebrew-350k.txt') return { name: 'hebrew-350k.txt', content: 'fits whole', truncated: false };
+      return { name: 'huge-900k.txt', content: 'cut off', truncated: true };
+    }
+    return undefined;
+  };
+  await withDom(server, { handler }, async (d) => {
+    await fresh(d);
+    const { FilesCard } = await d.ssr('/src/v2/surfaces/ProjectFiles.tsx');
+    const { WorkspaceProvider } = await d.ssr('/src/v2/data/workspace.tsx');
+    const E = d.React.createElement;
+    await d.mount(E(WorkspaceProvider, null, E(FilesCard, { project, api: upSrv })));
+    await d.waitFor(() => d.q('[data-storage-file-pick]'));
+    await d.click(d.q('[data-storage-file-pick]'));
+    await d.waitFor(() => d.q('[data-storage-copy-file="small.txt"]'));
+
+    assert.equal(d.q('[data-storage-copy-file="small.txt"] [data-storage-copy-long]'), null, '<200k shows no warning');
+    assert.match(d.q('[data-storage-copy-file="hebrew-350k.txt"] [data-storage-copy-long="maybe"]').textContent, /May be too long to fit whole/);
+    assert.match(d.q('[data-storage-copy-file="huge-900k.txt"] [data-storage-copy-long="truncated"]').textContent, /Only the first part fits/);
+
+    await d.click(d.q('[data-storage-copy-file="small.txt"]'));
+    await d.click(d.q('[data-storage-copy-file="hebrew-350k.txt"]'));
+    await d.click(d.q('[data-storage-copy-submit]'));
+    await d.waitFor(() => d.q('[data-storage-copy-in]'));
+
+    const saved = srvState.files.map((f) => f.name.split('/').pop());
+    assert.ok(saved.includes('small (first part).txt'), 'server truncated:true adds (first part) even if listed <200k');
+    assert.ok(saved.includes('hebrew-350k.txt'), 'server truncated:false keeps plain name even if listed 350k');
   });
 });

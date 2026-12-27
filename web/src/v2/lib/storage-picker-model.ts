@@ -4,8 +4,8 @@
 // Never sends the project's full file list back, so another open tab's files are never overwritten or deleted.
 import type { SourceUploadBody, StorageBrowseEntry, StorageFilePreview, UploadProgress } from '../../shared/api';
 import { uploadTakenNames, uploadUnderFreeName } from '../../shared/project-files';
-import { storageCodeText, uploadUnreadableReason } from '../../shared/source-status';
-import type { Project } from '../../shared/types';
+import { uploadUnreadableReason } from '../../shared/source-status';
+import type { Project, ProjectFile } from '../../shared/types';
 import { OFFLINE_ERROR_RE } from './connections-model';
 import '../i18n/projects';
 import { t } from '../i18n';
@@ -19,9 +19,11 @@ export const SUPPORTED_STORAGE_EXTS: readonly string[] = [
 /** Server cap on project file names (UTF-16 code units). */
 export const MAX_PROJECT_FILE_NAME = 200;
 
-/** Server preview cap in rs/crates/server-storage-reads/src/lib.rs (PREVIEW_UNITS = 200_000, TEXT_BYTES = 800_000).
- *  Any file larger than 200,000 bytes is likely to be cut off to its first part, so we warn before copying. */
-export const LONG_STORAGE_FILE_BYTES = 200_000;
+/** Server preview caps in rs/crates/server-storage-reads/src/lib.rs:
+ *  - PREVIEW_UNITS = 200_000 UTF-16 code units (ASCII > 200 kB truncates; multi-byte UTF-8 up to 800 kB may fit whole)
+ *  - TEXT_BYTES = 800_000 UTF-8 bytes (always truncated regardless of script) */
+export const STORAGE_MAY_TRUNCATE_BYTES = 200_000;
+export const STORAGE_MUST_TRUNCATE_BYTES = 800_000;
 
 /** Bidi format/override/isolate/mark controls plus C0/DEL/C1 control characters. */
 const UNSAFE_NAME_CHARS = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
@@ -68,8 +70,13 @@ export function isSupportedStorageFile(entry: Pick<StorageBrowseEntry, 'name' | 
   return SUPPORTED_STORAGE_EXTS.includes(ext);
 }
 
-export function isLongStorageFile(entry: Pick<StorageBrowseEntry, 'isDir' | 'size'>): boolean {
-  return !entry.isDir && entry.size != null && entry.size > LONG_STORAGE_FILE_BYTES;
+/** Honest pre-copy length hint: >800,000 bytes always truncates; 200,000..800,000 bytes may truncate; <200,000 none.
+ *  After copying, the server's own `truncated` boolean always decides. */
+export function storageFileLengthHint(entry: Pick<StorageBrowseEntry, 'isDir' | 'size'>): 'none' | 'maybe' | 'truncated' {
+  if (entry.isDir || entry.size == null) return 'none';
+  if (entry.size > STORAGE_MUST_TRUNCATE_BYTES) return 'truncated';
+  if (entry.size >= STORAGE_MAY_TRUNCATE_BYTES) return 'maybe';
+  return 'none';
 }
 
 function splitFileName(clean: string): { stem: string; ext: string } {
@@ -78,42 +85,40 @@ function splitFileName(clean: string): { stem: string; ext: string } {
   return hasExt ? { stem: clean.slice(0, dot), ext: clean.slice(dot) } : { stem: clean, ext: '' };
 }
 
-/** Sanitizes an untrusted storage filename: removes direction/control marks, rejects "." / "..",
- *  appends the localized "(first part)" tag when truncated, and caps at 200 UTF-16 units on whole characters. */
-export function sanitizeProjectFileName(
+/**
+ * Single name-fitting function for project copies:
+ * - Removes bidi direction controls, C0/C1 controls, and stray lone surrogates; rejects "." and "..".
+ * - Always keeps the file extension, the localized "(first part)" tag (when truncated or already present),
+ *   and any collision copy number " (N)" intact at the end — shortening only the stem in front of them
+ *   on whole UTF-16 characters so the result is always <= 200 UTF-16 code units.
+ */
+export function formatProjectFileName(
   rawName: string,
-  options?: { truncated?: boolean; firstPartTag?: string },
+  options?: { truncated?: boolean; copyNumber?: number; firstPartTag?: string },
 ): string {
   const segments = String(rawName || '').split(/[/\\]/).filter(Boolean);
   const last = segments.length ? segments[segments.length - 1] : '';
   let clean = stripUnsafeNameChars(last).trim();
   if (!clean || clean === '.' || clean === '..') clean = 'file.txt';
   const { stem, ext } = splitFileName(clean);
-  if (options?.truncated) {
-    const tag = stripUnsafeNameChars(options.firstPartTag ?? t('projects.storageCopy.firstPartTag')).trim() || 'first part';
-    const marker = ` (${tag})`;
-    const alreadyTagged = stem.toLowerCase().endsWith(marker.toLowerCase());
-    if (!alreadyTagged) {
-      const budget = Math.max(1, MAX_PROJECT_FILE_NAME - marker.length - ext.length);
-      const head = truncateUtf16Safe(stem, budget) || 'file';
-      return `${head}${marker}${ext}`;
-    }
-  }
-  const budget = Math.max(1, MAX_PROJECT_FILE_NAME - ext.length);
-  const head = truncateUtf16Safe(stem, budget) || 'file';
-  return `${head}${ext}`;
-}
+  const tag = stripUnsafeNameChars(options?.firstPartTag ?? t('projects.storageCopy.firstPartTag')).trim() || 'first part';
+  const partMarker = ` (${tag})`;
 
-/** Ensures a numbered candidate (e.g. from uploadUnderFreeName) stays <= 200 UTF-16 units at whole characters. */
-export function fitProjectFileName(candidate: string): string {
-  if (candidate.length <= MAX_PROJECT_FILE_NAME) return candidate;
-  const { stem, ext } = splitFileName(candidate);
-  const numSuffix = /\s\(\d+\)$/.exec(stem);
-  const suffix = numSuffix ? numSuffix[0] : '';
-  const baseStem = numSuffix ? stem.slice(0, stem.length - suffix.length) : stem;
-  const budget = Math.max(1, MAX_PROJECT_FILE_NAME - suffix.length - ext.length);
-  const head = truncateUtf16Safe(baseStem, budget) || 'file';
-  return `${head}${suffix}${ext}`;
+  let baseStem = stem;
+  let keepMarker = '';
+  const hasExistingMarker = baseStem.toLowerCase().endsWith(partMarker.toLowerCase());
+  if (hasExistingMarker) {
+    baseStem = baseStem.slice(0, baseStem.length - partMarker.length).trimEnd() || 'file';
+    keepMarker = partMarker;
+  } else if (options?.truncated) {
+    keepMarker = partMarker;
+  }
+
+  const numSuffix = options?.copyNumber && options.copyNumber >= 2 ? ` (${options.copyNumber})` : '';
+  const tail = `${keepMarker}${numSuffix}${ext}`;
+  const budget = Math.max(1, MAX_PROJECT_FILE_NAME - tail.length);
+  const head = truncateUtf16Safe(baseStem, budget).trimEnd() || 'file';
+  return `${head}${tail}`;
 }
 
 /** Returns a unique project file name within 200 UTF-16 units (case-insensitive, surrogate-safe, no bidi/control marks). */
@@ -122,30 +127,27 @@ export function uniqueProjectFileName(
   taken: readonly string[],
   options?: { truncated?: boolean; firstPartTag?: string },
 ): string {
-  const base = sanitizeProjectFileName(rawName, options);
-  const { stem, ext } = splitFileName(base);
-  const fit = (suffix: string) => {
-    const budget = Math.max(1, MAX_PROJECT_FILE_NAME - suffix.length - ext.length);
-    const head = truncateUtf16Safe(stem, budget) || 'file';
-    return `${head}${suffix}${ext}`;
-  };
   const used = new Set(taken.map((name) => name.toLowerCase()));
-  const first = fit('');
+  const first = formatProjectFileName(rawName, options);
   if (!used.has(first.toLowerCase())) return first;
   for (let n = 2; ; n++) {
-    const candidate = fit(` (${n})`);
+    const candidate = formatProjectFileName(rawName, { ...options, copyNumber: n });
     if (!used.has(candidate.toLowerCase())) return candidate;
   }
 }
 
-/** Encodes a UTF-8 string to base64 without Node-only globals (works in browsers and Node). */
-export function utf8ToBase64(text: string): string {
-  const bytes = new TextEncoder().encode(text);
+/** Encodes a UTF-8 string to base64 and reports its exact UTF-8 byte count. */
+export function utf8ToBase64WithBytes(text: string): { dataBase64: string; bytes: number } {
+  const encoded = new TextEncoder().encode(text);
   let bin = '';
-  for (let i = 0; i < bytes.length; i += 0x8000) {
-    bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  for (let i = 0; i < encoded.length; i += 0x8000) {
+    bin += String.fromCharCode(...encoded.subarray(i, i + 0x8000));
   }
-  return btoa(bin);
+  return { dataBase64: btoa(bin), bytes: encoded.length };
+}
+
+export function utf8ToBase64(text: string): string {
+  return utf8ToBase64WithBytes(text).dataBase64;
 }
 
 /** Plain wording for a failed POST /api/integrations/storage/file read (never raw server words). */
@@ -168,27 +170,79 @@ export function storageReadProblem(e: unknown): string {
   return t('projects.storageCopy.errReadFailed');
 }
 
-/** Plain wording for a failed POST /api/projects/:id/upload while copying a storage file (never raw server words). */
+/** True when an upload error means we did not get a clear answer from the project server (so the file may have landed). */
+export function isAmbiguousUploadError(e: unknown): boolean {
+  const { code, message = '', status } = (e ?? {}) as { code?: string; message?: string; status?: number };
+  if (code && [
+    'sourceExists', 'noFreeName', 'projectLimit', 'documentLimit', 'imageLimit',
+    'diary_tainted_external_refused', 'storageLoginRejected', 'storageForbidden', 'storageThrottled',
+  ].includes(code)) {
+    return false;
+  }
+  if (typeof status === 'number' && status >= 400 && status < 500) return false;
+  if (status === 502 || status === 504 || status === 0) return true;
+  if (status === undefined) {
+    return OFFLINE_ERROR_RE.test(message)
+      || /upload connection failed|upload timed out|invalid upload response|did not answer in time|aborted due to timeout/i.test(message);
+  }
+  return false;
+}
+
+/** Returns the single translated fatal batch sentence when the project itself cannot accept any further files
+ *  (project gone 404, project full projectLimit/documentLimit, or not allowed 401/403), else null. */
+export function fatalProjectUploadProblem(e: unknown): string | null {
+  const { code, message = '', status } = (e ?? {}) as { code?: string; message?: string; status?: number };
+  if (code === 'projectLimit' || code === 'documentLimit' || /at most \d+ (?:uploaded )?(?:sources|documents)|source limit|file limit|too many (?:files|sources)|maximum.*sources/i.test(message)) {
+    return t('projects.storageCopy.errProjectFull');
+  }
+  if (status === 404 || /no such project|project not found/i.test(message)) {
+    return t('projects.storageCopy.errProjectGone');
+  }
+  if (status === 401 || status === 403) {
+    return t('projects.storageCopy.errProjectNotAllowed');
+  }
+  return null;
+}
+
+/** Plain translated wording for a failed POST /api/projects/:id/upload (every sentence through v2 i18n; blames project, not storage). */
 export function projectSaveProblem(e: unknown): string {
+  const fatal = fatalProjectUploadProblem(e);
+  if (fatal) return fatal;
   const { code, message = '', status } = (e ?? {}) as { code?: string; message?: string; status?: number };
   if (code === 'noFreeName') return t('projects.storageCopy.errNoFreeName');
   if (code === 'diary_tainted_external_refused') return t('projects.storageCopy.errDiaryLock');
-  const coded = storageCodeText(code);
-  if (coded) return coded;
-  if (status === 413) return t('projects.storageCopy.errTooLarge');
-  if (status === 403) return t('projects.storageCopy.errNoPermission');
-  if (status === 404) return t('projects.storageCopy.errProjectGone');
+  if (code === 'storageLoginRejected') return t('projects.storageCopy.errSignIn');
+  if (code === 'storageForbidden') return t('projects.storageCopy.errNoPermission');
+  if (code === 'storageThrottled') return t('projects.storageCopy.errThrottled');
+  if (code === 'storageTimeout') return t('projects.storageCopy.errTimeout');
+  if (code === 'storageUnreachable') return t('projects.storageCopy.errUnreachable');
+  if (status === 413 || /larger than the \d+ MB limit/i.test(message)) return t('projects.storageCopy.errTooLarge');
   if (status === 429 || status === 503) return t('projects.storageCopy.errBusy');
-  if (OFFLINE_ERROR_RE.test(message) || /upload connection failed/i.test(message)) return t('projects.storageCopy.errUnreachable');
-  if (/upload timed out|did not answer in time/i.test(message)) return t('projects.storageCopy.errTimeout');
-  if (/source limit|file limit|too many (?:files|sources)|maximum.*sources/i.test(message)) return t('projects.storageCopy.errProjectFull');
+  if (/upload timed out|did not answer in time|aborted due to timeout/i.test(message)) return t('projects.storageCopy.errProjectTimeout');
+  if (OFFLINE_ERROR_RE.test(message) || /upload connection failed/i.test(message)) return t('projects.storageCopy.errProjectUnreachable');
+  if (isAmbiguousUploadError(e)) return t('projects.storageCopy.errUploadUnknown');
   return t('projects.storageCopy.errSaveFailed');
 }
 
 export interface StoragePickItem { path: string; name: string }
+export interface PendingUnknownCheck {
+  path: string;
+  askedName: string;
+  baseName: string;
+  expectedBytes: number;
+  expectedChars: number;
+  truncated: boolean;
+}
 export interface CopiedFileOutcome { path: string; originalName: string; savedName: string; renamed: boolean; truncated: boolean }
+export interface UnknownFileOutcome { path: string; originalName: string; askedName: string; reason: string; pending: PendingUnknownCheck }
 export interface FailedFileOutcome { path: string; originalName: string; reason: string }
-export interface CopyBatchResult { copied: CopiedFileOutcome[]; notCopied: FailedFileOutcome[]; stopped: boolean }
+export interface CopyBatchResult {
+  copied: CopiedFileOutcome[];
+  unknown: UnknownFileOutcome[];
+  notCopied: FailedFileOutcome[];
+  stopped: boolean;
+  batchError?: string;
+}
 
 export type StorageProjectUploadResult = {
   name?: string;
@@ -205,32 +259,95 @@ export type StorageProjectUploader = (
   progress?: (value: UploadProgress) => void,
 ) => Promise<StorageProjectUploadResult>;
 
+export type ProjectSnapshot = Pick<Project, 'id' | 'files' | 'projectFolder'>;
+
+/** Finds an own uploaded file in `freshProject` matching the asked name (case-insensitively) and exact size. */
+export function findMatchingProjectUpload(
+  freshProject: ProjectSnapshot | null,
+  askedName: string,
+  expectedBytes: number,
+  expectedChars: number,
+  knownBefore: ReadonlySet<string>,
+): string | null {
+  if (!freshProject) return null;
+  const want = askedName.toLowerCase();
+  const matches = (freshProject.files || []).filter((f: ProjectFile) => {
+    if (f.source && f.source !== freshProject.projectFolder) return false;
+    const base = (f.name.split('/').pop() || f.name);
+    if (base.toLowerCase() !== want) return false;
+    if (knownBefore.has(base.toLowerCase())) return false;
+    if (typeof f.attachment?.bytes === 'number') return f.attachment.bytes === expectedBytes;
+    if (typeof f.chars === 'number') return f.chars === expectedChars;
+    if (typeof f.content === 'string') return f.content.length === expectedChars;
+    return false;
+  });
+  if (matches.length === 0) return null;
+  const hit = matches[matches.length - 1];
+  const base = hit.name.split('/').pop() || hit.name;
+  return stripUnsafeNameChars(base).trim() || base;
+}
+
+class CopyAbortedError extends Error {
+  constructor() {
+    super('copy aborted');
+  }
+}
+
 /**
  * Copies selected files sequentially from connected storage into a project via additive POST /api/projects/:id/upload
- * (uploadProjectFile + uploadUnderFreeName). Never sends the project's file list back, so concurrent tabs' files are
- * never deleted or overwritten. Only marks a file copied under the name the server confirmed holding.
- * Checks `signal?.aborted` before each file and before uploading so leaving the page or pressing Stop ends cleanly
- * after the current file.
+ * (uploadProjectFile + uploadUnderFreeName).
+ * - Never sends the project's full file list back.
+ * - Checks `signal?.aborted` before EVERY request, including between uploadUnderFreeName retry attempts, and marks
+ *   `stopped: true` even when Stop was pressed during the last file.
+ * - Ambiguous upload failures reload the project to check whether the file landed under the asked name & size; if
+ *   still unconfirmed, reports them as `unknown` (not `failed`) and remembers them so "Try again" checks first and
+ *   never uploads a duplicate copy.
+ * - Fatal project errors (gone 404, full projectLimit/documentLimit, not allowed 401/403) end the batch immediately
+ *   with one sentence and list all remaining files as not copied.
  */
 export async function copyStorageFilesToProject({
   project,
   selected,
   readFile,
   uploadFile,
+  loadProject,
+  pendingChecks,
   onProgress,
   signal,
 }: {
-  project: Pick<Project, 'id' | 'files' | 'projectFolder'>;
+  project: ProjectSnapshot;
   selected: readonly StoragePickItem[];
   readFile: (path: string) => Promise<StorageFilePreview>;
   uploadFile: StorageProjectUploader;
+  loadProject?: () => Promise<ProjectSnapshot | null>;
+  pendingChecks?: ReadonlyMap<string, PendingUnknownCheck>;
   onProgress?: (index: number, total: number, name: string) => void;
   signal?: AbortSignal;
 }): Promise<CopyBatchResult> {
-  const takenEntries = uploadTakenNames(project);
   const copied: CopiedFileOutcome[] = [];
+  const unknown: UnknownFileOutcome[] = [];
   const notCopied: FailedFileOutcome[] = [];
   let stopped = false;
+  let batchError: string | undefined;
+
+  let currentProject: ProjectSnapshot = project;
+  let takenEntries = uploadTakenNames(currentProject);
+
+  // On "Try again" (or whenever pending unknown uploads exist), reload the project FIRST so files that already
+  // landed on the server are recognized as copied without ever uploading a duplicate.
+  let preCheckFailed = false;
+  if (loadProject && pendingChecks && pendingChecks.size > 0) {
+    if (signal?.aborted) return { copied, unknown, notCopied, stopped: true };
+    try {
+      const fresh = await loadProject();
+      if (fresh) {
+        currentProject = fresh;
+        takenEntries = uploadTakenNames(fresh);
+      }
+    } catch {
+      preCheckFailed = true;
+    }
+  }
 
   for (let i = 0; i < selected.length; i++) {
     if (signal?.aborted) {
@@ -240,6 +357,44 @@ export async function copyStorageFilesToProject({
     const item = selected[i];
     const displayOriginal = stripUnsafeNameChars(item.name).trim() || 'file.txt';
     onProgress?.(i, selected.length, displayOriginal);
+
+    // If this file previously had an ambiguous upload outcome, verify whether it already landed before re-uploading.
+    const prior = pendingChecks?.get(item.path);
+    if (prior) {
+      if (preCheckFailed) {
+        unknown.push({
+          path: item.path,
+          originalName: displayOriginal,
+          askedName: prior.askedName,
+          reason: t('projects.storageCopy.errUploadUnknown'),
+          pending: prior,
+        });
+        continue;
+      }
+      const alreadyThere = findMatchingProjectUpload(
+        currentProject,
+        prior.askedName,
+        prior.expectedBytes,
+        prior.expectedChars,
+        new Set(),
+      );
+      if (alreadyThere) {
+        takenEntries.push({ name: alreadyThere });
+        copied.push({
+          path: item.path,
+          originalName: displayOriginal,
+          savedName: alreadyThere,
+          renamed: alreadyThere.toLowerCase() !== prior.baseName.toLowerCase(),
+          truncated: prior.truncated,
+        });
+        continue;
+      }
+    }
+
+    if (signal?.aborted) {
+      stopped = true;
+      break;
+    }
 
     let preview: StorageFilePreview;
     try {
@@ -255,24 +410,100 @@ export async function copyStorageFilesToProject({
     }
 
     const truncated = preview.truncated === true;
-    const baseName = sanitizeProjectFileName(preview.name || item.name, { truncated });
-    // Mirror case-insensitive collisions into the taken list so uploadUnderFreeName avoids case-only duplicates too.
-    const lowerTaken = new Set(takenEntries.map((entry) => entry.name.toLowerCase()));
+    const rawName = preview.name || item.name;
+    const firstPartTag = t('projects.storageCopy.firstPartTag');
+    const baseName = formatProjectFileName(rawName, { truncated, firstPartTag });
+
+    // Snapshot names already in the project BEFORE this file's upload attempt, for ambiguous-outcome verification.
+    const knownBefore = new Set(takenEntries.map((entry) => entry.name.toLowerCase()));
     const takenForFile = [...takenEntries];
-    const { stem, ext } = splitFileName(baseName);
-    if (lowerTaken.has(baseName.toLowerCase())) takenForFile.push({ name: baseName });
+    if (knownBefore.has(baseName.toLowerCase())) takenForFile.push({ name: baseName });
     for (let n = 2; n <= 100; n++) {
-      const probe = `${stem} (${n})${ext}`;
-      if (lowerTaken.has(probe.toLowerCase())) takenForFile.push({ name: probe });
+      const probe = formatProjectFileName(rawName, { truncated, copyNumber: n, firstPartTag });
+      if (knownBefore.has(probe.toLowerCase())) takenForFile.push({ name: probe });
     }
 
-    const dataBase64 = utf8ToBase64(preview.content ?? '');
+    const textContent = preview.content ?? '';
+    const { dataBase64, bytes: expectedBytes } = utf8ToBase64WithBytes(textContent);
+    const expectedChars = textContent.length;
+    let lastAskedName = baseName;
     let uploaded: { name: string; result: StorageProjectUploadResult };
+
     try {
-      uploaded = await uploadUnderFreeName(baseName, takenForFile, (candidate) =>
-        uploadFile(project.id, { name: fitProjectFileName(candidate), dataBase64 }),
-      );
+      uploaded = await uploadUnderFreeName(baseName, takenForFile, async (candidate) => {
+        if (signal?.aborted) throw new CopyAbortedError();
+        // Extract trailing copy number from uploadUnderFreeName's candidate and fit through our ONE name formatter
+        // so extension, "(first part)", and " (N)" are always preserved intact within 200 UTF-16 units.
+        const { stem } = splitFileName(candidate);
+        const numMatch = /\s\((\d+)\)$/.exec(stem);
+        const copyNumber = numMatch ? Number(numMatch[1]) : undefined;
+        const fitted = formatProjectFileName(rawName, { truncated, copyNumber, firstPartTag });
+        lastAskedName = fitted;
+        return uploadFile(project.id, { name: fitted, dataBase64 });
+      });
     } catch (e) {
+      if (e instanceof CopyAbortedError) {
+        stopped = true;
+        break;
+      }
+
+      // Fatal project error (gone 404, full projectLimit/documentLimit, not allowed 401/403): stop batch immediately.
+      const fatal = fatalProjectUploadProblem(e);
+      if (fatal) {
+        batchError = fatal;
+        for (let j = i; j < selected.length; j++) {
+          const rem = selected[j];
+          const remName = stripUnsafeNameChars(rem.name).trim() || 'file.txt';
+          notCopied.push({ path: rem.path, originalName: remName, reason: fatal });
+        }
+        break;
+      }
+
+      // Ambiguous upload failure (timeout, dropped connection, invalid response, 502/504): reload project and check!
+      if (isAmbiguousUploadError(e)) {
+        let verifiedName: string | null = null;
+        if (loadProject && !signal?.aborted) {
+          try {
+            const fresh = await loadProject();
+            if (fresh) {
+              currentProject = fresh;
+              takenEntries = uploadTakenNames(fresh);
+              verifiedName = findMatchingProjectUpload(fresh, lastAskedName, expectedBytes, expectedChars, knownBefore);
+            }
+          } catch {
+            // Still unreachable; report as unknown below.
+          }
+        }
+        if (verifiedName) {
+          takenEntries.push({ name: verifiedName });
+          copied.push({
+            path: item.path,
+            originalName: displayOriginal,
+            savedName: verifiedName,
+            renamed: verifiedName.toLowerCase() !== baseName.toLowerCase(),
+            truncated,
+          });
+          continue;
+        }
+        unknown.push({
+          path: item.path,
+          originalName: displayOriginal,
+          askedName: lastAskedName,
+          reason: /timed out|did not answer in time/i.test(String((e as { message?: string } | null)?.message ?? ''))
+            ? t('projects.storageCopy.errProjectTimeout')
+            : t('projects.storageCopy.errUploadUnknown'),
+          pending: {
+            path: item.path,
+            askedName: lastAskedName,
+            baseName,
+            expectedBytes,
+            expectedChars,
+            truncated,
+          },
+        });
+        continue;
+      }
+
       notCopied.push({ path: item.path, originalName: displayOriginal, reason: projectSaveProblem(e) });
       continue;
     }
@@ -299,5 +530,8 @@ export async function copyStorageFilesToProject({
     });
   }
 
-  return { copied, notCopied, stopped };
+  // If Stop was pressed while the last (or only) file was finishing, still report stopped = true.
+  if (signal?.aborted) stopped = true;
+
+  return { copied, unknown, notCopied, stopped, ...(batchError ? { batchError } : {}) };
 }

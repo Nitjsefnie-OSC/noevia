@@ -766,4 +766,11 @@ export const NL_NL_PROJECTS: Record<ProjectsKey, string> = {
   "projects.storageCopy.errUnreachable": "De opslag was niet bereikbaar. Controleer je verbinding en probeer het opnieuw.",
   "projects.storageCopy.errNoFreeName": "Er zijn al te veel kopieën met die naam in dit project.",
   "projects.storageCopy.errProjectFull": "Dit project heeft de bestandslimiet bereikt. Verwijder eerst een bestand en probeer het opnieuw.",
+  "projects.storageCopy.maybeLongFileHint": "Mogelijk te lang om helemaal te passen.",
+  "projects.storageCopy.unknownHeading.one": "Status onduidelijk (1)",
+  "projects.storageCopy.unknownHeading.other": "Status onduidelijk ({count})",
+  "projects.storageCopy.errUploadUnknown": "Noevia kreeg geen duidelijk antwoord van dit project. Druk op Opnieuw proberen om eerst te controleren zodat niets dubbel wordt gekopieerd.",
+  "projects.storageCopy.errProjectUnreachable": "Dit project was niet bereikbaar om het bestand op te slaan. Controleer je verbinding en probeer het opnieuw.",
+  "projects.storageCopy.errProjectTimeout": "Opslaan in dit project duurde te lang. Druk op Opnieuw proberen om eerst te controleren zodat niets dubbel wordt gekopieerd.",
+  "projects.storageCopy.errProjectNotAllowed": "Je hebt geen toestemming om bestanden aan dit project toe te voegen.",
 };

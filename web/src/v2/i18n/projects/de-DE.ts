@@ -766,4 +766,11 @@ export const DE_DE_PROJECTS: Record<ProjectsKey, string> = {
   "projects.storageCopy.errUnreachable": "Der Speicher war nicht erreichbar. Prüfe deine Verbindung und versuche es erneut.",
   "projects.storageCopy.errNoFreeName": "In diesem Projekt gibt es bereits zu viele Kopien mit diesem Namen.",
   "projects.storageCopy.errProjectFull": "Dieses Projekt hat sein Dateilimit erreicht. Entferne zuerst eine Datei und versuche es erneut.",
+  "projects.storageCopy.maybeLongFileHint": "Vielleicht zu lang, um ganz zu passen.",
+  "projects.storageCopy.unknownHeading.one": "Status unklar (1)",
+  "projects.storageCopy.unknownHeading.other": "Status unklar ({count})",
+  "projects.storageCopy.errUploadUnknown": "Noevia hat keine klare Antwort von diesem Projekt erhalten. Drücke auf „Erneut versuchen“, damit zuerst geprüft wird und nichts doppelt kopiert wird.",
+  "projects.storageCopy.errProjectUnreachable": "Dieses Projekt konnte zum Speichern der Datei nicht erreicht werden. Prüfe deine Verbindung und versuche es erneut.",
+  "projects.storageCopy.errProjectTimeout": "Das Speichern in dieses Projekt hat zu lange gedauert. Drücke auf „Erneut versuchen“, damit zuerst geprüft wird und nichts doppelt kopiert wird.",
+  "projects.storageCopy.errProjectNotAllowed": "Du hast keine Berechtigung, diesem Projekt Dateien hinzuzufügen.",
 };
