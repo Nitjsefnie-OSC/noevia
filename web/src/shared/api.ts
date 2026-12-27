@@ -262,6 +262,14 @@ export function listStorageFiles(relPath = ''): Promise<{ entries: StorageBrowse
   const segs = relPath.split('/').filter(Boolean).map(encodeURIComponent).join('/');
   return getJson<{ entries: StorageBrowseEntry[] }>(segs ? `/api/integrations/storage/files/${segs}` : '/api/integrations/storage/files');
 }
+export interface StorageFilePreview { name: string; content: string; truncated: boolean }
+/** Read one text file from connected storage (POST /api/integrations/storage/file). Read-only; never changes storage. */
+export const readStorageFile = (path: string) =>
+  postJson<StorageFilePreview>('/api/integrations/storage/file', { path });
+export interface StorageFolderCreated { path: string; existed: boolean }
+/** Create one folder in connected storage (POST /api/integrations/storage/folder, MKCOL only; never overwrites or deletes). */
+export const createStorageFolder = (path: string) =>
+  postJson<StorageFolderCreated>('/api/integrations/storage/folder', { path });
 /** #770: the server checks a WebDAV/Nextcloud login before saving. A rejected login throws an
  *  error carrying `code: 'storageLoginRejected'`; an unreachable server saves with `warningCode`. */
 export type StorageSaveResult = StorageConnection & { warning?: string; warningCode?: 'storageUnverified' | 'storageThrottled'; status?: number; reason?: 'redirect' | 'timeout' | 'network'; retryAfter?: number };

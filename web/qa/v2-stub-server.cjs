@@ -1474,7 +1474,29 @@ http.createServer(async (req, res) => {
   if (p === '/api/freechats') { const before = new Map(state.freeChats.map((c) => [c.id, c])); state.freeChats = mergeSaved(state.freeChats, (b.chats || []).map((c) => keepModelChoice(c, before.get(c.id)))); return json({ ok: true }); }
   let m;
   if ((m = /^\/api\/projects\/([^/]+)\/chats$/.exec(p))) { const pr = state.projects.find((x) => x.id === m[1]); if (pr) { const before = new Map((pr.chats || []).map((c) => [c.id, c])); pr.chats = mergeSaved(pr.chats, (b.chats || []).map((c) => keepModelChoice(c, before.get(c.id)))); } return json({ ok: true }); }
-  if ((m = /^\/api\/projects\/([^/]+)\/config$/.exec(p))) { const pr = m[1] === 'diary-extras' && state.diaryExtras ? state.diaryExtras : state.projects.find((x) => x.id === m[1]); let said = [200, { ok: true }]; if (pr) { said = require('./project-was.cjs').configure(pr, b); if (said[0] !== 200) return json(said[1], said[0]); if (typeof b.name === 'string' && b.name.trim()) pr.name = b.name.trim().slice(0, 120); if (Array.isArray(b.sourceFolders)) pr.sourceFolders = b.sourceFolders.filter((x) => typeof x === 'string' && x.trim()).map((x) => x.trim()).slice(0, 10); if (b.model === null) delete pr.model; } return json(said[1]); }
+  if ((m = /^\/api\/projects\/([^/]+)\/config$/.exec(p))) {
+    const pr = m[1] === 'diary-extras' && state.diaryExtras ? state.diaryExtras : state.projects.find((x) => x.id === m[1]);
+    let said = [200, { ok: true }];
+    if (pr) {
+      const prevFiles = Array.isArray(pr.files) ? [...pr.files] : [];
+      said = require('./project-was.cjs').configure(pr, b);
+      if (said[0] !== 200) return json(said[1], said[0]);
+      if (typeof b.name === 'string' && b.name.trim()) pr.name = b.name.trim().slice(0, 120);
+      if (Array.isArray(b.sourceFolders)) pr.sourceFolders = b.sourceFolders.filter((x) => typeof x === 'string' && x.trim()).map((x) => x.trim()).slice(0, 10);
+      if (Array.isArray(b.files)) {
+        const fromFolders = prevFiles.filter((f) => f && f.source);
+        const own = b.files.flatMap((f) => {
+          if (!f || typeof f.name !== 'string' || f.source) return [];
+          const existing = prevFiles.find((p0) => p0 && !p0.source && p0.name === f.name);
+          if (typeof f.content === 'string') return [{ name: f.name.slice(0, 200), content: f.content.slice(0, 200000) }];
+          return existing ? [existing] : [];
+        });
+        pr.files = [...fromFolders, ...own];
+      }
+      if (b.model === null) delete pr.model;
+    }
+    return json(said[1]);
+  }
   // Project files (v2 Projects): upload runs as a job the page polls; a name already stored is refused as classic's server does; synthetic only.
   if ((m = /^\/api\/projects\/([^/]+)\/upload$/.exec(p)) && req.method === 'POST') {
     const pr = state.projects.find((x) => x.id === m[1]) || Object.values(state.contexts).find((x) => x.id === m[1]);
@@ -2469,18 +2491,102 @@ http.createServer(async (req, res) => {
   if (p === '/api/chat-vault-mirror/preferences') return json({ enabled: false, available: true });
   // G9/G10/G12 (see the state above). Every write refuses with 500 when QA_FAIL_CONNECT=1, so the failure sentences can be seen.
   const failWrite = process.env.QA_FAIL_CONNECT === '1' && req.method !== 'GET';
+  const ensureA83 = () => {
+    if (!state.a83) {
+      state.a83 = {
+        ncState: 'connected',
+        ncAccount: 'qa',
+        ncBaseUrl: 'https://cloud.qa.invalid/remote.php/dav',
+        ncBoxes: [{ id: 'nextcloud-files', label: 'Nextcloud files', toolCount: 3 }],
+        ncPolicyOverride: null,
+        ncPolicyFailStatus: 0,
+        folderFailStatus: 0,
+        tree: {
+          '': [
+            { name: 'QA', path: 'QA', isDir: true, size: null, ext: '' },
+            { name: 'Notes', path: 'Notes', isDir: true, size: null, ext: '' },
+            { name: 'Noevia', path: 'Noevia', isDir: true, size: null, ext: '' },
+            { name: 'readme.md', path: 'readme.md', isDir: false, size: 120, ext: '.md' },
+            { name: 'photo.png', path: 'photo.png', isDir: false, size: 84200, ext: '.png' },
+            { name: 'מחשבות_2026.md', path: 'מחשבות_2026.md', isDir: false, size: 310, ext: '.md' },
+            { name: 'notes <alpha> & "quotes" [2026].txt', path: 'notes <alpha> & "quotes" [2026].txt', isDir: false, size: 220, ext: '.txt' },
+            { name: 'synthetic_very_long_quarterly_report_archive_2026_12_27_draft_review_notes_extra_segment_final_copy.md', path: 'synthetic_very_long_quarterly_report_archive_2026_12_27_draft_review_notes_extra_segment_final_copy.md', isDir: false, size: 640, ext: '.md' },
+          ],
+          'QA': [{ name: 'Docs', path: 'QA/Docs', isDir: true, size: null, ext: '' }],
+          'Noevia': [
+            { name: 'Diary', path: 'Noevia/Diary', isDir: true, size: null, ext: '' },
+            { name: 'Journal 2027', path: 'Noevia/Journal 2027', isDir: true, size: null, ext: '' },
+            { name: 'list.txt', path: 'Noevia/list.txt', isDir: false, size: 40, ext: '.txt' },
+          ],
+          'Notes': [
+            { name: 'Work', path: 'Notes/Work', isDir: true, size: null, ext: '' },
+            { name: 'readme.md', path: 'Notes/readme.md', isDir: false, size: 150, ext: '.md' },
+            { name: 'big-log.txt', path: 'Notes/big-log.txt', isDir: false, size: 950000, ext: '.txt' },
+            { name: 'broken.txt', path: 'Notes/broken.txt', isDir: false, size: 80, ext: '.txt' },
+          ],
+        },
+        fileContents: {
+          'readme.md': { name: 'readme.md', content: '# Synthetic readme\nMade-up notes for QA.', truncated: false },
+          'מחשבות_2026.md': { name: 'מחשבות_2026.md', content: 'טקסט בדיקה בעברית לשנת 2026.', truncated: false },
+          'notes <alpha> & "quotes" [2026].txt': { name: 'notes <alpha> & "quotes" [2026].txt', content: 'Plain text with <tags> & "quotes".', truncated: false },
+          'synthetic_very_long_quarterly_report_archive_2026_12_27_draft_review_notes_extra_segment_final_copy.md': { name: 'synthetic_very_long_quarterly_report_archive_2026_12_27_draft_review_notes_extra_segment_final_copy.md', content: 'Long filename synthetic content.', truncated: false },
+          'Noevia/list.txt': { name: 'list.txt', content: 'Item 1\nItem 2', truncated: false },
+          'Notes/readme.md': { name: 'readme.md', content: 'Second readme from Notes folder.', truncated: false },
+          'Notes/big-log.txt': { name: 'big-log.txt', content: 'First 200000 units of a long synthetic log...', truncated: true },
+        },
+        failReadPaths: { 'Notes/broken.txt': { status: 404, error: 'WebDAV returned 404' } },
+      };
+    }
+    return state.a83;
+  };
+  if (p === '/api/qa-a83' && req.method === 'POST') {
+    const a83 = ensureA83();
+    if (b.storage) state.storage = { ...state.storage, ...b.storage };
+    if (typeof b.ncState === 'string') a83.ncState = b.ncState;
+    if ('ncAccount' in b) a83.ncAccount = b.ncAccount;
+    if ('ncBaseUrl' in b) a83.ncBaseUrl = b.ncBaseUrl;
+    if (Array.isArray(b.ncBoxes)) a83.ncBoxes = b.ncBoxes;
+    if (Array.isArray(b.ncTools)) state.ncTools = b.ncTools;
+    if ('ncPolicyOverride' in b) a83.ncPolicyOverride = b.ncPolicyOverride;
+    if (typeof b.ncPolicyFailStatus === 'number') a83.ncPolicyFailStatus = b.ncPolicyFailStatus;
+    if (typeof b.folderFailStatus === 'number') a83.folderFailStatus = b.folderFailStatus;
+    return json({ ok: true });
+  }
   if (p === '/api/connectors') {
+    const a83 = ensureA83();
     if (state.drive.state === 'pending' && Date.now() - state.drive.connectAt > 5000) state.drive = { ...state.drive, state: 'connected', email: 'qa.tester@gmail.com', userCode: undefined };
     // An administrator whose Drive is not the backup slot sees only flags (noevia-rs#879), whatever their own Drive's state.
     const slot = state.backupSlot && { unclaimed: state.backupSlot === 'unclaimed', unreadable: state.backupSlot === 'unreadable' };
     const drive = { ...state.drive, backup: USER.role !== 'admin' ? null : slot || (state.drive.state === 'connected' ? state.drive.backup : null) };
-    return json({ connectors: [drive, { id: 'nextcloud', state: 'connected', account: 'qa', baseUrl: 'https://cloud.qa.invalid/remote.php/dav', boxes: [{ id: 'nextcloud-files', label: 'Nextcloud files', toolCount: 3 }], tools: state.ncTools }] });
+    const nc = {
+      id: 'nextcloud',
+      name: 'Nextcloud',
+      configured: a83.ncState !== 'not-configured',
+      state: a83.ncState,
+      account: a83.ncState === 'connected' || (a83.ncState === 'error' && a83.ncBaseUrl) ? a83.ncAccount : null,
+      baseUrl: a83.ncState === 'connected' || (a83.ncState === 'error' && a83.ncBaseUrl) ? a83.ncBaseUrl : null,
+      message: '',
+      boxes: a83.ncState === 'not-configured' || (a83.ncState === 'error' && !a83.ncBaseUrl) ? [] : a83.ncBoxes,
+      tools: a83.ncState === 'not-configured' || (a83.ncState === 'error' && !a83.ncBaseUrl) ? [] : state.ncTools,
+    };
+    return json({ connectors: [drive, nc] });
   }
   if (p === '/api/connectors/gdrive/connect' && req.method === 'POST') { if (failWrite) return json({ error: 'boom' }, 500); state.drive = { ...state.drive, state: 'pending', connectAt: Date.now(), userCode: 'QA-GDRV-4821', verificationUrl: 'https://www.google.com/device' }; return json(state.drive); }
   if (p === '/api/connectors/gdrive/disconnect' && req.method === 'POST') { if (failWrite) return json({ error: 'boom' }, 500); state.drive = { ...state.drive, state: 'disconnected', email: null, userCode: undefined }; return json(state.drive); }
   if (p === '/api/connectors/gdrive/policy' && req.method === 'PUT') { if (failWrite) return json({ error: 'boom' }, 500); state.drive.tools = state.drive.tools.map((t) => (b.tools.includes(t.name) ? { ...t, mode: b.mode } : t)); return json(state.drive); }
   if (p === '/api/connectors/gdrive/backup-copy' && req.method === 'PUT') { if (USER.role !== 'admin') return json({ error: 'Administrator access is required.' }, 403); state.drive.backup = { ...state.drive.backup, copyEnabled: !!b.enabled }; return json(state.drive); }
-  if (p === '/api/connectors/nextcloud/policy' && req.method === 'PUT') { if (failWrite) return json({ error: 'boom' }, 500); state.ncTools = state.ncTools.map((t) => (b.tools.includes(t.name) ? { ...t, mode: b.mode } : t)); return json({ id: 'nextcloud', state: 'connected', account: 'qa', baseUrl: 'https://cloud.qa.invalid/remote.php/dav', boxes: [], tools: state.ncTools }); }
+  if (p === '/api/connectors/nextcloud/policy' && req.method === 'PUT') {
+    const a83 = ensureA83();
+    if (failWrite) return json({ error: 'boom' }, 500);
+    if (a83.ncPolicyFailStatus) return json({ error: 'raw server policy failure' }, a83.ncPolicyFailStatus);
+    const wanted = Array.isArray(b.tools) ? b.tools : [];
+    const mode = b.mode;
+    if (!['allow', 'ask', 'block'].includes(mode) || wanted.length === 0) return json({ error: 'invalid policy' }, 400);
+    if (mode === 'allow' && state.ncTools.some((t) => wanted.includes(t.name) && t.write)) return json({ error: 'Write tools cannot be allowed.' }, 400);
+    const appliedMode = a83.ncPolicyOverride || mode;
+    state.ncTools = state.ncTools.map((t) => (wanted.includes(t.name) ? { ...t, mode: appliedMode } : t));
+    return json({ id: 'nextcloud', name: 'Nextcloud', configured: true, state: a83.ncState, account: a83.ncAccount, baseUrl: a83.ncBaseUrl, message: '', boxes: a83.ncBoxes, tools: state.ncTools });
+  }
   if (p === '/api/integrations/storage' && req.method === 'PUT') {
     if (failWrite) return json({ error: 'boom' }, 500);
     // The server's rule: without a password the saved one is kept only for the same kind, address and username (S3: bucket and region too).
@@ -2499,16 +2605,45 @@ http.createServer(async (req, res) => {
     return json(state.storage);
   }
   if (p === '/api/integrations/storage/nextcloud/cancel' && req.method === 'POST') return json({ cancelled: true });
+  if (p === '/api/integrations/storage/folder' && req.method === 'POST') {
+    const a83 = ensureA83();
+    if (failWrite) return json({ error: 'the storage server could not be reached' }, 502);
+    if (a83.folderFailStatus) return json({ error: `could not create "${String(b.path || '')}" (${a83.folderFailStatus})` }, a83.folderFailStatus);
+    if (state.storage.kind === 'local') return json({ error: 'no browsable storage connected' }, 400);
+    if (state.storage.kind === 's3') return json({ error: 'S3 does not support folders' }, 400);
+    const raw = String(b.path || '').trim().replace(/^\/+|\/+$/g, '');
+    if (!raw || raw.includes('..') || raw === '.' || /\\|\x00/.test(raw)) return json({ error: 'invalid folder path' }, 400);
+    const segs = raw.split('/').filter(Boolean);
+    const name = segs[segs.length - 1];
+    const parent = segs.slice(0, -1).join('/');
+    const list = a83.tree[parent] || (a83.tree[parent] = []);
+    const exists = list.some((e) => e.isDir && e.name === name);
+    if (!exists) {
+      list.push({ name, path: raw, isDir: true, size: null, ext: '' });
+      if (!a83.tree[raw]) a83.tree[raw] = [];
+    }
+    return json({ path: raw, existed: exists });
+  }
+  if (p === '/api/integrations/storage/file' && req.method === 'POST') {
+    const a83 = ensureA83();
+    if (failWrite) return json({ error: 'Storage reads unavailable' }, 503);
+    if (state.storage.kind === 'local') return json({ error: 'no browsable storage connected' }, 400);
+    const rel = String(b.path || '').trim().replace(/^\/+|\/+$/g, '');
+    if (!rel || rel.includes('..')) return json({ error: 'invalid path' }, 400);
+    const fail = a83.failReadPaths[rel];
+    if (fail) return json({ error: fail.error }, fail.status);
+    const found = a83.fileContents[rel];
+    if (!found) {
+      if (/\.(png|jpg|pdf|zip)$/i.test(rel)) return json({ error: `"${rel}" is not a supported text file` }, 400);
+      return json({ error: 'WebDAV returned 404' }, 404);
+    }
+    return json(found);
+  }
   if ((m = /^\/api\/integrations\/storage\/files(?:\/(.*))?$/.exec(p)) && req.method === 'GET') {
+    const a83 = ensureA83();
     if (failWrite) return json({ error: 'Storage is not connected.' }, 503);
     const sub = m[1] ? decodeURIComponent(m[1]).replace(/^\/+|\/+$/g, '') : '';
-    const tree = {
-      '': [{ name: 'QA', path: 'QA', isDir: true, size: null, ext: '' }, { name: 'Notes', path: 'Notes', isDir: true, size: null, ext: '' }, { name: 'Noevia', path: 'Noevia', isDir: true, size: null, ext: '' }, { name: 'readme.md', path: 'readme.md', isDir: false, size: 120, ext: '.md' }],
-      'QA': [{ name: 'Docs', path: 'QA/Docs', isDir: true, size: null, ext: '' }],
-      'Noevia': [{ name: 'Diary', path: 'Noevia/Diary', isDir: true, size: null, ext: '' }, { name: 'Journal 2027', path: 'Noevia/Journal 2027', isDir: true, size: null, ext: '' }, { name: 'list.txt', path: 'Noevia/list.txt', isDir: false, size: 40, ext: '.txt' }],
-      'Notes': [{ name: 'Work', path: 'Notes/Work', isDir: true, size: null, ext: '' }],
-    };
-    return json({ entries: tree[sub] || [] });
+    return json({ entries: a83.tree[sub] || [] });
   }
   if (p === '/api/integrations/storage') return json(state.storage);
   // UI PR4 harness registry and Always / Ask / Never profile (QA_HARNESSES=1; plan 2026-12-03-9slot-autorouter §3.1 and §3.3).

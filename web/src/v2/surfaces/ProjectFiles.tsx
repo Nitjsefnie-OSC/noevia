@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type DragEvent, type RefObject } from 'react';
-import { ArrowLeft, Download, FileText, Folder, FolderPlus, FolderUp, Image as ImageIcon, RefreshCw, Upload, X } from 'lucide-react';
+import { ArrowLeft, Download, FileText, Folder, FolderPlus, FolderUp, HardDrive, Image as ImageIcon, RefreshCw, Upload, X } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { plainError } from '../lib/errors';
 import { uploadLimitsNote, deleteCopy, fileRows, folderLimitsNote, skipText, type FileRow } from '../lib/projects-model';
@@ -12,16 +12,19 @@ import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from '../components/ui/alert-dialog';
 import { useWorkspace } from '../data/workspace';
-import { deleteProjectFile, deleteProjectImage, listStorageFiles, saveProjectConfig, syncProjectSources, type StorageBrowseEntry } from '../../shared/api';
+import { deleteProjectFile, deleteProjectImage, fetchStorage, listStorageFiles, saveProjectConfig, syncProjectSources, type StorageBrowseEntry, type StorageConnection } from '../../shared/api';
 import { filesAfterRemoval } from '../../shared/project-files';
 import { dragHasFiles, fromDrop, fromInput } from '../../shared/folder-import';
 import type { Project } from '../../shared/types';
 import '../i18n/common';
+import '../i18n/account';
 import { useHashParts } from '../shell/routes';
 import '../i18n/projects';
 import { useT } from '../i18n';
 
 import { FilePreview, canPreview } from '../components/FilePreview';
+import { NewFolderControl } from '../components/NewFolderControl';
+import { StorageFilePicker } from '../components/StorageFilePicker';
 
 export { UploadList } from '../components/UploadList';
 import { UploadList } from '../components/UploadList';
@@ -34,7 +37,7 @@ function FileLine({ row, onAsk, onView, busy, skill }: { row: FileRow; onAsk: (r
     <>
       {prefix && <span className="sr-only">{prefix} </span>}
       {/* Whole, over more lines if need be: two files can differ in the last letters only ("notes (2).txt"). */}
-      <span className="wrap-anywhere" title={row.name} data-file-name="">{row.name}</span>
+      <bdi className="wrap-anywhere" title={row.name} data-file-name="">{row.name}</bdi>
       <span className="truncate text-xs text-fg-subtle">{skill && !row.unreadable ? t('projects.files.skillFile') : row.status}</span>
     </>
   );
@@ -65,6 +68,7 @@ export function FilesCard({ project, api = realUploadApi, skillFiles = [] }: { p
   const [asking, setAsking] = useState<FileRow | null>(null);
   const [removing, setRemoving] = useState(false);
   const [viewing, setViewing] = useState<FileRow | null>(null);
+  const [pickingStorage, setPickingStorage] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const { rows, readable, unreadable } = fileRows(project);
   const normal = rows.filter((r) => !r.unreadable);
@@ -118,8 +122,9 @@ export function FilesCard({ project, api = realUploadApi, skillFiles = [] }: { p
         <CardTitle>{t('projects.files.title')}</CardTitle>
         <span className="flex flex-wrap items-center gap-2">
           {readable > 0 && <Badge variant="outline">{readable}</Badge>}
-          <Button size="sm" variant="secondary" disabled={uploads.busy} onClick={() => input.current?.click()}><Upload /> {uploads.busy ? t('projects.files.addingBtn') : t('projects.files.add')}</Button>
-          <Button size="sm" variant="secondary" disabled={uploads.busy} onClick={() => folderInput.current?.click()}><FolderUp /> {t('projects.files.addFolder')}</Button>
+          <Button size="sm" variant="secondary" className="phone:min-h-touch" disabled={uploads.busy} onClick={() => input.current?.click()}><Upload /> {uploads.busy ? t('projects.files.addingBtn') : t('projects.files.add')}</Button>
+          <Button size="sm" variant="secondary" className="phone:min-h-touch" disabled={uploads.busy} onClick={() => folderInput.current?.click()}><FolderUp /> {t('projects.files.addFolder')}</Button>
+          <Button size="sm" variant="secondary" className="phone:min-h-touch" data-storage-file-pick="" disabled={uploads.busy} onClick={() => setPickingStorage(true)}><HardDrive /> {t('projects.storageCopy.openBtn')}</Button>
         </span>
       </CardHeader>
       <input ref={input} type="file" multiple hidden aria-label={t('projects.files.chooseFiles')} onChange={(e) => { const chosen = Array.from(e.target.files || []); e.target.value = ''; void uploads.addFiles(chosen); }} />
@@ -158,6 +163,7 @@ export function FilesCard({ project, api = realUploadApi, skillFiles = [] }: { p
         </div>
       )}
       <LinkedFoldersSection project={project} onChanged={refresh} />
+      <StorageFilePicker open={pickingStorage} project={project} onOpenChange={setPickingStorage} onCopied={refresh} />
       <FilePreview projectId={project.id} row={viewing ?? (linked && canPreview(linked) ? linked : null)} onClose={() => { setViewing(null); if (asked !== null) plainAddress(); }} />
       <AlertDialog open={!!asking} onOpenChange={(o) => { if (!o && !removing) setAsking(null); }}>
         <AlertDialogContent>
@@ -187,10 +193,13 @@ function LinkedFoldersSection({ project, onChanged }: { project: Project; onChan
   const [entries, setEntries] = useState<StorageBrowseEntry[]>([]);
   const [loadingBrowse, setLoadingBrowse] = useState(false);
   const [browseErr, setBrowseErr] = useState<string | null>(null);
+  const [storageKind, setStorageKind] = useState<StorageConnection['kind'] | null>(null);
+  const [folderNote, setFolderNote] = useState('');
 
-  const loadFolder = async (nextPath: string) => {
+  const loadFolder = async (nextPath: string, keepNote = false) => {
     setLoadingBrowse(true);
     setBrowseErr(null);
+    if (!keepNote) setFolderNote('');
     setBrowsePath(nextPath);
     try {
       const res = await listStorageFiles(nextPath);
@@ -205,6 +214,8 @@ function LinkedFoldersSection({ project, onChanged }: { project: Project; onChan
 
   const openPicker = () => {
     setPickerOpen(true);
+    setFolderNote('');
+    void fetchStorage().then((c) => setStorageKind(c.kind)).catch(() => setStorageKind(null));
     void loadFolder('');
   };
 
@@ -300,22 +311,22 @@ function LinkedFoldersSection({ project, onChanged }: { project: Project; onChan
         <p className="text-xs text-fg-subtle">{t('projects.files.linkedEmpty')}</p>
       )}
       <Dialog open={pickerOpen} onOpenChange={(o) => { if (!busy) setPickerOpen(o); }}>
-        <DialogContent className="max-w-md">
+        <DialogContent className="max-w-md" onEscapeKeyDown={(e) => { if ((e.target as HTMLElement | null)?.closest('[data-new-folder-form]')) e.preventDefault(); }}>
           <DialogHeader>
             <DialogTitle>{t('projects.files.linkedPickerTitle')}</DialogTitle>
           </DialogHeader>
-          <div className="flex flex-col gap-3">
-            <div className="flex items-center justify-between gap-2 text-xs text-fg-subtle">
-              <span className="truncate">{browsePath || '/'}</span>
-              <div className="flex items-center gap-1.5">
+          <div className="flex min-w-0 flex-col gap-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-fg-subtle">
+              <bdi className="min-w-0 flex-1 wrap-anywhere">{browsePath || '/'}</bdi>
+              <div className="flex flex-wrap items-center gap-1.5">
                 {browsePath && (
-                  <Button variant="ghost" size="sm" onClick={() => void loadFolder(parentPath)} disabled={loadingBrowse}>
+                  <Button variant="ghost" size="sm" className="phone:min-h-touch" onClick={() => void loadFolder(parentPath)} disabled={loadingBrowse}>
                     <ArrowLeft className="size-3.5" strokeWidth={1.75} />
                     {t('projects.files.linkedUp')}
                   </Button>
                 )}
                 {browsePath && !folders.includes(browsePath) && (
-                  <Button size="sm" data-browse-link={browsePath} disabled={busy} onClick={() => void linkFolder(browsePath)}>
+                  <Button size="sm" className="phone:min-h-touch" data-browse-link={browsePath} disabled={busy} onClick={() => void linkFolder(browsePath)}>
                     {t('projects.files.linkedUseThis')}
                   </Button>
                 )}
@@ -331,18 +342,31 @@ function LinkedFoldersSection({ project, onChanged }: { project: Project; onChan
                 {entries.map((entry) => {
                   const already = folders.includes(entry.path);
                   return (
-                    <li key={entry.path} className="flex items-center justify-between gap-2 rounded-md px-2 py-1 hover:bg-hover">
-                      <button type="button" onClick={() => void loadFolder(entry.path)} className="flex min-w-0 flex-1 items-center gap-2 text-left text-sm">
+                    <li key={entry.path} className="flex min-w-0 items-center justify-between gap-2 rounded-md px-2 py-1 hover:bg-hover">
+                      <button type="button" onClick={() => void loadFolder(entry.path)} className="flex min-h-touch min-w-0 flex-1 items-center gap-2 text-left text-sm">
                         <Folder className="size-4 shrink-0 text-fg-subtle" strokeWidth={1.75} />
-                        <span className="truncate">{entry.name}</span>
+                        <bdi className="min-w-0 flex-1 wrap-anywhere">{entry.name}</bdi>
                       </button>
-                      <Button variant="ghost" size="sm" data-browse-link={entry.path} disabled={busy || already} onClick={() => void linkFolder(entry.path)}>
+                      <Button variant="ghost" size="sm" className="shrink-0 phone:min-h-touch" data-browse-link={entry.path} disabled={busy || already} onClick={() => void linkFolder(entry.path)}>
                         {already ? t('projects.files.linkedAlready') : t('projects.files.linkedSelect')}
                       </Button>
                     </li>
                   );
                 })}
               </ul>
+            )}
+            {!loadingBrowse && !browseErr && storageKind !== 's3' && (
+              <div className="flex flex-col gap-2 border-t border-border pt-2">
+                <NewFolderControl
+                  parentPath={browsePath}
+                  disabled={busy}
+                  onCreated={async ({ name, existed }) => {
+                    setFolderNote(t(existed ? 'account.storage.newFolderExisted' : 'account.storage.newFolderCreated', { name }));
+                    await loadFolder(browsePath, true);
+                  }}
+                />
+                {folderNote && <p role="status" data-new-folder-status="" className="text-xs text-fg-muted wrap-anywhere"><bdi>{folderNote}</bdi></p>}
+              </div>
             )}
           </div>
         </DialogContent>
