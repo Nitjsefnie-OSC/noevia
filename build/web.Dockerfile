@@ -40,8 +40,8 @@ WORKDIR /src
 RUN --mount=type=cache,id=noevia-front-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,id=noevia-front-target,target=/src/target \
     set -e; mkdir -p /out; \
-    find /src/Cargo.toml /src/Cargo.lock /src/bins/noevia-server /src/crates /src/contracts -type f -exec touch {} +; \
     if [ -f bins/noevia-server/Cargo.toml ]; then \
+      find /src/Cargo.toml /src/Cargo.lock /src/bins /src/crates /src/contracts -type f -exec touch {} +; \
       features=rust-reasoning-settings,rust-routing-mode; \
       if grep -qx 'rust-project-chats = \[\]' bins/noevia-server/Cargo.toml; then features="$features,rust-project-chats"; fi; \
       if grep -qx 'rust-free-chats = \[\]' bins/noevia-server/Cargo.toml; then features="$features,rust-free-chats"; fi; \

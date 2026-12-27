@@ -95,12 +95,14 @@ for (const text of [
   'FEATURES', 'cap', deriveFeatures(text,cargo)), 'invalid(production-features-underivable)');
 }
 check('literal CARGO_BUILD_JOBS prefix accepted', df({build:'CARGO_BUILD_JOBS=4 '+BUILD}), {yes:['rust-reasoning-settings','default-only']});
-check('actual narrowed touch and CARGO_BUILD_JOBS accepted', actual.replace('mkdir -p /out;', 'mkdir -p /out; find /src/Cargo.toml /src/Cargo.lock /src/bins/noevia-server /src/crates /src/contracts -type f -exec touch {} +;').replace('cargo build --release', 'CARGO_BUILD_JOBS=4 cargo build --release'), {yes:['rust-reasoning-settings']}, minimal);
+check('actual narrowed touch inside if-branch and CARGO_BUILD_JOBS accepted', actual.replace('if [ -f bins/noevia-server/Cargo.toml ]; then', 'if [ -f bins/noevia-server/Cargo.toml ]; then find /src/Cargo.toml /src/Cargo.lock /src/bins /src/crates /src/contracts -type f -exec touch {} +;').replace('cargo build --release', 'CARGO_BUILD_JOBS=4 cargo build --release'), {yes:['rust-reasoning-settings']}, minimal);
 for (const bad of [
   'CARGO_BUILD_JOBS=0 '+BUILD,
   'CARGO_BUILD_JOBS=$J '+BUILD,
   'CARGO_BUILD_JOBS=2; '+BUILD,
   'RUSTC=evil '+BUILD,
 ]) check('unsafe env prefix refused '+bad, df({build:bad}), null);
+check('unsafe env prefix refused in actual conditional form', actual.replace('cargo build --release', 'RUSTC=evil CARGO_BUILD_JOBS=4 cargo build --release'), null, minimal);
+check('zero CARGO_BUILD_JOBS refused in actual conditional form', actual.replace('cargo build --release', 'CARGO_BUILD_JOBS=0 cargo build --release'), null, minimal);
 check('arbitrary find command refused', actual.replace('mkdir -p /out;', 'mkdir -p /out; find /src -type f -exec rm {} +;'), null, minimal);
 console.log(`Shipped binary feature proof: ${count+2} passed`);
