@@ -292,11 +292,154 @@ pub enum Stage1 {
     Ask,
 }
 
+fn fresh_web() -> Option<&'static Regex> {
+    static R: OnceLock<Option<Regex>> = OnceLock::new();
+    R.get_or_init(|| {
+        Regex::new(
+            r"(?i)(?:\b(?:live|real[- ]time)\s+(?:scores?|prices?|rates?|standings?|updates?|traffic)\b|\b(?:current|today'?s|tonight'?s)\s+(?:temperature|humidity|wind|uv\s+index|air\s+quality|aqi|traffic|standings?|rankings?|mortgage\s+rates?|interest\s+rates?|inflation\s+rate)\b|\bwhat(?:'s|\s+is)\s+the\s+(?:temperature|aqi|air\s+quality|humidity|uv\s+index)\b|\b(?:as\s+of\s+(?:today|now|this\s+(?:week|month|year))|up[- ]to[- ]date\s+(?:info|information|data|facts|stats|numbers|figures|prices?|rates?|news|status|version|docs?|documentation))\b|\bwho\s+is\s+(?:the\s+)?(?:president|prime\s+minister|chancellor|mayor|governor|ceo|cto|cfo)\s+of\b|\b(?:is\s+it\s+(?:raining|snowing|sunny|cloudy|windy|freezing)|will\s+it\s+(?:rain|snow|storm|freeze)|going\s+to\s+(?:rain|snow|storm))\b|\bofficial\s+(?:website|site|docs|documentation|changelog|release\s+notes|pricing|status\s+page)\s+(?:for|of)\b|^\s*(?:(?:what(?:'s|\s+is|\s+are)\s+(?:the\s+)?|check\s+(?:the\s+)?|get\s+(?:the\s+)?|show\s+(?:me\s+)?(?:the\s+)?))?(?:share|crypto|bitcoin|btc|eth|ethereum|gas|fuel|gold|silver|oil)\s+prices?(?:\s+(?:today|now|currently|in\s+[\w\s'-]{1,40}))?\s*\??\s*$)",
+        )
+        .ok()
+    })
+    .as_ref()
+}
+
+fn chatter_phrase() -> Option<&'static Regex> {
+    static R: OnceLock<Option<Regex>> = OnceLock::new();
+    R.get_or_init(|| {
+        Regex::new(
+            r"(?i)^\s*(?:(?:hi|hey|hello|howdy|greetings|yo)(?:\s+(?:there|again|everyone|all|friend|novie|assistant|bot|team|buddy))?|good\s+(?:morning|afternoon|evening|night)(?:\s+(?:everyone|all|friend|team|there|novie|to\s+you))?|(?:thank\s+you|thanks)(?:\s+(?:so\s+much|very\s+much|a\s+lot|a\s+ton|again|for\s+(?:that|this|the\s+help|helping|your\s+help|everything)))?|you'?re\s+welcome|no\s+problem(?:\s+at\s+all)?|no\s+worries|my\s+pleasure|don'?t\s+mention\s+it|all\s+good|sounds\s+good(?:\s+to\s+me)?|makes\s+sense|got\s+it(?:\s+thanks)?|fair\s+enough|that\s+(?:works|helps)(?:\s+a\s+lot)?|never\s+mind|forget\s+(?:it|that)|bye|goodbye|good\s+bye|see\s+you(?:\s+(?:later|soon|tomorrow))?|take\s+care|have\s+a\s+(?:good|great|nice|wonderful)\s+(?:day|evening|night|weekend|one)|how\s+are\s+you(?:\s+(?:doing|today))?|what'?s\s+up)[\s!.,~?]*$",
+        )
+        .ok()
+    })
+    .as_ref()
+}
+
+fn is_chatter_phrase(t: &str) -> bool {
+    if t.len() > 120 {
+        return false;
+    }
+    if t.contains('?') {
+        // Only explicit small-talk questions ("how are you?", "what's up?") may carry a `?`.
+        static Q: OnceLock<Option<Regex>> = OnceLock::new();
+        return Q
+            .get_or_init(|| {
+                Regex::new(
+                    r"(?i)^\s*(?:(?:(?:hi|hey|hello|howdy)(?:\s+(?:there|again|everyone|all|friend|novie|assistant|bot|team|buddy))?|good\s+(?:morning|afternoon|evening)(?:\s+(?:everyone|all|friend|team|there|novie))?)[,!\s]+)?(?:how\s+are\s+you(?:\s+(?:doing|today))?|what'?s\s+up)[\s!.,~?]*$",
+                )
+                .ok()
+            })
+            .as_ref()
+            .is_some_and(|r| r.is_match(t));
+    }
+    chatter_phrase().is_some_and(|r| r.is_match(t))
+}
+
+fn is_math_expr(t: &str) -> bool {
+    if t.len() > 120 {
+        return false;
+    }
+    static LEAD: OnceLock<Option<Regex>> = OnceLock::new();
+    let stripped = LEAD
+        .get_or_init(|| {
+            Regex::new(r"(?i)^\s*(?:what(?:'s|\s+is|\s+are)|calculate|compute|evaluate|solve)\s+")
+                .ok()
+        })
+        .as_ref()
+        .map_or(t, |r| r.replace(t, "").into_owned());
+    let expr = stripped.trim_end_matches(|c: char| c.is_whitespace() || matches!(c, '?' | '='));
+    let expr = expr.trim();
+    if expr.is_empty() {
+        return false;
+    }
+    // "15% of 240"
+    static PCT_OF: OnceLock<Option<Regex>> = OnceLock::new();
+    if PCT_OF
+        .get_or_init(|| Regex::new(r"(?i)^\d+(?:\.\d+)?\s*%\s+of\s+\d+(?:\.\d+)?$").ok())
+        .as_ref()
+        .is_some_and(|r| r.is_match(expr))
+    {
+        return true;
+    }
+    // Pure arithmetic expression: balanced parens, valid binary operand/operator alternation, and
+    // at least one non-ambiguous operator (tight `-` is excluded so dates/phone numbers stay Ask).
+    let chars: Vec<char> = expr.chars().collect();
+    let mut i = 0;
+    let mut depth: i32 = 0;
+    let mut expect_operand = true;
+    let mut numbers = 0usize;
+    let mut binary_ops = 0usize;
+    while let Some(&ch) = chars.get(i) {
+        if ch.is_whitespace() {
+            i += 1;
+            continue;
+        }
+        if expect_operand {
+            if ch == '(' {
+                depth += 1;
+                i += 1;
+                continue;
+            }
+            if ch.is_ascii_digit() {
+                let mut seen_dot = false;
+                while let Some(&d) = chars.get(i) {
+                    if !d.is_ascii_digit() && d != '.' {
+                        break;
+                    }
+                    if d == '.' {
+                        if seen_dot {
+                            return false;
+                        }
+                        seen_dot = true;
+                    }
+                    i += 1;
+                }
+                if chars.get(i.saturating_sub(1)) == Some(&'.') {
+                    return false;
+                }
+                numbers += 1;
+                expect_operand = false;
+                continue;
+            }
+            return false;
+        }
+        if ch == ')' {
+            depth -= 1;
+            if depth < 0 {
+                return false;
+            }
+            i += 1;
+            continue;
+        }
+        if matches!(ch, '+' | '*' | '/' | '^' | '×' | '÷' | '%') {
+            binary_ops += 1;
+            expect_operand = true;
+            i += 1;
+            continue;
+        }
+        if ch == '-' {
+            let prev_space = i
+                .checked_sub(1)
+                .and_then(|j| chars.get(j))
+                .is_some_and(|c| c.is_whitespace());
+            let next_space = chars.get(i + 1).is_some_and(|c| c.is_whitespace());
+            if prev_space && next_space {
+                binary_ops += 1;
+                expect_operand = true;
+                i += 1;
+                continue;
+            }
+            return false;
+        }
+        return false;
+    }
+    depth == 0 && !expect_operand && numbers >= 2 && binary_ops >= 1
+}
+
 fn text_task() -> Option<&'static Regex> {
     static R: OnceLock<Option<Regex>> = OnceLock::new();
     R.get_or_init(|| {
         Regex::new(
-            r"(?i)^\s*(?:please\s+|can\s+you\s+|could\s+you\s+)?(?:summari[sz]e|translate|rewrite|rephrase|paraphrase|proofread|shorten|reformat|tl;?dr|(?:fix|correct)\s+(?:the\s+)?(?:grammar|typos?|spelling)|explain\s+this\s+(?:code|function|snippet))\b",
+            r"(?i)^\s*(?:please\s+|can\s+you\s+|could\s+you\s+|would\s+you\s+|help\s+me\s+)?(?:summari[sz]e|translate|rewrite|rephrase|paraphrase|proofread|shorten|reformat|tl;?dr|copy-?edit|bulleti[sz]e|itemi[sz]e|wordsmith|(?:condense|polish|clean\s+up|edit|simplify|clarify|tighten(?:\s+up)?)\s+(?:this|the\s+(?:text|draft|message|email|paragraph|sentence|note|above|below))|(?:fix|correct)\s+(?:the\s+)?(?:grammar|typos?|spelling)|(?:make|turn|convert)\s+this(?:\s+(?:message|email|draft|text|note|paragraph|sentence|list|outline|table|json|csv|yaml|markdown|code))?\s+(?:shorter|longer|more\s+(?:formal|casual|concise|polite|friendly|professional|clear)|into\s+(?:bullet\s*points?|a\s+list|a\s+table|a\s+summary|json|csv|yaml|markdown|plain\s+(?:text|english)|an?\s+email))|format\s+this\s+(?:as\s+)?(?:json|csv|yaml|xml|toml|sql|markdown|html|a\s+(?:table|list|bullet\s+list|code\s+block))|(?:explain|review|refactor|debug|comment|document|format|lint)\s+this\s+(?:code|function|snippet|script|diff|patch|error|stack\s*trace|regex|sql|query|json|yaml|config|dockerfile)|extract\s+(?:the\s+)?(?:key\s+points?|action\s+items?|main\s+points?|summary|takeaways?|dates?|names?|emails?|numbers?|fields?)\s+from\s+(?:this|the\s+(?:text|above|below|message|email|paragraph|transcript|draft)))\b",
         )
         .ok()
     })
@@ -306,9 +449,13 @@ fn text_task() -> Option<&'static Regex> {
 /// The rules: a plain web need, a plain none, or [`Stage1::Ask`].
 ///
 /// 1. A message about the person's own data is `No("personal")`, unless it asks for the web in as many words.
-/// 2. The tools-mode web wording (news, weather, prices, "latest", a URL, "search the web", ...) is `Yes`.
-/// 3. An empty or one-or-two-word message without a question mark, a request to summarise, translate or
-///    rewrite the text it carries, and a message holding a code block are `No`.
+/// 2. The tools-mode web wording (news, weather, prices, "latest", a URL, "search the web", ...) is `Yes("wording")`.
+/// 3. Unambiguous live/current-fact phrases (live scores, current temperature/AQI, "who is the president of",
+///    rain/snow forecast questions, official docs/release notes, commodity/crypto prices) are `Yes("fresh-web")`.
+/// 4. An empty message, a one-or-two-word message without `?`, or a closed-set greeting/thanks/pleasantry is `No`.
+/// 5. Pure arithmetic expressions (`15 * 24`, `15% of 240`, excluding tight hyphens like dates/phone numbers) are `No("math")`.
+/// 6. A request to transform, edit, format, extract from, or explain supplied text/code is `No("text-task")`.
+/// 7. A message holding a fenced code block is `No("code")`.
 pub fn stage1(message: &str) -> Stage1 {
     let boxes = tools_mode::automatic_boxes_for(message);
     if boxes.iter().any(|id| chat_egress::is_personal_box(id)) {
@@ -322,11 +469,20 @@ pub fn stage1(message: &str) -> Stage1 {
         return Stage1::Yes("wording");
     }
     let t = message.trim();
+    if fresh_web().is_some_and(|r| r.is_match(t)) {
+        return Stage1::Yes("fresh-web");
+    }
     if t.is_empty() {
         return Stage1::No("empty");
     }
     if t.split_whitespace().count() <= 2 && !t.contains('?') {
         return Stage1::No("chatter");
+    }
+    if is_chatter_phrase(t) {
+        return Stage1::No("chatter");
+    }
+    if is_math_expr(t) {
+        return Stage1::No("math");
     }
     if text_task().is_some_and(|r| r.is_match(t)) {
         return Stage1::No("text-task");
@@ -583,5 +739,143 @@ mod tests {
         // The answer is not read when a rule decided.
         assert!(resolve("what's the weather in Oslo", None).web);
         assert!(!resolve("summarise this paragraph", Some((WEB, 0.99))).web);
+    }
+
+    #[test]
+    fn expanded_fresh_web_rules_match_without_overclassifying() {
+        for m in [
+            "what's the live score of the match",
+            "real-time traffic on I-95",
+            "current temperature in Chicago",
+            "what is the aqi right now",
+            "who is the president of France?",
+            "will it rain tomorrow?",
+            "is it snowing in Denver?",
+            "official release notes for Python 3.13",
+            "official docs for serde",
+            "bitcoin price",
+            "what is the gold price today?",
+            "gas prices in Austin",
+            "up-to-date info on the visa rules",
+        ] {
+            assert_eq!(stage1(m), Stage1::Yes("fresh-web"), "{m:?}");
+        }
+
+        // Ambiguous, historical, or explanatory queries stay with the decision service.
+        for m in [
+            "who was the president of France in 1995?",
+            "explain how bitcoin prices work",
+            "how did the Lakers do last night?",
+            "which airlines fly direct from Boston to Reykjavik right now?",
+            "is there a strike on the London Underground tomorrow?",
+            "when does it usually rain in Seattle?",
+        ] {
+            assert_eq!(stage1(m), Stage1::Ask, "{m:?}");
+        }
+
+        // Personal data always wins over fresh-web wording.
+        assert_eq!(
+            stage1("what is the live score in my notes"),
+            Stage1::No("personal")
+        );
+    }
+
+    #[test]
+    fn expanded_chatter_rules_match_without_swallowing_real_questions() {
+        for m in [
+            "good morning everyone!",
+            "thank you so much for your help",
+            "have a wonderful weekend!",
+            "sounds good to me",
+            "no problem at all",
+            "hi how are you?",
+            "hey there, how are you doing?",
+            "what's up?",
+            "see you tomorrow",
+        ] {
+            assert_eq!(stage1(m), Stage1::No("chatter"), "{m:?}");
+        }
+
+        for m in [
+            "good morning, who won the match last night?",
+            "thanks, can you explain how TLS works?",
+            "hey there, why is the sky blue?",
+            "and tomorrow?",
+        ] {
+            assert_eq!(stage1(m), Stage1::Ask, "{m:?}");
+        }
+    }
+
+    #[test]
+    fn math_rules_match_pure_arithmetic_and_reject_dates_phones_and_prose() {
+        for m in [
+            "what is 15 * 24?",
+            "calculate (120 + 45) / 3",
+            "15% of 240",
+            "what's 18.5% of 1000?",
+            "100 - 37 = ?",
+            "2^10?",
+            "3 × 9?",
+            "100 ÷ 4?",
+            "what is 2 + 2",
+        ] {
+            assert_eq!(stage1(m), Stage1::No("math"), "{m:?}");
+        }
+
+        // Dates, phone numbers, bare numbers, incomplete expressions, and prose stay Ask.
+        for m in [
+            "2026-12-27?",
+            "555-123-4567?",
+            "1984?",
+            "100%?",
+            "1 + ?",
+            "+ 5?",
+            "1.2.3 + 4?",
+            "(1 + 2?",
+            "1 + 2)?",
+            "what is 10 + 5 in Roman numerals?",
+            "Convert 72 degrees Fahrenheit to Celsius",
+        ] {
+            assert_eq!(stage1(m), Stage1::Ask, "{m:?}");
+        }
+    }
+
+    #[test]
+    fn expanded_text_task_rules_match_local_edits_and_spare_homonyms() {
+        for m in [
+            "please copy-edit this draft",
+            "help me bulletize this list of ideas",
+            "polish this email so it sounds calmer",
+            "clean up this paragraph",
+            "condense the text above",
+            "turn this message into bullet points",
+            "convert this into json",
+            "format this as yaml",
+            "refactor this function to avoid nesting",
+            "debug this stack trace",
+            "extract the action items from the transcript below",
+            "would you simplify this paragraph?",
+        ] {
+            assert_eq!(stage1(m), Stage1::No("text-task"), "{m:?}");
+        }
+
+        // Homonyms and general-knowledge questions must not be classified as text tasks.
+        for m in [
+            "Polish history in the 20th century",
+            "explain how binary search works",
+            "review this restaurant in Lisbon",
+            "extract the ore from bauxite",
+            "summarize the latest news on Rust",
+        ] {
+            assert_ne!(stage1(m), Stage1::No("text-task"), "{m:?}");
+        }
+        assert_eq!(
+            stage1("Polish history in the 20th century"),
+            Stage1::Ask
+        );
+        assert_eq!(
+            stage1("summarize the latest news on Rust"),
+            Stage1::Yes("wording")
+        );
     }
 }
