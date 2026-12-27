@@ -128,17 +128,21 @@ COPY --from=front /out/ /tmp/qualified-front/
 # WEB_QUALIFY_TESTS=0 (CI only, deploy/tools/build-web-release.sh) leaves the two test runs below to the sharded CI jobs that run
 # the same files in this same node image (deploy/tools/web-qualification.sh); every other build runs them here.
 ARG WEB_QUALIFY_TESTS=1
-RUN set -e; set -a; . ./release-refs; set +a; export STAMP_VERSION="$NOEVIA_SHA" DAV_PARSE_WASM_REQUIRED=1; \
+ARG WEB_CLIENT_TEST_CONCURRENCY=4
+RUN set -e; set -a; . ./release-refs; set +a; export STAMP_VERSION="$NOEVIA_SHA" DAV_PARSE_WASM_REQUIRED=1 WEB_CLIENT_TEST_CONCURRENCY; \
     if [ "$WEB_QUALIFY_TESTS" != 0 ]; then \
       node -e 'const fs=require("fs"),path=require("path"),{spawnSync}=require("child_process"),{pathToFileURL}=require("url");\
+const ccRaw=process.env.WEB_CLIENT_TEST_CONCURRENCY||"4";\
+if(!/^[1-9][0-9]*$/.test(ccRaw)){console.error("invalid WEB_CLIENT_TEST_CONCURRENCY="+ccRaw);process.exit(1);}\
+const clientConcurrency=Number(ccRaw);\
 const rep="/tmp/noevia-count-reporter.mjs",sum="/tmp/noevia-test-summary.json";\
-fs.writeFileSync(rep,"export default async function*(src){const files=new Set();let c={tests:0,passed:0,failed:0,skipped:0,cancelled:0,todo:0};\
+fs.writeFileSync(rep,"export default async function*(src){const files=new Set();let c=null;\
 for await(const e of src){const f=e.data&&e.data.file;if(f&&(e.type===\"test:summary\"||(e.type===\"test:pass\"&&e.data.name===f)))files.add(f);\
 if(e.type===\"test:summary\"&&!f&&e.data&&e.data.counts)c=e.data.counts;}\
 yield JSON.stringify({files:[...files].sort(),counts:c})+\"\\n\";}\n");\
-const listDir=(d)=>fs.readdirSync(d).filter((f)=>f.endsWith(".test.cjs")).sort().map((f)=>path.resolve(d,f));\
+const listDir=(d)=>fs.readdirSync(d,{withFileTypes:true}).filter((e)=>e.isFile()&&!e.name.startsWith(".")&&e.name.endsWith(".test.cjs")).map((e)=>path.resolve(d,e.name)).sort();\
 const groups=[\
-{name:"client",files:listDir("tests/client"),concurrency:4,timeout:120000},\
+{name:"client",files:listDir("tests/client"),concurrency:clientConcurrency,timeout:120000},\
 {name:"server",files:listDir("tests/server"),concurrency:1,timeout:120000},\
 {name:"qualification",files:[path.resolve("tests/server/code-actions-performance.qualification.cjs")],concurrency:1,timeout:null}\
 ];\
@@ -162,7 +166,8 @@ const missing=[...exp].filter((f)=>!ran.has(f));\
 const extra=[...ran].filter((f)=>!exp.has(f));\
 if(missing.length||extra.length){console.error("TEST_GROUP "+g.name+" file count mismatch expected="+exp.size+" ran="+ran.size+" missing="+missing.join(",")+" extra="+extra.join(","));process.exit(1);}\
 const c=data.counts;\
-if(c.failed!==0||c.cancelled!==0){console.error("TEST_GROUP "+g.name+" nonzero fail="+c.failed+" cancelled="+c.cancelled);process.exit(1);}\
+if(!c||typeof c.tests!=="number"||c.tests<=0||c.passed<=0||c.failed!==0||c.cancelled!==0){console.error("TEST_GROUP "+g.name+" invalid counts="+JSON.stringify(c));process.exit(1);}\
+if(g.name==="qualification"&&(c.skipped!==0||c.todo!==0)){console.error("TEST_GROUP qualification must not skip/todo skipped="+c.skipped+" todo="+c.todo);process.exit(1);}\
 console.log("TEST_GROUP "+g.name+" files="+ran.size+"/"+exp.size+" tests="+c.tests+" pass="+c.passed+" fail="+c.failed+" skipped="+c.skipped+" cancelled="+c.cancelled+" todo="+c.todo+" duration_s="+(ms/1000).toFixed(2));\
 tot.files+=ran.size;tot.expected+=exp.size;tot.tests+=c.tests;tot.passed+=c.passed;tot.failed+=c.failed;tot.skipped+=c.skipped;tot.cancelled+=c.cancelled;tot.todo+=c.todo;tot.ms+=ms;\
 }\
