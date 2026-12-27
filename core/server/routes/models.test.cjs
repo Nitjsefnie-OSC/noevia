@@ -1087,3 +1087,248 @@ test('PUT /api/model-manager/sections/:name with real LlamaCppManager accepts pl
   assert.equal(f.fetched.length, 1, 'save must be forwarded to model-manager upstream');
   assert.equal(f.fetched[0].url, 'http://loader/api/v1/sections/chat-syn');
 });
+
+test('A97 M7: POST /api/models/unload and /api/models/delete respect opt-in NOEVIA_PINNED_BRAIN_MODEL', async () => {
+  // 1. Unset env: exact baseline behavior (unload & delete proceed unchanged).
+  const baselineCalls = [];
+  const unset = fixture({
+    manager: {
+      unload: async (...args) => { baselineCalls.push(['unload', ...args]); return { ok: true }; },
+      unloadAnyway: async (...args) => { baselineCalls.push(['unloadAnyway', ...args]); return { ok: true }; },
+      deleteModel: async (name) => { baselineCalls.push(['delete', name]); return { ok: true, status: 200 }; },
+    },
+    modelsInstalled: async () => [{ name: 'synthetic-brain', loaded: true }],
+  });
+  await unset.call('POST', '/api/models/unload', { name: 'synthetic-brain' }, 'admin');
+  assert.deepEqual(unset.sent.pop(), { status: 200, body: { ok: true } });
+  await unset.call('POST', '/api/models/delete', { name: 'synthetic-brain' }, 'admin');
+  assert.equal(unset.sent.pop().status, 200);
+  assert.deepEqual(baselineCalls, [
+    ['unload', 'synthetic-brain'],
+    ['unload', 'synthetic-brain'],
+    ['delete', 'synthetic-brain'],
+  ]);
+
+  // 2. Pinned env set (trimmed): unload refuses 409 pinned_model_protected unless allowPinnedUnload: true.
+  const pinnedCalls = [];
+  const pinned = fixture({
+    env: { NOEVIA_PINNED_BRAIN_MODEL: '  synthetic-brain  ', MODEL_LOADER_URL: 'http://loader' },
+    manager: {
+      load: async (name) => { pinnedCalls.push(['load', name]); return { ok: true }; },
+      unload: async (...args) => { pinnedCalls.push(['unload', ...args]); return { ok: true }; },
+      unloadAnyway: async (...args) => { pinnedCalls.push(['unloadAnyway', ...args]); return { ok: true }; },
+      deleteModel: async (name) => { pinnedCalls.push(['delete', name]); return { ok: true, status: 200 }; },
+      removeModel: async (name) => { pinnedCalls.push(['removeModel', name]); return { ok: true, status: 200, unloaded: true }; },
+    },
+    modelsInstalled: async () => [
+      { name: 'synthetic-brain', loaded: true },
+      { name: 'synthetic-other', loaded: true },
+    ],
+  });
+
+  // Unload without allowPinnedUnload (plain, false, non-boolean string, or force:true) -> 409 pinned_model_protected.
+  for (const payload of [
+    { name: 'synthetic-brain' },
+    { name: 'synthetic-brain', allowPinnedUnload: false },
+    { name: 'synthetic-brain', allowPinnedUnload: 'true' },
+    { name: 'synthetic-brain', force: true },
+  ]) {
+    await pinned.call('POST', '/api/models/unload', payload, 'admin');
+    const r = pinned.sent.pop();
+    assert.equal(r.status, 409);
+    assert.equal(r.body.code, 'pinned_model_protected');
+    assert.equal(r.body.retryable, false);
+  }
+  assert.deepEqual(pinnedCalls, [], 'refused pinned unloads must never call manager');
+
+  // Loading the pinned brain stays allowed.
+  await pinned.call('POST', '/api/models/load', { name: 'synthetic-brain' }, 'admin');
+  assert.deepEqual(pinned.sent.pop(), { status: 200, body: { ok: true } });
+
+  // Unload of a non-pinned model stays allowed with exact baseline arity.
+  await pinned.call('POST', '/api/models/unload', { name: 'synthetic-other' }, 'admin');
+  assert.deepEqual(pinned.sent.pop(), { status: 200, body: { ok: true } });
+
+  // Unload of pinned brain with explicit allowPinnedUnload: true succeeds and forwards opt-in flag.
+  await pinned.call('POST', '/api/models/unload', { name: 'synthetic-brain', allowPinnedUnload: true }, 'admin');
+  assert.deepEqual(pinned.sent.pop(), { status: 200, body: { ok: true } });
+  await pinned.call('POST', '/api/models/unload', { name: 'synthetic-brain', force: true, allowPinnedUnload: true }, 'admin');
+  assert.deepEqual(pinned.sent.pop(), { status: 200, body: { ok: true, forced: true } });
+
+  // Delete of pinned brain is ALWAYS refused 409 pinned_model_protected (even with allowPinnedUnload: true).
+  for (const payload of [
+    { name: 'synthetic-brain' },
+    { name: 'synthetic-brain', allowPinnedUnload: true },
+  ]) {
+    await pinned.call('POST', '/api/models/delete', payload, 'admin');
+    const r = pinned.sent.pop();
+    assert.equal(r.status, 409);
+    assert.equal(r.body.code, 'pinned_model_protected');
+    assert.equal(r.body.retryable, false);
+  }
+
+  // Model-manager folder-scan delete & section delete proxies also refuse the pinned brain with 409.
+  pinned.scan.set('models', { at: Date.now(), body: { models: [
+    { key: 'k-brain', modelId: 'synthetic-brain', sections: ['synthetic-brain'] },
+  ] } });
+  await pinned.call('POST', '/api/model-manager/models/delete', { models: ['k-brain'] }, 'admin');
+  assert.equal(pinned.sent.at(-1).status, 409);
+  assert.equal(pinned.sent.pop().body.code, 'pinned_model_protected');
+  assert.equal(pinned.fetched.length, 0);
+
+  await pinned.call('DELETE', '/api/model-manager/sections/synthetic-brain', undefined, 'admin');
+  assert.equal(pinned.sent.at(-1).status, 409);
+  assert.equal(pinned.sent.pop().body.code, 'pinned_model_protected');
+  assert.equal(pinned.fetched.length, 0);
+
+  // Non-pinned delete still succeeds.
+  await pinned.call('POST', '/api/models/delete', { name: 'synthetic-other' }, 'admin');
+  assert.equal(pinned.sent.pop().status, 200);
+
+  assert.deepEqual(pinnedCalls, [
+    ['load', 'synthetic-brain'],
+    ['unload', 'synthetic-other'],
+    ['unload', 'synthetic-brain', { allowPinnedUnload: true }],
+    ['unloadAnyway', 'synthetic-brain', { allowPinnedUnload: true }],
+    ['removeModel', 'synthetic-other'],
+  ]);
+});
+
+test('A97 R1 fixes (F2, F3, F5): router-alias matching, shared-GGUF protection, section rename/cold-cache, and prune-missing exemption', async () => {
+  // 1. Router-alias unload & delete + shared-GGUF delete protection (F2).
+  const calls = [];
+  const f = fixture({
+    env: { NOEVIA_PINNED_BRAIN_MODEL: 'synthetic-brain', MODEL_LOADER_URL: 'http://loader' },
+    manager: {
+      kind: 'llamacpp',
+      request: async (p) => {
+        if (p === '/models') {
+          return {
+            ok: true,
+            status: 200,
+            body: {
+              data: [
+                { id: 'synthetic-brain', aliases: ['brain-alias'], status: { value: 'loaded', args: ['--model', '/models/brain.gguf'] } },
+                { id: 'alt-shared', status: { value: 'unloaded', args: ['--model', '/models/brain.gguf'] } },
+                { id: 'alt-scan', status: { value: 'unloaded', args: ['--model', '/models/other.gguf'] } },
+              ],
+            },
+          };
+        }
+        return { ok: true, status: 200, body: {} };
+      },
+      unload: async (...args) => { calls.push(['unload', ...args]); return { ok: true }; },
+      unloadAnyway: async (...args) => { calls.push(['unloadAnyway', ...args]); return { ok: true }; },
+      removeModel: async (name) => { calls.push(['removeModel', name]); return { ok: true, status: 200, unloaded: true }; },
+    },
+    modelsInstalled: async () => [
+      { name: 'synthetic-brain', loaded: true },
+      { name: 'alt-shared', loaded: false },
+      { name: 'alt-scan', loaded: false },
+    ],
+    fetchReply: async (url, init) => {
+      if (init.method === 'GET' && url.endsWith('/api/v1/models')) {
+        return {
+          ok: true,
+          status: 200,
+          body: {
+            models: [
+              { key: 'brain.gguf', modelId: 'synthetic-brain', sections: ['synthetic-brain', 'alt-shared', 'alt-scan'] },
+              { key: 'other.gguf', modelId: 'synthetic-other', sections: ['synthetic-other'] },
+            ],
+          },
+        };
+      }
+      return { ok: true, status: 200, body: { ok: true } };
+    },
+  });
+
+  // Unload via router alias without allowPinnedUnload -> 409 pinned_model_protected.
+  await f.call('POST', '/api/models/unload', { name: 'brain-alias' }, 'admin');
+  assert.equal(f.sent.at(-1).status, 409);
+  assert.equal(f.sent.pop().body.code, 'pinned_model_protected');
+  assert.deepEqual(calls, []);
+
+  // Unload via router alias WITH allowPinnedUnload: true -> 200 and forwards allowPinnedUnload: true.
+  await f.call('POST', '/api/models/unload', { name: 'brain-alias', allowPinnedUnload: true }, 'admin');
+  assert.deepEqual(f.sent.pop(), { status: 200, body: { ok: true } });
+  assert.deepEqual(calls.pop(), ['unload', 'brain-alias', { allowPinnedUnload: true }]);
+
+  // Delete via router alias, shared router path, and shared scan entry -> 409 pinned_model_protected.
+  for (const target of ['brain-alias', 'alt-shared', 'alt-scan']) {
+    await f.call('POST', '/api/models/delete', { name: target }, 'admin');
+    const r = f.sent.pop();
+    assert.equal(r.status, 409, target);
+    assert.equal(r.body.code, 'pinned_model_protected', target);
+    assert.equal(r.body.retryable, false, target);
+  }
+  assert.deepEqual(calls, [], 'no mutating manager calls on protected deletes');
+
+  // 2. Cold-cache DELETE sections/:name and POST sections/:name/rename (F3).
+  for (const [method, path, body] of [
+    ['POST', '/api/model-manager/sections/synthetic-brain/rename', { newName: 'temp' }],
+    ['POST', '/api/model-manager/sections/alt-shared/rename', { newName: 'temp' }],
+    ['DELETE', '/api/model-manager/sections/alt-shared', undefined],
+  ]) {
+    f.scan.clear(); // force cold scan cache
+    const fetchedBefore = f.fetched.length;
+    await f.call(method, path, body, 'admin');
+    const r = f.sent.pop();
+    assert.equal(r.status, 409, `${method} ${path}`);
+    assert.equal(r.body.code, 'pinned_model_protected', `${method} ${path}`);
+    assert.equal(r.body.retryable, false, `${method} ${path}`);
+    const newFetches = f.fetched.slice(fetchedBefore);
+    assert.ok(newFetches.every((req) => req.init.method === 'GET'), `${method} ${path} must never forward mutating call`);
+  }
+
+  // Cold cache + unreachable loader fails closed with 409 on section delete/rename.
+  const unreachable = fixture({
+    env: { NOEVIA_PINNED_BRAIN_MODEL: 'synthetic-brain', MODEL_LOADER_URL: 'http://loader' },
+    fetchReply: async () => ({ ok: false, status: 503, body: { error: 'down' } }),
+  });
+  await unreachable.call('DELETE', '/api/model-manager/sections/alt-shared', undefined, 'admin');
+  assert.equal(unreachable.sent.at(-1).status, 409);
+  assert.equal(unreachable.sent.pop().body.code, 'pinned_model_protected');
+
+  // 3. POST /api/models/prune-missing exempts pinned brain (F5) while keeping unset baseline unchanged.
+  const removedPinned = [];
+  const prunePinned = fixture({
+    env: { NOEVIA_PINNED_BRAIN_MODEL: ' synthetic-brain ', MODEL_LOADER_URL: 'http://loader' },
+    modelsInstalled: async () => [
+      { name: 'qa-present-1', source: 'preset', missingFile: false },
+      { name: 'qa-present-2', source: 'preset', missingFile: false },
+      { name: 'synthetic-brain', source: 'preset', missingFile: true },
+      { name: 'qa-gone', source: 'preset', missingFile: true },
+    ],
+    fetchReply: async (url, init) => {
+      if (init.method === 'GET' && url.endsWith('/api/v1/models')) {
+        return { ok: true, status: 200, body: { models: [{ key: 'p1', modelId: 'qa-present-1' }] } };
+      }
+      if (init.method === 'GET' && url.endsWith('/api/v1/sections')) {
+        return {
+          ok: true,
+          status: 200,
+          body: {
+            revision: 'r1',
+            sections: [
+              { name: 'qa-present-1', hasFile: true },
+              { name: 'qa-present-2', hasFile: true },
+              { name: 'synthetic-brain', hasFile: false },
+              { name: 'qa-gone', hasFile: false },
+            ],
+          },
+        };
+      }
+      if (init.method === 'DELETE' && url.includes('/api/v1/sections/')) {
+        removedPinned.push(decodeURIComponent(url.split('/api/v1/sections/')[1].split('?')[0]));
+        return { ok: true, status: 200, body: { ok: true } };
+      }
+      return { ok: true, status: 200, body: {} };
+    },
+  });
+  await prunePinned.call('POST', '/api/models/prune-missing', undefined, 'admin');
+  const pr = prunePinned.sent.pop();
+  assert.equal(pr.status, 200);
+  assert.deepEqual(pr.body.removed, ['qa-gone']);
+  assert.deepEqual(removedPinned, ['qa-gone']);
+});
