@@ -36,7 +36,7 @@ WORKDIR /src
 # Cache mounts: each Rust stage keeps its own Cargo registry and target cache so all three stages build side by side
 # with no cross-stage lock wait and no shared mutable registry state. Each stage touches its own source files first, so
 # Cargo reuses only third-party dependencies, never an artifact of this tree's own code. CARGO_BUILD_JOBS across the
-# three stages sums to 4 (2 + 1 + 1).
+# three stages sums to 6 (4 + 1 + 1).
 RUN --mount=type=cache,id=noevia-front-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,id=noevia-front-target,target=/src/target \
     set -e; mkdir -p /out; \
@@ -52,7 +52,7 @@ RUN --mount=type=cache,id=noevia-front-cargo-registry,target=/usr/local/cargo/re
       if grep -q '^rust-storage-browse = ' bins/noevia-server/Cargo.toml; then features="$features,rust-storage-browse"; fi; \
       if grep -qx 'rust-export = \[\]' bins/noevia-server/Cargo.toml; then features="$features,rust-export"; fi; \
       if grep -q '^rust-chatgpt-status = ' bins/noevia-server/Cargo.toml; then features="$features,rust-chatgpt-status"; fi; \
-      CARGO_BUILD_JOBS=2 cargo build --release --locked -p noevia-server --features "$features"; \
+      CARGO_BUILD_JOBS=4 cargo build --release --locked -p noevia-server --features "$features"; \
       cp target/release/noevia-server /out/noevia-server; rm -f target/release/noevia-server; \
       /out/noevia-server 2>&1 | grep -q NOEVIA_LEGACY_UPSTREAM; \
     else \

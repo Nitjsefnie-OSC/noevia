@@ -94,8 +94,8 @@ for (const text of [
  assert.equal(detect('pub const FEATURES: &[&str] = &[#[cfg(feature = "rust-routing-mode")] "cap"];',
   'FEATURES', 'cap', deriveFeatures(text,cargo)), 'invalid(production-features-underivable)');
 }
-check('literal CARGO_BUILD_JOBS prefix accepted', df({build:'CARGO_BUILD_JOBS=2 '+BUILD}), {yes:['rust-reasoning-settings','default-only']});
-check('actual narrowed touch and CARGO_BUILD_JOBS accepted', actual.replace('mkdir -p /out;', 'mkdir -p /out; find /src/Cargo.toml /src/Cargo.lock /src/bins/noevia-server /src/crates /src/contracts -type f -exec touch {} +;').replace('cargo build --release', 'CARGO_BUILD_JOBS=2 cargo build --release'), {yes:['rust-reasoning-settings']}, minimal);
+check('literal CARGO_BUILD_JOBS prefix accepted', df({build:'CARGO_BUILD_JOBS=4 '+BUILD}), {yes:['rust-reasoning-settings','default-only']});
+check('actual narrowed touch and CARGO_BUILD_JOBS accepted', actual.replace('mkdir -p /out;', 'mkdir -p /out; find /src/Cargo.toml /src/Cargo.lock /src/bins/noevia-server /src/crates /src/contracts -type f -exec touch {} +;').replace('cargo build --release', 'CARGO_BUILD_JOBS=4 cargo build --release'), {yes:['rust-reasoning-settings']}, minimal);
 for (const bad of [
   'CARGO_BUILD_JOBS=0 '+BUILD,
   'CARGO_BUILD_JOBS=$J '+BUILD,
