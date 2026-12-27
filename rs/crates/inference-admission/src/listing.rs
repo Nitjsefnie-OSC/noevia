@@ -14,6 +14,8 @@ pub enum RowStatus {
     Loaded,
     /// The process runs but has freed its weights; the next request wakes it.
     Sleeping,
+    /// The process is on its way out and still there.
+    Unloading,
     /// Anything else (downloading, an unknown future state): not resident.
     Other,
 }
@@ -21,7 +23,10 @@ pub enum RowStatus {
 impl RowStatus {
     /// Whether the row's process occupies the router's model slot.
     pub fn resident(self) -> bool {
-        matches!(self, Self::Loading | Self::Loaded | Self::Sleeping)
+        matches!(
+            self,
+            Self::Loading | Self::Loaded | Self::Sleeping | Self::Unloading
+        )
     }
 }
 
@@ -92,6 +97,7 @@ pub fn parse_listing(body: &[u8]) -> Option<Listing> {
             Some("loading") => RowStatus::Loading,
             Some("loaded") => RowStatus::Loaded,
             Some("sleeping") => RowStatus::Sleeping,
+            Some("unloading") => RowStatus::Unloading,
             _ => RowStatus::Other,
         };
         let small = value
