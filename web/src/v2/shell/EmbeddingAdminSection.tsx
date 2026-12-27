@@ -291,7 +291,7 @@ function EmbeddingAdminBody() {
 
         {/* Active re-indexing state (projects.next is set) */}
         {projects.next && (
-          <div data-embedding-progress="" className="flex min-w-0 flex-col gap-2.5 rounded-md border border-border bg-field p-3">
+          <div data-embedding-progress="" className="flex min-w-0 flex-col gap-2.5 rounded-md bg-field p-3">
             <div className="flex min-w-0 flex-wrap items-baseline justify-between gap-2">
               <span className="break-words text-sm font-medium text-fg">
                 {t('settings.embed.nextTarget', { model: modelDisplayName(projects.next.model) })}
@@ -350,7 +350,7 @@ function EmbeddingAdminBody() {
                 type="button"
                 size="sm"
                 variant="outline"
-                className="min-h-touch border border-border bg-surface text-fg hover:bg-hover"
+                className="min-h-touch bg-surface text-fg hover:bg-hover"
                 disabled={busy || locked || damaged}
                 data-embedding-cancel=""
                 onClick={() => openConfirm({ kind: 'cancel', nextModel: projects.next!.model })}
@@ -366,7 +366,7 @@ function EmbeddingAdminBody() {
 
         {/* Post-switch rollback / finish state (projects.previous is kept) */}
         {!projects.next && projects.previous && (
-          <div data-embedding-previous="" className="flex min-w-0 flex-col gap-2.5 rounded-md border border-border bg-field p-3">
+          <div data-embedding-previous="" className="flex min-w-0 flex-col gap-2.5 rounded-md bg-field p-3">
             <p className="break-words text-sm text-fg">
               {t('settings.embed.previousKept', { model: modelDisplayName(projects.previous.model) })}
             </p>
@@ -386,7 +386,7 @@ function EmbeddingAdminBody() {
                 type="button"
                 size="sm"
                 variant="outline"
-                className="min-h-touch border border-border bg-surface text-fg hover:bg-hover"
+                className="min-h-touch bg-surface text-fg hover:bg-hover"
                 disabled={busy || locked || damaged}
                 data-embedding-rollback=""
                 onClick={() => openConfirm({ kind: 'rollback', previousModel: projects.previous!.model })}
@@ -442,7 +442,7 @@ function EmbeddingAdminBody() {
                   type="button"
                   size="sm"
                   variant="outline"
-                  className="min-h-touch border border-danger/30 bg-danger/10 text-danger hover:bg-danger/20"
+                  className="min-h-touch bg-danger/10 text-danger hover:bg-danger/20"
                   disabled={busy}
                   data-embedding-off=""
                   onClick={() => openConfirm({ kind: 'off' })}

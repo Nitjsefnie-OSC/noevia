@@ -188,7 +188,7 @@ function RerankerAdminBody() {
     <Section title={t('settings.reranker.title')} hint={t('settings.reranker.hint')}>
       <div data-admin-reranker="" className="flex min-w-0 flex-col gap-3 rounded-lg bg-surface p-3.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <Badge variant={saved.source === 'admin' ? 'brand' : 'outline'} data-reranker-source="">
+          <Badge variant={saved.source === 'admin' ? 'brand' : 'outline'} className="max-w-full whitespace-normal break-words" data-reranker-source="">
             {t(saved.source === 'admin' ? 'settings.reranker.sourceAdmin' : 'settings.reranker.sourceDefault')}
           </Badge>
         </div>

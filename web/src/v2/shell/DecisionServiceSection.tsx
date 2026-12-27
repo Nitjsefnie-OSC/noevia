@@ -206,7 +206,7 @@ function DecisionServiceBody() {
         onSubmit={(e) => { e.preventDefault(); void handleSave(); }}
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <Badge variant={saved.source === 'admin' ? 'brand' : 'outline'} data-decision-source="">
+          <Badge variant={saved.source === 'admin' ? 'brand' : 'outline'} className="max-w-full whitespace-normal break-words" data-decision-source="">
             {t(sourceKey)}
           </Badge>
         </div>
