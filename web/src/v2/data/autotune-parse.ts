@@ -113,6 +113,10 @@ export function parseAutotune(v: Record<string, unknown>): TuneStatus {
   };
 }
 
+/** Whether these models may be tuned (none named: all the server offers). Its own word is needed, and none of them may be one it skips. */
+export const mayTune = (scan: UntunedScan | null, models: readonly string[]): boolean => scan?.skipsHandTuned === true
+  && models.every((m) => !!m && !scan.skipped.some((s) => s.model === m && s.reason.trim().toLowerCase() !== 'current tune already applied'));
+
 export function parseUntuned(v: Record<string, unknown>): UntunedScan {
   const models = Array.isArray(v.models)
     ? v.models.filter((m): m is string => typeof m === 'string' && m.length > 0)

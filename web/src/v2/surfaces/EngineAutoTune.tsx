@@ -9,10 +9,11 @@ import {
   AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from '../components/ui/alert-dialog';
 import {
-  cancelAutotune, clearAutotune, EngineAccessError, fetchAutotuneStatus, fetchUntunedModels,
+  cancelAutotune, clearAutotune, EngineAccessError, HandTunedError, fetchAutotuneStatus, fetchUntunedModels,
   resumeAutotune, saveAutotuneSettings, startAutotune,
   type TuneJob, type TuneMode, type TuneStatus, type UntunedScan,
 } from '../data/engine-api';
+import { mayTune } from '../data/autotune-parse';
 import { useServerJob } from '../data/server-job';
 import { useT } from '../i18n';
 import { formatCount, formatDay, formatFixed } from '../i18n/format';
@@ -27,6 +28,7 @@ type ConfirmAction =
   | { kind: 'resume'; model: string };
 
 function autotuneErrorMessage(e: unknown, fallback: string, t: ReturnType<typeof useT>): string {
+  if (e instanceof HandTunedError) return t('engine.tune.handsOff');
   if (e instanceof EngineAccessError) {
     if (e.status === 401 || e.status === 403) return t('engine.tune.errForbidden');
     if (e.status === 404) return t('engine.tune.notAvailable');
@@ -180,8 +182,12 @@ export function EngineAutoTune({ model }: { model: string }) {
 
   // A tune writes its own settings over what stands in the engine's file, and there is no way back from the page. So a start is
   // offered only while the server itself says that it leaves hand-made settings alone, and never for a model it skips.
-  const canStart = untuned?.skipsHandTuned === true
-    && !untuned.skipped.some((s) => s.model === model && s.reason.trim().toLowerCase() !== 'current tune already applied');
+  const canStart = mayTune(untuned, [model]);
+  const jobModels = shownJob ? [...new Set([shownJob.model, ...shownJob.models.flatMap((m) => [m.base, m.model])].filter((m): m is string => !!m))] : [];
+  const canResume = jobModels.length > 0 && mayTune(untuned, jobModels);
+  // A question already open is taken back when the server's answer changes meanwhile (the send asks once more itself).
+  const stillAllowed = !confirming || (confirming.kind === 'resume' ? canResume : mayTune(untuned, confirming.kind === 'start-single' ? [confirming.model] : []));
+  useEffect(() => { if (!stillAllowed && !opBusy) setConfirming(null); }, [stillAllowed, opBusy]);
 
   const maxSeconds = modes ? modes[mode].maxSeconds : 1800;
   const rawSeconds = secondsByMode[mode].trim();
@@ -224,7 +230,7 @@ export function EngineAutoTune({ model }: { model: string }) {
   };
 
   const runConfirmed = async () => {
-    if (!confirming || opBusy || !untuned?.skipsHandTuned) return;
+    if (!confirming || opBusy || !stillAllowed) return;
     const action = confirming;
     setOpNotice(null);
     setSettingsNotice(null);
@@ -238,7 +244,7 @@ export function EngineAutoTune({ model }: { model: string }) {
           })
           : action.kind === 'start-untuned'
             ? await startAutotune({ untuned: true, confirmPause: true })
-            : await resumeAutotune();
+            : await resumeAutotune(jobModels);
         return withJob(nextJob);
       });
       if (!mountedRef.current) return;
@@ -442,7 +448,7 @@ export function EngineAutoTune({ model }: { model: string }) {
                     {stopping ? t('engine.tune.stopping') : t('engine.tune.stop')}
                   </Button>
                 )}
-                {!anyRunning && resumable && untuned?.skipsHandTuned && (
+                {!anyRunning && resumable && canResume && (
                   <Button
                     type="button"
                     size="sm"

@@ -1045,8 +1045,35 @@ for (const [name, scan] of [
       await d.waitFor(() => d.w.document.querySelector('[data-autotune-hands-off]'));
       assert.match(d.w.document.body.textContent, /made by hand/);
       assert.equal(d.w.document.querySelector('[data-autotune-start], [data-autotune-start-untuned]'), null);
-      if (scan.skipsHandTuned !== true) assert.equal(d.w.document.querySelector('[data-autotune-resume], [data-autotune-untuned]'), null);
+      assert.equal(d.w.document.querySelector('[data-autotune-resume]'), null, 'nor resumed');
+      if (scan.skipsHandTuned !== true) assert.equal(d.w.document.querySelector('[data-autotune-untuned]'), null);
+      const api = await d.ssr('/src/v2/data/engine-api.ts');
+      await assert.rejects(api.startAutotune({ model: 'Synthetic-27B', confirmPause: true }));
+      await assert.rejects(api.resumeAutotune(['Synthetic-27B']));
       assert.deepEqual(posts, []);
     });
   });
 }
+
+
+test('A question already open is taken back, and a press in that moment sends nothing', async () => {
+  let scan = { models: ['Synthetic-27B'], skipped: [], skipsHandTuned: true };
+  const posts = [];
+  const handler = (rel, method) => {
+    if (method === 'POST') posts.push(rel);
+    if (rel.startsWith('/api/models/autotune/untuned')) return scan;
+    if (rel.startsWith('/api/models/autotune?')) return { job: null, history: [], settings: { allowQ5Kv: false }, kvCandidates: ['q8_0'], modes: { fast: { defaultSeconds: 120, maxSeconds: 1800 }, long: { defaultSeconds: 1800, maxSeconds: 1800 } } };
+    return undefined;
+  };
+  await withDom(server, { handler }, async (d) => {
+    const { EngineAutoTune } = await d.ssr('/src/v2/surfaces/EngineAutoTune.tsx');
+    await d.mount(d.React.createElement(EngineAutoTune, { model: 'Synthetic-27B' }));
+    await d.waitFor(() => d.w.document.querySelector('[data-autotune-start]'));
+    await d.click(d.w.document.querySelector('[data-autotune-start]'));
+    await d.waitFor(() => d.w.document.querySelector('[data-autotune-confirm-go]'));
+    scan = { models: [], skipped: [{ model: 'Synthetic-27B', reason: 'Set up by hand' }], skipsHandTuned: true }; // changed since the page asked
+    await d.click(d.w.document.querySelector('[data-autotune-confirm-go]'));
+    await d.waitFor(() => /made by hand/.test(d.w.document.body.textContent));
+    assert.deepEqual(posts, []);
+  });
+});

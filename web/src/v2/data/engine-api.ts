@@ -1,5 +1,6 @@
 import { apiFetch } from '../../shared/api';
 import {
+  mayTune,
   parseAutotune, parseTuneJob, parseUntuned,
   type TuneJob, type TuneMode, type TuneStatus, type UntunedScan,
 } from './autotune-parse';
@@ -79,6 +80,14 @@ export async function fetchUntunedModels(): Promise<UntunedScan | null> {
   catch (e) { if (e instanceof EngineAccessError && e.status === 404) return null; throw e; }
 }
 
+/** A tune that was not sent, because the server does not say that it leaves hand-made settings alone (tune-guard.ts). */
+export class HandTunedError extends Error {}
+
+/** Asked again in the moment of the press: what the page saw a minute ago may have changed. In doubt nothing starts. */
+export async function assertMayTune(models: readonly string[]): Promise<void> {
+  if (!mayTune(await fetchUntunedModels().catch(() => null), models)) throw new HandTunedError();
+}
+
 /** Start an auto-tune for one model or all untuned chat models (POST /api/models/autotune). */
 export async function startAutotune(body: {
   model?: string;
@@ -87,6 +96,7 @@ export async function startAutotune(body: {
   mode?: TuneMode;
   promptBudgetSeconds?: number;
 }): Promise<TuneJob> {
+  await assertMayTune(body.model ? [body.model] : []);
   const v = await callEngineRoute('/api/models/autotune', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -120,7 +130,8 @@ export async function cancelAutotune(): Promise<TuneJob> {
 }
 
 /** Resume an interrupted, cancelled, or failed auto-tune (POST /api/models/autotune/resume). */
-export async function resumeAutotune(): Promise<TuneJob> {
+export async function resumeAutotune(models: readonly string[]): Promise<TuneJob> {
+  await assertMayTune(models);
   const v = await callEngineRoute('/api/models/autotune/resume', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
