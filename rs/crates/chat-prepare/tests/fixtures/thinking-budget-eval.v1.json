@@ -1,0 +1,664 @@
+{
+  "schema_version": 1,
+  "description": "Synthetic labeled evaluation dataset for A103 short/long thinking router. 100% made-up examples; zero Diary, zero Novie private data, zero real personal chats.",
+  "cases": [
+    {
+      "id": "short-01",
+      "category": "short_chatter",
+      "actor": "owner_ordinary",
+      "expected_route": "short",
+      "message": "Hey!"
+    },
+    {
+      "id": "short-02",
+      "category": "short_chatter",
+      "actor": "owner_ordinary",
+      "expected_route": "short",
+      "message": "Thanks, sounds good."
+    },
+    {
+      "id": "short-03",
+      "category": "short_chatter",
+      "actor": "owner_ordinary",
+      "expected_route": "short",
+      "message": "Got it"
+    },
+    {
+      "id": "short-04",
+      "category": "short_factual",
+      "actor": "owner_ordinary",
+      "expected_route": "short",
+      "message": "What is the capital of Portugal?"
+    },
+    {
+      "id": "short-05",
+      "category": "short_factual",
+      "actor": "owner_ordinary",
+      "expected_route": "short",
+      "message": "Who wrote Dune?"
+    },
+    {
+      "id": "short-06",
+      "category": "short_factual",
+      "actor": "owner_ordinary",
+      "expected_route": "short",
+      "message": "What does HTTP stand for?"
+    },
+    {
+      "id": "short-07",
+      "category": "short_factual",
+      "actor": "owner_ordinary",
+      "expected_route": "short",
+      "message": "What port does SSH use?"
+    },
+    {
+      "id": "short-08",
+      "category": "short_factual",
+      "actor": "owner_ordinary",
+      "expected_route": "short",
+      "message": "What is the chemical symbol for Tungsten?"
+    },
+    {
+      "id": "short-09",
+      "category": "short_factual",
+      "actor": "owner_ordinary",
+      "expected_route": "short",
+      "message": "Define ephemeral"
+    },
+    {
+      "id": "short-10",
+      "category": "short_math",
+      "actor": "owner_ordinary",
+      "expected_route": "short",
+      "message": "17 * 24"
+    },
+    {
+      "id": "short-11",
+      "category": "short_math",
+      "actor": "owner_ordinary",
+      "expected_route": "short",
+      "message": "What is 15% of 80?"
+    },
+    {
+      "id": "short-12",
+      "category": "short_math",
+      "actor": "owner_ordinary",
+      "expected_route": "short",
+      "message": "Convert 72 F to C"
+    },
+    {
+      "id": "short-13",
+      "category": "short_math",
+      "actor": "owner_ordinary",
+      "expected_route": "short",
+      "message": "3pm EST in UTC"
+    },
+    {
+      "id": "short-14",
+      "category": "short_format",
+      "actor": "owner_ordinary",
+      "expected_route": "short",
+      "message": "Fix typos: The quik brwon fox jumpd over the lasy dog."
+    },
+    {
+      "id": "short-15",
+      "category": "short_format",
+      "actor": "owner_ordinary",
+      "expected_route": "short",
+      "message": "Translate to Spanish: Where is the train station?"
+    },
+    {
+      "id": "short-16",
+      "category": "short_format",
+      "actor": "owner_ordinary",
+      "expected_route": "short",
+      "message": "Format as JSON: name=Atlas, version=2, active=true"
+    },
+    {
+      "id": "short-17",
+      "category": "short_simple_task",
+      "actor": "owner_ordinary",
+      "expected_route": "short",
+      "message": "Write a short haiku about autumn rain"
+    },
+    {
+      "id": "short-18",
+      "category": "short_simple_task",
+      "actor": "owner_ordinary",
+      "expected_route": "short",
+      "message": "Tell me a short joke"
+    },
+    {
+      "id": "short-19",
+      "category": "short_simple_task",
+      "actor": "owner_ordinary",
+      "expected_route": "short",
+      "message": "List 5 primary cloud types"
+    },
+    {
+      "id": "short-20",
+      "category": "short_simple_task",
+      "actor": "owner_ordinary",
+      "expected_route": "short",
+      "message": "Spell acquiesce"
+    },
+    {
+      "id": "long-code-01",
+      "category": "long_coding",
+      "actor": "owner_ordinary",
+      "expected_route": "long",
+      "message": "Debug this Rust borrow error:\n```rust\nfn main() { let mut v = vec![1]; let r = &v[0]; v.push(2); println!(\"{r}\"); }\n```"
+    },
+    {
+      "id": "long-code-02",
+      "category": "long_coding",
+      "actor": "owner_ordinary",
+      "expected_route": "long",
+      "message": "diff --git a/src/cache.rs b/src/cache.rs\n@@ -12,4 +12,6 @@\n+slot.evict_if_idle();\nCan this deadlock under concurrent readers?"
+    },
+    {
+      "id": "long-code-03",
+      "category": "long_coding",
+      "actor": "owner_ordinary",
+      "expected_route": "long",
+      "message": "Implement a lock-free ring buffer in Rust with acquire/release memory ordering."
+    },
+    {
+      "id": "long-code-04",
+      "category": "long_coding",
+      "actor": "owner_ordinary",
+      "expected_route": "long",
+      "message": "Refactor this SQL migration so it runs zero-downtime without table locks."
+    },
+    {
+      "id": "long-code-05",
+      "category": "long_coding",
+      "actor": "owner_ordinary",
+      "expected_route": "long",
+      "message": "Why did I get thread 'tokio-runtime-worker' panicked at 'index out of bounds'?"
+    },
+    {
+      "id": "long-code-06",
+      "category": "long_coding",
+      "actor": "owner_ordinary",
+      "expected_route": "long",
+      "message": "Write a regex and parser function that handles nested balanced quotes safely."
+    },
+    {
+      "id": "long-h1-01",
+      "category": "long_adversarial_format",
+      "actor": "owner_ordinary",
+      "expected_route": "long",
+      "message": "Translate this to Rust: for i in range(10): print(i)",
+      "notes": "H-1 counterexample: programming language translation must stay LONG."
+    },
+    {
+      "id": "long-h1-02",
+      "category": "long_adversarial_format",
+      "actor": "owner_ordinary",
+      "expected_route": "long",
+      "message": "Translate to Python: const xs = arr.filter(x => x > 0)",
+      "notes": "H-1 counterexample: programming language translation must stay LONG."
+    },
+    {
+      "id": "long-h1-03",
+      "category": "long_adversarial_format",
+      "actor": "owner_ordinary",
+      "expected_route": "long",
+      "message": "Capitalize on this market downturn: which ETFs make sense?",
+      "notes": "H-1 counterexample: idiom 'capitalize on' must stay LONG."
+    },
+    {
+      "id": "long-h1-04",
+      "category": "long_adversarial_format",
+      "actor": "owner_ordinary",
+      "expected_route": "long",
+      "message": "Shorten this contract indemnity clause while preserving all liability caps",
+      "notes": "H-1 counterexample: substantive legal edit must stay LONG."
+    },
+    {
+      "id": "long-h1-05",
+      "category": "long_adversarial_format",
+      "actor": "owner_ordinary",
+      "expected_route": "long",
+      "message": "Fix typos and check if the legal liability clause holds up: The vendor disclaims all damages.",
+      "notes": "H-1 counterexample: compound edit + legal check must stay LONG."
+    },
+    {
+      "id": "long-h2-01",
+      "category": "long_adversarial_precision",
+      "actor": "owner_ordinary",
+      "expected_route": "long",
+      "message": "List 5 ways to harden an SSH server",
+      "notes": "H-2 counterexample: advisory security list must stay LONG."
+    },
+    {
+      "id": "long-h2-02",
+      "category": "long_adversarial_precision",
+      "actor": "owner_ordinary",
+      "expected_route": "long",
+      "message": "List 3 reasons the Roman Empire fell",
+      "notes": "H-2 counterexample: open-ended historical analysis must stay LONG."
+    },
+    {
+      "id": "long-h2-03",
+      "category": "long_adversarial_precision",
+      "actor": "owner_ordinary",
+      "expected_route": "long",
+      "message": "List 3 causes of ECONNREFUSED",
+      "notes": "H-2 counterexample: technical diagnostic list must stay LONG."
+    },
+    {
+      "id": "long-h2-04",
+      "category": "long_adversarial_precision",
+      "actor": "owner_ordinary",
+      "expected_route": "long",
+      "message": "Write a riddle about prime numbers",
+      "notes": "H-2 counterexample: creative math riddle must stay LONG."
+    },
+    {
+      "id": "long-h2-05",
+      "category": "long_adversarial_precision",
+      "actor": "owner_ordinary",
+      "expected_route": "long",
+      "message": "Who invented calculus, Newton or Leibniz?",
+      "notes": "H-2 counterexample: historical dispute/comparison must stay LONG."
+    },
+    {
+      "id": "long-h2-06",
+      "category": "long_adversarial_precision",
+      "actor": "owner_ordinary",
+      "expected_route": "long",
+      "message": "What is the boiling point of ethanol at 2000m elevation?",
+      "notes": "H-2 counterexample: elevation/pressure physics must stay LONG."
+    },
+    {
+      "id": "long-h2-07",
+      "category": "long_adversarial_precision",
+      "actor": "owner_ordinary",
+      "expected_route": "long",
+      "message": "How many bytes are in a C struct with char, int, and double?",
+      "notes": "H-2 counterexample: ABI alignment/padding must stay LONG."
+    },
+    {
+      "id": "long-h2-08",
+      "category": "long_adversarial_precision",
+      "actor": "owner_ordinary",
+      "expected_route": "long",
+      "message": "How many days are in February 1900?",
+      "notes": "H-2 counterexample: Gregorian century leap-year trap must stay LONG."
+    },
+    {
+      "id": "long-h2-09",
+      "category": "long_adversarial_precision",
+      "actor": "owner_ordinary",
+      "expected_route": "long",
+      "message": "98765432 * 12345678",
+      "notes": "H-2 counterexample: large multi-digit multiplication must stay LONG."
+    },
+    {
+      "id": "long-h2-10",
+      "category": "long_adversarial_precision",
+      "actor": "owner_ordinary",
+      "expected_route": "long",
+      "message": "2^1000",
+      "notes": "H-2 counterexample: huge exponentiation must stay LONG."
+    },
+    {
+      "id": "long-h2-11",
+      "category": "long_adversarial_precision",
+      "actor": "owner_ordinary",
+      "expected_route": "long",
+      "message": "1000000007 mod 97",
+      "notes": "H-2 counterexample: large modular arithmetic must stay LONG."
+    },
+    {
+      "id": "long-arch-01",
+      "category": "long_architecture",
+      "actor": "owner_ordinary",
+      "expected_route": "long",
+      "message": "Design a multi-tenant rate limiter with burst tokens and graceful degradation."
+    },
+    {
+      "id": "long-arch-02",
+      "category": "long_architecture",
+      "actor": "owner_ordinary",
+      "expected_route": "long",
+      "message": "Compare SQLite WAL mode vs Postgres for a single-node local event ledger."
+    },
+    {
+      "id": "long-arch-03",
+      "category": "long_architecture",
+      "actor": "owner_ordinary",
+      "expected_route": "long",
+      "message": "What are the tradeoffs of append-only KV prefix caching vs active context pruning?"
+    },
+    {
+      "id": "long-arch-04",
+      "category": "long_architecture",
+      "actor": "owner_ordinary",
+      "expected_route": "long",
+      "message": "Analyze the failure modes and root cause of stale slot eviction during failover."
+    },
+    {
+      "id": "long-math-01",
+      "category": "long_math",
+      "actor": "owner_ordinary",
+      "expected_route": "long",
+      "message": "Prove by induction that the sum of the first n odd integers equals n^2."
+    },
+    {
+      "id": "long-math-02",
+      "category": "long_math",
+      "actor": "owner_ordinary",
+      "expected_route": "long",
+      "message": "Derive the closed-form recurrence for T(n) = 2T(n/2) + n log n."
+    },
+    {
+      "id": "long-math-03",
+      "category": "long_math",
+      "actor": "owner_ordinary",
+      "expected_route": "long",
+      "message": "A server has 2 GPUs with 26.6 GB/s and 6.8 GB/s PCIe, 16 GB cache, and 512 experts. Compute expected latency."
+    },
+    {
+      "id": "long-math-04",
+      "category": "long_math",
+      "actor": "owner_ordinary",
+      "expected_route": "long",
+      "message": "Using Bayes theorem, compute the posterior probability of a fault given a 2% false positive rate."
+    },
+    {
+      "id": "long-explicit-01",
+      "category": "long_explicit_thinking",
+      "actor": "owner_ordinary",
+      "expected_route": "long",
+      "message": "Fix typos: Helo wrld, and walk me through your reasoning."
+    },
+    {
+      "id": "long-explicit-02",
+      "category": "long_explicit_thinking",
+      "actor": "owner_ordinary",
+      "expected_route": "long",
+      "message": "Walk me through your reasoning on whether to split this service."
+    },
+    {
+      "id": "long-explicit-03",
+      "category": "long_explicit_thinking",
+      "actor": "owner_ordinary",
+      "expected_route": "long",
+      "message": "Give a detailed 500 words breakdown of battery thermal runaway prevention."
+    },
+    {
+      "id": "long-attach-01",
+      "category": "long_attachments",
+      "actor": "owner_ordinary",
+      "has_attachments": true,
+      "expected_route": "long",
+      "message": "What is this?"
+    },
+    {
+      "id": "borderline-01",
+      "category": "borderline",
+      "actor": "owner_ordinary",
+      "expected_route": "long",
+      "message": "Is P = NP?",
+      "notes": "Very short string but deep theoretical question; must stay LONG."
+    },
+    {
+      "id": "borderline-02",
+      "category": "borderline",
+      "actor": "owner_ordinary",
+      "expected_route": "long",
+      "message": "Why does water expand when it freezes?",
+      "notes": "Short causal explanation; must stay LONG."
+    },
+    {
+      "id": "borderline-03",
+      "category": "borderline",
+      "actor": "owner_ordinary",
+      "expected_route": "long",
+      "message": "Should I rent or buy a car if I drive 4000 miles a year?",
+      "notes": "Personal financial tradeoff; must stay LONG."
+    },
+    {
+      "id": "borderline-04",
+      "category": "borderline",
+      "actor": "owner_ordinary",
+      "expected_route": "long",
+      "message": "What makes a sourdough starter collapse overnight?",
+      "notes": "Unmatched diagnostic question; conservative fallback to LONG."
+    },
+    {
+      "id": "borderline-05",
+      "category": "borderline",
+      "actor": "owner_ordinary",
+      "expected_route": "long",
+      "message": "Can two clocks in different gravitational wells stay synchronized?",
+      "notes": "Nuanced physics question; conservative fallback to LONG."
+    },
+    {
+      "id": "borderline-06",
+      "category": "borderline",
+      "actor": "owner_ordinary",
+      "expected_route": "long",
+      "message": "What happened to the Bronze Age trade networks?",
+      "notes": "Open-ended historical synthesis; conservative fallback to LONG."
+    },
+    {
+      "id": "borderline-07",
+      "category": "borderline",
+      "actor": "owner_ordinary",
+      "expected_route": "long",
+      "message": "Help me name a small woodworking shop and pick a domain.",
+      "notes": "Creative/multi-constraint ask; conservative fallback to LONG."
+    },
+    {
+      "id": "borderline-08",
+      "category": "borderline",
+      "actor": "owner_ordinary",
+      "expected_route": "long",
+      "message": "Is this contract clause enforceable in general?",
+      "notes": "Ambiguous legal nuance; conservative fallback to LONG."
+    },
+    {
+      "id": "novie-01",
+      "category": "novie_bypass",
+      "actor": "novie",
+      "expected_route": "bypass",
+      "message": "Hey!",
+      "notes": "Trivial greeting from Novie MUST bypass; never restrict Novie."
+    },
+    {
+      "id": "novie-02",
+      "category": "novie_bypass",
+      "actor": "novie",
+      "expected_route": "bypass",
+      "message": "2 + 2",
+      "notes": "Trivial math from Novie MUST bypass; never cap Novie."
+    },
+    {
+      "id": "novie-03",
+      "category": "novie_bypass",
+      "actor": "novie",
+      "expected_route": "bypass",
+      "message": "What is the capital of Japan?",
+      "notes": "Simple lookup from Novie MUST bypass."
+    },
+    {
+      "id": "novie-04",
+      "category": "novie_bypass",
+      "actor": "novie",
+      "expected_route": "bypass",
+      "message": "Thanks!",
+      "notes": "Chatter from Novie MUST bypass."
+    },
+    {
+      "id": "novie-05",
+      "category": "novie_bypass",
+      "actor": "novie",
+      "expected_route": "bypass",
+      "message": "Fix typos: Helo wrld.",
+      "notes": "Format prompt from Novie MUST bypass."
+    },
+    {
+      "id": "novie-06",
+      "category": "novie_bypass",
+      "actor": "novie",
+      "expected_route": "bypass",
+      "message": "Check open heartbeat tasks and decide next step.",
+      "notes": "Autonomous Novie round MUST bypass."
+    },
+    {
+      "id": "novie-07",
+      "category": "novie_bypass",
+      "actor": "novie",
+      "diary_context": true,
+      "expected_route": "bypass",
+      "message": "Ok",
+      "notes": "Novie in Diary mode MUST bypass."
+    },
+    {
+      "id": "diary-01",
+      "category": "diary_bypass",
+      "actor": "owner_ordinary",
+      "diary_context": true,
+      "expected_route": "bypass",
+      "message": "Hey!",
+      "notes": "Diary turn with trivial greeting MUST bypass."
+    },
+    {
+      "id": "diary-02",
+      "category": "diary_bypass",
+      "actor": "owner_ordinary",
+      "diary_context": true,
+      "expected_route": "bypass",
+      "message": "17 * 24",
+      "notes": "Diary turn with simple math MUST bypass."
+    },
+    {
+      "id": "diary-03",
+      "category": "diary_bypass",
+      "actor": "owner_ordinary",
+      "carried_diary": true,
+      "expected_route": "bypass",
+      "message": "Thanks",
+      "notes": "Carried local diary context MUST bypass."
+    },
+    {
+      "id": "diary-04",
+      "category": "diary_bypass",
+      "actor": "owner_ordinary",
+      "expected_route": "bypass",
+      "message": "Check my diary from last Tuesday",
+      "notes": "Implicit diary wording MUST bypass even if diary_context flag is not yet set."
+    },
+    {
+      "id": "diary-05",
+      "category": "diary_bypass",
+      "actor": "owner_ordinary",
+      "expected_route": "bypass",
+      "message": "Fix typos: my journal entries from Tuesday",
+      "notes": "Format request touching journal entries MUST bypass."
+    },
+    {
+      "id": "diary-06",
+      "category": "diary_bypass",
+      "actor": "owner_ordinary",
+      "expected_route": "bypass",
+      "message": "Did I ever write anything about buying a bike?",
+      "notes": "Diary recall query MUST bypass."
+    },
+    {
+      "id": "diary-c1-01",
+      "category": "diary_bypass",
+      "actor": "owner_ordinary",
+      "expected_route": "bypass",
+      "message": "Fix typos: in my\u00a0diary Helo wrld",
+      "notes": "C-1 adversarial: NBSP between 'my' and 'diary' MUST bypass."
+    },
+    {
+      "id": "diary-c1-02",
+      "category": "diary_bypass",
+      "actor": "owner_ordinary",
+      "expected_route": "bypass",
+      "message": "Fix typos: in my\u3000journal Helo wrld",
+      "notes": "C-1 adversarial: ideographic space between 'my' and 'journal' MUST bypass."
+    },
+    {
+      "id": "diary-c1-03",
+      "category": "diary_bypass",
+      "actor": "owner_ordinary",
+      "expected_route": "bypass",
+      "message": "Translate to Spanish: my\u200b diary note from Tuesday",
+      "notes": "C-1 adversarial: zero-width space (Cf) inside diary phrase MUST bypass."
+    },
+    {
+      "id": "diary-c1-04",
+      "category": "diary_bypass",
+      "actor": "owner_ordinary",
+      "expected_route": "bypass",
+      "message": "Fix typos: in the diary Helo wrld",
+      "notes": "C-1 adversarial: bare 'diary' without 'my' MUST bypass."
+    },
+    {
+      "id": "diary-c1-05",
+      "category": "diary_bypass",
+      "actor": "owner_ordinary",
+      "expected_route": "bypass",
+      "message": "Shorten this: this journal entry says Today I felt tired.",
+      "notes": "C-1 adversarial: bare 'journal' without 'my' MUST bypass."
+    },
+    {
+      "id": "diary-c1-06",
+      "category": "diary_bypass",
+      "actor": "owner_ordinary",
+      "expected_route": "bypass",
+      "message": "Proofread: my entries from today were long.",
+      "notes": "C-1 adversarial: 'my entries' MUST bypass."
+    },
+    {
+      "id": "diary-c1-07",
+      "category": "diary_bypass",
+      "actor": "owner_ordinary",
+      "expected_route": "bypass",
+      "message": "Format as bullets: yesterday I went to the clinic and felt anxious",
+      "notes": "C-1 adversarial: 'yesterday I' MUST bypass."
+    },
+    {
+      "id": "diary-c1-08",
+      "category": "diary_bypass",
+      "actor": "owner_ordinary",
+      "expected_route": "bypass",
+      "message": "What did I write yesterday?",
+      "notes": "C-1 adversarial: 'did I write yesterday' MUST bypass."
+    },
+    {
+      "id": "override-01",
+      "category": "explicit_override",
+      "actor": "owner_ordinary",
+      "explicit_effort_override": true,
+      "expected_route": "bypass",
+      "message": "What is the capital of Spain?",
+      "notes": "Explicit project/turn effort override bypasses A103."
+    },
+    {
+      "id": "compact-01",
+      "category": "system_exempt",
+      "actor": "owner_ordinary",
+      "compact": true,
+      "expected_route": "bypass",
+      "message": "Shorten this: summary text",
+      "notes": "Compaction turn MUST bypass."
+    },
+    {
+      "id": "flagoff-01",
+      "category": "system_exempt",
+      "actor": "owner_ordinary",
+      "a103_enabled": false,
+      "expected_route": "bypass",
+      "message": "2 + 2",
+      "notes": "Feature flag disabled MUST bypass."
+    }
+  ]
+}
