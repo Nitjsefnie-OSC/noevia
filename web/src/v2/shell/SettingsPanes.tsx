@@ -11,6 +11,10 @@ import { SignedInDevices } from './SignedInDevices';
 import { NovieDiarySwitch } from './NovieDiarySwitch';
 export { StorageSection } from './StorageSection';
 import { AutoRolesEditor } from './AutoRolesEditor';
+import { AllowedRoutingModesSection } from './AllowedRoutingModesSection';
+import { EmbeddingAdminSection } from './EmbeddingAdminSection';
+import { RerankerAdminSection } from './RerankerAdminSection';
+import { DecisionServiceSection } from './DecisionServiceSection';
 import '../i18n/engine';
 import {
   apiFetch, fetchFramingPreferences, fetchInstalledModels, fetchProfile, fetchProviders,
@@ -311,6 +315,15 @@ export function PrivacyPane({ onOpenData }: { onOpenData?: () => void } = {}) {
           </>
         )}
       </Section>
+      {isAdmin && routing?.enabled && routing.admin && (
+        <AllowedRoutingModesSection
+          allowed={allowed}
+          onSaved={(nextAllowed) => {
+            setRouting({ ...routing, allowed: nextAllowed });
+            void fetchRoutingMode().then((fresh) => setRouting(fresh)).catch(() => undefined);
+          }}
+        />
+      )}
       <Section title={t('settings.privacy.organising')}>
         {framingError || mirrorError ? <LoadFailed /> : null}
         {!framingError && (
@@ -401,6 +414,13 @@ export function EnginePane() {
           </Row>
         ))}
       </Section>
+      {admin && (
+        <>
+          <EmbeddingAdminSection />
+          <RerankerAdminSection />
+          <DecisionServiceSection />
+        </>
+      )}
       {status && <p role="status" className="text-xs text-fg-muted">{status}</p>}
     </>
   );
