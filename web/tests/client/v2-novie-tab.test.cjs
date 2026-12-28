@@ -3384,3 +3384,24 @@ test('review #4921: only the line broke, and she is away until later: looked for
     assert.ok(m.waiting().every((ms) => ms > 60_000), `${mood}: then only her return is waited for (${m.waiting()})`);
   });
 });
+
+test('a device without her passkey: why it stays locked, and the way over his phone; nothing about what is signed changes', async () => {
+  const locked = async (error, caps, fn) => withDom(server, {}, async (d) => {
+    const had = Object.getOwnPropertyDescriptor(d.w, 'PublicKeyCredential');
+    if (caps !== null) d.w.PublicKeyCredential = Object.assign(function PublicKeyCredential() {}, caps ? { getClientCapabilities: async () => caps } : {});
+    try {
+      const m = madeUp(), asks = []; m.she.unlocked = false; const options = { challenge: 'x', rpId: 'app.example', allowCredentials: [{ type: 'public-key', id: 'k' }], userVerification: 'required' };
+      const touch = m.deps.touch; m.deps.touch = async (o) => { asks.push(o); if (error) throw Object.assign(new Error('x'), { name: error }); return touch(o); };
+      const { tab } = await page(d, m); await d.settle(20); const n = asks.length;
+      if (tab.snapshot().at !== 'locked') tab.lock?.(); await d.settle(20);
+      await fn({ d, m, tab, asks, n, options, error: (e) => { error = e; } });
+    } finally { if (had) Object.defineProperty(d.w, 'PublicKeyCredential', had); else delete d.w.PublicKeyCredential; }
+  });
+  await locked('NotAllowedError', false, async ({ d, asks }) => {
+    await d.click(d.q('[data-novie-unlock]')); await d.waitFor(() => d.q('[data-novie-key]')); const plain = asks.at(-1); assert.equal('hints' in plain, false);
+    assert.match(d.q('[data-novie-key]').textContent, /only with the passkey that was set up for her[^]*the browser shows a code/);
+    await d.click(d.q('[data-novie-phone]')); await d.settle(20); const { hints, ...rest } = asks.at(-1); assert.deepEqual([hints, rest], [['hybrid'], plain], 'the browser begins with its code; everything else is the same');
+  });
+  await locked('NotAllowedError', { hybridTransport: false }, async ({ d }) => { await d.click(d.q('[data-novie-unlock]')); await d.waitFor(() => d.q('[data-novie-key]')); await d.settle(20); assert.equal(d.q('[data-novie-phone]'), null); assert.match(d.q('[data-novie-key]').textContent, /open her on one that does/); });
+  await locked('Error', null, async ({ d }) => { await d.click(d.q('[data-novie-unlock]')); await d.waitFor(() => d.q('[data-novie-key]')); assert.equal(d.q('[data-novie-phone]'), null); assert.match(d.q('[data-novie-key]').textContent, /don.t work in this browser or app/); });
+});
