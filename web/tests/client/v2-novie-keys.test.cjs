@@ -379,3 +379,27 @@ test('on a phone the card stands on an open list, never behind it, and goes back
   await d.waitFor(() => !d.q('[data-novie-thing-pane]') && d.q('.nt [data-novie-new-device]'), { what: 'the card on the page' });
   assert.equal(d.qa('[data-novie-new-device]').length, 1);
 }));
+
+test('her own question stands on an open list too, before the device, and on the page once the list is closed', () => withDom(server, {}, async (d) => {
+  d.w.innerWidth = 390;
+  const m = madeUp(), list = { thing: 'h_shed000001', rev: 1, look: { title: 'Garden shed', parts: [{ kind: 'list', name: 'items' }] }, values: { items: [{ text: 'Four posts', done: false }] }, by: 'her', at: soon(0), back: false, last: { added: ['Four posts'], removed: [], ticked: [], unticked: [] } };
+  m.says['/things'] = () => new Response(JSON.stringify({ things: [list] }));
+  m.says['/thing?thing=h_shed000001'] = () => new Response(JSON.stringify(list));
+  m.says['/approval answer'] = () => { m.she.approval = null; m.she.runs = []; return new Response('{"choice":"deny"}'); };
+  const tab = await page(d, m), where = (what) => [d.qa(`[data-novie-thing-pane] [data-novie-${what}]`).length, d.qa(`.nt [data-novie-${what}]`).length];
+  await d.act(async () => { tab.things.openThing('h_shed000001'); });
+  await d.waitFor(() => d.q('[data-novie-thing-pane="sheet"]'), { what: 'the list' });
+  m.she.runs = ['r_1'];
+  m.she.approval = { run: 'r_1', request: 'a_1', generation: 1, command: 'ls', reason: 'looks', choices: ['once', 'deny'], expires: soon() };
+  m.she.keys = { most: 8, asking: PC, list: [HAND] };
+  await d.act(() => tab.open());
+  assert.deepEqual([where('ask'), where('new-device')], [[1, 0], [0, 0]]);
+  await d.act(async () => { tab.things.closeThing(); });
+  await d.waitFor(() => !d.q('[data-novie-thing-pane]'), { what: 'the page' });
+  assert.deepEqual([where('ask'), where('new-device')], [[0, 1], [0, 0]]);
+  await d.act(async () => { tab.things.openThing('h_shed000001'); });
+  await d.click(await d.waitFor(() => d.q('[data-novie-thing-pane] [data-novie-deny]'), { what: 'her question on the list again' }));
+  await d.waitFor(() => d.q('[data-novie-new-device]'), { what: 'the device' });
+  assert.deepEqual([where('ask'), where('new-device')], [[0, 0], [1, 0]]);
+  await d.settle(600); // the sheet still has a timer of its own
+}));

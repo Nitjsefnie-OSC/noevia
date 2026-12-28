@@ -77,10 +77,10 @@ const typeNumber = async (page, number) => {
   await page.locator('[data-novie-new-number]').pressSequentially(number, { delay: 110 });
 };
 /** The whole card can be seen without scrolling, "No" too. */
-const cardFits = (page) => page.evaluate(() => { const c = document.querySelector('.nt-new-key'); return c.scrollHeight - c.clientHeight; });
+const cardFits = (page) => page.evaluate(() => { const c = (document.querySelector('.nt-over-list') ?? document.querySelector('.nt-new-key')); return c.scrollHeight - c.clientHeight; });
 /** Every pixel of "No" can be pressed: nothing cuts it off or lies over it. */
 const wholeNo = (page) => page.evaluate(() => {
-  const b = document.querySelector('[data-novie-new-no]'), r = b.getBoundingClientRect(), c = document.querySelector('.nt-new-key').getBoundingClientRect();
+  const b = document.querySelector('[data-novie-new-no]'), r = b.getBoundingClientRect(), c = (document.querySelector('.nt-over-list') ?? document.querySelector('.nt-new-key')).getBoundingClientRect();
   const there = (x, y) => b.contains(document.elementFromPoint(x, y)), mid = (r.left + r.right) / 2;
   return r.top >= c.top && r.bottom <= c.bottom + 0.5 && there(mid, r.top + 2) && there(mid, r.bottom - 2) && there(r.left + r.height / 2, r.top + r.height / 2) && there(r.right - r.height / 2, r.top + r.height / 2);
 });
@@ -168,9 +168,9 @@ const CASES = [
     check(free, 'sideways: while she answers, Stop is in reach beside the card'); await looks(known, 'sideways-known-stop');
     await stop.click(); await known.page.locator('[data-novie-stop]').waitFor({ state: 'detached', timeout: 10000 }); await known.page.waitForTimeout(500);
     check(!(await known.page.locator('[data-novie-box]').isVisible()), 'sideways: when she has stopped, the message box makes way for the card');
-    const room = await known.page.evaluate(() => Math.round(document.querySelector('.nt-new-key').getBoundingClientRect().height));
+    const room = await known.page.evaluate(() => Math.round((document.querySelector('.nt-over-list') ?? document.querySelector('.nt-new-key')).getBoundingClientRect().height));
     check(room >= 120, 'sideways: there is room to read the card', String(room)); await looks(known, 'sideways-known-card');
-    const early = await known.page.evaluate(() => { const c = document.querySelector('.nt-new-key').getBoundingClientRect(), e = document.querySelector('[data-novie-new-device] [data-request-end]').getBoundingClientRect(); return e.bottom > c.bottom + 1 && !document.querySelector('[data-novie-new-yes]').disabled; });
+    const early = await known.page.evaluate(() => { const c = (document.querySelector('.nt-over-list') ?? document.querySelector('.nt-new-key')).getBoundingClientRect(), e = document.querySelector('[data-novie-new-device] [data-request-end]').getBoundingClientRect(); return e.bottom > c.bottom + 1 && !document.querySelector('[data-novie-new-yes]').disabled; });
     check(!early, 'sideways: not to be added before the end of its words was in view');
     await known.page.locator('[data-novie-new-no]').scrollIntoViewIfNeeded(); check(await wholeNo(known.page), 'sideways: "No" is one move away');
     await looks(known, 'sideways-known-end');
@@ -188,7 +188,7 @@ const CASES = [
     await pane.locator('[data-novie-thing-add]').first().fill('Half a thought');
     const number = await ask(fresh, base);
     await back(page); const card = page.locator('[data-novie-new-device]'); await card.waitFor({ timeout: 10000 }); await page.waitForTimeout(500);
-    const [inside, room] = await page.evaluate(() => { const k = document.querySelector('.nt-new-key'), r = k.getBoundingClientRect(), at = document.elementFromPoint(r.left + r.width / 2, r.top + 20); return [k.contains(at), Math.round(r.height)]; });
+    const [inside, room] = await page.evaluate(() => { const k = (document.querySelector('.nt-over-list') ?? document.querySelector('.nt-new-key')), r = k.getBoundingClientRect(), at = document.elementFromPoint(r.left + r.width / 2, r.top + 20); return [k.contains(at), Math.round(r.height)]; });
     check(await card.count() === 1 && inside && room >= 120, `${name}: the card lies over nothing and under nothing`, String(room));
     if (how.h > 700) check(await pane.locator('[data-novie-thing-item]').first().isVisible(), `${name}: with room for it, the list is still to be seen`);
     await looks(known, `${name}-card`);
@@ -201,6 +201,21 @@ const CASES = [
     await fresh.page.locator('[data-novie-adding="added"]').waitFor({ timeout: 10000 });
     check((await door()).heard.filter((x) => x.do === 'add_key' && x.step === 'answer').length === 1, `${name}: and the device was added`);
   })),
+  // She asks for permission and a new device asks to be added, both while a list is open: hers first, the device after it, never both and never neither.
+  (browser) => withDoor(browser, 'both', async ({ base, door, make }) => {
+    const known = await make(SMALL, true), fresh = await make(SMALL), page = known.page, say = async (words) => { await page.locator('[data-novie-box]').fill(words); await page.locator('[data-novie-send]').click(); };
+    await open(page, base); await unlock(page); await say('#list Garden shed');
+    const tile = page.locator('[data-novie-thing-card]').first(); await tile.waitFor({ timeout: 15000 }); await page.locator('[data-novie-stop]').waitFor({ state: 'detached', timeout: 15000 });
+    await say('#command'); await page.locator('[data-novie-ask]').waitFor({ timeout: 10000 });
+    const number = await ask(fresh, base); await page.reload();
+    await page.locator('[data-novie-ask]').waitFor({ timeout: 15000 }); await tile.click(); await page.locator('[data-novie-thing-pane]').waitFor({ timeout: 8000 }); await page.waitForTimeout(700);
+    const there = () => page.evaluate(() => ['ask', 'new-device'].map((n) => document.querySelectorAll(`.nt-thing-sheet [data-novie-${n}]`).length + 10 * document.querySelectorAll(`.nt [data-novie-${n}]`).length).join());
+    check(await there() === '1,0', 'both: her question comes first, on the list', await there()); await looks(known, 'both-hers');
+    await page.locator('[data-novie-deny]').click(); await page.locator('[data-novie-new-device]').waitFor({ timeout: 10000 }); await page.waitForTimeout(500);
+    check(await there() === '0,1' && await wholeNo(page), 'both: then the device, whole', await there()); await looks(known, 'both-device');
+    await typeNumber(page, number); await page.locator('[data-novie-new-yes]').click(); await fresh.page.locator('[data-novie-adding="added"]').waitFor({ timeout: 10000 });
+    check((await door()).heard.filter((x) => x.do === 'approval' && x.choice === 'deny').length === 1, 'both: each was answered for itself');
+  }),
   (browser) => withDoor(browser, 'no', async ({ base, make }) => {
     const known = await make(LARGE, true), fresh = await make(SMALL);
     await open(known.page, base); await unlock(known.page);
