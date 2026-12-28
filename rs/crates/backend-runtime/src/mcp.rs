@@ -3,9 +3,10 @@
 pub use crate::mcp_circuit::{
     circuit_breaker_enabled, circuit_breaker_enabled_from_os, circuit_breaker_enabled_from_value,
     CallSafety, CircuitBreaker, CircuitBreakerConfig, CircuitOpenError, CircuitState, Clock,
-    EndpointKey, FaultMetadata, FaultPersistence, McpError, MonotonicClock, Sleeper,
+    EndpointKey, FaultMetadata, FaultPersistence, McpError, MonotonicClock, Sleeper, TenantKey,
     DEFAULT_BASE_COOLDOWN, DEFAULT_FAILURE_THRESHOLD, DEFAULT_MAX_COOLDOWN,
-    ENV_MCP_CIRCUIT_BREAKER, MAX_TRACKED_ENDPOINTS, RETRY_JITTER_MAX, RETRY_JITTER_MIN,
+    ENV_MCP_CIRCUIT_BREAKER, MAX_TRACKED_ENDPOINTS, MAX_TRACKED_TENANTS,
+    MIN_TIMEOUT_FOR_CIRCUIT_TRIP, RETRY_JITTER_MAX, RETRY_JITTER_MIN,
 };
 use crate::{
     chat::FutureResult,
@@ -59,6 +60,7 @@ impl McpTransport for Transport {
 pub struct Session {
     endpoint: Endpoint,
     endpoint_key: Option<EndpointKey>,
+    last_key: Option<EndpointKey>,
     transport: Arc<dyn McpTransport>,
     breaker: Option<Arc<CircuitBreaker>>,
     sleeper: Option<Arc<dyn Sleeper>>,
@@ -69,41 +71,74 @@ pub struct Session {
 }
 
 impl Session {
-    /// Creates a new MCP session.
+    /// Creates a new unscoped MCP session.
     ///
     /// Strictly opt-in: attaches the shared per-endpoint circuit breaker ONLY when
     /// `NOEVIA_MCP_CIRCUIT_BREAKER` is set to exact `"1"`. When OFF (default),
     /// allocates zero breaker state and performs zero retries.
     pub fn new(endpoint: Endpoint) -> Result<Self> {
         let breaker = maybe_global_breaker();
-        Self::with_circuit_breaker(endpoint, breaker)
+        Self::with_circuit_breaker_for_tenant(endpoint, None, breaker)
     }
 
-    /// Creates a new MCP session with an explicit optional circuit breaker.
+    /// Creates a new tenant-partitioned MCP session (still strictly opt-in via
+    /// `NOEVIA_MCP_CIRCUIT_BREAKER == "1"`).
+    pub fn new_for_tenant(endpoint: Endpoint, tenant_scope: &str) -> Result<Self> {
+        let breaker = maybe_global_breaker();
+        Self::with_circuit_breaker_for_tenant(endpoint, Some(tenant_scope), breaker)
+    }
+
+    /// Creates a new unscoped MCP session with an explicit optional circuit breaker.
     pub fn with_circuit_breaker(
         endpoint: Endpoint,
         breaker: Option<Arc<CircuitBreaker>>,
     ) -> Result<Self> {
+        Self::with_circuit_breaker_for_tenant(endpoint, None, breaker)
+    }
+
+    /// Creates a new MCP session with an explicit tenant partition and optional circuit breaker.
+    pub fn with_circuit_breaker_for_tenant(
+        endpoint: Endpoint,
+        tenant_scope: Option<&str>,
+        breaker: Option<Arc<CircuitBreaker>>,
+    ) -> Result<Self> {
         let transport: Arc<dyn McpTransport> = Arc::new(Transport::new()?);
-        Ok(Self::with_transport_and_breaker(
-            endpoint, transport, breaker, None,
+        Ok(Self::with_transport_and_breaker_for_tenant(
+            endpoint,
+            tenant_scope,
+            transport,
+            breaker,
+            None,
         ))
     }
 
-    /// Creates a session with an injectable transport, optional circuit breaker, and
-    /// optional sleeper (for deterministic fault-injection tests).
+    /// Creates an unscoped session with an injectable transport, optional circuit breaker,
+    /// and optional sleeper (for deterministic fault-injection tests).
     pub fn with_transport_and_breaker(
         endpoint: Endpoint,
         transport: Arc<dyn McpTransport>,
         breaker: Option<Arc<CircuitBreaker>>,
         sleeper: Option<Arc<dyn Sleeper>>,
     ) -> Self {
+        Self::with_transport_and_breaker_for_tenant(endpoint, None, transport, breaker, sleeper)
+    }
+
+    /// Creates a tenant-partitioned session with an injectable transport, optional circuit
+    /// breaker, and optional sleeper.
+    pub fn with_transport_and_breaker_for_tenant(
+        endpoint: Endpoint,
+        tenant_scope: Option<&str>,
+        transport: Arc<dyn McpTransport>,
+        breaker: Option<Arc<CircuitBreaker>>,
+        sleeper: Option<Arc<dyn Sleeper>>,
+    ) -> Self {
         let endpoint_key = breaker
             .as_ref()
-            .map(|_| EndpointKey::from_endpoint(&endpoint));
+            .map(|_| EndpointKey::from_endpoint_for_tenant(&endpoint, tenant_scope));
         Self {
             endpoint,
             endpoint_key,
+            last_key: endpoint_key,
             transport,
             breaker,
             sleeper,
@@ -145,15 +180,49 @@ impl Session {
         McpError { fault, metadata }
     }
 
-    fn try_acquire_permit(&mut self) -> std::result::Result<Option<CircuitPermit>, McpError> {
-        let (Some(breaker), Some(key)) = (&self.breaker, self.endpoint_key) else {
+    fn resolve_key(&self, tenant_scope: Option<&str>) -> Option<EndpointKey> {
+        self.breaker.as_ref()?;
+        match tenant_scope {
+            Some(scope) => Some(EndpointKey::from_endpoint_for_tenant(
+                &self.endpoint,
+                Some(scope),
+            )),
+            None => self.endpoint_key,
+        }
+    }
+
+    fn current_circuit_state(&self, tenant_scope: Option<&str>) -> Option<CircuitState> {
+        let breaker = self.breaker.as_ref()?;
+        let key = self.resolve_key(tenant_scope)?;
+        Some(breaker.state_of(key))
+    }
+
+    fn should_skip_teardown(&self) -> bool {
+        let Some(breaker) = &self.breaker else {
+            return false;
+        };
+        let Some(key) = self.last_key.or(self.endpoint_key) else {
+            return false;
+        };
+        breaker.should_skip_teardown(key)
+    }
+
+    fn try_acquire_permit(
+        &mut self,
+        tenant_scope: Option<&str>,
+    ) -> std::result::Result<Option<CircuitPermit>, McpError> {
+        let Some(breaker) = &self.breaker else {
             return Ok(None);
         };
+        let Some(key) = self.resolve_key(tenant_scope) else {
+            return Ok(None);
+        };
+        self.last_key = Some(key);
         match breaker.try_acquire(key) {
             Ok(permit) => Ok(Some(permit)),
             Err(open_err) => {
                 let metadata = FaultMetadata::circuit_open(&open_err);
-                Err(self.record_error(Fault::CircuitOpen, metadata))
+                Err(self.record_error(open_err.fault(), metadata))
             }
         }
     }
@@ -175,26 +244,39 @@ impl Session {
         Ok(true)
     }
 
-    async fn rpc_detailed(
+    /// Executes one JSON-RPC POST under a caller-owned optional [`CircuitPermit`].
+    ///
+    /// When `commit_success` is `false` (e.g. intermediate `initialize` or non-final
+    /// `tools/list` pages), a 2xx response keeps `permit` alive without resetting
+    /// `consecutive_failures` or closing `HALF-OPEN -> CLOSED`.
+    async fn rpc_with_permit(
         &mut self,
         method: &str,
         params: Value,
         safety: CallSafety,
+        permit: &mut Option<CircuitPermit>,
+        commit_success: bool,
         control: &Control,
     ) -> std::result::Result<Value, McpError> {
         if let Err(fault) = control.check() {
-            let state = self
-                .breaker
-                .as_ref()
-                .zip(self.endpoint_key)
-                .map(|(b, k)| b.state_of(k));
+            let state = permit.take().map(CircuitPermit::record_non_tripping);
             let metadata = FaultMetadata::from_transport_fault(fault, safety, state);
             return Err(self.record_error(fault, metadata));
         }
 
-        let mut permit = self.try_acquire_permit()?;
-
         for attempt in 0..=1u8 {
+            if attempt > 0 {
+                // Re-check breaker state after retry backoff sleep so we never send a retry
+                // if concurrent callers tripped the circuit OPEN/HALF-OPEN while we slept.
+                if let (Some(breaker), Some(active_permit)) = (&self.breaker, permit.as_ref()) {
+                    if let Err(open_err) = breaker.check_retry_allowed(active_permit.key()) {
+                        let _ = permit.take().map(CircuitPermit::record_non_tripping);
+                        let metadata = FaultMetadata::circuit_open(&open_err);
+                        return Err(self.record_error(open_err.fault(), metadata));
+                    }
+                }
+            }
+
             let id = match self
                 .next
                 .try_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_add(1))
@@ -219,6 +301,7 @@ impl Session {
                 }
             };
 
+            let initial_remaining = control.remaining().ok();
             let response = match self
                 .transport
                 .request(
@@ -239,7 +322,12 @@ impl Session {
                     return Err(self.record_error(Fault::Cancelled, metadata));
                 }
                 Err(Fault::Deadline) => {
-                    let state = permit.take().map(CircuitPermit::record_failure);
+                    let state =
+                        if initial_remaining.is_some_and(|r| r >= MIN_TIMEOUT_FOR_CIRCUIT_TRIP) {
+                            permit.take().map(CircuitPermit::record_failure)
+                        } else {
+                            permit.take().map(CircuitPermit::record_non_tripping)
+                        };
                     let metadata =
                         FaultMetadata::from_transport_fault(Fault::Deadline, safety, state);
                     return Err(self.record_error(Fault::Deadline, metadata));
@@ -252,17 +340,8 @@ impl Session {
                         match self.maybe_retry_sleep(control).await {
                             Ok(true) => continue,
                             Ok(false) => {}
-                            Err(Fault::Cancelled) => {
-                                let state = permit.take().map(CircuitPermit::record_non_tripping);
-                                let metadata = FaultMetadata::from_transport_fault(
-                                    Fault::Cancelled,
-                                    safety,
-                                    state,
-                                );
-                                return Err(self.record_error(Fault::Cancelled, metadata));
-                            }
                             Err(sleep_fault) => {
-                                let state = permit.take().map(CircuitPermit::record_failure);
+                                let state = permit.take().map(CircuitPermit::record_non_tripping);
                                 let metadata =
                                     FaultMetadata::from_transport_fault(sleep_fault, safety, state);
                                 return Err(self.record_error(sleep_fault, metadata));
@@ -291,17 +370,8 @@ impl Session {
                         match self.maybe_retry_sleep(control).await {
                             Ok(true) => continue,
                             Ok(false) => {}
-                            Err(Fault::Cancelled) => {
-                                let state = permit.take().map(CircuitPermit::record_non_tripping);
-                                let metadata = FaultMetadata::from_transport_fault(
-                                    Fault::Cancelled,
-                                    safety,
-                                    state,
-                                );
-                                return Err(self.record_error(Fault::Cancelled, metadata));
-                            }
                             Err(sleep_fault) => {
-                                let state = permit.take().map(CircuitPermit::record_failure);
+                                let state = permit.take().map(CircuitPermit::record_non_tripping);
                                 let metadata =
                                     FaultMetadata::from_transport_fault(sleep_fault, safety, state);
                                 return Err(self.record_error(sleep_fault, metadata));
@@ -312,7 +382,7 @@ impl Session {
                     let metadata = FaultMetadata::from_http_status(response.status, safety, state);
                     return Err(self.record_error(Fault::Transport, metadata));
                 }
-                // Non-transport 4xx client errors do NOT trip the endpoint circuit.
+                // Non-5xx HTTP errors (4xx, 3xx, 1xx) do NOT trip the endpoint circuit.
                 let state = permit.take().map(CircuitPermit::record_non_tripping);
                 let metadata = FaultMetadata::from_http_status(response.status, safety, state);
                 return Err(self.record_error(Fault::Transport, metadata));
@@ -400,7 +470,9 @@ impl Session {
                 return Err(self.record_error(Fault::Protocol, metadata));
             };
 
-            let _ = permit.take().map(CircuitPermit::record_success);
+            if commit_success {
+                let _ = permit.take().map(CircuitPermit::record_success);
+            }
             self.last_fault = None;
             return Ok(result);
         }
@@ -414,6 +486,11 @@ impl Session {
         self.initialize_detailed(control).await.map_err(|e| e.fault)
     }
 
+    /// Initializes the MCP session.
+    ///
+    /// Handshake failures record circuit failures when appropriate, while handshake
+    /// success does NOT reset `consecutive_failures` or close `HALF-OPEN -> CLOSED`
+    /// before a real business RPC (`tools/call` or `tools/list`) succeeds.
     pub async fn initialize_detailed(
         &mut self,
         control: &Control,
@@ -421,30 +498,47 @@ impl Session {
         if self.initialized {
             return Ok(());
         }
-        let result = self.handshake_detailed(control).await;
-        if result.is_err() {
-            self.disconnect().await;
+        if let Err(fault) = control.check() {
+            let state = self.current_circuit_state(None);
+            let metadata =
+                FaultMetadata::from_transport_fault(fault, CallSafety::MutatingOrUnknown, state);
+            return Err(self.record_error(fault, metadata));
         }
-        result
+        let mut permit = self.try_acquire_permit(None)?;
+        let result = self.handshake_with_permit(&mut permit, control).await;
+        match result {
+            Ok(()) => {
+                // Do not reset failure counts or close HALF-OPEN on handshake alone.
+                let _ = permit.take().map(CircuitPermit::record_non_tripping);
+                Ok(())
+            }
+            Err(err) => {
+                drop(permit);
+                self.disconnect().await;
+                Err(err)
+            }
+        }
     }
 
-    async fn handshake_detailed(&mut self, control: &Control) -> std::result::Result<(), McpError> {
+    async fn handshake_with_permit(
+        &mut self,
+        permit: &mut Option<CircuitPermit>,
+        control: &Control,
+    ) -> std::result::Result<(), McpError> {
         let reply = self
-            .rpc_detailed(
+            .rpc_with_permit(
                 "initialize",
                 json!({"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"noevia","version":"0.1.0"}}),
                 CallSafety::MutatingOrUnknown,
+                permit,
+                false,
                 control,
             )
             .await?;
         if reply.get("protocolVersion").and_then(Value::as_str) != Some("2025-06-18")
             || !reply.get("capabilities").is_some_and(Value::is_object)
         {
-            let state = self
-                .breaker
-                .as_ref()
-                .zip(self.endpoint_key)
-                .map(|(b, k)| b.state_of(k));
+            let state = permit.take().map(CircuitPermit::record_non_tripping);
             let metadata = FaultMetadata::from_transport_fault(
                 Fault::Protocol,
                 CallSafety::MutatingOrUnknown,
@@ -454,23 +548,18 @@ impl Session {
         }
 
         if let Err(fault) = control.check() {
-            let state = self
-                .breaker
-                .as_ref()
-                .zip(self.endpoint_key)
-                .map(|(b, k)| b.state_of(k));
+            let state = permit.take().map(CircuitPermit::record_non_tripping);
             let metadata =
                 FaultMetadata::from_transport_fault(fault, CallSafety::MutatingOrUnknown, state);
             return Err(self.record_error(fault, metadata));
         }
 
-        let permit = self.try_acquire_permit()?;
         let body = match serde_json::to_vec(
             &json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
         ) {
             Ok(bytes) => bytes,
             Err(_) => {
-                let state = permit.map(CircuitPermit::record_non_tripping);
+                let state = permit.take().map(CircuitPermit::record_non_tripping);
                 let metadata = FaultMetadata::from_transport_fault(
                     Fault::Invalid,
                     CallSafety::MutatingOrUnknown,
@@ -479,6 +568,7 @@ impl Session {
                 return Err(self.record_error(Fault::Invalid, metadata));
             }
         };
+        let initial_remaining = control.remaining().ok();
         let response = match self
             .transport
             .request(
@@ -493,7 +583,7 @@ impl Session {
         {
             Ok(resp) => resp,
             Err(Fault::Cancelled) => {
-                let state = permit.map(CircuitPermit::record_non_tripping);
+                let state = permit.take().map(CircuitPermit::record_non_tripping);
                 let metadata = FaultMetadata::from_transport_fault(
                     Fault::Cancelled,
                     CallSafety::MutatingOrUnknown,
@@ -501,17 +591,31 @@ impl Session {
                 );
                 return Err(self.record_error(Fault::Cancelled, metadata));
             }
-            Err(fault @ (Fault::Transport | Fault::Deadline)) => {
-                let state = permit.map(CircuitPermit::record_failure);
+            Err(Fault::Deadline) => {
+                let state = if initial_remaining.is_some_and(|r| r >= MIN_TIMEOUT_FOR_CIRCUIT_TRIP)
+                {
+                    permit.take().map(CircuitPermit::record_failure)
+                } else {
+                    permit.take().map(CircuitPermit::record_non_tripping)
+                };
                 let metadata = FaultMetadata::from_transport_fault(
-                    fault,
+                    Fault::Deadline,
                     CallSafety::MutatingOrUnknown,
                     state,
                 );
-                return Err(self.record_error(fault, metadata));
+                return Err(self.record_error(Fault::Deadline, metadata));
+            }
+            Err(Fault::Transport) => {
+                let state = permit.take().map(CircuitPermit::record_failure);
+                let metadata = FaultMetadata::from_transport_fault(
+                    Fault::Transport,
+                    CallSafety::MutatingOrUnknown,
+                    state,
+                );
+                return Err(self.record_error(Fault::Transport, metadata));
             }
             Err(other) => {
-                let state = permit.map(CircuitPermit::record_non_tripping);
+                let state = permit.take().map(CircuitPermit::record_non_tripping);
                 let metadata = FaultMetadata::from_transport_fault(
                     other,
                     CallSafety::MutatingOrUnknown,
@@ -522,9 +626,9 @@ impl Session {
         };
         if !(200..300).contains(&response.status) {
             let state = if is_server_5xx(response.status) {
-                permit.map(CircuitPermit::record_failure)
+                permit.take().map(CircuitPermit::record_failure)
             } else {
-                permit.map(CircuitPermit::record_non_tripping)
+                permit.take().map(CircuitPermit::record_non_tripping)
             };
             let metadata = FaultMetadata::from_http_status(
                 response.status,
@@ -533,7 +637,7 @@ impl Session {
             );
             return Err(self.record_error(Fault::Transport, metadata));
         }
-        let _ = permit.map(CircuitPermit::record_success);
+        // Keep `permit` alive: handshake success alone does not prove business RPC health.
         self.last_fault = None;
         self.initialized = true;
         Ok(())
@@ -547,7 +651,20 @@ impl Session {
         &mut self,
         control: &Control,
     ) -> std::result::Result<Vec<Value>, McpError> {
-        self.initialize_detailed(control).await?;
+        if let Err(fault) = control.check() {
+            let state = self.current_circuit_state(None);
+            let metadata =
+                FaultMetadata::from_transport_fault(fault, CallSafety::ReadOnlyIdempotent, state);
+            return Err(self.record_error(fault, metadata));
+        }
+        let mut permit = self.try_acquire_permit(None)?;
+        if !self.initialized {
+            if let Err(err) = self.handshake_with_permit(&mut permit, control).await {
+                drop(permit);
+                self.disconnect().await;
+                return Err(err);
+            }
+        }
         let mut tools = Vec::new();
         let mut cursor = None::<String>;
         let mut seen = std::collections::HashSet::new();
@@ -556,35 +673,40 @@ impl Session {
                 .as_ref()
                 .map_or_else(|| json!({}), |c| json!({"cursor":c}));
             let reply = self
-                .rpc_detailed(
+                .rpc_with_permit(
                     "tools/list",
                     params,
                     CallSafety::ReadOnlyIdempotent,
+                    &mut permit,
+                    false,
                     control,
                 )
                 .await?;
             let Some(page) = reply.get("tools").and_then(Value::as_array) else {
+                let state = permit.take().map(CircuitPermit::record_non_tripping);
                 let metadata = FaultMetadata::from_transport_fault(
                     Fault::Protocol,
                     CallSafety::ReadOnlyIdempotent,
-                    None,
+                    state,
                 );
                 return Err(self.record_error(Fault::Protocol, metadata));
             };
             if tools.len().saturating_add(page.len()) > 1024 {
+                let state = permit.take().map(CircuitPermit::record_non_tripping);
                 let metadata = FaultMetadata::from_transport_fault(
                     Fault::Capacity,
                     CallSafety::ReadOnlyIdempotent,
-                    None,
+                    state,
                 );
                 return Err(self.record_error(Fault::Capacity, metadata));
             }
             for tool in page {
                 let Some(name) = tool.get("name").and_then(Value::as_str) else {
+                    let state = permit.take().map(CircuitPermit::record_non_tripping);
                     let metadata = FaultMetadata::from_transport_fault(
                         Fault::Protocol,
                         CallSafety::ReadOnlyIdempotent,
-                        None,
+                        state,
                     );
                     return Err(self.record_error(Fault::Protocol, metadata));
                 };
@@ -593,38 +715,106 @@ impl Session {
                     || !tool.get("inputSchema").is_some_and(Value::is_object)
                     || !seen.insert(name.to_owned())
                 {
+                    let state = permit.take().map(CircuitPermit::record_non_tripping);
                     let metadata = FaultMetadata::from_transport_fault(
                         Fault::Protocol,
                         CallSafety::ReadOnlyIdempotent,
-                        None,
+                        state,
                     );
                     return Err(self.record_error(Fault::Protocol, metadata));
                 }
                 tools.push(tool.clone());
             }
             match reply.get("nextCursor") {
-                None | Some(Value::Null) => return Ok(tools),
+                None | Some(Value::Null) => {
+                    let _ = permit.take().map(CircuitPermit::record_success);
+                    self.last_fault = None;
+                    return Ok(tools);
+                }
                 Some(Value::String(next))
                     if !next.is_empty() && next.len() <= 4096 && cursor.as_ref() != Some(next) =>
                 {
                     cursor = Some(next.clone())
                 }
                 _ => {
+                    let state = permit.take().map(CircuitPermit::record_non_tripping);
                     let metadata = FaultMetadata::from_transport_fault(
                         Fault::Protocol,
                         CallSafety::ReadOnlyIdempotent,
-                        None,
+                        state,
                     );
                     return Err(self.record_error(Fault::Protocol, metadata));
                 }
             }
         }
+        let state = permit.take().map(CircuitPermit::record_non_tripping);
         let metadata = FaultMetadata::from_transport_fault(
             Fault::Capacity,
             CallSafety::ReadOnlyIdempotent,
-            None,
+            state,
         );
         Err(self.record_error(Fault::Capacity, metadata))
+    }
+
+    /// Executes `initialize` (if needed) and `tools/call` under a **single** outer
+    /// [`CircuitPermit`] partitioned by `tenant_scope`.
+    ///
+    /// This guarantees:
+    /// - A 2xx `initialize` / `notifications/initialized` handshake NEVER resets
+    ///   `consecutive_failures` or prematurely closes `HALF-OPEN -> CLOSED` before
+    ///   `tools/call` itself succeeds.
+    /// - In `HALF-OPEN`, one single-flight probe lease covers the entire
+    ///   `initialize -> tools/call` sequence.
+    /// - Multi-tenant callers (`McpTool`) are strictly isolated by tenant identity.
+    pub async fn execute_tool_call(
+        &mut self,
+        name: &str,
+        arguments: Value,
+        safety: CallSafety,
+        tenant_scope: Option<&str>,
+        control: &Control,
+    ) -> Result<Value> {
+        self.execute_tool_call_detailed(name, arguments, safety, tenant_scope, control)
+            .await
+            .map_err(|e| e.fault)
+    }
+
+    /// Same as [`Session::execute_tool_call`], returning structured [`McpError`] on failure.
+    pub async fn execute_tool_call_detailed(
+        &mut self,
+        name: &str,
+        arguments: Value,
+        safety: CallSafety,
+        tenant_scope: Option<&str>,
+        control: &Control,
+    ) -> std::result::Result<Value, McpError> {
+        if let Err(fault) = control.check() {
+            let state = self.current_circuit_state(tenant_scope);
+            let metadata = FaultMetadata::from_transport_fault(fault, safety, state);
+            return Err(self.record_error(fault, metadata));
+        }
+        if name.is_empty() || !arguments.is_object() {
+            let state = self.current_circuit_state(tenant_scope);
+            let metadata = FaultMetadata::from_transport_fault(Fault::Invalid, safety, state);
+            return Err(self.record_error(Fault::Invalid, metadata));
+        }
+        let mut permit = self.try_acquire_permit(tenant_scope)?;
+        if !self.initialized {
+            if let Err(err) = self.handshake_with_permit(&mut permit, control).await {
+                drop(permit);
+                self.disconnect().await;
+                return Err(err);
+            }
+        }
+        self.rpc_with_permit(
+            "tools/call",
+            json!({"name":name,"arguments":arguments}),
+            safety,
+            &mut permit,
+            true,
+            control,
+        )
+        .await
     }
 
     /// The caller must already have authorized this exact tool and arguments.
@@ -634,7 +824,8 @@ impl Session {
             .await
     }
 
-    /// Calls an MCP tool with an explicit trusted [`CallSafety`] classification.
+    /// Calls an MCP tool on an already-initialized session with an explicit trusted
+    /// [`CallSafety`] classification.
     pub async fn call_with_safety(
         &mut self,
         name: &str,
@@ -647,7 +838,8 @@ impl Session {
             .map_err(|e| e.fault)
     }
 
-    /// Calls an MCP tool and returns structured [`McpError`] metadata on failure.
+    /// Calls an MCP tool on an already-initialized session and returns structured
+    /// [`McpError`] metadata on failure.
     pub async fn call_detailed(
         &mut self,
         name: &str,
@@ -656,13 +848,22 @@ impl Session {
         control: &Control,
     ) -> std::result::Result<Value, McpError> {
         if !self.initialized || name.is_empty() || !arguments.is_object() {
-            let metadata = FaultMetadata::from_transport_fault(Fault::Invalid, safety, None);
+            let state = self.current_circuit_state(None);
+            let metadata = FaultMetadata::from_transport_fault(Fault::Invalid, safety, state);
             return Err(self.record_error(Fault::Invalid, metadata));
         }
-        self.rpc_detailed(
+        if let Err(fault) = control.check() {
+            let state = self.current_circuit_state(None);
+            let metadata = FaultMetadata::from_transport_fault(fault, safety, state);
+            return Err(self.record_error(fault, metadata));
+        }
+        let mut permit = self.try_acquire_permit(None)?;
+        self.rpc_with_permit(
             "tools/call",
             json!({"name":name,"arguments":arguments}),
             safety,
+            &mut permit,
+            true,
             control,
         )
         .await
@@ -670,13 +871,10 @@ impl Session {
 
     /// Best-effort teardown has its own bounded lifetime: cancellation of the
     /// business operation must not leave the remote session alive or replay a call.
+    /// Never mutates circuit breaker health state, and skips network teardown when
+    /// the endpoint circuit is already `OPEN` or actively `HALF-OPEN` probing.
     pub async fn disconnect(&mut self) {
-        if self
-            .breaker
-            .as_ref()
-            .zip(self.endpoint_key)
-            .is_some_and(|(b, k)| b.is_open(k))
-        {
+        if self.should_skip_teardown() {
             self.session = None;
             self.initialized = false;
             return;
@@ -690,6 +888,11 @@ impl Session {
         if self.session.is_none() {
             self.initialized = false;
             return Ok(());
+        }
+        if self.should_skip_teardown() {
+            self.session = None;
+            self.initialized = false;
+            return Err(Fault::CircuitOpen);
         }
         let result = self
             .transport
@@ -789,6 +992,25 @@ mod fault_injection_tests {
         }
     }
 
+    struct TripDuringSleepSleeper {
+        breaker: Arc<CircuitBreaker>,
+        key: EndpointKey,
+    }
+
+    impl Sleeper for TripDuringSleepSleeper {
+        fn sleep<'a>(&'a self, _duration: Duration, control: &'a Control) -> FutureResult<'a, ()> {
+            Box::pin(async move {
+                control.check()?;
+                for _ in 0..3 {
+                    if let Ok(p) = self.breaker.try_acquire(self.key) {
+                        let _ = p.record_failure();
+                    }
+                }
+                Ok(())
+            })
+        }
+    }
+
     enum InjectedAction {
         HttpStatus(u16),
         Fault(Fault),
@@ -805,6 +1027,7 @@ mod fault_injection_tests {
     struct FaultInjectingTransport {
         actions: Mutex<VecDeque<InjectedAction>>,
         calls: AtomicUsize,
+        delete_calls: AtomicUsize,
     }
 
     impl FaultInjectingTransport {
@@ -812,6 +1035,7 @@ mod fault_injection_tests {
             Arc::new(Self {
                 actions: Mutex::new(VecDeque::from(actions)),
                 calls: AtomicUsize::new(0),
+                delete_calls: AtomicUsize::new(0),
             })
         }
 
@@ -824,6 +1048,10 @@ mod fault_injection_tests {
 
         fn call_count(&self) -> usize {
             self.calls.load(AtomicOrdering::SeqCst)
+        }
+
+        fn delete_count(&self) -> usize {
+            self.delete_calls.load(AtomicOrdering::SeqCst)
         }
     }
 
@@ -851,6 +1079,7 @@ mod fault_injection_tests {
                 control.check()?;
                 self.calls.fetch_add(1, AtomicOrdering::SeqCst);
                 if method == Method::DELETE {
+                    self.delete_calls.fetch_add(1, AtomicOrdering::SeqCst);
                     return Ok(Response {
                         status: 204,
                         headers: HeaderMap::new(),
@@ -954,7 +1183,6 @@ mod fault_injection_tests {
     #[tokio::test]
     async fn off_by_default_performs_zero_breaker_tracking_and_zero_retries(
     ) -> std::result::Result<(), Box<dyn std::error::Error>> {
-        // Default Session::new stays OFF unless NOEVIA_MCP_CIRCUIT_BREAKER == "1".
         if !circuit_breaker_enabled() {
             let default_session =
                 Session::new(test_endpoint("https://mcp.example.com/off", None)?)?;
@@ -978,7 +1206,6 @@ mod fault_injection_tests {
         session.initialize(&control).await?;
         let after_init = transport.call_count();
 
-        // All 4 consecutive 503s hit the transport directly: zero retries, never trips OPEN.
         for _ in 0..4 {
             let err = session
                 .call_with_safety(
@@ -994,7 +1221,6 @@ mod fault_injection_tests {
         }
         assert_eq!(transport.call_count() - after_init, 4);
 
-        // Call 5 still reaches the transport and succeeds immediately.
         let ok = session
             .call_with_safety(
                 "read_item",
@@ -1005,6 +1231,129 @@ mod fault_injection_tests {
             .await?;
         assert_eq!(ok, json!({"ok": true}));
         assert_eq!(transport.call_count() - after_init, 5);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn handshake_200_never_resets_failure_counter_or_prematurely_closes_half_open(
+    ) -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let clock = FakeClock::new();
+        let breaker = Arc::new(CircuitBreaker::with_seed(
+            CircuitBreakerConfig::default(),
+            clock.clone(),
+            707,
+        ));
+        let control = Control::new(Duration::from_secs(5))?;
+        let transport = FaultInjectingTransport::new(vec![
+            InjectedAction::HttpStatus(503),
+            InjectedAction::HttpStatus(503),
+            InjectedAction::HttpStatus(503),
+            // HALF-OPEN probe: initialize succeeds (200), tools/call fails (503) -> must re-open for 60s!
+            InjectedAction::HttpStatus(503),
+            // Next HALF-OPEN probe: initialize succeeds (200), tools/call succeeds (200) -> CLOSED!
+            InjectedAction::OkResult(json!({"recovered": true})),
+        ]);
+        let endpoint = test_endpoint("https://mcp.example.com/fresh-init", None)?;
+        let key = EndpointKey::from_endpoint_for_tenant(&endpoint, Some("tenant-x"));
+        let mut session = Session::with_transport_and_breaker(
+            endpoint,
+            transport.clone(),
+            Some(breaker.clone()),
+            None,
+        );
+
+        // Each call starts uninitialized (initialize + notifications/initialized return 2xx,
+        // then tools/call returns 503, then disconnect clears initialized).
+        for i in 0..3 {
+            let err = session
+                .execute_tool_call_detailed(
+                    "op",
+                    json!({}),
+                    CallSafety::MutatingOrUnknown,
+                    Some("tenant-x"),
+                    &control,
+                )
+                .await
+                .err()
+                .ok_or("expected 503")?;
+            assert_eq!(err.fault, Fault::Transport);
+            assert_eq!(
+                err.metadata.circuit_state,
+                Some(if i < 2 {
+                    CircuitState::Closed
+                } else {
+                    CircuitState::Open
+                })
+            );
+            assert!(!err.metadata.retryable);
+            session.disconnect().await;
+        }
+        assert_eq!(breaker.state_of(key), CircuitState::Open);
+        // 3rd call tripped OPEN before disconnect -> 3rd disconnect skipped DELETE!
+        assert_eq!(transport.delete_count(), 2);
+
+        // Call 4 fails fast before initialize even runs.
+        let calls_before_fast_fail = transport.call_count();
+        let err4 = session
+            .execute_tool_call_detailed(
+                "op",
+                json!({}),
+                CallSafety::MutatingOrUnknown,
+                Some("tenant-x"),
+                &control,
+            )
+            .await
+            .err()
+            .ok_or("expected circuit open")?;
+        assert_eq!(err4.fault, Fault::CircuitOpen);
+        assert_eq!(transport.call_count(), calls_before_fast_fail);
+
+        // Advance 30s -> HALF-OPEN. Initialize returns 200, tools/call returns 503.
+        // Handshake must NOT close HALF-OPEN; probe failure must re-open for 60s!
+        clock.advance(Duration::from_secs(30));
+        let probe_err = session
+            .execute_tool_call_detailed(
+                "op",
+                json!({}),
+                CallSafety::MutatingOrUnknown,
+                Some("tenant-x"),
+                &control,
+            )
+            .await
+            .err()
+            .ok_or("expected probe 503")?;
+        assert_eq!(probe_err.fault, Fault::Transport);
+        assert_eq!(breaker.state_of(key), CircuitState::Open);
+        session.disconnect().await;
+
+        clock.advance(Duration::from_secs(59));
+        let still_open = session
+            .execute_tool_call_detailed(
+                "op",
+                json!({}),
+                CallSafety::MutatingOrUnknown,
+                Some("tenant-x"),
+                &control,
+            )
+            .await
+            .err()
+            .ok_or("expected still open at 59s")?;
+        assert_eq!(still_open.fault, Fault::CircuitOpen);
+        assert_eq!(still_open.metadata.retry_after_ms, Some(1_000));
+
+        // Advance 1s (60s total) -> HALF-OPEN probe succeeds end-to-end -> CLOSED!
+        clock.advance(Duration::from_secs(1));
+        let ok = session
+            .execute_tool_call_detailed(
+                "op",
+                json!({}),
+                CallSafety::MutatingOrUnknown,
+                Some("tenant-x"),
+                &control,
+            )
+            .await?;
+        assert_eq!(ok, json!({"recovered": true}));
+        assert_eq!(breaker.state_of(key), CircuitState::Closed);
         Ok(())
     }
 
@@ -1020,13 +1369,10 @@ mod fault_injection_tests {
         ));
         let control = Control::new(Duration::from_secs(5))?;
         let transport = FaultInjectingTransport::new(vec![
-            // 1-shot transient 503 -> must succeed on single read-only retry
             InjectedAction::HttpStatus(503),
             InjectedAction::OkResult(json!({"recovered": "503"})),
-            // 1-shot connection reset -> must succeed on single read-only retry
             InjectedAction::Fault(Fault::Transport),
             InjectedAction::OkResult(json!({"recovered": "reset"})),
-            // 2 consecutive 503s -> retries at most once (2 total attempts, not 3)
             InjectedAction::HttpStatus(503),
             InjectedAction::HttpStatus(503),
         ]);
@@ -1089,6 +1435,53 @@ mod fault_injection_tests {
     }
 
     #[tokio::test]
+    async fn retry_aborts_after_sleep_if_circuit_tripped_concurrently(
+    ) -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let clock = FakeClock::new();
+        let breaker = Arc::new(CircuitBreaker::with_seed(
+            CircuitBreakerConfig::default(),
+            clock,
+            808,
+        ));
+        let endpoint = test_endpoint("https://mcp.example.com/retry-recheck", None)?;
+        let key = EndpointKey::from_endpoint(&endpoint);
+        let sleeper = Arc::new(TripDuringSleepSleeper {
+            breaker: breaker.clone(),
+            key,
+        });
+        let control = Control::new(Duration::from_secs(5))?;
+        let transport = FaultInjectingTransport::new(vec![
+            InjectedAction::HttpStatus(503),
+            InjectedAction::OkResult(json!({"should_not_be_called": true})),
+        ]);
+        let mut session = Session::with_transport_and_breaker(
+            endpoint,
+            transport.clone(),
+            Some(breaker),
+            Some(sleeper),
+        );
+        session.initialize(&control).await?;
+        let after_init = transport.call_count();
+
+        let err = session
+            .call_detailed(
+                "read_doc",
+                json!({}),
+                CallSafety::ReadOnlyIdempotent,
+                &control,
+            )
+            .await
+            .err()
+            .ok_or("expected circuit open after sleep re-check")?;
+        assert_eq!(err.fault, Fault::CircuitOpen);
+        assert_eq!(err.metadata.persistence, FaultPersistence::CircuitOpen);
+        assert!(!err.metadata.retryable);
+        // Attempt 0 hit transport once; attempt 1 was aborted by post-sleep breaker re-check!
+        assert_eq!(transport.call_count() - after_init, 1);
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn mutating_and_default_calls_never_auto_retry(
     ) -> std::result::Result<(), Box<dyn std::error::Error>> {
         let clock = FakeClock::new();
@@ -1112,7 +1505,6 @@ mod fault_injection_tests {
         session.initialize(&control).await?;
         let after_init = transport.call_count();
 
-        // Default Session::call (unknown safety) must NEVER retry.
         let err1 = session.call("mutate", json!({}), &control).await;
         assert_eq!(err1, Err(Fault::Transport));
         let meta1 = session.last_fault().ok_or("missing fault metadata")?;
@@ -1120,7 +1512,6 @@ mod fault_injection_tests {
         assert!(!meta1.retryable);
         assert_eq!(meta1.http_status, Some(503));
 
-        // Explicit MutatingOrUnknown must NEVER retry.
         let err2 = session
             .call_detailed("mutate", json!({}), CallSafety::MutatingOrUnknown, &control)
             .await
@@ -1149,7 +1540,6 @@ mod fault_injection_tests {
             InjectedAction::Fault(Fault::Deadline),
             InjectedAction::Fault(Fault::Deadline),
             InjectedAction::Fault(Fault::Deadline),
-            // Would succeed if called, proving call 4 never touches transport!
             InjectedAction::OkResult(json!({"should_not_run": true})),
         ]);
         let secret_url = "https://mcp.example.com/tools?api_key=qa-super-secret-value";
@@ -1190,7 +1580,6 @@ mod fault_injection_tests {
         assert_eq!(transport.call_count() - after_init, 3);
         assert_eq!(breaker.state_of(key), CircuitState::Open);
 
-        // Call 4 must fail fast (< 5 ms) without calling the transport.
         let started = Instant::now();
         let err4 = session
             .call_detailed(
@@ -1211,7 +1600,6 @@ mod fault_injection_tests {
         assert_eq!(err4.metadata.circuit_state, Some(CircuitState::Open));
         assert_eq!(err4.metadata.retry_after_ms, Some(30_000));
 
-        // Verify neither Display nor Debug leaks hostname or secrets.
         let rendered = format!("{err4} {:?} {}", err4.metadata, err4.fault);
         assert!(!rendered.contains("mcp.example.com"));
         assert!(!rendered.contains("qa-super-secret-value"));
@@ -1222,7 +1610,7 @@ mod fault_injection_tests {
     }
 
     #[tokio::test]
-    async fn client_4xx_and_jsonrpc_schema_errors_do_not_trip_circuit(
+    async fn client_4xx_redirects_and_jsonrpc_schema_errors_do_not_trip_circuit(
     ) -> std::result::Result<(), Box<dyn std::error::Error>> {
         let clock = FakeClock::new();
         let breaker = Arc::new(CircuitBreaker::with_seed(
@@ -1237,6 +1625,7 @@ mod fault_injection_tests {
             InjectedAction::HttpStatus(403),
             InjectedAction::HttpStatus(404),
             InjectedAction::HttpStatus(422),
+            InjectedAction::HttpStatus(302),
             InjectedAction::JsonRpcError,
             InjectedAction::JsonRpcError,
             InjectedAction::MalformedJson,
@@ -1269,8 +1658,18 @@ mod fault_injection_tests {
             assert!(!err.metadata.retryable);
             assert_eq!(err.metadata.reason, "client_4xx");
             assert_eq!(err.metadata.http_status, Some(code));
+            assert_eq!(err.metadata.circuit_state, Some(CircuitState::Closed));
             assert_eq!(breaker.state_of(key), CircuitState::Closed);
         }
+
+        let redir_err = session
+            .call_detailed("redir", json!({}), CallSafety::ReadOnlyIdempotent, &control)
+            .await
+            .err()
+            .ok_or("expected 302 failure")?;
+        assert_eq!(redir_err.metadata.reason, "unexpected_redirect");
+        assert_eq!(redir_err.metadata.persistence, FaultPersistence::Permanent);
+        assert_eq!(breaker.state_of(key), CircuitState::Closed);
 
         for _ in 0..4 {
             let err = session
@@ -1285,6 +1684,7 @@ mod fault_injection_tests {
                 .ok_or("expected protocol error")?;
             assert_eq!(err.metadata.persistence, FaultPersistence::Permanent);
             assert!(!err.metadata.retryable);
+            assert_eq!(err.metadata.circuit_state, Some(CircuitState::Closed));
             assert_eq!(breaker.state_of(key), CircuitState::Closed);
         }
 
@@ -1308,8 +1708,6 @@ mod fault_injection_tests {
         ));
         let control = Control::new(Duration::from_secs(5))?;
 
-        // Two distinct sessions sharing the same breaker and normalized endpoint
-        // (even with different query tokens and bearer secrets).
         let transport = FaultInjectingTransport::new(vec![
             InjectedAction::HttpStatus(503),
             InjectedAction::HttpStatus(503),
@@ -1323,17 +1721,22 @@ mod fault_injection_tests {
             "https://mcp.example.com:443/shared?token=qa-tok-b",
             Some("qa-b"),
         )?;
-        let key = EndpointKey::from_endpoint(&ep_a);
-        assert_eq!(key, EndpointKey::from_endpoint(&ep_b));
+        let key = EndpointKey::from_endpoint_for_tenant(&ep_a, Some("same-tenant"));
+        assert_eq!(
+            key,
+            EndpointKey::from_endpoint_for_tenant(&ep_b, Some("same-tenant"))
+        );
 
-        let mut session_a = Session::with_transport_and_breaker(
+        let mut session_a = Session::with_transport_and_breaker_for_tenant(
             ep_a,
+            Some("same-tenant"),
             transport.clone(),
             Some(breaker.clone()),
             Some(sleeper.clone()),
         );
-        let mut session_b = Session::with_transport_and_breaker(
+        let mut session_b = Session::with_transport_and_breaker_for_tenant(
             ep_b,
+            Some("same-tenant"),
             transport.clone(),
             Some(breaker.clone()),
             Some(sleeper.clone()),
@@ -1341,16 +1744,13 @@ mod fault_injection_tests {
         session_a.initialize(&control).await?;
         session_b.initialize(&control).await?;
 
-        // Trip OPEN via 3 consecutive 503s on session_a (mutating -> zero retries).
         for _ in 0..3 {
             let _ = session_a.call("op", json!({}), &control).await;
         }
         assert_eq!(breaker.state_of(key), CircuitState::Open);
 
-        // Advance past 30s base cooldown -> HALF-OPEN.
         clock.advance(Duration::from_secs(30));
 
-        // Queue a paused probe for session_a so we can test concurrent single-flight + cancellation.
         let entered = Arc::new(Notify::new());
         let release = Arc::new(Notify::new());
         transport.push(InjectedAction::PauseThenOk {
@@ -1369,14 +1769,12 @@ mod fault_injection_tests {
             );
             tokio::pin!(probe_fut);
 
-            // Drive probe_a until it enters the transport and holds the HALF-OPEN lease.
             tokio::select! {
                 _ = &mut probe_fut => return Err("probe_a should have paused".into()),
                 _ = entered.notified() => {}
             }
             assert_eq!(transport.call_count(), calls_before_probe + 1);
 
-            // Concurrent caller on session_b must fail fast without touching transport!
             let busy = session_b
                 .call_detailed(
                     "caller_b",
@@ -1387,16 +1785,18 @@ mod fault_injection_tests {
                 .await
                 .err()
                 .ok_or("expected half-open probe busy")?;
-            assert_eq!(busy.fault, Fault::CircuitOpen);
+            assert_eq!(busy.fault, Fault::CircuitHalfOpenBusy);
+            assert!(busy.fault.is_circuit_open());
             assert_eq!(busy.metadata.persistence, FaultPersistence::CircuitOpen);
             assert!(!busy.metadata.retryable);
             assert_eq!(busy.metadata.reason, "endpoint_half_open_probe_busy");
+            assert!(busy
+                .fault
+                .to_string()
+                .contains("endpoint_half_open_probe_busy"));
             assert_eq!(transport.call_count(), calls_before_probe + 1);
-            // Dropping `probe_fut` here simulates task cancellation mid-probe!
         }
 
-        // RAII guard released the HALF-OPEN lease: session_b can now probe immediately!
-        // Probe fails with 503 -> must NOT retry during HALF-OPEN and must re-open for 60s.
         let calls_before_fail_probe = transport.call_count();
         transport.push(InjectedAction::HttpStatus(503));
         let probe_fail = session_b
@@ -1410,11 +1810,12 @@ mod fault_injection_tests {
             .err()
             .ok_or("expected 503 probe failure")?;
         assert_eq!(probe_fail.fault, Fault::Transport);
+        assert!(!probe_fail.metadata.retryable);
+        assert_eq!(probe_fail.metadata.circuit_state, Some(CircuitState::Open));
         assert_eq!(transport.call_count(), calls_before_fail_probe + 1);
         assert!(sleeper.recorded().is_empty());
         assert_eq!(breaker.state_of(key), CircuitState::Open);
 
-        // Verify 60s cooldown before next HALF-OPEN probe.
         clock.advance(Duration::from_secs(59));
         let still_open = session_b
             .call_detailed(
@@ -1429,7 +1830,6 @@ mod fault_injection_tests {
         assert_eq!(still_open.fault, Fault::CircuitOpen);
         assert_eq!(still_open.metadata.retry_after_ms, Some(1_000));
 
-        // Advance to 60s -> probe succeeds -> transitions cleanly back to CLOSED!
         clock.advance(Duration::from_secs(1));
         transport.push(InjectedAction::OkResult(json!({"healthy": true})));
         let recovered = session_b
@@ -1474,6 +1874,47 @@ mod fault_injection_tests {
         let tools = session.list_tools(&control).await?;
         assert_eq!(tools.len(), 1);
         assert_eq!(sleeper.recorded().len(), 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn invalid_call_and_list_schema_errors_populate_circuit_state(
+    ) -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let clock = FakeClock::new();
+        let breaker = Arc::new(CircuitBreaker::with_seed(
+            CircuitBreakerConfig::default(),
+            clock,
+            909,
+        ));
+        let control = Control::new(Duration::from_secs(5))?;
+        let transport = FaultInjectingTransport::new(vec![InjectedAction::OkResult(json!({
+            "tools": "not-an-array"
+        }))]);
+        let mut session = Session::with_transport_and_breaker(
+            test_endpoint("https://mcp.example.com/meta-state", None)?,
+            transport,
+            Some(breaker),
+            None,
+        );
+
+        let invalid_err = session
+            .call_detailed("x", json!({}), CallSafety::MutatingOrUnknown, &control)
+            .await
+            .err()
+            .ok_or("expected uninitialized invalid")?;
+        assert_eq!(invalid_err.fault, Fault::Invalid);
+        assert_eq!(
+            invalid_err.metadata.circuit_state,
+            Some(CircuitState::Closed)
+        );
+
+        let list_err = session
+            .list_tools_detailed(&control)
+            .await
+            .err()
+            .ok_or("expected invalid tools schema")?;
+        assert_eq!(list_err.fault, Fault::Protocol);
+        assert_eq!(list_err.metadata.circuit_state, Some(CircuitState::Closed));
         Ok(())
     }
 }

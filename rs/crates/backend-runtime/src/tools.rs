@@ -4,7 +4,7 @@ use crate::{
     approvals::Binding,
     chat::{FutureResult, Tool},
     diary::Corpus,
-    mcp::Session,
+    mcp::{CallSafety, Session},
     Control, Fault,
 };
 use serde_json::{json, Value};
@@ -17,6 +17,10 @@ pub struct McpTool {
     pub name: String,
     pub parameters: Value,
     pub writes: bool,
+    /// Explicit trusted opt-in for automatic single read-only retry on transient failures
+    /// when the MCP circuit breaker is enabled. Strictly separated from `writes` (the
+    /// approval gate): defaults to [`CallSafety::MutatingOrUnknown`] (zero automatic replay).
+    pub call_safety: CallSafety,
 }
 impl Tool for McpTool {
     fn permitted(&self, binding: &Binding) -> bool {
@@ -47,14 +51,14 @@ impl Tool for McpTool {
                 .map_err(|_| Fault::Deadline)?;
             let mut session = permit;
             control.check()?;
-            session.initialize(control).await?;
             let safety = if self.writes {
-                crate::mcp::CallSafety::MutatingOrUnknown
+                // Defense-in-depth: a mutating tool is never eligible for automatic replay.
+                CallSafety::MutatingOrUnknown
             } else {
-                crate::mcp::CallSafety::ReadOnlyIdempotent
+                self.call_safety
             };
             let result = session
-                .call_with_safety(&self.name, arguments, safety, control)
+                .execute_tool_call(&self.name, arguments, safety, Some(&self.user), control)
                 .await;
             session.disconnect().await;
             result

@@ -50,13 +50,23 @@ pub enum Fault {
     Protocol,
     Unavailable,
     CircuitOpen,
+    CircuitHalfOpenBusy,
+}
+impl Fault {
+    pub fn is_circuit_open(self) -> bool {
+        matches!(self, Self::CircuitOpen | Self::CircuitHalfOpenBusy)
+    }
 }
 impl fmt::Display for Fault {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::CircuitOpen => write!(
                 f,
-                r#"{{"persistence":"circuit_open","retryable":false,"reason":"endpoint_circuit_open"}}"#
+                r#"{{"persistence":"circuit_open","retryable":false,"reason":"endpoint_circuit_open","circuit_state":"open"}}"#
+            ),
+            Self::CircuitHalfOpenBusy => write!(
+                f,
+                r#"{{"persistence":"circuit_open","retryable":false,"reason":"endpoint_half_open_probe_busy","circuit_state":"half_open"}}"#
             ),
             other => write!(f, "native backend operation refused: {other:?}"),
         }
