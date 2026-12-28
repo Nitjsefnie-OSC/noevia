@@ -3,8 +3,8 @@
 
 use crate::respond;
 use crate::{
-    admit_request, hold_from_headers, lease_from_headers, log, max_wait_from_headers, Gate,
-    InflightGuard,
+    admit_request, hold_from_headers, lease_from_headers, log, max_wait_from_headers, wait_left,
+    Gate, InflightGuard,
 };
 use axum::body::Body;
 use axum::extract::Request;
@@ -216,6 +216,9 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
                 Ok(wait) => wait,
                 Err(refusal) => return refuse(&gate, &parts, refusal),
             };
+            // The checks before admission may read the listing: that counts toward the wait limit.
+            let asked = tokio::time::Instant::now();
+            let listing_limit = || Duration::from_millis(wait_left(max_wait, asked));
             let lane = crate::queue::lane_of_request(&gate, &parts.headers);
             let explicit_class = crate::queue::explicit_class_of(&parts.headers);
             // R2-H3: Validate any supplied X-Noevia-Lease BEFORE automated_no_load so an expired
@@ -265,7 +268,9 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
             // model itself (from User, HermesAgent, etc.) and non-chat/exempt models proceed
             // completely unimpeded.
             if gate.cfg.admission.pinned_model.is_some() && following.is_none() {
-                let _ = gate.known(&model).await;
+                if gate.known_within(&model, listing_limit()).await.is_none() {
+                    return refuse(&gate, &parts, Refusal::EngineUnavailable);
+                }
                 let blocked = gate.with(|inner, _| inner.sched.blocks_model_for_pinned(&model));
                 if blocked {
                     return refuse(&gate, &parts, Refusal::PinnedModelProtected);
@@ -282,7 +287,9 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
             let mut rerouted: Option<(String, String)> = alias_rerouted;
             if automated_no_load {
                 // Ensure the router listing has been observed before inspecting exemptions / active holder.
-                let _ = gate.known(&model).await;
+                if gate.known_within(&model, listing_limit()).await.is_none() {
+                    return refuse(&gate, &parts, Refusal::EngineUnavailable);
+                }
                 let (is_exempt, canon_req, strictly_loaded, is_transitioning) =
                     gate.with(|inner, _| {
                         let canon = inner.sched.canon(&model);
@@ -388,7 +395,7 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
                 &model,
                 autoload,
                 lease,
-                max_wait,
+                wait_left(max_wait, asked),
                 body_kib,
                 by_hold,
                 meta.clone(),
