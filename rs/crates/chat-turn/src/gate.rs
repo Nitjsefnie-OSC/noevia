@@ -326,6 +326,9 @@ pub struct Outcome {
     pub read: Option<String>,
     /// The whole result (the client's and the model's copies are cut from it): what the cloud hold reads.
     pub result: String,
+    /// Whether the underlying tool execution reported failure (preserved across per-turn cache hits
+    /// for the opt-in tool-loop breaker without altering OFF-by-default gate semantics).
+    pub(crate) call_failed: bool,
 }
 
 /// The turn's tool state shared across its rounds.
@@ -357,7 +360,7 @@ pub struct Tools<'a> {
     pub reduce: &'a (dyn Fn(&str, usize) -> String + Sync),
     pub source_links: &'a (dyn Fn(&str) -> Vec<String> + Sync),
     pub tool_result_cap: usize,
-    cache: HashMap<Vec<u16>, (String, bool)>,
+    cache: HashMap<Vec<u16>, (String, bool, bool)>,
     pub declined: Vec<String>,
     /// #2968: the writes whose card ran out after the client had left: nobody is there for another round, so the reply
     /// ends saying so.
@@ -596,6 +599,7 @@ impl<'a> Tools<'a> {
         };
         let mut ran_ok = false;
         let mut failed = false;
+        let mut cached_failed = false;
         let mut card_target = None;
         let mut write_print = None;
         let mut wrote = false;
@@ -611,7 +615,10 @@ impl<'a> Tools<'a> {
             Err(_) => CHECK_FAULT.to_string(),
             Ok(tool_exchange::Check::Answer(a)) => js::from_units(&a),
             Ok(tool_exchange::Check::Run(key)) => match self.cache.get(&key) {
-                Some((r, _)) => r.clone(),
+                Some((r, _, f)) => {
+                    cached_failed = *f;
+                    r.clone()
+                }
                 None => {
                     let write = self.is_write(&call.name);
                     let r = match self
@@ -691,7 +698,7 @@ impl<'a> Tools<'a> {
                                             Ran::Refused | Ran::Unavailable | Ran::Aborted
                                         )
                                     {
-                                        self.cache.retain(|_, (_, w)| *w);
+                                        self.cache.retain(|_, (_, w, _)| *w);
                                         wrote = true;
                                     }
                                     match ran {
@@ -751,7 +758,7 @@ impl<'a> Tools<'a> {
                             }
                         }
                     };
-                    self.cache.insert(key, (r.clone(), write));
+                    self.cache.insert(key, (r.clone(), write, failed));
                     r
                 }
             },
@@ -813,6 +820,7 @@ impl<'a> Tools<'a> {
             links,
             read: ok.then(|| result.clone()),
             result,
+            call_failed: failed || cached_failed || is_error,
         }
     }
 
@@ -875,12 +883,12 @@ impl<'a> Tools<'a> {
             // A revoked skill outranks the block, as in `gate()`. An allowed call gets the skill
             // check in `after_answer`.
             if let Some(r) = self.skill_refusal(host, &cleaned.name).await {
-                self.cache.insert(key, (r.clone(), false));
+                self.cache.insert(key, (r.clone(), false, false));
                 return refused(cleaned, name_units, r);
             }
             audit_denied(host, &cleaned.name, "blocked");
             let r = blocked_text(&cleaned.name);
-            self.cache.insert(key, (r.clone(), false));
+            self.cache.insert(key, (r.clone(), false, false));
             return refused(cleaned, name_units, r);
         }
         if policy != "allow" {
@@ -899,7 +907,7 @@ impl<'a> Tools<'a> {
             )
             .await
         {
-            self.cache.insert(key, (text.clone(), false));
+            self.cache.insert(key, (text.clone(), false, false));
             return refused(cleaned, name_units, text);
         }
         let run = ToolRun {
@@ -998,7 +1006,7 @@ impl<'a> Tools<'a> {
             }
         };
         if cacheable {
-            self.cache.insert(prep.key, (result.clone(), false));
+            self.cache.insert(prep.key, (result.clone(), false, failed));
         }
         self.finalize_read_outcome(host, &prep.call, &prep.name_units, offset, result, failed)
     }
@@ -1055,6 +1063,7 @@ impl<'a> Tools<'a> {
             links,
             read: ok.then(|| result.clone()),
             result,
+            call_failed: failed || is_error,
         }
     }
 
@@ -1075,7 +1084,7 @@ impl<'a> Tools<'a> {
             Ok(tool_exchange::Check::Answer(a)) => return (js::from_units(&a), false),
             Ok(tool_exchange::Check::Run(key)) => key,
         };
-        if let Some((r, _)) = self.cache.get(&key) {
+        if let Some((r, _, _)) = self.cache.get(&key) {
             return (r.clone(), false);
         }
         let run = ToolRun {
@@ -1100,7 +1109,7 @@ impl<'a> Tools<'a> {
             // Only a grant's redeem answers these; a prefetch carries none.
             Ran::Refused | Ran::Unavailable => (CHECK_FAULT.to_string(), false),
         };
-        self.cache.insert(key, (text.clone(), false));
+        self.cache.insert(key, (text.clone(), false, failed));
         (text, failed)
     }
 

@@ -628,6 +628,14 @@ async fn service() -> Result<(), Box<dyn std::error::Error>> {
             estimates_cache_cap_mib: None,
         });
     }
+    #[cfg(all(feature = "native-search", feature = "native-download-plan"))]
+    if let (Some(search), Some(host)) = (search.as_ref(), host.as_ref()) {
+        search.set_host_fit(noevia_model_manager::search::HostFitSource {
+            host: Arc::clone(host),
+            drm: noevia_model_manager::placement::DRM_ROOT.into(),
+            vram_live: Some(noevia_model_manager::vram_live::configured_path()),
+        });
+    }
     let telemetry_native = true;
     let observe_native = true;
     #[cfg(feature = "native-bench-observe")]

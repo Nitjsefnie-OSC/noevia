@@ -175,6 +175,10 @@ fn the_first_reply_and_the_first_user_message_are_node_s() {
 fn the_title_request_is_what_generate_title_sends_byte_for_byte() {
     let f = titles();
     let mut cut_pairs = 0;
+    let splits = |text: &str, n: usize| {
+        let last = text.encode_utf16().nth(n - 1);
+        last.is_some_and(|unit| (0xd800..0xdc00).contains(&unit))
+    };
     for c in list(f.get("requests")) {
         let (model, message, reply) = (s(c.get("model")), s(c.get("message")), s(c.get("reply")));
         assert!(can_request(model, message, reply));
@@ -197,7 +201,8 @@ fn the_title_request_is_what_generate_title_sends_byte_for_byte() {
             wtf16::stringify(&wtf16::parse(node).unwrap()).unwrap(),
             node
         );
-        cut_pairs += usize::from(node.contains("\\ud"));
+        assert!(!node.contains("\\ud"), "half of a character: {node}");
+        cut_pairs += usize::from(splits(message, 600)) + usize::from(splits(reply, 1200));
         assert_eq!(s(c.get("title")), "QA Title");
     }
     assert!(
@@ -441,12 +446,12 @@ fn the_whole_turn_title_cases_agree_with_the_module() {
 // ---- Rust-side checks of lone surrogates and the edges --------------------------------------------------
 
 #[test]
-fn a_cut_through_an_astral_character_keeps_its_half_in_the_request_but_not_in_a_title() {
-    // The clip of the message: unit 599 is the high half of the emoji, which Node sends as "\ud83d".
+fn a_cut_through_an_astral_character_keeps_no_half_in_the_request_or_in_a_title() {
+    // The clip of the message: unit 599 is the high half of the emoji, which is left out with its low half.
     let message = format!("{}😀tail", "m".repeat(599));
     let body = title_request_json("qa-model", &message, "QA reply");
     assert!(
-        body.contains(&format!("{}\\ud83d…\\n\\nAssistant", "m".repeat(599))),
+        body.contains(&format!("{}…\\n\\nAssistant", "m".repeat(599))),
         "{body}"
     );
     assert!(!body.contains('😀'));

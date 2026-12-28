@@ -372,6 +372,10 @@ struct Rounds {
     stable_system_prefix: bool,
     /// Opt-in `NOEVIA_STABLE_TOOL_SCHEMA=1` for this turn (read strictly once per turn).
     stable_tool_schema: bool,
+    /// Opt-in `NOEVIA_TOOL_LOOP_BREAKER=1` state (read strictly once per turn; `None` when OFF or Novie-exempt).
+    tool_loop_breaker: Option<crate::tool_loop::ToolLoopBreaker>,
+    /// Set once the tool-call loop breaker triggers in this turn.
+    loop_broken: Option<crate::tool_loop::LoopBreak>,
     /// Search/extract tool names kept in the prompt prefix after prefetch when `stable_tool_schema` is ON.
     suppressed_search_tools: HashSet<String>,
     /// #740 chat.cjs `reasonerTrace`: the trace of a packet the reasoner handed on, and when (`handedAt`).
@@ -824,6 +828,11 @@ impl<H: Host> Turn<'_, H> {
             ]);
         let stable_system_prefix = raw_stable_system_prefix && prefix_within_bounds;
         let stable_tool_schema = raw_stable_tool_schema && prefix_within_bounds;
+        let novie_exempt = host.novie_exempt()
+            || p.novie_exempt
+            || crate::tool_loop::is_novie_turn_metadata(p.space_id.as_deref(), p.role.as_deref());
+        let tool_loop_breaker = (host.tool_loop_breaker() && !novie_exempt)
+            .then(crate::tool_loop::ToolLoopBreaker::new);
         let initial_tools = if stable_tool_schema {
             crate::prompt_prefix::stabilize_tools(&p.tools)
         } else {
@@ -846,6 +855,8 @@ impl<H: Host> Turn<'_, H> {
             fold_prefetch: false,
             stable_system_prefix,
             stable_tool_schema,
+            tool_loop_breaker,
+            loop_broken: None,
             suppressed_search_tools: HashSet::new(),
             reasoner_trace: None,
             next_routes: None,
@@ -1640,6 +1651,22 @@ impl<H: Host> Turn<'_, H> {
                 s.last = current;
                 break;
             }
+            // Opt-in tool-call loop breaker (NOEVIA_TOOL_LOOP_BREAKER=1, never active for Novie):
+            // transition immediately to the no-tools final pass with concise guidance instead of burning more rounds.
+            if let Some(lb) = s.loop_broken {
+                if !s.final_pass && !host.left() && !self.skills.is_revoked() {
+                    s.final_pass = true;
+                    let note =
+                        format!("{}\n\n{}", lb.guidance_note(), self.helpers.final_answer_note);
+                    with_user_note(&mut s.messages, &note);
+                    s.changed = true;
+                    current.has_content = false;
+                    current.content.clear();
+                    s.last = current;
+                    round += 1;
+                    continue;
+                }
+            }
             let needs_final = if calls > 0 {
                 round >= s.tool_rounds - 1
             } else {
@@ -1944,6 +1971,52 @@ impl<H: Host> Turn<'_, H> {
         }
     }
 
+    /// Emit a paired `notRun` tool result and `role: "tool"` message for a call skipped after the
+    /// tool-call loop breaker triggered earlier in the same round, preserving strict `tool_call_id`
+    /// pairing required by chat templates.
+    fn skip_loop_broken_call(&self, s: &mut Rounds, call: &Call, lb: crate::tool_loop::LoopBreak) {
+        let note = lb.skipped_tool_note();
+        self.host.emit(&event(
+            "tool_result",
+            vec![
+                ("index", js::n(self.exchange.tool_offset + call.index)),
+                ("name", js::s(call.name.clone())),
+                ("text", js::s(note)),
+                ("notRun", JValue::Bool(true)),
+            ],
+        ));
+        s.messages.push(js::obj([
+            ("role", js::s("tool")),
+            ("tool_call_id", call.id.clone()),
+            ("content", js::s(note)),
+        ]));
+    }
+
+    /// Record one completed tool call in the per-turn loop breaker (when active and not already broken).
+    fn observe_tool_loop(
+        &self,
+        s: &mut Rounds,
+        tool_name: &str,
+        args_json: &str,
+        outcome_kind: crate::tool_loop::OutcomeKind,
+        outcome_text: &str,
+        mutating: bool,
+    ) {
+        if s.loop_broken.is_some() {
+            return;
+        }
+        let Some(breaker) = s.tool_loop_breaker.as_mut() else {
+            return;
+        };
+        if let Some(lb) =
+            breaker.record_call(tool_name, args_json, outcome_kind, outcome_text, mutating)
+        {
+            let total_calls = breaker.total_calls();
+            s.loop_broken = Some(lb);
+            self.host.stage_log(&lb.safe_log_line(total_calls));
+        }
+    }
+
     async fn run_single_call(
         &mut self,
         gate: &mut Tools<'_>,
@@ -1955,9 +2028,14 @@ impl<H: Host> Turn<'_, H> {
         if host.left() {
             return;
         }
+        if let Some(lb) = s.loop_broken {
+            self.skip_loop_broken_call(s, call, lb);
+            return;
+        }
         // Roadmap E: the routed list's more_tools widens to the project's whole selection, once.
         if call.name == "more_tools" && !call.too_large {
             if let Some(widen) = &self.p.widen {
+                let was_widened = s.widened;
                 let reply = self.more_tools(s, gate, widen);
                 // chat.cjs `reply.slice(0, 300)`: the client sees the reply's first 300 units, not charged to
                 // the reply's tool-result budget (#844 R5: recorded `egress_cloud_more_tools_widens`). The reply
@@ -1973,18 +2051,41 @@ impl<H: Host> Turn<'_, H> {
                 s.messages.push(js::obj([
                     ("role", js::s("tool")),
                     ("tool_call_id", call.id.clone()),
-                    ("content", js::s(reply)),
+                    ("content", js::s(reply.clone())),
                 ]));
+                if !was_widened {
+                    if let Some(breaker) = s.tool_loop_breaker.as_mut() {
+                        breaker.bump_state_epoch();
+                    }
+                } else {
+                    self.observe_tool_loop(
+                        s,
+                        &call.name,
+                        &call.args,
+                        crate::tool_loop::OutcomeKind::Ok,
+                        &reply,
+                        false,
+                    );
+                }
                 return;
             }
         }
         if self.p.genui && call.name == RENDER_UI {
+            let shown_before = s.cards_shown;
             let reply = self.card(s, call);
             s.messages.push(js::obj([
                 ("role", js::s("tool")),
                 ("tool_call_id", call.id.clone()),
-                ("content", js::s(reply)),
+                ("content", js::s(reply.clone())),
             ]));
+            if s.cards_shown > shown_before {
+                if let Some(breaker) = s.tool_loop_breaker.as_mut() {
+                    breaker.bump_state_epoch();
+                }
+            } else {
+                let kind = crate::tool_loop::classify_outcome(&reply, false);
+                self.observe_tool_loop(s, &call.name, &call.args, kind, &reply, false);
+            }
             return;
         }
         let tool_started = host.now_ms();
@@ -2014,6 +2115,16 @@ impl<H: Host> Turn<'_, H> {
         let mut pos = 0;
         while pos < indices.len() {
             if host.left() || self.skills.failed() {
+                return;
+            }
+            if let Some(lb) = s.loop_broken {
+                if let Some(rest) = indices.get(pos..) {
+                    for &call_idx in rest {
+                        if let Some(call) = round_calls.get(call_idx) {
+                            self.skip_loop_broken_call(s, call, lb);
+                        }
+                    }
+                }
                 return;
             }
             let mut ready: Vec<PreparedParallel> = Vec::new();
@@ -2089,10 +2200,15 @@ impl<H: Host> Turn<'_, H> {
 
             match stopper {
                 Some(Stopper::Refused(refusal)) => {
-                    let (name, args) = (refusal.call.name.clone(), refusal.call.args.clone());
-                    self.stages.add(&format!("tool.{name}"), 0.0);
-                    let outcome = gate.commit_refusal(host, *refusal, self.exchange.tool_offset);
-                    self.apply_outcome(gate, s, &name, &args, outcome).await;
+                    if let Some(lb) = s.loop_broken {
+                        self.skip_loop_broken_call(s, &refusal.call, lb);
+                    } else {
+                        let (name, args) = (refusal.call.name.clone(), refusal.call.args.clone());
+                        self.stages.add(&format!("tool.{name}"), 0.0);
+                        let outcome =
+                            gate.commit_refusal(host, *refusal, self.exchange.tool_offset);
+                        self.apply_outcome(gate, s, &name, &args, outcome).await;
+                    }
                 }
                 Some(Stopper::Fallback(call_idx, policy)) if !self.skills.failed() => {
                     if let Some(call) = round_calls.get(call_idx) {
@@ -2126,6 +2242,7 @@ impl<H: Host> Turn<'_, H> {
         if self.skills.failed() {
             return;
         }
+        let applied = outcome.applied.is_some();
         if let Some(a) = outcome.applied {
             s.applied.push(a);
         }
@@ -2133,6 +2250,36 @@ impl<H: Host> Turn<'_, H> {
             if !s.gathered.contains(&link) {
                 s.gathered.push(link);
             }
+        }
+        if s.tool_loop_breaker.is_some()
+            && !self.skills.is_revoked()
+            && gate.declined.is_empty()
+            && gate.unanswered.is_empty()
+            && gate.withdrawn.is_empty()
+            && gate.held().is_none()
+        {
+            let outcome_kind = crate::tool_loop::classify_outcome(
+                &outcome.result,
+                outcome.read.is_none() || outcome.call_failed,
+            );
+            let is_known_write = gate.writes.contains(call_name)
+                || gate.edit_tools.contains(call_name)
+                || gate.once_tools.contains(call_name)
+                || gate.automatic_only_writes.contains(call_name);
+            let mutating = crate::tool_loop::is_potentially_mutating(
+                call_name,
+                is_known_write,
+                outcome_kind,
+                applied,
+            );
+            self.observe_tool_loop(
+                s,
+                call_name,
+                call_args,
+                outcome_kind,
+                &outcome.result,
+                mutating,
+            );
         }
     }
 
@@ -2273,6 +2420,12 @@ impl<H: Host> Turn<'_, H> {
             ("tool_call_id", call.id),
             ("content", js::s(handed)),
         ]));
+        if s.tool_loop_breaker.is_some() {
+            let outcome_kind = crate::tool_loop::classify_outcome(&result, false);
+            let mutating =
+                crate::tool_loop::is_potentially_mutating(&call.name, false, outcome_kind, false);
+            self.observe_tool_loop(s, &call.name, &call.args, outcome_kind, &result, mutating);
+        }
         s.changed = true;
         true
     }

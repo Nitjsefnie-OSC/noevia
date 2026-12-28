@@ -343,6 +343,16 @@ pub trait Host: Sync {
     fn stable_tool_schema(&self) -> bool {
         false
     }
+    /// Opt-in `NOEVIA_TOOL_LOOP_BREAKER=1` (strictly `"1"`, default OFF).
+    fn tool_loop_breaker(&self) -> bool {
+        false
+    }
+    /// Hard exemption for Novie's turns (owner rule: Novie is never restricted).
+    /// When `true`, the tool-call loop breaker is completely bypassed even if
+    /// `NOEVIA_TOOL_LOOP_BREAKER=1`.
+    fn novie_exempt(&self) -> bool {
+        false
+    }
     /// #3570: the turn's one timing line (`[stages] ...`, stage names and milliseconds only), when it ends.
     /// The default writes it to stderr with the server's other `[...]` lines.
     fn stage_log(&self, line: &str) {
