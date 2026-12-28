@@ -360,13 +360,17 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
       if (rawThings.has(body.thing)) return [{ event: 'thing', ...clone(rawThings.get(body.thing)) }];
       const entry = things.get(body.thing);
       if (!entry) throw new Problem('not_found');
-      return [{ event: 'thing', ...clone(entry.versions[entry.versions.length - 1]) }];
+      const snap = clone(entry.versions[entry.versions.length - 1]);
+      if (door.falsely === 'thing-id') snap.thing = 'h_wrong00001';
+      return [{ event: 'thing', ...snap }];
     },
     'thing-set'(body) {
       needPass(body);
       const entry = things.get(body.thing);
       if (!entry) throw new Problem('not_found');
       const cur = entry.versions[entry.versions.length - 1];
+      if (door.falsely === 'thing-old-rev') return [{ event: 'thing', ...clone(cur), rev: Math.max(1, body.base - 1) }];
+      if (door.falsely === 'thing-same-changed') return [{ event: 'changed', ...clone(cur), rev: body.base }];
       if (body.base !== cur.rev) return [{ event: 'changed', ...clone(cur) }];
       const names = new Set(cur.look.parts.map((p) => p.name));
       const setKeys = Object.keys(body.set);
@@ -391,6 +395,7 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
       const entry = things.get(body.thing);
       if (!entry) throw new Problem('not_found');
       const cur = entry.versions[entry.versions.length - 1];
+      if (door.falsely === 'thing-back-same') return [{ event: 'thing', ...clone(cur), rev: body.base }];
       if (body.base !== cur.rev) return [{ event: 'changed', ...clone(cur) }];
       if (entry.versions.length < 2) throw new Problem('bad_thing');
       const prev = entry.versions[entry.versions.length - 2];

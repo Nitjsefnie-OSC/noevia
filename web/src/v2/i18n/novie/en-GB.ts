@@ -207,5 +207,7 @@ export const EN_GB_NOVIE = {
   "novie.thing.unknownPart": "This part can’t be shown here yet.",
   "novie.thing.loading": "Loading…",
   "novie.thing.railGroup": "Open lists",
+  "novie.thing.uncertain": "The connection broke. It’s not known whether your change was saved: {change}",
+  "novie.thing.ambiguous": "More than one item has that text, so it wasn’t repeated automatically. Please make it again on the list.",
 };
 export type NovieKey = keyof typeof EN_GB_NOVIE;

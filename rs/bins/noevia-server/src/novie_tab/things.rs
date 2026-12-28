@@ -113,7 +113,12 @@ impl TryFrom<Vec<ThingRef>> for ThingRefs {
         if items.len() > MAX_THINGS_PER_MSG {
             return Err("too many things");
         }
+        let mut seen = HashSet::with_capacity(items.len());
         for item in &items {
+            let id: String = item.thing.clone().into();
+            if !seen.insert(id) {
+                return Err("duplicate thing id");
+            }
             let title: String = item.title.clone().into();
             if title.trim().is_empty() {
                 return Err("empty thing title");
@@ -152,6 +157,13 @@ impl TryFrom<Vec<ThingRev>> for ThingRevs {
     fn try_from(items: Vec<ThingRev>) -> Result<Self, Self::Error> {
         if items.len() > MAX_OPEN_THINGS || items.iter().any(|t| t.rev == 0) {
             return Err("bad status things");
+        }
+        let mut seen = HashSet::with_capacity(items.len());
+        for item in &items {
+            let id: String = item.thing.clone().into();
+            if !seen.insert(id) {
+                return Err("duplicate status thing");
+            }
         }
         Ok(ThingRevs(items))
     }
@@ -349,7 +361,7 @@ struct RawSnapshot {
 }
 
 fn check_snapshot(raw: RawSnapshot) -> Result<CheckedThing, Refusal> {
-    if raw.rev == 0 {
+    if raw.rev == 0 || (raw.rev == 1 && raw.back) {
         return Err(Refusal::code(Code::BadThing));
     }
     let (look, values) = validate_thing(raw.look, raw.values)?;
@@ -421,6 +433,7 @@ pub async fn list(settings: &Settings, pass: Option<Pass>, query: &str) -> Reply
         return Err(Refusal::code(Code::BadThing));
     }
     let mut things = Vec::with_capacity(events.len());
+    let mut seen = HashSet::with_capacity(events.len());
     for event in events {
         match event {
             Event::Thing {
@@ -433,6 +446,10 @@ pub async fn list(settings: &Settings, pass: Option<Pass>, query: &str) -> Reply
                 back,
                 last,
             } => {
+                let key: String = thing.clone().into();
+                if !seen.insert(key) {
+                    return Err(Refusal::Odd);
+                }
                 things.push(check_snapshot(RawSnapshot {
                     thing,
                     rev,
@@ -500,20 +517,20 @@ pub async fn set(settings: &Settings, pass: Option<Pass>, body: Body) -> Reply {
     }
     let action = parse_post(&read.bytes)?;
     let _place = place(&settings.shorts).await?;
-    let (req_id, ask) = match action {
+    let (req_id, base, is_back, ask) = match action {
         ThingAction::Set { thing, base, set } => {
             let ask = Ask::new(
                 "thing-set",
                 json!({"pass": pass.secret(), "thing": thing, "base": base, "set": set}),
             );
-            (thing, ask)
+            (thing, base, false, ask)
         }
         ThingAction::Back { thing, base } => {
             let ask = Ask::new(
                 "thing-back",
                 json!({"pass": pass.secret(), "thing": thing, "base": base}),
             );
-            (thing, ask)
+            (thing, base, true, ask)
         }
     };
     match only(door::once(settings, ask).await?)? {
@@ -526,7 +543,7 @@ pub async fn set(settings: &Settings, pass: Option<Pass>, body: Body) -> Reply {
             at,
             back,
             last,
-        } if thing == req_id => {
+        } if thing == req_id && (if is_back { rev > base } else { rev >= base }) => {
             let checked = check_snapshot(RawSnapshot {
                 thing,
                 rev,
@@ -548,7 +565,7 @@ pub async fn set(settings: &Settings, pass: Option<Pass>, body: Body) -> Reply {
             at,
             back,
             last,
-        } if thing == req_id => {
+        } if thing == req_id && rev != base => {
             let checked = check_snapshot(RawSnapshot {
                 thing,
                 rev,
@@ -797,7 +814,7 @@ mod tests {
             Some("bad_thing")
         );
 
-        // ThingRefs limit (at most 4)
+        // ThingRefs limit (at most 4) and no duplicate thing IDs
         let five = json!([
             {"thing": "h_1", "title": "1"},
             {"thing": "h_2", "title": "2"},
@@ -806,6 +823,30 @@ mod tests {
             {"thing": "h_5", "title": "5"}
         ]);
         assert!(serde_json::from_value::<ThingRefs>(five).is_err());
+        let dup_refs = json!([
+            {"thing": "h_1", "title": "A"},
+            {"thing": "h_1", "title": "B"}
+        ]);
+        assert!(serde_json::from_value::<ThingRefs>(dup_refs).is_err());
+        let dup_revs = json!([
+            {"thing": "h_1", "rev": 1},
+            {"thing": "h_1", "rev": 2}
+        ]);
+        assert!(serde_json::from_value::<ThingRevs>(dup_revs).is_err());
+        // rev == 1 with back == true is refused
+        assert_eq!(
+            bad(check_snapshot(RawSnapshot {
+                thing: Id::try_from("h_q7m2x9k4ta".to_owned()).unwrap(),
+                rev: 1,
+                look: sample_look(),
+                values: sample_values(),
+                by: By::Her,
+                at: Time::try_from("2026-12-28T14:02:11Z".to_owned()).unwrap(),
+                back: true,
+                last: sample_last(),
+            })),
+            Some("bad_thing")
+        );
     }
 
     #[test]

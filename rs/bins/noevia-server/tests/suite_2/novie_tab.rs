@@ -2561,6 +2561,26 @@ async fn live_things_follow_section_15_and_refuse_planted_faults() {
     assert!(files_with(data.path().to_owned(), "Garden shed").is_empty());
     assert!(files_with(data.path().to_owned(), "Roof felt").is_empty());
 
+    // Mismatched answers from the door (wrong thing id, rev < base on set, rev == base on back or changed) are rejected.
+    door.set(json!({"falsely": "thing-id"}));
+    assert_eq!(code(&him.get(&format!("/thing?thing={tid}")).await), (503, "door_failed".into()));
+    door.set(json!({"falsely": "thing-old-rev"}));
+    assert_eq!(
+        code(&him.post("/thing", json!({"thing": tid, "base": 5, "set": {"items": cj["values"]["items"]}})).await),
+        (503, "door_failed".into())
+    );
+    door.set(json!({"falsely": "thing-same-changed"}));
+    assert_eq!(
+        code(&him.post("/thing", json!({"thing": tid, "base": 5, "set": {"items": cj["values"]["items"]}})).await),
+        (503, "door_failed".into())
+    );
+    door.set(json!({"falsely": "thing-back-same"}));
+    assert_eq!(
+        code(&him.post("/thing", json!({"thing": tid, "base": 5, "back": true})).await),
+        (503, "door_failed".into())
+    );
+    door.set(json!({"falsely": null}));
+
     // Closing a thing -> 409 not_found and gone from status/things.
     door.set(json!({"closeThing": tid}));
     assert_eq!(

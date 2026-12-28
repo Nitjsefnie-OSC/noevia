@@ -208,4 +208,6 @@ export const NL_NL_NOVIE: Record<NovieKey, string> = {
   "novie.thing.unknownPart": "Dit deel kan hier nog niet worden getoond.",
   "novie.thing.loading": "Laden…",
   "novie.thing.railGroup": "Open lijsten",
+  "novie.thing.uncertain": "De verbinding viel weg. Niet zeker of je wijziging is opgeslagen: {change}",
+  "novie.thing.ambiguous": "Meerdere items hebben die tekst, dus dit is niet vanzelf herhaald. Pas het zelf aan op de lijst.",
 };

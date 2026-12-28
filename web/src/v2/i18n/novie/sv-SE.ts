@@ -208,4 +208,6 @@ export const SV_SE_NOVIE: Record<NovieKey, string> = {
   "novie.thing.unknownPart": "Den här delen kan inte visas här ännu.",
   "novie.thing.loading": "Laddar…",
   "novie.thing.railGroup": "Öppna listor",
+  "novie.thing.uncertain": "Anslutningen bröts. Det är oklart om din ändring sparades: {change}",
+  "novie.thing.ambiguous": "Flera punkter har samma text, så det gjordes inte om automatiskt. Ändra direkt i listan.",
 };

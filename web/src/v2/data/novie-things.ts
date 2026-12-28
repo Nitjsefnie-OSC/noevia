@@ -1,8 +1,8 @@
 // Live things shared between him and Novie (server: rs/bins/noevia-server/src/novie_tab/things.rs, FORMAT.md section 15).
 //
 // Everything lives in memory for the current account and browser tab and is wiped on lock, sign-out or account switch.
-// While a thing is open and this tab is visible, the store refreshes it every 2 s so Novie's changes show right away;
-// when nothing is open no timer runs and `status.things` from the normal status poll keeps the open list fresh.
+// Every request carries a round number so answers from before a lock/clear are always dropped. Queued edits pin the
+// exact `base` rev they were built from so a newer version of hers can never be silently overwritten.
 import { useSyncExternalStore } from 'react';
 import { apiFetch } from '../../shared/api';
 
@@ -40,7 +40,12 @@ export interface PendingOp {
 }
 
 export interface ThingConflict {
+  kind: 'changed' | 'uncertain';
+  baseRev: number;
+  baseValues: Record<string, ListItem[]>;
   ops: PendingOp[];
+  /** True when duplicate item texts made repeating automatically ambiguous. */
+  ambiguous?: boolean;
 }
 
 export type ThingNotice = 'bad_thing' | 'load_failed' | 'lost';
@@ -93,6 +98,69 @@ const EMPTY: NovieThingsState = {
   closedNotice: null,
 };
 
+const cloneValues = (v: Record<string, ListItem[]>): Record<string, ListItem[]> => {
+  const out: Record<string, ListItem[]> = {};
+  for (const [k, list] of Object.entries(v)) out[k] = list.map((it) => ({ text: it.text, done: it.done }));
+  return out;
+};
+
+const listsEqual = (a: ListItem[] | undefined, b: ListItem[] | undefined): boolean => {
+  if (!a || !b || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i]!.text !== b[i]!.text || a[i]!.done !== b[i]!.done) return false;
+  }
+  return true;
+};
+
+/** True when `actual` holds every changed part in `expected` item-for-item. */
+const partsMatch = (actual: Record<string, ListItem[]>, expected: Record<string, ListItem[]>): boolean =>
+  Object.entries(expected).every(([k, list]) => listsEqual(actual[k], list));
+
+/** Safely resolves which item index a tick/untick op refers to in `curList` without guessing among shifted duplicates. */
+function resolveTickIndex(op: PendingOp, baseList: ListItem[], curList: ListItem[]): number | 'ambiguous' | 'missing' {
+  const curMatches: number[] = [];
+  for (let i = 0; i < curList.length; i += 1) if (curList[i]!.text === op.text) curMatches.push(i);
+  if (curMatches.length === 0) return 'missing';
+  const baseMatches = baseList.filter((it) => it.text === op.text).length;
+  if (baseMatches === 1 && curMatches.length === 1) return curMatches[0]!;
+  // With duplicate texts, repeating is safe ONLY if the prefix through op.index kept identical texts in place.
+  if (op.index !== undefined && op.index < baseList.length && op.index < curList.length) {
+    let prefixSame = true;
+    for (let i = 0; i <= op.index; i += 1) {
+      if (baseList[i]!.text !== curList[i]!.text) { prefixSame = false; break; }
+    }
+    if (prefixSame) return op.index;
+  }
+  return 'ambiguous';
+}
+
+/** True when every op in an uncertain conflict is already reflected in a newer server snapshot. */
+function opsAlreadyInSnapshot(conflict: ThingConflict, snap: ThingSnapshot): boolean {
+  if (snap.rev <= conflict.baseRev) return false;
+  if (conflict.ops.length === 1 && conflict.ops[0]?.kind === 'back') return snap.by === 'him';
+  const addedCounts = new Map<string, number>();
+  for (const op of conflict.ops) {
+    const baseList = conflict.baseValues[op.part] ?? [];
+    const curList = snap.values[op.part];
+    if (!curList) return false;
+    if (op.kind === 'add') {
+      const key = `${op.part}\0${op.text}`;
+      addedCounts.set(key, (addedCounts.get(key) ?? 0) + 1);
+    } else if (op.kind === 'tick' || op.kind === 'untick') {
+      const idx = resolveTickIndex(op, baseList, curList);
+      if (typeof idx !== 'number') return false;
+      if (curList[idx]!.done !== (op.kind === 'tick')) return false;
+    }
+  }
+  for (const [key, needAdd] of addedCounts) {
+    const [part, text] = key.split('\0') as [string, string];
+    const before = (conflict.baseValues[part] ?? []).filter((it) => it.text === text).length;
+    const now = (snap.values[part] ?? []).filter((it) => it.text === text).length;
+    if (now < before + needAdd) return false;
+  }
+  return true;
+}
+
 /** Parses `things` attached under a message or reply (at most 4). Older doors omit it. */
 export function thingsOf(raw: unknown): { things?: ThingRef[] } {
   if (!Array.isArray(raw)) return {};
@@ -109,8 +177,7 @@ export function thingsOf(raw: unknown): { things?: ThingRef[] } {
 
 /** Parses `status.things` (`undefined` when the field is absent on older doors or before any thing). */
 export function thingRevsOf(raw: unknown): ThingRev[] | undefined {
-  if (raw === undefined) return undefined;
-  if (!Array.isArray(raw)) return undefined;
+  if (raw === undefined || !Array.isArray(raw)) return undefined;
   const out: ThingRev[] = [];
   for (const item of raw) {
     if (item && typeof item === 'object' && typeof (item as ThingRev).thing === 'string' && typeof (item as ThingRev).rev === 'number') {
@@ -141,10 +208,15 @@ export function cleanNewItemText(raw: string): string | null {
 }
 
 interface PendingQueue {
+  /** The exact rev from which `values` were derived (pinned on first edit; never bumped by a concurrent snapshot). */
+  base: number;
+  baseValues: Record<string, ListItem[]>;
   ops: PendingOp[];
   values: Record<string, ListItem[]>;
   timer: (() => void) | null;
 }
+
+type FlushOutcome = 'saved' | 'noop' | 'conflict' | 'error' | 'closed' | 'locked';
 
 export class NovieThingsStore {
   private state: NovieThingsState = EMPTY;
@@ -154,6 +226,8 @@ export class NovieThingsStore {
   private readonly fetchingOne = new Set<string>();
   private fetchingAll: Promise<void> | null = null;
   private pollCancel: (() => void) | null = null;
+  /** Incremented on every clear/lock/dispose so in-flight requests from an older round are dropped cleanly. */
+  private round = 0;
   private disposed = false;
 
   constructor(private readonly deps: ThingsDeps = realDeps) {}
@@ -179,8 +253,9 @@ export class NovieThingsStore {
     return this.state.draftValues[thingId] ?? this.state.items[thingId]?.values ?? {};
   }
 
-  /** Clears all cached things and cancels all timers (called on lock, sign-out, or account switch). */
+  /** Clears all cached things, bumps the round, and cancels all timers (called on lock, sign-out, or account switch). */
   clear(): void {
+    this.round += 1;
     this.stopPoll();
     for (const q of this.pending.values()) q.timer?.();
     this.pending.clear();
@@ -199,9 +274,15 @@ export class NovieThingsStore {
 
   /** Syncs open things against `status.things` from the normal status poll (no new timer when closed). */
   syncStatus(revs: ThingRev[] | undefined): void {
-    if (this.disposed || revs === undefined) return;
+    if (this.disposed) return;
+    if (revs === undefined) {
+      // If lists were previously open and `status.things` disappeared, close them so stale rows never linger.
+      if (this.state.openIds.length > 0) {
+        for (const id of [...this.state.openIds]) this.markClosed(id);
+      }
+      return;
+    }
     const liveIds = new Set(revs.map((r) => r.thing));
-    // Detect things closed by Novie since the last status poll.
     const gone = this.state.openIds.filter((id) => !liveIds.has(id));
     for (const id of gone) this.markClosed(id);
     if (revs.length === 0) return;
@@ -227,25 +308,41 @@ export class NovieThingsStore {
   /** Opens a thing beside the chat (wide) or as a sheet (phone) and starts the 2 s refresh while visible. */
   openThing(thingId: string): void {
     if (this.disposed) return;
+    if (this.state.openId && this.state.openId !== thingId && this.pending.has(this.state.openId)) {
+      void this.flush(this.state.openId);
+    }
     this.emit({ openId: thingId, closedNotice: null });
     void this.fetchOne(thingId);
     this.schedulePoll();
   }
 
-  /** Closes the currently open thing and immediately stops the 2 s refresh. */
+  /** Closes the currently open thing, flushing any pending debounced edit immediately and stopping the 2 s refresh. */
   closeThing(): void {
+    const id = this.state.openId;
+    if (id && this.pending.has(id)) void this.flush(id);
     this.stopPoll();
-    if (this.state.openId !== null) this.emit({ openId: null });
+    if (id !== null) this.emit({ openId: null });
+  }
+
+  /** Flushes all pending debounced edits immediately (called on hide, close, or pagehide). */
+  flushAll(keepalive = false): void {
+    if (this.disposed) return;
+    for (const id of [...this.pending.keys()]) void this.flush(id, keepalive);
   }
 
   dismissClosedNotice(): void {
     if (this.state.closedNotice) this.emit({ closedNotice: null });
   }
 
-  /** Called on browser visibilitychange: stops polling when hidden, resumes when visible with an open thing. */
+  /** Called on browser visibilitychange: flushes pending edits and stops polling on hide; resumes when visible. */
   onVisibilityChange(): void {
     if (this.disposed) return;
-    if (!this.deps.visible() || !this.state.openId) {
+    if (!this.deps.visible()) {
+      this.flushAll(true);
+      this.stopPoll();
+      return;
+    }
+    if (!this.state.openId) {
       this.stopPoll();
       return;
     }
@@ -263,11 +360,14 @@ export class NovieThingsStore {
     this.stopPoll();
     if (this.disposed || !this.state.openId || !this.deps.visible()) return;
     const id = this.state.openId;
+    const myRound = this.round;
     this.pollCancel = this.deps.later(() => {
       this.pollCancel = null;
-      if (this.disposed || this.state.openId !== id || !this.deps.visible()) return;
+      if (this.disposed || this.round !== myRound || this.state.openId !== id || !this.deps.visible()) return;
       if (!this.inFlight.has(id) && !this.pending.has(id)) {
-        void this.fetchOne(id).finally(() => this.schedulePoll());
+        void this.fetchOne(id).finally(() => {
+          if (!this.disposed && this.round === myRound) this.schedulePoll();
+        });
       } else {
         this.schedulePoll();
       }
@@ -278,11 +378,13 @@ export class NovieThingsStore {
   async fetchAll(): Promise<void> {
     if (this.disposed) return;
     if (this.fetchingAll) return this.fetchingAll;
+    const myRound = this.round;
+    const stale = () => this.disposed || this.round !== myRound;
     const run = (async () => {
       try {
         const res = await this.deps.fetch(`${BASE}/things`, { cache: 'no-store' });
         const body = await res.json().catch(() => null) as { things?: ThingSnapshot[]; code?: string } | null;
-        if (this.disposed) return;
+        if (stale()) return;
         if (!res.ok) {
           if (res.status === 423 || body?.code === 'locked') this.deps.onLocked?.();
           return;
@@ -290,20 +392,29 @@ export class NovieThingsStore {
         const list = Array.isArray(body?.things) ? body.things : [];
         const items: Record<string, ThingSnapshot> = {};
         const openIds: string[] = [];
+        const conflicts = { ...this.state.conflicts };
         for (const t of list) {
           openIds.push(t.thing);
-          items[t.thing] = t;
+          const prev = this.state.items[t.thing];
+          // Never go back to a lower rev than what the page already has.
+          const kept = prev && t.rev < prev.rev ? prev : t;
+          items[t.thing] = kept;
+          const c = conflicts[t.thing];
+          if (c?.kind === 'uncertain' && opsAlreadyInSnapshot(c, kept)) delete conflicts[t.thing];
         }
         const openId = this.state.openId;
         const closed = openId && !items[openId] ? this.state.items[openId]?.look.title ?? null : null;
         this.emit({
           openIds,
           items,
+          conflicts,
           ...(closed ? { openId: null, closedNotice: { title: closed } } : {}),
         });
         if (closed) this.stopPoll();
       } catch { /* transient network error; next status poll retries */ }
-    })().finally(() => { this.fetchingAll = null; });
+    })().finally(() => {
+      if (!stale()) this.fetchingAll = null;
+    });
     this.fetchingAll = run;
     return run;
   }
@@ -311,13 +422,15 @@ export class NovieThingsStore {
   /** Fetches a single thing (`GET /api/novie-tab/thing?thing=<id>`). */
   async fetchOne(thingId: string): Promise<void> {
     if (this.disposed || this.fetchingOne.has(thingId)) return;
+    const myRound = this.round;
+    const stale = () => this.disposed || this.round !== myRound;
     this.fetchingOne.add(thingId);
     const had = !!this.state.items[thingId];
     if (!had) this.emit({ loading: { ...this.state.loading, [thingId]: true } });
     try {
       const res = await this.deps.fetch(`${BASE}/thing?thing=${encodeURIComponent(thingId)}`, { cache: 'no-store' });
       const body = await res.json().catch(() => null) as (ThingSnapshot & { code?: string }) | null;
-      if (this.disposed) return;
+      if (stale()) return;
       if (!res.ok) {
         const code = body?.code;
         if (res.status === 423 || code === 'locked') { this.deps.onLocked?.(); return; }
@@ -332,19 +445,23 @@ export class NovieThingsStore {
       }
       this.applyServerSnapshot(body, false);
     } catch {
-      if (!had) this.setNotice(thingId, 'lost');
+      if (!stale() && !had) this.setNotice(thingId, 'lost');
     } finally {
-      this.fetchingOne.delete(thingId);
-      if (this.state.loading[thingId]) {
-        const next = { ...this.state.loading };
-        delete next[thingId];
-        this.emit({ loading: next });
+      if (!stale()) {
+        this.fetchingOne.delete(thingId);
+        if (this.state.loading[thingId]) {
+          const next = { ...this.state.loading };
+          delete next[thingId];
+          this.emit({ loading: next });
+        }
       }
     }
   }
 
   private applyServerSnapshot(snap: ThingSnapshot, clearNotice: boolean): void {
     const prev = this.state.items[snap.thing];
+    // Never overwrite a newer rev with an older answer.
+    if (prev && snap.rev < prev.rev) return;
     const openIds = this.state.openIds.includes(snap.thing) ? this.state.openIds : [...this.state.openIds, snap.thing];
     const ownBackRev = { ...this.state.ownBackRev };
     if (prev && prev.rev !== snap.rev && ownBackRev[snap.thing] !== snap.rev) {
@@ -354,11 +471,18 @@ export class NovieThingsStore {
     if (clearNotice || notices[snap.thing] === 'load_failed' || notices[snap.thing] === 'lost') {
       delete notices[snap.thing];
     }
+    const conflicts = { ...this.state.conflicts };
+    const existingConflict = conflicts[snap.thing];
+    if (existingConflict?.kind === 'uncertain' && opsAlreadyInSnapshot(existingConflict, snap)) {
+      delete conflicts[snap.thing];
+      delete notices[snap.thing];
+    }
     this.emit({
       openIds,
       items: { ...this.state.items, [snap.thing]: snap },
       ownBackRev,
       notices,
+      conflicts,
     });
   }
 
@@ -412,7 +536,7 @@ export class NovieThingsStore {
     const nextDone = !item.done;
     const nextList = list.map((it, i) => (i === index ? { text: it.text, done: nextDone } : it));
     const nextValues = { ...currentValues, [partName]: nextList };
-    this.queueEdit(thingId, nextValues, { part: partName, kind: nextDone ? 'tick' : 'untick', text: item.text, index }, false);
+    this.queueEdit(thingId, snap, currentValues, nextValues, { part: partName, kind: nextDone ? 'tick' : 'untick', text: item.text, index }, false);
   }
 
   /** Adds a new item at the end of `partName` and flushes right away. */
@@ -426,13 +550,24 @@ export class NovieThingsStore {
     const nextList = [...list, { text, done: false }];
     const nextValues = { ...currentValues, [partName]: nextList };
     this.setInput(thingId, partName, '');
-    this.queueEdit(thingId, nextValues, { part: partName, kind: 'add', text }, true);
+    this.queueEdit(thingId, snap, currentValues, nextValues, { part: partName, kind: 'add', text }, true);
     return true;
   }
 
-  private queueEdit(thingId: string, nextValues: Record<string, ListItem[]>, op: PendingOp, immediate: boolean): void {
+  private queueEdit(
+    thingId: string,
+    snap: ThingSnapshot,
+    beforeValues: Record<string, ListItem[]>,
+    nextValues: Record<string, ListItem[]>,
+    op: PendingOp,
+    immediate: boolean,
+  ): void {
     let q = this.pending.get(thingId);
-    if (!q) { q = { ops: [], values: nextValues, timer: null }; this.pending.set(thingId, q); }
+    if (!q) {
+      // Pin the base rev and starting values from the moment the first edit in this batch was made.
+      q = { base: snap.rev, baseValues: cloneValues(beforeValues), ops: [], values: nextValues, timer: null };
+      this.pending.set(thingId, q);
+    }
     q.ops.push(op);
     q.values = nextValues;
     q.timer?.();
@@ -449,84 +584,164 @@ export class NovieThingsStore {
     if (immediate) {
       if (!this.inFlight.has(thingId)) void this.flush(thingId);
     } else {
+      const myRound = this.round;
       q.timer = this.deps.later(() => {
+        if (this.disposed || this.round !== myRound) return;
         if (q) q.timer = null;
         if (!this.inFlight.has(thingId)) void this.flush(thingId);
       }, this.debounceMs());
     }
   }
 
+  /** Consumes any waiting edits queued while a request was in flight, returning them in order. */
+  private takeWaiting(thingId: string): PendingQueue | null {
+    const waiting = this.pending.get(thingId) ?? null;
+    if (waiting) {
+      waiting.timer?.();
+      this.pending.delete(thingId);
+    }
+    return waiting;
+  }
+
   /** Sends queued edits as `POST /api/novie-tab/thing` (`thing-set`). */
-  async flush(thingId: string): Promise<void> {
-    if (this.disposed || this.inFlight.has(thingId)) return;
+  async flush(thingId: string, keepalive = false): Promise<FlushOutcome> {
+    if (this.disposed || this.inFlight.has(thingId)) return 'noop';
     const q = this.pending.get(thingId);
-    const snap = this.state.items[thingId];
-    if (!q || !snap) return;
+    if (!q) return 'noop';
     q.timer?.();
     this.pending.delete(thingId);
+    const myRound = this.round;
+    const stale = () => this.disposed || this.round !== myRound;
+
     const sentOps = q.ops;
     const sentValues = q.values;
-    const base = snap.rev;
+    const sentBase = q.base;
+    const sentBaseValues = q.baseValues;
     const changedParts: Record<string, ListItem[]> = {};
     for (const op of sentOps) if (op.part && sentValues[op.part]) changedParts[op.part] = sentValues[op.part]!;
-    if (!Object.keys(changedParts).length) return;
+    if (!Object.keys(changedParts).length) return 'noop';
 
     this.inFlight.add(thingId);
     this.emit({ saving: { ...this.state.saving, [thingId]: true } });
+    let outcome: FlushOutcome = 'error';
+    let allowNextFlush = false;
     try {
       const res = await this.deps.fetch(`${BASE}/thing`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ thing: thingId, base, set: changedParts }),
+        body: JSON.stringify({ thing: thingId, base: sentBase, set: changedParts }),
+        ...(keepalive ? { keepalive: true } : {}),
       });
       const body = await res.json().catch(() => null) as (ThingSnapshot & { changed?: boolean; code?: string }) | null;
-      if (this.disposed) return;
+      if (stale()) return 'locked';
       if (res.status === 409 && body?.changed === true) {
-        // Novie changed it concurrently: show newest version, keep his unsaved change to repeat.
+        // Novie changed it concurrently: merge any edits queued during flight into one ordered conflict; do NOT flush them.
+        const waiting = this.takeWaiting(thingId);
+        const allOps = [...sentOps, ...(waiting?.ops ?? [])];
         this.clearDraft(thingId);
         this.applyServerSnapshot(body, true);
-        this.emit({ conflicts: { ...this.state.conflicts, [thingId]: { ops: sentOps } } });
-        return;
+        this.emit({
+          conflicts: {
+            ...this.state.conflicts,
+            [thingId]: { kind: 'changed', baseRev: sentBase, baseValues: sentBaseValues, ops: allOps },
+          },
+        });
+        outcome = 'conflict';
+        return outcome;
       }
       if (!res.ok) {
         const code = body?.code;
-        if (res.status === 423 || code === 'locked') { this.deps.onLocked?.(); return; }
-        if (code === 'not_found') { this.markClosed(thingId); return; }
+        if (res.status === 423 || code === 'locked') { this.deps.onLocked?.(); outcome = 'locked'; return outcome; }
+        if (code === 'not_found') { this.markClosed(thingId); outcome = 'closed'; return outcome; }
+        const waiting = this.takeWaiting(thingId);
+        const allOps = [...sentOps, ...(waiting?.ops ?? [])];
         this.clearDraft(thingId);
         if (code === 'bad_thing') {
           this.setNotice(thingId, 'bad_thing');
           void this.fetchOne(thingId);
         } else {
-          this.setNotice(thingId, 'lost');
+          // Unknown fault: keep his words as uncertain and refetch to verify whether the door saved them.
+          this.emit({
+            conflicts: {
+              ...this.state.conflicts,
+              [thingId]: { kind: 'uncertain', baseRev: sentBase, baseValues: sentBaseValues, ops: allOps },
+            },
+          });
+          void this.fetchOne(thingId);
         }
-        return;
+        outcome = 'error';
+        return outcome;
       }
       if (body && typeof body.thing === 'string') {
-        if (!this.pending.has(thingId)) this.clearDraft(thingId);
+        const waiting = this.pending.get(thingId);
+        if (waiting) {
+          // Only proceed with queued edits on the new rev if the saved snapshot matches exactly what was sent.
+          if (partsMatch(body.values, changedParts)) {
+            waiting.base = body.rev;
+            waiting.baseValues = cloneValues(body.values);
+            allowNextFlush = true;
+          } else {
+            this.takeWaiting(thingId);
+            this.clearDraft(thingId);
+            this.emit({
+              conflicts: {
+                ...this.state.conflicts,
+                [thingId]: { kind: 'changed', baseRev: sentBase, baseValues: cloneValues(sentValues), ops: waiting.ops },
+              },
+            });
+          }
+        } else {
+          this.clearDraft(thingId);
+        }
         const ownBackRev = { ...this.state.ownBackRev };
         delete ownBackRev[thingId];
         this.emit({ ownBackRev });
         this.applyServerSnapshot(body, true);
+        outcome = 'saved';
+        return outcome;
       }
+      return outcome;
     } catch {
+      if (stale()) return 'locked';
+      // Line broke: keep his words as uncertain with "Make it again" and ask `thing` again.
+      const waiting = this.takeWaiting(thingId);
+      const allOps = [...sentOps, ...(waiting?.ops ?? [])];
       this.clearDraft(thingId);
-      this.setNotice(thingId, 'lost');
+      this.emit({
+        conflicts: {
+          ...this.state.conflicts,
+          [thingId]: { kind: 'uncertain', baseRev: sentBase, baseValues: sentBaseValues, ops: allOps },
+        },
+      });
+      void this.fetchOne(thingId);
+      outcome = 'error';
+      return outcome;
     } finally {
-      this.inFlight.delete(thingId);
-      const saving = { ...this.state.saving };
-      delete saving[thingId];
-      this.emit({ saving });
-      if (this.pending.has(thingId)) void this.flush(thingId);
+      if (!stale()) {
+        this.inFlight.delete(thingId);
+        const saving = { ...this.state.saving };
+        delete saving[thingId];
+        this.emit({ saving });
+        if (allowNextFlush && this.pending.has(thingId)) void this.flush(thingId);
+      }
     }
   }
 
   /** One step back (`POST /api/novie-tab/thing` with `back: true`). */
   async stepBack(thingId: string): Promise<void> {
     if (this.disposed || this.inFlight.has(thingId)) return;
-    if (this.pending.has(thingId)) await this.flush(thingId);
+    const myRound = this.round;
+    const stale = () => this.disposed || this.round !== myRound;
+    if (this.pending.has(thingId)) {
+      const outcome = await this.flush(thingId);
+      // Only proceed to step back if the queued edit actually saved; never step back over hers or an error.
+      if (stale() || (outcome !== 'saved' && outcome !== 'noop')) return;
+    }
     const snap = this.state.items[thingId];
     if (!snap || !snap.back) return;
     const wasOwnBack = this.state.ownBackRev[thingId] === snap.rev;
+    const baseRev = snap.rev;
+    const baseValues = cloneValues(snap.values);
     const conflicts = { ...this.state.conflicts }; delete conflicts[thingId];
     const notices = { ...this.state.notices }; delete notices[thingId];
     this.inFlight.add(thingId);
@@ -535,13 +750,18 @@ export class NovieThingsStore {
       const res = await this.deps.fetch(`${BASE}/thing`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ thing: thingId, base: snap.rev, back: true }),
+        body: JSON.stringify({ thing: thingId, base: baseRev, back: true }),
       });
       const body = await res.json().catch(() => null) as (ThingSnapshot & { changed?: boolean; code?: string }) | null;
-      if (this.disposed) return;
+      if (stale()) return;
       if (res.status === 409 && body?.changed === true) {
         this.applyServerSnapshot(body, true);
-        this.emit({ conflicts: { ...this.state.conflicts, [thingId]: { ops: [{ part: '', kind: 'back', text: '' }] } } });
+        this.emit({
+          conflicts: {
+            ...this.state.conflicts,
+            [thingId]: { kind: 'changed', baseRev, baseValues, ops: [{ part: '', kind: 'back', text: '' }] },
+          },
+        });
         return;
       }
       if (!res.ok) {
@@ -552,7 +772,13 @@ export class NovieThingsStore {
           this.setNotice(thingId, 'bad_thing');
           void this.fetchOne(thingId);
         } else {
-          this.setNotice(thingId, 'lost');
+          this.emit({
+            conflicts: {
+              ...this.state.conflicts,
+              [thingId]: { kind: 'uncertain', baseRev, baseValues, ops: [{ part: '', kind: 'back', text: '' }] },
+            },
+          });
+          void this.fetchOne(thingId);
         }
         return;
       }
@@ -563,30 +789,39 @@ export class NovieThingsStore {
         this.applyServerSnapshot(body, true);
       }
     } catch {
-      this.setNotice(thingId, 'lost');
+      if (stale()) return;
+      this.emit({
+        conflicts: {
+          ...this.state.conflicts,
+          [thingId]: { kind: 'uncertain', baseRev, baseValues, ops: [{ part: '', kind: 'back', text: '' }] },
+        },
+      });
+      void this.fetchOne(thingId);
     } finally {
-      this.inFlight.delete(thingId);
-      const saving = { ...this.state.saving };
-      delete saving[thingId];
-      this.emit({ saving });
+      if (!stale()) {
+        this.inFlight.delete(thingId);
+        const saving = { ...this.state.saving };
+        delete saving[thingId];
+        this.emit({ saving });
+      }
     }
   }
 
-  /** Re-applies his unsaved conflict change on top of the newest version. */
+  /** Re-applies his unsaved conflict change on top of the newest version, refusing ambiguous duplicate targets. */
   repeatConflict(thingId: string): void {
     const conflict = this.state.conflicts[thingId];
     const snap = this.state.items[thingId];
-    if (!conflict || !snap) return;
-    this.dismissConflict(thingId);
+    if (!conflict || !snap || conflict.ambiguous) return;
     if (conflict.ops.length === 1 && conflict.ops[0]?.kind === 'back') {
+      this.dismissConflict(thingId);
       void this.stepBack(thingId);
       return;
     }
-    const nextValues: Record<string, ListItem[]> = {};
-    for (const [k, v] of Object.entries(snap.values)) nextValues[k] = v.map((it) => ({ ...it }));
+    const nextValues = cloneValues(snap.values);
     const reapplied: PendingOp[] = [];
     for (const op of conflict.ops) {
       const list = nextValues[op.part];
+      const baseList = conflict.baseValues[op.part] ?? [];
       if (!list) continue;
       if (op.kind === 'add') {
         if (list.length < MAX_LIST_ITEMS) {
@@ -594,18 +829,23 @@ export class NovieThingsStore {
           reapplied.push(op);
         }
       } else if (op.kind === 'tick' || op.kind === 'untick') {
-        const target = op.index !== undefined && list[op.index]?.text === op.text
-          ? op.index
-          : list.findIndex((it) => it.text === op.text);
-        if (target >= 0) {
-          list[target] = { text: list[target]!.text, done: op.kind === 'tick' };
-          reapplied.push({ ...op, index: target });
+        const target = resolveTickIndex(op, baseList, list);
+        if (target === 'ambiguous') {
+          this.emit({ conflicts: { ...this.state.conflicts, [thingId]: { ...conflict, ambiguous: true } } });
+          return;
         }
+        if (target === 'missing') continue;
+        list[target] = { text: list[target]!.text, done: op.kind === 'tick' };
+        reapplied.push({ ...op, index: target });
       }
     }
+    this.dismissConflict(thingId);
     if (!reapplied.length) return;
     let q = this.pending.get(thingId);
-    if (!q) { q = { ops: [], values: nextValues, timer: null }; this.pending.set(thingId, q); }
+    if (!q) {
+      q = { base: snap.rev, baseValues: cloneValues(snap.values), ops: [], values: nextValues, timer: null };
+      this.pending.set(thingId, q);
+    }
     q.ops.push(...reapplied);
     q.values = nextValues;
     this.emit({ draftValues: { ...this.state.draftValues, [thingId]: nextValues } });
@@ -627,6 +867,7 @@ const activeListeners = new Set<() => void>();
 const notifyActive = () => { for (const fn of [...activeListeners]) fn(); };
 
 const visListener = () => { active?.store.onVisibilityChange(); };
+const pageHideListener = () => { active?.store.flushAll(true); };
 let visBound = false;
 
 export function novieThingsOf(userId: string, onLocked?: () => void): NovieThingsStore {
@@ -635,6 +876,7 @@ export function novieThingsOf(userId: string, onLocked?: () => void): NovieThing
     active = { userId, store: new NovieThingsStore({ ...realDeps, onLocked }) };
     if (!visBound && typeof document !== 'undefined') {
       document.addEventListener('visibilitychange', visListener);
+      if (typeof window !== 'undefined') window.addEventListener('pagehide', pageHideListener);
       visBound = true;
     }
     notifyActive();

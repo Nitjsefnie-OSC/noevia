@@ -208,4 +208,6 @@ export const NB_NO_NOVIE: Record<NovieKey, string> = {
   "novie.thing.unknownPart": "Denne delen kan ikke vises her ennå.",
   "novie.thing.loading": "Laster…",
   "novie.thing.railGroup": "Åpne lister",
+  "novie.thing.uncertain": "Tilkoblingen ble brutt. Det er uklart om endringen ble lagret: {change}",
+  "novie.thing.ambiguous": "Flere punkter har samme tekst, så det ble ikke gjentatt automatisk. Gjør det selv i listen.",
 };

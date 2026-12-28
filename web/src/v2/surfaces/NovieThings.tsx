@@ -243,13 +243,13 @@ export function NovieThingsRailRows({ onNavigate }: { onNavigate: () => void }) 
             className="nt-thing-rail-row"
             data-novie-thing-row={id}
             data-active={active ? '' : undefined}
-            aria-current={active ? 'page' : undefined}
+            aria-expanded={active}
             onClick={() => {
               store.openThing(id);
               onNavigate();
             }}
           >
-            <CheckSquare aria-hidden className="size-4 shrink-0 text-fg-muted" strokeWidth={1.6} />
+            <CheckSquare aria-hidden className="size-4 shrink-0 nt-thing-rail-icon" strokeWidth={1.6} />
             <span className="nt-thing-rail-text">
               <span className="nt-thing-rail-title">{snap.look.title}</span>
               <span className="nt-thing-rail-meta">{progress}</span>
@@ -313,12 +313,18 @@ function ThingBody({ thingId, store, inSheet }: { thingId: string; store: NovieT
       {(conflict || notice) && (
         <div className="nt-thing-status">
           {conflict && (
-            <div role="status" className="nt-thing-banner" data-novie-thing-conflict="">
-              <p>{t('novie.thing.changed', { change: describeOps(conflict.ops, t) })}</p>
+            <div role="status" className="nt-thing-banner" data-novie-thing-conflict={conflict.kind}>
+              <p>
+                {conflict.ambiguous
+                  ? t('novie.thing.ambiguous')
+                  : t(conflict.kind === 'uncertain' ? 'novie.thing.uncertain' : 'novie.thing.changed', { change: describeOps(conflict.ops, t) })}
+              </p>
               <div className="nt-thing-banner-acts">
-                <Button type="button" variant="secondary" size="sm" data-novie-thing-repeat="" onClick={() => store.repeatConflict(thingId)}>
-                  {t('novie.thing.repeat')}
-                </Button>
+                {!conflict.ambiguous && (
+                  <Button type="button" variant="secondary" size="sm" data-novie-thing-repeat="" onClick={() => store.repeatConflict(thingId)}>
+                    {t('novie.thing.repeat')}
+                  </Button>
+                )}
                 <Button type="button" variant="ghost" size="sm" data-novie-thing-dismiss="" onClick={() => store.dismissConflict(thingId)}>
                   {t('novie.thing.dismiss')}
                 </Button>

@@ -208,4 +208,6 @@ export const PT_BR_NOVIE: Record<NovieKey, string> = {
   "novie.thing.unknownPart": "Esta parte ainda não pode ser mostrada aqui.",
   "novie.thing.loading": "Carregando…",
   "novie.thing.railGroup": "Listas abertas",
+  "novie.thing.uncertain": "A conexão caiu. Não se sabe se a alteração foi salva: {change}",
+  "novie.thing.ambiguous": "Mais de um item tem esse texto, então não foi repetido sozinho. Faça novamente na lista.",
 };
