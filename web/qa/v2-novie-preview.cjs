@@ -54,7 +54,7 @@ async function setLanguage(ctx, base, locale) {
   await ctx.request.put(`${base}/api/account/preferences`, { data: { locale } }).catch(() => {});
 }
 
-const http = require('node:http'), dgram = require('node:dgram');
+const http = require('node:http'), dgram = require('node:dgram'), net = require('node:net');
 const CASES = [{ name: '320-de-black', w: 320, h: 640, locale: 'de-DE', phone: true }, { name: '393-light', w: 393, h: 852, locale: 'en-GB', phone: true, light: true }, { name: '1280-black', w: 1280, h: 800, locale: 'en-GB' }];
 const LEMON = '<svg viewBox="0 0 120 80"><rect width="120" height="80" fill="#241830"/><ellipse cx="58" cy="40" rx="34" ry="22" fill="#ffd428"/><ellipse cx="92" cy="40" rx="7" ry="6" fill="#ffd428"/></svg>';
 /** Everything a page could try. What it finds out it writes into itself, where only the test can read it. */
@@ -68,6 +68,10 @@ async function one(browser, { name, w, h, locale, phone = false, light = false }
   const port = takePort(), base = `http://localhost:${port}`, arrived = [];
   const outside = http.createServer((q, r) => { arrived.push(q.url); r.writeHead(200, { 'access-control-allow-origin': '*' }); r.end('x'); }); outside.on('connection', () => arrived.push('a connection')); await new Promise((r) => { outside.listen(0, '127.0.0.1', r); }); const out = `http://127.0.0.1:${outside.address().port}`;
   const calls = dgram.createSocket('udp4'); calls.on('message', () => arrived.push('a call')); await new Promise((r) => { calls.bind(0, '127.0.0.1', r); }); const udp = calls.address().port;
+  // The listeners themselves first: a bare connection and a single packet must both be heard, or a quiet outside would say nothing.
+  await new Promise((r) => { const c = net.connect(outside.address().port, '127.0.0.1', () => { c.destroy(); r(); }); }); await new Promise((r) => { const c = dgram.createSocket('udp4'); c.send('x', udp, '127.0.0.1', () => { c.close(); r(); }); });
+  for (let i = 0; i < 50 && arrived.length < 2; i += 1) await wait(20);
+  check(arrived.includes('a connection') && arrived.includes('a call'), `${name}: the outside hears a bare connection and a single packet`, arrived.join(' ')); arrived.length = 0;
   const child = spawn(process.execPath, [path.join(__dirname, 'v2-stub-server.cjs'), String(port)], { env: { ...process.env, QA_DIST: DIST, QA_NOVIE_TAB: '1', QA_NOVIE_HEAR: '1' }, stdio: 'ignore' });
   try {
     await waitUp(base);
