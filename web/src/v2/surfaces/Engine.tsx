@@ -333,7 +333,7 @@ const HEAT = ['bg-selected', 'bg-brand/25', 'bg-brand/50', 'bg-brand/75', 'bg-br
 
 const jobStatus = (status: string): string => (status === 'queued' ? t('engine.job.queued') : status === 'done' ? t('engine.job.done') : status === 'canceled' || status === 'cancelled' ? t('engine.job.cancelled') : status);
 
-function RealDownloads({ onFinished, refreshKey = 0 }: { onFinished?: () => void; refreshKey?: number }) {
+function RealDownloads({ onFinished, refreshKey = 0, now = false }: { onFinished?: () => void; refreshKey?: number; now?: boolean }) {
   const t = useT();
   const { data: jobs, error, status, reload } = usePolled(fetchDownloadJobs, 3000, (v) => v.some((j) => j.status === 'queued' || j.status === 'downloading'));
   const [failure, setFailure] = useState('');
@@ -356,15 +356,18 @@ function RealDownloads({ onFinished, refreshKey = 0 }: { onFinished?: () => void
       onChanged: () => { notifyDownloadsChanged(); notifyModelsChanged(); onFinished?.(); },
     });
   }, [jobs]); // eslint-disable-line react-hooks/exhaustive-deps
+  const seen = useRef(new Set<string>());
   if (error && !jobs) return <p role="alert" className="rounded-lg bg-surface px-3 py-4 text-sm text-fg-muted">{error}</p>;
-  if (!jobs) return <p className="px-1 py-4 text-sm text-fg-subtle">{t('engine.dl.reading')}</p>;
+  if (!jobs) return now ? null : <p className="px-1 py-4 text-sm text-fg-subtle">{t('engine.dl.reading')}</p>;
   const running = (j: DownloadJob) => j.status === 'queued' || j.status === 'downloading';
-  const shown = [...jobs.filter(running), ...jobs.filter((j) => !running(j)).slice(0, 5)];
+  for (const j of jobs) if (running(j)) seen.current.add(j.id);
+  const shown = [...jobs.filter(running), ...jobs.filter((j) => !running(j) && (!now || seen.current.has(j.id))).slice(0, 5)];
+  if (now && !shown.length && !setUp && !error) return null;
   const pollStopped = status === 401 || status === 403;
   const cancel = (id: string) => { if (cancelling) return; setFailure(''); setCancelling(id); void cancelDownloadJob(id).then(reload).catch((e: unknown) => setFailure(plainError(e, t('engine.dl.cancelFailed')))).finally(() => { setCancelling(null); setAsking(null); }); };
   const jobName = (j: DownloadJob) => j.filename || j.repo;
   return (
-    <div className="flex flex-col gap-4">
+    <div data-engine-downloads="" className={cn('flex flex-col gap-4', now && 'rounded-lg bg-surface p-4')}>
       <h2 className="text-sm font-medium">{t('engine.dl.title')}</h2>
       {shown.length === 0 && <p className="text-sm text-fg-subtle">{t('engine.dl.none')}</p>}
       {error && <p role="alert" data-dl-poll-error className="text-sm text-danger">{t(pollStopped ? 'ai.dl.pollStopped' : 'ai.dl.pollLost')}</p>}
@@ -616,7 +619,8 @@ function RealUsage({ isAdmin = false }: { isAdmin?: boolean }) {
   );
 }
 
-export function Downloads({ onFinished, refreshKey }: { onFinished?: () => void; refreshKey?: number } = {}) { return <RealDownloads onFinished={onFinished} refreshKey={refreshKey} />; }
+/** `now`: only what runs, or ran while this page was open, and nothing at all when there is none. */
+export function Downloads({ onFinished, refreshKey, now }: { onFinished?: () => void; refreshKey?: number; now?: boolean } = {}) { return <RealDownloads onFinished={onFinished} refreshKey={refreshKey} now={now} />; }
 export function AutoTune({ model }: { model: string }) { return <RealAutoTune key={model} model={model} />; }
 
 /** The models an auto-tune can be for: chat models with a file here that the engine runs itself (not helper, embedding, reranking or system ones). */
@@ -870,10 +874,52 @@ export function EngineSurface(props: { defaultTab?: string; embedded?: EngineEmb
   const { home, reload } = useModelsHome(wanted);
   const liveOn = useFeature('engineView').on;
   useModelsChanged(reload);
-  if (!wanted || home.state === 'absent' || home.state === 'failed') return <EngineEverything {...props} />;
-  const body = home.state === 'reading' ? <p role="status" className="text-sm text-fg-subtle">{t('engine.loadingModels')}</p>
-    : <ModelsHome facts={home} onAgain={reload} onLive={liveOn ? () => go('engine', 'live') : undefined} onAdd={() => go('engine', 'get')} onFree={() => go('engine', 'models')} onAll={() => go('engine', 'all')} onCloud={() => openSettingsPage('accounts-ai')} />;
+  const alone = session?.user.role === 'admin' && !props.defaultTab && (part === 'add' || part === 'free') ? part : null;
+  if (!alone && (!wanted || home.state === 'absent' || home.state === 'failed')) return <EngineEverything {...props} />;
+  const body = alone ? <EngineAlone key={alone} part={alone} />
+    : home.state !== 'ready' ? <p role="status" className="text-sm text-fg-subtle">{t('engine.loadingModels')}</p>
+    : <ModelsHome facts={home} onAgain={reload} onLive={liveOn ? () => go('engine', 'live') : undefined} onAdd={() => go('engine', 'add')} onFree={() => go('engine', 'free')} onAll={() => go('engine', 'all')} onCloud={() => openSettingsPage('accounts-ai')} />;
   return props.embedded ? body : <SurfaceLayout title={t('engine.page.title')}><Column width="page" className="py-10 max-sm:py-4">{body}</Column></SurfaceLayout>;
+}
+
+/** One thing to do from the Models page, on a page of its own: the search with what it finds, or the models here with what can be removed. The long page holds both too. */
+function EngineAlone({ part }: { part: 'add' | 'free' }) {
+  const t = useT();
+  const [models, setModels] = useState<InstalledModel[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [roles, setRoles] = useState<AutoRoles | null>(null);
+  const [notice, setNotice] = useState<Notice | null>(null);
+  const [queued, setQueued] = useState(0);
+  const top = useRef<HTMLDivElement>(null);
+  // What he has just started stands above the results, and the results may be long.
+  useEffect(() => { if (queued) top.current?.scrollIntoView({ block: 'start' }); }, [queued]);
+  const [host, setHost] = useState<string | null>(null);
+  const asked = useRef(0);
+  const refresh = useCallback(() => {
+    if (part !== 'free') return;
+    const mine = ++asked.current;
+    fetchInstalledModels().then((rows) => { if (mine === asked.current) { setModels(rows); setError(null); } }).catch((e: unknown) => { if (mine === asked.current) setModels((was) => { if (!was) setError(plainError(e, t('engine.listFailed'))); return was; }); });
+    fetchAutoRoles().then((r) => { if (mine === asked.current) setRoles(r.roles); }).catch(() => undefined);
+  }, [part]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { refresh(); return () => { asked.current += 1; }; }, [refresh]);
+  useModelsChanged(refresh);
+  useEffect(() => {
+    let live = true;
+    if (part === 'add') fetchMachines().then((v) => { if (live) setHost(engineHostName(v)); }).catch(() => undefined);
+    return () => { live = false; };
+  }, [part]);
+  return (
+    <div ref={top} data-engine-alone={part} className="flex scroll-mt-14 flex-col gap-6">
+      <Button variant="link" data-engine-home="" className="h-auto self-start px-0 text-xs phone:min-h-touch" onClick={() => go('engine')}>{t('engine.home.back')}</Button>
+      {part === 'add' ? <><Downloads refreshKey={queued} now /><GetModel machine={host} onQueued={() => setQueued((n) => n + 1)} /></> : (
+        <>
+          <div className="flex flex-col gap-1"><h2 className="text-base font-semibold text-fg">{t('engine.home.free')}</h2><p className="text-xs text-fg-subtle">{t('engine.home.freeSays')}</p></div>
+          {notice && <p id="v2-engine-notice" tabIndex={-1} role={notice.ok ? 'status' : 'alert'} className={cn('break-words text-sm outline-none', notice.ok ? 'text-fg-muted' : 'text-danger')}>{notice.text}</p>}
+          <Models models={models} error={error} roles={roles} admin onChanged={refresh} onNotice={setNotice} />
+        </>
+      )}
+    </div>
+  );
 }
 
 function EngineEverything({ defaultTab: routeTab, embedded }: { defaultTab?: string; embedded?: EngineEmbed } = {}) {

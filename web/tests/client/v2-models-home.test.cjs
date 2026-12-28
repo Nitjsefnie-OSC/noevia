@@ -62,7 +62,7 @@ test('the page: one sentence, the kinds, and behind each what the server says', 
     assert.doesNotMatch(t.text(), /Half|steer.vector/, 'half a model and a steering file are no models to choose');
     for (const r of ['notices', 'makesMusic', 'video', 'screen']) assert.match(t.say(t.role(r)), /Find one$/, `${r}: the server knows of none`);
     assert.match(t.say(t.role('private')), /never sends your Diary.*Fixed rules, no model.*Always on/);
-    await t.click(t.role('makesMusic').querySelector('button')); assert.equal(t.w.location.hash, '#/settings/engine#get');
+    await t.click(t.role('makesMusic').querySelector('button')); assert.equal(t.w.location.hash, '#/settings/engine#add');
   });
 });
 
@@ -114,9 +114,9 @@ test('the four actions lead to where it is done; Novie\'s only with what is hers
     await t.click(t.q('[data-home-act=novie]')); assert.deepEqual(t.qa('[data-home-novie] li').map(t.say), ['SpeakerprocessorStarts when needed', 'PainterStarts when needed']);
     await t.click(t.q('[data-home-act=room]')); assert.ok(!t.q('[data-home-novie]')); assert.match(t.say(t.q('.mh-when')), /^Read at .*Read again$/);
     const n = t.requests.filter((r) => r.url === '/api/engine/devices').length; await t.click(t.q('[data-home-again]')); await t.waitFor(() => t.requests.filter((r) => r.url === '/api/engine/devices').length === n + 1);
-    await t.click(t.q('[data-home-act=free]')); assert.equal(t.w.location.hash, '#/settings/engine#models');
+    await t.click(t.q('[data-home-act=free]')); assert.equal(t.w.location.hash, '#/settings/engine#free');
   });
-  await page({}, async (t) => { await t.home(); await t.click(t.q('[data-home-act=add]')); assert.equal(t.w.location.hash, '#/settings/engine#get'); });
+  await page({}, async (t) => { await t.home(); await t.click(t.q('[data-home-act=add]')); assert.equal(t.w.location.hash, '#/settings/engine#add'); });
   await page({}, async (t) => { await t.home(); await t.click(t.q('[data-home-all]')); assert.equal(t.w.location.hash, '#/settings/engine#all'); });
 });
 
@@ -164,6 +164,32 @@ test('as the live server answers: speed helpers without saying whose, the engine
     await d.mount(d.React.createElement(EngineSurface, { embedded: { section: '', lead: null } })); await d.waitFor(() => d.q('.mh-hero')); assert.doesNotMatch(d.q('.mh-hero').textContent, /on the drive/);
     await d.waitFor(() => /393 GB free on the drive/.test(d.q('.mh-hero').textContent), { timeout: 6000 }); await d.settle(3000); assert.equal(asked, 2, 'once more, not for ever');
   });
+});
+
+test('Add a model and Free up space are pages of their own: the one thing, and the way back; a member never gets them', async () => {
+  await withDom(server, {}, async (d) => { const { resolveSettingsPage } = await d.ssr('/src/v2/lib/settings-search.ts'); for (const p of ['add', 'free']) assert.equal(resolveSettingsPage('engine', true, p).canonical, null); });
+  await page({}, async (t) => {
+    await t.waitFor(() => t.q('[data-engine-alone=add] [data-hub-search]')); assert.equal(t.q('[data-engine-unified]'), null); assert.equal(t.q('[data-models-home]'), null); assert.equal(t.q('li[data-model]'), null);
+    assert.equal(t.q('[data-engine-downloads]'), null, 'nothing runs: nothing about downloads');
+    await t.click(t.q('[data-engine-home]')); assert.equal(t.w.location.hash, '#/settings/engine');
+  }, 'admin', 'add');
+  let jobs = [{ id: 'old', repo: 'pub/old', filename: 'Old-Q4.gguf', status: 'done', pct: 100, bytes: 4e9, downloaded: 4e9, error: null }]; const answer = net({ helpers: HELPERS }), posts = [];
+  await withDom(server, { role: 'admin', hash: '#/settings/engine#add', handler: (rel, method) => {
+    if (/^\/api\/model-manager\/downloads/.test(rel)) return { jobs }; if (/\/safe-defaults$/.test(rel)) { posts.push(rel); return { ok: true }; }
+    if (rel === '/api/model-manager/sections') return { revision: 'r', unregistered: jobs.some((j) => j.id === 'new' && j.status === 'done') && !posts.length ? ['New-Q4'] : [] };
+    if (rel === '/api/models/presets/reload') return json({ error: 'A model is loaded.', reason: 'engine_moved' }, 409); return answer(rel);
+  } }, async (d) => {
+    (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache(); const { EngineSurface } = await d.ssr('/src/v2/surfaces/Engine.tsx'); const { notifyDownloadsChanged } = await d.ssr('/src/v2/data/model-catalog.ts');
+    await d.mount(d.React.createElement(EngineSurface, { embedded: { section: 'add', lead: null } })); await d.waitFor(() => d.q('[data-hub-search]')); await d.settle(100); assert.equal(d.q('[data-engine-downloads]'), null, 'an old one is no news');
+    const one = { ...jobs[0], id: 'new', repo: 'pub/new', filename: 'New-Q4.gguf' }; jobs = [{ ...one, status: 'downloading', pct: 40 }, ...jobs]; await d.act(async () => { notifyDownloadsChanged(); });
+    const box = await d.waitFor(() => d.q('[data-engine-downloads]')); assert.ok(box.compareDocumentPosition(d.q('[data-hub-search]')) & 4, 'above the search'); assert.match(box.textContent, /New-Q4.*40%/); assert.doesNotMatch(box.textContent, /Old-Q4/);
+    jobs = [one, jobs[1]]; await d.act(async () => { notifyDownloadsChanged(); }); await d.waitFor(() => /shows in the list after the loaded models are unloaded/.test(d.q('[data-engine-downloads]')?.textContent ?? ''), { what: 'the truth about when it shows' }); assert.equal(posts.length, 1);
+  });
+  await page({}, async (t) => {
+    await t.waitFor(() => t.q('[data-engine-alone=free] li[data-model]')); assert.equal(t.q('[data-hub-search]'), null); assert.equal(t.q('[data-engine-unified]'), null);
+    const n = t.requests.filter((r) => r.url === '/api/models/installed').length; const { notifyModelsChanged } = await t.ssr('/src/shared/models-changed.ts'); await t.act(async () => { notifyModelsChanged(); }); await t.settle(100); assert.ok(t.requests.filter((r) => r.url === '/api/models/installed').length > n, 'it follows a removal');
+  }, 'admin', 'free');
+  for (const p of ['add', 'free']) await page({}, async (t) => { await t.waitFor(() => t.q('[data-engine-unified]')); assert.equal(t.q('[data-engine-alone]'), null); }, 'member', p);
 });
 
 test('everything else stays: an address with a part, a member, and a server that can\'t say it get the whole page', async () => {
