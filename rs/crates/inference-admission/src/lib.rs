@@ -33,6 +33,7 @@ pub mod config;
 pub mod listing;
 pub mod priority;
 pub mod scheduler;
+pub mod split_brain;
 
 pub use classify::{classify, Class};
 pub use config::{Config, ConfigError};
