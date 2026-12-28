@@ -37,3 +37,15 @@ test('Try again pressed while the line of the failed answer is still open: it is
     open(); await t.settle(40); assert.deepEqual(asked, [id, id], 'THE PRESS IS LOST'); talk.close();
   });
 });
+
+test('the button "Try again" itself, pressed while the line of the failed answer is still open: it can be pressed, and the press counts once', async () => {
+  const p = play(), { held, open } = gate(); p.st.next.push({ fail: { code: 'modelFailed' } });
+  const real = p.handle; let lines = 0;
+  p.handle = (url, method, body) => { const out = real(url, method, body); if (!out?.events || body.follow || lines++) return out;
+    return { ...out, events: (async function* () { for await (const ev of out.events) { if (ev.type === 'done') await held; yield ev; } })() }; };
+  await diary(p, async (t) => {
+    await t.write('Made-up words.'); await t.waitFor(() => t.q('[data-no-answer]')); const button = await t.waitFor(() => t.byText('button', 'Try again'));
+    assert.equal(button.disabled, false, 'THE BUTTON IS OFF IN JUST THAT MOMENT'); assert.equal(p.st.asked.length, 1); await t.click(button); await t.settle(50); assert.equal(p.st.asked.length, 1, 'not beside the open line');
+    open(); await t.settle(400); assert.equal(p.st.asked.length, 2, 'asked once more, and only once');
+  }).finally(open);
+});
