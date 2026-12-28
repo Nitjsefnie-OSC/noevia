@@ -339,5 +339,7 @@ export const EN_GB_SHELL = {
   "rail.hers.onlyHers": "Her answer was stopped, the earlier tasks were not. Try again.",
   "shell.notLoaded": "This page couldn’t be loaded. Noevia tries again by itself.",
   "settingsPage.mail": "Mail",
+  "rail.hers.keys": "What opens her",
+  "rail.hers.newKey": "New key",
 };
 export type ShellKey = keyof typeof EN_GB_SHELL;

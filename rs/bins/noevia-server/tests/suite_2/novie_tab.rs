@@ -28,6 +28,9 @@ use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 use tokio::net::{TcpListener, TcpStream};
 
+#[path = "novie_tab_key.rs"]
+mod key;
+
 const EXAMPLES: &str = include_str!("../../../../contracts/novie-door/examples.v1.json");
 const OURS: &str = "http://127.0.0.1:18021";
 /// The site the app's own passkeys are for: the host of its address.
@@ -708,6 +711,7 @@ async fn for_everybody_else_the_address_does_not_exist() {
             ("POST", "/stop"),
             ("POST", "/seen"),
             ("POST", "/approval"),
+            ("POST", "/key"),
         ] {
             if method == "GET" && !reads {
                 continue;
@@ -1031,7 +1035,13 @@ async fn a_false_door_gets_no_touch_it_could_use() {
     let (card, _rest) = him.say_until("#command", "approval").await;
     let mut once = question(&card, "once");
     once["step"] = json!("begin");
-    let asks = [("/unlock", json!({"step": "begin"})), ("/approval", once)];
+    let (asked, _) = key::ask(&him, &door, "PC").await;
+    let add = json!({"step": "begin", "ask": asked["ask"], "number": asked["number"]});
+    let asks = [
+        ("/unlock", json!({"step": "begin"})),
+        ("/approval", once),
+        ("/key", add),
+    ];
 
     // It names another purpose than what he pressed, or sends no 32 bytes: nothing reaches the browser.
     let short = URL_SAFE_NO_PAD.encode([7u8; 31]);
@@ -1905,7 +1915,7 @@ async fn an_older_door_and_a_newer_one_both_work() {
     // What she does is only in the answer itself.
     let status = him.get("/status").await.json();
     let keys: Vec<&String> = status.as_object().unwrap().keys().collect();
-    assert_eq!(keys.len(), 13, "{keys:?}");
+    assert_eq!(keys.len(), 14, "{keys:?}");
 
     door.set(json!({"older": true}));
     let older = him.say("#tool What's my lemon tree called?").await;
@@ -2193,6 +2203,25 @@ async fn nothing_he_or_she_says_is_left_in_the_app() {
     assert!(history.text.contains(MARKER), "she does remember");
     told.push(("history", history));
     told.push(("status", him.get("/status").await));
+    // A further device: its name, the number and the key it brings.
+    let (asked, made) = key::ask(&him, &door, MARKER).await;
+    let new_key = made["credential"]["id"].as_str().unwrap().to_owned();
+    let number = asked["number"].as_str().unwrap().to_owned();
+    let which = json!({"step": "wait", "ask": asked["ask"]});
+    assert_eq!(
+        him.post("/key", which).await.json(),
+        json!({"state": "waiting"})
+    );
+    let bad = json!({"step": "begin", "ask": asked["ask"], "number": MARKER});
+    let bad = him.post("/key", bad).await;
+    assert!(
+        bad.status == 400 && !bad.text.contains(MARKER),
+        "{}",
+        bad.text
+    );
+    let added = key::confirm(&him, &door, &asked).await;
+    assert_eq!(added.status, 200, "{}", added.text);
+    told.push(("key", added));
     told.push(("lock", him.post("/unlock", json!({"step": "lock"})).await));
     for (what, said) in &told {
         let store = said.headers.iter().find(|(k, _)| k == "cache-control");
@@ -2224,6 +2253,7 @@ async fn nothing_he_or_she_says_is_left_in_the_app() {
         MARKER,
         DOORS_MARKER,
         pass.as_str(),
+        new_key.as_str(),
         "Bertha",
         "made-up-folder",
         "rm -rf",
@@ -2238,6 +2268,7 @@ async fn nothing_he_or_she_says_is_left_in_the_app() {
             "{secret}"
         );
     }
+    assert!(!err.contains(&number) && !out.contains(&number));
     // The log does say what happened: the kind, one word, and how long.
     let ours: Vec<&str> = err.lines().filter(|l| l.contains("novie-tab")).collect();
     assert!(ours.len() >= 10, "{err}");
@@ -2257,6 +2288,8 @@ async fn nothing_he_or_she_says_is_left_in_the_app() {
         "unlock ok",
         "approval ok",
         "stop not_found",
+        "key ok",
+        "key bad_request",
     ] {
         assert!(ours.iter().any(|l| l.contains(want)), "{want}: {ours:?}");
     }

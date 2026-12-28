@@ -120,12 +120,34 @@ impl From<Mark> for String {
     }
 }
 
+/// The number that the new device shows and he types on one that opens her: six digits. It goes to the page that
+/// asked for it and to the door, and has neither `Debug` nor `Serialize`.
+#[derive(Clone, Deserialize)]
+#[serde(try_from = "String")]
+pub struct Number(String);
+
+impl TryFrom<String> for Number {
+    type Error = &'static str;
+    fn try_from(v: String) -> Result<Self, Self::Error> {
+        let good = v.len() == 6 && v.bytes().all(|b| b.is_ascii_digit());
+        good.then_some(Number(v)).ok_or("not six digits")
+    }
+}
+
+impl Number {
+    pub fn digits(&self) -> &str {
+        &self.0
+    }
+}
+
 /// What a touch is for.
 #[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Purpose {
     Unlock,
     Once,
+    #[serde(rename = "add-key")]
+    AddKey,
 }
 
 impl Purpose {
@@ -134,6 +156,7 @@ impl Purpose {
         match self {
             Purpose::Unlock => "noevia/agents-door/unlock/v1",
             Purpose::Once => "noevia/agents-door/once/v1",
+            Purpose::AddKey => "noevia/agents-door/add-key/v1",
         }
     }
 }
@@ -284,6 +307,45 @@ pub struct Began {
     mark: Mark,
     /// He has seen it, on whatever device.
     seen: bool,
+}
+
+/// What became of a new device's request.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Asked {
+    Waiting,
+    Added,
+    Over,
+}
+
+/// The new device that asks to open her. Its name is its own word for itself. The number is in no field here: he
+/// reads it on that device.
+#[derive(Serialize, Deserialize)]
+pub struct Asking {
+    ask: Id,
+    name: Option<Words<40>>,
+    since: Time,
+    until: Time,
+}
+
+/// A passkey that opens her. One that was set by hand on her machine has only `noted`.
+#[derive(Serialize, Deserialize)]
+pub struct Held {
+    ask: Option<Id>,
+    name: Option<Words<40>>,
+    at: Option<Time>,
+    /// He has read that it was added.
+    noted: bool,
+}
+
+/// Everything that opens her, and the request that waits. Not there with an older door.
+#[derive(Serialize, Deserialize)]
+pub struct Keys {
+    most: u8,
+    /// One that can't be read is none: the list still counts.
+    #[serde(default, deserialize_with = "if_good")]
+    asking: Option<Asking>,
+    list: Vec<Held>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -570,6 +632,13 @@ pub enum Code {
     NoFolder,
     /// She was stopped before she read a hint: it went nowhere.
     NotRead,
+    /// Another device asks already.
+    Busy,
+    /// Not the number the new device shows.
+    WrongNumber,
+    /// This passkey opens her already.
+    KeyKnown,
+    KeysFull,
     /// A thing description or value failed format checks.
     BadThing,
     /// Also every code this version does not know.
@@ -595,6 +664,10 @@ impl Code {
             Code::NoRoom => "no_room",
             Code::NoFolder => "no_folder",
             Code::NotRead => "not_read",
+            Code::Busy => "busy",
+            Code::WrongNumber => "wrong_number",
+            Code::KeyKnown => "key_known",
+            Code::KeysFull => "keys_full",
             Code::BadThing => "bad_thing",
             Code::DoorFailed => "door_failed",
         }
@@ -771,6 +844,30 @@ pub enum Event {
         #[serde(default, deserialize_with = "if_good")]
         files: Option<bool>,
         approval: Option<Card>,
+        #[serde(default, deserialize_with = "if_good")]
+        keys: Option<Box<Keys>>,
+    },
+    /// A new device asks to open her. Only this answer holds the number.
+    KeyAsked {
+        ask: Id,
+        number: Number,
+        until: Time,
+    },
+    KeyState {
+        ask: Id,
+        state: Asked,
+    },
+    KeyAdded {
+        ask: Id,
+        name: Option<Words<40>>,
+        at: Time,
+        count: u32,
+    },
+    KeyRefused {
+        ask: Id,
+    },
+    KeyNoted {
+        ask: Id,
     },
     /// He has seen what she began, up to here. It only goes forward, so it can be more than was asked for.
     Seen {
@@ -782,6 +879,9 @@ pub enum Event {
         retry_after: Option<u64>,
         #[serde(default)]
         run: Option<Id>,
+        /// How often the number may still be tried.
+        #[serde(default, deserialize_with = "if_good")]
+        left: Option<u8>,
     },
     End,
     /// Something newer than this app: skipped.
@@ -849,10 +949,12 @@ impl Event {
                 code,
                 retry_after,
                 run,
+                left,
             } => Refusal::Door {
                 code: *code,
                 retry_after: *retry_after,
                 run: run.clone(),
+                left: *left,
             }
             .for_page(),
             Event::Challenge { .. }
@@ -869,6 +971,11 @@ impl Event {
             | Event::Page { .. }
             | Event::State { .. }
             | Event::Seen { .. }
+            | Event::KeyAsked { .. }
+            | Event::KeyState { .. }
+            | Event::KeyAdded { .. }
+            | Event::KeyRefused { .. }
+            | Event::KeyNoted { .. }
             | Event::Unknown => return None,
         })
     }
@@ -885,6 +992,7 @@ pub enum Refusal {
         code: Code,
         retry_after: Option<u64>,
         run: Option<Id>,
+        left: Option<u8>,
     },
     /// The line didn't come up, broke off, or was silent for too long. What became of the request is not known.
     Lost,
@@ -900,6 +1008,7 @@ impl Refusal {
             code,
             retry_after: None,
             run: None,
+            left: None,
         }
     }
 
@@ -913,21 +1022,27 @@ impl Refusal {
     }
 
     pub fn for_page(&self) -> Value {
-        let (retry_after, run) = match self {
+        let (retry_after, run, left) = match self {
             Refusal::Door {
-                retry_after, run, ..
-            } => (*retry_after, run.clone()),
-            _ => (None, None),
+                retry_after,
+                run,
+                left,
+                ..
+            } => (*retry_after, run.clone(), *left),
+            _ => (None, None, None),
         };
         let mut v = json!({"event": "error", "code": self.word(), "retry_after": retry_after});
         if let (Some(run), Some(o)) = (run, v.as_object_mut()) {
             o.insert("run".into(), json!(run));
         }
+        if let (Some(left), Some(o)) = (left, v.as_object_mut()) {
+            o.insert("left".into(), json!(left));
+        }
         v
     }
 }
 
-/// One of the six requests. `fields` is put together by this app, never taken over from a page.
+/// One request. `fields` is put together by this app, never taken over from a page.
 pub struct Ask {
     pub id: String,
     line: Vec<u8>,
@@ -1113,11 +1228,13 @@ pub async fn once(settings: &Settings, ask: Ask) -> Result<Vec<Event>, Refusal> 
                     code,
                     retry_after,
                     run,
+                    left,
                 } => {
                     return Err(Refusal::Door {
                         code,
                         retry_after,
                         run,
+                        left,
                     })
                 }
                 event => events.push(event),

@@ -15,6 +15,10 @@ export interface Her {
   asleepOver: boolean;
   /** She has written to him first, and he hasn't seen it yet. */
   wrote: boolean;
+  /** How many passkeys open her, and whether he still has to read that one was added. Null: locked, or an older door that doesn't say. */
+  keys?: { count: number; news: boolean } | null;
+  /** Opens the list of them on her page. */
+  showKeys?: () => void;
   /** Stops what she is doing, and says whether that worked. */
   stop: (() => Promise<boolean>) | null;
 }
@@ -34,7 +38,7 @@ export function tellHer(next: Her | null): void {
   put(next ?? NOBODY);
 }
 function put(to: Her): void {
-  if (to.at === her.at && to.mood === her.mood && to.working === her.working && to.running === her.running && to.asleepOver === her.asleepOver && to.wrote === her.wrote && to.stop === her.stop) return;
+  if (to.at === her.at && to.mood === her.mood && to.working === her.working && to.running === her.running && to.asleepOver === her.asleepOver && to.wrote === her.wrote && to.keys?.count === her.keys?.count && to.keys?.news === her.keys?.news && to.showKeys === her.showKeys && to.stop === her.stop) return;
   her = to;
   for (const fn of [...readers]) fn();
 }

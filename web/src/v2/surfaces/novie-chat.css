@@ -13,6 +13,43 @@
 .nt-drawing { object-fit: contain; padding: var(--sp-3) }
 .nt-large { width: 100%; max-height: min(72vh, 900px); object-fit: contain; border-radius: var(--radius-md); background: var(--field) }
 .nt-key { display: flex; flex-direction: column; align-items: center; gap: var(--sp-3); max-width: 44ch; color: var(--text-muted); font-size: 14px; line-height: 1.5; text-align: center }
+.nt-key p { text-wrap: pretty }
+/* A further device: its number on the new one, the card that asks for it above the talk on one that opens her. */
+.nt-adding { display: flex; flex-direction: column; align-items: center; gap: var(--sp-3); max-width: 44ch; color: var(--text-muted); font-size: 15px; line-height: 1.5; text-align: center }
+.nt-adding h2 { color: var(--text) }
+.nt-number { color: var(--text); font-size: calc(var(--text-display) * 1.4); font-weight: 600; line-height: 1.1; letter-spacing: .04em; font-variant-numeric: tabular-nums; white-space: nowrap }
+.nt-new-key { display: flex; flex: 0 1 auto; flex-direction: column; gap: var(--sp-2); width: 100%; max-width: var(--prose-max); min-height: 0; margin-inline: auto; padding: 0 var(--sp-3) var(--sp-2); overflow-y: auto; overscroll-behavior: contain }
+.nt-new-key > * { flex: none }
+/* On an open list (a phone): what asks him something comes first, and what is typed for the list waits, not lost, until it is answered. The list gives its room before the card does. */
+.nt-over-list { display: flex; flex: 0 1 auto; flex-direction: column; gap: var(--sp-2); min-height: 0; padding: var(--sp-2) var(--sp-3); overflow-y: auto; overscroll-behavior: contain }
+.nt-over-list:not(:has(*)) { display: none }
+.nt-over-list > * { flex: none }
+.nt-over-list > .nt-new-key { padding: 0; overflow: visible }
+.nt-over-list .nt-why { color: var(--danger); font-size: 14px }
+.nt-thing-sheet:has(> .nt-over-list [data-approval="open"]) > .nt-thing-scroll { flex: 1 1000 auto }
+@media (max-height: 700px) {
+  .nt-thing-sheet:has(> .nt-over-list [data-approval="open"]) > :is(.nt-thing-status, .nt-thing-scroll, .nt-thing-foot) { display: none }
+  .nt-thing-sheet:has(> .nt-over-list [data-approval="open"]) > .nt-thing-head { border-bottom: 0 }
+}
+@media (max-height: 480px) { .nt-thing-sheet:has(> .nt-over-list [data-approval="open"]) > .nt-thing-head { display: none } }
+/* The keyboard is open for the list: its field goes, and the keyboard with it. */
+:root[data-short-viewport] .nt-thing-sheet:has(> .nt-over-list [data-approval="open"]) > :is(.nt-thing-status, .nt-thing-scroll, .nt-thing-foot) { display: none }
+/* A small phone: the card has the room of the quiet place, and all of it is in view. */
+@media (max-height: 700px) { .nt:has(.nt-digits) > .nt-sky { display: none } .nt-new-key > [data-novie-new-device] { gap: var(--sp-2); padding: var(--sp-3) } }
+.nt-name { color: var(--text); font-weight: 600; overflow-wrap: anywhere }
+.nt-type { position: relative; display: flex; flex-direction: column; gap: var(--sp-2) }
+.nt-type .nt-digits { max-width: 12ch; min-height: 44px; font-size: 20px; letter-spacing: .08em; font-variant-numeric: tabular-nums }
+@media (max-height: 700px) { .nt-type { flex-flow: row wrap; align-items: center } .nt-type > label { flex: 1 1 0; min-width: 0 } .nt-type > .nt-digits { flex: none; width: 10ch }
+  /* What was wrong with the number stands beside the box, where its label was: the card grows no taller, and "No" stays wholly in view. A screen reader still has the label. */
+  .nt-type > .nt-why { order: -1; flex: 1 1 0; min-width: 0; line-height: 1.35 }
+  .nt-type:has(> .nt-why:not(:empty)) > label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) }
+  .nt-new-key > [data-novie-new-device] > p { line-height: 1.35 } }
+.nt-told { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--sp-2) var(--sp-3); padding: var(--sp-3) var(--sp-4); border-radius: var(--radius-lg); background: var(--surface); color: var(--text); font-size: 14px; line-height: 1.45 }
+.nt-told > :first-child { flex: 1 1 24ch; min-width: 0 }
+.nt-keys { display: flex; flex-direction: column; gap: var(--sp-3) }
+.nt-keys li { display: flex; align-items: baseline; gap: var(--sp-3); min-width: 0 }
+.nt-keys li > svg { flex: none; align-self: center; color: var(--text-muted) }
+.nt-keys li > div { min-width: 0 }
 .nt-bar { display: block; min-width: 0; text-align: center }
 .nt-bar :is(b, h1) { display: block; font-size: 17px; font-weight: 600; line-height: 1.2 }
 .nt-bar small { display: block; overflow: hidden; color: var(--text-muted); font-size: 13px; font-weight: 400; line-height: 1.3; letter-spacing: 0; text-overflow: ellipsis }
@@ -186,6 +223,9 @@ header.nt-bar { flex: none; padding: var(--sp-4) var(--sp-5) 0 }
 :root[data-short-viewport] .nt-box .composer > textarea { max-height: 96px }
 :root[data-short-viewport] .nt-queue[data-open] ~ .nt-box .composer > textarea { max-height: 44px }
 :root[data-short-viewport] .nt-queue { max-height: var(--list-h, 64px); padding-block: var(--sp-1) }
+/* A low view, or the keyboard is open for the number: the card gets the height for as long as it stands there, and the message box waits. Never by what has the focus: a press on
+   "Add" takes that from the number, and the box would come back under the finger. While she answers it stays, for its Stop, and while the microphone is open, for its Cancel. */
+:root[data-short-viewport] .nt:has(.nt-digits) > .nt-sky, :root[data-short-viewport] .nt:has(.nt-digits):not(:has([data-novie-stop], .nt-hear)) > .nt-foot-run { display: none }
 /* She answers while something waits, so nothing stands in the quiet place. */
 :root[data-short-viewport] .nt:has(.nt-waits) > .nt-sky { display: none }
 /* The open list lies where the way to what is new would be. */
