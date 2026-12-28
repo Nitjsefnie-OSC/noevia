@@ -1351,6 +1351,7 @@ export const NL_NL_ENGINE: Record<EngineKey, string> = {
   "engine.home.find": "Zoek er een",
   "engine.home.rules": "Vaste regels, geen model",
   "engine.home.nameless": "Ingebouwd",
+  "engine.home.drafting": "Versnelt het geladen model",
   "engine.home.cloudSays": "Alleen als jij het kiest, nooit voor je dagboek",
   "engine.home.cloudMain": "Je aanmeldingen",
   "engine.home.card": "Grafische kaart {n}",

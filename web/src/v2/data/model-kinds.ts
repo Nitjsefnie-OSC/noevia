@@ -60,16 +60,18 @@ function chatState(m: InstalledModel): RoleState {
 
 const SERVICE: Record<ServiceAssignment['state'], RoleState> = { active: 'ready', switching: 'switching', missing: 'missing', off: 'off', unloaded: 'waiting' };
 
-/** `helpers` null: the server has no such list (an older one). */
-export function modelKinds(installed: readonly InstalledModel[], services: readonly ServiceAssignment[], helpers: readonly Helper[] | null): KindGroup[] {
+/** `helpers` null: the server has no such list (an older one). `helped`: loaded models whose engine counts words a speed helper guessed ahead. */
+export function modelKinds(installed: readonly InstalledModel[], services: readonly ServiceAssignment[], helpers: readonly Helper[] | null, helped: readonly string[] = []): KindGroup[] {
   const here = installed.filter((m) => !m.missingFile && !m.servedElsewhere && !m.system);
   const chat = here.filter((m) => isChatKindRow(m)).map((m) => ({ m, state: chatState(m) }));
   const names = chat.map((x) => x.m.name), up = chat.filter((x) => x.state !== 'idle' && x.state !== 'failed'), upNames = up.map((x) => x.m.name);
   const as = (x: { m: InstalledModel; state: RoleState }, among: readonly string[]): KindModel => ({ name: shortName(x.m.name, among), full: x.m.name, state: x.state });
   const seeing = chat.filter((x) => x.m.kind === 'vision' || x.m.labels.includes('vision'));
   // The list names a speed helper and its model, not whether the engine uses it: only one that is loaded itself is called ready.
-  const drafts = here.filter((m) => m.kind === 'drafter' && m.targetModel && upNames.includes(m.targetModel))
+  const named = here.filter((m) => m.kind === 'drafter' && m.targetModel && upNames.includes(m.targetModel))
     .map((m): KindModel => { const state = chatState(m); return { name: helperName(m.name, m.targetModel!), full: m.name, state: state === 'idle' ? 'unknown' : state }; });
+  // Many servers list their speed helpers without saying whose they are. That one works, the engine's own count says; which one, nobody does.
+  const drafts: KindModel[] = named.some((m) => m.state === 'ready') || !upNames.some((n) => helped.includes(n)) ? named : [{ name: '', full: '', state: 'ready' }];
   // A check that shares the decision service uses that one's model. One that works without a name has an empty one, and the page calls it built in.
   const modelOf = (s: ServiceAssignment): string => s.model ?? (s.shared ? services.find((x) => x.id === 'decision')?.model ?? '' : '');
   const service = (id: ServiceId): KindModel[] => services.filter((s) => s.id === id && (modelOf(s) || s.state !== 'off')).map((s) => ({ name: modelOf(s) && shortName(modelOf(s)), full: modelOf(s), state: SERVICE[s.state] ?? 'unknown' }));
@@ -85,7 +87,7 @@ export function modelKinds(installed: readonly InstalledModel[], services: reado
   };
   return [
     group('talks', [
-      of('brain', up.map((x) => as(x, upNames)), 'none'), of('draft', drafts, 'none'), of('others', chat.filter((x) => !up.includes(x)).map((x) => as(x, names)), 'none'),
+      of('brain', up.map((x) => as(x, upNames)), 'none'), of('draft', drafts, here.some((m) => m.kind === 'drafter') ? 'unknown' : 'none'), of('others', chat.filter((x) => !up.includes(x)).map((x) => as(x, names)), 'none'),
     ], [up.length ? 'brain' : 'others']),
     group('finds', [of('meaning', service('embedding'), has('embedding')), { id: 'exact', models: [], state: 'rules' }, of('best', service('reranker'), has('reranker'))], ['meaning', 'best']),
     group('sees', [

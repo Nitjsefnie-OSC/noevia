@@ -1351,6 +1351,7 @@ export const FR_FR_ENGINE: Record<EngineKey, string> = {
   "engine.home.find": "En trouver un",
   "engine.home.rules": "Règles fixes, sans modèle",
   "engine.home.nameless": "Intégré",
+  "engine.home.drafting": "Accélère le modèle chargé",
   "engine.home.cloudSays": "Seulement si vous le choisissez, jamais pour votre journal",
   "engine.home.cloudMain": "Vos connexions",
   "engine.home.card": "Carte graphique {n}",

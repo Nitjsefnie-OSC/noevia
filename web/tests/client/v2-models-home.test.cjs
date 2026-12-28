@@ -147,6 +147,21 @@ test('reading again fails: the page says from when it is, instead of looking new
   });
 });
 
+test('as the live server answers: speed helpers without saying whose, the engine\'s own count, and a question refused while busy', async () => {
+  const listed = INSTALLED.map((r) => (r.kind === 'drafter' ? { ...r, targetModel: null, status: 'unloaded' } : r));
+  const counted = (n) => ({ ...DEVICES, activity: [{ machineId: 'engine', model: BRAIN, state: 'idle', tokensPerSecond: null, slots: [{ id: 0, working: false, contextUsed: 0, contextSize: 262144, draftAccepted: n && 981, draftGenerated: n, draftReplies: 10 }] }] });
+  const draft = async (x) => { let said; await page(x, async (t) => { await t.home(); await t.click(t.row('talks')); said = t.say(t.role('draft')); }); return said; };
+  assert.match(await draft({ installed: listed, devices: counted(1640) }), /Speeds up the loaded model\s?Ready$/); // it works; which of them, nobody says
+  assert.match(await draft({ installed: listed, devices: counted(0) }), /can.t say yet$/, 'there are some: never "Find one"');
+  assert.match(await draft({ installed: listed.filter((r) => r.kind !== 'drafter'), devices: counted(0) }), /Find one$/);
+  let asked = 0; const answer = net({ helpers: HELPERS });
+  await withDom(server, { role: 'admin', hash: '#/settings/engine', handler: (rel) => (rel === '/api/model-manager/overview' && (asked += 1) === 1 ? json({ error: 'busy' }, 503) : answer(rel)) }, async (d) => {
+    (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache(); const { EngineSurface } = await d.ssr('/src/v2/surfaces/Engine.tsx');
+    await d.mount(d.React.createElement(EngineSurface, { embedded: { section: '', lead: null } })); await d.waitFor(() => d.q('.mh-hero')); assert.doesNotMatch(d.q('.mh-hero').textContent, /on the drive/);
+    await d.waitFor(() => /393 GB free on the drive/.test(d.q('.mh-hero').textContent), { timeout: 6000 }); await d.settle(3000); assert.equal(asked, 2, 'once more, not for ever');
+  });
+});
+
 test('everything else stays: an address with a part, a member, and a server that can\'t say it get the whole page', async () => {
   await page({}, async (t) => { await t.waitFor(() => t.q('[data-engine-unified]')); assert.ok(!t.q('[data-models-home]')); }, 'admin', 'all');
   await page({}, async (t) => { await t.waitFor(() => t.q('[data-engine-unified]')); assert.ok(!t.requests.some((r) => r.url === '/api/models/helpers')); }, 'member');

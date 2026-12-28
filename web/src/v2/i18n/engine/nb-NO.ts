@@ -1351,6 +1351,7 @@ export const NB_NO_ENGINE: Record<EngineKey, string> = {
   "engine.home.find": "Finn en",
   "engine.home.rules": "Faste regler, ingen modell",
   "engine.home.nameless": "Innebygd",
+  "engine.home.drafting": "Gjør den lastede modellen raskere",
   "engine.home.cloudSays": "Bare når du velger det, aldri for dagboken din",
   "engine.home.cloudMain": "Påloggingene dine",
   "engine.home.card": "Grafikkort {n}",
