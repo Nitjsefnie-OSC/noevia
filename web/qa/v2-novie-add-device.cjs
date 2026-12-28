@@ -70,6 +70,12 @@ async function withDoor(browser, name, run) {
     check(all.every((d) => !d.errors.length), `${name}: no page error`, all.flatMap((d) => d.errors).join(' | '));
   } catch (e) { check(false, `${name}: ${String(e.message).split('\n')[0]}`); for (const [i, d] of all.entries()) await d.page.screenshot({ path: path.join(OUT, `${name}-broken-${i}.png`) }).catch(() => {}); } finally { for (const d of all) await d.ctx.close().catch(() => {}); child.kill(); }
 }
+/** He types it, as fast as a quick hand does. A press counts only on a button that could be pressed for half a second (use-armed.ts); six digits take longer than that. */
+const typeNumber = async (page, number) => {
+  await page.locator('[data-novie-new-yes]:enabled').waitFor({ timeout: 8000 });
+  await page.locator('[data-novie-new-number]').fill('');
+  await page.locator('[data-novie-new-number]').pressSequentially(number, { delay: 110 });
+};
 /** The whole card can be seen without scrolling, "No" too. */
 const cardFits = (page) => page.evaluate(() => { const c = document.querySelector('.nt-new-key'); return c.scrollHeight - c.clientHeight; });
 /** Every pixel of "No" can be pressed: nothing cuts it off or lies over it. */
@@ -112,14 +118,14 @@ const whole = (name, newHow, knownHow) => async (browser) => withDoor(browser, n
   check((de ? /fragt Novie nie nach einer Zahl\..*„Nein, das bin ich nicht“/ : /never asks for a number\..*“No, that isn’t me”/).test(says) && says.includes(await known.page.locator('[data-novie-new-no]').innerText()), `${name}: and that unlocking never asks for a number`);
   const cut = await cardFits(known.page); check(cut <= 1, `${name}: the whole card is in view, "No" too`, String(cut));
   await looks(known, `${name}-known-card`);
-  await box.fill(wrongOf(number)); await known.page.waitForTimeout(700); await known.page.locator('[data-novie-new-yes]').click(); // a press counts only on a button that could be pressed for half a second
+  await typeNumber(known.page, wrongOf(number)); await known.page.locator('[data-novie-new-yes]').click();
   await known.page.waitForFunction(() => /2/.test(document.querySelector('[data-novie-new-device] [role="alert"]')?.textContent ?? ''), null, { timeout: 8000 });
   check((await door()).touches === 1, `${name}: a wrong number gets no touch`);
   { const [over, no] = [await cardFits(known.page), await wholeNo(known.page)]; check(over <= 1 && no, `${name}: after a wrong number "No" is wholly in view, without scrolling`, String(over)); }
   await looks(known, `${name}-known-wrong`);
   // By keyboard, and quick: the box has the focus again, the number with a space in it, Enter at once.
   check(await box.evaluate((e) => e === document.activeElement), `${name}: the box is ready for the next try`);
-  await known.page.keyboard.type(`${number.slice(0, 3)} ${number.slice(3)}`); await known.page.keyboard.press('Enter');
+  await known.page.keyboard.type(`${number.slice(0, 3)} ${number.slice(3)}`, { delay: 110 }); await known.page.keyboard.press('Enter');
   await known.page.locator('[data-novie-key-added]').waitFor({ timeout: 10000 });
   await looks(known, `${name}-known-added`);
 
@@ -160,7 +166,7 @@ const CASES = [
     const second = (await fresh.page.locator('[data-novie-number]').innerText()).replace(/\s/g, '');
     check(second.length === 6 && number.length === 6, 'no: it can ask again');
     await back(known.page); const box = known.page.locator('[data-novie-new-number]'); await box.waitFor({ timeout: 10000 });
-    for (let i = 0; i < 3; i += 1) { await box.fill(wrongOf(second)); await known.page.waitForTimeout(600); await known.page.locator('[data-novie-new-yes]').click(); await known.page.waitForTimeout(500); }
+    for (let i = 0; i < 3; i += 1) { await typeNumber(known.page, wrongOf(second)); await known.page.locator('[data-novie-new-yes]').click(); await known.page.waitForTimeout(300); }
     await known.page.locator('[data-novie-new-over]').waitFor({ timeout: 8000 });
     check(/15/.test(await known.page.locator('[data-novie-new-over]').innerText()), 'locked: three wrong numbers end it, with the time');
     await looks(known, 'locked-known');
@@ -214,7 +220,7 @@ CASES.push((browser) => withDoor(browser, 'languages', async ({ base, door, make
     check(!!bdi && key.includes(bdi) && only.includes(no) && !seen.has(only), `languages: ${locale} says both, and names the button that is there`, only.slice(0, 50));
     check(l.side <= 0 && !l.out.length && !l.low.length, `languages: ${locale}, nothing sideways or too small`, JSON.stringify(l));
     check(cut <= 1, `languages: ${locale}, the whole card is in view, "No" too`, String(cut));
-    await card.locator('[data-novie-new-number]').fill(wrongOf(number)); await known.page.waitForTimeout(700); await card.locator('[data-novie-new-yes]').click();
+    await typeNumber(known.page, wrongOf(number)); await card.locator('[data-novie-new-yes]').click();
     await known.page.waitForFunction(() => document.querySelector('[data-novie-new-device] [role="alert"]').textContent, null, { timeout: 5000 });
     const over = await cardFits(known.page);
     check(over <= 1 && await wholeNo(known.page), `languages: ${locale}, "No" is wholly in view beside what was wrong`, String(over));
