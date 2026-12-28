@@ -1235,6 +1235,33 @@ test('models-simpler (item 1): shows ONE server-suggested version + counted "18 
   });
 });
 
+test('models-simpler (review): a version the server did not judge is "not checked yet", and a model with a version that fits is never "too big" as a whole', async () => {
+  const o = (n, bytes, fitVerdict) => ({ path: `Many-Q${n}.gguf`, bytes, shards: 1, gb: bytes / 1e9, quant: `Q${n}`, fits: false, fitVerdict, reasons: [] });
+  const judged = Array.from({ length: 12 }, (_, i) => o(i + 1, (20 - i) * 1e9, 'instead'));
+  await withDom(server, {
+    role: 'admin', hash: '#/engine/get',
+    handler: makeFixture({
+      searchHandler: () => ({ budgetGb: 28.8, counts: { found: 2, shown: 2, hiddenUntrusted: 0, hiddenUnsuitable: 0 }, trusted: ['synth-org'], results: [
+        { id: 'synth-org/Many-GGUF', owner: 'synth-org', downloads: 9, trusted: true, options: judged, best: judged[0], smallestFitVerdict: 'instead', downloaded: [] },
+        { id: 'synth-org/Mixed-GGUF', owner: 'synth-org', downloads: 8, trusted: true, options: [o(1, 60e9, 'does_not_fit'), o(2, 1e9, 'beside')], best: o(1, 60e9, 'does_not_fit'), smallestFitVerdict: 'beside', downloaded: [] },
+      ] }),
+      repoHandler: (repo) => ({ repo, gated: '', groups: Array.from({ length: 14 }, (_, i) => group(`Q${i + 1}`, `Many-Q${i + 1}.gguf`, (20 - i) * 1e9)) }),
+    }),
+  }, async (d) => {
+    await mountSearch(d); await submitSearch(d, 'many');
+    await d.waitFor(() => d.q('[data-hub-result="synth-org/Mixed-GGUF"]'), { what: 'both rows' });
+    assert.deepEqual(d.qa('[data-hub-result="synth-org/Mixed-GGUF"] [data-fit-chip]').map(textOf), [], 'its smallest one fits');
+    await d.click(d.q('[data-hub-result="synth-org/Many-GGUF"] [data-result-button]'));
+    const more = await d.waitFor(() => d.qa('[data-hub-result="synth-org/Many-GGUF"] button').find((b) => /13 other sizes/.test(textOf(b))), { what: 'the fold' });
+    await d.click(more);
+    const chip = (q) => textOf(d.q(`[data-hub-result="synth-org/Many-GGUF"] [data-quant-row="${q}"] [data-fit-chip]`));
+    await d.waitFor(() => d.q('[data-hub-result="synth-org/Many-GGUF"] [data-quant-row="Q14"]'), { what: 'all versions' });
+    assert.equal(chip('Q12'), 'Fits only instead of the loaded model');
+    for (const q of ['Q13', 'Q14']) assert.equal(chip(q), 'Not checked yet', q);
+    assert.doesNotMatch(textOf(d.q('[data-hub-result="synth-org/Many-GGUF"]')), /Fits GPU/, 'no estimate of our own beside the server\'s word');
+  });
+});
+
 test('models-simpler (item 2): PR #4925 fitVerdict shows all 4 verdicts; older server & unknown verdict show nothing; old fits boolean ignored', async () => {
   const searchPayload = {
     budgetGb: 28.8,

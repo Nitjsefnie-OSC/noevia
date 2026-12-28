@@ -83,8 +83,10 @@ function parseOption(raw: unknown): HubOption | null {
 /** Server's fit verdict for a search result row: that of the suggested version. Of the smallest one only "too big" is true for the whole model; that the smallest
  *  fits says nothing about the version he sees, so then the row stays quiet and each version says it for itself. Never guesses, never uses `fits`. */
 export function resultFitVerdict(r: Pick<HubResult, 'suggested' | 'smallestFitVerdict'>): SearchFitVerdict | null {
-  if (r.suggested && r.suggested.fitVerdict.state !== 'absent') return r.suggested.fitVerdict.state === 'known' ? r.suggested.fitVerdict.verdict : null;
-  const least = r.smallestFitVerdict;
+  const least = r.smallestFitVerdict, own = r.suggested?.fitVerdict;
+  // The row names the model, not a version: "too big" only when that holds for its smallest one too.
+  if (own?.state === 'known' && own.verdict === 'does_not_fit' && least.state === 'known' && least.verdict !== 'does_not_fit') return null;
+  if (own && own.state !== 'absent') return own.state === 'known' ? own.verdict : null;
   return least.state === 'known' && (least.verdict === 'does_not_fit' || least.verdict === 'unknown') ? least.verdict : null;
 }
 

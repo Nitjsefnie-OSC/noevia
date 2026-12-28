@@ -410,11 +410,11 @@ export function ModelSearch({ machine, fitOnly, progress, onQueued }: { machine:
   const want = look.state === 'ready' ? look.want : undefined;
   // Never take a fit verdict from the search response's fixed 6 GB `fits` boolean: use PR #4925's `fitVerdict` when present, else real hardware/plan for fitOnly.
   const results = look.state === 'ready' ? look.results.filter((r) => {
-    if (!!want || r.have.length > 0) return true;
+    if (!!want || r.have.length > 0 || r.smallestFitVerdict.state === 'invalid') return true;
     // As long as its smallest version fits, the model has one that does, whatever the suggested one needs.
     const v = r.smallestFitVerdict.state === 'known' ? r.smallestFitVerdict.verdict : resultFitVerdict(r);
     if (v !== null) return !fitOnly || v !== 'does_not_fit';
-    if (r.suggested?.fitVerdict.state === 'invalid' || r.smallestFitVerdict.state === 'invalid') return true;
+    if (r.suggested?.fitVerdict.state === 'invalid') return true;
     return shownWhenFitOnly(placeFit(r.smallest, hw, mode), fitOnly);
   }) : [];
   const hiddenByFit = look.state === 'ready' ? Math.max(0, look.results.length - results.length) : 0;
@@ -594,11 +594,13 @@ function QuantRows({ repo, owner, trusted, suggested, searchOptions, preview, ha
   const pasted = want && (want.file || want.quant) ? want : null;
   const allOptions = suggested ? [...searchOptions, suggested] : searchOptions;
   // Never take a fit verdict from search/repo's fixed 6 GB service verdict: use PR #4925's `fitVerdict` when present, else /api/models/plan or /api/models/hardware.
+  // A server that judges some versions and not this one hasn't looked at it: "not checked yet", never our own estimate beside its word (that one knows nothing of the loaded model).
+  const unsaid: ParsedVerdict = allOptions.some((o) => o.fitVerdict.state !== 'absent') ? { state: 'known', verdict: 'unknown' } : { state: 'absent' };
   const fitOf = (c: RepoChoice) => placeFit(c.bytes, hw, mode);
   // The pasted file or quant is always listed, whatever the fit switch says: the owner asked for it by name.
   const rows = preview.choices.map((c) => {
     const matchedOpt = findMatchingOption(c, allOptions);
-    const verdict: ParsedVerdict = matchedOpt ? matchedOpt.fitVerdict : { state: 'absent' };
+    const verdict: ParsedVerdict = matchedOpt ? matchedOpt.fitVerdict : unsaid;
     return { c, fit: fitOf(c), verdict, have: haveSet.has(baseName(c.path)), wanted: !!pasted && isWantedChoice(c, pasted) };
   }).filter((x) => {
     if (x.have || x.wanted) return true;
