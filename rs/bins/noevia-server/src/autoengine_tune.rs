@@ -192,12 +192,29 @@ impl Drop for Reservation<'_> {
     }
 }
 
+/// Strictly code/enum-only classification of why [`Tuner::queue_diagnosed`] failed.
+/// Never carries free-form text, model names, hostnames, or IPs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QueueErrorKind {
+    RouterUnavailable,
+    GuardsFailed,
+}
+
+/// Outcome error of [`Tuner::queue_diagnosed`]: fixed user-facing message plus code/enum metadata.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct QueueError {
+    pub kind: QueueErrorKind,
+    pub upstream_status: Option<u16>,
+    pub message: &'static str,
+}
+
 pub struct Tuner {
     maint: Arc<Maint>,
     research: Arc<crate::research_routes::Research>,
     settings: Settings,
     state_file: PathBuf,
     st: Mutex<State>,
+    last_queue_diag: Mutex<Option<crate::autotune_queue_routes::QueueDiag>>,
     cancel: Arc<AtomicBool>,
     secret: [u8; 32],
 }
@@ -322,6 +339,7 @@ pub fn build(
         settings,
         state_file,
         st: Mutex::new(st),
+        last_queue_diag: Mutex::new(None),
         cancel: Arc::new(AtomicBool::new(false)),
         secret,
     }))
@@ -330,6 +348,23 @@ pub fn build(
 impl Tuner {
     fn st(&self) -> std::sync::MutexGuard<'_, State> {
         self.st
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Stores the most recent `GET /api/models/autotune/queue` diagnostic record (codes & timings).
+    pub(crate) fn record_queue_diag(&self, diag: crate::autotune_queue_routes::QueueDiag) {
+        let mut guard = self
+            .last_queue_diag
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *guard = Some(diag);
+    }
+
+    /// Returns the most recent `GET /api/models/autotune/queue` diagnostic record, if any.
+    pub fn last_queue_diag(&self) -> Option<crate::autotune_queue_routes::QueueDiag> {
+        *self
+            .last_queue_diag
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
@@ -459,21 +494,33 @@ impl Tuner {
 
     /// The router's chat models `(id, model file path)`, and the system routing models it lists.
     async fn listed_models(&self) -> Result<(Vec<(String, String)>, Vec<String>), &'static str> {
-        let router = self
-            .maint
-            .router
-            .as_ref()
-            .ok_or("The model server is not responding.")?;
-        let reply = router
-            .models(None)
-            .await
-            .map_err(|_| "The model server is not responding.")?;
+        self.listed_models_diagnosed().await.map_err(|e| e.message)
+    }
+
+    /// Like [`Tuner::listed_models`], preserving code-only router failure classification.
+    async fn listed_models_diagnosed(
+        &self,
+    ) -> Result<(Vec<(String, String)>, Vec<String>), QueueError> {
+        let router = self.maint.router.as_ref().ok_or(QueueError {
+            kind: QueueErrorKind::RouterUnavailable,
+            upstream_status: None,
+            message: "The model server is not responding.",
+        })?;
+        let reply = router.models(None).await.map_err(|_| QueueError {
+            kind: QueueErrorKind::RouterUnavailable,
+            upstream_status: None,
+            message: "The model server is not responding.",
+        })?;
         let rows = reply
             .body
             .as_ref()
             .and_then(|b| b.get("data"))
             .and_then(serde_json::Value::as_array)
-            .ok_or("The model server is not responding.")?;
+            .ok_or(QueueError {
+                kind: QueueErrorKind::RouterUnavailable,
+                upstream_status: Some(reply.status),
+                message: "The model server is not responding.",
+            })?;
         let roles = crate::model_kind::roles_beside(self.maint.sizing.presets_path());
         // A row without `--model` in its arguments: the file its models.ini section loads (as
         // Node's tuner read it).
@@ -855,7 +902,16 @@ impl Tuner {
         &self,
         records: &[serde_json::Value],
     ) -> Result<Vec<serde_json::Value>, &'static str> {
-        let models = self.chat_models().await?;
+        self.queue_diagnosed(records).await.map_err(|e| e.message)
+    }
+
+    /// Like [`Tuner::queue`], returning structured code/enum metadata on error without leaking
+    /// error text into diagnostics.
+    pub async fn queue_diagnosed(
+        &self,
+        records: &[serde_json::Value],
+    ) -> Result<Vec<serde_json::Value>, QueueError> {
+        let models = self.listed_models_diagnosed().await?.0;
         let batch_input: Vec<(String, Option<String>)> = models
             .iter()
             .map(|(id, p)| (id.clone(), Some(p.clone())))
@@ -867,7 +923,11 @@ impl Tuner {
             batch_input,
         )
         .await
-        .map_err(crate::autotune_guards::GuardError::message)?;
+        .map_err(|err| QueueError {
+            kind: QueueErrorKind::GuardsFailed,
+            upstream_status: None,
+            message: err.message(),
+        })?;
         let protected: std::collections::HashSet<String> = classified
             .into_iter()
             .filter_map(|(id, p)| p.map(|_| id))

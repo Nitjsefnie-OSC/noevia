@@ -1446,6 +1446,460 @@ pub async fn tcp_connect_host_port_checked(
     tokio::net::TcpStream::connect(first).await
 }
 
+/// Separate phase timings (milliseconds) for a single outbound HTTP GET exchange.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PhaseTimings {
+    /// Name lookup duration in milliseconds (`0` for IP literals or before lookup starts).
+    pub dns_ms: u64,
+    /// TCP connect duration in milliseconds (`0` when connect was not reached).
+    pub connect_ms: u64,
+    /// HTTP handshake, request send, and response read duration in milliseconds.
+    pub request_ms: u64,
+}
+
+/// Strictly code/enum-only transport failure classification for [`timed_get_capped`].
+/// Never carries URLs, hostnames, IPs, credentials, or response body text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TimedGetErrorKind {
+    /// Invalid or unsupported URL or request headers.
+    InvalidRequest,
+    /// Blocked by Diary-taint egress policy before DNS or TCP connect.
+    EgressRefused,
+    /// DNS lookup failed or returned no addresses.
+    DnsFailed,
+    /// TCP connect failed (e.g., connection refused, unreachable).
+    ConnectFailed,
+    /// Overall deadline expired during DNS, TCP connect, or HTTP read.
+    Timeout,
+    /// HTTP/body transport error or response exceeded `max_bytes`.
+    Io,
+}
+
+/// Outcome of [`timed_get_capped`], carrying separate DNS/connect/request timings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TimedGetResult {
+    Response {
+        status: u16,
+        body: Vec<u8>,
+        timings: PhaseTimings,
+    },
+    Error {
+        kind: TimedGetErrorKind,
+        timings: PhaseTimings,
+    },
+}
+
+fn duration_to_ms(d: Duration) -> u64 {
+    u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
+}
+
+fn remaining_until(deadline_at: tokio::time::Instant) -> Option<Duration> {
+    deadline_at
+        .checked_duration_since(tokio::time::Instant::now())
+        .filter(|d| !d.is_zero())
+}
+
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// Destination-checked, no-redirect, no-proxy HTTP(S) GET with separate DNS lookup, TCP connect,
+/// and HTTP request/read timing.
+///
+/// Enforces the exact same pre-DNS and post-DNS Diary-taint egress checks as [`Client`] and
+/// [`lookup_host`], never follows redirects, never uses proxies, and caps the response body at
+/// `max_bytes`. For `http://`, reuses the single measured TCP connection for the HTTP/1.1 request
+/// (zero extra round-trips on healthy requests).
+pub async fn timed_get_capped(
+    url: &str,
+    headers: &[(HeaderName, HeaderValue)],
+    deadline: Duration,
+    max_bytes: usize,
+) -> TimedGetResult {
+    let deadline_at = tokio::time::Instant::now() + deadline;
+    let mut timings = PhaseTimings::default();
+
+    let Ok(parsed) = reqwest::Url::parse(url) else {
+        return TimedGetResult::Error {
+            kind: TimedGetErrorKind::InvalidRequest,
+            timings,
+        };
+    };
+    let scheme = parsed.scheme();
+    if scheme != "http" && scheme != "https" {
+        return TimedGetResult::Error {
+            kind: TimedGetErrorKind::InvalidRequest,
+            timings,
+        };
+    }
+    let Some(port) = parsed.port_or_known_default() else {
+        return TimedGetResult::Error {
+            kind: TimedGetErrorKind::InvalidRequest,
+            timings,
+        };
+    };
+    let Some(host) = parsed.host() else {
+        return TimedGetResult::Error {
+            kind: TimedGetErrorKind::InvalidRequest,
+            timings,
+        };
+    };
+
+    // Pre-DNS egress check: zero outbound packets if Diary-tainted external destination.
+    if check_outbound_url_async(url, &[]).await.is_err() {
+        return TimedGetResult::Error {
+            kind: TimedGetErrorKind::EgressRefused,
+            timings,
+        };
+    }
+
+    // Phase 1: DNS lookup (0 ms for IP literals; timed egress::lookup_host for hostnames).
+    let (domain_for_pin, addrs): (Option<String>, Vec<SocketAddr>) = match host {
+        url::Host::Ipv4(v4) => {
+            let addr = SocketAddr::new(IpAddr::V4(v4), port);
+            if check_resolved_addrs_async(&[addr]).await.is_err() {
+                return TimedGetResult::Error {
+                    kind: TimedGetErrorKind::EgressRefused,
+                    timings,
+                };
+            }
+            (None, vec![addr])
+        }
+        url::Host::Ipv6(v6) => {
+            let addr = SocketAddr::new(IpAddr::V6(v6), port);
+            if check_resolved_addrs_async(&[addr]).await.is_err() {
+                return TimedGetResult::Error {
+                    kind: TimedGetErrorKind::EgressRefused,
+                    timings,
+                };
+            }
+            (None, vec![addr])
+        }
+        url::Host::Domain(domain) => {
+            let Some(rem) = remaining_until(deadline_at) else {
+                return TimedGetResult::Error {
+                    kind: TimedGetErrorKind::Timeout,
+                    timings,
+                };
+            };
+            let dns_start = std::time::Instant::now();
+            let resolved = tokio::time::timeout(rem, lookup_host(domain, port)).await;
+            timings.dns_ms = duration_to_ms(dns_start.elapsed());
+            match resolved {
+                Err(_) => {
+                    return TimedGetResult::Error {
+                        kind: TimedGetErrorKind::Timeout,
+                        timings,
+                    };
+                }
+                Ok(Err(e)) if is_diary_tainted_error(&e) => {
+                    return TimedGetResult::Error {
+                        kind: TimedGetErrorKind::EgressRefused,
+                        timings,
+                    };
+                }
+                Ok(Err(_)) => {
+                    return TimedGetResult::Error {
+                        kind: TimedGetErrorKind::DnsFailed,
+                        timings,
+                    };
+                }
+                Ok(Ok(addrs)) if addrs.is_empty() => {
+                    return TimedGetResult::Error {
+                        kind: TimedGetErrorKind::DnsFailed,
+                        timings,
+                    };
+                }
+                Ok(Ok(addrs)) => (Some(domain.to_owned()), addrs),
+            }
+        }
+    };
+
+    if scheme == "https" {
+        return timed_https_get_pinned(
+            url,
+            domain_for_pin.as_deref(),
+            &addrs,
+            headers,
+            deadline_at,
+            max_bytes,
+            timings,
+        )
+        .await;
+    }
+
+    // Phase 2 (http://): TCP connect over validated resolved addresses.
+    let connect_start = std::time::Instant::now();
+    let mut connected = None;
+    let mut timed_out = false;
+    for addr in &addrs {
+        let Some(rem) = remaining_until(deadline_at) else {
+            timed_out = true;
+            break;
+        };
+        match tokio::time::timeout(rem, tokio::net::TcpStream::connect(*addr)).await {
+            Ok(Ok(stream)) => {
+                let _ = stream.set_nodelay(true);
+                connected = Some(stream);
+                break;
+            }
+            Ok(Err(_)) => continue,
+            Err(_) => {
+                timed_out = true;
+                break;
+            }
+        }
+    }
+    timings.connect_ms = duration_to_ms(connect_start.elapsed());
+    let Some(stream) = connected else {
+        return TimedGetResult::Error {
+            kind: if timed_out {
+                TimedGetErrorKind::Timeout
+            } else {
+                TimedGetErrorKind::ConnectFailed
+            },
+            timings,
+        };
+    };
+
+    // Phase 3 (http://): HTTP/1.1 handshake, request send, and capped response read.
+    let req_start = std::time::Instant::now();
+    let Some(rem) = remaining_until(deadline_at) else {
+        timings.request_ms = duration_to_ms(req_start.elapsed());
+        return TimedGetResult::Error {
+            kind: TimedGetErrorKind::Timeout,
+            timings,
+        };
+    };
+    let (mut sender, conn) = match tokio::time::timeout(
+        rem,
+        hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(stream)),
+    )
+    .await
+    {
+        Err(_) => {
+            timings.request_ms = duration_to_ms(req_start.elapsed());
+            return TimedGetResult::Error {
+                kind: TimedGetErrorKind::Timeout,
+                timings,
+            };
+        }
+        Ok(Err(_)) => {
+            timings.request_ms = duration_to_ms(req_start.elapsed());
+            return TimedGetResult::Error {
+                kind: TimedGetErrorKind::Io,
+                timings,
+            };
+        }
+        Ok(Ok(pair)) => pair,
+    };
+    let _conn_guard = AbortOnDrop(spawn_in_context(async move {
+        let _ = conn.await;
+    }));
+
+    let target = match parsed.query() {
+        Some(q) => format!("{}?{q}", parsed.path()),
+        None => parsed.path().to_owned(),
+    };
+    let host_header = match (parsed.host_str(), parsed.port()) {
+        (Some(h), Some(p)) => format!("{h}:{p}"),
+        (Some(h), None) => h.to_owned(),
+        (None, _) => {
+            timings.request_ms = duration_to_ms(req_start.elapsed());
+            return TimedGetResult::Error {
+                kind: TimedGetErrorKind::InvalidRequest,
+                timings,
+            };
+        }
+    };
+    let mut builder = hyper::Request::builder()
+        .method(hyper::Method::GET)
+        .uri(target)
+        .header(hyper::header::HOST, host_header)
+        .header(hyper::header::CONNECTION, "close");
+    for (k, v) in headers {
+        builder = builder.header(k, v);
+    }
+    let Ok(req) = builder.body(http_body_util::Empty::<bytes::Bytes>::new()) else {
+        timings.request_ms = duration_to_ms(req_start.elapsed());
+        return TimedGetResult::Error {
+            kind: TimedGetErrorKind::InvalidRequest,
+            timings,
+        };
+    };
+
+    let Some(rem) = remaining_until(deadline_at) else {
+        timings.request_ms = duration_to_ms(req_start.elapsed());
+        return TimedGetResult::Error {
+            kind: TimedGetErrorKind::Timeout,
+            timings,
+        };
+    };
+    let resp = match tokio::time::timeout(rem, sender.send_request(req)).await {
+        Err(_) => {
+            timings.request_ms = duration_to_ms(req_start.elapsed());
+            return TimedGetResult::Error {
+                kind: TimedGetErrorKind::Timeout,
+                timings,
+            };
+        }
+        Ok(Err(_)) => {
+            timings.request_ms = duration_to_ms(req_start.elapsed());
+            return TimedGetResult::Error {
+                kind: TimedGetErrorKind::Io,
+                timings,
+            };
+        }
+        Ok(Ok(r)) => r,
+    };
+    let status = resp.status().as_u16();
+    let mut body = resp.into_body();
+    let mut bytes = Vec::new();
+    loop {
+        let Some(rem) = remaining_until(deadline_at) else {
+            timings.request_ms = duration_to_ms(req_start.elapsed());
+            return TimedGetResult::Error {
+                kind: TimedGetErrorKind::Timeout,
+                timings,
+            };
+        };
+        match tokio::time::timeout(rem, http_body_util::BodyExt::frame(&mut body)).await {
+            Err(_) => {
+                timings.request_ms = duration_to_ms(req_start.elapsed());
+                return TimedGetResult::Error {
+                    kind: TimedGetErrorKind::Timeout,
+                    timings,
+                };
+            }
+            Ok(None) => break,
+            Ok(Some(Err(_))) => {
+                timings.request_ms = duration_to_ms(req_start.elapsed());
+                return TimedGetResult::Error {
+                    kind: TimedGetErrorKind::Io,
+                    timings,
+                };
+            }
+            Ok(Some(Ok(frame))) => {
+                if let Some(chunk) = frame.data_ref() {
+                    if bytes.len().saturating_add(chunk.len()) > max_bytes {
+                        timings.request_ms = duration_to_ms(req_start.elapsed());
+                        return TimedGetResult::Error {
+                            kind: TimedGetErrorKind::Io,
+                            timings,
+                        };
+                    }
+                    bytes.extend_from_slice(chunk);
+                }
+            }
+        }
+    }
+    timings.request_ms = duration_to_ms(req_start.elapsed());
+    TimedGetResult::Response {
+        status,
+        body: bytes,
+        timings,
+    }
+}
+
+async fn timed_https_get_pinned(
+    url: &str,
+    domain_for_pin: Option<&str>,
+    addrs: &[SocketAddr],
+    headers: &[(HeaderName, HeaderValue)],
+    deadline_at: tokio::time::Instant,
+    max_bytes: usize,
+    mut timings: PhaseTimings,
+) -> TimedGetResult {
+    let Some(rem) = remaining_until(deadline_at) else {
+        return TimedGetResult::Error {
+            kind: TimedGetErrorKind::Timeout,
+            timings,
+        };
+    };
+    let mut builder = Client::builder().no_redirects().no_proxy().timeout(rem);
+    if let Some(domain) = domain_for_pin {
+        builder = builder.resolve_to_addrs(domain, addrs);
+    }
+    let Ok(client) = builder.build() else {
+        return TimedGetResult::Error {
+            kind: TimedGetErrorKind::InvalidRequest,
+            timings,
+        };
+    };
+    let mut req = client.request(Method::GET, url);
+    for (k, v) in headers {
+        req = req.header(k.clone(), v.clone());
+    }
+    let req_start = std::time::Instant::now();
+    let mut resp = match req.send().await {
+        Ok(r) => r,
+        Err(e) => {
+            let elapsed = duration_to_ms(req_start.elapsed());
+            let kind = if is_diary_tainted_error(&e) {
+                TimedGetErrorKind::EgressRefused
+            } else if e.is_timeout() {
+                timings.request_ms = elapsed;
+                TimedGetErrorKind::Timeout
+            } else if e.is_connect() {
+                timings.connect_ms = elapsed;
+                TimedGetErrorKind::ConnectFailed
+            } else {
+                timings.request_ms = elapsed;
+                TimedGetErrorKind::Io
+            };
+            return TimedGetResult::Error { kind, timings };
+        }
+    };
+    let status = resp.status().as_u16();
+    let mut bytes = Vec::new();
+    loop {
+        let Some(rem) = remaining_until(deadline_at) else {
+            timings.request_ms = duration_to_ms(req_start.elapsed());
+            return TimedGetResult::Error {
+                kind: TimedGetErrorKind::Timeout,
+                timings,
+            };
+        };
+        match tokio::time::timeout(rem, resp.chunk()).await {
+            Err(_) => {
+                timings.request_ms = duration_to_ms(req_start.elapsed());
+                return TimedGetResult::Error {
+                    kind: TimedGetErrorKind::Timeout,
+                    timings,
+                };
+            }
+            Ok(Ok(None)) => break,
+            Ok(Ok(Some(chunk))) => {
+                if bytes.len().saturating_add(chunk.len()) > max_bytes {
+                    timings.request_ms = duration_to_ms(req_start.elapsed());
+                    return TimedGetResult::Error {
+                        kind: TimedGetErrorKind::Io,
+                        timings,
+                    };
+                }
+                bytes.extend_from_slice(&chunk);
+            }
+            Ok(Err(_)) => {
+                timings.request_ms = duration_to_ms(req_start.elapsed());
+                return TimedGetResult::Error {
+                    kind: TimedGetErrorKind::Io,
+                    timings,
+                };
+            }
+        }
+    }
+    timings.request_ms = duration_to_ms(req_start.elapsed());
+    TimedGetResult::Response {
+        status,
+        body: bytes,
+        timings,
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
