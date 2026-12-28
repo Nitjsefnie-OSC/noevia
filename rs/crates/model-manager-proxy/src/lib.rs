@@ -1314,7 +1314,12 @@ fn route(
         } else {
             JValue::from("Model management request failed.")
         };
-        JValue::obj([("error", message)])
+        match detail.get("code") {
+            JValue::Str(code) if !code.is_empty() => {
+                JValue::obj([("error", message), ("code", JValue::Str(code.clone()))])
+            }
+            _ => JValue::obj([("error", message)]),
+        }
     };
     Ok(answer(result.status, body, true))
 }
