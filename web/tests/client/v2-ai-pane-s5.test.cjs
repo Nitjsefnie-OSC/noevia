@@ -50,7 +50,7 @@ function fixture({ guarded = true, skipped = [], role = 'admin', catalog = true,
     if (p === '/api/models/hardware') return devices && !member ? { supported: true, devices: [{ index: 0, vramTotalMib: 16 * 1024 }, { index: 1, vramTotalMib: 16 * 1024 }], ram: { usableForModelsMib: 40 * 1024 } } : undefined;
     if (p === '/api/engine/devices') return devices ? DEVICES : undefined;
     if (p.startsWith('/api/model-manager/') && member) return json({ error: 'Administrator access is required.' }, 403);
-    if (p === '/api/model-manager/search') return { results: Object.entries(REPOS).map(([id, groups]) => ({ id, downloads: 9, options: groups.filter((g) => g.bytes > 0).map((g) => ({ path: g.files[0].path, bytes: g.bytes, quant: g.quant, fits: true })), downloaded: [] })) };
+    if (p === '/api/model-manager/search') return { trusted: ['synthetic'], results: Object.entries(REPOS).map(([id, groups]) => ({ id, owner: 'synthetic', trusted: true, downloads: 9, options: groups.filter((g) => g.bytes > 0).map((g) => ({ path: g.files[0].path, bytes: g.bytes, quant: g.quant, fits: true })), downloaded: [] })) };
     if (p === '/api/model-manager/search/repo') { const repo = new URL(`http://x${rel}`).searchParams.get('repo'); return { repo, groups: REPOS[repo] ?? [], gated: '' }; }
     if (p === '/api/model-manager/overview') return { modelsDir: { path: '/models', disk: { free: 412e9 } } };
     if (p === '/api/model-manager/downloads' && method === 'GET') return { jobs };

@@ -1,4 +1,5 @@
-import { apiFetch } from '../../shared/api';
+import { apiFetch, fetchInstalledModels } from '../../shared/api';
+import { invalidateModelReads } from '../../shared/model-reads';
 import {
   mayTune, sameModelSet,
   parseAutotune, parseAutotuneSnapshots, parseTuneJob, parseUntuned,
@@ -46,8 +47,13 @@ async function callEngineRoute(path: string, init?: RequestInit): Promise<Record
 }
 
 /** `bytes` is the job's total size and `done` what is on disk so far, both as the model service counts them (null: it did not say). */
-export interface DownloadJob { id: string; repo: string; filename: string; status: string; error: string | null; pct: number; speedH: string; etaH: string; bytes: number | null; done: number | null }
+export interface DownloadJob {
+  id: string; repo: string; filename: string; status: string; error: string | null;
+  pct: number; speedH: string; etaH: string; bytes: number | null; done: number | null;
+  startedAt?: number | null; completedAt?: number | null;
+}
 const byteCount = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : null);
+const tsCount = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : null);
 
 export async function fetchDownloadJobs(): Promise<DownloadJob[]> {
   const v = await readJson('/api/model-manager/downloads');
@@ -57,6 +63,7 @@ export async function fetchDownloadJobs(): Promise<DownloadJob[]> {
     error: typeof j.error === 'string' ? j.error : null, pct: typeof j.pct === 'number' ? j.pct : 0,
     speedH: typeof j.speedH === 'string' ? j.speedH : '', etaH: typeof j.etaH === 'string' ? j.etaH : '',
     bytes: byteCount(j.bytes) || null, done: byteCount(j.downloaded),
+    startedAt: tsCount(j.startedAt), completedAt: tsCount(j.completedAt),
   })).filter((j) => j.id);
 }
 
@@ -260,18 +267,39 @@ export async function fetchUnregistered(): Promise<string[]> {
   return Array.isArray(v.unregistered) ? v.unregistered.filter((n): n is string => typeof n === 'string') : [];
 }
 
-export type SetUpResult = 'ready' | 'afterUnload' | 'savedNoReload' | 'exists' | 'removed' | 'failed';
-/** Give a finished download safe starting settings once, then have the engine re-read its model list without unloading anything. */
-export async function setUpDownloaded(filename: string): Promise<SetUpResult> {
-  try { await mm(`sections/${encodeURIComponent(sectionFor(filename))}/safe-defaults`, { body: {} }); }
-  catch (e) {
-    const err = e as { status?: number; code?: string };
-    if (err?.status === 409) return err?.code === 'operator_removed' ? 'removed' : 'exists';
-    return 'failed';
-  }
-  try {
-    const r = await apiFetch('/api/models/presets/reload', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ unload: false }) });
-    if (r.status === 409) return 'afterUnload';
-    return r.ok ? 'ready' : 'savedNoReload';
-  } catch { return 'savedNoReload'; }
+export type SetUpResult = 'ready' | 'afterUnload' | 'savedNoReload' | 'existsReady' | 'exists' | 'removed' | 'busy' | 'failed';
+const setupInFlight = new Map<string, Promise<SetUpResult>>();
+
+/** Give a finished download safe starting settings once, then have the engine re-read its model list without unloading anything.
+ *  On 409 "already exists", checks GET /api/models/installed before claiming ready: plain `'exists'` never means "ready to use". */
+export function setUpDownloaded(filename: string): Promise<SetUpResult> {
+  const section = sectionFor(filename);
+  const existing = setupInFlight.get(section);
+  if (existing) return existing;
+  const run = (async (): Promise<SetUpResult> => {
+    try { await mm(`sections/${encodeURIComponent(section)}/safe-defaults`, { body: {} }); }
+    catch (e) {
+      const err = e as { status?: number; code?: string };
+      if (err?.status === 409) {
+        if (err?.code === 'operator_removed') return 'removed';
+        if (err?.code === 'modelsBusy') return 'busy';
+        // 409 already exists in models.ini: only say ready if the model is actually present in /api/models/installed.
+        try {
+          invalidateModelReads();
+          const installed = await fetchInstalledModels();
+          return installed.some((m) => m.name === section && !m.missingFile) ? 'existsReady' : 'exists';
+        } catch {
+          return 'exists';
+        }
+      }
+      return 'failed';
+    }
+    try {
+      const r = await apiFetch('/api/models/presets/reload', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ unload: false }) });
+      if (r.status === 409) return 'afterUnload';
+      return r.ok ? 'ready' : 'savedNoReload';
+    } catch { return 'savedNoReload'; }
+  })();
+  setupInFlight.set(section, run);
+  return run.finally(() => { if (setupInFlight.get(section) === run) setupInFlight.delete(section); });
 }

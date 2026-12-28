@@ -418,7 +418,7 @@ test('Cancel download is disabled while a cancel is in flight; job errors go thr
   const src = read('surfaces', 'Engine.tsx');
   const tuneSrc = read('surfaces', 'EngineAutoTune.tsx');
   assert.match(src, /disabled=\{cancelling !== null\}/);
-  assert.match(src, /plainError\(new Error\(j\.error\)/);
+  assert.match(src, /plainError\(new Error\(j\.error\)|t\(downloadErrorKey\(j\.error\)\)/);
   assert.match(tuneSrc, /t\('engine\.tune\.problem'\)/);
   assert.match(read('surfaces', 'Diary.tsx'), /setDays\(null\);\s*setMonthError\(''\);/, 'a month change clears only the month error, not the month-list error');
 });

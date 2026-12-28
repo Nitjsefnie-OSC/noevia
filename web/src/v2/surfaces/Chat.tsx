@@ -61,6 +61,7 @@ import { ASSISTANT_CHAT_PREFIX } from '../../shared/specialists-api';
 import { ShellContext, useShell } from '../shell/shell-context';
 import { useSession } from '../data/session';
 import { fetchHealth, fetchInstalledModels } from '../../shared/api';
+import { useModelsChanged } from '../../shared/models-changed';
 import { useWorkspace } from '../data/workspace';
 import { uid, useChat } from '../data/use-chat';
 import { useFreshChatId } from '../data/use-fresh-chat';
@@ -888,13 +889,15 @@ function ChatScreen() {
   // C31: a server with no model installed says why a first reply cannot start, once and plainly (a failed read says nothing).
   const [noModel, setNoModel] = useState(false);
   const [awake, setAwake] = useState<boolean | null>(null);
+  const [modelsRev, setModelsRev] = useState(0);
+  useModelsChanged(useCallback(() => setModelsRev((n) => n + 1), []));
   const hello = greeting(t, user.displayName || user.username, chats.some((c) => c.id !== chatId) || (loaded ? false : null), awake);
   useEffect(() => {
     if (!empty) return;
     let live = true;
     fetchInstalledModels().then((rows) => { if (!live) return; setNoModel(Array.isArray(rows) && rows.length === 0); setAwake(rows.some((m) => isResident(m) && m.chatCapable !== false && !isSystemModel(m.name))); }).catch(() => { if (live) { setNoModel(false); setAwake(false); } });
     return () => { live = false; };
-  }, [empty]);
+  }, [empty, modelsRev]);
   // A8: in-chat unreachable-model banner backed by GET /api/health (which probes only the env-default local provider).
   // Shown only when this chat's selected model is served by the default local provider, not a cloud or other registered provider.
   const projectUsesDefaultProvider = useProjectUsesDefaultProvider(attachProject);

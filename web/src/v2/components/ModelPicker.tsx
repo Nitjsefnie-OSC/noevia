@@ -1,4 +1,4 @@
-import { Fragment, useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactElement } from 'react';
+import { Fragment, useCallback, useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactElement } from 'react';
 import {AlertCircle, ArrowRight, Bot, Check, ChevronDown, ChevronsUpDown, Cloud, Cpu, Eye, Globe, KeyRound, Layers, Plug, Plus, Search, Server, Sparkles, Star, Terminal, X, type LucideIcon } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { useKeyboardOpen } from '../lib/use-keyboard-open';
@@ -6,6 +6,7 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from './ui/t
 import { ModelMenu } from './ModelMenu';
 import { StepSlider } from './StepSlider';
 import { apiFetch, fetchAutoRoles, fetchInstalledModels, fetchProviders, fetchReasoningSettings, saveProjectConfig } from '../../shared/api';
+import { useModelsChanged } from '../../shared/models-changed';
 import { fetchMachines } from '../../shared/machines-api';
 import { fetchProviderStatus, isEndpointMissingError, type ProviderStatusEntry } from '../../shared/providers-api';
 import { fetchCliProviders, type CliProvider } from '../../shared/cli-providers-api';
@@ -103,13 +104,15 @@ export interface ChatModelProp { choice: ChatModelChoice | null; onChoose: (choi
 
 export function useChatModels(): { models: InstalledModel[] | null; failed: boolean } {
   const [state, setState] = useState<{ models: InstalledModel[] | null; failed: boolean }>({ models: null, failed: false });
+  const [rev, setRev] = useState(0);
+  useModelsChanged(useCallback(() => setRev((n) => n + 1), []));
   useEffect(() => {
     let live = true;
     fetchInstalledModels()
       .then((rows) => { if (live) setState({ models: rows.filter((m) => !m.system && m.chatCapable !== false && isChatModelRow(m) && !m.failed && !m.missingFile), failed: false }); })
-      .catch(() => { if (live) setState({ models: [], failed: true }); });
+      .catch(() => { if (live) setState((prev) => (prev.models ? prev : { models: [], failed: true })); });
     return () => { live = false; };
-  }, []);
+  }, [rev]);
   return state;
 }
 
@@ -119,6 +122,8 @@ function useInstalledCatalog(): { models: InstalledModel[] | null; allInstalled:
     allInstalled: null,
     failed: false,
   });
+  const [rev, setRev] = useState(0);
+  useModelsChanged(useCallback(() => setRev((n) => n + 1), []));
   useEffect(() => {
     let live = true;
     fetchInstalledModels()
@@ -127,9 +132,9 @@ function useInstalledCatalog(): { models: InstalledModel[] | null; allInstalled:
         const chatOnly = rows.filter((m) => !m.system && m.chatCapable !== false && isChatModelRow(m) && !m.failed && !m.missingFile);
         setState({ models: chatOnly, allInstalled: rows, failed: false });
       })
-      .catch(() => { if (live) setState({ models: [], allInstalled: [], failed: true }); });
+      .catch(() => { if (live) setState((prev) => (prev.models ? prev : { models: [], allInstalled: [], failed: true })); });
     return () => { live = false; };
-  }, []);
+  }, [rev]);
   return state;
 }
 
@@ -1586,6 +1591,8 @@ export function ModelPicker({ project = null, chatModel, className }: { project?
   const perChat = !project && !!chatModel;
   const held = chatModel?.choice ?? null;
   const [installedNames, setInstalledNames] = useState<string[] | null>(null);
+  const [modelsRev, setModelsRev] = useState(0);
+  useModelsChanged(useCallback(() => setModelsRev((n) => n + 1), []));
   const heldModel = held?.routing === 'manual' ? held.model : '';
   const heldExternal = held?.routing === 'manual' && (isCloudModel(held.model) || isExternalSource(held.source));
   useEffect(() => {
@@ -1593,7 +1600,7 @@ export function ModelPicker({ project = null, chatModel, className }: { project?
     let live = true;
     fetchInstalledModels().then((rows) => { if (live) setInstalledNames(rows.map((m) => m.name)); }).catch(() => undefined);
     return () => { live = false; };
-  }, [heldModel, heldExternal]);
+  }, [heldModel, heldExternal, modelsRev]);
   const heldGone = !!heldModel && !heldExternal && installedNames !== null && !installedNames.includes(heldModel);
   const shown = heldGone ? { routing: 'auto' as const } : held;
   const own = !!project && !!shown;

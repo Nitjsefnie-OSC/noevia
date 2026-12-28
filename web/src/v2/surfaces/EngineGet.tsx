@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
-import { ChevronDown, ChevronRight, ExternalLink, Loader2 } from 'lucide-react';
+import { ChevronDown, ChevronRight, ExternalLink, Loader2, ShieldAlert, Square } from 'lucide-react';
 import { safeLocal } from '../../shared/safe-storage';
 import { Badge } from '../components/ui/badge';
 import { Button } from '../components/ui/button';
@@ -41,9 +41,11 @@ type Look =
   /** A link is being typed: nothing is opened until Enter (or a paste), so a half-typed link is never an error. */
   | { state: 'link' }
   | { state: 'failed'; text: string; retry: boolean }
-  | { state: 'ready'; q: string; results: HubResult[]; want?: Want };
+  | { state: 'ready'; q: string; results: HubResult[]; found: number; hiddenUntrusted: number; want?: Want };
 type Files = { state: 'loading' } | { state: 'failed'; text: string } | { state: 'ready'; preview: RepoPreview };
-type Asking = { kind: 'file'; repo: string; choice: RepoChoice; fit: Fit } | { kind: 'url'; url: string; filename: string; host: string };
+type Asking =
+  | { kind: 'file'; repo: string; owner: string; trusted: boolean | null; choice: RepoChoice; fit: Fit }
+  | { kind: 'url'; url: string; filename: string; host: string };
 
 const PASTE_ERROR: Record<Extract<PasteResult, { kind: 'error' }>['reason'], V2Key> = {
   empty: 'engine.get.errEmpty', notModel: 'engine.get.errNotModel', badRepo: 'engine.get.errBadRepo', notGguf: 'engine.get.errNotGguf', insecure: 'engine.get.errInsecure',
@@ -215,10 +217,12 @@ export function ModelSearch({ machine, fitOnly, progress, onQueued }: { machine:
   const [q, setQ] = useState('');
   const [look, setLook] = useState<Look>({ state: 'idle' });
   const [searching, setSearching] = useState(false);
+  const [searchStopped, setSearchStopped] = useState(false);
   const [open, setOpen] = useState<Record<string, Files>>({});
   const [picked, setPicked] = useState<Record<string, string>>({});
   const [done, setDone] = useState<Record<string, number>>({});
   const [asking, setAsking] = useState<Asking | null>(null);
+  const [untrustedOk, setUntrustedOk] = useState(false);
   const [dir, setDir] = useState<{ path: string | null; free: number | null } | null>(null);
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<{ ok: boolean; text: string } | null>(null);
@@ -231,6 +235,7 @@ export function ModelSearch({ machine, fitOnly, progress, onQueued }: { machine:
   const asked = useRef(0);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const flight = useRef<AbortController | null>(null);
+  const trustedRef = useRef<Set<string>>(new Set());
   const field = useRef<HTMLInputElement>(null);
   const list = useRef<HTMLUListElement>(null);
 
@@ -266,24 +271,33 @@ export function ModelSearch({ machine, fitOnly, progress, onQueued }: { machine:
       .catch((e: unknown) => setOpen((o) => (o[repo] ? { ...o, [repo]: { state: 'failed', text: lookupError(t, e, repo) } } : o)));
   };
   const ask = (a: Asking) => {
-    setAsking(a); setResult(null);
-    if (!dir) void fetchModelsDir().then(setDir);
+    setAsking(a); setUntrustedOk(false); setResult(null);
+    if (!dir || (dir.path === null && dir.free === null)) void fetchModelsDir().then(setDir);
   };
 
   /** A repository: its files right away, as the one result, with what was pasted marked. */
   const openRepo = (text: string, repo: string, want: Want) => {
+    const owner = repo.includes('/') ? repo.slice(0, repo.indexOf('/')) : '';
+    const trusted = trustedRef.current.size > 0 && owner ? trustedRef.current.has(owner.toLowerCase()) : null;
+    setSearchStopped(false);
     setPicked(({ [repo]: _old, ...rest }) => rest);
-    setLook({ state: 'ready', q: text, results: [{ repo, downloads: 0, have: [], smallest: null, smallestFit: null }], want });
+    setLook({ state: 'ready', q: text, results: [{ repo, owner, downloads: 0, have: [], smallest: null, trusted }], found: 1, hiddenUntrusted: 0, want });
     readFiles(repo);
   };
-  const search = async (text: string) => {
+  const search = async (text: string, options?: { trustedOnly?: boolean }) => {
     const mine = ++asked.current;
     const request = new AbortController();
     flight.current = request;
+    setSearchStopped(false);
+    setLook((prev) => (prev.state === 'failed' ? { state: 'idle' } : prev));
     setSearching(true);
     try {
-      const results = await searchHub(text, request.signal);
-      if (mine === asked.current) { setLook({ state: 'ready', q: text, results }); setSearching(false); }
+      const answer = await searchHub(text, request.signal, options);
+      if (mine === asked.current) {
+        if (answer.trustedList.length > 0) trustedRef.current = new Set(answer.trustedList);
+        setLook({ state: 'ready', q: text, results: answer.results, found: answer.found, hiddenUntrusted: answer.hiddenUntrusted });
+        setSearching(false);
+      }
     } catch (e) {
       if (mine === asked.current) { setLook({ state: 'failed', text: searchError(t, e), retry: true }); setSearching(false); }
     }
@@ -293,6 +307,7 @@ export function ModelSearch({ machine, fitOnly, progress, onQueued }: { machine:
     const text = value.trim();
     if (!text) return;
     stop();
+    setSearchStopped(false);
     setResult(null);
     const pasted = parseModelPaste(text);
     if (looksLikeLink(text) || pasted.kind !== 'error') {
@@ -307,6 +322,7 @@ export function ModelSearch({ machine, fitOnly, progress, onQueued }: { machine:
   const type = (value: string) => {
     setQ(value);
     stop();
+    setSearchStopped(false);
     const text = value.trim();
     if (text.length < SEARCH_MIN_CHARS) { setLook({ state: 'idle' }); return; }
     if (looksLikeLink(text)) { setLook({ state: 'link' }); return; }
@@ -339,6 +355,8 @@ export function ModelSearch({ machine, fitOnly, progress, onQueued }: { machine:
 
   const confirm = async () => {
     if (!asking || busy) return;
+    const requiresSecondYes = asking.kind === 'url' || asking.trusted !== true;
+    if (requiresSecondYes && !untrustedOk) return;
     setBusy(true);
     const label = asking.kind === 'url' ? asking.filename : asking.choice.path.split('/').pop() ?? asking.choice.path;
     try {
@@ -347,18 +365,32 @@ export function ModelSearch({ machine, fitOnly, progress, onQueued }: { machine:
       const queued = await startDownload(placeable ? { ...body, placement: mode } : body);
       notifyDownloadsChanged();
       onQueued?.();
-      setResult({ ok: true, text: progress === 'tray' ? t('ai.models.queued') : queued.length > 1 ? t('engine.get.queuedWith', { file: label, n: String(queued.length - 1) }) : t('engine.get.queued', { file: label }) });
+      const text = queued.length === 0
+        ? t('ai.models.alreadyQueued', { file: label })
+        : progress === 'tray'
+          ? t('ai.models.queued')
+          : queued.length > 1
+            ? t('engine.get.queuedWith', { file: label, n: String(queued.length - 1) })
+            : t('engine.get.queued', { file: label });
+      setResult({ ok: true, text });
       if (asking.kind === 'url') setQ('');
     } catch (e) {
       const err = e as GetModelError;
-      setResult({ ok: false, text: err.status === 409 ? t('engine.get.errBusy') : err.status === 401 || err.status === 403 ? t('engine.api.adminOnly') : t('ai.models.startFailed') });
-    } finally { setBusy(false); setAsking(null); }
+      setResult({ ok: false, text: err.status === 409 || err.status === 503 ? t('engine.get.errBusy') : err.status === 401 || err.status === 403 ? t('engine.api.adminOnly') : t('ai.models.startFailed') });
+    } finally { setBusy(false); setAsking(null); setUntrustedOk(false); }
   };
 
   const want = look.state === 'ready' ? look.want : undefined;
-  const results = look.state === 'ready' ? look.results.filter((r) => !!want || r.have.length > 0 || shownWhenFitOnly(placeFit(r.smallest, hw, mode, r.smallestFit), fitOnly)) : [];
+  // Never take a fit verdict from the search response's fixed 6 GB budget: only use real hardware/plan readings, else unknown (never hidden by fitOnly).
+  const results = look.state === 'ready' ? look.results.filter((r) => !!want || r.have.length > 0 || shownWhenFitOnly(placeFit(r.smallest, hw, mode), fitOnly)) : [];
+  const hiddenByFit = look.state === 'ready' ? Math.max(0, look.results.length - results.length) : 0;
+  const hiddenUntrusted = look.state === 'ready' ? look.hiddenUntrusted : 0;
   const askBytes = asking?.kind === 'file' ? asking.choice.bytes : null;
   const noRoom = askBytes !== null && dir?.free != null && askBytes > dir.free;
+  // Require a second yes whenever the publisher is NOT positively verified as trusted (untrusted, unknown/pasted link, or direct URL).
+  const needsUntrustedYes = !!asking && (asking.kind === 'url' || asking.trusted !== true);
+  const trustState: 'untrusted' | 'unknown' = asking?.kind === 'file' && asking.trusted === false ? 'untrusted' : 'unknown';
+  const trustOwner = asking?.kind === 'url' ? asking.host : (asking?.owner || asking?.repo || '');
   return (
     <div className="flex min-w-0 flex-col gap-3">
       <form role="search" className="flex gap-2" onSubmit={(e) => { e.preventDefault(); submit(q); }}>
@@ -384,7 +416,19 @@ export function ModelSearch({ machine, fitOnly, progress, onQueued }: { machine:
       </p>
       {placeable && <PlacementPicker value={mode} onChange={chooseMode} />}
       <div aria-live="polite" className="flex flex-col gap-2 empty:hidden">
-        {searching && <p role="status" data-searching className="flex items-center gap-2 text-sm text-fg-subtle"><Loader2 className="size-4 motion-safe:animate-spin" aria-hidden />{t('ai.models.search.busy')}</p>}
+        {searching && (
+          <div role="status" data-searching className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-surface px-3 py-2 text-sm text-fg-muted">
+            <span className="flex min-w-0 items-center gap-2">
+              <Loader2 className="size-4 shrink-0 motion-safe:animate-spin" aria-hidden />
+              <span className="min-w-0 break-words">{t('ai.models.search.busy')}</span>
+            </span>
+            <Button type="button" size="sm" variant="outline" data-search-stop className="min-h-touch shrink-0" onClick={() => { stop(); setSearchStopped(true); }}>
+              <Square className="mr-1.5 size-3" aria-hidden />
+              {t('ai.models.search.stop')}
+            </Button>
+          </div>
+        )}
+        {!searching && searchStopped && <p role="status" data-search-stopped className="text-sm text-fg-subtle">{t('ai.models.search.stopped')}</p>}
         {look.state === 'link' && <p className="text-sm text-fg-subtle">{t('ai.models.search.linkHint')}</p>}
         {look.state === 'failed' && (
           <div className="flex flex-wrap items-center gap-2">
@@ -393,25 +437,52 @@ export function ModelSearch({ machine, fitOnly, progress, onQueued }: { machine:
           </div>
         )}
         {result && <p role={result.ok ? 'status' : 'alert'} data-download-result className={cn('text-sm', result.ok ? 'text-fg-muted' : 'text-danger')}>{result.text}</p>}
-        {!searching && look.state === 'ready' && results.length === 0 && <p data-search-none className="text-sm text-fg-muted">{t('ai.models.search.none', { q: look.q })}</p>}
+        {!searching && look.state === 'ready' && hiddenUntrusted > 0 && (
+          <div role="status" data-hidden-untrusted className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-surface px-3 py-2 text-sm text-fg-muted">
+            <span className="min-w-0 break-words">{t.plural('ai.models.search.hiddenUntrusted', hiddenUntrusted)}</span>
+            <Button type="button" size="sm" variant="outline" data-show-untrusted className="min-h-touch shrink-0" onClick={() => void search(look.q, { trustedOnly: false })}>
+              {t('ai.models.search.showHidden')}
+            </Button>
+          </div>
+        )}
+        {!searching && look.state === 'ready' && results.length === 0 && hiddenByFit > 0 && (
+          <p role="status" data-search-filtered className="text-sm text-fg-muted">{t.plural('ai.models.search.allTooBig', hiddenByFit, { machine })}</p>
+        )}
+        {!searching && look.state === 'ready' && look.results.length === 0 && hiddenUntrusted === 0 && (
+          <p data-search-none className="text-sm text-fg-muted">{t('ai.models.search.none', { q: look.q })}</p>
+        )}
       </div>
       {results.length > 0 && (
         <ul ref={list} onKeyDown={listKeys} aria-busy={searching || undefined} className="divide-y divide-border overflow-hidden rounded-lg bg-surface">
           {results.map((r) => {
             const files = open[r.repo];
             const Chevron = files ? ChevronDown : ChevronRight;
+            const rowFit = r.smallest !== null ? placeFit(r.smallest, hw, mode) : null;
             return (
-              <li key={r.repo} data-hub-result={r.repo} className="flex min-w-0 flex-col">
+              <li key={r.repo} data-hub-result={r.repo} data-trusted={r.trusted === null ? undefined : String(r.trusted)} className="flex min-w-0 flex-col">
                 <button type="button" data-result-button aria-expanded={!!files} aria-label={t('ai.models.expand', { repo: r.repo })} onClick={() => toggle(r.repo)}
-                  className="flex min-h-touch w-full min-w-0 items-center gap-2 px-3 py-2.5 text-left outline-none hover:bg-hover focus-visible:bg-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
-                  <Chevron className="size-4 shrink-0 text-fg-subtle" aria-hidden />
-                  <span className="min-w-0 flex-1 truncate text-sm font-medium text-fg" title={r.repo}>{r.repo}</span>
-                  {r.have.length > 0 && <Badge variant="outline">{t('ai.models.installed', { machine })}</Badge>}
+                  className="flex min-h-touch w-full min-w-0 items-start gap-2 px-3 py-2.5 text-left outline-none hover:bg-hover focus-visible:bg-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
+                  <Chevron className="mt-0.5 size-4 shrink-0 text-fg-subtle" aria-hidden />
+                  <span className="flex min-w-0 flex-1 flex-col gap-1">
+                    <span className="truncate text-sm font-medium text-fg" title={r.repo}>{r.repo}</span>
+                    {(r.trusted !== true || r.have.length > 0 || (!want && !files && rowFit !== null)) && (
+                      <span className="flex flex-wrap items-center gap-1.5">
+                        {r.trusted === false && <Badge data-untrusted-publisher="untrusted" variant="warning" className="whitespace-normal">{t('ai.models.untrustedBadge')}</Badge>}
+                        {r.trusted === null && <Badge data-untrusted-publisher="unknown" variant="warning" className="whitespace-normal">{t('ai.models.unverifiedBadge')}</Badge>}
+                        {r.have.length > 0 && <Badge variant="outline" className="whitespace-normal">{t('ai.models.installed', { machine })}</Badge>}
+                        {!want && !files && rowFit !== null && (
+                          <span data-result-fit={rowFit.verdict} className="inline-flex">
+                            <FitLine fit={rowFit} machine={machine} />
+                          </span>
+                        )}
+                      </span>
+                    )}
+                  </span>
                 </button>
                 {files?.state === 'loading' && <p role="status" className="px-9 pb-3 text-xs text-fg-subtle">{t('ai.models.loadingQuants')}</p>}
                 {files?.state === 'failed' && <p role="alert" className="px-9 pb-3 text-xs text-danger">{files.text}</p>}
                 {files?.state === 'ready' && (
-                  <QuantRows repo={r.repo} preview={files.preview} have={r.have} done={done} hw={hw} mode={mode} placeable={placeable} machine={machine} fitOnly={fitOnly} want={want}
+                  <QuantRows repo={r.repo} owner={r.owner} trusted={r.trusted} preview={files.preview} have={r.have} done={done} hw={hw} mode={mode} placeable={placeable} machine={machine} fitOnly={fitOnly} want={want}
                     picked={picked[r.repo] ?? null} onPick={(key) => setPicked((p) => ({ ...p, [r.repo]: key }))} onDownload={ask} />
                 )}
               </li>
@@ -419,7 +490,7 @@ export function ModelSearch({ machine, fitOnly, progress, onQueued }: { machine:
           })}
         </ul>
       )}
-      <AlertDialog open={!!asking} onOpenChange={(o) => { if (!o && !busy) setAsking(null); }}>
+      <AlertDialog open={!!asking} onOpenChange={(o) => { if (!o && !busy) { setAsking(null); setUntrustedOk(false); } }}>
         <AlertDialogContent data-approve-download>
           {asking && (
             <>
@@ -438,6 +509,20 @@ export function ModelSearch({ machine, fitOnly, progress, onQueued }: { machine:
                         <FitLine fit={asking.fit} machine={machine} />
                       </>
                     )}
+                    {needsUntrustedYes && (
+                      <div data-approve-untrusted={trustState} className="flex flex-col gap-2 rounded-md bg-field p-3 text-fg">
+                        <span className="flex items-start gap-2 text-xs text-warning">
+                          <ShieldAlert className="mt-0.5 size-4 shrink-0" aria-hidden />
+                          <span className="min-w-0 break-words">
+                            {t(trustState === 'untrusted' ? 'ai.models.approve.untrustedWarn' : 'ai.models.approve.unverifiedWarn', { owner: trustOwner, machine })}
+                          </span>
+                        </span>
+                        <label className="flex min-h-touch cursor-pointer items-center gap-2 text-xs font-medium text-fg">
+                          <input type="checkbox" data-approve-untrusted-confirm checked={untrustedOk} onChange={(e) => setUntrustedOk(e.target.checked)} className="shrink-0" />
+                          <span className="min-w-0 break-words">{t('ai.models.approve.untrustedCheck', { owner: trustOwner })}</span>
+                        </label>
+                      </div>
+                    )}
                     {asking.kind === 'file' && asking.fit.verdict === 'tooBig' && <span data-approve-too-big className="text-danger">{t('ai.models.approve.tooBig', { machine })}</span>}
                     {placeable && <span data-approve-mode>{t('ai.models.approve.mode', { mode: t(MODE_KEY[mode].name) })}</span>}
                     <span data-approve-where>{dir?.path ? t('ai.models.approve.where', { path: dir.path, machine }) : t('ai.models.approve.whereNoPath', { machine })}</span>
@@ -450,7 +535,7 @@ export function ModelSearch({ machine, fitOnly, progress, onQueued }: { machine:
               </AlertDialogHeader>
               <AlertDialogFooter>
                 <AlertDialogCancel disabled={busy}>{t('common.cancel')}</AlertDialogCancel>
-                <AlertDialogAction data-approve-confirm disabled={busy || noRoom} onClick={(e) => { e.preventDefault(); void confirm(); }}>{t('ai.models.approve.confirm')}</AlertDialogAction>
+                <AlertDialogAction data-approve-confirm disabled={busy || noRoom || (needsUntrustedYes && !untrustedOk)} onClick={(e) => { e.preventDefault(); void confirm(); }}>{t('ai.models.approve.confirm')}</AlertDialogAction>
               </AlertDialogFooter>
             </>
           )}
@@ -460,14 +545,15 @@ export function ModelSearch({ machine, fitOnly, progress, onQueued }: { machine:
   );
 }
 
-function QuantRows({ repo, preview, have, done, hw, mode, placeable, machine, fitOnly, want, picked, onPick, onDownload }: {
-  repo: string; preview: RepoPreview; have: string[]; done: Record<string, number>; hw: Hardware | null; mode: Placement; placeable: boolean; machine: string; fitOnly: boolean; want?: Want;
+function QuantRows({ repo, owner, trusted, preview, have, done, hw, mode, placeable, machine, fitOnly, want, picked, onPick, onDownload }: {
+  repo: string; owner: string; trusted: boolean | null; preview: RepoPreview; have: string[]; done: Record<string, number>; hw: Hardware | null; mode: Placement; placeable: boolean; machine: string; fitOnly: boolean; want?: Want;
   picked: string | null; onPick: (key: string) => void; onDownload: (a: Asking) => void;
 }) {
   const t = useT();
   const haveSet = new Set(have.map(baseName));
   const pasted = want && (want.file || want.quant) ? want : null;
-  const fitOf = (c: RepoChoice) => placeFit(c.bytes, hw, mode, c.fit);
+  // Never take a fit verdict from search/repo's fixed 6 GB service verdict: use /api/models/plan or /api/models/hardware, else unknown ("Not checked yet").
+  const fitOf = (c: RepoChoice) => placeFit(c.bytes, hw, mode);
   // The pasted file or quant is always listed, whatever the fit switch says: the owner asked for it by name.
   const rows = preview.choices.map((c) => ({ c, fit: fitOf(c), have: haveSet.has(baseName(c.path)), wanted: !!pasted && isWantedChoice(c, pasted) }))
     .filter((x) => x.have || x.wanted || shownWhenFitOnly(x.fit, fitOnly));
@@ -512,7 +598,7 @@ function QuantRows({ repo, preview, have, done, hw, mode, placeable, machine, fi
                 </span>
               </label>
               <Button size="sm" variant={isSelected ? 'brand' : 'secondary'} className="min-h-touch" data-quant-download disabled={on || !(c.bytes > 0)}
-                aria-label={t('ai.models.downloadName', { name: c.quant ?? baseName(c.path) })} onClick={() => onDownload({ kind: 'file', repo, choice: c, fit })}>
+                aria-label={t('ai.models.downloadName', { name: c.quant ?? baseName(c.path) })} onClick={() => onDownload({ kind: 'file', repo, owner, trusted, choice: c, fit })}>
                 {t('ai.models.download')}
               </Button>
             </li>
