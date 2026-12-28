@@ -4562,6 +4562,78 @@ mod tests {
             .body("{}")
     }
 
+    /// A server that keeps a connection for the next request, but not for ever: what comes on one that was idle for
+    /// longer than a second is dropped with it, as when its close crosses the request. Counts `(answered, lost)`.
+    async fn closes_idle() -> (String, Arc<std::sync::Mutex<(u32, u32)>>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let count = Arc::new(std::sync::Mutex::new((0, 0)));
+        let c = Arc::clone(&count);
+        tokio::spawn(async move {
+            loop {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let c = Arc::clone(&c);
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    let mut since = std::time::Instant::now();
+                    while matches!(sock.read(&mut buf).await, Ok(n) if n > 0) {
+                        if since.elapsed() > Duration::from_secs(1) {
+                            c.lock().unwrap().1 += 1;
+                            return;
+                        }
+                        c.lock().unwrap().0 += 1;
+                        let ok = b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok";
+                        sock.write_all(ok).await.unwrap();
+                        since = std::time::Instant::now();
+                    }
+                });
+            }
+        });
+        (url, count)
+    }
+
+    /// He answers a card just when the engine closes the connection the turn used before it: the next model call goes
+    /// out on a new one, and once. The same for the front's other clients; soon after a call, its connection is used on.
+    #[tokio::test]
+    async fn a_model_call_after_a_wait_does_not_meet_a_connection_that_is_being_closed() {
+        let plain = || crate::egress::Client::builder().build().unwrap();
+        for client in [
+            engine_client(),
+            plain(),
+            crate::egress::Client::this_network().unwrap(),
+        ] {
+            let (url, count) = closes_idle().await;
+            for wait in [0, 0, 2200] {
+                tokio::time::sleep(Duration::from_millis(wait)).await;
+                let sent = send_bounded(client.post(&url).body("{}"), Some(5000)).await;
+                assert_eq!(sent.unwrap().text().await.unwrap(), "ok");
+            }
+            assert_eq!(*count.lock().unwrap(), (3, 0));
+        }
+    }
+
+    /// A call that may have reached the engine is not sent a second time.
+    #[tokio::test]
+    async fn a_model_call_the_engine_dropped_is_not_sent_again() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let taken = Arc::new(AtomicUsize::new(0));
+        let t = Arc::clone(&taken);
+        tokio::spawn(async move {
+            loop {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let mut buf = [0u8; 4096];
+                if matches!(sock.read(&mut buf).await, Ok(n) if n > 0) {
+                    t.fetch_add(1, Ordering::SeqCst);
+                }
+            }
+        });
+        let sent = send_bounded(engine_client().post(&url).body("{}"), Some(5000)).await;
+        assert!(sent.is_err());
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(taken.load(Ordering::SeqCst), 1);
+    }
+
     #[tokio::test]
     async fn slow_headers_are_refused_at_the_first_byte_deadline() {
         let url = engine(|_sock| async move {

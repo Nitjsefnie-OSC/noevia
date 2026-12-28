@@ -41,6 +41,12 @@ use std::time::Duration;
 /// Stable error marker carried in [`DiaryTaintedExternalRefused`].
 pub const TAINTED_ERR_CODE: &str = "diary_tainted_external_refused";
 
+/// How long a connection nobody uses may be taken up again. Servers close an idle one on their own (the inference gate
+/// after 30 s, Node and llama-server after 5 s). A request written into a connection that is just being closed fails,
+/// and it may not be sent again blindly, so an answer to a card given at that moment ended in an error. Well under
+/// every server's own limit, that moment is never met.
+pub const IDLE_REUSE: Duration = Duration::from_secs(2);
+
 /// Error returned inside a `reqwest::Error` source chain (and by direct egress guards) whenever
 /// an external outbound request is blocked because the tenant (or instance, when untagged) is
 /// Diary-tainted.
@@ -993,7 +999,9 @@ pub struct ClientBuilder {
 impl Client {
     pub fn builder() -> ClientBuilder {
         ClientBuilder {
-            inner: reqwest::Client::builder().no_proxy(),
+            inner: reqwest::Client::builder()
+                .no_proxy()
+                .pool_idle_timeout(IDLE_REUSE),
             custom_resolver: None,
             redirect_mode: RedirectMode::MaxHops(10),
             pinned_addrs: Vec::new(),
