@@ -56,23 +56,35 @@ function Page({ code }: { code: string }) {
   );
 }
 
-/** Her page goes in once, when the empty page says that it is there. A frame that loads anything after that has left the wall's page: it is taken away. */
+/** Her page goes in once, when the empty page has said that it is there AND has loaded: from then on the one load still to come is that of her page itself.
+    Any other load, or an empty page that reports again, means the frame has left: it is taken away. */
 function Stage({ code }: { code: string }) {
   const t = useT();
-  const frame = useRef<HTMLIFrameElement>(null), given = useRef(false), loads = useRef(0);
+  const frame = useRef<HTMLIFrameElement>(null), there = useRef({ said: false, loaded: false, given: false, loads: 0 });
   const [gone, setGone] = useState(false);
+  const give = () => {
+    const s = there.current, to = frame.current?.contentWindow;
+    if (!to || !s.said || !s.loaded || s.given) return;
+    s.given = true;
+    to.postMessage({ html: walled(code).replace(POLICY_TAG, '') }, '*'); // its origin is its own; only this very window gets it
+  };
+  const loaded = () => {
+    const s = there.current;
+    if (!s.given) { s.loaded = true; give(); return; }
+    s.loads += 1; if (s.loads > 1) setGone(true);
+  };
   useEffect(() => {
     const hear = (e: MessageEvent) => {
-      const to = frame.current?.contentWindow;
-      if (!to || e.source !== to || e.data !== 'stage' || given.current) return;
-      given.current = true;
-      to.postMessage({ html: walled(code).replace(POLICY_TAG, '') }, '*'); // its origin is its own; only this very window gets it
+      const s = there.current;
+      if (!frame.current?.contentWindow || e.source !== frame.current.contentWindow || e.data !== 'stage') return;
+      if (s.given) { setGone(true); return; }
+      s.said = true; give();
     };
     window.addEventListener('message', hear);
     return () => window.removeEventListener('message', hear);
-  }, [code]);
+  });
   if (gone) return <p role="alert" className="text-sm text-fg-muted">{t('novie.preview.left')}</p>;
-  return <iframe ref={frame} title={t('novie.preview.title')} src={STAGE} sandbox="allow-scripts" referrerPolicy="no-referrer" className="nt-stage" onLoad={() => { loads.current += 1; if (loads.current > 2) setGone(true); }} />;
+  return <iframe ref={frame} title={t('novie.preview.title')} src={STAGE} sandbox="allow-scripts" referrerPolicy="no-referrer" className="nt-stage" onLoad={loaded} />;
 }
 /** The server's page has the policy in its header, with scripts; the tag for the quiet preview would forbid them again. */
 const POLICY_TAG = /<meta http-equiv="Content-Security-Policy"[^>]*>/;
