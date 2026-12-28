@@ -385,7 +385,7 @@ test('req 4 (tray): finished download runs safe-defaults even with autotune queu
     jobs = [{ id: 'j1', repo: 'community-lab/Whisper-Tiny-GGUF', filename: 'Whisper-Tiny-Q4_K_M.gguf', status: 'done', pct: 100, bytes: 0.45e9, downloaded: 0.45e9, error: null }];
     await d.act(async () => { notifyDownloadsChanged(); });
     await d.waitFor(() => setups.includes('Whisper-Tiny-Q4_K_M') && d.q('[data-tray-setup]'), { what: 'safe-defaults ran and surfaced 409 afterUnload notice' });
-    assert.match(textOf(d.q('[data-tray-setup]')), /shows in the list after the loaded models are unloaded/);
+    assert.match(textOf(d.q('[data-tray-setup]')), /can be used once the loaded models have been unloaded/);
     assert.ok(modelEvents >= 1, 'MODELS_CHANGED fired');
 
     // Failed download shows plain localized reason (never raw OSError/path) and unfolds on desktop.
@@ -501,7 +501,7 @@ test('fix 1 (probe 1): Tray + Engine RealDownloads watching the same finished do
     assert.equal(sectionsCalls, 1, 'GET sections must run once across both watchers');
     assert.equal(safeDefaultsCalls, 1, 'safe-defaults must be POSTed exactly once across both watchers');
     assert.equal(reloadCalls, 1, 'presets/reload must be POSTed exactly once');
-    assert.match(textOf(d.q('[data-tray-setup]')), /shows in the list after the loaded models are unloaded/);
+    assert.match(textOf(d.q('[data-tray-setup]')), /can be used once the loaded models have been unloaded/);
     assert.doesNotMatch(d.text(), /ready to use/, 'must never claim ready to use when reload returned 409 afterUnload');
   });
 });

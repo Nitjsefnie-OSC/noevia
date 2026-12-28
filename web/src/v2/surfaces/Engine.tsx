@@ -20,7 +20,7 @@ import { buildRolesBody, offeredForRole, parseRolesReply, type RoleId, type Role
 import { fetchMachines, type MachineServiceId, type MachinesView } from '../../shared/machines-api';
 import type { InstalledModel, UsageSummary } from '../../shared/types';
 import type { AutoRoles } from '../../shared/api';
-import { isResident, isSleeping } from '../../shared/model-residency';
+import { isPending, isResident, isSleeping } from '../../shared/model-residency';
 import { drafterTargetOf, helperKindOf, isChatKindRow, isChatModelRow } from '../../shared/model-kind';
 import { engineHostName, machineDisplayName, machineTitleTipKey, mergeDuplicateMachines, servicesOnMachine } from '../lib/machines-view';
 import { t, useT, type V2Key } from '../i18n';
@@ -99,12 +99,12 @@ const helperBadgeText = (m: EngineModel, tr: ReturnType<typeof useT>): string =>
   }
 };
 /** The state of an installed model, in one word. */
-const modelState = (m: EngineModel, failedWord: 'engine.st.failed' | 'engine.st.failedLoad'): string => (m.missingFile ? t('engine.st.notFound') : isModelLoadFailed(m) ? t(failedWord) : isSleeping(m) ? t('engine.st.asleep') : m.loaded ? t('engine.st.loaded') : t('engine.st.ready'));
+const modelState = (m: EngineModel, failedWord: 'engine.st.failed' | 'engine.st.failedLoad'): string => (m.missingFile ? t('engine.st.notFound') : isModelLoadFailed(m) ? t(failedWord) : isPending(m) ? t('engine.st.pending') : isSleeping(m) ? t('engine.st.asleep') : m.loaded ? t('engine.st.loaded') : t('engine.st.ready'));
 const ctxLabel = (v: number | null) => (v == null ? '—' : v >= 1024 ? `${Math.round(v / 1024)}K` : String(v));
 
-type ModelGroup = 'loaded' | 'ready' | 'failed' | 'notFound';
+type ModelGroup = 'loaded' | 'ready' | 'pending' | 'failed' | 'notFound';
 const groupOf = (m: EngineModel): ModelGroup => (
-  m.missingFile ? 'notFound' : isModelLoadFailed(m) || m.servable === false ? 'failed' : isResident(m) ? 'loaded' : 'ready'
+  m.missingFile ? 'notFound' : isModelLoadFailed(m) ? 'failed' : isPending(m) ? 'pending' : m.servable === false ? 'failed' : isResident(m) ? 'loaded' : 'ready'
 );
 const CHAT_ROLES = ['fast', 'smart', 'vision', 'code', 'creative'] as const;
 type ChatRole = (typeof CHAT_ROLES)[number];
@@ -280,7 +280,14 @@ export function Models({ models, error, roles, admin, onChanged, onNotice }: { m
       <section aria-labelledby="v2-models-chat" className="flex flex-col gap-4">
         <h2 id="v2-models-chat" className="flex items-baseline gap-2 text-base font-medium text-fg">{t('engine.grp.chat')}<span className="text-xs font-normal tabular-nums text-fg-subtle">{chatModels.length}</span></h2>
         {group('loaded', t('engine.grp.loaded'), t('engine.grp.loadedEmpty'))}
-        {group('ready', t('engine.grp.ready'), t('engine.grp.readyEmpty'))}
+        {(by('ready').length > 0 || (chatModels.length > 0 && by('loaded').length === chatModels.length)) && group('ready', t('engine.grp.ready'), t('engine.grp.readyEmpty'))}
+        {by('pending').length > 0 && (
+          <section aria-labelledby="v2-models-pending" className="flex flex-col gap-2">
+            <h3 id="v2-models-pending" tabIndex={-1} className="flex items-baseline gap-2 text-sm font-medium text-fg outline-none">{t('engine.st.pending')}<span className="text-xs font-normal tabular-nums text-fg-subtle">{by('pending').length}</span></h3>
+            <p className="text-xs text-fg-subtle">{t('engine.grp.pendingExplain')}</p>
+            <ul className="list">{by('pending').map((m) => row(m, false))}</ul>
+          </section>
+        )}
         {by('failed').length > 0 && (
           <section aria-labelledby="v2-models-failed" className="flex flex-col gap-2">
             <h3 id="v2-models-failed" tabIndex={-1} className="flex items-baseline gap-2 text-sm font-medium text-danger outline-none">{t('engine.st.failedLoadTitle')}<span className="text-xs font-normal tabular-nums text-fg-subtle">{by('failed').length}</span></h3>
@@ -356,12 +363,13 @@ function RealDownloads({ onFinished, refreshKey = 0, now = false }: { onFinished
       onChanged: () => { notifyDownloadsChanged(); notifyModelsChanged(); onFinished?.(); },
     });
   }, [jobs]); // eslint-disable-line react-hooks/exhaustive-deps
-  const seen = useRef(new Set<string>());
+  // `now`: what was over when the page opened is no news; everything else is, also one that failed before it was ever seen running.
+  const over = useRef<Set<string> | null>(null);
   if (error && !jobs) return <p role="alert" className="rounded-lg bg-surface px-3 py-4 text-sm text-fg-muted">{error}</p>;
   if (!jobs) return now ? null : <p className="px-1 py-4 text-sm text-fg-subtle">{t('engine.dl.reading')}</p>;
   const running = (j: DownloadJob) => j.status === 'queued' || j.status === 'downloading';
-  for (const j of jobs) if (running(j)) seen.current.add(j.id);
-  const shown = [...jobs.filter(running), ...jobs.filter((j) => !running(j) && (!now || seen.current.has(j.id))).slice(0, 5)];
+  over.current ??= new Set(jobs.filter((j) => !running(j)).map((j) => j.id));
+  const shown = [...jobs.filter(running), ...jobs.filter((j) => !running(j) && (!now || !over.current!.has(j.id))).slice(0, 5)];
   if (now && !shown.length && !setUp && !error) return null;
   const pollStopped = status === 401 || status === 403;
   const cancel = (id: string) => { if (cancelling) return; setFailure(''); setCancelling(id); void cancelDownloadJob(id).then(reload).catch((e: unknown) => setFailure(plainError(e, t('engine.dl.cancelFailed')))).finally(() => { setCancelling(null); setAsking(null); }); };

@@ -10,7 +10,7 @@
 .mh-hero[data-ok] i, .mh-state[data-state="ready"] > i { background: var(--success) }
 .mh-state:is([data-state="missing"], [data-state="failed"]) > i { background: var(--danger) }
 .mh-state:is([data-state="switching"], [data-state="loading"]) > i { background: var(--warning) }
-.mh-state:is([data-state="none"], [data-state="unknown"], [data-state="off"]) > i { background: none; border: 1.5px solid var(--text-subtle) }
+.mh-state:is([data-state="none"], [data-state="unknown"], [data-state="pending"], [data-state="off"]) > i { background: none; border: 1.5px solid var(--text-subtle) }
 .mh-state[data-state="rules"] > i { display: none }
 [data-models-home] { container-type: inline-size }
 .mh-acts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--sp-2) }

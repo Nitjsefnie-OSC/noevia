@@ -1,5 +1,6 @@
 import { fetchInstalledModels } from '../../shared/api';
 import { invalidateModelReads } from '../../shared/model-reads';
+import { isPending } from '../../shared/model-residency';
 import { fetchUnregistered, setUpDownloaded, type DownloadJob, type SetUpResult } from './engine-api';
 import { isAlwaysCompanion, isHelperDownloadName, parseShardInfo, sectionFor } from './hf-paste';
 import type { V2Key } from '../i18n';
@@ -104,8 +105,9 @@ async function resolveFinished(
   invalidateModelReads();
   const installed = await fetchInstalledModels().catch(() => null);
   if (!current()) return NOTHING;
-  if (installed?.some((m) => m.name === section && !m.missingFile)) {
-    return { notice: notice(true, 'engine.get.setUpReady', name), changed: true, watchedFailed };
+  const here = installed?.find((m) => m.name === section && !m.missingFile);
+  if (here) {
+    return { notice: isPending(here) ? notice(true, 'engine.get.setUpLater', name, true) : notice(true, 'engine.get.setUpReady', name), changed: true, watchedFailed };
   }
   const bytes = doneFiles.reduce((sum, j) => sum + (j.bytes ?? 0), 0) || null;
   const key: V2Key = isHelperDownloadName(primary, bytes) ? 'engine.get.helperDownloaded' : 'engine.get.downloadedOnly';

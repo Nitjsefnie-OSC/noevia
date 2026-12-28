@@ -30,7 +30,7 @@ export function ModelsHome({ facts, onAdd, onFree, onAll, onCloud, onAgain, onLi
     <div data-models-home="" className="flex flex-col gap-3">
       <section className="mh-hero" data-ok={facts.allFine && !facts.stale ? '' : undefined} data-wrong={broken.length && !facts.stale ? '' : undefined}>
         <p role="status"><i aria-hidden />{says}</p>
-        <p>{[free !== null ? t('engine.home.cardsFree', { free: gb(free) }) : null, drive?.free != null ? t('engine.home.driveFree', { free: gb(drive.free) }) : null].filter(Boolean).join(' ') || t('engine.home.roomUnknown')}</p>
+        <p>{[free !== null ? t('engine.home.cardsFree', { free: gb(free) }) : null, drive?.free != null ? t('engine.home.driveFree', { free: gb(drive.free) }) : null].filter(Boolean).join(' ') || (facts.asking ? '\u00a0' : t('engine.home.roomUnknown'))}</p>
       </section>
       <section className="mh-acts" aria-label={t('engine.home.acts')}>
         <Act icon={Plus} id="add" title={t('engine.home.add')} says={t('engine.home.addSays')} onClick={onAdd} />
