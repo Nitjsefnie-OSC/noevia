@@ -99,6 +99,8 @@ for (const [name, how] of Object.entries(SIZES)) {
   CASES.push((b) => one(b, `${name}-close`, how, async ({ page, asks, asked, shot }) => {
     await asks('#command'); await asked();
     await page.keyboard.press('Escape'); await page.locator('[data-novie-thing-pane]').waitFor({ state: 'detached', timeout: 6000 }); await page.waitForTimeout(700);
+    // He had gone up to open the list: then the page says that she has a question, and leads there with one press.
+    const way = page.locator('[data-novie-below="question"]'); if (await way.count()) { await shot('way'); await way.click(); await page.waitForTimeout(900); }
     const no = await inReach(page, DENY); check(!no, `${name}, closed: the question is on the page, "Deny" in reach`, no); await shot('page');
     await page.locator(DENY).click({ timeout: 4000 }); await page.waitForFunction(() => !document.querySelector('[data-novie-ask]'), null, { timeout: 8000 }); check(true, `${name}, closed: and answered there`);
   }));
@@ -111,6 +113,7 @@ for (const [name, left] of [['320-de', 250], ['393-light', 480]]) {
     const typing = await page.evaluate(() => /^(INPUT|TEXTAREA)$/.test(document.activeElement?.tagName ?? '') && document.activeElement.getClientRects().length > 0);
     check(!typing, `${name}, keyboard: nothing holds the keyboard any more`); if (!typing) await openKeyboard(page, 0);
     await page.waitForTimeout(700); await shot('asks');
+    if (SIZES[name].h > 700) check(await page.evaluate(() => { const c = document.querySelector('.nt-over-list'); return !c || c.scrollHeight - c.clientHeight <= 1; }), `${name}, keyboard: the sheet has its own height again`);
     const no = await inReach(page, DENY); check(!no, `${name}, keyboard: "Deny" is in reach`, no); const yes = await inReach(page, ALLOW); check(!yes, `${name}, keyboard: "Allow once" too`, yes);
     await page.locator(DENY).click({ timeout: 4000 }); await page.waitForFunction(() => !document.querySelector('[data-novie-ask]'), null, { timeout: 8000 });
     check(await field.isVisible() && await field.inputValue() === 'Half a thought', `${name}, keyboard: what he was typing is still there`);
