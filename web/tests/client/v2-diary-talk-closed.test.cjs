@@ -1,0 +1,27 @@
+'use strict';
+// The Diary's conversation at its two edges: when it is closed while an answer runs, and when a failed answer is asked for again at once. A played server and a played
+// clock, so that nothing here depends on how fast the machine is; made-up text only.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { diary, play } = require('./v2-diary-talk-kit.cjs');
+
+const DAY = '2026-12-28';
+const shelf = () => { const rows = new Map(); return { rows, getItem: (k) => rows.get(k) ?? null, setItem: (k, v) => { rows.set(k, v); }, removeItem: (k) => { rows.delete(k); } }; };
+const gate = () => { let open; const held = new Promise((r) => { open = r; }); return { held, open }; };
+
+test('a closed talk (signed out, another account) stops listening; words still on their way are not cut off, and nothing keeps running after them', async () => {
+  await diary(play(), async (t) => {
+    for (const sentYet of [true, false]) {
+      const timers = new Set(), told = [], store = shelf(), { held, open } = gate(); let cut = null, reads = 0;
+      const clock = { now: () => new Date(), later: (_run, ms) => { const timer = { ms }; timers.add(timer); return timer; }, cancel: (timer) => { timers.delete(timer); } };
+      const api = { records: async () => { reads += 1; return { rows: [], all: true }; }, text: async () => '', words: async () => ({ kind: 'saved' }), stop: async () => { told.push('stop'); return true; }, edit: async () => 'saved',
+        async *answer(_ask, signal) { cut = signal; if (!sentYet) await held; yield { type: 'saved', part: 'words' }; if (sentYet) await new Promise((r) => { signal.addEventListener('abort', r); }); } };
+      const talk = new t.data.DiaryTalk('u1', DAY, api, store, clock);
+      assert.ok(talk.send('Made-up words.')); await t.settle(20); assert.equal(cut.aborted, false); assert.equal(timers.size, 1, 'it listens, with an end to it');
+      const before = [...store.rows.values()].join(), read = reads; talk.close(); await t.settle(20);
+      if (!sentYet) { assert.equal(cut.aborted, false, 'HIS WORDS ARE CUT OFF ON THEIR WAY'); open(); await t.settle(20); }
+      assert.equal(cut.aborted, true, 'nobody listens any more'); assert.deepEqual([...timers], [], 'no timer is left'); assert.equal([...store.rows.values()].join(), before, 'a closed talk writes nothing');
+      assert.deepEqual(told, [], 'the answer itself is not stopped by it'); assert.equal(reads, read, 'and the day is not read again');
+    }
+  });
+});
