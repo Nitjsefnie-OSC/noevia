@@ -42,6 +42,7 @@ const SHAPES = {
     [{ step: is('answer'), choice: is('once'), challenge_id: anId, credential, ...which }, pass]],
   history: [[{ limit: whole(1, 100) }, { before: anId, ...pass }]],
   status: [[{}, pass]],
+  picture: [[{ picture: anId, ...pass }]],
   seen: [[{ mark: (v) => typeof v === 'string' && /^\d{13}$/.test(v) }, { chat: anId, ...pass }]],
 };
 
@@ -61,6 +62,20 @@ function makePasskey() {
   };
 }
 
+const PIECE = 262144;
+/** What her door shows, told by the first bytes. */
+const kindOf = (b) => (b.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex')) ? 'image/png' : b.subarray(0, 3).equals(Buffer.from('ffd8ff', 'hex')) ? 'image/jpeg' : /^GIF8[79]a/.test(b.toString('latin1', 0, 6)) ? 'image/gif' : /^RIFF[^]{4}WEBP/.test(b.toString('latin1', 0, 12)) ? 'image/webp' : null);
+/** A picture of hers: a lemon on a dark table, 48 by 32, made here pixel by pixel so that nothing has to be stored. */
+const LEMON = (() => {
+  const w = 48, h = 32, raw = Buffer.alloc((w * 3 + 1) * h);
+  for (let y = 0; y < h; y += 1) for (let x = 0; x < w; x += 1) {
+    const inside = ((x - 24) / 15) ** 2 + ((y - 16) / 10) ** 2 < 1, tip = ((x - 40) / 3) ** 2 + ((y - 16) / 2.5) ** 2 < 1;
+    raw.set(inside || tip ? [255, 216 - Math.abs(y - 13) * 4, 40] : [38, 24 + y, 44], y * (w * 3 + 1) + 1 + x * 3);
+  }
+  const zlib = require('node:zlib'), chunk = (name, data) => { const body = Buffer.concat([Buffer.from(name), data]), len = Buffer.alloc(4), sum = Buffer.alloc(4); len.writeUInt32BE(data.length); sum.writeUInt32BE(zlib.crc32(body)); return Buffer.concat([len, body, sum]); };
+  const head = Buffer.alloc(13); head.writeUInt32BE(w, 0); head.writeUInt32BE(h, 4); head.set([8, 2, 0, 0, 0], 8);
+  return Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), chunk('IHDR', head), chunk('IDAT', zlib.deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]);
+})();
 const COMMAND = 'rm -rf /tmp/made-up-folder';
 /** Looks finished at the top; what matters is at its end. */
 const LONG = `echo "tidy up"${'\n'.repeat(160)}rm -rf /tmp/made-up-folder/photos`;
@@ -70,6 +85,8 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
   const key = makePasskey();
   const door = { key, rpId, origins, novie: 'awake', wakes: null, heard: [], history: [], kept: [], passes: new Map(), away: false, touches: 0, left: 0, chat: id('t'), begun: null, seenTo: '0000000000000' };
   const challenges = new Map(), runs = new Map(), messages = new Map(), pages = new Map();
+  const pictures = new Map();
+  const show = (bytes) => { const picture = `p_${sha(bytes).toString('base64url').slice(0, 22)}`; pictures.set(picture, bytes); return { picture, type: kindOf(bytes), size: bytes.length }; };
   let refused = 0;
   let news = 0;
   /** `older`: true is a door from before steps and reasons, 'days' the one that was installed first (novie 8c27f1d6), 'waiting' one that lists what waits
@@ -181,7 +198,9 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
     }
     if (!(await words(answer)) || run.stopped) result = 'stopped';
     const all = run.said.trim();
-    const hers = (t) => door.history.push({ message: id('m'), at: stamp(Date.now()), who: 'novie', text: t, cut: false, pictures: 0 });
+    const drawn = has('draw') && result === 'completed' ? (has('many') ? Array.from({ length: 9 }, (_, i) => show(Buffer.concat([LEMON, Buffer.from([i])]))) : [show(LEMON)]) : [];
+    const missed = has('missing') ? 1 : 0;
+    const hers = (t) => door.history.push({ message: id('m'), at: stamp(Date.now()), who: 'novie', text: t, cut: false, pictures: drawn.length + missed, shown: drawn });
     if (result !== 'failed') code = null;
     if ((all || !run.read.length) && (!code || code === 'limit')) hers(all);
     // What she keeps is not in the history until she gets to it; what the broken line hid may be there a little later.
@@ -190,7 +209,7 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
     runs.delete(run.id);
     // Not read before the end: her next message now, once. After a Stop it went nowhere, and he is told.
     for (const h of run.hints.splice(0)) { if (run.stopped) { messages.delete(h.message_id); h.out(new Problem('not_read').line); h.done(); } else h.next(); }
-    say('reply', { run: run.id, result, code, text: all, cut: false, pictures: 0, steps, seconds: Math.round((Date.now() - began) / 1000), ...(has('extra') ? { messages: [MARKER], usage: { model: MARKER } } : {}) });
+    say('reply', { run: run.id, result, code, text: all, cut: false, pictures: drawn.length + missed, ...(lacks('picture') ? {} : { shown: drawn }), steps, seconds: Math.round((Date.now() - began) / 1000), ...(has('extra') ? { messages: [MARKER], usage: { model: MARKER } } : {}) });
     run.end();
     next();
   }
@@ -222,7 +241,15 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
       const end = body.before ? pages.get(body.before) : door.history.length, start = Math.max(0, end - body.limit);
       let older = null;
       if (start > 0) { older = id('m'); pages.set(older, start); }
-      return [...door.history.slice(start, end).map(({ began, ...m }) => ({ event: 'message', ...m, ...(began && !lacks('began') ? { began } : {}) })), { event: 'page', older }];
+      return [...door.history.slice(start, end).map(({ began, shown, ...m }) => ({ event: 'message', ...m, ...(lacks('picture') ? {} : { shown: shown ?? [] }), ...(began && !lacks('began') ? { began } : {}) })), { event: 'page', older }];
+    },
+    picture(body) {
+      needPass(body);
+      const bytes = pictures.get(body.picture);
+      if (!bytes) throw new Problem('not_found');
+      const lines = [];
+      for (let at = 0; at < bytes.length; at += PIECE) lines.push({ event: 'piece', at: door.falsely === 'piece' ? at + 1 : at, data: bytes.subarray(at, at + PIECE).toString('base64') });
+      return lines;
     },
     seen(body) {
       needPass(body);
@@ -258,7 +285,7 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
       name = body.id;
       door.heard.push(body);
       const { v, id: _, do: what, ...rest } = body;
-      if (v !== 1 || (what === 'seen' && lacks('began')) || !(SHAPES[what] || []).some(([must, may]) => fits(rest, must, may))) throw new Problem('bad_request');
+      if (v !== 1 || (what === 'seen' && lacks('began')) || (what === 'picture' && lacks('picture')) || !(SHAPES[what] || []).some(([must, may]) => fits(rest, must, may))) throw new Problem('bad_request');
       if (what === 'send' && ('while' in rest || 'run' in rest) && (lacks('steer') || !('while' in rest && 'run' in rest))) throw new Problem('bad_request');
       if (door.fail) throw new Problem(door.fail);
       if (what !== 'send') { for (const a of answers[what](rest)) out(a); out({ event: 'end' }); done(); return; }
@@ -305,7 +332,7 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
     door.history.push(m);
     door.begun = { message: m.message, at: m.at, mark: String(news) };
   };
-  door.set = (what) => { if (what.begins) for (const said of [what.begins].flat()) door.begin(said); if (what.seenTo) door.seenTo = what.seenTo; for (const k of ['novie', 'wakes', 'away', 'fail', 'version', 'history', 'falsely', 'older', 'doing', 'mute', 'chat', 'begun']) if (k in what) door[k] = what[k]; if (what.forget) door.passes.clear(); if (what.forgetPages) pages.clear(); if (what.forgetHints) for (const r of runs.values()) for (const h of r.hints.splice(0)) h.done(); if (what.approvalMs) approvalMs = what.approvalMs; if (what.challengeMs) challengeMs = what.challengeMs; };
+  door.set = (what) => { if (what.begins) for (const said of [what.begins].flat()) door.begin(said); if (what.seenTo) door.seenTo = what.seenTo; for (const k of ['novie', 'wakes', 'away', 'fail', 'version', 'history', 'falsely', 'older', 'doing', 'mute', 'chat', 'begun']) if (k in what) door[k] = what[k]; if (what.forget) door.passes.clear(); if (what.forgetPages) pages.clear(); if (what.forgetPictures) pictures.clear(); if (what.picture) door.pictureId = show(Buffer.from(what.picture, 'base64')).picture; if (what.forgetHints) for (const r of runs.values()) for (const h of r.hints.splice(0)) h.done(); if (what.approvalMs) approvalMs = what.approvalMs; if (what.challengeMs) challengeMs = what.challengeMs; };
   return door;
 }
 
@@ -347,4 +374,4 @@ if (require.main === module) {
     s.pipe(process.stdout);
   } else { process.stderr.write('usage: made-up-door.cjs --serve|--ask <socket>\n'); process.exit(2); }
 }
-module.exports = { makeDoor, signed, COMMAND, LONG, MARKER };
+module.exports = { makeDoor, signed, COMMAND, LONG, MARKER, LEMON };

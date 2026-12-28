@@ -18,6 +18,7 @@ import { questionOf, tooLongForNow, useNovieTab, type Card, type Code, type Doin
 import { AgentStopSection } from '../shell/Rail';
 import { SurfaceLayout } from '../shell/SurfaceLayout';
 import { MarkdownPreview } from '../../shared/markdown-preview';
+import { NoviePictures } from './NoviePictures';
 import { composerKeyAction, useAccountPreferences } from '../../shared/user-preferences';
 import { showDirectionControls } from '../../shared/visible-controls';
 import { activeLocale, useT } from '../i18n';
@@ -158,6 +159,7 @@ function Talk({ state, tab, name, awayAt }: { state: NovieState; tab: NovieTab; 
   const top = useRef(0);
   const { lines, live, card, waiting, sent, told, unread } = state;
   const saw = useCallback((id: string) => tab.saw(id), [tab]);
+  const gone = useCallback((picture: string) => tab.pictureGone(picture), [tab]);
   const lastWaiting = waiting[waiting.length - 1]?.id;
   const days = useMemo(() => lines.map((_, i) => whenBefore(lines, i)), [lines]);
   const last = lines[lines.length - 1];
@@ -334,7 +336,7 @@ function Talk({ state, tab, name, awayAt }: { state: NovieState; tab: NovieTab; 
           {state.older && <Button type="button" variant="ghost" size="sm" className="nt-older pointer-coarse:min-h-touch" disabled={state.loadingOlder} onClick={() => void older()}>{t('novie.older')}</Button>}
           {state.begins && <p className="nt-under nt-begins" data-novie-begins="">{t('novie.begins')}</p>}
           {!lines.length && !live && <Hello name={name} />}
-          {lines.map((l, i) => <Said key={l.id} line={l} when={days[i] ?? null} next={isNext(l) && lines.slice(i + 1).every(isNext)} saw={unread.includes(l.id) ? saw : undefined} />)}
+          {lines.map((l, i) => <Said key={l.id} line={l} when={days[i] ?? null} next={isNext(l) && lines.slice(i + 1).every(isNext)} saw={unread.includes(l.id) ? saw : undefined} gone={gone} />)}
           {asleep && last?.kind === 'said' && last.who === 'him' && <p className="nt-under" data-novie-kept="">{t('novie.keptUntil', { time: formatTime(new Date(asleep)) })}</p>}
           {live?.began && last?.kind === 'said' && last.who === 'him' && <p className="nt-under" data-novie-seen="">{t('novie.seen')}</p>}
           {live && !asleep && (
@@ -476,19 +478,20 @@ function Began({ id, saw, children }: { id: string; /** Only while it is unread.
   );
 }
 
-const Said = memo(function Said({ line, when, next, saw }: { line: Line; when: string | null; /** Nothing has been said since, so she still has it for his next message. */ next: boolean; /** Only while it is unread. */ saw?: (id: string) => void }) {
+const Said = memo(function Said({ line, when, next, saw, gone }: { line: Line; when: string | null; /** Nothing has been said since, so she still has it for his next message. */ next: boolean; /** Only while it is unread. */ saw?: (id: string) => void; /** A picture that can't be fetched. */ gone: (picture: string) => Promise<void> }) {
   const t = useT();
   if (line.kind === 'answered') return <p className="nt-over" data-novie-answered={line.outcome}>{t(OUTCOME[line.outcome])}</p>;
   const words = line.text && <div dir="auto" className="break-words text-prose text-fg"><MarkdownPreview text={line.text} autolink /></div>;
-  const more = [line.cut && t('novie.cut'), line.pictures > 0 && t.plural('novie.pictures', line.pictures)].filter(Boolean).join(' '), over = more && <p className="nt-over">{more}</p>;
+  const unseen = line.pictures - (line.shown?.length ?? 0), pictures = line.shown && <NoviePictures shown={line.shown} his={line.who === 'him'} line={line.who === 'him' && !line.text ? line.id : undefined} at={line.at} gone={gone} />;
+  const more = [line.cut && t('novie.cut'), unseen > 0 && t.plural('novie.pictures', unseen)].filter(Boolean).join(' '), over = more && <p className="nt-over">{more}</p>;
   return (
     <>
       {when && <p className="nt-day"><time dateTime={line.at}>{when}</time></p>}
       {line.who === 'him'
-        ? <div dir="auto" data-novie-him="" data-line={line.id} className="msg-u forced-outline whitespace-pre-wrap break-words">{line.text}</div>
+        ? <>{(line.text || !line.shown) && <div dir="auto" data-novie-him="" data-line={line.id} className="msg-u forced-outline whitespace-pre-wrap break-words">{line.text}</div>}{pictures}</>
         : (
           <article aria-label="Novie" className="nt-her" data-line={line.id} data-novie-said={line.result ?? 'completed'} data-novie-began={line.began ? '' : undefined}>
-            {line.began ? <Began id={line.id} saw={saw}>{words}{over}</Began> : words}
+            {line.began ? <Began id={line.id} saw={saw}>{words}{pictures}{over}</Began> : <>{words}{pictures}</>}
             {line.result === 'stopped' && <p className="nt-over">{t('novie.stopped')}</p>}
             {line.result === 'failed' && <p className="nt-over" role="alert" data-novie-failed={line.why}>{t(FAILED[line.why ?? 'failed'])}</p>}
           </article>

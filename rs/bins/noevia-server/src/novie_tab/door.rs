@@ -6,7 +6,7 @@
 //! a `Debug` output: nothing here that can hold them implements `Debug`.
 
 use super::Settings;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -299,6 +299,50 @@ pub enum Mood {
     Away,
 }
 
+/// The kinds of picture that are shown, by their content and never by what somebody says of them.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Picture {
+    #[serde(rename = "image/png")]
+    Png,
+    #[serde(rename = "image/jpeg")]
+    Jpeg,
+    #[serde(rename = "image/webp")]
+    Webp,
+    #[serde(rename = "image/gif")]
+    Gif,
+}
+
+impl Picture {
+    pub fn of(bytes: &[u8]) -> Option<Self> {
+        let webp = bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP");
+        match bytes {
+            b if b.starts_with(b"\x89PNG\r\n\x1a\n") => Some(Picture::Png),
+            b if b.starts_with(b"\xff\xd8\xff") => Some(Picture::Jpeg),
+            b if b.starts_with(b"GIF87a") || b.starts_with(b"GIF89a") => Some(Picture::Gif),
+            _ if webp => Some(Picture::Webp),
+            _ => None,
+        }
+    }
+
+    pub fn word(self) -> &'static str {
+        match self {
+            Picture::Png => "image/png",
+            Picture::Jpeg => "image/jpeg",
+            Picture::Webp => "image/webp",
+            Picture::Gif => "image/gif",
+        }
+    }
+}
+
+/// A picture of this chat that can be fetched by its id.
+#[derive(Serialize, Deserialize)]
+pub struct Shown {
+    picture: Id,
+    #[serde(rename = "type")]
+    kind: Picture,
+    size: u64,
+}
+
 /// What she is up to. `Own` is something of her own: what she writes about it herself is told, and a step if her door says one; never where it is or in which chat.
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -589,6 +633,9 @@ pub enum Event {
         text: String,
         cut: bool,
         pictures: u32,
+        /// The pictures that can be fetched. Not with an older door.
+        #[serde(default, deserialize_with = "if_good")]
+        shown: Option<Vec<Shown>>,
         #[serde(default, deserialize_with = "if_good")]
         code: Option<Why>,
         #[serde(default, deserialize_with = "if_good")]
@@ -611,9 +658,16 @@ pub enum Event {
         text: String,
         cut: bool,
         pictures: u32,
+        #[serde(default, deserialize_with = "if_good")]
+        shown: Option<Vec<Shown>>,
         /// She began it herself. No other message has the field.
         #[serde(default, deserialize_with = "if_good")]
         began: Option<bool>,
+    },
+    /// A part of a picture.
+    Piece {
+        at: u64,
+        data: String,
     },
     Page {
         older: Option<Id>,
@@ -696,6 +750,7 @@ impl Event {
                 text,
                 cut,
                 pictures,
+                shown,
                 code,
                 steps,
                 seconds,
@@ -703,7 +758,7 @@ impl Event {
                 let failed = matches!(result, Ending::Failed);
                 let code = failed.then(|| code.unwrap_or(Why::Failed));
                 json!({"event": "reply", "run": run, "result": result, "code": code, "text": text, "cut": cut, "pictures": pictures,
-                    "steps": steps, "seconds": seconds})
+                    "shown": shown.as_deref().unwrap_or_default(), "steps": steps, "seconds": seconds})
             }
             Event::Alive => json!({"event": "alive"}),
             Event::End => json!({"event": "end"}),
@@ -723,6 +778,7 @@ impl Event {
             | Event::Stopping { .. }
             | Event::Answered { .. }
             | Event::Message { .. }
+            | Event::Piece { .. }
             | Event::Page { .. }
             | Event::State { .. }
             | Event::Seen { .. }
@@ -939,6 +995,11 @@ pub async fn open(settings: &Settings, ask: Ask) -> Result<Answer, Refusal> {
         _ssh: ssh,
         lines: Lines::new(BufReader::new(hear), id),
     })
+}
+
+/// The bytes in a line of the door: ordinary base64.
+pub fn bytes_of(data: &str) -> Option<Vec<u8>> {
+    STANDARD.decode(data).ok()
 }
 
 /// A short request: everything it answered before its `end`, or why not.

@@ -1664,6 +1664,79 @@ async fn an_older_door_and_a_newer_one_both_work() {
     );
 }
 
+/// Her pictures come back as pictures and as nothing else, to him alone, and never through a side door.
+#[tokio::test]
+async fn her_pictures_come_back_as_pictures_and_as_nothing_else() {
+    let (data, door, him) = tab().await;
+    let said = him.say("#draw me a lemon").await;
+    let reply = said.iter().find(|e| e["event"] == "reply").unwrap();
+    assert_eq!(
+        (&reply["pictures"], &reply["shown"][0]["type"]),
+        (&json!(1), &json!("image/png"))
+    );
+    let id = reply["shown"][0]["picture"].as_str().unwrap().to_owned();
+    let kept = him.get("/history").await.json();
+    assert_eq!(kept["messages"][1]["shown"], reply["shown"]);
+    let address = format!("/picture?picture={id}");
+    let picture = him.get(&address).await;
+    let header = |name: &str| {
+        let found = picture.headers.iter().find(|(k, _)| k == name);
+        found.unwrap().1.clone()
+    };
+    assert_eq!(picture.status, 200);
+    assert_eq!(header("content-type"), "image/png");
+    assert_eq!(header("x-content-type-options"), "nosniff");
+    assert_eq!(
+        header("content-security-policy"),
+        "default-src 'none'; sandbox"
+    );
+    assert!(header("cache-control").starts_with("no-store"));
+
+    // What isn't a picture never leaves as one, whatever the door says of it; pieces out of order are none either.
+    for not_one in [
+        "<svg onload=alert(1)>",
+        "<html><script>1</script>",
+        "%PDF-1.7 hello",
+    ] {
+        let bytes = base64::engine::general_purpose::STANDARD.encode(not_one);
+        door.set(json!({"picture": bytes}));
+        let named = {
+            let hash = <sha2::Sha256 as sha2::Digest>::digest(not_one.as_bytes());
+            let whole = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(hash);
+            format!("p_{}", &whole[..22])
+        };
+        let got = him.get(&format!("/picture?picture={named}")).await;
+        assert_eq!(got.status, 503, "{not_one}");
+        assert!(!got.text.contains(not_one));
+    }
+    door.set(json!({"falsely": "piece"}));
+    assert_eq!(him.get(&address).await.status, 503);
+    door.set(json!({"falsely": null}));
+
+    let heard = door.heard().len();
+    for wrong in [
+        "/picture",
+        "/picture?picture=../x",
+        "/picture?picture=p_1&x=1",
+        "/picture?file=p_1",
+    ] {
+        assert_eq!(code(&him.get(wrong).await), (400, "bad_request".into()));
+    }
+    let locked = Him::new(him.at);
+    assert_eq!(code(&locked.get(&address).await), (423, "locked".into()));
+    assert_eq!(door.heard().len(), heard, "none of it reached the door");
+    door.set(json!({"forgetPictures": true}));
+    assert_eq!(code(&him.get(&address).await), (409, "not_found".into()));
+    let _ = data;
+
+    // A door from before pictures: none are named, and the talk goes on.
+    door.set(json!({"older": true}));
+    assert_eq!(code(&him.get(&address).await), (400, "bad_request".into()));
+    let old = him.get("/history").await.json();
+    assert_eq!(old["messages"][1]["shown"], json!([]));
+    assert_eq!(names(&him.say("hi").await).last(), Some(&"end"));
+}
+
 /// noevia#4689: tab A asked with the unlock from before her door started again, tab B unlocked meanwhile, and A's answer
 /// comes last. Both share one cookie, so A's answer must leave it alone.
 #[tokio::test]
