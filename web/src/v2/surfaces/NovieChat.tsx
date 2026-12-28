@@ -1,7 +1,7 @@
 // Noevia's start page where it is Novie's (`#/agents`): the talk with her, and nothing before it. Her answers go through the chat's own safe renderer; what
 // she asks to run is shown as plain text, by this app, from the real command.
-import { Fragment, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react';
-import { ArrowDown, ArrowUp, ChevronDown, ChevronUp, KeyRound, Mic, Smartphone, Square, X } from 'lucide-react';
+import { Fragment, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type DragEvent, type ReactNode, type RefObject } from 'react';
+import { ArrowDown, ArrowUp, ChevronDown, ChevronUp, FileText, KeyRound, Mic, Plus, RotateCw, Smartphone, Square, X } from 'lucide-react';
 import { ApprovalCard, ApproveButton, DenyButton } from '../components/ApprovalCard';
 import { showEnd, showStart, useSeen } from '../components/use-seen';
 import { Button } from '../components/ui/button';
@@ -15,6 +15,7 @@ import { useRunFoot } from '../lib/run-foot';
 import { LONGEST_S } from '../lib/plain-sound';
 import { useIsMobile } from '../lib/use-mobile';
 import { questionOf, tooLongForNow, useNovieTab, type Card, type Code, type Doing, type Failed, type Line, type NovieState, type NovieTab, type Waiting } from '../data/novie-tab';
+import { MOST_FILES, type Attached, type FileWhy } from '../data/novie-files';
 import { AgentStopSection } from '../shell/Rail';
 import { SurfaceLayout } from '../shell/SurfaceLayout';
 import { MarkdownPreview } from '../../shared/markdown-preview';
@@ -25,7 +26,7 @@ import { previewTool } from './NoviePreview';
 import { composerKeyAction, useAccountPreferences } from '../../shared/user-preferences';
 import { showDirectionControls } from '../../shared/visible-controls';
 import { activeLocale, useT } from '../i18n';
-import { formatDay, formatLongDay, formatMonthDay, formatTime } from '../i18n/format';
+import { formatDay, formatList, formatLongDay, formatMonthDay, formatTime } from '../i18n/format';
 import '../i18n/common';
 import '../i18n/novie';
 import './novie-chat.css';
@@ -33,7 +34,7 @@ import './novie-chat.css';
 const WHY = {
   bad_request: 'novie.why.wrong', door_failed: 'novie.why.wrong', not_found: 'novie.why.wrong', already_sent: 'novie.why.wrong', too_large: 'novie.why.tooLarge', locked: 'novie.why.locked',
   touch_refused: 'novie.why.refused', challenge_over: 'novie.why.late', approval_over: 'novie.why.over', too_many: 'novie.why.tooMany', away: 'novie.why.away', lost: 'novie.why.lost',
-  update: 'novie.why.update', cancelled: 'novie.why.cancelled', no_passkey: 'novie.why.noPasskey', not_now: 'novie.why.cancelled', full: 'novie.why.full', not_read: 'novie.why.notRead', no_older: 'novie.why.noOlder',
+  update: 'novie.why.update', cancelled: 'novie.why.cancelled', no_passkey: 'novie.why.noPasskey', not_now: 'novie.why.cancelled', full: 'novie.why.full', not_read: 'novie.why.notRead', unfinished: 'novie.why.filesAgain', no_older: 'novie.why.noOlder',
 } as const satisfies Record<Code, string>;
 const FAILED = { kept: 'novie.failed.kept', back: 'novie.failed.back', silent: 'novie.failed.silent', away: 'novie.failed.away', gone: 'novie.failed.gone', model: 'novie.failed.model', too_long: 'novie.failed.tooLong', door: 'novie.failed', failed: 'novie.failed' } as const satisfies Record<Failed, string>;
 const HEAR_WHY = {
@@ -41,6 +42,10 @@ const HEAR_WHY = {
   busy: 'novie.hear.busy', no_room: 'novie.hear.noRoom', away: 'novie.hear.away', broken: 'novie.hear.broken',
 } as const satisfies Record<HearWhy, string>;
 const TOLD = { going: 'novie.sending', step: 'novie.told.step', thought: 'novie.told.thought', read: 'novie.told.read', next: 'novie.told.next', asking: 'novie.told.asking' } as const;
+const FILE_WHY = {
+  too_large: 'novie.file.tooLarge', empty: 'novie.file.empty', heic: 'novie.file.heic', no_room: 'novie.file.noRoom', no_folder: 'novie.file.noFolder', file_broken: 'novie.file.broken',
+  locked: 'novie.why.locked', lost: 'novie.file.lost', too_old: 'novie.file.tooOld', gone: 'novie.file.gone', wrong: 'novie.why.wrong',
+} as const satisfies Record<FileWhy, string>;
 const OUTCOME = { once: 'novie.over.once', deny: 'novie.over.deny', expired: 'novie.over.expired', stopped: 'novie.over.stopped' } as const;
 
 function awayTime(iso: string, nowMs: number): string {
@@ -447,10 +452,11 @@ function Queue({ state, tab, id, open }: { state: NovieState; tab: NovieTab; id:
 }
 function Waits({ it, first, tab }: { it: Waiting; first: boolean; tab: NovieTab }) {
   const t = useT();
-  const text = it.text.slice(0, 60);
+  const text = (it.text || it.files.join(', ')).slice(0, 60);
   return (
     <li data-novie-waits={it.run ? 'there' : 'going'}>
-      <div dir="auto" className="nt-queued">{it.text}</div>
+      {it.text && <div dir="auto" className="nt-queued">{it.text}</div>}
+      <Went files={it.files} previews={it.previews} />
       <p className="nt-over">
         <span>{t(it.taking ? 'novie.waits.taking' : !it.run ? 'novie.sending' : first ? 'novie.waits.next' : 'novie.waits.then')}</span>
         {it.cut && <span>{t('novie.cut')}</span>}
@@ -507,18 +513,31 @@ function Began({ id, saw, children }: { id: string; /** Only while it is unread.
   );
 }
 
+/** What went with his message: names, and small pictures of his own until the history has the real ones. */
+function Went({ files, previews, line }: { files: string[]; previews: string[]; /** His whole message, when there is no word with it. */ line?: string }) {
+  const t = useT();
+  if (!files.length && !previews.length) return null;
+  return (
+    <div className="nt-went" data-novie-went="" data-line={line}>
+      {previews.map((src, i) => <img key={i} src={src} alt={t('novie.picture.his')} />)}
+      {files.map((name, i) => <span key={i} className="nt-file"><FileText aria-hidden className="size-4 shrink-0" /><bdi>{showDirectionControls(name)}</bdi></span>)}
+    </div>
+  );
+}
+
 const Said = memo(function Said({ line, when, next, saw, gone, things: thingsStore, side }: { line: Line; when: string | null; /** Nothing has been said since, so she still has it for his next message. */ next: boolean; /** Only while it is unread. */ saw?: (id: string) => void; /** A picture that can't be fetched. */ gone: (picture: string) => Promise<void>; things: NovieThingsStore; side: boolean }) {
   const t = useT();
   if (line.kind === 'answered') return <p className="nt-over" data-novie-answered={line.outcome}>{t(OUTCOME[line.outcome])}</p>;
   const words = line.text && <div dir="auto" className="break-words text-prose text-fg"><MarkdownPreview text={line.text} autolink codeTools={line.who === 'novie' ? previewTool : undefined} /></div>;
-  const unseen = line.pictures - (line.shown?.length ?? 0), pictures = line.shown && <NoviePictures shown={line.shown} his={line.who === 'him'} line={line.who === 'him' && !line.text ? line.id : undefined} at={line.at} gone={gone} />;
+  const went = line.who === 'him' && <Went files={line.files ?? []} previews={line.previews ?? []} line={line.text || line.shown?.length ? undefined : line.id} />;
+  const unseen = line.pictures - (line.shown?.length ?? 0), pictures = line.shown && <NoviePictures shown={line.shown} his={line.who === 'him'} line={line.who === 'him' && !line.text && !line.files?.length && !line.previews?.length ? line.id : undefined} at={line.at} gone={gone} />;
   const cards = line.who === 'novie' && line.things && <NovieThingCards things={line.things} store={thingsStore} side={side} />;
   const more = [line.cut && t('novie.cut'), unseen > 0 && t.plural('novie.pictures', unseen)].filter(Boolean).join(' '), over = more && <p className="nt-over">{more}</p>;
   return (
     <>
       {when && <p className="nt-day"><time dateTime={line.at}>{when}</time></p>}
       {line.who === 'him'
-        ? <>{(line.text || !line.shown) && <div dir="auto" data-novie-him="" data-line={line.id} className="msg-u forced-outline whitespace-pre-wrap break-words">{line.text}</div>}{pictures}</>
+        ? <>{(line.text || (!line.shown?.length && !line.files?.length && !line.previews?.length)) && <div dir="auto" data-novie-him="" data-line={line.id} className="msg-u forced-outline whitespace-pre-wrap break-words">{line.text}</div>}{went}{pictures}</>
         : (
           <article aria-label="Novie" className="nt-her" data-line={line.id} data-novie-said={line.result ?? 'completed'} data-novie-began={line.began ? '' : undefined}>
             {line.began ? <Began id={line.id} saw={saw}>{words}{pictures}{cards}{over}</Began> : <>{words}{pictures}{cards}</>}
@@ -607,16 +626,25 @@ const clock = (seconds: number) => `${Math.floor(seconds / 60)}:${String(seconds
 export function Box({ state, tab, waits: list, deps }: { state: NovieState; tab: NovieTab; /** The list of what waits, for the line that stands for it on a low view. */ waits?: { count: number; list: string; open: boolean; /** Not while she asks something. */ toggle: (() => void) | null }; /** For tests: a made-up microphone. */ deps?: HearDeps }) {
   const t = useT();
   const { sendKey } = useAccountPreferences();
-  const { draft, live, note } = state;
+  const { draft, live, note, files } = state;
+  const picker = useRef<HTMLInputElement>(null);
+  const [tooMany, setTooMany] = useState(false);
+  const [dropping, setDropping] = useState(false);
+  const dragDepth = useRef(0);
+  useEffect(() => { if (!state.takesFiles) { dragDepth.current = 0; setDropping(false); } }, [state.takesFiles]);
+  const add = (chosen: File[]) => { if (chosen.length) setTooMany(!tab.files.add(chosen)); };
+  const hasFiles = (e: DragEvent) => Array.from(e.dataTransfer?.types ?? []).includes('Files');
+  const ready = files.every((f) => f.id !== null);
+  const something = !!draft.trim() || files.length > 0;
   // On a computer the box is ready to write in; on a phone that would push the keyboard into view.
   const box = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
     if (window.matchMedia?.('(hover: hover) and (pointer: fine)').matches && (!document.activeElement || document.activeElement === document.body)) box.current?.focus({ preventScroll: true });
   }, []);
   // She is at something: what he sends now waits until she is done, and the button says so.
-  const waits = !!live && !live.lost && !!draft.trim();
+  const waits = !!live && !live.lost && something;
   // Or he tells her now, and she reads it after the step she is at. Only where her door can, and not while she sleeps.
-  const now = waits && state.steers && !!live.run && !live.stopping && !live.asleepUntil;
+  const now = waits && !!draft.trim() && !files.length && state.steers && !!live.run && !live.stopping && !live.asleepUntil;
   const long = now && tooLongForNow(draft);
   const minutes = note?.retryAfter ? Math.max(1, Math.ceil(note.retryAfter / 60)) : 0;
   const { hearing, at, seconds, why } = useHearing(tab, box, deps);
@@ -627,10 +655,10 @@ export function Box({ state, tab, waits: list, deps }: { state: NovieState; tab:
   const listening = at === 'listening';
   // From the first moment there is a line that says so, and a way out beside it.
   const doing = at === 'off' ? '' : t(listening ? 'novie.hear.listening' : at === 'asking' ? 'novie.hear.asking' : 'novie.hear.writing');
-  const speak = mayHear && !answering && (listening || !draft.trim());
+  const speak = mayHear && !answering && (listening || !something);
   return (
     <div className="nt-box" data-novie-hears={at}>
-      <p role="alert" className="nt-note" data-novie-note={note?.code}>{note && <>{t(WHY[note.code])} {minutes > 0 && note.code === 'too_many' && t.plural('novie.why.inMinutes', minutes)} {note.cameBack && t('novie.why.kept')} {note.cut && t('novie.cut')}</>}</p>
+      <p role="alert" className="nt-note" data-novie-note={note?.code}>{note && <>{note.names ? t('novie.why.chooseAgain', { names: formatList(note.names.map(showDirectionControls)) }) : t(WHY[note.code])} {minutes > 0 && note.code === 'too_many' && t.plural('novie.why.inMinutes', minutes)} {note.cameBack && t('novie.why.kept')} {note.cut && t('novie.cut')}</>}</p>
       {long && <p role="status" className="nt-note" data-novie-long="">{t('novie.send.long')}</p>}
       {mayHear && (
         <>
@@ -646,12 +674,35 @@ export function Box({ state, tab, waits: list, deps }: { state: NovieState; tab:
           )}
         </>
       )}
-      <form className="composer forced-outline" data-novie-composer={waits ? 'waits' : undefined} onSubmit={(e) => { e.preventDefault(); void tab.send(); }} onKeyDown={(e) => { if (e.key === 'Escape' && at !== 'off') { e.preventDefault(); hearing.cancel(); } }}>
+      {state.takesFiles && files.length > 0 && (
+        <ul className="nt-files" aria-label={t('novie.file.list')}>
+          {files.map((f) => <OneFile key={f.key} file={f} tab={tab} />)}
+        </ul>
+      )}
+      {tooMany && <p role="alert" className="nt-note">{t('novie.file.tooMany', { count: MOST_FILES })}</p>}
+      <form
+        className="composer forced-outline"
+        data-novie-composer={waits ? 'waits' : undefined}
+        data-novie-dropping={dropping ? '' : undefined}
+        onSubmit={(e) => { e.preventDefault(); void tab.send(); }}
+        onKeyDown={(e) => { if (e.key === 'Escape' && at !== 'off') { e.preventDefault(); hearing.cancel(); } }}
+        onDragEnter={(e) => { if (!state.takesFiles || !hasFiles(e)) return; e.preventDefault(); dragDepth.current += 1; setDropping(true); }}
+        onDragOver={(e) => { if (!state.takesFiles || !hasFiles(e)) return; e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; }}
+        onDragLeave={(e) => { if (!state.takesFiles || !hasFiles(e)) return; dragDepth.current = Math.max(0, dragDepth.current - 1); if (!dragDepth.current) setDropping(false); }}
+        onDrop={(e) => { if (!state.takesFiles) return; const dropped = Array.from(e.dataTransfer?.files ?? []); if (!dropped.length && !hasFiles(e)) return; e.preventDefault(); dragDepth.current = 0; setDropping(false); add(dropped); }}
+      >
+        {state.takesFiles && (
+          <>
+            <input ref={picker} type="file" multiple hidden data-novie-files="" aria-label={t('novie.file.add')} onChange={(e) => { const chosen = Array.from(e.target.files ?? []); e.target.value = ''; add(chosen); }} />
+            <button type="button" className="nt-plus" data-novie-plus="" aria-label={t('novie.file.add')} disabled={files.length >= MOST_FILES} onClick={() => picker.current?.click()}><Plus aria-hidden className="size-5" /></button>
+          </>
+        )}
         <Textarea
           ref={box}
           rows={1} autoComplete="off" value={draft} placeholder={t('novie.box.placeholder')} aria-label={t('novie.box.placeholder')} data-novie-box=""
           className="max-h-96 max-md:max-h-composer-mobile max-md:overflow-y-auto px-0.5"
           onChange={(e) => tab.type(e.target.value)}
+          onPaste={(e) => { const pasted = Array.from(e.clipboardData?.files ?? []); if (state.takesFiles && pasted.length) { e.preventDefault(); add(pasted); } }}
           onKeyDown={(e) => {
             if (composerKeyAction({ key: e.key, shiftKey: e.shiftKey, metaKey: e.metaKey, ctrlKey: e.ctrlKey, isComposing: e.nativeEvent.isComposing }, sendKey) !== 'send') return;
             e.preventDefault();
@@ -668,7 +719,7 @@ export function Box({ state, tab, waits: list, deps }: { state: NovieState; tab:
           <div className="nt-acts">
           {live && !live.lost && <button type="button" className="send stop" data-novie-stop="" aria-label={t(live.stopping ? 'novie.stopping' : 'novie.stop')} disabled={!live.run || live.stopping} onClick={() => void tab.stop()}><Square className="i s fill-current" strokeWidth={2} /></button>}
           {now && !long && <button type="button" className="nt-send-now" data-novie-tell="" onClick={() => void tab.tellNow()}>{t('novie.send.now')}</button>}
-          {waits ? <button type="submit" className="nt-send-later" data-novie-send="later">{t('novie.send.later')}</button>
+          {waits ? <button type="submit" className="nt-send-later" data-novie-send="later" disabled={!ready}>{t('novie.send.later')}</button>
             : speak
               ? (
                 <button type="button" className="send stop" data-novie-speak={at} aria-label={t(listening ? 'novie.hear.stop' : 'novie.hear.start')} title={t(listening ? 'novie.hear.stop' : 'novie.hear.start')}
@@ -676,10 +727,27 @@ export function Box({ state, tab, waits: list, deps }: { state: NovieState; tab:
                   {listening ? <Square className="i s fill-current" strokeWidth={2} aria-hidden /> : <Mic className="i s" aria-hidden />}
                 </button>
               )
-              : !answering && <button type="submit" className="send" data-novie-send="" aria-label={t('common.send')} disabled={!draft.trim()}><ArrowUp className="i s" /></button>}
+              : !answering && <button type="submit" className="send" data-novie-send="" aria-label={t('common.send')} disabled={!something || !ready}><ArrowUp className="i s" /></button>}
           </div>
         </div>
       </form>
     </div>
+  );
+}
+
+/** One file on its way: how far it is, why it didn't go, and a way to leave it out. */
+function OneFile({ file, tab }: { file: Attached; tab: NovieTab }) {
+  const t = useT();
+  const percent = Math.round(file.part * 100);
+  return (
+    <li className="nt-file" data-novie-file={file.why ?? (file.id ? 'there' : 'going')}>
+      {file.preview ? <img src={file.preview} alt="" /> : <FileText aria-hidden className="size-5 shrink-0" />}
+      <span className="nt-file-name"><bdi>{showDirectionControls(file.name)}</bdi>
+        <small role={file.why ? 'alert' : undefined}>{file.why ? t(FILE_WHY[file.why]) : file.id ? t('novie.file.there') : t('novie.file.going', { percent })}</small>
+        {!file.id && !file.why && <progress max={100} value={percent} aria-label={file.name} />}
+      </span>
+      {file.why && !['heic', 'empty', 'too_large', 'too_old', 'gone'].includes(file.why) && <button type="button" aria-label={t('novie.file.retry', { name: file.name })} onClick={() => tab.files.retry(file.key)}><RotateCw aria-hidden className="size-4" /></button>}
+      <button type="button" data-novie-file-remove="" aria-label={t('novie.file.remove', { name: file.name })} onClick={() => tab.files.remove(file.key)}><X aria-hidden className="size-4" /></button>
+    </li>
   );
 }

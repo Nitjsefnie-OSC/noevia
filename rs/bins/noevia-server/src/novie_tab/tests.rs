@@ -255,6 +255,8 @@ async fn the_examples_of_the_format_are_understood() {
             "approval" => "approval",
             "history" => "history",
             "seen" => "seen",
+            "drop" => "drop",
+            "file" => "file",
             "picture" => "picture",
             "things" => "things",
             "thing" => "thing",
@@ -345,7 +347,7 @@ async fn the_examples_of_the_format_are_understood() {
         assert_eq!(events[0].for_page().unwrap()["run"], line["run"]);
         words.push(code.word());
     }
-    assert_eq!(words.len(), 13);
+    assert_eq!(words.len(), 17);
 }
 
 /// The worked values of the format, and nothing but the five known fields.
@@ -778,5 +780,135 @@ fn a_picture_is_what_its_first_bytes_say() {
         b"%PDF-1.7",
     ] {
         assert_eq!(of(none), None);
+    }
+}
+
+#[test]
+fn turned_down_strips_body_cookie_and_file_header() {
+    let mut req = Request::builder()
+        .method(Method::POST)
+        .uri("/api/novie-tab/file")
+        .header(header::CONTENT_LENGTH, "5")
+        .header(header::TRANSFER_ENCODING, "chunked")
+        .header(
+            FILE_HEADER,
+            "name=secret-tax.pdf&size=5&sha256=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        )
+        .header(header::COOKIE, format!("{COOKIE}=abc.def; other=1"))
+        .body(Body::from("hello"))
+        .unwrap();
+    turned_down(&mut req);
+    assert!(req.headers().get(FILE_HEADER).is_none());
+    assert!(req.headers().get(header::CONTENT_LENGTH).is_none());
+    assert!(req.headers().get(header::TRANSFER_ENCODING).is_none());
+    let cookies: Vec<&str> = req
+        .headers()
+        .get_all(header::COOKIE)
+        .iter()
+        .map(|v| v.to_str().unwrap())
+        .collect();
+    assert_eq!(cookies, vec!["other=1"]);
+}
+
+#[tokio::test]
+async fn empty_trailer_and_drip_frames_hit_file_deadlines() {
+    use axum::http::HeaderMap;
+    use futures_util::stream;
+    use http_body::Frame;
+
+    // 1. Repeated empty DATA frames never reset `between`.
+    let mut empty_body = Body::from_stream(stream::unfold((), |()| async {
+        tokio::time::sleep(Duration::from_millis(15)).await;
+        Some((Ok::<_, std::io::Error>(Bytes::new()), ()))
+    }));
+    let started = Instant::now();
+    let why = next_data(
+        &mut empty_body,
+        Duration::from_millis(80),
+        Instant::now() + Duration::from_millis(500),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(why.word(), "unfinished");
+    assert!(started.elapsed() < Duration::from_millis(300));
+
+    // 2. Repeated non-DATA trailer frames never reset `between`.
+    let trailer_stream = stream::unfold((), |()| async {
+        tokio::time::sleep(Duration::from_millis(15)).await;
+        Some((
+            Ok::<_, std::io::Error>(Frame::trailers(HeaderMap::new())),
+            (),
+        ))
+    });
+    let mut trailer_body = Body::new(http_body_util::StreamBody::new(trailer_stream));
+    let started = Instant::now();
+    let why = next_data(
+        &mut trailer_body,
+        Duration::from_millis(80),
+        Instant::now() + Duration::from_millis(500),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(why.word(), "unfinished");
+    assert!(started.elapsed() < Duration::from_millis(300));
+
+    // 3. 1-byte DATA frames faster than `between` still hit the overall `deadline`.
+    let mut drip_body = Body::from_stream(stream::unfold((), |()| async {
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        Some((Ok::<_, std::io::Error>(Bytes::from_static(b"x")), ()))
+    }));
+    let deadline = Instant::now() + Duration::from_millis(120);
+    let started = Instant::now();
+    let mut got = 0usize;
+    let err = loop {
+        match next_data(&mut drip_body, Duration::from_millis(80), deadline).await {
+            Ok(b) => got += b.len(),
+            Err(e) => break e,
+        }
+    };
+    assert_eq!(err.word(), "unfinished");
+    assert!(got >= 1);
+    assert!(started.elapsed() < Duration::from_millis(350));
+
+    // 4. Stalled/lost transfers skip the second drain.
+    assert!(!should_drain(&Err(Refusal::code(Code::Unfinished))));
+    assert!(!should_drain(&Err(Refusal::Lost)));
+    assert!(should_drain(&Err(Refusal::code(Code::TooLarge))));
+}
+
+#[test]
+fn a_file_is_named_once_and_whole() {
+    let sha = "a".repeat(64);
+    let said = |name: &str, size: &str, sha: &str| format!("name={name}&size={size}&sha256={sha}");
+    let good = Named::of(&said("a%20b.pdf", "7", &sha)).unwrap();
+    assert_eq!((good.name.as_str(), good.size), ("a b.pdf", 7));
+    let long = "a".repeat(256);
+    for bad in [
+        String::new(),
+        said("", "7", &sha),
+        said("   ", "7", &sha),
+        said(".", "7", &sha),
+        said("..", "7", &sha),
+        said("a..b.pdf", "7", &sha),
+        said("..%2F..%2Fetc%2Fpasswd", "7", &sha),
+        said("a%2Fb.pdf", "7", &sha),
+        said("a%5Cb.pdf", "7", &sha),
+        said("a%E2%80%AEfdp.exe", "7", &sha),
+        said("a%E2%81%A6b%E2%81%A9", "7", &sha),
+        said("a%E2%80%8Bb", "7", &sha),
+        said("a%E2%80%A8b", "7", &sha),
+        said("a%E2%80%A9b", "7", &sha),
+        said(&long, "7", &sha),
+        said("a%00", "7", &sha),
+        said("a%0A", "7", &sha),
+        said("a", "0", &sha),
+        said("a", "-1", &sha),
+        said("a", "x", &sha),
+        said("a", "7", "abc"),
+        said("a", "7", &"A".repeat(64)),
+        format!("{}&name=b", said("a", "7", &sha)),
+        format!("{}&other=1", said("a", "7", &sha)),
+    ] {
+        assert!(Named::of(&bad).is_none(), "{bad}");
     }
 }

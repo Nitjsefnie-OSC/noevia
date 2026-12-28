@@ -39,7 +39,7 @@ export function ModelsHome({ facts, onAdd, onFree, onAll, onCloud, onAgain, onLi
         {hers.length > 0 && <Act icon={Sparkles} id="novie" title={t('engine.home.novie')} says={t('engine.home.novieSays')} open={panel === 'novie'} onClick={() => setPanel(panel === 'novie' ? null : 'novie')} />}
       </section>
       {panel === 'room' && <RoomPanel room={facts.room} onAgain={onAgain} onLive={onLive} />}
-      {panel === 'novie' && <section className="mh-panel mh-pad" data-home-novie=""><ul>{hers.map((h) => <li key={h.name} className="mh-line"><span>{h.name}{h.where && <small>{h.where}</small>}</span><State state={h.state} /></li>)}</ul></section>}
+      {panel === 'novie' && <section className="mh-panel mh-pad" data-home-novie=""><ul>{hers.map((h) => <li key={h.name} className="mh-line"><span>{h.name}{h.where && <small data-helper-where={h.where}>{t(`engine.home.where.${h.where}` as V2Key)}</small>}</span><State state={h.state} /></li>)}</ul></section>}
       <section className="mh-panel" aria-label={t('engine.home.kinds')}>
         {facts.groups.map((g) => <Group key={g.id} group={g} open={open.has(g.id)} onFlip={() => flip(g.id)} onAdd={onAdd} />)}
         <button type="button" className="mh-row" data-home-group="cloud" onClick={onCloud}>

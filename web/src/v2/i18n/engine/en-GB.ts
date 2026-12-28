@@ -1465,5 +1465,15 @@ export const EN_GB_ENGINE = {
   "ai.dl.pollStopped": "Could not read downloads. Sign in as an administrator and reload to check again.",
   "engine.get.downloadedOnly": "{name} finished downloading.",
   "engine.get.setUpCheckFailed": "{name} finished downloading, but the server could not be checked right now. It will check again on the next update.",
+  "ai.models.otherSizes.one": "{count} other size",
+  "ai.models.otherSizes.other": "{count} other sizes",
+  "ai.models.hideOtherSizes": "Hide other sizes",
+  "ai.models.verdict.beside": "Fits beside the loaded model",
+  "ai.models.verdict.instead": "Fits only instead of the loaded model",
+  "ai.models.verdict.doesNotFit": "Too big for your cards",
+  "ai.models.verdict.unknown": "Not checked yet",
+  "engine.home.where.processor": "Processor",
+  "engine.home.where.cards": "Graphics cards",
+  "engine.home.where.aiChip": "AI chip",
 };
 export type EngineKey = keyof typeof EN_GB_ENGINE;
