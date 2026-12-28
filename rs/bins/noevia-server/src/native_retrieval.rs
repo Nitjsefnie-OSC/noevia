@@ -285,7 +285,9 @@ impl Retrieval {
                 maintenance_held: &held,
                 rerank_env: Some(&rerank_env),
                 versions: Versions::new(),
-                limit: TOP_K,
+                // Text hits are discarded here: limit = 0 skips both dense text search and any
+                // hybrid lexical scan while still running the image search.
+                limit: 0,
                 until: None,
             },
             Some(self.images),
@@ -446,6 +448,7 @@ where
         return none;
     }
     let versions = inputs.versions;
+    let limit = inputs.limit;
     let hybrid = hybrid_lexical_enabled(deps.knobs.get(HYBRID_LEXICAL_ENV).map(String::as_str));
     let question_for_search = inputs.question.to_owned();
     let mut found = blocking(move || {
@@ -455,6 +458,10 @@ where
             model: &model,
         };
         match (images, hybrid) {
+            (Some(settings), _) if limit == 0 => {
+                search::search_images_only(&conn, target, &query, settings).ok()
+            }
+            (None, _) if limit == 0 => Some(WithImages::default()),
             (Some(settings), false) => {
                 search::search_with_images(&conn, target, &query, pool, &versions, settings).ok()
             }

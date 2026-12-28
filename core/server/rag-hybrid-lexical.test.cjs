@@ -163,13 +163,13 @@ dbTest('A97b synthetic before/after eval: exact-word rescue + zero semantic regr
   const rustParityExpected = [
     ['q_err_code', [['runbook-transport.md', 0.556], ['infra-overview.md', 0.444], ['infra-metrics.md', 0.437]]],
     ['q_sku', [['parts-catalog-a.md', 0.991], ['parts-catalog-b.md', 0.556]]],
-    ['q_config_flag', [['runtime-flags.md', 0.954], ['ml-serving-f.md', 0.848], ['ml-serving-a.md', 0.444]]],
+    ['q_config_flag', [['runtime-flags.md', 0.954], ['ml-serving-f.md', 0.761], ['ml-serving-a.md', 0.444]]],
     ['q_version', [['changelog-prev.md', 0.991], ['changelog-v241.md', 0.556]]],
     ['q_noncontig_terms', [['infra-overview.md', 0.444], ['consensus-notes.md', 0.444], ['infra-metrics.md', 0.437]]],
     ['q_exact_phrase', [['security-notes.md', 0.848], ['tls-audit.md', 0.556], ['infra-overview.md', 0.444]]],
     ['q_filename', [['finance/INV_8831_LEDGER.md', 0.556], ['parts-catalog-a.md', 0.444]]],
-    ['q_sem_outage', [['dr-playbook.md', 0.444], ['infra-alerts.md', 0.444]]],
-    ['q_sem_thermal', [['chassis-airflow.md', 0.444], ['ml-serving-b.md', 0.444]]],
+    ['q_sem_outage', [['dr-playbook.md', 0.444]]],
+    ['q_sem_thermal', [['chassis-airflow.md', 0.444], ['ml-serving-b.md', 0.356]]],
     ['q_sem_rotation', [['trust-lifecycle.md', 0.444]]],
   ];
   for (const [qid, wantTop] of rustParityExpected) {
@@ -180,6 +180,9 @@ dbTest('A97b synthetic before/after eval: exact-word rescue + zero semantic regr
       wantTop,
       `Rust/Node parity mismatch on ${qid}`,
     );
+    if (qid === 'q_sem_outage') {
+      assert.equal(got.length, 1, 'q_sem_outage must have zero lexical distractors after stopword expansion');
+    }
   }
 });
 
@@ -349,4 +352,282 @@ test('Planted Fault 6: Rust/Node exact parity on tokenizer, BM25 lexical scoring
   assert.equal(lexFile.length, 1);
   assert.equal(lexFile[0].id, 3);
   assert.equal(lexFile[0].exactIdent, true);
+});
+
+test('Follow-up MEDIUM-1: Unicode char-class parity (Indic marks, circled letters, NEL vs BOM)', () => {
+  assert.deepEqual(hybrid.tokenize('काम'), ['काम']);
+  assert.deepEqual(hybrid.tokenize('ⒶⒷ'), ['ⓐⓑ']);
+
+  const docs = [
+    { id: 1, file: 'indic.md', body: 'परियोजना काम विवरण' },
+    { id: 2, file: 'nel.md', body: '\uFEFFsilent\u0085fallback to legacy cipher' },
+    { id: 3, file: 'bom-split.md', body: 'silent\uFEFFfallback to legacy cipher' },
+  ];
+  const indicHits = hybrid.scoreLexical('काम', docs, 6);
+  assert.equal(indicHits.length, 1);
+  assert.equal(indicHits[0].file, 'indic.md');
+
+  const phraseHits = hybrid.scoreLexical('silent fallback to legacy cipher', docs, 6);
+  assert.equal(phraseHits.length, 2);
+  assert.equal(phraseHits[0].file, 'nel.md');
+  assert.equal(phraseHits[0].exactIdent, true);
+  assert.equal(phraseHits[1].file, 'bom-split.md');
+  assert.equal(phraseHits[1].exactIdent, false);
+});
+
+dbTest('Follow-up MEDIUM-2: lexical scan keeps newest chunks (DESC) and skips oversized chunks', async () => {
+  const Database = require('better-sqlite3');
+  const sqliteVec = require('sqlite-vec');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qa-rag-a97b-m2-'));
+  const target = { profile: 'embeddinggemma-2', model: 'qa-embed-m2' };
+
+  // (a) Row cap recency (> 4000 chunks): newest chunk retained, oldest dropped.
+  const capPath = path.join(dir, 'users', USER, 'rag', 'proj-cap.db');
+  fs.mkdirSync(path.dirname(capPath), { recursive: true });
+  {
+    const db = new Database(capPath);
+    db.pragma('journal_mode = WAL');
+    sqliteVec.load(db);
+    db.exec(`
+      CREATE TABLE chunks (id INTEGER PRIMARY KEY, file TEXT NOT NULL, chunk_no INTEGER NOT NULL,
+        body TEXT NOT NULL, content_hash TEXT NOT NULL, version TEXT, direct INTEGER, kind TEXT, meta TEXT);
+      CREATE TABLE vec_meta (key TEXT PRIMARY KEY, value TEXT);
+    `);
+    const slot = slots.ensureSlot(db, target, 2);
+    const ins = db.prepare(
+      "INSERT INTO chunks (id, file, chunk_no, body, content_hash, version, direct, kind, meta) VALUES (?, ?, 0, ?, ?, 'v1', 0, 'text', NULL)",
+    );
+    const total = hybrid.MAX_LEXICAL_SCAN_ROWS + 5;
+    const rows = [];
+    db.transaction(() => {
+      for (let id = 1; id <= total; id += 1) {
+        const body = id === 1 ? 'OLDEST_ALPHA_0001' : (id === total ? 'NEWEST_OMEGA_4005' : `filler chunk ${id}`);
+        const hash = `h-${id}`;
+        ins.run(id, `f${id}.md`, body, hash);
+        rows.push({ id, hash, vector: [0, 1] });
+      }
+      slots.writeVectors(db, slot, rows);
+    })();
+    db.close();
+  }
+
+  // (b) Single oversized chunk (> 8 MiB) does not block scanning valid older chunks.
+  const overPath = path.join(dir, 'users', USER, 'rag', 'proj-over.db');
+  {
+    const db = new Database(overPath);
+    db.pragma('journal_mode = WAL');
+    sqliteVec.load(db);
+    db.exec(`
+      CREATE TABLE chunks (id INTEGER PRIMARY KEY, file TEXT NOT NULL, chunk_no INTEGER NOT NULL,
+        body TEXT NOT NULL, content_hash TEXT NOT NULL, version TEXT, direct INTEGER, kind TEXT, meta TEXT);
+      CREATE TABLE vec_meta (key TEXT PRIMARY KEY, value TEXT);
+    `);
+    const slot = slots.ensureSlot(db, target, 2);
+    const ins = db.prepare(
+      "INSERT INTO chunks (id, file, chunk_no, body, content_hash, version, direct, kind, meta) VALUES (?, ?, 0, ?, ?, 'v1', 0, 'text', NULL)",
+    );
+    const oversized = `GIANT_SKIPPED_9902 ${'x'.repeat(hybrid.MAX_LEXICAL_SCAN_BYTES + 1024)}`;
+    db.transaction(() => {
+      const items = [
+        [1, 'older-valid.md', 'SMALL_OLDER_9901 valid body'],
+        [2, 'giant.md', oversized],
+        [3, 'newer-valid.md', 'TINY_NEWER_9903 valid body'],
+      ];
+      for (const [id, file, body] of items) ins.run(id, file, body, `ho-${id}`);
+      slots.writeVectors(db, slot, items.map(([id]) => ({ id, hash: `ho-${id}`, vector: [0, 1] })));
+    })();
+    db.close();
+  }
+
+  delete require.cache[require.resolve('./rag.cjs')];
+  const rag = require('./rag.cjs');
+  rag._test.setRagFetch(async (_url, init) => {
+    const body = JSON.parse(init.body);
+    return new Response(
+      JSON.stringify({ data: body.input.map((_t, index) => ({ index, embedding: [1, 0] })) }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } },
+    );
+  });
+  rag.init({
+    dataDir: dir,
+    inferenceUrl: 'http://127.0.0.1:9/v1',
+    userDataDirFn: (u) => path.join(dir, 'users', u),
+    userActive: (u) => u === USER,
+    embeddingConfig: { active: () => ({ ...target, baseUrl: 'http://127.0.0.1:9' }) },
+  });
+
+  const newest = await withHybrid(rag, '1', () => rag.searchProject('proj-cap', 'NEWEST_OMEGA_4005', USER));
+  assert.equal(newest.length, 1);
+  assert.equal(newest[0].file, `f${hybrid.MAX_LEXICAL_SCAN_ROWS + 5}.md`);
+  const oldest = await withHybrid(rag, '1', () => rag.searchProject('proj-cap', 'OLDEST_ALPHA_0001', USER));
+  assert.deepEqual(oldest, []);
+
+  const older = await withHybrid(rag, '1', () => rag.searchProject('proj-over', 'SMALL_OLDER_9901', USER));
+  assert.equal(older.length, 1);
+  assert.equal(older[0].file, 'older-valid.md');
+  const newer = await withHybrid(rag, '1', () => rag.searchProject('proj-over', 'TINY_NEWER_9903', USER));
+  assert.equal(newer.length, 1);
+  assert.equal(newer[0].file, 'newer-valid.md');
+  const giant = await withHybrid(rag, '1', () => rag.searchProject('proj-over', 'GIANT_SKIPPED_9902', USER));
+  assert.deepEqual(giant, []);
+});
+
+test('Follow-up MEDIUM-3: single incidental word overlap never displaces dense top-6', () => {
+  const docs = [
+    { id: 1, file: 'dense-1.md', body: 'Thermal throttling ramps chassis fan RPM cleanly.' },
+    { id: 2, file: 'dense-2.md', body: 'Heatsink contact pressure keeps silicon cool.' },
+    { id: 3, file: 'dense-3.md', body: 'Airflow baffles direct intake air over VRMs.' },
+    { id: 4, file: 'dense-4.md', body: 'Junction telemetry triggers protective frequency scaling.' },
+    { id: 5, file: 'dense-5.md', body: 'Vapor chambers equalize die hotspot gradients.' },
+    { id: 6, file: 'dense-6.md', body: 'Exhaust vents prevent recirculation inside rack mounts.' },
+    { id: 7, file: 'unrelated-load.md', body: 'Quantized weights load sequentially from NVMe after startup.' },
+  ];
+  const dense = docs.slice(0, 6).map((d, i) => ({ ...d, score: 0.95 - i * 0.03 }));
+  const lex = hybrid.scoreLexical('preventing processor overheating under sustained load after boot', docs, 24);
+  assert.equal(lex.length, 1);
+  assert.equal(lex[0].file, 'unrelated-load.md');
+  assert.equal(lex[0].exactIdent, false);
+  assert.equal(lex[0].multiTerm, false);
+
+  const fused = hybrid.fuseRrf(dense, lex, 6);
+  assert.deepEqual(
+    fused.map((h) => h.file),
+    ['dense-1.md', 'dense-2.md', 'dense-3.md', 'dense-4.md', 'dense-5.md', 'dense-6.md'],
+  );
+});
+
+test('Follow-up LOW-1: scanLexicalDocs refuses unsafe slot.table / slot.map fail-closed', () => {
+  let prepared = false;
+  const fakeDb = { prepare: () => { prepared = true; throw new Error('should never execute SQL'); } };
+  const unsafeSlots = [
+    null,
+    undefined,
+    {},
+    { table: 'vec_items; DROP TABLE chunks', map: null },
+    { table: 'vec_0123456789ABCDEF', map: null },
+    { table: 'chunks', map: null },
+    { table: 'vec_items', map: 'vecmap_0123456789abcdef; DROP TABLE chunks' },
+    { table: 'vec_items', map: 'chunks' },
+    { table: 'vec_0123456789abcdef', map: 123 },
+  ];
+  for (const bad of unsafeSlots) {
+    assert.deepEqual(hybrid.scanLexicalDocs(fakeDb, bad, '{}'), [], `expected [] for ${JSON.stringify(bad)}`);
+  }
+  assert.equal(prepared, false, 'unsafe slot must fail closed before db.prepare');
+});
+
+dbTest('Follow-up LOW-3(a): searchProjectWithImages with RAG_HYBRID_LEXICAL=1 keeps images isolated', async () => {
+  const Database = require('better-sqlite3');
+  const sqliteVec = require('sqlite-vec');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qa-rag-a97b-l3img-'));
+  const dbPath = path.join(dir, 'users', USER, 'rag', `${PROJECT}.db`);
+  const slot = populateDb(dbPath, FIXTURE);
+
+  const q = FIXTURE.queries[0]; // ERR_EPIPE_7741
+  const db = new Database(dbPath);
+  sqliteVec.load(db);
+  const imgRows = [
+    [201, 'diagram-pipe.png', 'img:201', JSON.stringify({ width: 800, height: 600 }), q.embedding],
+    [202, 'low-score-photo.png', 'img:202', JSON.stringify({ width: 320, height: 240 }), [0, 0, 0, 0, 0, 0, 0, 1]],
+  ];
+  for (const [id, file, hash, meta, vec] of imgRows) {
+    db.prepare(
+      "INSERT INTO chunks (id, file, chunk_no, body, content_hash, version, direct, kind, meta) VALUES (?, ?, 0, 'ERR_EPIPE_7741 image caption', ?, NULL, 0, 'image', ?)",
+    ).run(id, file, hash, meta);
+    db.prepare(`INSERT INTO ${slot.table} (chunk_id, embedding) VALUES (${id}, ?)`).run(slots.serializeF32(vec));
+    db.prepare(`INSERT INTO ${slot.map} (chunk_id, content_hash) VALUES (?, ?)`).run(id, hash);
+  }
+  db.close();
+
+  const rag = freshRag(dir, new Map([[q.query, q.embedding]]));
+  const res = await withHybrid(rag, '1', () => rag.searchProjectWithImages(PROJECT, q.query, USER));
+  assert.equal(res.text[0]?.file, 'runbook-transport.md');
+  assert.ok(res.text.every((h) => !h.file.endsWith('.png')), 'image rows must never enter text hits');
+  assert.equal(res.images.length, 1, 'low-cosine image must not be lexically rescued into images');
+  assert.equal(res.images[0].file, 'diagram-pipe.png');
+  assert.equal(res.indexed.length, 2);
+});
+
+dbTest('Follow-up LOW-3(b): legacy slot.map == null (vec_items) index works with hybrid rescue and isolation', async () => {
+  const Database = require('better-sqlite3');
+  const sqliteVec = require('sqlite-vec');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qa-rag-a97b-l3legacy-'));
+  const dbPath = path.join(dir, 'users', USER, 'rag', 'proj-legacy.db');
+  fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+  const target = { profile: 'nomic-v1', model: 'qa-embed-legacy' };
+
+  const db = new Database(dbPath);
+  db.pragma('journal_mode = WAL');
+  sqliteVec.load(db);
+  db.exec(`
+    CREATE TABLE chunks (id INTEGER PRIMARY KEY, file TEXT NOT NULL, chunk_no INTEGER NOT NULL,
+      body TEXT NOT NULL, content_hash TEXT NOT NULL, version TEXT, direct INTEGER, kind TEXT, meta TEXT);
+    CREATE TABLE vec_meta (key TEXT PRIMARY KEY, value TEXT);
+  `);
+  const slot = slots.ensureSlot(db, target, 4);
+  assert.equal(slot.table, 'vec_items');
+  assert.equal(slot.map, null);
+
+  const lowVec = [0, 0, 0, 1];
+  const highVec = [1, 0, 0, 0];
+  db.prepare("INSERT INTO chunks VALUES (1, 'legacy-doc.md', 0, 'Diagnostic LEGACY_CODE_5512 on bus 4.', 'h1', 'v1', 0, 'text', NULL)").run();
+  db.prepare("INSERT INTO chunks VALUES (2, 'bus-metrics.md', 0, 'General bus metrics overview.', 'h2', 'v1', 0, 'text', NULL)").run();
+  db.prepare("INSERT INTO chunks VALUES (3, 'unvec.md', 0, 'UNVECTORIZED_5513 secret', 'h3', 'v1', 0, 'text', NULL)").run();
+  db.prepare("INSERT INTO chunks VALUES (4, 'direct.md', 0, 'DIRECT_5514 small file', 'h4', 'v1', 1, 'text', NULL)").run();
+  db.prepare("INSERT INTO chunks VALUES (5, 'pic.png', 0, 'IMAGE_5515 caption', 'img:5', NULL, 0, 'image', '{}')").run();
+  slots.writeVectors(db, slot, [
+    { id: 1, hash: 'h1', vector: lowVec },
+    { id: 2, hash: 'h2', vector: highVec },
+    { id: 4, hash: 'h4', vector: lowVec },
+    { id: 5, hash: 'img:5', vector: lowVec },
+  ]);
+  db.close();
+
+  let active = true;
+  const qMap = new Map([
+    ['LEGACY_CODE_5512', [1, 0, 0, 0]],
+    ['UNVECTORIZED_5513', [0, 1, 0, 0]],
+    ['DIRECT_5514', [0, 1, 0, 0]],
+    ['IMAGE_5515', [0, 1, 0, 0]],
+  ]);
+  delete require.cache[require.resolve('./rag.cjs')];
+  const rag = require('./rag.cjs');
+  rag._test.setRagFetch(async (_url, init) => {
+    const body = JSON.parse(init.body);
+    return new Response(
+      JSON.stringify({ data: body.input.map((t, index) => ({ index, embedding: qMap.get(String(t)) || [0, 1, 0, 0] })) }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } },
+    );
+  });
+  rag.init({
+    dataDir: dir,
+    inferenceUrl: 'http://127.0.0.1:9/v1',
+    userDataDirFn: (u) => path.join(dir, 'users', u),
+    userActive: (u) => active && u === USER,
+    embeddingConfig: { active: () => ({ ...target, baseUrl: 'http://127.0.0.1:9' }) },
+  });
+
+  const warn = console.warn;
+  console.warn = () => {};
+  try {
+    const off = await withHybrid(rag, undefined, () => rag.searchProject('proj-legacy', 'LEGACY_CODE_5512', USER));
+    assert.ok(off.every((h) => h.file !== 'legacy-doc.md'), 'OFF must miss legacy exact ID');
+
+    const on = await withHybrid(rag, '1', () => rag.searchProject('proj-legacy', 'LEGACY_CODE_5512', USER));
+    assert.equal(on[0]?.file, 'legacy-doc.md');
+
+    for (const forbidden of ['UNVECTORIZED_5513', 'DIRECT_5514', 'IMAGE_5515']) {
+      const hits = await withHybrid(rag, '1', () => rag.searchProject('proj-legacy', forbidden, USER));
+      assert.deepEqual(hits, [], `legacy slot must not leak ${forbidden}`);
+    }
+
+    // Pending delete excluded on legacy vec_items slot.
+    active = false;
+    rag.deleteProjectFile('proj-legacy', 'legacy-doc.md', USER);
+    active = true;
+    const afterDel = await withHybrid(rag, '1', () => rag.searchProject('proj-legacy', 'LEGACY_CODE_5512', USER));
+    assert.ok(afterDel.every((h) => h.file !== 'legacy-doc.md'));
+  } finally {
+    console.warn = warn;
+  }
 });

@@ -35,15 +35,22 @@ pub const BM25_B: f64 = 0.75;
 pub const RRF_K: f64 = 60.0;
 /// Dense vector list weight in RRF.
 pub const RRF_W_VEC: f64 = 1.0;
-/// Lexical BM25 list weight in RRF.
-pub const RRF_W_LEX: f64 = 1.0;
-/// Additional RRF weight for chunks matching an exact identifier token from the query.
-pub const RRF_W_IDENT: f64 = 0.25;
+/// Base lexical BM25 list weight in RRF (for single-term plain lexical matches).
+pub const RRF_W_LEX: f64 = 0.80;
+/// Additional RRF weight for multi-term plain lexical matches (`matched_terms >= 2`).
+pub const RRF_W_MULTI: f64 = 0.20;
+/// Additional RRF weight for chunks matching an exact identifier token or exact phrase from the query.
+pub const RRF_W_IDENT: f64 = 0.45;
 
 const STOPWORDS: &[&str] = &[
-    "a", "an", "and", "are", "as", "at", "be", "by", "do", "does", "for", "from", "has", "have",
-    "how", "in", "is", "it", "its", "of", "on", "or", "that", "the", "this", "to", "was", "were",
-    "what", "when", "where", "which", "who", "why", "with",
+    "a", "about", "after", "again", "all", "already", "also", "always", "an", "and", "any", "are",
+    "as", "at", "be", "been", "before", "being", "between", "both", "by", "can", "could", "do",
+    "does", "during", "each", "ever", "few", "for", "from", "had", "has", "have", "here", "how",
+    "in", "into", "is", "it", "its", "just", "many", "may", "might", "more", "most", "much",
+    "must", "never", "not", "of", "off", "on", "only", "or", "other", "out", "over", "same",
+    "should", "some", "still", "such", "than", "that", "the", "their", "them", "then", "there",
+    "these", "they", "this", "those", "through", "to", "under", "very", "was", "were", "what",
+    "when", "where", "which", "while", "who", "why", "will", "with", "within", "without", "would",
 ];
 
 fn is_stopword(token: &str) -> bool {
@@ -253,6 +260,7 @@ pub struct LexicalHit {
     pub body: String,
     pub score: f64,
     pub exact_ident: bool,
+    pub multi_term: bool,
 }
 
 /// Score live current-version chunks with Okapi BM25 + exact-identifier + exact-phrase + filename
@@ -324,11 +332,15 @@ pub fn score_lexical(query: &str, docs: &[Doc<'_>], limit: usize) -> Vec<Lexical
         let mut file_boost = 0.0_f64;
         let mut ident_boost = 0.0_f64;
         let mut exact_ident = false;
+        let mut matched_terms: usize = 0;
 
         for (qt, idf) in q_terms.iter().zip(idf_by_term.iter()) {
             let tf = *tf_body.get(qt.as_str()).unwrap_or(&0) as f64;
             let in_file = file_hits.contains(qt.as_str());
             let is_ident = q_ident_set.contains(qt.as_str());
+            if tf > 0.0 || in_file {
+                matched_terms += 1;
+            }
             if tf > 0.0 {
                 bm25_body += idf * ((tf * (BM25_K1 + 1.0)) / (tf + denom_base));
             }
@@ -353,6 +365,7 @@ pub fn score_lexical(query: &str, docs: &[Doc<'_>], limit: usize) -> Vec<Lexical
                 body: doc.body.to_owned(),
                 score: total,
                 exact_ident: exact_ident || exact_phrase,
+                multi_term: matched_terms >= 2,
             });
         }
     }
@@ -408,6 +421,8 @@ pub fn fuse_rrf(dense: &[DenseHit], lexical: &[LexicalHit], pool: usize) -> Vec<
         let rank = idx + 1;
         let lex_weight = if h.exact_ident {
             RRF_W_LEX + RRF_W_IDENT
+        } else if h.multi_term {
+            RRF_W_LEX + RRF_W_MULTI
         } else {
             RRF_W_LEX
         };
@@ -534,9 +549,72 @@ mod tests {
             body: "Error ERR_EPIPE_7741 occurs when pipe closes".into(),
             score: 8.5,
             exact_ident: true,
+            multi_term: false,
         }];
         let fused = fuse_rrf(&dense, &lexical, 6);
         assert_eq!(fused.first().map(|h| h.file.as_str()), Some("errors.md"));
         assert!(fused.iter().all(|h| h.score > 0.0 && h.score <= 1.0));
+    }
+
+    #[test]
+    fn stopwords_list_is_strictly_sorted_for_binary_search() {
+        assert!(
+            STOPWORDS.windows(2).all(|w| matches!(w, [a, b] if a < b)),
+            "STOPWORDS must be strictly sorted without duplicates"
+        );
+        for w in ["after", "under", "without", "would", "already", "never"] {
+            assert!(is_stopword(w), "expected {w:?} to be a stopword");
+        }
+    }
+
+    #[test]
+    fn unicode_char_classes_preserve_indic_marks_and_match_white_space() {
+        // Devanagari U+093E (Other_Alphabetic) stays joined inside the word.
+        assert_eq!(tokenize("काम"), vec!["काम"]);
+        // Circled letters (Other_Alphabetic) stay intact and lowercase cleanly.
+        assert_eq!(tokenize("ⒶⒷ"), vec!["ⓐⓑ"]);
+        // U+0085 (NEL) is Unicode White_Space, U+FEFF (BOM) is not.
+        assert_eq!(normalize_ws_lower("foo\u{0085}bar", 64), "foo bar");
+        assert_eq!(normalize_ws_lower("foo\u{FEFF}bar", 64), "foo\u{FEFF}bar");
+        assert!(contains_whole_phrase(
+            &normalize_ws_lower("\u{FEFF}silent\u{0085}fallback to legacy cipher", 64),
+            "silent fallback to legacy cipher"
+        ));
+        assert!(!contains_whole_phrase(
+            &normalize_ws_lower("silent\u{FEFF}fallback to legacy cipher", 64),
+            "silent fallback to legacy cipher"
+        ));
+    }
+
+    #[test]
+    fn single_incidental_word_never_outranks_dense_top6() {
+        let dense: Vec<DenseHit> = (1..=6)
+            .map(|i| DenseHit {
+                id: i,
+                file: format!("dense-{i}.md"),
+                body: format!("semantic topic match {i}"),
+                score: 0.90 - (i as f64) * 0.02,
+            })
+            .collect();
+        let lexical = vec![LexicalHit {
+            id: 99,
+            file: "incidental.md".into(),
+            body: "unrelated doc mentioning load once".into(),
+            score: 3.2,
+            exact_ident: false,
+            multi_term: false,
+        }];
+        let fused = fuse_rrf(&dense, &lexical, 6);
+        assert_eq!(
+            fused.iter().map(|h| h.file.as_str()).collect::<Vec<_>>(),
+            vec![
+                "dense-1.md",
+                "dense-2.md",
+                "dense-3.md",
+                "dense-4.md",
+                "dense-5.md",
+                "dense-6.md"
+            ]
+        );
     }
 }
