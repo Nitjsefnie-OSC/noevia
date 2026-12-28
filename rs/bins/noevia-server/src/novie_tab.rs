@@ -23,6 +23,7 @@ use axum::body::Body;
 use axum::http::{header, HeaderMap, HeaderValue, Method, Request, Response, StatusCode};
 use bytes::Bytes;
 use door::{Ask, Choice, Code, Event, Id, Mark, Pass, Picture, Purpose, Refusal};
+use http_body_util::BodyExt;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use server_auth::{Credential, Creds, Role};
@@ -72,6 +73,17 @@ const LONGEST_PASS_S: i64 = 12 * 3600;
 const TEXT: usize = 64 * 1024;
 /// 64 KiB of text with every byte escaped, and the fields around it.
 const BODY: usize = 400 * 1024;
+/// `name=&size=&sha256=`, written like a query.
+const FILE_HEADER: &str = "x-novie-file";
+/// The largest file her door takes, and the most files with one message.
+const FILE: u64 = 25 * 1024 * 1024;
+const FILES: usize = 10;
+/// Files on their way at the same time.
+const CARRIES: usize = 3;
+/// How long the browser may be silent in the middle of a file; her door waits no longer either.
+const BETWEEN: Duration = Duration::from_secs(25);
+/// The longest one file may take to arrive over a single connection (matches the door's 10 minute limit).
+const LONGEST_FILE: Duration = Duration::from_secs(10 * 60);
 /// Events held for a page that is slow. A page further behind than this has gone (a phone asleep in a pocket).
 const PAGE_BEHIND: usize = 1024;
 
@@ -86,6 +98,7 @@ pub struct Settings {
     talks: Arc<Semaphore>,
     shorts: Arc<Semaphore>,
     urgent: Arc<Semaphore>,
+    carries: Arc<Semaphore>,
     hints: Arc<Semaphore>,
     pictures: Arc<Semaphore>,
 }
@@ -133,6 +146,7 @@ impl Settings {
             talks: Arc::new(Semaphore::new(TALKS)),
             shorts: Arc::new(Semaphore::new(SHORTS)),
             urgent: Arc::new(Semaphore::new(URGENT)),
+            carries: Arc::new(Semaphore::new(CARRIES)),
             hints: Arc::new(Semaphore::new(HINTS)),
             pictures: Arc::new(Semaphore::new(PICTURES)),
         }))
@@ -319,6 +333,7 @@ pub fn turned_down(req: &mut Request<Body>) {
     let headers = req.headers_mut();
     headers.remove(header::CONTENT_LENGTH);
     headers.remove(header::TRANSFER_ENCODING);
+    headers.remove(FILE_HEADER);
     let ours = |part: &&str| part.split('=').next().map(str::trim) == Some(COOKIE);
     let kept: Vec<HeaderValue> = headers
         .get_all(header::COOKIE)
@@ -381,10 +396,18 @@ enum Unlock {
 struct Send {
     message_id: String,
     text: String,
+    #[serde(default)]
+    files: Vec<Id>,
     /// Not a message of its own but a hint for the answer `run`, which she is giving now.
     #[serde(rename = "while")]
     meanwhile: Option<Meanwhile>,
     run: Option<Id>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Drop {
+    files: Vec<Id>,
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -491,6 +514,13 @@ pub async fn serve(app: &Arc<App>, him: Him, creds: Creds, req: Request<Body>) -
         ),
         ("POST", "/unlock") => ("unlock", unlock(app, &settings, &him, pass, body).await),
         ("POST", "/stop") => ("stop", stop(&settings, body).await),
+        ("POST", "/drop") => ("drop", drop_files(&settings, pass, body).await),
+        ("POST", "/file") => {
+            // Not in the address: a file's name can say a lot, and addresses end up in logs.
+            let said = parts.headers.get(FILE_HEADER);
+            let said = said.and_then(|v| v.to_str().ok()).unwrap_or_default();
+            ("file", file(&settings, pass, said, body).await)
+        }
         ("POST", "/seen") => ("seen", seen(&settings, pass, body).await),
         ("POST", "/approval") => ("approval", approval(app, &settings, pass, body).await),
         ("POST", "/hear") if settings.hears() => {
@@ -545,7 +575,10 @@ fn refuse(why: &Refusal) -> Response<Body> {
             | Code::AlreadySent
             | Code::NotRead => StatusCode::CONFLICT,
             Code::TooMany => StatusCode::TOO_MANY_REQUESTS,
-            Code::Away | Code::DoorFailed => StatusCode::SERVICE_UNAVAILABLE,
+            Code::Unfinished | Code::FileBroken => StatusCode::CONFLICT,
+            Code::NoRoom | Code::NoFolder | Code::Away | Code::DoorFailed => {
+                StatusCode::SERVICE_UNAVAILABLE
+            }
         },
         Refusal::Lost | Refusal::Update | Refusal::Odd => StatusCode::SERVICE_UNAVAILABLE,
     };
@@ -642,6 +675,7 @@ async fn status(settings: &Settings, pass: Option<Pass>) -> Reply {
         added,
         began,
         chat,
+        files,
         approval,
     } = only(door::once(settings, Ask::new("status", fields)).await?)?
     else {
@@ -651,7 +685,7 @@ async fn status(settings: &Settings, pass: Option<Pass>) -> Reply {
         return ok(json!({"unlocked": false}));
     }
     let mut state = json!({"unlocked": true, "until": until, "novie": novie, "wakes": wakes, "runs": runs, "waiting": waiting, "doing": doing.map(|d| d.told()),
-        "steer": steer.unwrap_or(false), "added": added.unwrap_or_default(), "chat": chat, "approval": approval});
+        "steer": steer.unwrap_or(false), "added": added.unwrap_or_default(), "chat": chat, "files": files.unwrap_or(false), "approval": approval});
     // Null says that there is none. Without the field nobody knows.
     if let (Some(began), Some(state)) = (began, state.as_object_mut()) {
         state.insert("began".into(), json!(began));
@@ -702,11 +736,12 @@ async fn history(settings: &Settings, pass: Option<Pass>, query: &str) -> Reply 
                 text,
                 cut,
                 pictures,
+                files,
                 shown,
                 began,
             } if end.is_none() => {
                 let mut m = json!({"message": message, "at": at, "who": who, "text": text, "cut": cut, "pictures": pictures,
-                    "shown": shown.unwrap_or_default()});
+                    "files": files.unwrap_or_default(), "shown": shown.unwrap_or_default()});
                 if let (Some(true), Some(m)) = (began, m.as_object_mut()) {
                     m.insert("began".into(), json!(true));
                 }
@@ -718,6 +753,212 @@ async fn history(settings: &Settings, pass: Option<Pass>, query: &str) -> Reply 
     }
     let older = end.ok_or(Refusal::Odd)?;
     ok(json!({"messages": messages, "older": older}))
+}
+
+/// What the page says about a file before it sends it.
+struct Named {
+    name: String,
+    size: u64,
+    sha256: String,
+}
+
+impl Named {
+    fn of(said: &str) -> Option<Self> {
+        let (mut name, mut size, mut sha256) = (None, None, None);
+        for (k, v) in url::form_urlencoded::parse(said.as_bytes()) {
+            let taken = match k.as_ref() {
+                "name" => name.replace(v.into_owned()).is_some(),
+                "size" => size.replace(v.parse().ok()?).is_some(),
+                "sha256" => sha256.replace(v.into_owned()).is_some(),
+                _ => return None,
+            };
+            if taken {
+                return None;
+            }
+        }
+        let (name, size, sha256) = (name?, size?, sha256?);
+        let hex = |b: u8| b.is_ascii_digit() || (b'a'..=b'f').contains(&b);
+        let bad_char = |c: char| {
+            c.is_control()
+                || door::is_invisible(c)
+                || matches!(c, '/' | '\\' | '\u{2028}' | '\u{2029}')
+        };
+        let trimmed = name.trim();
+        let good = (1..=255).contains(&name.chars().count())
+            && !trimmed.is_empty()
+            && trimmed != "."
+            && !trimmed.contains("..")
+            && !name.chars().any(bad_char)
+            && size > 0
+            && sha256.len() == 64
+            && sha256.bytes().all(hex);
+        good.then_some(Named { name, size, sha256 })
+    }
+}
+
+/// One file to her, straight through and in pieces: the app keeps none of it, on no disk and not in memory as a whole.
+async fn file(settings: &Settings, pass: Option<Pass>, said: &str, mut body: Body) -> Reply {
+    let named = Named::of(said).ok_or_else(bad_request);
+    let left = named.as_ref().map_or(FILE, |n| n.size.min(FILE));
+    let mut read = 0;
+    let done = match named {
+        Ok(named) if named.size > FILE => Err(Refusal::code(Code::TooLarge)),
+        Ok(named) => carry(settings, pass, named, &mut body, &mut read).await,
+        Err(why) => Err(why),
+    };
+    // A browser that is still sending would take an early answer for a broken line. So the rest is read and dropped,
+    // unless the upload itself already stalled or the line broke.
+    if should_drain(&done) {
+        let rest = async {
+            while read < left {
+                let Some(Ok(frame)) = body.frame().await else {
+                    return;
+                };
+                read += frame.data_ref().map_or(0, |d| d.len() as u64);
+            }
+        };
+        let _ = tokio::time::timeout(BETWEEN, rest).await;
+    }
+    ok(json!({"file": done?}))
+}
+
+fn should_drain(done: &Result<Id, Refusal>) -> bool {
+    !matches!(
+        done,
+        Err(Refusal::Door {
+            code: Code::Unfinished,
+            ..
+        }) | Err(Refusal::Lost)
+    )
+}
+
+/// Reads the next non-empty DATA frame within `between` and before `deadline`.
+/// Empty DATA frames and non-DATA frames (such as trailers) never reset the wait.
+async fn next_data(
+    body: &mut Body,
+    between: Duration,
+    deadline: Instant,
+) -> Result<Bytes, Refusal> {
+    let cap = (Instant::now() + between).min(deadline);
+    loop {
+        let now = Instant::now();
+        if now >= cap {
+            return Err(Refusal::code(Code::Unfinished));
+        }
+        let next = tokio::time::timeout(cap - now, body.frame()).await;
+        let Ok(Some(Ok(frame))) = next else {
+            return Err(Refusal::code(Code::Unfinished));
+        };
+        let Ok(data) = frame.into_data() else {
+            continue;
+        };
+        if data.is_empty() {
+            continue;
+        }
+        return Ok(data);
+    }
+}
+
+async fn carry(
+    settings: &Settings,
+    pass: Option<Pass>,
+    named: Named,
+    body: &mut Body,
+    read: &mut u64,
+) -> Result<Id, Refusal> {
+    let pass = need(pass)?;
+    let _place = place(&settings.carries).await?;
+    let deadline = Instant::now() + LONGEST_FILE;
+    let Named { name, size, sha256 } = named;
+    let ask = Ask::new(
+        "file",
+        json!({"pass": pass.secret(), "name": name, "size": size, "sha256": sha256}),
+    );
+    let (mut answer, mut say) = door::open_to_say_more(settings, ask).await?;
+    // Her door says where to go on: a transfer that broke off isn't begun again.
+    let (id, mut have) = match answer.next(door::SHORT).await? {
+        Event::File { file, have } if have <= size => (file, have),
+        Event::Error {
+            code,
+            retry_after,
+            run,
+        } => {
+            return Err(Refusal::Door {
+                code,
+                retry_after,
+                run,
+            })
+        }
+        _ => return Err(Refusal::Odd),
+    };
+    let mut held: Vec<u8> = Vec::with_capacity(door::PIECE);
+    while have < size {
+        if Instant::now() >= deadline {
+            return Err(Refusal::code(Code::Unfinished));
+        }
+        let data = next_data(body, BETWEEN, deadline).await?;
+        let from = *read;
+        *read += data.len() as u64;
+        if *read > size {
+            return Err(bad_request());
+        }
+        // What her door has already is passed over.
+        let over = if held.is_empty() {
+            have.saturating_sub(from)
+        } else {
+            0
+        };
+        let over = usize::try_from(over).unwrap_or(usize::MAX);
+        held.extend_from_slice(data.get(over..).unwrap_or_default());
+        while held.len() >= door::PIECE || (*read == size && !held.is_empty()) {
+            let piece: Vec<u8> = held.drain(..held.len().min(door::PIECE)).collect();
+            let said = door::say_piece(&mut say, &piece).await;
+            have += piece.len() as u64;
+            match answer.next(door::SHORT).await? {
+                Event::File { file, have: there } if file == id && there == have => said?,
+                Event::Error {
+                    code,
+                    retry_after,
+                    run,
+                } => {
+                    return Err(Refusal::Door {
+                        code,
+                        retry_after,
+                        run,
+                    })
+                }
+                _ => return Err(Refusal::Odd),
+            }
+        }
+    }
+    match answer.next(door::SHORT).await? {
+        Event::End => Ok(id),
+        Event::Error {
+            code,
+            retry_after,
+            run,
+        } => Err(Refusal::Door {
+            code,
+            retry_after,
+            run,
+        }),
+        _ => Err(Refusal::Odd),
+    }
+}
+
+/// Files he took out of the box: her door needn't keep them. Ids it doesn't know are no error there.
+async fn drop_files(settings: &Settings, pass: Option<Pass>, body: Body) -> Reply {
+    let Drop { files } = body_of(body).await?;
+    if files.is_empty() || files.len() > FILES {
+        return Err(bad_request());
+    }
+    let pass = need(pass)?;
+    let _place = place(&settings.shorts).await?;
+    let ask = Ask::new("drop", json!({"pass": pass.secret(), "files": files}));
+    match only(door::once(settings, ask).await?)? {
+        Event::Dropped => ok(json!({"dropped": true})),
+        _ => Err(Refusal::Odd),
+    }
 }
 
 /// A picture of this chat, by the id her door gave it. What it is, its own first bytes say; anything else is no picture.
@@ -879,10 +1120,17 @@ async fn send(
     let Send {
         message_id,
         text,
+        files,
         meanwhile,
         run,
     } = body_of(body).await?;
-    if !is_uuid(&message_id) || text.trim().is_empty() || text.contains('\0') {
+    let twice = (1..files.len()).any(|i| {
+        files
+            .get(i)
+            .is_some_and(|f| files.iter().take(i).any(|g| g == f))
+    });
+    let empty = text.trim().is_empty() && files.is_empty();
+    if !is_uuid(&message_id) || empty || text.contains('\0') || twice || files.len() > FILES {
         return Err(bad_request());
     }
     if text.len() > TEXT {
@@ -890,10 +1138,14 @@ async fn send(
     }
     let pass = need(pass)?;
     let mut fields = json!({"pass": pass.secret(), "message_id": message_id, "text": text});
+    if let (false, Some(o)) = (files.is_empty(), fields.as_object_mut()) {
+        o.insert("files".into(), json!(files));
+    }
     let lane = match (meanwhile, run, fields.as_object_mut()) {
         (None, None, _) => &settings.talks,
         // A hint has places of its own: five answers under way must not be in its way.
-        (Some(Meanwhile::Steer), Some(run), Some(o)) => {
+        // It has no files: they would belong to a message.
+        (Some(Meanwhile::Steer), Some(run), Some(o)) if files.is_empty() => {
             o.insert("while".into(), json!("steer"));
             o.insert("run".into(), json!(run));
             &settings.hints
