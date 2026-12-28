@@ -40,15 +40,23 @@ test('B4 the switch goes off while words wait: he can put them away once he has 
 
 test('B5 only the summary came while he was changing his words, then a reload: his change is still open', async () => {
   const p = play(), s = gate(); p.st.next.push({ hold: { summary: s.wait } });
-  await diary(p, async (t) => {
-    await t.write('First.'); await t.waitFor(() => t.answers()[0]?.includes('two parts')); await t.settle(300);
-    const talk = t.data.diaryTalkOf('u1', localDay()); await t.act(async () => { await talk.read(); }); await t.device();
-    await t.waitFor(() => t.bubbles().length === 1); await t.settle(100);
-    const b = t.q('[data-turn-menu]'); await t.act(async () => { b.dispatchEvent(new t.w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); });
-    const e = await t.waitFor(() => t.byText('[role=menuitem]', 'Copy')) && t.byText('[role=menuitem]', 'Edit'); if (!e) return; await t.click(e); await t.setValue(t.q('[data-turn-edit] textarea'), 'My change.');
-    s.open(); await t.settle(200); await t.reload(); await t.waitFor(() => t.bubbles().length === 1 || t.q('[data-turn-edit]')); await t.settle(300);
-    assert.ok(t.q('[data-turn-edit]'), 'SAYS: ' + t.q('[data-set-aside]')?.textContent);
-  });
+  try {
+    await diary(p, async (t) => {
+      const seen = (state) => Object.defineProperty(t.w.document, 'visibilityState', { value: state, configurable: true });
+      await t.write('First.'); await t.waitFor(() => t.answers()[0]?.includes('two parts')); await t.settle(300);
+      const talk = t.data.diaryTalkOf('u1', localDay()); await t.act(async () => { await talk.read(); });
+      // The other device begins to listen 300 ms after it has read the day, and from then on offers no "Edit" until the summary is there. In a page out of view it
+      // doesn't begin, so he is in the menu first however slow the machine is.
+      seen('hidden'); await t.device(); await t.waitFor(() => t.bubbles().length === 1);
+      const b = t.q('[data-turn-menu]'); await t.act(async () => { b.dispatchEvent(new t.w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); });
+      await t.click(await t.waitFor(() => t.byText('[role=menuitem]', 'Edit'), { what: '"Edit" in the menu' })); await t.setValue(t.q('[data-turn-edit] textarea'), 'My change.');
+      const asked = t.requests.length; seen('visible'); await t.act(async () => { t.w.document.dispatchEvent(new t.w.Event('visibilitychange')); });
+      await t.waitFor(() => t.requests.slice(asked).some((r) => r.url === '/api/chat' && r.body?.follow), { what: 'the page to listen' });
+      s.open(); await t.waitFor(() => p.st.records.values().next().value.summary.state === 'saved', { what: 'the summary' }); await t.settle(200);
+      await t.reload(); await t.waitFor(() => t.bubbles().length === 1 || t.q('[data-turn-edit]')); await t.settle(300);
+      assert.ok(t.q('[data-turn-edit]'), 'SAYS: ' + t.q('[data-set-aside]')?.textContent); assert.equal(t.q('[data-turn-edit] textarea').value, 'My change.');
+    });
+  } finally { s.open(); } // a held answer would keep this file alive until its time limit
 });
 
 test('B6 both ways to the answers fail: the file is shown', async () => {

@@ -154,8 +154,9 @@ setInterval(() => {}, 1000);
     assert.match(r.stdout, /v2-hang rc=124 pass 0 fail 0/);
     const grandchildPid = Number(fs.readFileSync(pidFile, 'utf8').trim());
     assert.ok(grandchildPid > 0);
+    // Killed is not yet cleared away: the system may still know the number for a moment.
     let alive = true;
-    try { process.kill(grandchildPid, 0); } catch { alive = false; }
+    for (const end = Date.now() + 2000; alive && Date.now() < end;) { try { process.kill(grandchildPid, 0); spawnSync(process.execPath, ['-e', '0']); } catch { alive = false; } }
     assert.equal(alive, false, `grandchild process ${grandchildPid} leaked after timeout`);
   } finally {
     try {
