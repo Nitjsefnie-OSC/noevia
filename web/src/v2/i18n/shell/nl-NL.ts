@@ -340,4 +340,6 @@ export const NL_NL_SHELL: Record<ShellKey, string> = {
   "rail.hers.onlyHers": "Haar antwoord is gestopt, de eerdere taken niet. Probeer het opnieuw.",
   "shell.notLoaded": "Deze pagina kon niet worden geladen. Noevia probeert het vanzelf opnieuw.",
   "settingsPage.mail": "E-mail",
+  "rail.hers.keys": "Wat haar opent",
+  "rail.hers.newKey": "Nieuwe sleutel",
 };

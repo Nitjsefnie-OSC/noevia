@@ -1,0 +1,173 @@
+#!/usr/bin/env node
+'use strict';
+// "Add this device" to Novie with two real browsers against the made-up door: one that doesn't open her yet and one that does, each with a virtual passkey device of its own.
+// The passkeys are really made and really signed. German on a phone of 320, a phone of 393 in the light, a computer of 1280.
+const fs = require('node:fs');
+const path = require('node:path');
+const { spawn } = require('node:child_process');
+const { takePort } = require('./ports.cjs');
+
+const ROOT = path.join(__dirname, '..');
+const DIST = path.resolve(process.env.QA_DIST || path.join(ROOT, 'dist'));
+const OUT = path.resolve(process.env.QA_SHOTS || path.join(ROOT, 'qa-out', 'v2-novie-add-device'));
+const pw = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
+
+let passed = 0, failed = 0;
+const check = (ok, label, detail = '') => { if (ok) passed += 1; else failed += 1; console.log(`${ok ? 'PASS' : 'FAIL'} ${label}${detail ? `: ${detail}` : ''}`); };
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+async function waitUp(base) {
+  for (let i = 0; i < 120; i += 1) { try { if ((await fetch(`${base}/api/ready`)).status < 500) return; } catch { /* not yet */ } await wait(100); }
+  throw new Error('stub server did not start');
+}
+const LARGE = { w: 1280, h: 800, locale: 'en-GB' }, SMALL = { w: 320, h: 568, locale: 'de-DE', phone: true }, LIGHT = { w: 393, h: 852, locale: 'en-GB', phone: true, light: true };
+
+/** One browser of his: signed in, with a passkey device of its own. `key`: it opens her. */
+async function device(browser, base, { w, h, locale, phone = false, light = false }, key) {
+  const ctx = await browser.newContext({ viewport: { width: w, height: h }, isMobile: phone, hasTouch: phone, colorScheme: light ? 'light' : 'dark', locale, reducedMotion: 'reduce', deviceScaleFactor: 2 });
+  if (!(await ctx.request.post(`${base}/api/auth/login/password`, { data: { username: 'qa-v2', password: 'qa-v2-password' } })).ok()) throw new Error('login failed');
+  await ctx.addInitScript((l) => { try { localStorage.setItem('noevia.v2.theme', JSON.stringify(l ? 'light' : 'dark')); } catch { /* no storage */ } }, light);
+  const page = await ctx.newPage(), errors = [], heard = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  page.on('response', async (r) => { if (r.url().includes('/api/novie-tab/')) heard.push(await r.text().catch(() => '')); });
+  const cdp = await ctx.newCDPSession(page);
+  await cdp.send('WebAuthn.enable');
+  const { authenticatorId } = await cdp.send('WebAuthn.addVirtualAuthenticator', { options: { protocol: 'ctap2', transport: 'internal', hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true } });
+  const put = (id, privateKey, more) => cdp.send('WebAuthn.addCredential', { authenticatorId, credential: { credentialId: Buffer.from(id, 'base64url').toString('base64'), rpId: 'localhost', privateKey, signCount: 0, isResidentCredential: false, ...more } });
+  if (key) await put(key.id, key.privateKey);
+  const keys = async () => (await cdp.send('WebAuthn.getCredentials', { authenticatorId })).credentials;
+  await ctx.request.put(`${base}/api/account/preferences`, { data: { locale } }).catch(() => {});
+  return { ctx, page, errors, heard, put, keys, phone };
+}
+const open = async (page, base) => { await page.goto(`${base}/#/agents`); await page.locator('[data-novie-tab="open"], [data-novie-unlock]').first().waitFor({ timeout: 15000 }); };
+const unlock = async (page) => { const b = page.locator('[data-novie-unlock]'); if (await b.count() && await b.isEnabled()) await b.click().catch(() => {}); await page.locator('[data-novie-tab="open"]').waitFor({ timeout: 10000 }); };
+/** He comes back to the page: it looks at once. */
+const back = (page) => page.evaluate(() => window.dispatchEvent(new Event('online')));
+const layout = (page) => page.evaluate(() => {
+  const seen = [...document.querySelectorAll('.nt button, .nt input')].filter((b) => b.getClientRects().length && !b.closest('.nt-stop')).map((b) => { const r = b.getBoundingClientRect(); return { what: (b.textContent || b.id).trim().slice(0, 24), h: Math.round(r.height), out: r.left < -1 || r.right > innerWidth + 1 }; });
+  return { side: document.documentElement.scrollWidth - innerWidth, low: seen.filter((b) => b.h < 44), out: seen.filter((b) => b.out) };
+});
+async function looks(d, name) {
+  const l = await layout(d.page);
+  check(l.side <= 0 && !l.out.length, `${name}: nothing sideways`, JSON.stringify([l.side, l.out]));
+  if (d.phone) check(!l.low.length, `${name}: every button is big enough for a finger`, JSON.stringify(l.low));
+  fs.mkdirSync(OUT, { recursive: true });
+  await d.page.screenshot({ path: path.join(OUT, `${name}.png`) });
+}
+
+async function withDoor(browser, name, run) {
+  const port = takePort(), base = `http://localhost:${port}`;
+  const child = spawn(process.execPath, [path.join(__dirname, 'v2-stub-server.cjs'), String(port)], { env: { ...process.env, QA_DIST: DIST, QA_NOVIE_TAB: '1' }, stdio: 'ignore' });
+  const door = async (set) => (await fetch(`${base}/api/qa-novie-tab`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(set ? { set } : {}) })).json();
+  const all = [];
+  try {
+    await waitUp(base);
+    const { key } = await door();
+    const make = async (how, known) => { const d = await device(browser, base, how, known ? key : null); all.push(d); return d; };
+    await run({ base, door, make });
+    check(all.every((d) => !d.errors.length), `${name}: no page error`, all.flatMap((d) => d.errors).join(' | '));
+  } catch (e) { check(false, `${name}: ${String(e.message).split('\n')[0]}`); for (const [i, d] of all.entries()) await d.page.screenshot({ path: path.join(OUT, `${name}-broken-${i}.png`) }).catch(() => {}); } finally { for (const d of all) await d.ctx.close().catch(() => {}); child.kill(); }
+}
+/** The new device up to its number. */
+async function ask(fresh, base) {
+  await open(fresh.page, base);
+  if (!(await fresh.page.locator('[data-novie-add]').count())) await fresh.page.locator('[data-novie-unlock]').click().catch(() => {});
+  await fresh.page.locator('[data-novie-add]').waitFor({ timeout: 15000 });
+  await fresh.page.locator('[data-novie-add]').click();
+  await fresh.page.locator('[data-novie-number]').waitFor({ timeout: 10000 });
+  return (await fresh.page.locator('[data-novie-number]').innerText()).replace(/\s/g, '');
+}
+const wrongOf = (number) => (number === '111111' ? '222222' : '111111');
+
+const whole = (name, newHow, knownHow) => async (browser) => withDoor(browser, name, async ({ base, door, make }) => {
+  const known = await make(knownHow, true), fresh = await make(newHow);
+  // The passkey with which this device signs in to Noevia: it must still be there afterwards.
+  const { generateKeyPairSync } = require('node:crypto');
+  const own = generateKeyPairSync('ec', { namedCurve: 'P-256' }).privateKey.export({ type: 'pkcs8', format: 'der' }).toString('base64');
+  await fresh.put(Buffer.from('noevia-sign-in-0').toString('base64url'), own, { isResidentCredential: true, userHandle: Buffer.from('qa-user').toString('base64') });
+  await open(known.page, base); await unlock(known.page);
+  const number = await ask(fresh, base);
+  check(/^\d{6}$/.test(number), `${name}: the new device shows six digits`);
+  const size = await fresh.page.locator('[data-novie-number]').evaluate((e) => parseFloat(getComputedStyle(e).fontSize));
+  check(size >= 40, `${name}: large`, String(size));
+  await fresh.page.locator('.nt-adding').scrollIntoViewIfNeeded();
+  await looks(fresh, `${name}-new-number`);
+
+  await back(known.page);
+  const card = known.page.locator('[data-novie-new-device]'), box = known.page.locator('[data-novie-new-number]');
+  await card.waitFor({ timeout: 10000 });
+  check(await box.inputValue() === '' && !(await known.page.content()).includes(number) && !known.heard.join('').includes(number), `${name}: the other one never gets the number, and nothing is filled in`);
+  await looks(known, `${name}-known-card`);
+  await box.fill(wrongOf(number)); await known.page.locator('[data-novie-new-yes]').click();
+  await known.page.waitForFunction(() => /2/.test(document.querySelector('[data-novie-new-device] [role="alert"]')?.textContent ?? ''), null, { timeout: 8000 });
+  check((await door()).touches === 1, `${name}: a wrong number gets no touch`);
+  await looks(known, `${name}-known-wrong`);
+  // By keyboard: the box has the focus again, the number with a space in it, Enter.
+  check(await box.evaluate((e) => e === document.activeElement), `${name}: the box is ready for the next try`);
+  await known.page.keyboard.type(`${number.slice(0, 3)} ${number.slice(3)}`); await known.page.waitForTimeout(600); await known.page.keyboard.press('Enter');
+  await known.page.locator('[data-novie-key-added]').waitFor({ timeout: 10000 });
+  await looks(known, `${name}-known-added`);
+
+  await fresh.page.locator('[data-novie-adding="added"]').waitFor({ timeout: 10000 });
+  await looks(fresh, `${name}-new-added`);
+  await unlock(fresh.page);
+  check(true, `${name}: the new device opens her with a touch of its own`);
+  await fresh.page.locator('[data-novie-key-added]').waitFor({ timeout: 8000 });
+  check(true, `${name}: and says too that a key was added`);
+  const keys = await fresh.keys();
+  check(keys.length === 2 && keys.some((k) => Buffer.from(k.credentialId, 'base64').toString() === 'noevia-sign-in-0'), `${name}: its sign-in passkey is still there`, String(keys.length));
+  await fresh.page.locator('[data-novie-key-read]').click();
+  await back(known.page); await known.page.locator('[data-novie-key-added]').waitFor({ state: 'detached', timeout: 8000 });
+  check(true, `${name}: read on one device, it is gone on the other`);
+  const menu = known.page.locator('[data-menu-button]');
+  if (known.phone && await menu.count()) await menu.first().click();
+  await known.page.locator('.nav-i', { hasText: knownHow.locale === 'de-DE' ? 'Was sie öffnet' : 'What opens her' }).click();
+  await known.page.locator('[data-novie-keys]').waitFor({ timeout: 8000 });
+  check(await known.page.locator('[data-novie-keys] li').count() === 2, `${name}: the list holds both keys`);
+  await known.page.waitForTimeout(300);
+  await looks(known, `${name}-known-list`);
+  const heard = (await door()).heard.filter((x) => x.do === 'add_key');
+  check(heard.filter((x) => x.step === 'answer').length === 1 && heard.every((x) => ['ask', 'wait', 'drop'].includes(x.step) === !x.pass), `${name}: one touch, and only what needs her unlock carries it`);
+});
+
+const CASES = [
+  whole('phone-de', SMALL, LARGE), whole('computer', LARGE, SMALL), whole('light', LIGHT, LIGHT),
+  (browser) => withDoor(browser, 'no', async ({ base, make }) => {
+    const known = await make(LARGE, true), fresh = await make(SMALL);
+    await open(known.page, base); await unlock(known.page);
+    const number = await ask(fresh, base);
+    await back(known.page); await known.page.locator('[data-novie-new-no]').waitFor({ timeout: 10000 }); await known.page.waitForTimeout(600); await known.page.locator('[data-novie-new-no]').click();
+    await fresh.page.locator('[data-novie-adding="refused"]').waitFor({ timeout: 10000 });
+    check(await known.page.locator('[data-novie-new-device]').count() === 0, 'no: one press, and the new device says so');
+    await looks(fresh, 'no-new');
+    // Again, and three wrong numbers.
+    await fresh.page.locator('[data-novie-add]').click(); await fresh.page.locator('[data-novie-number]').waitFor({ timeout: 10000 });
+    const second = (await fresh.page.locator('[data-novie-number]').innerText()).replace(/\s/g, '');
+    check(second.length === 6 && number.length === 6, 'no: it can ask again');
+    await back(known.page); const box = known.page.locator('[data-novie-new-number]'); await box.waitFor({ timeout: 10000 });
+    for (let i = 0; i < 3; i += 1) { await box.fill(wrongOf(second)); await known.page.waitForTimeout(600); await known.page.locator('[data-novie-new-yes]').click(); await known.page.waitForTimeout(500); }
+    await known.page.locator('[data-novie-new-over]').waitFor({ timeout: 8000 });
+    check(/15/.test(await known.page.locator('[data-novie-new-over]').innerText()), 'locked: three wrong numbers end it, with the time');
+    await looks(known, 'locked-known');
+    await fresh.page.locator('[data-novie-adding="refused"]').waitFor({ timeout: 10000 }); await fresh.page.locator('[data-novie-add]').click();
+    await fresh.page.waitForFunction(() => /15/.test(document.querySelector('[data-novie-adding] [role="alert"]')?.textContent ?? ''), null, { timeout: 10000 });
+    check(true, 'locked: the new device says for how long');
+    await looks(fresh, 'locked-new');
+  }),
+  (browser) => withDoor(browser, 'older', async ({ base, door, make }) => {
+    await door({ older: 'keys' });
+    const known = await make(LARGE, true), fresh = await make(SMALL);
+    await open(known.page, base); await unlock(known.page);
+    await open(fresh.page, base);
+    if (!(await fresh.page.locator('[data-novie-key]').count())) await fresh.page.locator('[data-novie-unlock]').click().catch(() => {});
+    await fresh.page.locator('[data-novie-key]').waitFor({ timeout: 15000 }); await fresh.page.waitForTimeout(1500);
+    check(await fresh.page.locator('[data-novie-add]').count() === 0, 'older: a door that can’t add keys offers nothing on the new device');
+    check(await known.page.locator('.nav-i', { hasText: 'What opens her' }).count() === 0, 'older: and nothing in her menu');
+  }),
+];
+
+(async () => {
+  if (!fs.existsSync(path.join(DIST, 'ui-v2.html'))) { console.error(`no build at ${DIST}`); process.exit(1); }
+  const browser = await pw.chromium.launch(process.env.QA_CHROME_PATH ? { executablePath: process.env.QA_CHROME_PATH } : {});
+  try { await Promise.all(CASES.map((c) => c(browser))); } finally { await browser.close(); }
+  console.log(`SUMMARY: ${passed} passed, ${failed} failed`); process.exit(failed ? 1 : 0);
+})();

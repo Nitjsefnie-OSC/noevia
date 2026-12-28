@@ -52,10 +52,42 @@ Browser → Noevia's web server → `ssh` → her door → Novie, over the home 
 | `POST /send` | His message; the answer is an event stream like the ordinary chat's |
 | `POST /stop`, `POST /approval` | Stop; `deny`, or `begin` and `answer` for `once` |
 | `POST /seen` | He has seen what she wrote first, up to this `mark` |
+| `POST /key` | A further device: `can`, `make`, `ask`, `wait`, `drop` on the new one, `begin`, `answer`, `refuse`, `noted` on one that opens her |
 
 A field that is not in the format is refused before the door is asked. Refusals carry a code and
 nothing else: `{"event":"error","code":"away","retry_after":null}`. `lost` means that the line broke
 or never came up, `update` that the door speaks a newer version.
+
+## A further device
+
+Her door has its own list of the passkeys that open her. The passkeys he signs in to Noevia with are not on it. A device whose
+passkey isn't there is added by one that opens her already: no password, no code that opens anything by itself, and without such a
+device the only way is her machine.
+
+1. **The new device** is signed in as him and not unlocked. On the lock screen, after unlocking came to nothing, stands "Add this
+   device" below "Use my phone". `make` gives a challenge of this server (once, five minutes, for this session only), the browser makes
+   a passkey, and `ask` brings it back. The server checks it with the code of Noevia's own passkeys (challenge, origin, site, the
+   person was checked) and hands her door the id and the public key that **it** read from the registration. A public key that a page
+   names is refused. The answer holds six digits; no other answer does. The page shows them with the time left, and asks `wait`
+   every two seconds while it is in view.
+2. **A device that opens her** finds the request in `status` (`keys.asking`: what the device calls itself, since when, until when) and
+   shows a card above the talk. He types the number; the page never has it, so nothing can fill it in. `begin` with the number gives
+   the challenge for one touch with a label of its own (`noevia/agents-door/add-key/v1`), `answer` brings the touch. Her door binds
+   it to this one request and its key, counts wrong numbers (`wrong_number` with `left`) and locks adding after three (`too_many`
+   with `retry_after`). "No, that isn't me" is one press.
+3. The new device hears `added` and unlocks with its own passkey.
+
+The new passkey gets a random `user.id` each time, because an authenticator replaces the one it has for the same `user.id`: his
+sign-in passkey stays. It is not stored here and signs nobody in to Noevia. A passkey made for a request that then came to nothing
+stays in that device's passkey list and opens nothing.
+
+`keys.list` in `status` names everything that opens her: what the device called itself and the day, or neither for a key set by hand
+on her machine. While one isn't `noted`, every device that is unlocked says "A new key was added to her door". The whole list is
+behind "What opens her" in her menu. Keys are removed on her machine, never from here.
+
+An older door has no `keys`, and answers `can` with no: then none of this is offered. The names come from a device that wasn't let in
+yet, so they are one plain line of at most 40 characters, with hidden signs taken out or shown. The log has `key`, one word and the
+milliseconds, and nothing for a `wait` that still waits.
 
 ## What she is doing elsewhere
 
@@ -234,4 +266,4 @@ Under the account's Diary lock he can still speak: like her door, the listening 
 
 `rs/contracts/novie-door/made-up-door.cjs` is a made-up door with a made-up Novie behind it. The Rust
 tests (`tests/suite_2/novie_tab.rs`) find it in place of `ssh`, and the stub server uses it for the
-browser check (`web/qa/v2-novie-tab.cjs`). It connects to nothing. `rs/contracts/novie-hear/made-up-ear.cjs` is the same for the listening service.
+browser checks (`web/qa/v2-novie-tab.cjs`; `v2-novie-add-device.cjs` with two browsers). It connects to nothing. `rs/contracts/novie-hear/made-up-ear.cjs` is the same for the listening service.

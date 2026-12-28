@@ -19,6 +19,7 @@ import { AgentStopSection } from '../shell/Rail';
 import { SurfaceLayout } from '../shell/SurfaceLayout';
 import { MarkdownPreview } from '../../shared/markdown-preview';
 import { NoviePictures } from './NoviePictures';
+import { AddThisDevice, HerKeys, NewDevice, useKeys } from './NovieKeys';
 import { composerKeyAction, useAccountPreferences } from '../../shared/user-preferences';
 import { showDirectionControls } from '../../shared/visible-controls';
 import { activeLocale, useT } from '../i18n';
@@ -31,6 +32,7 @@ const WHY = {
   bad_request: 'novie.why.wrong', door_failed: 'novie.why.wrong', not_found: 'novie.why.wrong', already_sent: 'novie.why.wrong', too_large: 'novie.why.tooLarge', locked: 'novie.why.locked',
   touch_refused: 'novie.why.refused', challenge_over: 'novie.why.late', approval_over: 'novie.why.over', too_many: 'novie.why.tooMany', away: 'novie.why.away', lost: 'novie.why.lost',
   update: 'novie.why.update', cancelled: 'novie.why.cancelled', no_passkey: 'novie.why.noPasskey', not_now: 'novie.why.cancelled', full: 'novie.why.full', not_read: 'novie.why.notRead', no_older: 'novie.why.noOlder',
+  busy: 'novie.why.tooMany', wrong_number: 'novie.why.wrong', key_known: 'novie.why.wrong', keys_full: 'novie.why.wrong',
 } as const satisfies Record<Code, string>;
 const FAILED = { kept: 'novie.failed.kept', back: 'novie.failed.back', silent: 'novie.failed.silent', away: 'novie.failed.away', gone: 'novie.failed.gone', model: 'novie.failed.model', too_long: 'novie.failed.tooLong', door: 'novie.failed', failed: 'novie.failed' } as const satisfies Record<Failed, string>;
 const HEAR_WHY = {
@@ -81,6 +83,8 @@ export function NovieChat({ tab: given }: { tab?: NovieTab }) {
         {/* The quiet place under her name. What she is doing stands in it, so nothing moves when that comes and goes. */}
         <div className="nt-sky">{up?.more && <p className="nt-up" data-novie-doing={state.doing?.kind}>{up.more}</p>}</div>
         <p role="status" className="sr-only">{line}</p>
+        {at === 'open' && !state.card && <NewDevice keys={tab.keys} />}
+        {at === 'open' && <HerKeys keys={tab.keys} />}
         {at === 'checking' ? null
           : at === 'locked' ? <Locked state={state} tab={tab} />
           : at === 'unreachable' ? <Unreachable why={state.why ?? 'lost'} tab={tab} />
@@ -125,22 +129,26 @@ function usePhoneKey(): boolean {
 function Locked({ state, tab }: { state: NovieState; tab: NovieTab }) {
   const t = useT();
   const [first] = useState(() => !tab.heard());
-  const phone = usePhoneKey(), why = state.unlockWhy, stuck = !state.unlocking && (why === 'cancelled' || why === 'no_passkey' || why === 'touch_refused');
+  const phone = usePhoneKey(), adding = useKeys(tab.keys).mine, asks = adding?.how === 'making' || adding?.how === 'waiting', why = state.unlockWhy, stuck = !asks && !state.unlocking && (why === 'cancelled' || why === 'no_passkey' || why === 'touch_refused');
   return (
     <div className="nt-scroll">
       <Middle>
-        <p role="status" className="nt-one">{t(state.unlocking ? 'novie.lock.now' : 'novie.lock.body')}</p>
-        {first && <p className="nt-heard" data-novie-first="">{t(tab.asks === 'opening' ? 'novie.lock.firstOpening' : 'novie.lock.first')}</p>}
-        <Button type="button" variant="brand" className="pointer-coarse:min-h-touch" data-novie-unlock="" disabled={state.unlocking} onClick={() => void tab.unlock()}>
-          <KeyRound aria-hidden /> {t(state.unlocking ? 'novie.lock.waiting' : 'novie.lock.button')}
-        </Button>
-        <p role="alert" className="nt-why">{why ? t(WHY[why]) : ''}</p>
-        {stuck && (
+        {/* While this device shows its number there is nothing to unlock with yet. */}
+        {!asks && <p role="status" className="nt-one">{t(state.unlocking ? 'novie.lock.now' : 'novie.lock.body')}</p>}
+        {first && !asks && <p className="nt-heard" data-novie-first="">{t(tab.asks === 'opening' ? 'novie.lock.firstOpening' : 'novie.lock.first')}</p>}
+        {!asks && (
+          <Button type="button" variant="brand" className="pointer-coarse:min-h-touch" data-novie-unlock="" disabled={state.unlocking} onClick={() => void tab.unlock()}>
+            <KeyRound aria-hidden /> {t(state.unlocking ? 'novie.lock.waiting' : 'novie.lock.button')}
+          </Button>
+        )}
+        <p role="alert" className="nt-why">{why && !adding ? t(WHY[why]) : ''}</p>
+        {stuck && !adding && (
           <div className="nt-key" data-novie-key="">
             <p>{t(why === 'no_passkey' ? 'novie.key.cannot' : phone ? 'novie.key.phone' : 'novie.key.elsewhere')}</p>
             {phone && <Button type="button" variant="secondary" className="pointer-coarse:min-h-touch" data-novie-phone="" onClick={() => void tab.unlock(false, true)}><Smartphone aria-hidden /> {t('novie.key.button')}</Button>}
           </div>
         )}
+        <AddThisDevice keys={tab.keys} offered={stuck} />
         {state.card && <Ask key={state.card.request} card={state.card} state={state} tab={tab} locked />}
         {state.live?.run && <Button type="button" variant="secondary" className="pointer-coarse:min-h-touch" disabled={state.live.stopping} onClick={() => void tab.stop()}><Square aria-hidden className="fill-current" /> {t(state.live.stopping ? 'novie.stopping' : 'novie.stop')}</Button>}
       </Middle>

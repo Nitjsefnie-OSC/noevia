@@ -43,15 +43,62 @@ const SHAPES = {
   history: [[{ limit: whole(1, 100) }, { before: anId, ...pass }]],
   status: [[{}, pass]],
   picture: [[{ picture: anId, ...pass }]],
+  add_key: [[{ step: is('ask'), key: (v) => plain(v) && fits(v, { id: (x) => typeof x === 'string' && /^[\w-]{1,1400}$/.test(x), public: (x) => typeof x === 'string' && /^[\w-]{1,4096}$/.test(x) }) }, { name: text(40, 0) }],
+    [{ step: is('wait', 'drop'), ask: anId }], [{ step: is('begin'), ask: anId, number: (v) => typeof v === 'string' && /^[0-9]{6}$/.test(v) }, pass],
+    [{ step: is('answer'), ask: anId, challenge_id: anId, credential }, pass], [{ step: is('refuse', 'noted'), ask: anId }, pass]],
   seen: [[{ mark: (v) => typeof v === 'string' && /^\d{13}$/.test(v) }, { chat: anId, ...pass }]],
 };
+
+/** The little of CBOR that a passkey needs: numbers, bytes, text, lists and maps. */
+function cbor(bytes) {
+  let at = 0;
+  const take = (n) => { if (at + n > bytes.length) throw new Error('cut'); at += n; return bytes.subarray(at - n, at); };
+  const one = () => {
+    const [head] = take(1), kind = head >> 5, low = head & 31;
+    if (low > 26) throw new Error('not read here');
+    const n = low < 24 ? low : take(2 ** (low - 24)).reduce((sum, b) => sum * 256 + b, 0);
+    if (kind === 0) return n;
+    if (kind === 1) return -1 - n;
+    if (kind === 2) return Buffer.from(take(n));
+    if (kind === 3) return take(n).toString('utf8');
+    if (kind === 4) return Array.from({ length: n }, one);
+    if (kind === 5) return new Map(Array.from({ length: n }, () => [one(), one()]));
+    throw new Error('not read here');
+  };
+  const value = one();
+  return { value, rest: bytes.subarray(at) };
+}
+/** A public key as COSE. ES256, EdDSA or RS256 of at least 2048 bits; anything else is none. */
+function keyOf(cose) {
+  try {
+    const { value: k, rest } = cbor(cose), part = (n) => k.get(n).toString('base64url');
+    if (rest.length) return null;
+    const kind = `${k.get(1)} ${k.get(3)}`;
+    if (kind === '2 -7' && k.get(-1) === 1) return crypto.createPublicKey({ format: 'jwk', key: { kty: 'EC', crv: 'P-256', x: part(-2), y: part(-3) } });
+    if (kind === '1 -8' && k.get(-1) === 6) return crypto.createPublicKey({ format: 'jwk', key: { kty: 'OKP', crv: 'Ed25519', x: part(-2) } });
+    if (kind === '3 -257' && k.get(-1).length >= 256) return crypto.createPublicKey({ format: 'jwk', key: { kty: 'RSA', n: part(-1), e: part(-2) } });
+  } catch { /* not a key */ }
+  return null;
+}
+/** Signs that show nothing and can hide or turn what stands beside them. */
+const plainName = (v) => (v ?? '').replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, '').trim() || null;
 
 /** A passkey that exists only while this door runs. */
 function makePasskey() {
   const { privateKey, publicKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
-  const name = crypto.randomBytes(16).toString('base64url');
+  const raw = crypto.randomBytes(16), name = raw.toString('base64url');
+  const { x, y } = publicKey.export({ format: 'jwk' }), h = (v) => Buffer.from(v, 'hex');
+  const cose = Buffer.concat([h('a5010203262001215820'), Buffer.from(x, 'base64url'), h('225820'), Buffer.from(y, 'base64url')]);
   return {
-    id: name, publicKey, privateKey: privateKey.export({ type: 'pkcs8', format: 'der' }).toString('base64'),
+    id: name, publicKey, cose: cose.toString('base64url'), privateKey: privateKey.export({ type: 'pkcs8', format: 'der' }).toString('base64'),
+    /** What a browser gives back when this passkey is made. */
+    made(options, origin, { flags = 0x45, rpId = options.rp.id, type = 'webauthn.create' } = {}) {
+      const said = Buffer.from(JSON.stringify({ type, challenge: options.challenge, origin, crossOrigin: false }));
+      const data = Buffer.concat([sha(rpId), Buffer.from([flags, 0, 0, 0, 0]), Buffer.alloc(16), h('0010'), raw, cose]);
+      const word = (t) => Buffer.concat([Buffer.from([0x60 + t.length]), Buffer.from(t)]);
+      const whole = Buffer.concat([h('a3'), word('fmt'), word('none'), word('attStmt'), h('a0'), word('authData'), Buffer.from([0x58, data.length]), data]);
+      return { id: name, rawId: name, type: 'public-key', response: { clientDataJSON: said.toString('base64url'), attestationObject: whole.toString('base64url') } };
+    },
     touch(options, origin, { flags = 0x05 } = {}) {
       const said = Buffer.from(JSON.stringify({ type: 'webauthn.get', challenge: options.challenge, origin, crossOrigin: false }));
       const data = Buffer.concat([sha(options.rpId), Buffer.from([flags, 0, 0, 0, 0])]);
@@ -81,17 +128,23 @@ const COMMAND = 'rm -rf /tmp/made-up-folder';
 const LONG = `echo "tidy up"${'\n'.repeat(160)}rm -rf /tmp/made-up-folder/photos`;
 const FOREIGN = '<img src=x onerror="window.__bad=1"><script>window.__bad=1</script>\n\n![away](https://elsewhere.invalid/p.png?q=secret) and [a link](javascript:window.__bad=1)\n\n**Bold** and `code`.';
 
-function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], challengeMs = 120000, approvalMs = 300000, stepMs = 40, aliveMs = 15000 } = {}) {
+function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], challengeMs = 120000, approvalMs = 300000, askingMs = 300000, lockMs = 900000, stepMs = 40, aliveMs = 15000 } = {}) {
   const key = makePasskey();
-  const door = { key, rpId, origins, novie: 'awake', wakes: null, heard: [], history: [], kept: [], passes: new Map(), away: false, touches: 0, left: 0, chat: id('t'), begun: null, seenTo: '0000000000000' };
+  const door = { key, rpId, origins, novie: 'awake', wakes: null, heard: [], history: [], kept: [], passes: new Map(), away: false, touches: 0, left: 0, chat: id('t'), begun: null, seenTo: '0000000000000', added: [] };
   const challenges = new Map(), runs = new Map(), messages = new Map(), pages = new Map();
   const pictures = new Map();
   const show = (bytes) => { const picture = `p_${sha(bytes).toString('base64url').slice(0, 22)}`; pictures.set(picture, bytes); return { picture, type: kindOf(bytes), size: bytes.length }; };
   let refused = 0;
   let news = 0;
-  /** `older`: true is a door from before steps and reasons, 'days' the one that was installed first (novie 8c27f1d6), 'waiting' one that lists what waits
+  /** Adding a key: the one request that waits, how it ended for those that asked, the wrong numbers and until when adding is locked. */
+  let asking = null, wrong = [], shut = 0;
+  const MOST = 8, TRIES = 3;
+  const request = () => { if (asking && asking.until <= Date.now()) asking = null; return asking; };
+  const allKeys = () => [{ id: key.id, publicKey: key.publicKey }, ...door.added];
+  const notShut = () => { if (shut > Date.now()) throw new Problem('too_many', { retry_after: Math.ceil((shut - Date.now()) / 1000) }); };
+  /** `older`: 'keys' is the last one before `add_key`, true is a door from before steps and reasons, 'days' the one that was installed first (novie 8c27f1d6), 'waiting' one that lists what waits
    *  and can't be told anything in the middle of an answer, 'silent' the last one before she could write first. */
-  const lacks = (what) => door.older === true || (what === 'began' && !!door.older) || (door.older === 'waiting' && what === 'steer') || (door.older === 'days' && what !== 'steps' && what !== 'days');
+  const lacks = (what) => (what === 'keys' || door.older === 'keys' ? what === 'keys' && !!door.older : door.older === true) || (what === 'began' && !!door.older && door.older !== 'keys') || (door.older === 'waiting' && what === 'steer') || (door.older === 'days' && what !== 'steps' && what !== 'days');
   const waits = (r, why) => ({ run: r.id, message_id: r.message_id, since: r.since, why, text: r.his.slice(0, 4096), cut: r.his.length > 4096 });
   /** She reads one message after the other, in the order they came. */
   let turn = Promise.resolve();
@@ -104,7 +157,7 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
     const name = id('c');
     challenges.set(name, { raw, purpose, bound: JSON.stringify(bound), until: Date.now() + challengeMs });
     // `falsely` is what a door that is not hers any more would send instead.
-    return { event: 'challenge', challenge_id: name, for: door.falsely?.for ?? purpose, options: { challenge: raw.toString('base64url'), rpId, allowCredentials: [{ type: 'public-key', id: key.id }], userVerification: 'required', timeout: challengeMs, ...door.falsely?.options }, expires: stamp(Date.now() + challengeMs) };
+    return { event: 'challenge', challenge_id: name, for: door.falsely?.for ?? purpose, options: { challenge: raw.toString('base64url'), rpId, allowCredentials: allKeys().map((k) => ({ type: 'public-key', id: k.id })), userVerification: 'required', timeout: challengeMs, ...door.falsely?.options }, expires: stamp(Date.now() + challengeMs) };
   };
   const touched = (body, purpose, bound) => {
     if (refused >= 10) throw new Problem('too_many', { retry_after: 600 });
@@ -113,11 +166,11 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
     if (!kept || kept.until <= Date.now()) throw new Problem('challenge_over');
     let good = false;
     try {
-      const c = body.credential, said = Buffer.from(c.response.clientDataJSON, 'base64url'), client = JSON.parse(said);
+      const c = body.credential, its = allKeys().find((k) => k.id === c.id), said = Buffer.from(c.response.clientDataJSON, 'base64url'), client = JSON.parse(said);
       const data = Buffer.from(c.response.authenticatorData, 'base64url');
-      good = kept.purpose === purpose && kept.bound === JSON.stringify(bound) && c.id === key.id && client.type === 'webauthn.get'
+      good = kept.purpose === purpose && kept.bound === JSON.stringify(bound) && !!its && client.type === 'webauthn.get'
         && client.challenge === signed(purpose, kept.raw).toString('base64url') && origins.includes(client.origin) && data.subarray(0, 32).equals(sha(rpId)) && (data[32] & 5) === 5
-        && crypto.verify('sha256', Buffer.concat([data, sha(said)]), key.publicKey, Buffer.from(c.response.signature, 'base64url'));
+        && crypto.verify(its.publicKey.asymmetricKeyType === 'ed25519' ? null : 'sha256', Buffer.concat([data, sha(said)]), its.publicKey, Buffer.from(c.response.signature, 'base64url'));
     } catch { good = false; }
     if (!good) { refused += 1; throw new Problem('touch_refused'); }
     door.touches += 1;
@@ -251,6 +304,56 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
       for (let at = 0; at < bytes.length; at += PIECE) lines.push({ event: 'piece', at: door.falsely === 'piece' ? at + 1 : at, data: bytes.subarray(at, at + PIECE).toString('base64') });
       return lines;
     },
+    add_key(body) {
+      const { step } = body;
+      if (['begin', 'answer', 'refuse', 'noted'].includes(step)) needPass(body);
+      if (step === 'ask') {
+        notShut();
+        const publicKey = keyOf(Buffer.from(body.key.public, 'base64url'));
+        if (!publicKey) throw new Problem('bad_request');
+        const same = (k) => k.id === body.key.id || k.publicKey.export({ type: 'spki', format: 'der' }).equals(publicKey.export({ type: 'spki', format: 'der' }));
+        if (allKeys().some(same)) throw new Problem('key_known');
+        if (allKeys().length >= MOST) throw new Problem('keys_full');
+        if (request()) throw new Problem('busy', { retry_after: Math.ceil((asking.until - Date.now()) / 1000) });
+        const now = Date.now();
+        asking = { ask: id('k'), id: body.key.id, publicKey, public: body.key.public, name: plainName(body.name), since: now, until: now + askingMs, number: String(crypto.randomInt(1e6)).padStart(6, '0') };
+        return [{ event: 'key_asked', ask: asking.ask, number: asking.number, until: stamp(asking.until), ...door.falsely?.key }];
+      }
+      const mine = request()?.ask === body.ask ? asking : null;
+      if (step === 'wait' || step === 'drop') {
+        if (step === 'drop' && mine) asking = null;
+        const state = door.added.some((k) => k.ask === body.ask) ? 'added' : mine && step === 'wait' ? 'waiting' : 'over';
+        return [{ event: 'key_state', ask: body.ask, state, ...door.falsely?.key }];
+      }
+      if (step === 'noted') {
+        const it = door.added.find((k) => k.ask === body.ask);
+        if (!it) throw new Problem('not_found');
+        it.noted = true;
+        return [{ event: 'key_noted', ask: it.ask, ...door.falsely?.key }];
+      }
+      if (step === 'refuse') {
+        if (!mine) throw new Problem('not_found');
+        asking = null;
+        return [{ event: 'key_refused', ask: body.ask, ...door.falsely?.key }];
+      }
+      notShut();
+      if (!mine) throw new Problem('not_found');
+      const bound = [mine.ask, sha(mine.public).toString('hex')];
+      if (step === 'begin') {
+        if (body.number !== mine.number) {
+          wrong = [...wrong.filter((at) => at > Date.now() - lockMs), Date.now()];
+          if (wrong.length < TRIES) throw new Problem('wrong_number', { left: TRIES - wrong.length });
+          asking = null; wrong = []; shut = Date.now() + lockMs;
+          notShut();
+        }
+        return [challenge('add-key', bound)];
+      }
+      touched(body, 'add-key', bound);
+      asking = null;
+      const it = { id: mine.id, publicKey: mine.publicKey, ask: mine.ask, name: mine.name, at: stamp(Date.now()), noted: false };
+      door.added.unshift(it);
+      return [{ event: 'key_added', ask: it.ask, name: it.name, at: it.at, count: allKeys().length, ...door.falsely?.key }];
+    },
     seen(body) {
       needPass(body);
       if (body.chat && body.chat !== door.chat) throw new Problem('not_found');
@@ -262,7 +365,8 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
       const at = until(body);
       if (!at) return [{ event: 'state', unlocked: false }];
       const open = [...runs.values()];
-      return [{ event: 'state', unlocked: true, until: stamp(at), novie: door.away ? 'away' : open.length && door.novie === 'awake' ? 'answering' : door.novie, wakes: door.novie === 'asleep' ? stamp(door.wakes ?? Date.now() + 3600000) : null, runs: open.map((r) => r.id), ...(lacks('steer') ? {} : { steer: true, added: open.flatMap((r) => r.hints.map((h) => ({ run: r.id, message_id: h.message_id, since: h.since, at: r.at, text: h.text.slice(0, 4096), cut: h.text.length > 4096 }))) }), ...(lacks('doing') ? {} : { doing: door.doing ?? (open.length ? { kind: 'here', words: null, done: null, of: null, since: open[0].since } : null) }), ...(lacks('waiting') ? {} : { waiting: [...door.kept, ...open.filter((r) => !r.begun).map((r) => waits(r, door.novie === 'asleep' ? 'asleep' : 'behind'))] }), ...(lacks('began') ? {} : { chat: door.chat, ...(door.mute ? {} : { began: door.begun && { ...door.begun, seen: door.begun.mark <= door.seenTo } }) }), approval: open.map(card).find(Boolean) ?? null }];
+      return [{ event: 'state', unlocked: true, until: stamp(at), novie: door.away ? 'away' : open.length && door.novie === 'awake' ? 'answering' : door.novie, wakes: door.novie === 'asleep' ? stamp(door.wakes ?? Date.now() + 3600000) : null, runs: open.map((r) => r.id), ...(lacks('steer') ? {} : { steer: true, added: open.flatMap((r) => r.hints.map((h) => ({ run: r.id, message_id: h.message_id, since: h.since, at: r.at, text: h.text.slice(0, 4096), cut: h.text.length > 4096 }))) }), ...(lacks('doing') ? {} : { doing: door.doing ?? (open.length ? { kind: 'here', words: null, done: null, of: null, since: open[0].since } : null) }), ...(lacks('waiting') ? {} : { waiting: [...door.kept, ...open.filter((r) => !r.begun).map((r) => waits(r, door.novie === 'asleep' ? 'asleep' : 'behind'))] }), ...(lacks('began') ? {} : { chat: door.chat, ...(door.mute ? {} : { began: door.begun && { ...door.begun, seen: door.begun.mark <= door.seenTo } }) }), approval: open.map(card).find(Boolean) ?? null, ...(lacks('keys') ? {} : { keys: { most: MOST, asking: request() && { ask: asking.ask, name: asking.name, since: stamp(asking.since), until: stamp(asking.until) },
+        list: [...door.added.map(({ ask, name, at: when, noted }) => ({ ask, name, at: when, noted })), { ask: null, name: null, at: null, noted: true }] }, ...door.falsely?.state }) }];
     },
   };
 
@@ -285,7 +389,7 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
       name = body.id;
       door.heard.push(body);
       const { v, id: _, do: what, ...rest } = body;
-      if (v !== 1 || (what === 'seen' && lacks('began')) || (what === 'picture' && lacks('picture')) || !(SHAPES[what] || []).some(([must, may]) => fits(rest, must, may))) throw new Problem('bad_request');
+      if (v !== 1 || (what === 'seen' && lacks('began')) || (what === 'picture' && lacks('picture')) || (what === 'add_key' && lacks('keys')) || !(SHAPES[what] || []).some(([must, may]) => fits(rest, must, may))) throw new Problem('bad_request');
       if (what === 'send' && ('while' in rest || 'run' in rest) && (lacks('steer') || !('while' in rest && 'run' in rest))) throw new Problem('bad_request');
       if (door.fail) throw new Problem(door.fail);
       if (what !== 'send') { for (const a of answers[what](rest)) out(a); out({ event: 'end' }); done(); return; }
@@ -332,15 +436,18 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
     door.history.push(m);
     door.begun = { message: m.message, at: m.at, mark: String(news) };
   };
-  door.set = (what) => { if (what.begins) for (const said of [what.begins].flat()) door.begin(said); if (what.seenTo) door.seenTo = what.seenTo; for (const k of ['novie', 'wakes', 'away', 'fail', 'version', 'history', 'falsely', 'older', 'doing', 'mute', 'chat', 'begun']) if (k in what) door[k] = what[k]; if (what.forget) door.passes.clear(); if (what.forgetPages) pages.clear(); if (what.forgetPictures) pictures.clear(); if (what.picture) door.pictureId = show(Buffer.from(what.picture, 'base64')).picture; if (what.forgetHints) for (const r of runs.values()) for (const h of r.hints.splice(0)) h.done(); if (what.approvalMs) approvalMs = what.approvalMs; if (what.challengeMs) challengeMs = what.challengeMs; };
+  door.set = (what) => { if (what.begins) for (const said of [what.begins].flat()) door.begin(said); if (what.seenTo) door.seenTo = what.seenTo; for (const k of ['novie', 'wakes', 'away', 'fail', 'version', 'history', 'falsely', 'older', 'doing', 'mute', 'chat', 'begun']) if (k in what) door[k] = what[k]; if (what.forget) door.passes.clear(); if (what.forgetPages) pages.clear(); if (what.forgetPictures) pictures.clear(); if (what.picture) door.pictureId = show(Buffer.from(what.picture, 'base64')).picture; if (what.forgetHints) for (const r of runs.values()) for (const h of r.hints.splice(0)) h.done(); if (what.approvalMs) approvalMs = what.approvalMs; if (what.askingMs) askingMs = what.askingMs; if (what.lockMs) lockMs = what.lockMs; if (what.restart) { asking = null; wrong = []; shut = 0; challenges.clear(); } if (what.challengeMs) challengeMs = what.challengeMs; };
   return door;
 }
 
+/** Passkeys that a test has made and the door doesn't know. */
+const others = new Map();
 /** What only a test may ask, on the same socket: `{"test": ...}`. */
 const forTests = (door, b) => {
   if (b.test === 'heard') return { heard: door.heard, touches: door.touches };
   if (b.test === 'key') { const { x, y } = door.key.publicKey.export({ format: 'jwk' }); return { id: door.key.id, x, y }; }
-  if (b.test === 'touch') return door.key.touch(b.options, b.origin ?? door.origins[0], b);
+  if (b.test === 'touch') return (others.get(b.with) ?? door.key).touch(b.options, b.origin ?? door.origins[0], b);
+  if (b.test === 'make') { const one = others.get(b.with) ?? makePasskey(); others.set(one.id, one); return { credential: one.made(b.options, b.origin ?? door.origins[0], b), cose: one.cose }; }
   if (b.test === 'set') { door.set(b); return { ok: true }; }
   return { passes: door.passes.size, history: door.history, left: door.left };
 };
@@ -374,4 +481,4 @@ if (require.main === module) {
     s.pipe(process.stdout);
   } else { process.stderr.write('usage: made-up-door.cjs --serve|--ask <socket>\n'); process.exit(2); }
 }
-module.exports = { makeDoor, signed, COMMAND, LONG, MARKER, LEMON };
+module.exports = { makeDoor, makePasskey, cbor, signed, COMMAND, LONG, MARKER, LEMON };

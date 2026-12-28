@@ -340,4 +340,6 @@ export const ES_ES_SHELL: Record<ShellKey, string> = {
   "rail.hers.onlyHers": "Su respuesta se detuvo, las tareas anteriores no. Inténtalo de nuevo.",
   "shell.notLoaded": "No se pudo cargar esta página. Noevia lo vuelve a intentar automáticamente.",
   "settingsPage.mail": "Correo",
+  "rail.hers.keys": "Qué la abre",
+  "rail.hers.newKey": "Llave nueva",
 };

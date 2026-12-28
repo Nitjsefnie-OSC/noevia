@@ -2,7 +2,7 @@ import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, ty
 import {
   Archive, ArchiveRestore, ArrowLeft, Bot, BookOpen, LogOut, Cpu, Download, FolderInput, FolderKanban, Layers, LayoutGrid, ListFilter,
   ChevronDown, Folder, MessageCircle, MoreHorizontal, PanelLeftClose, Pencil, Pin, PinOff, Plus, Paperclip, Search, Settings, Share2, SlidersHorizontal, SquarePen, Trash2, Waves,
-  ChevronRight, Code2, FileText, Hash, Library, Users, type LucideIcon, ListChecks, OctagonX, Monitor, Play, ShieldAlert } from 'lucide-react';
+  ChevronRight, Code2, FileText, Hash, Library, Users, type LucideIcon, KeyRound, ListChecks, OctagonX, Monitor, Play, ShieldAlert } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { MOTION_DURATION } from '../lib/motion';
 import {
@@ -1115,10 +1115,15 @@ function HerList({ surface, nav, place, computer, extra }: { surface: Surface | 
   const onHers = surface === 'agents';
   const old = useAgentsAvailable();
   const waiting = counted(useWaiting().agents).length;
+  const { keys, showKeys } = useHer();
   return (
     <>
       {computer && <RailRow icon={Monitor} label={computer.name} collapsed={false} active={computer.open} onClick={computer.go} />}
       {place && <RailRow icon={Waves} label={place.name} collapsed={false} active={place.open} onClick={place.go} />}
+      {keys && showKeys && (
+        <RailRow icon={KeyRound} label={t('rail.hers.keys')} collapsed={false} onClick={() => { nav('agents'); showKeys(); }}
+          trailing={<span className="ms-auto flex-none text-xs text-fg-muted">{keys.news ? t('rail.hers.newKey') : keys.count}</span>} />
+      )}
       {extra}
       {old && (
         <RailRow icon={ListChecks} label={t('rail.hers.earlier')} collapsed={false} active={onHers && !!parts[0]} onClick={() => nav('agents', 'tasks')}

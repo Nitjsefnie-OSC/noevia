@@ -115,6 +115,117 @@ fn descriptor(id: &str, transports: JValue) -> Result<JValue, Fault> {
     ]))
 }
 
+/// What `navigator.credentials.create` is asked (@simplewebauthn's `generateRegistrationOptions`, in its key order).
+fn creation_options(
+    rp_id: &str,
+    challenge: &str,
+    user: [(&'static str, JValue); 3],
+    exclude: Vec<JValue>,
+) -> JValue {
+    let alg = |a: f64| {
+        JValue::obj([
+            ("alg", JValue::Num(a)),
+            ("type", JValue::from("public-key")),
+        ])
+    };
+    JValue::obj([
+        ("challenge", JValue::from(challenge)),
+        (
+            "rp",
+            JValue::obj([
+                ("name", JValue::from("noevia")),
+                ("id", JValue::from(rp_id)),
+            ]),
+        ),
+        ("user", JValue::obj(user)),
+        (
+            "pubKeyCredParams",
+            JValue::Arr(passkey::SUPPORTED_ALGS.iter().map(|a| alg(*a)).collect()),
+        ),
+        ("timeout", JValue::Num(60000.0)),
+        ("attestation", JValue::from("none")),
+        ("excludeCredentials", JValue::Arr(exclude)),
+        (
+            "authenticatorSelection",
+            JValue::obj([
+                ("residentKey", JValue::from("preferred")),
+                ("userVerification", JValue::from("required")),
+                ("requireResidentKey", JValue::from(false)),
+            ]),
+        ),
+        (
+            "extensions",
+            JValue::obj([("credProps", JValue::from(true))]),
+        ),
+        ("hints", JValue::Arr(Vec::new())),
+    ])
+}
+
+/// A passkey for a lock that is not this app's sign-in, made on this app's site and checked here like any other. It is
+/// not stored: whoever asked gets its id and public key, and it signs nobody in.
+pub enum OtherLock {
+    Key {
+        id: String,
+        public_key: Vec<u8>,
+    },
+    /// The challenge is used, too old, or was never this account's.
+    Late,
+    /// Not made here and now for this site, or without the person being checked.
+    Wrong,
+}
+
+/// The options (JSON) and the token of the challenge; `None` while too many wait. `kind` keeps these challenges apart
+/// from every other ceremony's. The passkey gets a random `user.id` of its own each time, because an authenticator
+/// replaces the passkey it already has for the same one: the account's sign-in passkey stays where it is.
+pub fn other_lock_options(
+    acct: &Account,
+    user_id: &str,
+    kind: &str,
+    name: &str,
+    now: i64,
+) -> Result<Option<(String, String)>, Fault> {
+    let rp = acct.writer.read(|r| Ok(rp(acct, r)))??;
+    let challenge = util::random_token(32);
+    let user = [
+        ("id", JValue::from(util::random_token(32))),
+        ("name", JValue::from(name)),
+        ("displayName", JValue::from(name)),
+    ];
+    let options = creation_options(&rp.id, &challenge, user, Vec::new());
+    let options = js_json::stringify(&options).ok_or(Fault::Internal)?;
+    let saved = users::save_challenge(acct, Some(user_id), kind, &challenge, now)?;
+    Ok(saved.ok().map(|token| (options, token)))
+}
+
+/// Checks what the browser gave back (JSON) against that challenge, which is used up by it either way.
+pub fn other_lock_verify(
+    acct: &Account,
+    user_id: &str,
+    kind: &str,
+    token: &str,
+    response: &str,
+    now: i64,
+) -> Result<OtherLock, Fault> {
+    let challenge = users::take_challenge(acct, token, kind, now)?;
+    let Some(challenge) = challenge.filter(|c| c.user_id.as_deref() == Some(user_id)) else {
+        return Ok(OtherLock::Late);
+    };
+    let rp = acct.writer.read(|r| Ok(rp(acct, r)))??;
+    let response = js_json::parse(response).map_err(|_| Fault::Internal)?;
+    let expected = passkey::Expected {
+        challenge: &challenge.challenge,
+        origins: &rp.origins,
+        rp_id: &rp.id,
+    };
+    Ok(match passkey::verify_registration(&response, expected) {
+        Ok(made) => OtherLock::Key {
+            id: made.id,
+            public_key: made.public_key,
+        },
+        Err(_) => OtherLock::Wrong,
+    })
+}
+
 /// auth.cjs `registrationOptions(userId)` (POST /api/auth/passkeys/register/options).
 pub fn registration_options(acct: &Account, user_id: &str, now: i64) -> Handled {
     let (rp, user, keys) = acct.writer.read(|r| {
@@ -146,50 +257,16 @@ pub fn registration_options(acct: &Account, user_id: &str, now: i64) -> Handled 
     }
     let challenge = util::random_token(32);
     let user_handle = passkey::b64::from_buffer(&util::node_base64url_decode(&webauthn_id));
-    let alg = |a: f64| {
-        JValue::obj([
-            ("alg", JValue::Num(a)),
-            ("type", JValue::from("public-key")),
-        ])
-    };
-    let options = JValue::obj([
-        ("challenge", JValue::from(challenge.as_str())),
-        (
-            "rp",
-            JValue::obj([
-                ("name", JValue::from("noevia")),
-                ("id", JValue::from(rp.id.as_str())),
-            ]),
-        ),
-        (
-            "user",
-            JValue::obj([
-                ("id", JValue::from(user_handle)),
-                ("name", users::sql_js(&username)),
-                ("displayName", users::sql_js(&display)),
-            ]),
-        ),
-        (
-            "pubKeyCredParams",
-            JValue::Arr(passkey::SUPPORTED_ALGS.iter().map(|a| alg(*a)).collect()),
-        ),
-        ("timeout", JValue::Num(60000.0)),
-        ("attestation", JValue::from("none")),
-        ("excludeCredentials", JValue::Arr(exclude)),
-        (
-            "authenticatorSelection",
-            JValue::obj([
-                ("residentKey", JValue::from("preferred")),
-                ("userVerification", JValue::from("required")),
-                ("requireResidentKey", JValue::from(false)),
-            ]),
-        ),
-        (
-            "extensions",
-            JValue::obj([("credProps", JValue::from(true))]),
-        ),
-        ("hints", JValue::Arr(Vec::new())),
-    ]);
+    let options = creation_options(
+        &rp.id,
+        &challenge,
+        [
+            ("id", JValue::from(user_handle)),
+            ("name", users::sql_js(&username)),
+            ("displayName", users::sql_js(&display)),
+        ],
+        exclude,
+    );
     match users::save_challenge(acct, Some(user_id), "register", &challenge, now)? {
         Ok(token) => Ok(Reply::json(
             200,

@@ -17,6 +17,7 @@
 
 pub mod door;
 pub mod hear;
+mod key;
 
 use crate::{egress, identity, reply, web_address_routes, App};
 use axum::body::Body;
@@ -492,6 +493,11 @@ pub async fn serve(app: &Arc<App>, him: Him, creds: Creds, req: Request<Body>) -
         ("POST", "/unlock") => ("unlock", unlock(app, &settings, &him, pass, body).await),
         ("POST", "/stop") => ("stop", stop(&settings, body).await),
         ("POST", "/seen") => ("seen", seen(&settings, pass, body).await),
+        ("POST", "/key") => match key::serve(app, &settings, &him, pass, body).await {
+            // The new device looks every two seconds: a line for each would bury the others.
+            key::Told::Quiet(res) => return res,
+            key::Told::Said(answer) => ("key", answer),
+        },
         ("POST", "/approval") => ("approval", approval(app, &settings, pass, body).await),
         ("POST", "/hear") if settings.hears() => {
             let answer = hear::serve(app, &settings, pass, &creds, &parts.headers, body).await;
@@ -543,7 +549,11 @@ fn refuse(why: &Refusal) -> Response<Body> {
             | Code::NotFound
             | Code::ApprovalOver
             | Code::AlreadySent
-            | Code::NotRead => StatusCode::CONFLICT,
+            | Code::NotRead
+            | Code::Busy
+            | Code::WrongNumber
+            | Code::KeyKnown
+            | Code::KeysFull => StatusCode::CONFLICT,
             Code::TooMany => StatusCode::TOO_MANY_REQUESTS,
             Code::Away | Code::DoorFailed => StatusCode::SERVICE_UNAVAILABLE,
         },
@@ -591,6 +601,7 @@ fn too_many() -> Refusal {
         code: Code::TooMany,
         retry_after: Some(5),
         run: None,
+        left: None,
     }
 }
 
@@ -643,6 +654,7 @@ async fn status(settings: &Settings, pass: Option<Pass>) -> Reply {
         began,
         chat,
         approval,
+        keys,
     } = only(door::once(settings, Ask::new("status", fields)).await?)?
     else {
         return Err(Refusal::Odd);
@@ -655,6 +667,10 @@ async fn status(settings: &Settings, pass: Option<Pass>) -> Reply {
     // Null says that there is none. Without the field nobody knows.
     if let (Some(began), Some(state)) = (began, state.as_object_mut()) {
         state.insert("began".into(), json!(began));
+    }
+    // An older door has none; then nothing about keys is offered.
+    if let (Some(keys), Some(state)) = (keys, state.as_object_mut()) {
+        state.insert("keys".into(), json!(keys));
     }
     ok(state)
 }

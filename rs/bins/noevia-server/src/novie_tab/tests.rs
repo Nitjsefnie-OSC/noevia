@@ -256,6 +256,7 @@ async fn the_examples_of_the_format_are_understood() {
             "history" => "history",
             "seen" => "seen",
             "picture" => "picture",
+            "add_key" => "add_key",
             other => {
                 assert_eq!(other, "status");
                 "status"
@@ -338,10 +339,11 @@ async fn the_examples_of_the_format_are_understood() {
         };
         assert_eq!(json!(code.word()), line["code"]);
         assert_eq!(json!(retry_after), line["retry_after"]);
+        assert_eq!(events[0].for_page().unwrap()["left"], line["left"]);
         assert_eq!(events[0].for_page().unwrap()["run"], line["run"]);
         words.push(code.word());
     }
-    assert_eq!(words.len(), 12);
+    assert_eq!(words.len(), 16);
 }
 
 /// The worked values of the format, and nothing but the five known fields.
@@ -355,11 +357,12 @@ fn his_passkey_never_signs_the_doors_own_bytes() {
         .unwrap()
     };
     let rows = file["what_his_passkey_signs"].as_array().unwrap();
-    assert_eq!(rows.len(), 2);
-    for (row, (name, pressed)) in rows
-        .iter()
-        .zip([("unlock", Purpose::Unlock), ("once", Purpose::Once)])
-    {
+    assert_eq!(rows.len(), 3);
+    for (row, (name, pressed)) in rows.iter().zip([
+        ("unlock", Purpose::Unlock),
+        ("once", Purpose::Once),
+        ("add-key", Purpose::AddKey),
+    ]) {
         assert_eq!(row["for"], name);
         let door = row["door"].as_str().unwrap();
         assert_eq!(
@@ -650,6 +653,113 @@ fn a_page_can_say_nothing_else() {
     }
     for run in ["", "a/b", "r 1", &"r".repeat(65)] {
         assert!(refused::<Stop>(&json!({"run": run})), "{run}");
+    }
+}
+
+/// The same for "Add this device". A page that names a public key itself is refused, and so is anything but six digits.
+#[test]
+fn a_page_can_not_name_a_key_or_guess_in_another_shape() {
+    let reads = |v: &Value| serde_json::from_value::<key::Step>(v.clone()).is_ok();
+    let made = json!({"id": "a", "rawId": "a", "type": "public-key",
+        "response": {"clientDataJSON": "a", "attestationObject": "a"}});
+    let ask = json!({"step": "ask", "token": "t", "credential": made, "name": "PC"});
+    let touch = json!({"id": "a", "rawId": "a", "type": "public-key",
+        "response": {"clientDataJSON": "a", "authenticatorData": "a", "signature": "a"}});
+    let begin = json!({"step": "begin", "ask": "k_1", "number": "482913"});
+    let answer =
+        json!({"step": "answer", "ask": "k_1", "challenge_id": "c_1", "credential": touch});
+    let all = [
+        json!({"step": "can"}),
+        json!({"step": "make"}),
+        ask.clone(),
+        json!({"step": "wait", "ask": "k_1"}),
+        json!({"step": "drop", "ask": "k_1"}),
+        begin.clone(),
+        answer.clone(),
+        json!({"step": "refuse", "ask": "k_1"}),
+        json!({"step": "noted", "ask": "k_1"}),
+    ];
+    for good in &all {
+        assert!(reads(good), "{good}");
+        for name in [
+            "key",
+            "public",
+            "public_key",
+            "pass",
+            "do",
+            "id",
+            "talk",
+            "user",
+        ] {
+            let mut more = good.clone();
+            more[name] = json!("x");
+            assert!(!reads(&more), "{name} in {good}");
+        }
+    }
+    for name in [
+        "publicKey",
+        "publicKeyAlgorithm",
+        "authenticatorData",
+        "transports",
+    ] {
+        let mut more = ask.clone();
+        more["credential"]["response"][name] = json!("x");
+        assert!(!reads(&more), "{name}");
+    }
+    let mut long = ask;
+    long["credential"]["response"]["attestationObject"] = json!("a".repeat(8193));
+    assert!(!reads(&long));
+    for number in [
+        json!("48291"),
+        json!("4829133"),
+        json!("482 913"),
+        json!("48291a"),
+        json!("٤٨٢٩١٣"),
+        json!(482_913),
+        Value::Null,
+    ] {
+        let mut wrong = begin.clone();
+        wrong["number"] = number.clone();
+        assert!(!reads(&wrong), "{number}");
+    }
+    let mut without = begin;
+    without.as_object_mut().unwrap().remove("number");
+    assert!(!reads(&without));
+}
+
+/// Her keys as a page gets them: never a number, a key or its id, and a name is one plain line.
+#[test]
+fn her_keys_are_told_without_the_number() {
+    let told = |keys: Value| {
+        let line = json!({"event": "state", "unlocked": true, "keys": keys});
+        let Event::State { keys, .. } = serde_json::from_value(line).unwrap() else {
+            unreachable!()
+        };
+        json!(keys)
+    };
+    let hand = json!({"ask": null, "name": null, "at": null, "noted": true});
+    let good = json!({"most": 8, "asking": {"ask": "k_1", "name": "Windows PC", "since": "2026-12-31T15:00:00Z", "until": "2026-12-31T15:05:00Z"},
+        "list": [{"ask": "k_2", "name": null, "at": "2026-12-30T15:01:12Z", "noted": false}, hand]});
+    assert_eq!(told(good.clone()), good);
+    let mut more = good.clone();
+    more["number"] = json!("482913");
+    more["asking"]["number"] = json!("482913");
+    more["asking"]["key"] = json!({"id": "x", "public": "y"});
+    more["list"][0]["id"] = json!("MARKER");
+    assert_eq!(told(more), good);
+    let mut turned = good.clone();
+    turned["asking"]["name"] = json!(format!("PC\u{202e}\n{}", "x".repeat(60)));
+    let name = told(turned)["asking"]["name"].as_str().unwrap().to_owned();
+    assert!(
+        name.starts_with("PC x") && name.chars().count() == 40,
+        "{name}"
+    );
+    // A request that can't be read is none; the list of what opens her still counts.
+    let mut odd = good.clone();
+    odd["asking"] = json!({"ask": "not an id!"});
+    assert_eq!(told(odd)["list"], good["list"]);
+    for none in [Value::Null, json!("x"), json!({"most": 8})] {
+        assert_eq!(told(none), Value::Null);
     }
 }
 
