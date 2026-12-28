@@ -192,6 +192,7 @@ pub mod model_files_fit_testing {
     }
 }
 pub mod model_header_kind;
+pub mod model_helpers_routes;
 pub mod model_kind;
 pub mod model_maint;
 pub mod model_manager_routes;

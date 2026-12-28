@@ -856,6 +856,14 @@ path = "/api/models/downloads"
 owner = "rust"
 methods = ["GET"]
 
+# Helper models outside llama-server (voice, music, draws, auto-router), admin only, read from
+# models.helpers.json beside models.ini with real reachability checks (bins/noevia-server
+# model_helpers_routes.rs). New path: Node has no route for it.
+[[route]]
+path = "/api/models/helpers"
+owner = "rust"
+methods = ["GET"]
+
 # PB64: the live model library as a type -> specialty -> model tree, admin only (bins/noevia-server
 # model_library.rs). New path: Node has no route for it.
 [[route]]

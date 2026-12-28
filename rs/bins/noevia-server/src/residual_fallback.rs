@@ -476,6 +476,7 @@ pub(crate) fn classify(method: &str, path: &str) -> Option<Kind> {
         "/api/models/downloads" if method != "GET" => return Some(Kind::Downloads),
         "/api/models/capabilities" if method != "GET" => return Some(Kind::Missing),
         "/api/models/hardware" if method != "GET" => return Some(Kind::Method),
+        "/api/models/helpers" if method != "GET" => return Some(Kind::Method),
         "/api/models/estimate" | "/api/models/preset/suggest" if method != "GET" => {
             return Some(Kind::SharedProfilesMethod)
         }

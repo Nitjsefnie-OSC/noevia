@@ -868,6 +868,7 @@ mod api_origin_policy_tests {
             "/api/models/capabilities",
             "/api/models/delete",
             "/api/models/downloads",
+            "/api/models/helpers",
             "/api/model-library",
             "/api/inference/queue",
             "/api/agent/status",
