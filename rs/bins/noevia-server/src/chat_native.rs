@@ -8096,17 +8096,42 @@ mod engine_metrics_captured_fixture_tests {
             &ordinary_p
         ));
 
-        // 4. Device / service token client_name
+        // 4. Device / service token client_name (including space, +, /, . separators and suffixes)
         assert!(is_novie_exempt_turn(
             &make_identity("u1", "u1", "User", Some("service:novie:chat")),
             &ordinary_p
         ));
         assert!(is_novie_exempt_turn(
+            &make_identity("u1", "u1", "User", Some("service:mix:chat+novie")),
+            &ordinary_p
+        ));
+        assert!(is_novie_exempt_turn(
+            &make_identity("u1", "u1", "User", Some("service:mix:chat+hermes")),
+            &ordinary_p
+        ));
+        assert!(is_novie_exempt_turn(
+            &make_identity("u1", "u1", "Novie AI", None),
+            &ordinary_p
+        ));
+        assert!(is_novie_exempt_turn(
+            &make_identity("u1", "u1", "Hermes Agent", None),
+            &ordinary_p
+        ));
+        assert!(is_novie_exempt_turn(
+            &ordinary_id,
+            &make_prepared("", r#","spaceId":"novies-place""#)
+        ));
+        assert!(is_novie_exempt_turn(
             &make_identity("u1", "u1", "User", Some("hermes-door")),
             &ordinary_p
         ));
+        // Negative non-Novie lookalikes must NOT be falsely exempted.
         assert!(!is_novie_exempt_turn(
-            &make_identity("u1", "u1", "User", Some("service:n8n:chat")),
+            &make_identity("u1", "novice", "Movie Fan", Some("service:n8n:chat")),
+            &ordinary_p
+        ));
+        assert!(!is_novie_exempt_turn(
+            &make_identity("u1", "renovie", "Normal User", None),
             &ordinary_p
         ));
     }

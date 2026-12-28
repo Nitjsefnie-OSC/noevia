@@ -1654,7 +1654,7 @@ impl<H: Host> Turn<'_, H> {
             // Opt-in tool-call loop breaker (NOEVIA_TOOL_LOOP_BREAKER=1, never active for Novie):
             // transition immediately to the no-tools final pass with concise guidance instead of burning more rounds.
             if let Some(lb) = s.loop_broken {
-                if !s.final_pass && !host.left() {
+                if !s.final_pass && !host.left() && !self.skills.is_revoked() {
                     s.final_pass = true;
                     let note =
                         format!("{}\n\n{}", lb.guidance_note(), self.helpers.final_answer_note);
@@ -2242,6 +2242,7 @@ impl<H: Host> Turn<'_, H> {
         if self.skills.failed() {
             return;
         }
+        let applied = outcome.applied.is_some();
         if let Some(a) = outcome.applied {
             s.applied.push(a);
         }
@@ -2250,9 +2251,17 @@ impl<H: Host> Turn<'_, H> {
                 s.gathered.push(link);
             }
         }
-        if s.tool_loop_breaker.is_some() {
-            let outcome_kind =
-                crate::tool_loop::classify_outcome(&outcome.result, outcome.read.is_none());
+        if s.tool_loop_breaker.is_some()
+            && !self.skills.is_revoked()
+            && gate.declined.is_empty()
+            && gate.unanswered.is_empty()
+            && gate.withdrawn.is_empty()
+            && gate.held().is_none()
+        {
+            let outcome_kind = crate::tool_loop::classify_outcome(
+                &outcome.result,
+                outcome.read.is_none() || outcome.call_failed,
+            );
             let is_known_write = gate.writes.contains(call_name)
                 || gate.edit_tools.contains(call_name)
                 || gate.once_tools.contains(call_name)
@@ -2261,7 +2270,7 @@ impl<H: Host> Turn<'_, H> {
                 call_name,
                 is_known_write,
                 outcome_kind,
-                outcome.wrote,
+                applied,
             );
             self.observe_tool_loop(
                 s,

@@ -112,10 +112,14 @@ type ToolResponder = Box<dyn Fn(&ToolRun, usize) -> Ran + Send + Sync>;
 struct LoopHost {
     enabled: bool,
     novie_exempt: bool,
+    write_policy: String,
+    revoked_skills_after_round0: Mutex<Option<Vec<(String, String)>>>,
+    revoked_checks: AtomicUsize,
     replies: Mutex<VecDeque<Vec<String>>>,
     responder: ToolResponder,
     requests: Mutex<Vec<JValue>>,
     events: Mutex<Vec<JValue>>,
+    audits: Mutex<Vec<(String, JValue)>>,
     stage_logs: Mutex<Vec<String>>,
     executed: Mutex<Vec<(String, String)>>,
     uuids: AtomicUsize,
@@ -131,14 +135,33 @@ impl LoopHost {
         Self {
             enabled,
             novie_exempt,
+            write_policy: "allow".to_string(),
+            revoked_skills_after_round0: Mutex::new(None),
+            revoked_checks: AtomicUsize::new(0),
             replies: Mutex::new(replies.into()),
             responder: Box::new(responder),
             requests: Mutex::new(Vec::new()),
             events: Mutex::new(Vec::new()),
+            audits: Mutex::new(Vec::new()),
             stage_logs: Mutex::new(Vec::new()),
             executed: Mutex::new(Vec::new()),
             uuids: AtomicUsize::new(1),
         }
+    }
+
+    fn with_write_policy(mut self, policy: &str) -> Self {
+        self.write_policy = policy.to_string();
+        self
+    }
+
+    fn with_mid_round_skill_revocation(self, file: &str, name: &str) -> Self {
+        *self.revoked_skills_after_round0.lock().unwrap() =
+            Some(vec![(file.to_string(), name.to_string())]);
+        self
+    }
+
+    fn audits(&self) -> Vec<(String, JValue)> {
+        self.audits.lock().unwrap().clone()
     }
 
     fn requests(&self) -> Vec<JValue> {
@@ -252,8 +275,12 @@ impl Host for LoopHost {
         format!("u{}", self.uuids.fetch_add(1, Ordering::Relaxed))
     }
 
-    fn tool_policy(&self, _name: &str, _write: bool) -> String {
-        "allow".to_string()
+    fn tool_policy(&self, _name: &str, write: bool) -> String {
+        if write {
+            self.write_policy.clone()
+        } else {
+            "allow".to_string()
+        }
     }
 
     fn tool_loop_breaker(&self) -> bool {
@@ -278,11 +305,17 @@ impl Host for LoopHost {
 
     async fn permission_binding(
         &self,
-        _c: Option<&str>,
-        _s: &str,
+        chat_id: Option<&str>,
+        scope: &str,
         _h: &JValue,
     ) -> Result<JValue, ()> {
-        Ok(JValue::Null)
+        match chat_id {
+            Some(id) => Ok(js::obj([
+                ("canonicalChatId", js::s(id.to_string())),
+                ("scope", js::s(scope.to_string())),
+            ])),
+            None => Ok(JValue::Null),
+        }
     }
 
     async fn chat_wide_approved(
@@ -296,7 +329,7 @@ impl Host for LoopHost {
     }
 
     async fn open_approval(&self, _r: &JValue) -> bool {
-        false
+        true
     }
 
     async fn await_approval(&self, _r: &JValue) -> String {
@@ -305,7 +338,12 @@ impl Host for LoopHost {
 
     async fn revoke_grant(&self, _c: Option<&str>) {}
 
-    fn audit(&self, _event: &str, _details: &JValue) {}
+    fn audit(&self, event: &str, details: &JValue) {
+        self.audits
+            .lock()
+            .unwrap()
+            .push((event.to_string(), details.clone()));
+    }
 
     async fn execute_tool(&self, run: &ToolRun) -> Ran {
         let idx = {
@@ -318,6 +356,14 @@ impl Host for LoopHost {
     }
 
     async fn skills_revoked(&self, _p: &str, _l: &[Skill]) -> Option<Vec<(String, String)>> {
+        // First check runs at round 0 start (before the stream); revoke starting on the 2nd check
+        // (inside round 0's tool gate) to exercise mid-round revocation cleanly.
+        let n = self.revoked_checks.fetch_add(1, Ordering::Relaxed);
+        if n >= 1 {
+            if let Some(list) = self.revoked_skills_after_round0.lock().unwrap().clone() {
+                return Some(list);
+            }
+        }
         Some(Vec::new())
     }
 
@@ -831,4 +877,234 @@ fn novie_exempt_completely_bypasses_loop_breaker_even_when_flag_is_on() {
             "case {label}: Novie must never have any tool call skipped"
         );
     }
+}
+
+#[test]
+fn failing_and_thrown_writes_do_not_bump_state_epoch_and_break_at_k2_and_oscillation() {
+    // 1. Failing write (Ran::Done { failed: true }) repeated twice breaks right on call 2 (k = 2).
+    let replies_fail = vec![
+        sse_tool_calls(&[("w1", "project_replace_text", r#"{"path":"a.md","old":"missing"}"#)]),
+        sse_tool_calls(&[("w2", "project_replace_text", r#"{"path":"a.md","old":"missing"}"#)]),
+        sse_answer("Reported failing write without round 2."),
+    ];
+    let host_fail = LoopHost::new(true, false, replies_fail, |_, _| Ran::Done {
+        text: "ERROR: old text not found".to_string(),
+        failed: true,
+        not_run: false,
+    });
+    let p_fail = prepared_with(
+        &["project_replace_text"],
+        &["project_replace_text"],
+        false,
+        None,
+        None,
+    );
+    assert_eq!(
+        block_on(native::run(&host_fail, &Process::default(), &helpers(), &p_fail)),
+        Ended::Done
+    );
+    let reqs_fail = host_fail.requests();
+    assert_eq!(reqs_fail.len(), 3, "round 0 + round 1 + immediate final_pass");
+    assert_eq!(reqs_fail[2].get("tools"), &JValue::Undefined);
+    assert_valid_tool_call_pairing(&reqs_fail[2]);
+    assert!(host_fail
+        .stage_logs()
+        .iter()
+        .any(|l| l.contains("pattern=exact_repeat")
+            && l.contains("outcome=error")
+            && l.contains("state_epoch=0")));
+
+    // 2. Thrown write (Ran::Threw) repeated twice also breaks right on call 2 (k = 2).
+    let replies_throw = vec![
+        sse_tool_calls(&[("t1", "project_replace_text", r#"{"path":"a.md","old":"x"}"#)]),
+        sse_tool_calls(&[("t2", "project_replace_text", r#"{"path":"a.md","old":"x"}"#)]),
+        sse_answer("Reported thrown write without round 2."),
+    ];
+    let host_throw = LoopHost::new(true, false, replies_throw, |_, _| {
+        Ran::Threw("disk full".to_string())
+    });
+    assert_eq!(
+        block_on(native::run(&host_throw, &Process::default(), &helpers(), &p_fail)),
+        Ended::Done
+    );
+    let reqs_throw = host_throw.requests();
+    assert_eq!(reqs_throw.len(), 3);
+    assert_eq!(reqs_throw[2].get("tools"), &JValue::Undefined);
+    assert!(host_throw
+        .stage_logs()
+        .iter()
+        .any(|l| l.contains("pattern=exact_repeat")
+            && l.contains("outcome=error")
+            && l.contains("state_epoch=0")));
+
+    // 3. Failing write A -> B -> A -> B oscillation breaks on 4th call (period 2, state_epoch=0).
+    let replies_osc = vec![
+        sse_tool_calls(&[
+            ("a1", "project_replace_text", r#"{"path":"a.md","old":"1"}"#),
+            ("b1", "project_create_file", r#"{"path":"b.md"}"#),
+        ]),
+        sse_tool_calls(&[
+            ("a2", "project_replace_text", r#"{"path":"a.md","old":"1"}"#),
+            ("b2", "project_create_file", r#"{"path":"b.md"}"#),
+            ("c3", "web_search", r#"{"q":"never-run"}"#),
+        ]),
+        sse_answer("Stopped failing write oscillation."),
+    ];
+    let host_osc = LoopHost::new(true, false, replies_osc, |run, _| Ran::Done {
+        text: format!("ERROR: {} failed", run.name),
+        failed: true,
+        not_run: false,
+    });
+    let p_osc = prepared_with(
+        &["project_replace_text", "project_create_file", "web_search"],
+        &["project_replace_text", "project_create_file"],
+        false,
+        None,
+        None,
+    );
+    assert_eq!(
+        block_on(native::run(&host_osc, &Process::default(), &helpers(), &p_osc)),
+        Ended::Done
+    );
+    let reqs_osc = host_osc.requests();
+    assert_eq!(reqs_osc.len(), 3, "round 0 + round 1 + immediate final_pass");
+    assert_eq!(reqs_osc[2].get("tools"), &JValue::Undefined);
+    assert_valid_tool_call_pairing(&reqs_osc[2]);
+    assert!(!host_osc.executed().iter().any(|(n, _)| n == "web_search"));
+    assert!(host_osc
+        .stage_logs()
+        .iter()
+        .any(|l| l.contains("pattern=oscillation")
+            && l.contains("period=2")
+            && l.contains("state_epoch=0")));
+}
+
+#[test]
+fn cached_non_error_prefixed_failing_read_breaks_on_second_call() {
+    // LOW #5: a read tool returning failed=true without an "ERROR" text prefix must still break at k=2.
+    let replies = vec![
+        sse_tool_calls(&[("r1", "web_search", r#"{"q":"flaky"}"#)]),
+        sse_tool_calls(&[("r2", "web_search", r#"{"q":"flaky"}"#)]),
+        sse_answer("Stopped retrying failing read."),
+    ];
+    let host = LoopHost::new(true, false, replies, |_, _| Ran::Done {
+        text: "service unavailable".to_string(),
+        failed: true,
+        not_run: false,
+    });
+    let p = prepared_with(&["web_search"], &[], false, None, None);
+    assert_eq!(
+        block_on(native::run(&host, &Process::default(), &helpers(), &p)),
+        Ended::Done
+    );
+    let reqs = host.requests();
+    assert_eq!(reqs.len(), 3, "round 0 + round 1 + immediate final_pass");
+    assert_eq!(reqs[2].get("tools"), &JValue::Undefined);
+    assert_valid_tool_call_pairing(&reqs[2]);
+    assert!(host
+        .stage_logs()
+        .iter()
+        .any(|l| l.contains("pattern=exact_repeat")
+            && l.contains("repeats=2")
+            && l.contains("outcome=error")));
+}
+
+#[test]
+fn mid_round_skill_revocation_and_earlier_decline_preserve_audits_and_never_trip_loop_breaker() {
+    // 1. Mid-round skill revocation across [c1=web_search, c2=web_search, c3=web_fetch]:
+    //    c3 must still be refused by the skill gate (emitting tool.denied skill-revoked),
+    //    and zero [tool-loop] log lines may be emitted.
+    let replies_skill = vec![sse_tool_calls(&[
+        ("s1", "web_search", r#"{"q":"same"}"#),
+        ("s2", "web_search", r#"{"q":"same"}"#),
+        ("s3", "web_fetch", r#"{"u":"https://qa.example"}"#),
+    ])];
+    let host_skill = LoopHost::new(true, false, replies_skill, |_, _| Ran::Done {
+        text: "should not run".to_string(),
+        failed: false,
+        not_run: false,
+    })
+    .with_mid_round_skill_revocation("skill.md", "QA Skill");
+
+    let mut p_skill = prepared_with(&["web_search", "web_fetch"], &[], false, None, None);
+    p_skill.project_id = Some("qa-proj".to_string());
+    p_skill.skills = Some(chat_turn::prepared::Skills {
+        loaded: vec![Skill {
+            file: "skill.md".to_string(),
+            hash: "h1".to_string(),
+            name: "QA Skill".to_string(),
+        }],
+        enabled: Vec::new(),
+        revoked_in_history: Vec::new(),
+        image_warning: String::new(),
+        coverage_warning: String::new(),
+    });
+    assert_eq!(
+        block_on(native::run(&host_skill, &Process::default(), &helpers(), &p_skill)),
+        Ended::Error
+    );
+    assert!(
+        !host_skill
+            .stage_logs()
+            .iter()
+            .any(|l| l.starts_with("[tool-loop]")),
+        "mid-round skill revocation must never trigger [tool-loop]"
+    );
+    let skill_denied_tools: Vec<String> = host_skill
+        .audits()
+        .into_iter()
+        .filter(|(ev, d)| ev == "tool.denied" && d.get("reason").as_str() == Some("skill-revoked"))
+        .filter_map(|(_, d)| d.get("tool").as_str().map(str::to_string))
+        .collect();
+    assert!(
+        skill_denied_tools.contains(&"web_fetch".to_string()),
+        "trailing call c3 must still emit tool.denied(skill-revoked), got {skill_denied_tools:?}"
+    );
+
+    // 2. Earlier-decline write cascade (decline_ends_reply=true):
+    //    c1 declined -> c2, c3, c4 all refused as earlier-decline with proper tool.denied audit
+    //    and zero [tool-loop] log lines.
+    let replies_decline = vec![sse_tool_calls(&[
+        ("d1", "project_replace_text", r#"{"path":"a.md","old":"1"}"#),
+        ("d2", "project_replace_text", r#"{"path":"b.md","old":"2"}"#),
+        ("d3", "project_replace_text", r#"{"path":"b.md","old":"2"}"#),
+        ("d4", "project_create_file", r#"{"path":"c.md"}"#),
+    ])];
+    let host_decline = LoopHost::new(true, false, replies_decline, |_, _| Ran::Done {
+        text: "should not run".to_string(),
+        failed: false,
+        not_run: false,
+    })
+    .with_write_policy("ask");
+    let mut p_decline = prepared_with(
+        &["project_replace_text", "project_create_file"],
+        &["project_replace_text", "project_create_file"],
+        false,
+        None,
+        None,
+    );
+    p_decline.decline_ends_reply = true;
+    assert_eq!(
+        block_on(native::run(&host_decline, &Process::default(), &helpers(), &p_decline)),
+        Ended::Done
+    );
+    assert!(
+        !host_decline
+            .stage_logs()
+            .iter()
+            .any(|l| l.starts_with("[tool-loop]")),
+        "declined-write cascade must never trigger [tool-loop]"
+    );
+    let earlier_decline_tools: Vec<String> = host_decline
+        .audits()
+        .into_iter()
+        .filter(|(ev, d)| {
+            ev == "tool.denied" && d.get("reason").as_str() == Some("earlier-decline")
+        })
+        .filter_map(|(_, d)| d.get("tool").as_str().map(str::to_string))
+        .collect();
+    assert!(
+        earlier_decline_tools.contains(&"project_create_file".to_string()),
+        "trailing call d4 must still emit tool.denied(earlier-decline), got {earlier_decline_tools:?}"
+    );
 }

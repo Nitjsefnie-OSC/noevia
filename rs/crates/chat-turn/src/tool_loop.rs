@@ -57,28 +57,18 @@ pub fn tool_loop_breaker_enabled() -> bool {
 
 /// Returns `true` when an actor/space/role/client identifier belongs to Novie or her Hermes lane.
 ///
-/// Matches exact `"novie"` / `"hermes"`, prefixed forms (`"novie-*"`, `"novie_*"`, `"novie:*"`,
-/// `"hermes-*"`, `"hermes_*"`, `"hermes:*"`), or colon-delimited tokens (e.g. `"service:novie:chat"`),
-/// case-insensitively after trimming.
+/// Splits on any non-ASCII-alphanumeric separator (spaces, `-`, `_`, `:`, `+`, `/`, `.`, `'`, etc.)
+/// after ASCII lowercase folding and matches exact `"novie"`, `"novies"`, or `"hermes"` tokens,
+/// avoiding false matches on unrelated words like `"novice"`, `"renovie"`, or `"movie"`.
 #[must_use]
 pub fn is_novie_identifier(raw: &str) -> bool {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
+    let lower = raw.trim().to_ascii_lowercase();
+    if lower.is_empty() {
         return false;
     }
-    let lower = trimmed.to_ascii_lowercase();
-    let matches_token = |tok: &str| {
-        tok == "novie"
-            || tok == "hermes"
-            || tok.starts_with("novie-")
-            || tok.starts_with("novie_")
-            || tok.starts_with("hermes-")
-            || tok.starts_with("hermes_")
-    };
-    if matches_token(&lower) {
-        return true;
-    }
-    lower.split(':').any(matches_token)
+    lower
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|tok| matches!(tok, "novie" | "novies" | "hermes"))
 }
 
 /// Defense-in-depth turn-metadata check for Novie / Hermes turns (`space_id` or `role`).
@@ -220,9 +210,12 @@ pub fn classify_outcome(text: &str, is_error: bool) -> OutcomeKind {
 
 /// Conservative mutation classifier combining `gate.rs` write flags and `parallel.rs` read-only
 /// allowlist:
-/// - Any call that actually wrote (`wrote == true`) is mutating.
-/// - Any `Error` or `Empty` outcome is treated as non-mutating so stuck failing/empty calls
-///   (even to write or unknown tools) do not advance `state_epoch`.
+/// - Any `Error` outcome is ALWAYS non-mutating so stuck failing/thrown/fence-blocked calls
+///   (even to write or unknown tools) never advance `state_epoch`.
+/// - Any call that actually applied a write (`applied == true`, i.e., `outcome.applied.is_some()`)
+///   is mutating (even if its result payload was empty like `""` or `"{}"`).
+/// - Unapplied `Empty` outcomes are non-mutating so repeated empty reads/searches do not advance
+///   `state_epoch`.
 /// - Known write/edit/once tools returning `Ok` are mutating.
 /// - Explicitly allowlisted read-only tools (`parallel::is_parallel_safe_tool`) are non-mutating.
 /// - Unknown/custom tools returning non-empty `Ok` are conservatively treated as potentially
@@ -232,9 +225,12 @@ pub fn is_potentially_mutating(
     tool_name: &str,
     is_known_write: bool,
     outcome_kind: OutcomeKind,
-    wrote: bool,
+    applied: bool,
 ) -> bool {
-    if wrote {
+    if outcome_kind == OutcomeKind::Error {
+        return false;
+    }
+    if applied {
         return true;
     }
     if outcome_kind != OutcomeKind::Ok {
@@ -557,6 +553,13 @@ impl Hash128 {
             if let Some(head) = bytes.get(..FALLBACK_SAMPLE_BYTES) {
                 self.write_bytes(head);
             }
+            let mid_start = bytes.len().saturating_sub(FALLBACK_SAMPLE_BYTES) / 2;
+            let mid_end = mid_start
+                .saturating_add(FALLBACK_SAMPLE_BYTES)
+                .min(bytes.len());
+            if let Some(mid) = bytes.get(mid_start..mid_end) {
+                self.write_bytes(mid);
+            }
             let tail_start = bytes.len().saturating_sub(FALLBACK_SAMPLE_BYTES);
             if let Some(tail) = bytes.get(tail_start..) {
                 self.write_bytes(tail);
@@ -690,19 +693,45 @@ mod tests {
             "novie",
             "Novie",
             "NOVIE",
+            "Novie AI",
+            "Novie Door",
+            "Novie's Place",
+            "novies-place",
             "novie-door",
             "novie_agent",
+            "agent-novie",
+            "space/novie",
+            "novie.example",
             "service:novie:chat",
+            "service:mix:chat+novie",
             "hermes",
+            "Hermes Agent",
             "Hermes-Loop",
+            "my_hermes",
             "agent:hermes",
+            "service:mix:chat+hermes",
         ] {
             assert!(is_novie_identifier(yes), "expected Novie match for {yes:?}");
         }
-        for no in ["", "   ", "sebastian", "qa-user", "general", "chat", "work"] {
+        for no in [
+            "",
+            "   ",
+            "sebastian",
+            "qa-user",
+            "general",
+            "chat",
+            "work",
+            "novice",
+            "renovie",
+            "movie",
+            "normal-user",
+            "service:n8n:chat",
+        ] {
             assert!(!is_novie_identifier(no), "unexpected match for {no:?}");
         }
         assert!(is_novie_turn_metadata(Some("novie"), None));
+        assert!(is_novie_turn_metadata(Some("space/novie"), None));
+        assert!(is_novie_turn_metadata(Some("novies-place"), None));
         assert!(is_novie_turn_metadata(None, Some("hermes-autonomous")));
         assert!(!is_novie_turn_metadata(Some("general"), Some("smart")));
     }
@@ -884,6 +913,36 @@ mod tests {
     }
 
     #[test]
+    fn oversized_outcome_middle_only_changes_produce_distinct_hashes_and_no_false_loop() {
+        // Fixed 100 KB head + changing middle + fixed 100 KB tail (> 128 KB MAX_OUTCOME_HASH_BYTES).
+        let pad = "A".repeat(100_000);
+        let out1 = format!("{pad}status=pending-001{pad}");
+        let out2 = format!("{pad}status=running-002{pad}");
+        let out3 = format!("{pad}status=finishing-3{pad}");
+        assert_eq!(out1.len(), out2.len());
+        assert_eq!(out2.len(), out3.len());
+        assert!(out1.len() > MAX_OUTCOME_HASH_BYTES);
+
+        let h1 = hash_outcome(OutcomeKind::Ok, &out1);
+        let h2 = hash_outcome(OutcomeKind::Ok, &out2);
+        let h3 = hash_outcome(OutcomeKind::Ok, &out3);
+        assert_ne!(h1, h2);
+        assert_ne!(h2, h3);
+        assert_ne!(h1, h3);
+
+        let mut br = ToolLoopBreaker::new();
+        assert!(br
+            .record_call("web_fetch", r#"{"job":42}"#, OutcomeKind::Ok, &out1, false)
+            .is_none());
+        assert!(br
+            .record_call("web_fetch", r#"{"job":42}"#, OutcomeKind::Ok, &out2, false)
+            .is_none());
+        assert!(br
+            .record_call("web_fetch", r#"{"job":42}"#, OutcomeKind::Ok, &out3, false)
+            .is_none());
+    }
+
+    #[test]
     fn safe_log_line_contains_only_metadata_and_no_secrets() {
         let lb = LoopBreak {
             kind: LoopKind::Oscillation,
@@ -902,16 +961,62 @@ mod tests {
     #[test]
     fn mutation_classification_matches_parallel_allowlist_and_gate_writes() {
         // Allowlisted read-only tools are non-mutating on Ok.
-        assert!(!is_potentially_mutating("web_search", false, OutcomeKind::Ok, false));
-        assert!(!is_potentially_mutating("read_project_file", false, OutcomeKind::Ok, false));
-        // Known write tools are mutating on Ok or when wrote=true.
-        assert!(is_potentially_mutating("project_replace_text", true, OutcomeKind::Ok, false));
-        assert!(is_potentially_mutating("web_search", false, OutcomeKind::Ok, true));
-        // Failing or empty calls never mutate state (unless gate recorded wrote=true).
-        assert!(!is_potentially_mutating("project_replace_text", true, OutcomeKind::Error, false));
-        assert!(!is_potentially_mutating("custom_unknown_tool", false, OutcomeKind::Error, false));
-        assert!(!is_potentially_mutating("custom_unknown_tool", false, OutcomeKind::Empty, false));
+        assert!(!is_potentially_mutating(
+            "web_search",
+            false,
+            OutcomeKind::Ok,
+            false
+        ));
+        assert!(!is_potentially_mutating(
+            "read_project_file",
+            false,
+            OutcomeKind::Ok,
+            false
+        ));
+        // Known write tools are mutating on Ok or when applied=true (even if Empty payload).
+        assert!(is_potentially_mutating(
+            "project_replace_text",
+            true,
+            OutcomeKind::Ok,
+            false
+        ));
+        assert!(is_potentially_mutating(
+            "project_replace_text",
+            true,
+            OutcomeKind::Empty,
+            true
+        ));
+        // Failing calls NEVER mutate state, even if applied/known_write were true.
+        assert!(!is_potentially_mutating(
+            "project_replace_text",
+            true,
+            OutcomeKind::Error,
+            false
+        ));
+        assert!(!is_potentially_mutating(
+            "project_replace_text",
+            true,
+            OutcomeKind::Error,
+            true
+        ));
+        assert!(!is_potentially_mutating(
+            "custom_unknown_tool",
+            false,
+            OutcomeKind::Error,
+            false
+        ));
+        assert!(!is_potentially_mutating(
+            "custom_unknown_tool",
+            false,
+            OutcomeKind::Empty,
+            false
+        ));
         // Unknown tools returning Ok are conservatively treated as potentially mutating.
-        assert!(is_potentially_mutating("custom_unknown_tool", false, OutcomeKind::Ok, false));
+        assert!(is_potentially_mutating(
+            "custom_unknown_tool",
+            false,
+            OutcomeKind::Ok,
+            false
+        ));
     }
 }
