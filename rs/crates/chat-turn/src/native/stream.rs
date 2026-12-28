@@ -14,7 +14,7 @@ use crate::host::{Host, Read};
 use crate::js;
 use crate::repetition::RepetitionGuard;
 use crate::round::{Effect, Flow, Round, Slot, MAX_TOOL_ARGS_UNITS};
-use crate::sse::Lines;
+use crate::sse::{Lines, SseLineTooLong};
 
 /// What one request brought back.
 pub(crate) struct Answer<B> {
@@ -56,6 +56,7 @@ enum FeedOutcome {
     EndTurn,
     RepetitionContent,
     RepetitionReasoning,
+    LineTooLong(SseLineTooLong),
 }
 
 impl<H: Host> Turn<'_, H> {
@@ -237,7 +238,11 @@ impl<H: Host> Turn<'_, H> {
         bytes: &[u8],
         mut guards: Option<(&mut RepetitionGuard, &mut RepetitionGuard)>,
     ) -> FeedOutcome {
-        for payload in lines.feed(&mut self.decoder, bytes) {
+        let payloads = match lines.feed_bounded(&mut self.decoder, bytes) {
+            Ok(payloads) => payloads,
+            Err(err) => return FeedOutcome::LineTooLong(err),
+        };
+        for payload in payloads {
             let prev_content = round.content.len();
             let prev_reasoning = round.reasoning.len();
             let mut out = Vec::new();
@@ -360,6 +365,14 @@ impl<H: Host> Turn<'_, H> {
                         continue;
                     }
                     FeedOutcome::EndTurn => return StreamEnd::EndTurn,
+                    FeedOutcome::LineTooLong(err) => {
+                        drop(current.take());
+                        return StreamEnd::Failed(provider_error(
+                            &js::s(err.to_string()),
+                            None,
+                            self.exchange.shown_text,
+                        ));
+                    }
                     FeedOutcome::RepetitionContent => {
                         drop(current.take());
                         return StreamEnd::Repetition(RepetitionSource::Content);
@@ -388,8 +401,17 @@ impl<H: Host> Turn<'_, H> {
                 if self.skill_cut().await {
                     return StreamEnd::Revoked;
                 }
-                if matches!(self.feed(&mut lines, round, &b, None), FeedOutcome::EndTurn) {
-                    return StreamEnd::EndTurn;
+                match self.feed(&mut lines, round, &b, None) {
+                    FeedOutcome::EndTurn => return StreamEnd::EndTurn,
+                    FeedOutcome::LineTooLong(err) => {
+                        drop(current.take());
+                        return StreamEnd::Failed(provider_error(
+                            &js::s(err.to_string()),
+                            None,
+                            self.exchange.shown_text,
+                        ));
+                    }
+                    _ => {}
                 }
             }
             // The old stream is cancelled before the forced answer is asked for (one engine slot).
@@ -399,11 +421,16 @@ impl<H: Host> Turn<'_, H> {
             if self.skill_cut().await {
                 return StreamEnd::Revoked;
             }
-            if matches!(
-                self.feed(&mut lines, round, CUT_MARK, None),
-                FeedOutcome::EndTurn
-            ) {
-                return StreamEnd::EndTurn;
+            match self.feed(&mut lines, round, CUT_MARK, None) {
+                FeedOutcome::EndTurn => return StreamEnd::EndTurn,
+                FeedOutcome::LineTooLong(err) => {
+                    return StreamEnd::Failed(provider_error(
+                        &js::s(err.to_string()),
+                        None,
+                        self.exchange.shown_text,
+                    ));
+                }
+                _ => {}
             }
             rep_reasoning.reset();
             // Both thinking-cap (`!cap.answered`) and reasoning-loop (`!round.has_content`) cuts
