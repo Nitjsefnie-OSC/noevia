@@ -80,14 +80,12 @@ function parseOption(raw: unknown): HubOption | null {
   };
 }
 
-/** Server's fit verdict for a search result row: `best.fitVerdict` when `best` exists, else `smallestFitVerdict`.
- *  Null when the field is absent (older server) or carries an unknown value: never guesses and never uses `fits`. */
+/** Server's fit verdict for a search result row: that of the suggested version. Of the smallest one only "too big" is true for the whole model; that the smallest
+ *  fits says nothing about the version he sees, so then the row stays quiet and each version says it for itself. Never guesses, never uses `fits`. */
 export function resultFitVerdict(r: Pick<HubResult, 'suggested' | 'smallestFitVerdict'>): SearchFitVerdict | null {
-  if (r.suggested) {
-    if (r.suggested.fitVerdict.state === 'known') return r.suggested.fitVerdict.verdict;
-    if (r.suggested.fitVerdict.state === 'invalid') return null;
-  }
-  return r.smallestFitVerdict.state === 'known' ? r.smallestFitVerdict.verdict : null;
+  if (r.suggested && r.suggested.fitVerdict.state !== 'absent') return r.suggested.fitVerdict.state === 'known' ? r.suggested.fitVerdict.verdict : null;
+  const least = r.smallestFitVerdict;
+  return least.state === 'known' && (least.verdict === 'does_not_fit' || least.verdict === 'unknown') ? least.verdict : null;
 }
 
 const stripShardSuffix = (p: string) => p.replace(/-\d{5}-of-\d{5}(?=\.gguf$)/i, '');

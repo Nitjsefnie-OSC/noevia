@@ -1113,11 +1113,13 @@ test('models-simpler (pure): parseFitVerdict, resultFitVerdict and sharded optio
   for (const bad of ['maybe', '', 'fits', 'tight', 123, true, undefined]) {
     assert.deepEqual(parseFitVerdict({ fitVerdict: bad }, 'fitVerdict'), { state: 'invalid' }, `rejects ${String(bad)}`);
   }
-  // Result-level verdict: best wins, invalid best blocks fallback to smallestFitVerdict, absent falls back to smallestFitVerdict.
+  // Result-level verdict: best wins, invalid best blocks fallback to smallestFitVerdict, absent falls back to smallestFitVerdict only for "too big" and "not checked".
   assert.equal(resultFitVerdict({ suggested: { path: 'a.gguf', quant: 'Q4', bytes: 1, fitVerdict: { state: 'known', verdict: 'beside' } }, smallestFitVerdict: { state: 'known', verdict: 'instead' } }), 'beside');
   assert.equal(resultFitVerdict({ suggested: { path: 'a.gguf', quant: 'Q4', bytes: 1, fitVerdict: { state: 'invalid' } }, smallestFitVerdict: { state: 'known', verdict: 'beside' } }), null);
   assert.equal(resultFitVerdict({ suggested: null, smallestFitVerdict: { state: 'known', verdict: 'does_not_fit' } }), 'does_not_fit');
   assert.equal(resultFitVerdict({ suggested: null, smallestFitVerdict: { state: 'absent' } }), null);
+  // That the smallest one fits says nothing about the others: the row stays quiet, with and without a suggested version.
+  for (const verdict of ['beside', 'instead']) for (const suggested of [null, { path: 'a.gguf', quant: 'Q4', bytes: 1, fitVerdict: { state: 'absent' } }]) assert.equal(resultFitVerdict({ suggested, smallestFitVerdict: { state: 'known', verdict } }), null);
   // Sharded path matching: discover.rs strips `-00001-of-00002` while search/repo keeps it.
   const shardChoice = { path: 'Q4_K_M/Synth-70B-Q4_K_M-00001-of-00002.gguf', shardBase: 'Q4_K_M/Synth-70B-Q4_K_M' };
   const opt = { path: 'Q4_K_M/Synth-70B-Q4_K_M.gguf' };
