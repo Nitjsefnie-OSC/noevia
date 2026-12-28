@@ -66,7 +66,7 @@ test('a member sees a read-only Models page: Models and Connections, Usage as a 
 });
 
 test('an administrator gets Models, Get a model and Connections, and Auto-tune, Memory & idle and Usage as secondary links', async () => {
-  await withDom(server, { role: 'admin', hash: '#/engine', handler }, async (d) => {
+  await withDom(server, { role: 'admin', hash: '#/engine/all', handler }, async (d) => {
     await page(d);
     assert.equal(d.q('[data-engine-pill-tabs]'), null, 'unified page has no 8-tab bar');
     assert.ok(d.q('[data-engine-section="models"]'));

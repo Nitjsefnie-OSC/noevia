@@ -21,6 +21,17 @@ fn truthy(v: Option<&str>) -> bool {
     matches!(t.as_str(), "1" | "true" | "on")
 }
 
+/// Environment variable gating hybrid lexical + dense vector search for projects (strictly off by
+/// default). Mirrored by `core/server/rag-hybrid.cjs` (`RAG_HYBRID_LEXICAL`).
+pub const HYBRID_LEXICAL_ENV: &str = "RAG_HYBRID_LEXICAL";
+
+/// Whether `RAG_HYBRID_LEXICAL` turns hybrid lexical+vector project search on: strictly `false`
+/// by default; only `"1"`, `"true"`, `"yes"`, or `"on"` (trimmed, case-insensitive) enable it.
+pub fn hybrid_lexical_enabled(v: Option<&str>) -> bool {
+    let t = lossy(&to_lower(&units(&js_trim(v.unwrap_or_default()))));
+    matches!(t.as_str(), "1" | "true" | "yes" | "on")
+}
+
 /// `origin(value)`: `${protocol}//${host}` of `new URL(String(value || '').trim())`, lower-cased,
 /// or `None` when it does not parse. `host` carries the port only when it is not the default.
 fn origin(value: Option<&str>) -> Option<String> {
@@ -241,7 +252,30 @@ pub fn embedding_off(
 
 #[cfg(test)]
 mod tests {
-    use super::{origin, same_address};
+    use super::{hybrid_lexical_enabled, origin, same_address};
+
+    #[test]
+    fn hybrid_lexical_switch_is_strictly_off_by_default() {
+        for on in [
+            "1", "true", "TRUE", "True", "yes", "YES", "on", "ON", " 1 ", "\tYes\n",
+        ] {
+            assert!(hybrid_lexical_enabled(Some(on)), "expected ON for {on:?}");
+        }
+        for off in [
+            None,
+            Some(""),
+            Some("   "),
+            Some("0"),
+            Some("false"),
+            Some("no"),
+            Some("off"),
+            Some("2"),
+            Some("enabled"),
+            Some("10"),
+        ] {
+            assert!(!hybrid_lexical_enabled(off), "expected OFF for {off:?}");
+        }
+    }
 
     #[test]
     fn origins_follow_the_url_standard() {

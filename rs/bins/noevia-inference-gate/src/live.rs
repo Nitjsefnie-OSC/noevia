@@ -223,6 +223,8 @@ struct Read {
     done: u64,
     /// The engine's own time since it began to read (ms).
     engine_ms: u64,
+    /// Why it reads much of the chat again, when the engine knows.
+    why: Option<&'static str>,
     /// (gate clock in ms, `done`), the last [`READ_WINDOW_MS`].
     steps: VecDeque<(u64, u64)>,
 }
@@ -233,6 +235,7 @@ impl Read {
         self.kept = p.kept.min(p.total);
         self.done = p.done.clamp(self.kept, p.total);
         self.engine_ms = p.ms;
+        self.why = p.why;
         self.steps.push_back((now, self.done));
         // One step older than the window stays, so that there is always something to compare with.
         while self
@@ -288,10 +291,13 @@ impl Read {
             speed.map(|s| (left as f64 / s).ceil() as u64)
         };
         let anew = self.anew();
-        let why = match anew {
-            "no" => None,
-            _ if woke => Some("slept"),
-            _ => Some("unknown"),
+        // After waking up an engine that kept nothing finds no match for any chat, so that word says
+        // less than the sleep. A copy that had to make room was gone before it.
+        let why = match (anew, self.why) {
+            ("no", _) => None,
+            (_, Some("no_match") | None) if woke => Some("slept"),
+            (_, Some(word)) => Some(word),
+            (_, None) => Some("unknown"),
         };
         json!({
             "total": self.total,
@@ -1083,6 +1089,14 @@ struct Progress {
     kept: u64,
     done: u64,
     ms: u64,
+    why: Option<&'static str>,
+}
+
+/// The engine's words for why a chat is read again. Anything else it may say is not passed on.
+fn known_why(word: &str) -> Option<&'static str> {
+    ["pushed_out", "no_match", "slept"]
+        .into_iter()
+        .find(|known| *known == word)
 }
 
 /// What one `data:` line says.
@@ -1116,6 +1130,7 @@ fn read_payload(payload: &[u8]) -> Said {
             kept: n("cache"),
             done: n("processed"),
             ms: n("time_ms"),
+            why: p.get("why").and_then(Value::as_str).and_then(known_why),
         });
     }
     if let Some(error) = v.get("error").filter(|e| !e.is_null()) {

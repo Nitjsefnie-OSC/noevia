@@ -332,10 +332,12 @@ export const ES_ES_SHELL: Record<ShellKey, string> = {
   "rail.hers.stopAllBody": "Novie deja la respuesta que está dando. Todas las tareas anteriores en curso terminan ahora y ninguna empieza hasta que las reanudes. Código sigue.",
   "rail.hers.awake": "despierta",
   "rail.hers.asleep": "dormida",
+  "rail.hers.wrote": "te ha escrito",
   "rail.hers.stopLockedBody": "Todas las tareas anteriores en curso terminan ahora y ninguna empieza hasta que las reanudes. Código sigue. Para detener a Novie, desbloquéala primero.",
   "rail.hers.stopAsleepBody": "Novie duerme. Cuando despierte, no seguirá con tu mensaje. Todas las tareas anteriores en curso terminan ahora y ninguna empieza hasta que las reanudes. Código sigue.",
   "rail.hers.notStopped.one": "Su respuesta no se detuvo. Se interrumpió 1 tarea anterior.",
   "rail.hers.notStopped.other": "Su respuesta no se detuvo. Se interrumpieron {count} tareas anteriores.",
   "rail.hers.onlyHers": "Su respuesta se detuvo, las tareas anteriores no. Inténtalo de nuevo.",
   "shell.notLoaded": "No se pudo cargar esta página. Noevia lo vuelve a intentar automáticamente.",
+  "settingsPage.mail": "Correo",
 };

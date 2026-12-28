@@ -9,6 +9,7 @@
 //   QA_CONNECT=drive|nextcloud sets how Settings > Integrations starts (drive: Drive connected with a backup copy switch; default: Drive not connected, Nextcloud sign-in needs repair); QA_CHATGPT=1 turns Sign in with ChatGPT on (device code QA-CHATGPT-1234, approved on the third check); QA_FAIL_CONNECT=1 makes every connection write answer 500; QA_BACKUP_SLOT=unclaimed|unreadable makes an administrator see the backup Drive as having no owner or as unreachable (flags only, no copy switch) until Claim backup is pressed.
 //   QA_VERSION=<id> makes /version.json report that build (a page built with another STAMP_VERSION then reloads once, as a phone home-screen app does after a deploy); old addresses such as /c/<chat> answer with the page.
 //   QA_SPACES=off|fail and QA_ASSISTANTS=off|fail: Spaces and Assistants are on by default (two Spaces with pages, one assistant); off makes /api/spaces or /api/specialists answer 404 like an older server (the rail entry is absent), fail makes them answer 500. POST /api/qa-spaces {externalEdit:{space,page,title?,content?}} edits a page as another tab would (its version moves on), {failNext:'save'|'save-409'} refuses the next page write, {deletePage:{space,page}} removes one.
+//   QA_DIARY_TALK=1 opens the Diary as a conversation (diary-talk-play.cjs plays its server; old: the Diary service is too old for it); POST /api/qa-diary {talk:{next,days,records,slow,first}} says what happens next.
 //   QA_STORAGE=down|slow|legacy|backup-failed sets the Diary's storage health (down: the status read and every Diary write answer 503; slow: the status read takes 3.5 s; legacy: the old Diary on the server's own disk, with the copy offer, 3 synthetic files; backup-failed: the backup line fails); POST /api/qa-diary {storage:'ok'|'down'|'slow'|'legacy'|'backup-failed'} changes it while the page is open.
 //   Project tabs (D8 to D11, synthetic; state in memory, QA project 'QA HomeLab'): QA_RESEARCH=1|off|fail|unavailable (deepResearch switch on / off / the research routes answer 500 / research cannot start; a started job runs 9 s: three questions, then a saved report file; stopping it offers a partial report; QA_FAIL_RESEARCH=1 makes a start answer 500); QA_BROWSER=1|off|noproxy|down (browserExecutor on / off / no network proxy set up / proxy not answering; a started task asks to submit a form after 3 s, then finishes 3 s after the answer); QA_SKILLS=1 also serves the skills list (a skill to review, one on, one with scripts, one that needs fixing; QA_SKILLS_CONFLICT=1 makes the first switch answer 409 with a changed file); QA_CODE=1 turns the code harness on and QA_PIPELINE=1 also adds a planned, audited task with its accept card (plan, audit, evidence, reviewer findings, merge offered); the harness's own start also works (POST /api/projects/proj-qa1/code).
 //   QA_SYNC=1 gives the QA project one linked folder (its sources/sync route counts calls: /api/qa-sync-count); QA_APPEARANCE=light|dark|system is the account's saved appearance (/api/profile/appearance); a message containing 'review-events' streams the routing, scope, remembered-route and first-word events.
@@ -53,6 +54,7 @@
 //   /api/models/plan (a scripted plan for the repository's file under the asked mode) and GET /api/model-manager/card.
 //   QA_WORKSPACES=hermes,n8n serves those apps on /app/<id>/ for the workspace switcher; POST /api/qa-workspaces {down:[..]} / {up:[..]} stops and starts one.
 //   QA_CLI_RUNNER=1 (#334) serves the subscription sign-in routes (/api/cli-providers…) with a fake login; see the block above http.createServer. Use with QA_AI_PANE=1.
+//   QA_MAIL=1 serves a made-up mail service for Settings > Mail (mail-stub.cjs; POST /api/qa-mail sets what it says).
 //   QA_SLOTS=1|routing serves "Who answers what" (/api/providers/slots, /slots/{slot}, /slots/status; aiPane + aiProviders on, routing = aiSlots on); POST /api/qa-slots-bump is an edit made elsewhere (the next save answers 409); POST /api/qa-slots-damage makes the stored slots unreadable (500 slots_damaged until Reset all); POST /api/qa-slots-conflict puts two always-loaded slots on one card without a write (both read device_conflict).
 'use strict';
 const http = require('node:http');
@@ -75,6 +77,7 @@ function zipStored(name, content) {
 // answers the same 307 with no `current` flag (an older server). Unset: the two-session default.
 // QA_DEVICES=1: six devices with real browser texts, which signing out really removes. QA_DEVICES=some keeps one of the others, QA_DEVICES=fail refuses with 500.
 const DEVICES = process.env.QA_DEVICES || '';
+const A83_B = process.env.QA_A83_B === '1';
 const chromeText = 'AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0';
 let qaDevices = !DEVICES ? null : [
   ['d1', 4 * 60000, `Mozilla/5.0 (Windows NT 10.0; Win64; x64) ${chromeText} Safari/537.36`],
@@ -152,7 +155,9 @@ const CATALOG_REPOS = {
   'synthetic/Big-GGUF': [catGroup('Q4_K_M', 'Big-Q4_K_M.gguf', 20e9), catGroup('Q8_0', 'Big-Q8_0.gguf', 38e9), catGroup('F16', 'Big-F16.gguf', 75e9)],
   'synthetic/Huge-GGUF': [catGroup('Q4_K_M', 'Huge-Q4_K_M.gguf', 120e9)],
   'synthetic/Nosize-GGUF': [catGroup('Q4_K_M', 'Nosize-Q4_K_M.gguf', 0)],
+  'community-lab/Whisper-Tiny-GGUF': [catGroup('Q4_K_M', 'Whisper-Tiny-Q4_K_M.gguf', 0.45e9)],
 };
+const CATALOG_TRUSTED = new Set(['synthetic']);
 /** Moves each running synthetic download on by the clock; one that reaches its size is done, lands in the models folder and queues its auto-tune (waiting). */
 function catalogAdvance() {
   for (const j of state.dlJobs) {
@@ -450,6 +455,9 @@ const state = {
       { name: 'Synthetic-Router', sizeGB: 1.2, loaded: true, labels: [], maxContext: 8192, suggested: false, system: true, sidecarProtected: true },
       { name: 'Synthetic-System-One-Lookalike', sizeGB: 2.2, loaded: true, labels: [], maxContext: 16384, suggested: false, source: 'cache' },
     ] : []),
+    ...(A83_B ? [
+      { name: 'Synthetic-Hand-Tuned', sizeGB: 12.4, loaded: false, labels: [], maxContext: 65536, suggested: false, source: 'cache' },
+    ] : []),
     // Models & connections: more entries whose file the app cannot see (the library folder case), so the folded group shows a count.
     ...Array.from({ length: Number(process.env.QA_MISSING || 0) }, (_, i) => ({ name: `Synthetic-Library-${i + 1}`, sizeGB: null, loaded: false, failed: true, missingFile: true, labels: [], maxContext: null, suggested: false })),
   ],
@@ -671,7 +679,7 @@ const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.
 function body(req) {
   return new Promise((resolve) => {
     let raw = '';
-    req.on('data', (c) => { raw += c; });
+    req.on('data', (c) => { raw += c; (req.qaBytes ??= []).push(Buffer.from(c)); });
     req.on('end', () => { try { resolve(raw ? JSON.parse(raw) : {}); } catch { resolve({}); } });
   });
 }
@@ -679,6 +687,8 @@ function body(req) {
 const MD_REPLY = '## Plan\n\nHere is **bold**, *italic* and `inline code`, plus a [link](https://example.com).\n\n- first item\n- second item\n  - nested item\n\n1. one\n2. two\n\n```js\nconst kv = "f16";\nconsole.log(kv);\n```\n\n| Card | VRAM |\n| --- | --- |\n| B50 | 16 GB |\n| B50 #2 | 16 GB |\n\n> a quoted note\n\nDone.';
 
 // Generative-UI fixtures (QA_GENUI, see the header): a message starting "/ui <kind>" streams one `ui` event in the shape Backend B4 plans.
+const talkPlay = require('./diary-talk-play.cjs');
+const TALK = process.env.QA_DIARY_TALK ? talkPlay.play({ first: process.env.QA_DIARY_TALK !== 'old', slow: 30 }) : null;
 const GENUI = process.env.QA_GENUI === '1';
 const UI_FIXTURES = {
   choices: { v: 1, nodes: [{ type: 'choices', id: 'pick', mode: 'single', prompt: 'Which KV layout should I test first?', options: [{ id: 'a', label: 'f16 on card 2', description: 'Fastest, needs 12 GB' }, { id: 'b', label: 'Spill to RAM', description: 'Slower, fits anywhere' }, { id: 'c', label: 'Compaction' }] }] },
@@ -1214,6 +1224,7 @@ const workspaces = new Set((process.env.QA_WORKSPACES || '').split(',').filter((
 // QA_NOVIE_SCREEN=live|4001|4002|4004 serves her computer's screen as the front does (novie-screen-stub.cjs); POST /api/qa-novie-screen {mode, hand} changes it. QA_NOVIE_HAND=0: watching only.
 const novieScreen = require('./novie-screen-stub.cjs')(process.env.QA_NOVIE_SCREEN);
 // QA_NOVIE_TAB=1 makes the Agents tab a chat with a made-up Novie (novie-tab-stub.cjs); POST /api/qa-novie-tab {set:{...}} changes her, and its answer holds the made-up passkey.
+const mail = require('./mail-stub.cjs')(process.env.QA_MAIL === '1'); // Settings > Mail; see that file
 const novieTab = require('./novie-tab-stub.cjs')(process.env.QA_NOVIE_TAB === '1', Number(process.argv[2]), process.env.QA_NOVIE_HEAR === '1');
 // Configured workspaces, as the server publishes them in /api/features (workspaceHermes / workspaceN8n). Fixed at start-up: POST /api/qa-workspaces only takes an app down, the flag stays, so the switcher still probes and shows the drop-out.
 const configuredWorkspaces = new Set(workspaces);
@@ -1403,7 +1414,9 @@ http.createServer(async (req, res) => {
     ACCOUNTS[b.username] = USER; state.setupDone = true; state.signedIn = true;
     return json({ user: USER });
   }
+  if (p === '/api/mail/google/back' && mail.serve(req, res, p, b, url.searchParams)) return undefined;
   if (!state.signedIn) return json({ error: 'not signed in' }, 401);
+  if (mail.serve(req, res, p, b, url.searchParams)) return undefined;
   if (p === '/api/admin/quota-hub') return quotaHub(json);
   if (cliRoute(req, res, p, url, b, USER.username, json)) return;
   if (p === '/api/profile' && req.method === 'GET') return json({ user: USER, passkeys: state.passkeys, sessions: qaSessions(now) });
@@ -1429,7 +1442,7 @@ http.createServer(async (req, res) => {
   } }
   if (p === '/api/profile') { USER.displayName = b.displayName || USER.displayName; return json({ user: USER }); }
   if (p === '/api/profile/onboarding' && req.method === 'POST') { USER.onboarded = true; return json({ onboarded: true }); }
-  if (p === '/api/features' && req.method === 'GET') return json({ flags: { ...novieTab.flag, ...(AGENT_STATES ? { agents: true } : {}), nativeClientAuth: process.env.QA_NATIVE === '1', chatFraming: process.env.QA_FRAMING === '1', codeHarness: CODE_ON || HARNESSES_ON, deepResearch: ['1', 'fail', 'unavailable'].includes(RESEARCH), browserExecutor: ['1', 'noproxy', 'down'].includes(BROWSER), chatgptOAuth: process.env.QA_CHATGPT === '1', engineView: ENGINE_VIEW, perChatModel: PER_CHAT_MODEL, memorySettings: MEMORY_SETTINGS, generativeUi: GENUI, steerQueue: STEER_QUEUE, ...(configuredWorkspaces.has('hermes') ? { workspaceHermes: true } : {}), ...(configuredWorkspaces.has('novies-place') ? { workspaceNoviesPlace: true } : {}), ...(configuredWorkspaces.has('n8n') ? { workspaceN8n: true } : {}), ...(novieScreen.on ? { workspaceNovieComputer: true, workspaceNovieHand: process.env.QA_NOVIE_HAND !== '0' } : {}), ...(AI_PANE ? { aiPane: true, aiProviders: true } : {}), ...(CATALOG ? { modelCatalog: true } : {}), ...(CLI_RUNNER ? { cliSignIn: true } : {}), ...(SLOTS ? { aiPane: true, aiProviders: true, aiSlots: SLOTS === 'routing' } : {}) } });
+  if (p === '/api/features' && req.method === 'GET') return json({ flags: { ...(TALK ? { diaryTalk: true } : {}), ...novieTab.flag, ...mail.flag, ...(AGENT_STATES ? { agents: true } : {}), nativeClientAuth: process.env.QA_NATIVE === '1', chatFraming: process.env.QA_FRAMING === '1', codeHarness: CODE_ON || HARNESSES_ON, deepResearch: ['1', 'fail', 'unavailable'].includes(RESEARCH), browserExecutor: ['1', 'noproxy', 'down'].includes(BROWSER), chatgptOAuth: process.env.QA_CHATGPT === '1', engineView: ENGINE_VIEW, perChatModel: PER_CHAT_MODEL, memorySettings: MEMORY_SETTINGS, generativeUi: GENUI, steerQueue: STEER_QUEUE, ...(configuredWorkspaces.has('hermes') ? { workspaceHermes: true } : {}), ...(configuredWorkspaces.has('novies-place') ? { workspaceNoviesPlace: true } : {}), ...(configuredWorkspaces.has('n8n') ? { workspaceN8n: true } : {}), ...(novieScreen.on ? { workspaceNovieComputer: true, workspaceNovieHand: process.env.QA_NOVIE_HAND !== '0' } : {}), ...(AI_PANE ? { aiPane: true, aiProviders: true } : {}), ...(CATALOG ? { modelCatalog: true } : {}), ...(CLI_RUNNER ? { cliSignIn: true } : {}), ...(SLOTS ? { aiPane: true, aiProviders: true, aiSlots: SLOTS === 'routing' } : {}) } });
   if (p === '/api/profile/sharing') {
     const available = process.env.QA_SHARING !== 'unavailable';
     if (req.method === 'PUT') { state.sharing.scope = b.scope === 'lan' ? 'lan' : 'off'; }
@@ -1467,24 +1480,59 @@ http.createServer(async (req, res) => {
   if (p === '/api/freechats') { const before = new Map(state.freeChats.map((c) => [c.id, c])); state.freeChats = mergeSaved(state.freeChats, (b.chats || []).map((c) => keepModelChoice(c, before.get(c.id)))); return json({ ok: true }); }
   let m;
   if ((m = /^\/api\/projects\/([^/]+)\/chats$/.exec(p))) { const pr = state.projects.find((x) => x.id === m[1]); if (pr) { const before = new Map((pr.chats || []).map((c) => [c.id, c])); pr.chats = mergeSaved(pr.chats, (b.chats || []).map((c) => keepModelChoice(c, before.get(c.id)))); } return json({ ok: true }); }
-  if ((m = /^\/api\/projects\/([^/]+)\/config$/.exec(p))) { const pr = m[1] === 'diary-extras' && state.diaryExtras ? state.diaryExtras : state.projects.find((x) => x.id === m[1]); let said = [200, { ok: true }]; if (pr) { said = require('./project-was.cjs').configure(pr, b); if (said[0] !== 200) return json(said[1], said[0]); if (typeof b.name === 'string' && b.name.trim()) pr.name = b.name.trim().slice(0, 120); if (Array.isArray(b.sourceFolders)) pr.sourceFolders = b.sourceFolders.filter((x) => typeof x === 'string' && x.trim()).map((x) => x.trim()).slice(0, 10); if (b.model === null) delete pr.model; } return json(said[1]); }
+  if ((m = /^\/api\/projects\/([^/]+)\/config$/.exec(p))) {
+    const pr = m[1] === 'diary-extras' && state.diaryExtras ? state.diaryExtras : state.projects.find((x) => x.id === m[1]);
+    let said = [200, { ok: true }];
+    if (pr) {
+      const prevFiles = Array.isArray(pr.files) ? [...pr.files] : [];
+      said = require('./project-was.cjs').configure(pr, b);
+      if (said[0] !== 200) return json(said[1], said[0]);
+      if (typeof b.name === 'string' && b.name.trim()) pr.name = b.name.trim().slice(0, 120);
+      if (Array.isArray(b.sourceFolders)) pr.sourceFolders = b.sourceFolders.filter((x) => typeof x === 'string' && x.trim()).map((x) => x.trim()).slice(0, 10);
+      if (Array.isArray(b.files)) {
+        const fromFolders = prevFiles.filter((f) => f && f.source);
+        const room = Math.max(0, 1000 - fromFolders.length);
+        const own = [];
+        for (const f of b.files) {
+          if (own.length >= room) break;
+          if (!f || typeof f.name !== 'string' || f.source) continue;
+          const existing = prevFiles.find((p0) => p0 && !p0.source && p0.name === f.name);
+          if (typeof f.content === 'string') {
+            if (existing && (existing.document || existing.attachment)) continue;
+            own.push({ name: f.name.slice(0, 200), content: f.content.slice(0, 200000) });
+          } else if (existing) {
+            own.push(existing);
+          }
+        }
+        pr.files = [...fromFolders, ...own];
+      }
+      if (b.model === null) delete pr.model;
+    }
+    return json(said[1]);
+  }
   // Project files (v2 Projects): upload runs as a job the page polls; a name already stored is refused as classic's server does; synthetic only.
   if ((m = /^\/api\/projects\/([^/]+)\/upload$/.exec(p)) && req.method === 'POST') {
     const pr = state.projects.find((x) => x.id === m[1]) || Object.values(state.contexts).find((x) => x.id === m[1]);
     if (!pr) return json({ error: 'No such project.' }, 404);
     const folder = `QA/Projects/${pr.id}`;
-    const stored = b.relativePath ? `${folder}/${b.relativePath}` : `${folder}/Text/${b.name}`;
-    if (!b.relativePath && pr.files.some((f) => f.name === stored)) return json({ error: 'A source with that name already exists.', code: 'sourceExists' }, 409);
-    const bytes = Buffer.from(String(b.dataBase64 || ''), 'base64').length;
+    const reqName = String(b.name || '');
+    const stored = b.relativePath ? `${folder}/${b.relativePath}` : `${folder}/Text/${reqName}`;
+    if (!b.relativePath && pr.files.some((f) => (!f.source || f.source === folder) && (f.name.split('/').pop() || f.name).toLowerCase() === reqName.toLowerCase())) {
+      return json({ error: 'A source with that name already exists.', code: 'sourceExists' }, 409);
+    }
+    if (pr.files.length >= 1000) return json({ error: 'A project holds at most 1000 sources.', code: 'projectLimit' }, 400);
+    const rawBuf = Buffer.from(String(b.dataBase64 || ''), 'base64');
+    const bytes = rawBuf.length;
+    const shaId = require('node:crypto').createHash('sha256').update(rawBuf).digest('hex');
     pr.projectFolder = folder;
     pr.files = pr.files.filter((f) => f.name !== stored);
     // A picture is kept as a vision asset with an id the chat sends as turnImageIds; anything else is read as text.
-    const picture = /\.(png|jpe?g|gif|webp)$/i.test(String(b.name));
+    const picture = /\.(png|jpe?g|gif|webp)$/i.test(reqName);
     const assetId = picture ? `asset-${Date.now()}-${pr.files.length}` : undefined;
-    pr.files.push({ name: stored, source: folder, attachment: { id: `att-${Date.now()}`, bytes, group: picture ? 'Image' : 'Text', state: picture ? 'vision' : 'extracted' } });
+    pr.files.push({ name: stored, source: folder, attachment: { id: shaId, bytes, group: picture ? 'Image' : 'Text', state: picture ? 'vision' : 'extracted' } });
     state.jobs = state.jobs || {};
     const jid = `job-${Date.now()}-${Object.keys(state.jobs).length}`;
-    state.jobs[jid] = { done: true, status: 200, body: { name: b.name, path: stored, bytes, attachment: { state: picture ? 'vision' : 'extracted', group: picture ? 'Image' : 'Text', ...(assetId ? { assetId } : {}) } } };
+    state.jobs[jid] = { done: true, status: 200, body: { name: reqName, path: stored, bytes, attachment: { state: picture ? 'vision' : 'extracted', group: picture ? 'Image' : 'Text', ...(assetId ? { assetId } : {}) } } };
     return json({ poll: `/api/jobs/${jid}` });
   }
   // A free chat's own storage ("attachments project"): made on first use, never listed with the projects.
@@ -1577,6 +1625,75 @@ http.createServer(async (req, res) => {
       return json(state.webAddress);
     }
     if (p === '/api/admin/web-address/remove' && req.method === 'POST') { state.webAddress.previous = state.webAddress.previous.filter((x) => x !== b.origin); return json(state.webAddress); }
+    if (p === '/api/admin/decision-settings' || p === '/api/admin/decision-settings/test') {
+      if (!state.a83cDecision) {
+        state.a83cDecision = { url: 'http://127.0.0.1:8040', timeoutMs: 1500, source: 'deployment', machineUrl: null };
+      }
+      const isPrivateHost = (host) => {
+        const h = String(host || '').replace(/^\[|\]$/g, '').toLowerCase();
+        if (!h) return false;
+        if (h === 'localhost' || h === '::1' || h.endsWith('.example')) return true;
+        const parts = h.split('.');
+        if (parts.length === 4 && parts.every((x) => /^\d+$/.test(x) && Number(x) <= 255)) {
+          const [a, c, d, e] = parts.map(Number);
+          if ((a === 169 && c === 254 && d === 169 && e === 254) || (a === 100 && c === 100 && d === 100 && e === 200)) return false;
+          return a === 127 || a === 10 || (a === 172 && c >= 16 && c <= 31) || (a === 192 && c === 168) || (a === 169 && c === 254);
+        }
+        return false;
+      };
+      const decisionView = () => {
+        const d = state.a83cDecision;
+        const machine = d.machineUrl || null;
+        return {
+          url: machine || d.url,
+          timeoutMs: d.timeoutMs,
+          ...(d.model ? { model: d.model } : {}),
+          source: machine ? 'machine' : d.source,
+        };
+      };
+      const validateDecision = (input) => {
+        const rawUrl = typeof input.url === 'string' ? input.url.trim() : '';
+        const timeoutMs = Number(input.timeoutMs);
+        if (!rawUrl || !Number.isInteger(timeoutMs) || timeoutMs < 100 || timeoutMs > 2000) {
+          return { err: { status: 400, body: { error: 'Invalid input.', errorId: 'invalidInput' } } };
+        }
+        let parsed;
+        try { parsed = new URL(rawUrl); } catch { return { err: { status: 400, body: { error: 'Invalid URL.', errorId: 'invalidUrl' } } }; }
+        if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password || (parsed.pathname && parsed.pathname !== '/') || parsed.search || parsed.hash || !isPrivateHost(parsed.hostname)) {
+          return { err: { status: 400, body: { error: 'Invalid URL.', errorId: 'invalidUrl' } } };
+        }
+        const model = typeof input.model === 'string' ? input.model.trim() : '';
+        if (model && !['Synthetic-Decision-Fast', 'Synthetic-Decision-Standard'].includes(model)) {
+          return { err: { status: 400, body: { error: 'Invalid model.', errorId: 'invalidModel' } } };
+        }
+        return { ok: { url: parsed.origin, timeoutMs, model } };
+      };
+      if (p === '/api/admin/decision-settings/test' && req.method === 'POST') {
+        const v = validateDecision(b);
+        if (v.err) return json(v.err.body, v.err.status);
+        if (v.ok.url.includes('unreachable') || v.ok.url.includes(':9999')) {
+          return json({ error: 'Not ready.', errorId: 'notReady' }, 502);
+        }
+        return json({ ok: true, message: 'Decision service is ready. No inference was run.', messageId: 'ready' });
+      }
+      if (req.method === 'GET') return json(decisionView());
+      if (req.method === 'DELETE' || (req.method === 'PUT' && b.reset === true)) {
+        state.a83cDecision = { url: 'http://127.0.0.1:8040', timeoutMs: 1500, source: 'deployment', machineUrl: state.a83cDecision.machineUrl || null };
+        return json(decisionView());
+      }
+      if (req.method === 'PUT') {
+        const v = validateDecision(b);
+        if (v.err) return json(v.err.body, v.err.status);
+        state.a83cDecision = {
+          url: v.ok.url,
+          timeoutMs: v.ok.timeoutMs,
+          ...(v.ok.model ? { model: v.ok.model } : {}),
+          source: 'admin',
+          machineUrl: state.a83cDecision.machineUrl || null,
+        };
+        return json(decisionView());
+      }
+    }
     if (p === '/api/admin/service-tokens' && req.method === 'GET') {
       const now = Date.now();
       state.serviceTokens = state.serviceTokens.filter((t) => t.never || (typeof t.expiresAt === 'number' && t.expiresAt > now));
@@ -1692,6 +1809,16 @@ http.createServer(async (req, res) => {
     if (req.method === 'POST' && ['old', 'new'].includes(b.stopAnswer)) detach.stopAnswer = b.stopAnswer;
     return json({ mode: detach.mode, stops: detach.stops, appends: detach.appends, posts: detach.posts, running: [...detach.running.keys()] });
   }
+  if (TALK) {
+    const said = TALK.handle(p + url.search, req.method, b);
+    if (said?.events) {
+      res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
+      for await (const ev of said.events) res.write(talkPlay.line(ev));
+      return res.end();
+    }
+    if (said) return json(said.json, said.status);
+  }
+  if (p === '/api/chat' && b?.probe === true) return json({ wordsFirst: false, wordsRoute: false, why: 'off' });
   if (p === '/api/chat') {
     state.chatCalls += 1;
     state.lastChat = b;
@@ -2145,9 +2272,57 @@ http.createServer(async (req, res) => {
   if (p === '/api/model-manager/overview' && req.method === 'GET') return json({ modelsDir: { path: '/models', disk: { free: 412e9 } } });
   if (CATALOG && (p === '/api/model-manager/search' || p.startsWith('/api/model-manager/downloads') || p.startsWith('/api/models/autotune/queue')) && USER.role !== 'admin') return json({ error: 'Administrator access is required.' }, 403);
   if (CATALOG && p === '/api/model-manager/search' && req.method === 'GET') {
+    const delayMs = Number(process.env.QA_SEARCH_DELAY_MS || 0);
+    if (delayMs > 0 && url.searchParams.get('q') === 'slow') await new Promise((r) => setTimeout(r, delayMs));
     const q = (url.searchParams.get('q') || '').toLowerCase();
-    return json({ results: Object.entries(CATALOG_REPOS).filter(([id]) => id.toLowerCase().includes(q) || q === 'synthetic').map(([id, groups]) => ({ id, owner: 'synthetic', downloads: 1200, likes: 3,
-      options: groups.filter((g) => g.bytes > 0).map((g) => ({ path: g.files[0].path, bytes: g.bytes, quant: g.quant, fits: true })), downloaded: (state.catalogHave || []).filter((f) => groups.some((g) => g.files[0].path === f)) })) });
+    const trustedOnlyRaw = (url.searchParams.get('trustedOnly') ?? 'true').toLowerCase();
+    const trustedOnly = !['false', '0', 'no', 'off', 'f', 'n'].includes(trustedOnlyRaw);
+    const matched = Object.entries(CATALOG_REPOS).filter(([id]) => id.toLowerCase().includes(q) || (q === 'synthetic' && id.startsWith('synthetic/')));
+    const all = matched.map(([id, groups]) => {
+      const owner = id.split('/')[0] || '';
+      const trusted = CATALOG_TRUSTED.has(owner.toLowerCase());
+      const options = groups.filter((g) => g.bytes > 0).map((g) => ({
+        path: g.files[0].path,
+        bytes: g.bytes,
+        shards: 1,
+        gb: Number((g.bytes / 1e9).toFixed(2)),
+        quant: g.quant,
+        // Match real search.rs: fixed 6 GB -> 3.9 GB budget so UI tests prove smallest.fits is ignored.
+        fits: g.bytes <= 3.9e9,
+        reasons: g.bytes <= 3.9e9 ? [] : [`${(g.bytes / 1e9).toFixed(1)} GB does not fit the 3.9 GB the GPU can hold`],
+      }));
+      return {
+        id, owner, downloads: 1200, likes: 3, trusted,
+        options,
+        best: options.find((o) => o.fits) || null,
+        suitable: options.some((o) => o.fits),
+        downloaded: (state.catalogHave || []).filter((f) => groups.some((g) => g.files[0].path === f)),
+      };
+    });
+    const hiddenUntrusted = trustedOnly ? all.filter((r) => !r.trusted).length : 0;
+    const results = trustedOnly ? all.filter((r) => r.trusted) : all;
+    return json({
+      budgetGb: 3.9,
+      hubUrl: `https://huggingface.co/models?filter=gguf&search=${encodeURIComponent(q)}&sort=trending`,
+      counts: { found: all.length, shown: results.length, hiddenUntrusted, hiddenUnsuitable: 0 },
+      trusted: [...CATALOG_TRUSTED],
+      results,
+    });
+  }
+  if (p === '/api/model-manager/sections' && req.method === 'GET') {
+    if (USER.role !== 'admin') return json({ error: 'Administrator access is required.' }, 403);
+    const haveNames = new Set(state.models.map((x) => x.name));
+    const unregistered = (state.catalogHave || [])
+      .map((f) => String(f).split('/').pop().replace(/\.gguf$/i, '').replace(/-\d{5}-of-\d{5}$/, ''))
+      .filter((name) => name && !haveNames.has(name));
+    return json({ revision: 'r0', unregistered });
+  }
+  if ((m = /^\/api\/model-manager\/sections\/([^/]+)\/safe-defaults$/.exec(p)) && req.method === 'POST') {
+    if (USER.role !== 'admin') return json({ error: 'Administrator access is required.' }, 403);
+    const name = decodeURIComponent(m[1]);
+    if (state.models.some((x) => x.name === name)) return json({ error: 'Section already exists.' }, 409);
+    state.models.push({ name, sizeGB: 0.45, loaded: false, servable: true, chatCapable: true, kind: 'chat', labels: [], maxContext: 8192, suggested: false });
+    return json({ ok: true, section: name });
   }
   if (CATALOG) catalogAdvance();
   if (CATALOG && (m = /^\/api\/model-manager\/downloads\/([^/]+)\/cancel$/.exec(p)) && req.method === 'POST') {
@@ -2179,6 +2354,56 @@ http.createServer(async (req, res) => {
     if (typeof b.enabled !== 'boolean') return json({ error: 'enabled must be true or false.', code: 'invalidEnabled' }, 400);
     if (b.enabled) machinesOff.delete(b.id); else machinesOff.add(b.id);
   }
+  if (p === '/api/models/machines' && req.method === 'POST' && (b.action === 'tune' || b.action === 'tuneAbort')) {
+    if (USER.role !== 'admin') return json({ error: 'Administrator required' }, 403);
+    if (b.action === 'tune') {
+      const TUNABLE_SERVICES = new Set(['chatFast', 'chatSmart', 'chatCode', 'chatCreative', 'vision']);
+      const svc = typeof b.service === 'string' ? b.service : '';
+      if (!TUNABLE_SERVICES.has(svc)) return json({ error: 'Invalid service', code: 'invalidService' }, 400);
+      if (b.confirm !== true) return json({ error: 'Confirm required', code: 'confirmRequired' }, 400);
+      // Match real Rust machine_service.rs: verify service is assigned to a remote enabled machine.
+      const a83b = A83_B;
+      let assigned = null;
+      if (AI_PANE && process.env.QA_ROLES === '1') {
+        if (svc === 'chatFast') assigned = { machine: { id: 'modelhost', name: 'MODELHOST' }, model: 'Synthetic-Flash' };
+        else if (svc === 'chatSmart') assigned = { machine: { id: 'modelhost', name: 'MODELHOST' }, model: 'Synthetic-27B' };
+        else if (svc === 'vision') assigned = { machine: { id: 'modelhost', name: 'MODELHOST' }, model: 'Synthetic-Vision' };
+      } else if (a83b && svc === 'chatSmart') {
+        assigned = { machine: { id: 'qa-m1', name: 'Garage box' }, model: 'Synthetic-Remote-70B' };
+      }
+      if (!assigned) return json({ error: 'This role does not run on a remote machine.', code: 'notOnMachine' }, 404);
+      if (machinesOff.has(assigned.machine.id)) return json({ error: 'This machine is disabled.', code: 'machineDisabled' }, 409);
+      if (state.machineTune && state.machineTune.state === 'running') return json({ error: 'Already running', code: 'tuneRunning' }, 409);
+      state.machineTune = {
+        id: 'qa-mt-1',
+        service: svc,
+        machine: assigned.machine,
+        model: assigned.model,
+        state: 'running',
+        step: 'decode:list',
+        stepIndex: 2,
+        steps: 7,
+        startedAt: new Date().toISOString(),
+      };
+      return json({ tune: state.machineTune }, 202);
+    }
+    if (state.machineTune && state.machineTune.state === 'running') {
+      state.machineTune = { ...state.machineTune, state: 'aborted', code: 'aborted', finishedAt: new Date().toISOString() };
+    }
+    return json({ tune: state.machineTune || null }, 200);
+  }
+  if (p === '/api/models/machines' && req.method === 'GET' && url.searchParams.has('models')) {
+    if (USER.role !== 'admin') return json({ error: 'Administrator required' }, 403);
+    const machineId = url.searchParams.get('models') || '';
+    const port = Number(url.searchParams.get('port') || '');
+    if (!Number.isInteger(port) || port < 1 || port > 65535) return json({ error: 'Invalid port', code: 'invalidPort' }, 400);
+    if (machineId !== 'qa-m1' && machineId !== 'modelhost') return json({ error: 'Unknown machine', code: 'unknownMachine' }, 404);
+    return json({ models: ['Synthetic-Remote-70B', 'Synthetic-Remote-8B'] });
+  }
+  if (p === '/api/models/machines' && req.method === 'GET' && url.searchParams.get('tune') === '1') {
+    if (USER.role !== 'admin') return json({ error: 'Administrator required' }, 403);
+    return json({ tune: state.machineTune || null });
+  }
   const jsonMachines = (v) => json({ ...v, machines: v.machines.map((m) => (machinesOff.has(m.id) ? { ...m, enabled: false } : m)) });
   if (p === '/api/models/machines' && (req.method === 'GET' || (req.method === 'POST' && b.action === 'enable'))) {
     if (USER.role !== 'admin') return json({ error: 'Administrator access is required.' }, 403);
@@ -2186,9 +2411,38 @@ http.createServer(async (req, res) => {
     if (AI_PANE) return jsonMachines({ machines: [{ id: 'web', builtIn: true, kind: 'server', name: 'Apphost', address: '127.0.0.1', services: ['reranker'] }, { id: 'modelhost', engineHost: true, roles: ['engine'], name: 'MODELHOST', address: 'http://10.250.0.133:18000', services: ['chatFast', 'chatSmart', 'embedding'] }],
       // QA_ROLES=1 (L47): jobs with models on them, so the Models page's "Who answers what" table has rows.
       services: process.env.QA_ROLES === '1' ? [{ id: 'chatFast', mode: 'chat', machine: 'modelhost', model: 'Synthetic-Flash' }, { id: 'chatSmart', mode: 'chat', machine: 'modelhost', model: 'Synthetic-27B' }, { id: 'vision', mode: 'chat', machine: 'modelhost' }, { id: 'embedding', mode: 'reindex', machine: 'modelhost', model: 'Synthetic-Embed' }, { id: 'reranker', mode: 'runtime', machine: 'web' }] : [], health: { services: {}, machines: { web: 'up', modelhost: 'up' } } });
-    return jsonMachines({ machines: [{ id: 'local', builtIn: true, name: null, address: null, services: [] }, { id: 'qa-m1', name: 'Garage box', address: '10.0.0.42', services: ['embedding'] }],
-      services: [{ id: 'chatFast', mode: 'chat', machine: 'local' }, { id: 'chatSmart', mode: 'chat', machine: 'local' }, { id: 'vision', mode: 'chat', machine: 'local' }, { id: 'embedding', mode: 'reindex', machine: 'qa-m1', model: 'Synthetic-Embed' }, { id: 'reranker', mode: 'runtime', machine: 'local' }],
-      health: { services: {}, machines: { local: 'up', 'qa-m1': 'up' } } });
+    const a83b = A83_B;
+    return jsonMachines({ machines: [{ id: 'local', builtIn: true, name: null, address: null, services: [] }, { id: 'qa-m1', name: 'Garage box', address: '10.0.0.42', services: a83b ? ['chatSmart', 'embedding'] : ['embedding'] }],
+      services: [
+        { id: 'chatFast', mode: 'chat', machine: 'local' },
+        a83b ? { id: 'chatSmart', mode: 'chat', machine: 'qa-m1', port: 18080, model: 'Synthetic-Remote-70B' } : { id: 'chatSmart', mode: 'chat', machine: 'local' },
+        { id: 'vision', mode: 'chat', machine: 'local' },
+        { id: 'embedding', mode: 'reindex', machine: 'qa-m1', model: 'Synthetic-Embed' },
+        { id: 'reranker', mode: 'runtime', machine: 'local' },
+      ],
+      health: {
+        services: {},
+        machines: { local: 'up', 'qa-m1': 'up' },
+        ...(a83b ? {
+          measured: {
+            chatSmart: {
+              contextTokens: 32768,
+              thinking: false,
+              vision: false,
+              tune: {
+                machineId: 'qa-m1',
+                model: 'Synthetic-Remote-70B',
+                measuredAt: '2026-12-27T00:00:00Z',
+                contextTokens: 32768,
+                decode: { tokensPerSecond: 34.5, workloads: [{ id: 'list', tokensPerSecond: 34.5, source: 'server' }] },
+                prefill: [{ tokens: 4096, tokensPerSecond: 410.0, source: 'server' }],
+                speculative: { measured: false, drafted: 0, accepted: 0, acceptance: null },
+                recommendations: [],
+              },
+            },
+          },
+        } : {}),
+      } });
   }
   // Engine page, Auto-tune and Usage tabs (synthetic). Shapes follow parseAutotune (src/v2/data/autotune-parse.ts) and parseUsage (src/shared/settings-data.ts).
   if (p === '/api/models/calibration') {
@@ -2214,21 +2468,237 @@ http.createServer(async (req, res) => {
     state.calJob = { ...state.calJob, status: 'cancelled', finishedAt: Date.now() };
     return json(state.calJob, 202);
   }
-  if (p === '/api/models/evidence' && req.method === 'GET') {
-    const model = url.searchParams.get('model') || 'Synthetic-Chat';
-    return json({
-      model,
-      tracked: true,
-      identityHash: 'a'.repeat(64),
-      categories: [
+  const evidencePayload = (model) => ({
+    model,
+    tracked: true,
+    identityHash: 'a'.repeat(64),
+    categories: A83_B
+      ? [
+        { category: 'context_capacity', state: 'verified', value: { ctx: 65536 }, result: 'passed', at: Date.now() - 86400000, suite: 'native', limitations: [] },
+        { category: 'throughput', state: 'unverified', value: null, result: null, at: null, suite: null, limitations: [] },
+        { category: 'vision', state: state.visionRechecked ? 'verified' : 'unverified', value: null, result: state.visionRechecked ? 'passed' : null, at: state.visionRechecked ? Date.now() : null, suite: state.visionRechecked ? 'vision-probe' : null, limitations: state.visionRechecked ? ['1x1 image accepted; not an accuracy test'] : [] },
+      ]
+      : [
         { category: 'context_limit', state: 'measured', value: 65536, result: null, at: Date.now() - 86400000, suite: 'native', limitations: [] },
         { category: 'throughput', state: 'unmeasured', value: null, result: null, at: null, suite: null, limitations: [] },
       ],
+    external: state.evidenceImported
+      ? {
+        category: 'external_model_card',
+        state: 'reported',
+        value: {
+          license: 'Apache-2.0',
+          cardExcerpt: 'Synthetic chat model card with open weights.',
+          evaluationClaims: [{ task: 'Reasoning', dataset: 'Synthetic-Eval', metric: 'accuracy', value: '84.2%' }],
+        },
+        at: Date.now(),
+        provenance: { sourceUrl: 'https://huggingface.co/synthetic/model' },
+        limitations: [],
+      }
+      : { category: 'external_model_card', state: 'unverified', value: null, at: null, provenance: null, limitations: [] },
+  });
+  if (p === '/api/models/evidence' && req.method === 'GET') {
+    const model = url.searchParams.get('model') || 'Synthetic-Chat';
+    return json(evidencePayload(model));
+  }
+  if (p === '/api/models/evidence/import' && req.method === 'POST') {
+    if (USER.role !== 'admin') return json({ error: 'administrator required' }, 403);
+    const model = String(b.model || 'Synthetic-Chat');
+    state.evidenceImported = true;
+    return json(evidencePayload(model));
+  }
+  if (p === '/api/models/evidence/recheck' && req.method === 'POST') {
+    if (USER.role !== 'admin') return json({ error: 'administrator required' }, 403);
+    if (b.category !== 'vision') return json({ error: 'Only vision can be rechecked here.' }, 400);
+    const model = String(b.model || 'Synthetic-Chat');
+    state.visionRechecked = true;
+    return json(evidencePayload(model));
+  }
+  if (p === '/api/models/estimate' && req.method === 'GET') {
+    if (USER.role !== 'admin') return json({ error: 'Administrator required' }, 403);
+    const model = url.searchParams.get('model') || '';
+    if (!model) return json({ error: 'Choose a model' }, 400);
+    return json({
+      model,
+      budgetGib: 24,
+      chat: true,
+      sizeable: true,
+      arch: 'qwen2',
+      nativeCtx: 32768,
+      modelGib: 14.5,
+      pinnedGib: 0.4,
+      reserveGib: 1.0,
+      safety: 1.05,
+      moe: false,
+      rows: [
+        { ctx: 8192, kvQ8Gib: 2.0 },
+        { ctx: 16384, kvQ8Gib: 4.0 },
+        { ctx: 32768, kvQ8Gib: 8.5 },
+      ],
+      current: { ctx: 8192, kv: 'q8_0' },
+      cacheRamGib: 0,
     });
   }
+  const autotuneSnapshots = (state.autotuneSnapshots ??= (A83_B ? {
+    'Synthetic-27B': { model: 'Synthetic-27B', savedAt: Date.now() - 2 * 3600000, iniRevision: 'qa-rev-1' },
+    'Synthetic-27B-long': { model: 'Synthetic-27B-long', savedAt: Date.now() - 3 * 3600000, iniRevision: 'qa-rev-long-1' },
+  } : {}));
+  const autotuneHistoryCleared = (state.autotuneHistoryCleared ??= new Set());
+  const autotuneStatusPayload = (model) => {
+    const allow = state.allowQ5Kv === true;
+    const oldServer = process.env.QA_TUNE_OLD_SERVER === '1';
+    const snapErr = process.env.QA_TUNE_SNAPSHOT_ERROR === '1';
+    const snap = model ? autotuneSnapshots[model] : null;
+    const snapFields = oldServer || !model ? {} : snapErr
+      ? { hasPreTuneSnapshot: false, preTuneSnapshotError: true }
+      : snap
+        ? { hasPreTuneSnapshot: true, preTuneSnapshotSavedAt: snap.savedAt }
+        : { hasPreTuneSnapshot: false };
+    const hist = model && autotuneHistoryCleared.has(model)
+      ? []
+      : [{ at: Date.now() - 2 * 86400000, specLabel: `Synthetic ${model || 'model'} · 8k context`, generation: 41.7 }, { at: Date.now() - 9 * 86400000, specLabel: 'Synthetic model · 4k context', generation: 38.2 }];
+    return {
+      job: state.autotuneJob || null,
+      history: hist,
+      kvCandidates: allow ? ['bf16', 'q8_0', 'q5_1', 'q5_0'] : ['bf16', 'q8_0'],
+      settings: { allowQ5Kv: allow },
+      modes: { fast: { defaultSeconds: 120, maxSeconds: 1800 }, long: { defaultSeconds: 1800, maxSeconds: 1800 } },
+      ...(model ? { longId: `${model}-long`, longHistory: [] } : {}),
+      ...snapFields,
+    };
+  };
+  if (p === '/api/models/autotune/snapshots' && req.method === 'GET') {
+    if (USER.role !== 'admin') return json({ error: 'administrator required' }, 403);
+    if (process.env.QA_TUNE_OLD_SERVER === '1') return json({ error: 'Auto-tune is unavailable' }, 404);
+    return json({ snapshots: Object.values(autotuneSnapshots) });
+  }
+  if (p === '/api/models/autotune/restore' && req.method === 'POST') {
+    if (USER.role !== 'admin') return json({ error: 'administrator required' }, 403);
+    if (process.env.QA_TUNE_OLD_SERVER === '1') return json({ error: 'Auto-tune is unavailable' }, 404);
+    const model = typeof b.model === 'string' ? b.model : '';
+    if (!model.trim() || model.includes('..') || model.includes('/') || model.includes('\\')) {
+      return json({ error: 'Invalid model name.' }, 400);
+    }
+    const j = state.autotuneJob;
+    const busyOnModel = !!j && j.status === 'running' && (
+      j.model === model || (Array.isArray(j.models) && j.models.some((m) => m.model === model || m.base === model))
+    );
+    if (busyOnModel) {
+      return json({ error: 'Auto-tune is currently running for this model. Cancel it before restoring settings.' }, 409);
+    }
+    if (process.env.QA_TUNE_SNAPSHOT_ERROR === '1') {
+      return json({ error: 'Saved pre-tune settings could not be read.' }, 500);
+    }
+    if (process.env.QA_TUNE_RESTORE_FAIL === '500') return json({ error: 'Internal error' }, 500);
+    if (process.env.QA_TUNE_RESTORE_FAIL === '503') return json({ error: 'The model server is not responding.' }, 503);
+    const snap = autotuneSnapshots[model];
+    if (!snap) return json({ error: 'No saved pre-tune settings found for this model.' }, 404);
+    delete autotuneSnapshots[model];
+    autotuneHistoryCleared.add(model);
+    if (process.env.QA_TUNE_POST_RESTORE_FAIL === '1') state.autotuneFailNextGet = true;
+    return json({ restored: true, model, revision: 'qa-restored', savedAt: snap.savedAt });
+  }
+  if (p === '/api/models/autotune/untuned' && req.method === 'GET') {
+    if (USER.role !== 'admin') return json({ error: 'Administrator required' }, 403);
+    // QA_TUNE_UNGUARDED: a server that does not say yet that it leaves hand-made settings alone
+    // QA_TUNE_UNTUNED_DRIFT=1: list changes after the first read so list-drift guards can be exercised.
+    state.untunedReads = (state.untunedReads || 0) + 1;
+    const untunedModels = process.env.QA_TUNE_UNTUNED_DRIFT === '1' && state.untunedReads > 1
+      ? ['Synthetic-Drifted']
+      : ['Synthetic-Flash'];
+    const skipped = [
+      { model: 'Synthetic-Embed', reason: 'Not a configured chat model' },
+      ...(A83_B ? [
+        { model: 'Synthetic-Hand-Tuned', reason: 'Set up by hand' },
+        { model: 'Synthetic-Drafter', reason: 'Draft helper model' },
+      ] : []),
+    ];
+    return json({ models: untunedModels, skipped, ...(process.env.QA_TUNE_UNGUARDED ? {} : { skipsHandTuned: true }) });
+  }
+  if (p === '/api/models/autotune/settings' && req.method === 'POST') {
+    if (USER.role !== 'admin') return json({ error: 'Administrator required' }, 403);
+    if (typeof b.allowQ5Kv !== 'boolean' || typeof b.model !== 'string' || !b.model.trim()) return json({ error: 'Invalid settings' }, 400);
+    // Match real Rust autotune_settings.rs: refuse changes while model sits unfinished in an active/resumable tune.
+    const j = state.autotuneJob;
+    if (j && ['running', 'cancelled', 'interrupted', 'failed'].includes(j.status)) {
+      const locked = Array.isArray(j.models) && j.models.length > 0
+        ? j.models.some((m) => (m.model === b.model || m.base === b.model) && m.status !== 'passed')
+        : j.model === b.model;
+      if (locked) return json({ error: 'Wait until the current tune finishes or is dismissed.' }, 409);
+    }
+    state.allowQ5Kv = b.allowQ5Kv;
+    return json(autotuneStatusPayload(String(b.model)));
+  }
+  if (p === '/api/models/autotune/cancel' && req.method === 'POST') {
+    if (USER.role !== 'admin') return json({ error: 'administrator required' }, 403);
+    if (!state.autotuneJob || state.autotuneJob.status !== 'running') return json({ error: 'No auto-tune is running.' }, 409);
+    // Match real Rust autotune_cancel_routes.rs: 202 with status:'running' first while restoring settings; transitions to 'cancelled' on subsequent GET poll.
+    state.autotuneCancelling = true;
+    return json(state.autotuneJob, 202);
+  }
+  if (p === '/api/models/autotune/resume' && req.method === 'POST') {
+    if (USER.role !== 'admin') return json({ error: 'administrator required' }, 403);
+    if (b.confirmPause !== true) return json({ error: 'Confirm pause required' }, 400);
+    if (!state.autotuneJob || !['cancelled', 'interrupted', 'failed'].includes(state.autotuneJob.status)) return json({ error: 'No resumable auto-tune' }, 409);
+    state.autotuneCancelling = false;
+    state.autotuneJob = { ...state.autotuneJob, status: 'running', phase: 'context' };
+    return json(state.autotuneJob, 202);
+  }
+  if (p === '/api/models/autotune/clear' && req.method === 'POST') {
+    if (USER.role !== 'admin') return json({ error: 'administrator required' }, 403);
+    if (!state.autotuneJob || state.autotuneJob.status === 'running') return json({ error: 'Cannot clear' }, 409);
+    state.autotuneCancelling = false;
+    state.autotuneJob = null;
+    return json({ cleared: true });
+  }
+  if (p === '/api/models/autotune' && req.method === 'POST') {
+    if (USER.role !== 'admin') return json({ error: 'administrator required' }, 403);
+    // Match real Rust autotune-start/src/lib.rs admission checks.
+    if (b.confirmPause !== true) return json({ error: 'Confirm pause required' }, 400);
+    if (b.mode !== undefined && b.mode !== 'fast' && b.mode !== 'long') return json({ error: 'Invalid mode' }, 400);
+    const mode = b.mode === undefined ? 'fast' : b.mode;
+    if (mode === 'long' && b.untuned === true) return json({ error: 'Long mode cannot be used with untuned bulk run.' }, 400);
+    if (b.promptBudgetSeconds !== undefined && b.promptBudgetSeconds !== null) {
+      if (typeof b.promptBudgetSeconds !== 'number' || !Number.isInteger(b.promptBudgetSeconds) || b.promptBudgetSeconds < 15 || b.promptBudgetSeconds > 1800) {
+        return json({ error: 'Choose a prompt time limit between 15 and 1800 seconds.' }, 400);
+      }
+    }
+    if (state.autotuneJob && state.autotuneJob.status === 'running') return json({ error: 'Already running' }, 409);
+    if (!b.untuned) {
+      if (typeof b.model !== 'string' || !b.model.trim()) return json({ error: 'Choose a model' }, 400);
+      if (state.models.some((m) => m.name === b.model && m.system)) return json({ error: 'System routing model cannot be tuned.' }, 400);
+    }
+    const targetModel = b.untuned ? 'Synthetic-Flash' : String(b.model);
+    const snapTarget = mode === 'long' ? `${targetModel}-long` : targetModel;
+    if (!autotuneSnapshots[snapTarget]) {
+      autotuneSnapshots[snapTarget] = { model: snapTarget, savedAt: Date.now(), iniRevision: 'qa-rev-before-tune' };
+    }
+    autotuneHistoryCleared.delete(snapTarget);
+    state.autotuneCancelling = false;
+    state.autotuneJob = {
+      id: 'qa-at-1',
+      model: targetModel,
+      bulk: Boolean(b.untuned),
+      mode,
+      status: 'running',
+      phase: 'kv',
+      startedAt: Date.now(),
+      models: [{ model: targetModel, status: 'running', phases: [{ id: 'kv', label: 'KV cache', status: 'running', steps: [{ id: 'kv-q8', label: 'KV cache q8_0', status: 'running' }] }] }],
+    };
+    return json(state.autotuneJob, 202);
+  }
   if (p === '/api/models/autotune' && req.method === 'GET') {
+    if (USER.role !== 'admin') return json({ error: 'administrator required' }, 403);
+    if (state.autotuneFailNextGet) {
+      state.autotuneFailNextGet = false;
+      return json({ error: 'Auto-tune state is unavailable. Try again shortly.' }, 503);
+    }
+    if (state.autotuneJob && state.autotuneJob.status === 'running' && state.autotuneCancelling) {
+      state.autotuneJob = { ...state.autotuneJob, status: 'cancelled', finishedAt: Date.now() };
+      state.autotuneCancelling = false;
+    }
     const model = url.searchParams.get('model') || '';
-    return json({ job: null, history: [{ at: Date.now() - 2 * 86400000, specLabel: `Synthetic ${model || 'model'} · 8k context`, generation: 41.7 }, { at: Date.now() - 9 * 86400000, specLabel: 'Synthetic model · 4k context', generation: 38.2 }] });
+    return json(autotuneStatusPayload(model));
   }
   if ((p === '/api/usage' || p === '/api/usage/aggregate') && req.method === 'GET') {
     const agg = p === '/api/usage/aggregate';
@@ -2364,8 +2834,276 @@ http.createServer(async (req, res) => {
       { model: 'Synthetic-Embed', machineId: 'local', roles: ['embedding'], parts: [{ deviceId: 'gpu0', weightsBytes: 600000000, kvBytes: 0, computeBytes: 12000000 }], spill: { ramBytes: 0, ssdBytes: 0 }, ctx: 8192, kvType: 'f16', splitMode: 'none', source: 'measured' },
     ] });
   }
+  const ensureA83cState = () => {
+    if (!state.a83cEmbed) {
+      const stage = process.env.QA_A83C_EMBED_STAGE || 'idle';
+      const managed = process.env.QA_A83C_EMBED_MANAGED !== '0';
+      const baseUrl = process.env.QA_A83C_EMBED_URL || 'http://embed-shared.example:8080/v1';
+      state.a83cEmbed = {
+        managed,
+        baseUrl,
+        serviceEnabled: stage !== 'off',
+        serviceStale: false,
+        active: { profile: 'nomic-v1', model: stage === 'switched' ? 'Synthetic-Embed-V2' : 'Synthetic-Embed-V1', baseUrl },
+        next: stage === 'reindexing' || stage === 'ready' ? { profile: 'embeddinggemma-2', model: 'Synthetic-Embed-V2', baseUrl } : null,
+        previous: stage === 'switched' ? { profile: 'nomic-v1', model: 'Synthetic-Embed-V1', baseUrl } : null,
+        diary: {
+          active: { profile: 'nomic-v1', model: 'Synthetic-Embed-V1', base_url: baseUrl },
+          next: null,
+          previous: null,
+        },
+        vectors: stage === 'ready' ? 1000 : 420,
+        chunks: 1000,
+        ready: stage === 'ready',
+        running: null,
+        stale: false,
+        nextHeld: null,
+        lastPass: null,
+      };
+    }
+    if (!state.a83cReranker) {
+      state.a83cReranker = {
+        enabled: false,
+        choice: null,
+        source: 'deployment',
+        options: [
+          { id: 'tei', backend: 'tei', model: 'Synthetic-TEI-Reranker' },
+          { id: 'llamacpp:Synthetic-BGE-Reranker', backend: 'llamacpp', model: 'Synthetic-BGE-Reranker' },
+        ],
+      };
+    }
+    if (!state.a83cDecision) {
+      state.a83cDecision = { url: 'http://127.0.0.1:8040', timeoutMs: 1500, source: 'deployment', machineUrl: null };
+    }
+  };
+  if (p === '/api/models/assignments' && req.method === 'GET' && process.env.QA_A83C === '1') {
+    ensureA83cState();
+    const emb = state.a83cEmbed;
+    const isAdmin = USER.role === 'admin';
+    return json({
+      admin: isAdmin,
+      available: true,
+      services: [
+        {
+          id: 'embedding',
+          model: emb.active.model,
+          state: emb.next ? 'switching' : emb.serviceEnabled ? 'active' : 'off',
+          ...(emb.next ? { next: emb.next.model, ready: emb.ready } : {}),
+          canChange: isAdmin,
+          managed: emb.managed,
+          ...(isAdmin && emb.managed ? { canTurnOff: emb.serviceEnabled && !emb.next } : {}),
+          ...(isAdmin ? {
+            baseUrl: emb.baseUrl,
+            options: [
+              { model: 'Synthetic-Embed-V1', profile: 'nomic-v1', served: true },
+              { model: 'Synthetic-Embed-V2', profile: 'embeddinggemma-2', served: true },
+            ],
+          } : {}),
+        },
+        {
+          id: 'reranker',
+          model: state.a83cReranker.enabled ? (state.a83cReranker.options.find((o) => o.id === state.a83cReranker.choice)?.model ?? null) : null,
+          state: state.a83cReranker.enabled ? 'active' : 'off',
+          canChange: isAdmin,
+          ...(isAdmin ? { enabled: state.a83cReranker.enabled, choice: state.a83cReranker.choice, source: state.a83cReranker.source, choices: state.a83cReranker.options } : {}),
+        },
+        {
+          id: 'decision',
+          model: state.a83cDecision.model || 'Synthetic-Decision-Fast',
+          state: 'active',
+          canChange: false,
+          ...(isAdmin ? { source: state.a83cDecision.machineUrl ? 'machine' : state.a83cDecision.source, models: ['Synthetic-Decision-Fast', 'Synthetic-Decision-Standard'], deploymentModel: 'Synthetic-Decision-Fast' } : {}),
+        },
+        { id: 'sensitivity', model: null, state: 'active', canChange: false, shared: true },
+      ],
+    });
+  }
   if (p === '/api/models/assignments' && req.method === 'GET' && ENGINE_VIEW) return json({ admin: USER.role === 'admin', services: [{ id: 'embedding', model: 'Synthetic-Embed', state: 'active', canChange: false }, { id: 'reranker', model: null, state: 'off', canChange: false }, { id: 'decision', model: 'Synthetic-Router', state: 'active', canChange: false }, { id: 'sensitivity', model: null, state: 'active', canChange: false, shared: true }] });
   if (p === '/api/models/assignments' && req.method === 'GET') return process.env.QA_RELEASE === '1' ? json({ admin: true, services: [{ id: 'embedding', model: 'Synthetic-Other', state: 'ready', canChange: true, managed: true }, { id: 'reranker', model: null, state: 'off', canChange: true }] }) : json({ error: 'Not found.' }, 404);
+  if (p === '/api/embedding') {
+    if (USER.role !== 'admin') return json({ error: 'Administrator required' }, 403);
+    ensureA83cState();
+    const emb = state.a83cEmbed;
+    const view = () => ({
+      projects: {
+        active: emb.active,
+        next: emb.next,
+        previous: emb.previous,
+        source: 'saved',
+        coverage: {
+          active: { indexes: 2, chunks: emb.chunks, vectors: emb.chunks, unavailable: 0, complete: true, ready: true },
+          next: emb.next ? { indexes: 2, chunks: emb.chunks, vectors: emb.vectors, unavailable: 0, complete: emb.ready && emb.vectors >= emb.chunks, ready: emb.ready } : null,
+        },
+        running: emb.running !== null ? emb.running : Boolean(emb.next && !emb.ready),
+        nextServed: emb.next ? (emb.nextHeld?.code === 'modelNotServed' ? false : true) : null,
+        nextHeld: emb.nextHeld,
+        lastPass: emb.lastPass,
+        stale: emb.stale,
+      },
+      diary: emb.diary,
+      ...(emb.managed ? { service: { managed: true, enabled: emb.serviceEnabled, models: emb.serviceEnabled ? [{ model: emb.active.model }] : [], stale: emb.serviceStale } } : {}),
+    });
+    if (req.method === 'GET') return json(view());
+    if (req.method === 'POST') {
+      const act = b.action;
+      const scope = b.scope || 'all';
+      const incProjects = scope !== 'diary';
+      const incDiary = scope !== 'projects';
+      if (act === 'service-off') {
+        if (!emb.managed) return json({ error: 'Not managed.', code: 'notManaged' }, 409);
+        if (emb.next) return json({ error: 'Re-index underway.', code: 'reindexUnderway' }, 409);
+        if (emb.previous) return json({ error: 'Finish first.', code: 'finishFirst' }, 409);
+        if (emb.diary.next || emb.diary.previous) return json({ error: 'The Diary has not finished its embedding switch.', code: 'finishFirst' }, 409);
+        emb.serviceEnabled = false;
+        return json({ service: view().service });
+      }
+      if (act === 'service-switch') {
+        if (!emb.managed) return json({ error: 'Not managed.', code: 'notManaged' }, 409);
+        if (emb.next) return json({ error: 'Re-index underway.', code: 'reindexUnderway' }, 409);
+        if (emb.previous) return json({ error: 'Finish first.', code: 'finishFirst' }, 409);
+        if (emb.diary.next || emb.diary.previous) return json({ error: 'Too many models.', code: 'tooManyModels' }, 409);
+        const wasOff = !emb.serviceEnabled;
+        emb.serviceEnabled = true;
+        if (wasOff && b.model === emb.active.model) return json(view());
+        const nextTgt = { profile: b.profile || 'embeddinggemma-2', model: b.model || 'Synthetic-Embed-V2', baseUrl: null };
+        emb.next = nextTgt;
+        emb.diary.next = { profile: nextTgt.profile, model: nextTgt.model, base_url: null };
+        emb.vectors = 420;
+        emb.ready = false;
+        return json(view());
+      }
+      if (act === 'set-next') {
+        const tgt = b.target || {};
+        const model = String(tgt.model || '').trim();
+        if (!model) return json({ error: 'Model required.' }, 400);
+        if (incProjects && model === emb.active.model) {
+          return json({ projects: { error: 'Already active.', code: 'alreadyActive', status: 409 } }, 409);
+        }
+        const nextTgt = { profile: tgt.profile || 'embeddinggemma-2', model, baseUrl: tgt.baseUrl || null };
+        if (incProjects) {
+          emb.next = nextTgt;
+          emb.vectors = 420;
+          emb.ready = false;
+          emb.running = null;
+          emb.nextHeld = null;
+          emb.lastPass = null;
+        }
+        if (incDiary) emb.diary.next = { profile: nextTgt.profile, model: nextTgt.model, base_url: nextTgt.baseUrl };
+        return json({ ...(incProjects ? { projects: view().projects } : {}), ...(incDiary ? { diary: emb.diary } : {}) });
+      }
+      if (act === 'clear-next') {
+        if (incProjects) { emb.next = null; emb.ready = false; emb.running = null; emb.nextHeld = null; emb.lastPass = null; }
+        if (incDiary) emb.diary.next = null;
+        return json({ ...(incProjects ? { projects: view().projects } : {}), ...(incDiary ? { diary: emb.diary } : {}) });
+      }
+      if (act === 'switch') {
+        if (incProjects) {
+          if (!emb.next) return json({ projects: { error: 'No re-index underway.', code: 'noNext', status: 409 } }, 409);
+          if (!emb.ready) return json({ projects: { error: 'Not finished indexing.', code: 'notReady', status: 409 } }, 409);
+          emb.previous = emb.active;
+          emb.active = emb.next;
+          emb.next = null;
+          emb.ready = false;
+          emb.running = null;
+        }
+        if (incDiary && emb.diary.next) {
+          emb.diary.previous = emb.diary.active;
+          emb.diary.active = emb.diary.next;
+          emb.diary.next = null;
+        }
+        return json({ ...(incProjects ? { projects: view().projects } : {}), ...(incDiary ? { diary: emb.diary } : {}) });
+      }
+      if (act === 'rollback') {
+        if (incProjects) {
+          if (!emb.previous) return json({ projects: { error: 'No previous model.', code: 'noPrevious', status: 409 } }, 409);
+          emb.active = emb.previous;
+          emb.previous = null;
+        }
+        if (incDiary && emb.diary.previous) {
+          emb.diary.active = emb.diary.previous;
+          emb.diary.previous = null;
+        }
+        return json({ ...(incProjects ? { projects: view().projects } : {}), ...(incDiary ? { diary: emb.diary } : {}) });
+      }
+      if (act === 'finish') {
+        if (incProjects) {
+          if (!emb.previous) return json({ projects: { error: 'No previous model.', code: 'noPrevious', status: 409 } }, 409);
+          emb.previous = null;
+        }
+        if (incDiary) emb.diary.previous = null;
+        return json({ ...(incProjects ? { projects: view().projects } : {}), ...(incDiary ? { diary: emb.diary } : {}) });
+      }
+      return json({ error: 'Unknown action.' }, 400);
+    }
+  }
+  if (p === '/api/models/reranker') {
+    if (USER.role !== 'admin') return json({ error: 'administrator required' }, 403);
+    ensureA83cState();
+    if (req.method === 'GET') return json(state.a83cReranker);
+    if (req.method === 'PUT') {
+      if (b.reset === true) {
+        state.a83cReranker = { ...state.a83cReranker, enabled: false, choice: null, source: 'deployment' };
+        return json(state.a83cReranker);
+      }
+      const enabled = Boolean(b.enabled);
+      const choiceProvided = 'choice' in b;
+      const choice = choiceProvided ? (b.choice || null) : state.a83cReranker.choice;
+      if (enabled && !choice) return json({ error: 'Choose a reranker.', errorId: 'noReranker' }, 400);
+      if (choiceProvided && choice && !state.a83cReranker.options.some((o) => o.id === choice)) {
+        return json({ error: 'Unknown reranker.', errorId: 'unknownReranker' }, 400);
+      }
+      state.a83cReranker = { ...state.a83cReranker, enabled, choice, source: 'admin' };
+      return json(state.a83cReranker);
+    }
+    if (req.method === 'DELETE') {
+      state.a83cReranker = { ...state.a83cReranker, enabled: false, choice: null, source: 'deployment' };
+      return json(state.a83cReranker);
+    }
+  }
+  if (p === '/api/qa-a83c' && req.method === 'POST') {
+    if (b.reset === true) {
+      state.a83cEmbed = null;
+      state.a83cReranker = null;
+      state.a83cDecision = null;
+      ensureA83cState();
+      state.routingAllowed = (process.env.QA_ROUTING_ALLOWED || 'local,hybrid').split(',').map((s) => s.trim()).filter(Boolean);
+      state.routingStoredMode = 'local';
+    }
+    ensureA83cState();
+    if (typeof b.managed === 'boolean') {
+      state.a83cEmbed.managed = b.managed;
+      const base = typeof b.baseUrl === 'string' && b.baseUrl
+        ? b.baseUrl
+        : b.managed
+          ? 'http://embed-shared.example:8080/v1'
+          : 'http://embed-ext.example:8080/v1';
+      state.a83cEmbed.baseUrl = base;
+      state.a83cEmbed.active = { ...state.a83cEmbed.active, baseUrl: base };
+    }
+    if (b.diaryNotConfigured === true) {
+      state.a83cEmbed.diary = { error: 'The Diary sidecar is not configured.', code: 'notConfigured' };
+    } else if ('diaryBaseUrl' in b) {
+      state.a83cEmbed.diary = {
+        active: { profile: 'nomic-v1', model: state.a83cEmbed.active.model, base_url: b.diaryBaseUrl || null },
+        next: null,
+        previous: null,
+      };
+    }
+    if (typeof b.serviceStale === 'boolean') state.a83cEmbed.serviceStale = b.serviceStale;
+    if (typeof b.ready === 'boolean') {
+      state.a83cEmbed.ready = b.ready;
+      if (b.ready) state.a83cEmbed.vectors = state.a83cEmbed.chunks;
+    }
+    if (typeof b.vectors === 'number') state.a83cEmbed.vectors = b.vectors;
+    if (typeof b.running === 'boolean' || b.running === null) state.a83cEmbed.running = b.running;
+    if (typeof b.stale === 'boolean') state.a83cEmbed.stale = b.stale;
+    if ('nextHeld' in b) state.a83cEmbed.nextHeld = b.nextHeld;
+    if ('lastPass' in b) state.a83cEmbed.lastPass = b.lastPass;
+    if ('decisionMachineUrl' in b) state.a83cDecision.machineUrl = b.decisionMachineUrl || null;
+    if (typeof b.routingStoredMode === 'string') state.routingStoredMode = b.routingStoredMode;
+    if (Array.isArray(b.routingAllowed)) state.routingAllowed = b.routingAllowed;
+    return json({ ok: true });
+  }
   if (p === '/api/models/prune-missing' && req.method === 'POST') {
     if (USER.role !== 'admin') return json({ error: 'Administrator access is required.' }, 403);
     const gone = state.models.filter((x) => x.missingFile).map((x) => x.name);
@@ -2443,8 +3181,29 @@ http.createServer(async (req, res) => {
     if (b.moveToMachine) { state.models = state.models.filter((x) => x.name !== b.moveToMachine.model); (state.rolesMoved = state.rolesMoved || []).push(b.moveToMachine); }
     return json({ ok: true });
   }
-  if (p === '/api/routing-mode' && req.method === 'PUT' && signIns) { signIns.cloudDefault = b.cloud?.providerId || ''; signIns.routingMode = b.mode; }
-  if (p === '/api/routing-mode') return json({ ...(signIns?.cloudDefault ? { cloud: { providerId: signIns.cloudDefault, fast: '', smart: '', code: '' } } : {}), enabled: true, mode: signIns?.routingMode || 'local', storedMode: signIns?.routingMode || 'local', whenSensitive: 'ask', allowed: ['local', 'hybrid', 'cloud'], admin: true });
+  if (!state.routingAllowed) {
+    state.routingAllowed = process.env.QA_ROUTING_ALLOWED
+      ? process.env.QA_ROUTING_ALLOWED.split(',').map((s) => s.trim()).filter(Boolean)
+      : ['local', 'hybrid', 'cloud'];
+  }
+  if (p === '/api/routing-mode/allowed' && req.method === 'PUT') {
+    if (USER.role !== 'admin') return json({ error: 'Administrator required' }, 403);
+    const list = Array.isArray(b.allowed) ? b.allowed : null;
+    if (!list || list.some((m) => !['local', 'cloud', 'hybrid'].includes(m))) {
+      return json({ error: "allowed must list 'local', 'cloud' and/or 'hybrid'" }, 400);
+    }
+    state.routingAllowed = ['local', 'cloud', 'hybrid'].filter((m) => list.includes(m));
+    return json({ allowed: state.routingAllowed });
+  }
+  if (p === '/api/routing-mode' && req.method === 'PUT') {
+    if (signIns) { signIns.cloudDefault = b.cloud?.providerId || ''; signIns.routingMode = b.mode; }
+    if (typeof b.mode === 'string') state.routingStoredMode = b.mode;
+  }
+  if (p === '/api/routing-mode') {
+    const stored = state.routingStoredMode || signIns?.routingMode || 'local';
+    const effective = state.routingAllowed.includes(stored) ? stored : 'local';
+    return json({ ...(signIns?.cloudDefault ? { cloud: { providerId: signIns.cloudDefault, fast: '', smart: '', code: '' } } : {}), enabled: true, mode: effective, storedMode: stored, whenSensitive: 'ask', allowed: state.routingAllowed, admin: USER.role === 'admin' });
+  }
   if (p === '/api/chat-framing/preferences') return json({ autoAccept: false, keepReasoningTraces: true });
   if (p === '/api/chat-framing/suggest' && req.method === 'POST') return process.env.QA_FRAMING === '1' ? json({ frame: { projectId: 'proj-qa1', kind: 'question', tags: ['homelab', 'shares'], links: ['qa-c1'], confirmed: false, source: 'suggested' } }) : json({ frame: null });
   if ((m = /^\/api\/chats\/([^/]+)\/context-window$/.exec(p))) return json({ meter: { historyCount: 2, model: 'Synthetic-27B', limit: 10000, limitSource: 'Configured backend context', used: state.ctxUsed, reserve: 1000, safety: 500, threshold: 8000, parts: [{ name: 'Messages & summary', tokens: Math.max(0, state.ctxUsed - 1100) }, { name: 'Instructions, memory & sources', tokens: 900 }, { name: 'Tools', tokens: 200 }], compactedAt: null, covered: 0, updatedAt: Date.now() } });
@@ -2452,18 +3211,106 @@ http.createServer(async (req, res) => {
   if (p === '/api/chat-vault-mirror/preferences') return json({ enabled: false, available: true });
   // G9/G10/G12 (see the state above). Every write refuses with 500 when QA_FAIL_CONNECT=1, so the failure sentences can be seen.
   const failWrite = process.env.QA_FAIL_CONNECT === '1' && req.method !== 'GET';
+  const ensureA83 = () => {
+    if (!state.a83) {
+      state.a83 = {
+        ncState: 'connected',
+        ncAccount: 'qa',
+        ncBaseUrl: 'https://cloud.qa.invalid/remote.php/dav',
+        ncBoxes: [{ id: 'nextcloud-files', label: 'Nextcloud files', toolCount: 3 }],
+        ncPolicyOverride: null,
+        ncPolicyFailStatus: 0,
+        folderFailStatus: 0,
+        tree: {
+          '': [
+            { name: 'QA', path: 'QA', isDir: true, size: null, ext: '' },
+            { name: 'Notes', path: 'Notes', isDir: true, size: null, ext: '' },
+            { name: 'Noevia', path: 'Noevia', isDir: true, size: null, ext: '' },
+            { name: 'readme.md', path: 'readme.md', isDir: false, size: 120, ext: '.md' },
+            { name: 'photo.png', path: 'photo.png', isDir: false, size: 84200, ext: '.png' },
+            { name: 'מחשבות_2026.md', path: 'מחשבות_2026.md', isDir: false, size: 310, ext: '.md' },
+            { name: 'notes <alpha> & "quotes" [2026].txt', path: 'notes <alpha> & "quotes" [2026].txt', isDir: false, size: 220, ext: '.txt' },
+            { name: 'synthetic_very_long_quarterly_report_archive_2026_12_27_draft_review_notes_extra_segment_final_copy.md', path: 'synthetic_very_long_quarterly_report_archive_2026_12_27_draft_review_notes_extra_segment_final_copy.md', isDir: false, size: 640, ext: '.md' },
+          ],
+          'QA': [{ name: 'Docs', path: 'QA/Docs', isDir: true, size: null, ext: '' }],
+          'Noevia': [
+            { name: 'Diary', path: 'Noevia/Diary', isDir: true, size: null, ext: '' },
+            { name: 'Journal 2027', path: 'Noevia/Journal 2027', isDir: true, size: null, ext: '' },
+            { name: 'list.txt', path: 'Noevia/list.txt', isDir: false, size: 40, ext: '.txt' },
+          ],
+          'Notes': [
+            { name: 'Work', path: 'Notes/Work', isDir: true, size: null, ext: '' },
+            { name: 'readme.md', path: 'Notes/readme.md', isDir: false, size: 150, ext: '.md' },
+            { name: 'medium-hebrew.txt', path: 'Notes/medium-hebrew.txt', isDir: false, size: 350000, ext: '.txt' },
+            { name: 'big-log.txt', path: 'Notes/big-log.txt', isDir: false, size: 950000, ext: '.txt' },
+            { name: 'broken.txt', path: 'Notes/broken.txt', isDir: false, size: 80, ext: '.txt' },
+          ],
+        },
+        fileContents: {
+          'readme.md': { name: 'readme.md', content: '# Synthetic readme\nMade-up notes for QA.', truncated: false },
+          'מחשבות_2026.md': { name: 'מחשבות_2026.md', content: 'טקסט בדיקה בעברית לשנת 2026.', truncated: false },
+          'notes <alpha> & "quotes" [2026].txt': { name: 'notes <alpha> & "quotes" [2026].txt', content: 'Plain text with <tags> & "quotes".', truncated: false },
+          'synthetic_very_long_quarterly_report_archive_2026_12_27_draft_review_notes_extra_segment_final_copy.md': { name: 'synthetic_very_long_quarterly_report_archive_2026_12_27_draft_review_notes_extra_segment_final_copy.md', content: 'Long filename synthetic content.', truncated: false },
+          'Noevia/list.txt': { name: 'list.txt', content: 'Item 1\nItem 2', truncated: false },
+          'Notes/readme.md': { name: 'readme.md', content: 'Second readme from Notes folder.', truncated: false },
+          'Notes/medium-hebrew.txt': { name: 'medium-hebrew.txt', content: 'טקסט בינוני שמתאים במלואו.', truncated: false },
+          'Notes/big-log.txt': { name: 'big-log.txt', content: 'First 200000 units of a long synthetic log...', truncated: true },
+        },
+        failReadPaths: { 'Notes/broken.txt': { status: 502, error: 'storage returned 404' } },
+      };
+    }
+    return state.a83;
+  };
+  if (p === '/api/qa-a83' && req.method === 'POST') {
+    const a83 = ensureA83();
+    if (b.storage) state.storage = { ...state.storage, ...b.storage };
+    if (typeof b.ncState === 'string') a83.ncState = b.ncState;
+    if ('ncAccount' in b) a83.ncAccount = b.ncAccount;
+    if ('ncBaseUrl' in b) a83.ncBaseUrl = b.ncBaseUrl;
+    if (Array.isArray(b.ncBoxes)) a83.ncBoxes = b.ncBoxes;
+    if (Array.isArray(b.ncTools)) state.ncTools = b.ncTools;
+    if ('ncPolicyOverride' in b) a83.ncPolicyOverride = b.ncPolicyOverride;
+    if (typeof b.ncPolicyFailStatus === 'number') a83.ncPolicyFailStatus = b.ncPolicyFailStatus;
+    if (typeof b.folderFailStatus === 'number') a83.folderFailStatus = b.folderFailStatus;
+    return json({ ok: true });
+  }
   if (p === '/api/connectors') {
+    const a83 = ensureA83();
     if (state.drive.state === 'pending' && Date.now() - state.drive.connectAt > 5000) state.drive = { ...state.drive, state: 'connected', email: 'qa.tester@gmail.com', userCode: undefined };
     // An administrator whose Drive is not the backup slot sees only flags (noevia-rs#879), whatever their own Drive's state.
     const slot = state.backupSlot && { unclaimed: state.backupSlot === 'unclaimed', unreadable: state.backupSlot === 'unreadable' };
     const drive = { ...state.drive, backup: USER.role !== 'admin' ? null : slot || (state.drive.state === 'connected' ? state.drive.backup : null) };
-    return json({ connectors: [drive, { id: 'nextcloud', state: 'connected', account: 'qa', baseUrl: 'https://cloud.qa.invalid/remote.php/dav', boxes: [{ id: 'nextcloud-files', label: 'Nextcloud files', toolCount: 3 }], tools: state.ncTools }] });
+    const nc = {
+      id: 'nextcloud',
+      name: 'Nextcloud',
+      configured: a83.ncState !== 'not-configured',
+      state: a83.ncState,
+      account: a83.ncState === 'connected' || (a83.ncState === 'error' && a83.ncBaseUrl) ? a83.ncAccount : null,
+      baseUrl: a83.ncState === 'connected' || (a83.ncState === 'error' && a83.ncBaseUrl) ? a83.ncBaseUrl : null,
+      message: '',
+      boxes: a83.ncState === 'not-configured' || (a83.ncState === 'error' && !a83.ncBaseUrl) ? [] : a83.ncBoxes,
+      tools: a83.ncState === 'not-configured' || (a83.ncState === 'error' && !a83.ncBaseUrl) ? [] : state.ncTools,
+    };
+    return json({ connectors: [drive, nc] });
   }
   if (p === '/api/connectors/gdrive/connect' && req.method === 'POST') { if (failWrite) return json({ error: 'boom' }, 500); state.drive = { ...state.drive, state: 'pending', connectAt: Date.now(), userCode: 'QA-GDRV-4821', verificationUrl: 'https://www.google.com/device' }; return json(state.drive); }
   if (p === '/api/connectors/gdrive/disconnect' && req.method === 'POST') { if (failWrite) return json({ error: 'boom' }, 500); state.drive = { ...state.drive, state: 'disconnected', email: null, userCode: undefined }; return json(state.drive); }
   if (p === '/api/connectors/gdrive/policy' && req.method === 'PUT') { if (failWrite) return json({ error: 'boom' }, 500); state.drive.tools = state.drive.tools.map((t) => (b.tools.includes(t.name) ? { ...t, mode: b.mode } : t)); return json(state.drive); }
   if (p === '/api/connectors/gdrive/backup-copy' && req.method === 'PUT') { if (USER.role !== 'admin') return json({ error: 'Administrator access is required.' }, 403); state.drive.backup = { ...state.drive.backup, copyEnabled: !!b.enabled }; return json(state.drive); }
-  if (p === '/api/connectors/nextcloud/policy' && req.method === 'PUT') { if (failWrite) return json({ error: 'boom' }, 500); state.ncTools = state.ncTools.map((t) => (b.tools.includes(t.name) ? { ...t, mode: b.mode } : t)); return json({ id: 'nextcloud', state: 'connected', account: 'qa', baseUrl: 'https://cloud.qa.invalid/remote.php/dav', boxes: [], tools: state.ncTools }); }
+  if (p === '/api/connectors/nextcloud/policy' && req.method === 'PUT') {
+    const a83 = ensureA83();
+    if (failWrite) return json({ error: 'boom' }, 500);
+    if (a83.ncPolicyFailStatus) return json({ error: 'raw server policy failure' }, a83.ncPolicyFailStatus);
+    const offered = new Set(state.ncTools.map((t) => t.name));
+    const wanted = (Array.isArray(b.tools) ? b.tools : []).filter((name) => offered.has(name));
+    const mode = b.mode;
+    if (!['allow', 'ask', 'block'].includes(mode)) return json({ error: 'invalid policy' }, 400);
+    if (wanted.length === 0) return json({ error: 'Choose a tool.' }, 400);
+    if (mode === 'allow' && state.ncTools.some((t) => wanted.includes(t.name) && t.write)) return json({ error: 'Write tools cannot be allowed.' }, 400);
+    const appliedMode = a83.ncPolicyOverride || mode;
+    state.ncTools = state.ncTools.map((t) => (wanted.includes(t.name) ? { ...t, mode: appliedMode } : t));
+    return json({ id: 'nextcloud', name: 'Nextcloud', configured: true, state: a83.ncState, account: a83.ncAccount, baseUrl: a83.ncBaseUrl, message: '', boxes: a83.ncBoxes, tools: state.ncTools });
+  }
   if (p === '/api/integrations/storage' && req.method === 'PUT') {
     if (failWrite) return json({ error: 'boom' }, 500);
     // The server's rule: without a password the saved one is kept only for the same kind, address and username (S3: bucket and region too).
@@ -2482,16 +3329,48 @@ http.createServer(async (req, res) => {
     return json(state.storage);
   }
   if (p === '/api/integrations/storage/nextcloud/cancel' && req.method === 'POST') return json({ cancelled: true });
+  if (p === '/api/integrations/storage/folder' && req.method === 'POST') {
+    const a83 = ensureA83();
+    if (failWrite) return json({ error: 'the storage server could not be reached' }, 502);
+    if (a83.folderFailStatus) {
+      const httpStatus = a83.folderFailStatus === 409 ? 400 : 502;
+      return json({ error: `could not create "${String(b.path || '')}" (${a83.folderFailStatus})` }, httpStatus);
+    }
+    if (state.storage.kind === 'local') return json({ error: 'no browsable storage connected' }, 400);
+    if (state.storage.kind === 's3') return json({ error: 'S3 has no folders — a prefix appears once a file is stored under it' }, 400);
+    const raw = String(b.path || '').trim().replace(/^\/+|\/+$/g, '');
+    if (!raw || raw.length > 500 || raw.includes('..') || raw === '.' || /\\|\x00/.test(raw)) return json({ error: 'invalid folder path' }, 400);
+    const segs = raw.split('/').filter(Boolean);
+    const name = segs[segs.length - 1];
+    const parent = segs.slice(0, -1).join('/');
+    const list = a83.tree[parent] || (a83.tree[parent] = []);
+    const exists = list.some((e) => e.isDir && e.name === name);
+    if (!exists) {
+      list.push({ name, path: raw, isDir: true, size: null, ext: '' });
+      if (!a83.tree[raw]) a83.tree[raw] = [];
+    }
+    return json({ path: raw, existed: exists });
+  }
+  if (p === '/api/integrations/storage/file' && req.method === 'POST') {
+    const a83 = ensureA83();
+    if (failWrite) return json({ error: 'Storage reads unavailable' }, 503);
+    if (state.storage.kind === 'local') return json({ error: 'no browsable storage connected' }, 400);
+    const rel = String(b.path || '').trim().replace(/^\/+|\/+$/g, '');
+    if (!rel || rel.includes('..')) return json({ error: 'invalid path' }, 400);
+    const fail = a83.failReadPaths[rel];
+    if (fail) return json({ error: fail.error }, fail.status);
+    const found = a83.fileContents[rel];
+    if (!found) {
+      if (/\.(png|jpg|pdf|zip)$/i.test(rel)) return json({ error: `"${rel}" is not a supported text file` }, 400);
+      return json({ error: 'storage returned 404' }, 502);
+    }
+    return json(found);
+  }
   if ((m = /^\/api\/integrations\/storage\/files(?:\/(.*))?$/.exec(p)) && req.method === 'GET') {
+    const a83 = ensureA83();
     if (failWrite) return json({ error: 'Storage is not connected.' }, 503);
     const sub = m[1] ? decodeURIComponent(m[1]).replace(/^\/+|\/+$/g, '') : '';
-    const tree = {
-      '': [{ name: 'QA', path: 'QA', isDir: true, size: null, ext: '' }, { name: 'Notes', path: 'Notes', isDir: true, size: null, ext: '' }, { name: 'Noevia', path: 'Noevia', isDir: true, size: null, ext: '' }, { name: 'readme.md', path: 'readme.md', isDir: false, size: 120, ext: '.md' }],
-      'QA': [{ name: 'Docs', path: 'QA/Docs', isDir: true, size: null, ext: '' }],
-      'Noevia': [{ name: 'Diary', path: 'Noevia/Diary', isDir: true, size: null, ext: '' }, { name: 'Journal 2027', path: 'Noevia/Journal 2027', isDir: true, size: null, ext: '' }, { name: 'list.txt', path: 'Noevia/list.txt', isDir: false, size: 40, ext: '.txt' }],
-      'Notes': [{ name: 'Work', path: 'Notes/Work', isDir: true, size: null, ext: '' }],
-    };
-    return json({ entries: tree[sub] || [] });
+    return json({ entries: a83.tree[sub] || [] });
   }
   if (p === '/api/integrations/storage') return json(state.storage);
   // UI PR4 harness registry and Always / Ask / Never profile (QA_HARNESSES=1; plan 2026-12-03-9slot-autorouter §3.1 and §3.3).
@@ -2769,7 +3648,7 @@ http.createServer(async (req, res) => {
     return json({ fingerprint: 'qa-zip-1', destination: `Imports/${name}`, fileCount: 1, bytes: 120, files: ['Imported note.md'], directories: [], conflicts: taken ? [`Imports/${name}`] : [], duplicates: [] });
   }
   if (p === '/api/diary/source' && req.method === 'GET') {
-    const ids = [...new Set(Object.keys(state.diary.files).map((f) => /^Entries\/(\d{4}-\d{2})-\d{2}\.md$/.exec(f)).filter(Boolean).map((m) => m[1]))].sort().reverse();
+    const ids = [...new Set([...(TALK ? Object.keys(TALK.st.days).map((d) => `Entries/${d}.md`) : []), ...Object.keys(state.diary.files)].map((f) => /^Entries\/(\d{4}-\d{2})-\d{2}\.md$/.exec(f)).filter(Boolean).map((m) => m[1]))].sort().reverse();
     return json({ source: 'synthetic', months: ids.map((id) => ({ id, label: new Date(`${id}-01T12:00:00`).toLocaleDateString('en-US', { month: 'long', year: 'numeric' }) })) });
   }
   if (p === '/api/diary/on-this-day' && req.method === 'GET') {
@@ -2805,6 +3684,7 @@ http.createServer(async (req, res) => {
     return json({ path: b.path, content: state.diary.files[b.path].content, version: state.diary.files[b.path].version });
   }
   if (p === '/api/qa-diary' && req.method === 'POST') {
+    if (TALK && b.talk) { if (b.talk.next) TALK.st.next.push(...b.talk.next); Object.assign(TALK.st.days, b.talk.days); for (const r of b.talk.records || []) TALK.st.records.set(r.id, r); if (b.talk.slow !== undefined) TALK.st.slow = b.talk.slow; if (b.talk.first !== undefined) TALK.st.first = b.talk.first; }
     if (b.failNext !== undefined) state.diary.failNext = b.failNext;
     if (b.storage !== undefined) { const h = b.storage; state.diaryStorage.health = ['down', 'slow', 'backup-failed'].includes(h) ? h : 'ok'; if (h === 'legacy') { state.diaryStorage.mode = 'legacy'; state.storage = { ...state.storage, kind: 'local' }; } else if (h === 'ok') state.diaryStorage.mode = 'managed'; }
     if (b.externalEdit) { state.diary.counter += 1; state.diary.files[b.externalEdit.path] = { content: b.externalEdit.content, version: `v${state.diary.counter}` }; }

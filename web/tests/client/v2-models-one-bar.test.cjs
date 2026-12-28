@@ -264,6 +264,8 @@ test('the placement picker changes every chip and the suggested file, is remembe
     await d.waitFor(() => d.q('[data-approve-confirm]'), { what: 'dialog' });
     assert.equal(d.q('[data-approve-mode]').textContent, 'Planned for: All GPUs');
     assert.equal(d.q('[data-approve-too-big]'), null);
+    assert.equal(d.q('[data-approve-confirm]').disabled, true, 'cold pasted repo requires the extra yes');
+    await d.click(d.q('[data-approve-untrusted-confirm]'));
     await d.click(d.q('[data-approve-confirm]'));
     await d.waitFor(() => d.requests.some((r) => r.method === 'POST' && r.url === '/api/model-manager/downloads'), { what: 'download' });
     assert.equal(d.requests.find((r) => r.method === 'POST' && r.url === '/api/model-manager/downloads').body.placement, 'all-gpus');
@@ -340,6 +342,8 @@ test('a server without placement routes offers no choice: no picker, no plan ask
     await d.waitFor(() => d.q('[data-approve-confirm]'), { what: 'dialog' });
     assert.equal(d.q('[data-approve-mode]'), null);
     assert.match(d.q('[data-approve-too-big]').textContent, /^Too big for .*: it will download, but it may not load\.$/);
+    assert.equal(d.q('[data-approve-confirm]').disabled, true, 'cold pasted repo requires the extra yes');
+    await d.click(d.q('[data-approve-untrusted-confirm]'));
     await d.click(d.q('[data-approve-confirm]'));
     await d.waitFor(() => d.requests.some((r) => r.method === 'POST' && r.url === '/api/model-manager/downloads'), { what: 'download' });
     assert.equal('placement' in d.requests.find((r) => r.method === 'POST' && r.url === '/api/model-manager/downloads').body, false);

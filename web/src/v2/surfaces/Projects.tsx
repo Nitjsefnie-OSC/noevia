@@ -22,6 +22,7 @@ import { queueProjectChat } from '../data/new-chat';
 import { shortAge, useWorkspace } from '../data/workspace';
 import { useSourceSync } from '../data/use-source-sync';
 import { createProject, deleteProject, saveProjectConfig } from '../../shared/api';
+import { focusAfterRemoval } from '../lib/focus-return';
 import type { Project } from '../../shared/types';
 import { ArchiveDialog, InstructionsCard, MemoryCard, useSetArchived } from './ProjectCards';
 import { FilesCard } from './ProjectFiles';
@@ -193,9 +194,11 @@ function DeleteProjectDialog({ project, onClose, onDelete }: { project: Project 
   );
 }
 
+const newProjectButton = () => document.querySelector<HTMLElement>('[data-projects-new]');
+
 export function Library({ onOpen, onNew }: { onOpen: (p: Project) => void; onNew: () => void }) {
   const t = useT();
-  const { projects, loaded, error, refresh } = useWorkspace();
+  const { projects, loaded, error, again, refresh } = useWorkspace();
   const [query, setQuery] = useState('');
   const [doomed, setDoomed] = useState<Project | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
@@ -209,7 +212,15 @@ export function Library({ onOpen, onNew }: { onOpen: (p: Project) => void; onNew
   const live = useMemo(() => splitProjects(projects).active, [projects]);
   const archivedCount = useMemo(() => projects.filter((p) => p.archived).length, [projects]);
   const filtered = tab === 'archived' ? lists.archived : lists.active;
-  const flip = async (p: Project, archived: boolean) => { setArchiving(null); setFailure(null); await archive.set(p, archived); };
+  // A card that leaves the list takes the focus with it: it goes to the card that moves into its place, or to New project.
+  const grid = useRef<HTMLDivElement>(null);
+  const cards = () => [...(grid.current?.querySelectorAll<HTMLElement>('[data-project-card]') ?? [])];
+  const leaving = (p: Project) => {
+    const at = cards().findIndex((c) => c.dataset.projectCard === p.id);
+    const card = cards()[at] ?? null;
+    return () => focusAfterRemoval(card, () => { const left = cards(); return left[Math.min(at, left.length - 1)]?.querySelector('button') ?? newProjectButton(); });
+  };
+  const flip = async (p: Project, archived: boolean) => { const gone = leaving(p); setArchiving(null); setFailure(null); if (await archive.set(p, archived)) gone(); };
   const togglePin = async (p: Project) => {
     if (pinningId === p.id) return;
     setPinningId(p.id);
@@ -220,11 +231,12 @@ export function Library({ onOpen, onNew }: { onOpen: (p: Project) => void; onNew
   };
   const remove = async () => {
     if (!doomed) return;
-    try { await deleteProject(doomed.id); setDoomed(null); setFailure(null); await refresh(); } catch (e) { setFailure(plainError(e, t('projects.lib.deleteFailed'))); setDoomed(null); }
+    const gone = leaving(doomed);
+    try { await deleteProject(doomed.id); setDoomed(null); setFailure(null); await refresh(); gone(); } catch (e) { setFailure(plainError(e, t('projects.lib.deleteFailed'))); setDoomed(null); }
   };
   return (
     <Column width="page" className="flex flex-col gap-6 py-10">
-      <div className="row"><h1 className="display h1">{t('shell.nav.projects')}</h1><span className="sp" /><button type="button" className="btn ink" onClick={onNew}><Plus className="i s" strokeWidth={1.6} />{t('projects.new.title')}</button></div>
+      <div className="row"><h1 className="display h1">{t('shell.nav.projects')}</h1><span className="sp" /><button type="button" data-projects-new="" className="btn ink" onClick={onNew}><Plus className="i s" strokeWidth={1.6} />{t('projects.new.title')}</button></div>
       {/* Tabs, search, sort and New share one row; no control sits inside the title (#413). */}
       <Tabs value={tab} onValueChange={(v) => setTab(v as 'yours' | 'archived')} className="gap-0">
         <TabsList>
@@ -233,7 +245,7 @@ export function Library({ onOpen, onNew }: { onOpen: (p: Project) => void; onNew
         </TabsList>
       </Tabs>
       <div className="flex flex-wrap items-center gap-2">
-        <label className="flex h-control min-w-0 flex-1 items-center gap-2 rounded-md px-3 focus-within:ring-2 focus-within:ring-brand bg-field">
+        <label className="flex h-control min-w-44 flex-1 items-center gap-2 rounded-md px-3 focus-within:ring-2 focus-within:ring-brand bg-field">
           <Search className="size-4 shrink-0 text-fg-subtle" />
           <Input value={query} onChange={(e) => setQuery(e.target.value)} placeholder={t('projects.lib.search')} className="h-auto bg-transparent px-0 focus-visible:ring-0" aria-label={t('projects.lib.search')} />
         </label>
@@ -250,7 +262,8 @@ export function Library({ onOpen, onNew }: { onOpen: (p: Project) => void; onNew
         </select>
       </div>
       {(error || failure || archive.error) && <p role="alert" className="text-sm text-danger">{failure || archive.error || error}</p>}
-      <div className="pgrid">
+      {error && again && !failure && !archive.error && <Button size="sm" variant="secondary" className="self-start" onClick={again}>{t('common.tryAgain')}</Button>}
+      <div ref={grid} className="pgrid">
         {filtered.map((p) => {
           const Icon = PROJECT_ICON[p.icon ?? ''] ?? Folder;
           const last = Math.max(0, ...(p.chats || []).map((c) => c.updatedAt || 0));
@@ -337,10 +350,12 @@ export function ProjectHome({ project }: { project: Project }) {
   const [pinError, setPinError] = useState<string | null>(null);
   const [pinning, setPinning] = useState(false);
   const [doomed, setDoomed] = useState<Project | null>(null);
+  // Away from this page, to the list: the focus starts at New project there, not at the top of the app.
+  const toLibrary = () => { const page = document.querySelector('main [data-column="page"]'); go('projects'); focusAfterRemoval(page, newProjectButton); };
   const remove = async (p: Project) => {
     setDoomed(null);
     setPinError(null);
-    try { await deleteProject(p.id); go('projects'); await refresh(); }
+    try { await deleteProject(p.id); toLibrary(); await refresh(); }
     catch (e) { setPinError(plainError(e, t('projects.lib.deleteFailed'))); }
   };
   const togglePin = async () => {
@@ -391,7 +406,7 @@ export function ProjectHome({ project }: { project: Project }) {
         )}
         <EditProjectDialog project={editing} onClose={() => setEditing(null)} />
         <DeleteProjectDialog project={doomed} onClose={() => setDoomed(null)} onDelete={(p) => void remove(p)} />
-        <ArchiveDialog project={confirming} onClose={() => setConfirming(null)} onArchive={(p) => { setConfirming(null); void archive.set(p, true).then((ok) => { if (ok) go('projects'); }); }} />
+        <ArchiveDialog project={confirming} onClose={() => setConfirming(null)} onArchive={(p) => { setConfirming(null); void archive.set(p, true).then((ok) => { if (ok) toLibrary(); }); }} />
         <Composer placeholder={t('projects.home.ask', { name: project.name })} project={project} toolsChat={nextChatId ? { chatId: nextChatId, home: project.id } : undefined} onSend={(text) => { const id = nextChatId ?? uid(); setNext({ projectId: project.id, chatId: uid() }); queueProjectChat({ chatId: id, projectId: project.id, text }); go('chat', id); }} />
         <div className="flex flex-col">
           <h2 className="pb-2 text-sm font-medium">{t('projects.home.chats')}</h2>

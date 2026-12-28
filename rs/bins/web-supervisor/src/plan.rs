@@ -175,15 +175,10 @@ pub fn plan(
     plan_with_loop_keypair(env, bin, paired, store_token, start_id, None)
 }
 
-/// Variant of [`plan`] accepting the 32-byte CSPRNG Ed25519 signing seed when `NOEVIA_OWNER_LOOP=1`.
-pub fn plan_with_loop_keypair(
-    env: &Env,
-    bin: &str,
-    paired: &Paired,
-    store_token: &[u8],
-    start_id: &[u8],
-    loop_seed_bytes: Option<&[u8]>,
-) -> Result<Launch, Refusal> {
+/// Core's arguments, or the refusal of an environment that opens a way into its memory. Asked before the first start check
+/// too (`prepare`): those run `node` with the same environment, and one started with `--inspect-brk` waits for a debugger
+/// for the check's whole time limit.
+pub fn node_args(env: &Env) -> Result<Vec<String>, Refusal> {
     // Core must not be started with a way into its own memory (see NODE_HARDENING_ARGS): the flags may
     // not arrive through NODE_OPTIONS (the supervisor passes the environment on) or Core's argv.
     let node_args: Vec<String> = NODE_HARDENING_ARGS
@@ -214,6 +209,19 @@ pub fn plan_with_loop_keypair(
             )));
         }
     }
+    Ok(node_args)
+}
+
+/// Variant of [`plan`] accepting the 32-byte CSPRNG Ed25519 signing seed when `NOEVIA_OWNER_LOOP=1`.
+pub fn plan_with_loop_keypair(
+    env: &Env,
+    bin: &str,
+    paired: &Paired,
+    store_token: &[u8],
+    start_id: &[u8],
+    loop_seed_bytes: Option<&[u8]>,
+) -> Result<Launch, Refusal> {
+    let node_args = node_args(env)?;
     let (_, port) = ui_port(env)?;
     let legacy = port + 1000;
     // The project store (#1264): permanent, at UI_PORT+2000, with a secret for this start.

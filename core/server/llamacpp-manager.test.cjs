@@ -564,3 +564,144 @@ test('an invalid configured maintenance lane refuses dispatch even with a valid 
   await assert.rejects(manager.unload('synthetic'), { message: 'Invalid inference gate credential configuration' });
   assert.equal(dispatched, 0);
 });
+
+test('llamacpp manager attaches X-Noevia-Client: model-mgr on gate requests and respects caller override', async () => {
+  const seen = [];
+  const manager = createModelManager({
+    kind: 'llamacpp',
+    baseUrl: 'http://synthetic-router',
+    gateAgentToken: 'synthetic-agent-0001',
+    fetchJson: async (url, options) => {
+      seen.push({ url, headers: options.headers });
+      return { ok: true, status: 200, body: { data: [] } };
+    },
+  });
+  await manager.request('/models');
+  await manager.request('/models/load', { method: 'POST', body: JSON.stringify({ model: 'alpha' }) });
+  await manager.request('/models', { headers: { 'x-noevia-client': 'custom-mgr' } });
+
+  assert.equal(seen.length, 3);
+  assert.equal(seen[0].headers['X-Noevia-Client'], 'model-mgr');
+  assert.equal(seen[1].headers['X-Noevia-Client'], 'model-mgr');
+  assert.equal(seen[1].headers['X-Noevia-Class'], 'background');
+  assert.equal(seen[2].headers['x-noevia-client'], 'custom-mgr');
+  assert.equal(seen[2].headers['X-Noevia-Client'], undefined);
+});
+
+function withPinnedEnv(t, value) {
+  const prev = process.env.NOEVIA_PINNED_BRAIN_MODEL;
+  if (value === undefined) delete process.env.NOEVIA_PINNED_BRAIN_MODEL;
+  else process.env.NOEVIA_PINNED_BRAIN_MODEL = value;
+  t.after(() => {
+    if (prev === undefined) delete process.env.NOEVIA_PINNED_BRAIN_MODEL;
+    else process.env.NOEVIA_PINNED_BRAIN_MODEL = prev;
+  });
+}
+
+test('A97 M7: unload and unloadAnyway forward allow_pinned_unload only when allowPinnedUnload is true', async () => {
+  const calls = [];
+  const state = { 'synthetic-brain': 'loaded', 'synthetic-other': 'loaded' };
+  const manager = createModelManager({
+    gate: fakeGate({ admin: 'synthetic-admin-0001' }),
+    kind: 'llamacpp',
+    baseUrl: 'http://synthetic',
+    fetchJson: routerFake(state, calls),
+  });
+  await manager.unload('synthetic-other');
+  assert.deepEqual(calls.at(-1).body, { model: 'synthetic-other' });
+  assert.equal(calls.at(-1).admin, null);
+
+  await manager.unload('synthetic-brain', { allowPinnedUnload: true });
+  assert.deepEqual(calls.at(-1).body, { model: 'synthetic-brain', allow_pinned_unload: true });
+  assert.equal(calls.at(-1).admin, 'synthetic-admin-0001');
+
+  await manager.unloadAnyway('synthetic-other');
+  assert.deepEqual(calls.at(-1).body, { model: 'synthetic-other', force: true });
+  assert.equal(calls.at(-1).admin, 'synthetic-admin-0001');
+
+  await manager.unloadAnyway('synthetic-brain', { allowPinnedUnload: true });
+  assert.deepEqual(calls.at(-1).body, { model: 'synthetic-brain', force: true, allow_pinned_unload: true });
+  assert.equal(calls.at(-1).admin, 'synthetic-admin-0001');
+});
+
+test('A97 M8: recovery settle unloads non-pinned models and terminates cleanly without unloading or spinning on pinned brain', async (t) => {
+  withPinnedEnv(t, '  synthetic-brain  ');
+  const calls = [];
+  const state = { 'synthetic-brain': 'loaded', 'side-a': 'loaded', 'side-b': 'sleeping' };
+  const manager = createModelManager({
+    gate: fakeGate({ admin: 'synthetic-admin-0001' }),
+    kind: 'llamacpp',
+    baseUrl: 'http://synthetic',
+    fetchJson: routerFake(state, calls),
+    maintenanceGateOptions: { recoverySettleMs: 1000, recoveryPollMs: 10, recoveryRetryMs: 10, log: () => {} },
+  });
+
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('recovery settle timed out (spun on pinned brain)')), 2000);
+    Promise.resolve(manager.holdMaintenance('test-pinned-settle')).then((release) => {
+      manager.requireMaintenanceRecovery('settle-pinned-test', async () => {
+        clearTimeout(timer);
+        resolve();
+      });
+      release();
+    }, reject);
+  });
+
+  const unloaded = calls.filter(c => c.route === '/models/unload').map(c => c.body.model);
+  assert.deepEqual(unloaded.sort(), ['side-a', 'side-b']);
+  assert.equal(state['synthetic-brain'], 'loaded', 'pinned brain stays loaded across recovery settle');
+  assert.equal(state['side-a'], 'unloaded');
+  assert.equal(state['side-b'], 'unloaded');
+
+  // When ONLY the pinned brain is loaded/loading/sleeping, recovery settle completes immediately with zero unloads.
+  const callsOnly = [];
+  const stateOnly = { 'synthetic-brain': 'loaded' };
+  const managerOnly = createModelManager({
+    gate: fakeGate({ admin: 'synthetic-admin-0001' }),
+    kind: 'llamacpp',
+    baseUrl: 'http://synthetic',
+    fetchJson: routerFake(stateOnly, callsOnly),
+    maintenanceGateOptions: { recoverySettleMs: 1000, recoveryPollMs: 10, recoveryRetryMs: 10, log: () => {} },
+  });
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('pinned-only recovery settle timed out')), 2000);
+    Promise.resolve(managerOnly.holdMaintenance('test-pinned-only')).then((release) => {
+      managerOnly.requireMaintenanceRecovery('settle-pinned-only', async () => {
+        clearTimeout(timer);
+        resolve();
+      });
+      release();
+    }, reject);
+  });
+  assert.deepEqual(callsOnly.filter(c => c.route === '/models/unload'), []);
+  assert.equal(stateOnly['synthetic-brain'], 'loaded');
+});
+
+test('A97 M8 baseline: unset NOEVIA_PINNED_BRAIN_MODEL recovery settle still unloads every live model', async (t) => {
+  withPinnedEnv(t, undefined);
+  const calls = [];
+  const state = { 'synthetic-brain': 'loaded', 'side-a': 'loaded' };
+  const manager = createModelManager({
+    gate: fakeGate({ admin: 'synthetic-admin-0001' }),
+    kind: 'llamacpp',
+    baseUrl: 'http://synthetic',
+    fetchJson: routerFake(state, calls),
+    maintenanceGateOptions: { recoverySettleMs: 1000, recoveryPollMs: 10, recoveryRetryMs: 10, log: () => {} },
+  });
+
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('baseline recovery settle timed out')), 2000);
+    Promise.resolve(manager.holdMaintenance('test-baseline-settle')).then((release) => {
+      manager.requireMaintenanceRecovery('settle-baseline-test', async () => {
+        clearTimeout(timer);
+        resolve();
+      });
+      release();
+    }, reject);
+  });
+
+  const unloaded = calls.filter(c => c.route === '/models/unload').map(c => c.body.model);
+  assert.deepEqual(unloaded.sort(), ['side-a', 'synthetic-brain']);
+  assert.equal(state['synthetic-brain'], 'unloaded');
+  assert.equal(state['side-a'], 'unloaded');
+});

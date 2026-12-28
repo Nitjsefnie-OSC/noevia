@@ -37,6 +37,8 @@ const SYSTEM_MODEL_LOAD_REASON: &str =
 const SIDECAR_MODEL_LOAD_REASON: &str = "A running sidecar (embedding or reranking) manages this model — it is not loaded or unloaded here";
 const MISSING_MODEL_FILE_REASON: &str =
     "This preset points at a model file that is not in the models folder — it cannot be loaded";
+const PINNED_MODEL_UNLOAD_REASON: &str =
+    "The pinned brain model is protected from unloads unless allowPinnedUnload is set.";
 const LOAD_UNCHECKED: &str = "The load could not be checked against the inference memory budget.";
 const START_WAIT: Duration = Duration::from_secs(120);
 const READY_WAIT: Duration = Duration::from_secs(120);
@@ -113,6 +115,32 @@ async fn run_with(app: &Arc<App>, verb: Verb, raw: &str, only_if_free: bool) -> 
     if crate::model_kind::is_system_model(&roles, name) {
         return refuse(409, SYSTEM_MODEL_LOAD_REASON);
     }
+    let mut is_pinned_unload = verb == Verb::Unload && maint.is_pinned_brain(name);
+    if verb == Verb::Unload && !is_pinned_unload && maint.pinned_brain_model.is_some() {
+        if let Ok(listing) = router.models(None).await {
+            if listing.ok {
+                if let Some(rows) = router::rows(&listing.body) {
+                    if rows.iter().any(|r| {
+                        crate::model_maint::Maint::row_matches_name(r, name)
+                            && maint.is_pinned_brain_row(r)
+                    }) {
+                        is_pinned_unload = true;
+                    }
+                }
+            }
+        }
+    }
+    let allow_pinned_unload = body.get("allowPinnedUnload") == Some(&Value::Bool(true));
+    if is_pinned_unload && !allow_pinned_unload {
+        return answer(
+            409,
+            &[
+                ("error", json!(PINNED_MODEL_UNLOAD_REASON)),
+                ("code", json!(crate::delete_model::PINNED_MODEL_CODE)),
+                ("retryable", json!(false)),
+            ],
+        );
+    }
     // The sidecar names are Core's; when it cannot say, nothing is touched.
     match crate::model_state_routes::sidecar_names(app).await {
         Some(sidecars) if !sidecars.contains(name.trim()) => {}
@@ -178,13 +206,20 @@ async fn run_with(app: &Arc<App>, verb: Verb, raw: &str, only_if_free: bool) -> 
             router,
             name,
             body.get("force") == Some(&Value::Bool(true)),
+            is_pinned_unload && allow_pinned_unload,
         )
         .await;
     }
     load(app, router, name, only_if_free).await
 }
 
-async fn unload(app: &Arc<App>, router: &Router, name: &str, force: bool) -> Answer {
+async fn unload(
+    app: &Arc<App>,
+    router: &Router,
+    name: &str,
+    force: bool,
+    allow_pinned_unload: bool,
+) -> Answer {
     let gate = app.config.maint.gate.as_ref();
     let has_admin = gate.is_some_and(|g| g.has_admin());
     let model = json!({ "model": name });
@@ -198,7 +233,11 @@ async fn unload(app: &Arc<App>, router: &Router, name: &str, force: bool) -> Ans
             )
             .unwrap_or_else(|| failed(Verb::Unload, 403));
         };
-        let forced = json!({ "model": name, "force": true });
+        let forced = if allow_pinned_unload {
+            json!({ "model": name, "force": true, "allow_pinned_unload": true })
+        } else {
+            json!({ "model": name, "force": true })
+        };
         return match router
             .request_with(
                 reqwest::Method::POST,
@@ -219,16 +258,42 @@ async fn unload(app: &Arc<App>, router: &Router, name: &str, force: bool) -> Ans
             Err(_) => internal(500),
         };
     }
-    match router
-        .request(
-            reqwest::Method::POST,
-            "/models/unload",
-            Some(&model),
-            None,
-            START_WAIT,
-        )
-        .await
-    {
+    let reply = if allow_pinned_unload {
+        let payload = json!({ "model": name, "allow_pinned_unload": true });
+        if let Some((header, value)) = gate.and_then(|g| g.admin_header()) {
+            router
+                .request_with(
+                    reqwest::Method::POST,
+                    "/models/unload",
+                    Some(&payload),
+                    None,
+                    &[(header, value)],
+                    START_WAIT,
+                )
+                .await
+        } else {
+            router
+                .request(
+                    reqwest::Method::POST,
+                    "/models/unload",
+                    Some(&payload),
+                    None,
+                    START_WAIT,
+                )
+                .await
+        }
+    } else {
+        router
+            .request(
+                reqwest::Method::POST,
+                "/models/unload",
+                Some(&model),
+                None,
+                START_WAIT,
+            )
+            .await
+    };
+    match reply {
         Ok(r) if r.ok => {
             app.config.maint.loads.forget_held(name);
             answer(200, &[("ok", json!(true))])
@@ -422,4 +487,194 @@ async fn loaded(
         tokio::time::sleep(POLL).await;
     }
     failed(Verb::Load, 504)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+    async fn unload_respects_pinned_brain_and_forwards_allow_pinned_unload() {
+        use axum::{body::Body, http::Request, http::Response};
+        use std::sync::Mutex;
+
+        type SeenUnloads = Arc<Mutex<Vec<(Option<String>, Value)>>>;
+        let seen: SeenUnloads = Arc::new(Mutex::new(Vec::new()));
+        let seen_srv = Arc::clone(&seen);
+        let listing_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let listing_calls_srv = Arc::clone(&listing_calls);
+        let engine_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let engine_base = format!("http://{}", engine_listener.local_addr().unwrap());
+        let engine_router = axum::Router::new().fallback(move |req: Request<Body>| {
+            let seen = Arc::clone(&seen_srv);
+            let listing_calls = Arc::clone(&listing_calls_srv);
+            async move {
+                let (parts, body) = req.into_parts();
+                if parts.method == "GET" && parts.uri.path() == "/models" {
+                    listing_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    return Response::builder()
+                        .status(200)
+                        .header("content-type", "application/json")
+                        .body(Body::from(
+                            r#"{"data":[{"id":"synthetic-brain","aliases":["brain-alias"],"status":{"value":"loaded"}},{"id":"synthetic-other","status":{"value":"loaded"}}]}"#,
+                        ))
+                        .unwrap();
+                }
+                let admin = parts
+                    .headers
+                    .get("x-noevia-gate-admin")
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::to_owned);
+                let bytes = axum::body::to_bytes(body, 4096).await.unwrap();
+                let parsed: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+                seen.lock().unwrap().push((admin, parsed));
+                Response::builder()
+                    .status(200)
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"success":true}"#))
+                    .unwrap()
+            }
+        });
+        let engine_srv = crate::egress::spawn_in_context(async move {
+            axum::serve(engine_listener, engine_router).await.unwrap();
+        });
+
+        let core_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let core_base = format!("http://{}", core_listener.local_addr().unwrap());
+        let core_router = axum::Router::new().fallback(move |_req: Request<Body>| async move {
+            Response::builder()
+                .status(200)
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"sidecarNames":[]}"#))
+                .unwrap()
+        });
+        let core_srv = crate::egress::spawn_in_context(async move {
+            axum::serve(core_listener, core_router).await.unwrap();
+        });
+
+        let make_app = |pinned: Option<&str>, admin: Option<&str>| {
+            let dir = tempfile::tempdir().unwrap();
+            let db = server_store::rusqlite::Connection::open(server_store::db_path(dir.path()))
+                .unwrap();
+            db.execute_batch(include_str!(
+                "../../../crates/server-store/tests/fixtures/node-schema.sql"
+            ))
+            .unwrap();
+            drop(db);
+            let data = dir.path().to_string_lossy().into_owned();
+            let cfg = crate::config::Config::from_lookup(|k| match k {
+                "NOEVIA_LEGACY_UPSTREAM" => Some(core_base.clone()),
+                "NOEVIA_PROJECT_STORE_TOKEN" => {
+                    Some("synthetic-store-token-0123456789abcdef".into())
+                }
+                "UI_DATA_DIR" => Some(data.clone()),
+                "MODEL_MANAGER_KIND" => Some("llamacpp".into()),
+                "MODEL_MANAGER_BASE_URL" => Some(engine_base.clone()),
+                "NOEVIA_PINNED_BRAIN_MODEL" => pinned.map(str::to_owned),
+                "INFERENCE_GATE_ADMIN_TOKEN" => admin.map(str::to_owned),
+                _ => None,
+            })
+            .unwrap();
+            (dir, App::new(cfg))
+        };
+
+        // 1. Pinned brain set: unload without allowPinnedUnload:true -> 409 pinned_model_protected, 0 router calls.
+        let (_d1, app_pinned) = make_app(Some(" synthetic-brain "), Some("synthetic-admin-0001"));
+        for raw in [
+            r#"{"name":"synthetic-brain"}"#,
+            r#"{"name":"synthetic-brain","allowPinnedUnload":false}"#,
+            r#"{"name":"synthetic-brain","allowPinnedUnload":"true"}"#,
+            r#"{"name":"synthetic-brain","force":true}"#,
+        ] {
+            let reply = run(&app_pinned, Verb::Unload, raw).await;
+            assert_eq!(reply.status, 409);
+            let parsed: Value = serde_json::from_str(&reply.body).unwrap();
+            assert_eq!(parsed["code"], "pinned_model_protected");
+            assert_eq!(parsed["retryable"], false);
+        }
+        assert!(seen.lock().unwrap().is_empty());
+
+        // 2. Non-pinned model unloads normally without allow_pinned_unload key.
+        let reply = run(&app_pinned, Verb::Unload, r#"{"name":"synthetic-other"}"#).await;
+        assert_eq!(reply.status, 200);
+        assert_eq!(
+            seen.lock().unwrap().pop().unwrap(),
+            (None, json!({ "model": "synthetic-other" }))
+        );
+
+        // 3. Pinned brain with allowPinnedUnload:true forwards allow_pinned_unload:true (with admin token) and succeeds.
+        let reply = run(
+            &app_pinned,
+            Verb::Unload,
+            r#"{"name":"synthetic-brain","allowPinnedUnload":true}"#,
+        )
+        .await;
+        assert_eq!(reply.status, 200);
+        assert_eq!(
+            seen.lock().unwrap().pop().unwrap(),
+            (
+                Some("synthetic-admin-0001".into()),
+                json!({ "model": "synthetic-brain", "allow_pinned_unload": true })
+            )
+        );
+
+        // 4. Pinned brain with force:true + allowPinnedUnload:true forwards both keys with admin token.
+        let reply = run(
+            &app_pinned,
+            Verb::Unload,
+            r#"{"name":"synthetic-brain","force":true,"allowPinnedUnload":true}"#,
+        )
+        .await;
+        assert_eq!(reply.status, 200);
+        assert_eq!(
+            seen.lock().unwrap().pop().unwrap(),
+            (
+                Some("synthetic-admin-0001".into()),
+                json!({ "model": "synthetic-brain", "force": true, "allow_pinned_unload": true })
+            )
+        );
+
+        // 4b. Router alias for pinned brain enforces 409 without allowPinnedUnload, and forwards
+        //     allow_pinned_unload:true + X-Noevia-Gate-Admin when allowPinnedUnload:true is set.
+        let reply = run(&app_pinned, Verb::Unload, r#"{"name":"brain-alias"}"#).await;
+        assert_eq!(reply.status, 409);
+        let parsed: Value = serde_json::from_str(&reply.body).unwrap();
+        assert_eq!(parsed["code"], "pinned_model_protected");
+        assert_eq!(parsed["retryable"], false);
+        assert!(seen.lock().unwrap().is_empty());
+
+        let reply = run(
+            &app_pinned,
+            Verb::Unload,
+            r#"{"name":"brain-alias","allowPinnedUnload":true}"#,
+        )
+        .await;
+        assert_eq!(reply.status, 200);
+        assert_eq!(
+            seen.lock().unwrap().pop().unwrap(),
+            (
+                Some("synthetic-admin-0001".into()),
+                json!({ "model": "brain-alias", "allow_pinned_unload": true })
+            )
+        );
+
+        // 5. Unset NOEVIA_PINNED_BRAIN_MODEL: exact baseline unload behavior (no /models lookup, no allow_pinned_unload).
+        let before_unset_listings = listing_calls.load(std::sync::atomic::Ordering::SeqCst);
+        let (_d2, app_unset) = make_app(None, Some("synthetic-admin-0001"));
+        let reply = run(&app_unset, Verb::Unload, r#"{"name":"synthetic-brain"}"#).await;
+        assert_eq!(reply.status, 200);
+        assert_eq!(
+            listing_calls.load(std::sync::atomic::Ordering::SeqCst),
+            before_unset_listings,
+            "unset pinned brain must not call GET /models on unload"
+        );
+        assert_eq!(
+            seen.lock().unwrap().pop().unwrap(),
+            (None, json!({ "model": "synthetic-brain" }))
+        );
+
+        engine_srv.abort();
+        core_srv.abort();
+    }
 }

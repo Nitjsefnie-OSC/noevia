@@ -198,7 +198,7 @@ proptest! {
     ) {
         let sc = &scenarios()[which % scenarios().len()];
         let f_now = 1_800_000_000_000i64;
-        let creds = Creds { cookie, authorization, origin: None, csrf, method: method.to_string(), sec_fetch_site: None };
+        let creds = Creds { cookie, authorization, origin: None, csrf, method: method.to_string(), sec_fetch_site: None, sec_fetch_mode: None, sec_fetch_dest: None, x_forwarded_proto: None };
         let got = sc.built.store.read(|r| sc.auth.authenticate_in(r, &creds, f_now)).unwrap();
         if let Some(id) = &got {
             match &id.credential {

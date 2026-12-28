@@ -760,3 +760,274 @@ async fn the_reranker_matches_nodes_search_project() {
         assert_eq!(got, want, "{note}");
     }
 }
+
+/// A97b: `RAG_HYBRID_LEXICAL` is OFF by default in `native_retrieval` (exact baseline parity);
+/// when ON, exact-word chunks that miss dense cosine are rescued into the candidate pool, enter
+/// the reranker pool cleanly, and survive reranker timeout/failure fallback.
+#[tokio::test]
+async fn hybrid_lexical_switch_rescues_exact_id_and_feeds_reranker_in_native_retrieval() {
+    const EVAL_FIXTURE: &str = include_str!(
+        "../../../../crates/project-retrieval/tests/fixtures/hybrid-lexical-eval.v1.json"
+    );
+    let f: Value = serde_json::from_str(EVAL_FIXTURE).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir
+        .path()
+        .join("users")
+        .join(USER)
+        .join("rag")
+        .join("qa-proj-hybrid.db");
+    std::fs::create_dir_all(db_path.parent().unwrap()).unwrap();
+    embedding_worker::sqlite_vec_loader::register().unwrap();
+    {
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE chunks (
+                id INTEGER PRIMARY KEY,
+                file TEXT NOT NULL,
+                chunk_no INTEGER NOT NULL,
+                body TEXT NOT NULL,
+                content_hash TEXT NOT NULL,
+                updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+                version TEXT,
+                direct INTEGER,
+                kind TEXT,
+                meta TEXT
+            );
+            CREATE UNIQUE INDEX idx_chunks_file_hash ON chunks(file, content_hash);
+            CREATE TABLE vec_meta (key TEXT PRIMARY KEY, value TEXT);",
+        )
+        .unwrap();
+        let profile = f["target"]["profile"].as_str().unwrap();
+        let model = f["target"]["model"].as_str().unwrap();
+        let dim = f["dim"].as_u64().unwrap() as usize;
+        let sid = project_retrieval::search::slot_id(project_retrieval::search::Target {
+            profile,
+            model,
+        });
+        let vec_table = format!("vec_{sid}");
+        let map_table = format!("vecmap_{sid}");
+        conn.execute_batch(&format!(
+            "CREATE VIRTUAL TABLE {vec_table} USING vec0(chunk_id INTEGER PRIMARY KEY, embedding float[{dim}]);
+             CREATE TABLE {map_table} (chunk_id INTEGER PRIMARY KEY, content_hash TEXT NOT NULL);"
+        ))
+        .unwrap();
+        conn.execute(
+            "INSERT INTO vec_meta (key, value) VALUES (?, ?)",
+            rusqlite::params![
+                format!("slot:{sid}"),
+                json!({"model": model, "profile": profile, "dim": dim, "table": vec_table, "map": map_table}).to_string()
+            ],
+        )
+        .unwrap();
+        for c in f["chunks"].as_array().unwrap() {
+            let id = c["id"].as_i64().unwrap();
+            let file = c["file"].as_str().unwrap();
+            let body = c["body"].as_str().unwrap();
+            let hash = format!("h-{id}");
+            let blob: Vec<u8> = c["embedding"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .flat_map(|x| (x.as_f64().unwrap() as f32).to_le_bytes())
+                .collect();
+            conn.execute(
+                "INSERT INTO chunks (id, file, chunk_no, body, content_hash, version, direct, kind, meta)
+                 VALUES (?, ?, 0, ?, ?, 'v1', 0, 'text', NULL)",
+                rusqlite::params![id, file, body, hash],
+            )
+            .unwrap();
+            conn.execute(
+                &format!("INSERT INTO {vec_table} (chunk_id, embedding) VALUES ({id}, ?)"),
+                [blob],
+            )
+            .unwrap();
+            conn.execute(
+                &format!("INSERT INTO {map_table} (chunk_id, content_hash) VALUES (?, ?)"),
+                rusqlite::params![id, hash],
+            )
+            .unwrap();
+        }
+    }
+    let mut target = f["target"].clone();
+    target["baseUrl"] = Value::String("http://127.0.0.1:9".into());
+    std::fs::write(
+        dir.path().join("embedding-config.json"),
+        json!({"version": 1, "active": target, "next": null, "previous": null}).to_string(),
+    )
+    .unwrap();
+
+    let q = &f["queries"][0]; // q_err_code: ERR_EPIPE_7741
+    let question = q["query"].as_str().unwrap();
+    let qvec: Vec<f32> = q["embedding"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x.as_f64().unwrap() as f32)
+        .collect();
+    let gold = q["gold_file"].as_str().unwrap();
+
+    fn make_inputs<'a>(
+        data_dir: &'a Path,
+        question: &'a str,
+        env: &'a HashMap<String, String>,
+    ) -> Inputs<'a> {
+        Inputs {
+            data_dir,
+            user: USER,
+            project: "qa-proj-hybrid",
+            question,
+            start: START,
+            now_ms: NOW,
+            maintenance_held: &never,
+            rerank_env: Some(env),
+            versions: Versions::new(),
+            limit: TOP_K,
+            until: None,
+        }
+    }
+
+    // 1. Flag OFF (default): dense-only misses gold chunk.
+    let (observed, bench, empty_env, off_knobs) = (
+        Mutex::new(None),
+        Mutex::new(Chain::default()),
+        HashMap::new(),
+        HashMap::new(),
+    );
+    let q_clone = qvec.clone();
+    let off_out = retrieve_with(
+        &deps(&observed, &bench, &off_knobs),
+        make_inputs(dir.path(), question, &empty_env),
+        None,
+        |_, _| async move { Ok(q_clone) },
+        no_reranker,
+    )
+    .await
+    .text();
+    let off_pairs = pairs(off_out);
+    assert!(
+        off_pairs.iter().all(|(file, _)| file != gold),
+        "OFF must not rescue exact-ID chunk"
+    );
+
+    // 2. Flag ON + Reranker ON: rescued exact-ID chunk enters reranker pool and ranks #1.
+    let rerank_env: HashMap<String, String> = [
+        ("NOEVIA_FEATURE_RAG_RERANK", "1"),
+        ("RERANK_BASE_URL", "http://qa-rerank:8080"),
+        ("RERANK_BACKEND", "tei"),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_owned(), v.to_owned()))
+    .collect();
+    let on_knobs: HashMap<String, String> = [
+        ("RAG_HYBRID_LEXICAL", "1"),
+        ("RAG_RERANK_POOL", "12"),
+        ("RAG_RERANK_KEEP", "4"),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_owned(), v.to_owned()))
+    .collect();
+    let q_clone = qvec.clone();
+    let seen_pool = Mutex::new(Vec::<String>::new());
+    let on_out = retrieve_with(
+        &deps(&observed, &bench, &on_knobs),
+        make_inputs(dir.path(), question, &rerank_env),
+        None,
+        |_, _| async move { Ok(q_clone) },
+        |request: rerank::Request, _| {
+            let texts: Vec<String> = serde_json::from_str::<Value>(&request.body).unwrap()["texts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|t| t.as_str().unwrap().to_owned())
+                .collect();
+            let scores: Vec<Value> = texts
+                .iter()
+                .enumerate()
+                .map(|(i, t)| json!({"index": i, "score": if t.contains("ERR_EPIPE_7741") { 0.99 } else { 0.1 }}))
+                .collect();
+            *seen_pool.lock().unwrap() = texts;
+            async move { Some((200, Value::Array(scores))) }
+        },
+    )
+    .await
+    .text();
+    assert!(
+        seen_pool
+            .into_inner()
+            .unwrap()
+            .iter()
+            .any(|t| t.contains("ERR_EPIPE_7741")),
+        "rescued exact-ID chunk must enter reranker pool"
+    );
+    let on_pairs = pairs(on_out);
+    assert_eq!(on_pairs.len(), 4);
+    assert_eq!(on_pairs[0].0, gold);
+
+    // 3. Flag ON + Reranker fails (HTTP 500): degrades cleanly to fused RRF top-6 keeping gold #1.
+    let q_clone = qvec.clone();
+    let fallback_out = retrieve_with(
+        &deps(&observed, &bench, &on_knobs),
+        make_inputs(dir.path(), question, &rerank_env),
+        None,
+        |_, _| async move { Ok(q_clone) },
+        |_, _| async move { Some((500, json!({}))) },
+    )
+    .await
+    .text();
+    let fallback_pairs = pairs(fallback_out);
+    assert_eq!(fallback_pairs.len(), TOP_K);
+    assert_eq!(fallback_pairs[0].0, gold);
+
+    // 4. LOW-2: Image-only probe (`limit: 0`, as used by `Retrieval::no_images`) skips text dense
+    // and lexical search even with `RAG_HYBRID_LEXICAL=1`, returning empty `text` and exact `images`.
+    {
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        let profile = f["target"]["profile"].as_str().unwrap();
+        let model = f["target"]["model"].as_str().unwrap();
+        let sid = project_retrieval::search::slot_id(project_retrieval::search::Target {
+            profile,
+            model,
+        });
+        let vec_table = format!("vec_{sid}");
+        let map_table = format!("vecmap_{sid}");
+        let img_blob: Vec<u8> = qvec.iter().flat_map(|x| x.to_le_bytes()).collect();
+        conn.execute(
+            "INSERT INTO chunks (id, file, chunk_no, body, content_hash, version, direct, kind, meta)
+             VALUES (901, 'probe.png', 0, 'ERR_EPIPE_7741 diagram', 'img:901', NULL, 0, 'image', '{\"width\":100}')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            &format!("INSERT INTO {vec_table} (chunk_id, embedding) VALUES (901, ?)"),
+            [img_blob],
+        )
+        .unwrap();
+        conn.execute(
+            &format!("INSERT INTO {map_table} (chunk_id, content_hash) VALUES (901, 'img:901')"),
+            [],
+        )
+        .unwrap();
+    }
+    let q_clone = qvec.clone();
+    let mut img_probe_inputs = make_inputs(dir.path(), question, &empty_env);
+    img_probe_inputs.limit = 0;
+    let img_probe_out = retrieve_with(
+        &deps(&observed, &bench, &on_knobs),
+        img_probe_inputs,
+        Some(ImageSettings::from_env(None, None)),
+        |_, _| async move { Ok(q_clone) },
+        no_reranker,
+    )
+    .await;
+    let Outcome::Hits(probe_found) = img_probe_out else {
+        panic!("image probe unexpectedly deferred");
+    };
+    assert!(
+        probe_found.text.is_empty(),
+        "limit=0 image probe must skip text search"
+    );
+    assert_eq!(probe_found.images.len(), 1);
+    assert_eq!(probe_found.images[0].row.file, "probe.png");
+    assert_eq!(probe_found.indexed.len(), 1);
+}

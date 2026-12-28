@@ -8,9 +8,11 @@
 //! one forced answer. After a cut every chunk passes as it is. Between the two streams the reader gets
 //! [`CUT_MARK`], which closes a line left open and restarts the idle clock.
 
+use std::ops::ControlFlow;
+
 use js_json::{wtf16, JValue};
 
-use crate::sse::Utf8Stream;
+use crate::sse::{Lines, Utf8Stream};
 
 /// Characters per token for the cap, in tenths (2.5). Measured on a live reasoning stream at about 2.9;
 /// the estimate errs early so the cap cuts before the engine's own max_tokens does (#3534).
@@ -77,7 +79,7 @@ pub struct Cap {
     cap_tokens: u64,
     limit_chars: u64,
     decoder: Utf8Stream,
-    buffer: String,
+    lines: Lines,
     reasoning_chars: u64,
     /// The engine's own count of the tokens written so far (`usage.completion_tokens` or `timings.predicted_n`
     /// on a frame), when the stream carries one: it is used in place of the character estimate (#3534).
@@ -93,7 +95,7 @@ impl Cap {
             cap_tokens,
             limit_chars: cap_tokens.saturating_mul(CHARS_PER_TOKEN_TENTHS) / 10,
             decoder: Utf8Stream::new(),
-            buffer: String::new(),
+            lines: Lines::new(),
             reasoning_chars: 0,
             live_tokens: None,
             answered: false,
@@ -111,59 +113,12 @@ impl Cap {
         !self.forced && !self.answered && self.reasoning_chars > 0
     }
 
-    // `overCap(value)`: reads the complete lines of `chunk`; true when it takes the reasoning past the cap.
-    fn over_cap(&mut self, chunk: &[u8]) -> bool {
-        let text = self.decoder.decode(chunk);
-        self.buffer.push_str(&text);
-        let buffer = std::mem::take(&mut self.buffer);
-        let mut rest = buffer.as_str();
-        while let Some(at) = rest.find('\n') {
-            let (line, after) = rest.split_at(at);
-            rest = after.get(1..).unwrap_or("");
-            let line = crate::js::trim(line);
-            let Some(payload) = line.strip_prefix("data:") else {
-                continue;
-            };
-            let payload = crate::js::trim(payload);
-            if payload == "[DONE]" {
-                self.ended = true;
-                continue;
-            }
-            let Ok(frame) = wtf16::parse(payload) else {
-                continue;
-            };
-            if let Some(n) = live_count(frame.get("usage").get("completion_tokens"))
-                .or_else(|| live_count(frame.get("timings").get("predicted_n")))
-            {
-                self.live_tokens = Some(self.live_tokens.map_or(n, |m| m.max(n)));
-            }
-            let delta = first_delta(&frame);
-            if !delta.is_object() {
-                continue;
-            }
-            let tool_calls = matches!(delta.get("tool_calls"), JValue::Arr(t) if !t.is_empty());
-            if delta.get("content").truthy() || tool_calls {
-                self.answered = true;
-            }
-            let rc = delta
-                .get("reasoning_content")
-                .as_str()
-                .filter(|t| !t.is_empty());
-            let r = delta.get("reasoning").as_str().filter(|t| !t.is_empty());
-            let added: u64 = match (rc, r) {
-                (Some(a), Some(b)) if a == b => u64::try_from(wtf16::len(a)).unwrap_or(u64::MAX),
-                (Some(a), Some(b)) => u64::try_from(wtf16::len(a))
-                    .unwrap_or(u64::MAX)
-                    .saturating_add(u64::try_from(wtf16::len(b)).unwrap_or(u64::MAX)),
-                (Some(a), None) => u64::try_from(wtf16::len(a)).unwrap_or(u64::MAX),
-                (None, Some(b)) => u64::try_from(wtf16::len(b)).unwrap_or(u64::MAX),
-                (None, None) => 0,
-            };
-            if added > 0 {
-                self.reasoning_chars = self.reasoning_chars.saturating_add(added);
-            }
-        }
-        self.buffer = rest.to_string();
+    fn release_buffers(&mut self) {
+        self.lines.clear_and_shrink();
+        let _ = self.decoder.finish();
+    }
+
+    fn exceeds_cap(&self) -> bool {
         if self.answered {
             return false;
         }
@@ -174,6 +129,62 @@ impl Cap {
         }
     }
 
+    // `overCap(value)`: reads the complete lines of `chunk`; true when it takes the reasoning past the cap.
+    // Reuses bounded O(N) `Lines::feed_bounded_raw_each` so thinking-capped streams never do quadratic
+    // prefix recopying or unbounded line buffering before `Turn::feed` runs.
+    fn over_cap(&mut self, chunk: &[u8]) -> bool {
+        let _ = self
+            .lines
+            .feed_bounded_raw_each(&mut self.decoder, chunk, |payload| {
+                if payload == "[DONE]" {
+                    self.ended = true;
+                    return ControlFlow::Continue(());
+                }
+                let Ok(frame) = wtf16::parse(payload) else {
+                    return ControlFlow::Continue(());
+                };
+                if let Some(n) = live_count(frame.get("usage").get("completion_tokens"))
+                    .or_else(|| live_count(frame.get("timings").get("predicted_n")))
+                {
+                    self.live_tokens = Some(self.live_tokens.map_or(n, |m| m.max(n)));
+                }
+                let delta = first_delta(&frame);
+                if !delta.is_object() {
+                    return ControlFlow::Continue(());
+                }
+                let tool_calls = matches!(delta.get("tool_calls"), JValue::Arr(t) if !t.is_empty());
+                if delta.get("content").truthy() || tool_calls {
+                    self.answered = true;
+                    return ControlFlow::Break(());
+                }
+                let rc = delta
+                    .get("reasoning_content")
+                    .as_str()
+                    .filter(|t| !t.is_empty());
+                let r = delta.get("reasoning").as_str().filter(|t| !t.is_empty());
+                let added: u64 = match (rc, r) {
+                    (Some(a), Some(b)) if a == b => {
+                        u64::try_from(wtf16::len(a)).unwrap_or(u64::MAX)
+                    }
+                    (Some(a), Some(b)) => u64::try_from(wtf16::len(a))
+                        .unwrap_or(u64::MAX)
+                        .saturating_add(u64::try_from(wtf16::len(b)).unwrap_or(u64::MAX)),
+                    (Some(a), None) => u64::try_from(wtf16::len(a)).unwrap_or(u64::MAX),
+                    (None, Some(b)) => u64::try_from(wtf16::len(b)).unwrap_or(u64::MAX),
+                    (None, None) => 0,
+                };
+                if added > 0 {
+                    self.reasoning_chars = self.reasoning_chars.saturating_add(added);
+                }
+                ControlFlow::Continue(())
+            });
+        if self.answered {
+            self.release_buffers();
+            return false;
+        }
+        self.exceeds_cap()
+    }
+
     /// One read of the stream: `Some(chunk)`, or `None` at its end.
     pub fn step(&mut self, read: Option<&[u8]>) -> Step {
         let Some(chunk) = read else {
@@ -181,16 +192,18 @@ impl Cap {
                 return Step::End;
             }
             self.forced = true;
+            self.release_buffers();
             return Step::Cut {
                 cut: Cut::NoAnswer,
                 before: None,
             };
         };
-        if self.forced {
+        if self.forced || self.answered {
             return Step::Pass(chunk.to_vec());
         }
         if self.over_cap(chunk) {
             self.forced = true;
+            self.release_buffers();
             return Step::Cut {
                 cut: Cut::Cap,
                 before: None,
@@ -203,6 +216,7 @@ impl Cap {
                 .filter(|at| *at > 0)
                 .and_then(|at| text.as_bytes().get(..at).map(<[u8]>::to_vec));
             self.forced = true;
+            self.release_buffers();
             return Step::Cut {
                 cut: Cut::NoAnswer,
                 before,
@@ -398,5 +412,43 @@ mod tests {
                 before: None
             }
         );
+    }
+
+    #[test]
+    fn cap_over_cap_is_linear_on_tiny_no_newline_chunks_and_bounded_on_overflow() {
+        let mut cap = Cap::new(512);
+        // 16,384 x 256 B = 4 MiB without `\n` (~34 GiB of copies under O(N^2), <50ms under O(N)).
+        let piece = vec![b'a'; 256];
+        let started = std::time::Instant::now();
+        for _ in 0..(crate::sse::MAX_SSE_LINE_BYTES / piece.len()) {
+            assert!(matches!(cap.step(Some(&piece)), Step::Pass(_)));
+        }
+        assert!(started.elapsed().as_secs() < 2, "{:?}", started.elapsed());
+        assert_eq!(cap.lines.buffered_len(), crate::sse::MAX_SSE_LINE_BYTES);
+        // One more byte trips MAX_SSE_LINE_BYTES inside Cap's Lines and frees Cap's buffer.
+        assert!(matches!(cap.step(Some(b"x")), Step::Pass(_)));
+        assert_eq!(cap.lines.buffered_len(), 0);
+        assert_eq!(cap.lines.buffered_capacity(), 0);
+    }
+
+    #[test]
+    fn cap_releases_buffers_and_short_circuits_once_answered() {
+        let mut cap = Cap::new(512);
+        assert!(matches!(
+            cap.step(Some(&frame(r#"{"reasoning_content":"thinking..."}"#))),
+            Step::Pass(_)
+        ));
+        assert!(matches!(
+            cap.step(Some(&frame(r#"{"content":"final answer"}"#))),
+            Step::Pass(_)
+        ));
+        assert_eq!(cap.lines.buffered_len(), 0);
+        assert_eq!(cap.lines.buffered_capacity(), 0);
+        // After answered == true, even a multi-MiB newline-free chunk passes straight through with 0 buffering.
+        let huge = vec![b'z'; 5 * 1024 * 1024];
+        assert!(matches!(cap.step(Some(&huge)), Step::Pass(_)));
+        assert_eq!(cap.lines.buffered_len(), 0);
+        assert_eq!(cap.lines.buffered_capacity(), 0);
+        assert_eq!(cap.step(None), Step::End);
     }
 }

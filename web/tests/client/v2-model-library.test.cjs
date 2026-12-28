@@ -238,7 +238,7 @@ test('the German catalogue carries the library: tab, sections, badges and notes'
   await withDom(server, { role: 'admin', hash: '#/ai/models', handler: st.handler, language: 'de-DE' }, async (d) => {
     const { whenReady } = await d.ssr('/src/v2/i18n/registry.ts');
     await mountPane(d);
-    await whenReady('de', 30000);
+    await whenReady('de-DE', 30000);
     await d.waitFor(() => /Bibliothek/.test(d.q('[data-models-view="library"]')?.textContent || ''), { timeout: 30000, what: 'the German tab' });
     assert.match(sections(d)[0].querySelector('h3').textContent, /Sprachmodelle/);
     assert.equal(d.q('[data-library-model$="/alpha-chat"] [data-state-badge]').textContent, 'Geladen');

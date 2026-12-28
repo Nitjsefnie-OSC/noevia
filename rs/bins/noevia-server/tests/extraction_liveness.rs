@@ -165,15 +165,57 @@ async fn a_proxys_502_on_health_is_not_a_live_service() {
     assert!(started.elapsed() < Duration::from_secs(10));
 }
 
+/// A service whose `/health` never answers, and whose `/extract` answers the moment the `n`th `/health` ask is in.
+async fn answers_at_ask(n: usize) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let (asks, _) = tokio::sync::watch::channel(0usize);
+    let asks = std::sync::Arc::new(asks);
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut s, _)) = listener.accept().await else {
+                return;
+            };
+            let asks = std::sync::Arc::clone(&asks);
+            tokio::spawn(async move {
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 8192];
+                while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match s.read(&mut chunk).await {
+                        Ok(read) if read > 0 => buf.extend_from_slice(&chunk[..read]),
+                        _ => return,
+                    }
+                }
+                if buf.starts_with(b"GET /health ") {
+                    asks.send_modify(|seen| *seen += 1);
+                    std::future::pending::<()>().await;
+                }
+                let mut seen = asks.subscribe();
+                if seen.wait_for(|seen| *seen >= n).await.is_err() {
+                    return;
+                }
+                let head = format!(
+                    "HTTP/1.1 200 X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                    PAGES.len()
+                );
+                let _ = s.write_all(head.as_bytes()).await;
+                let _ = s.write_all(PAGES.as_bytes()).await;
+                // The rest of the request is read, so closing cannot cut off the answer.
+                while matches!(s.read(&mut chunk).await, Ok(read) if read > 0) {}
+            });
+        }
+    });
+    url
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_reply_that_arrives_during_the_last_ask_is_kept() {
     let _env = ENV.lock().await;
-    // /health never answers. Asks go out every 700 ms and each waits up to 700 ms, so the second (final)
-    // ask is out from 1400 ms to 2100 ms; the document reply comes at 1750 ms, 350 ms inside it on each
-    // side (a slow runner can be late by that much without moving the reply out of the window).
-    let url = service(None, Some(Duration::from_millis(1750))).await;
+    // /health never answers, so the second ask is the final one: it ends the read when it runs out, two
+    // seconds after it went out. The document reply is sent when that ask is in, not at a time of its own.
+    let url = answers_at_ask(2).await;
     std::env::set_var("DOCLING_BASE_URL", &url);
-    let (_, outcome, _) = read(Duration::from_millis(700), 2).await;
+    let (_, outcome, _) = read(Duration::from_secs(2), 2).await;
     std::env::remove_var("DOCLING_BASE_URL");
     assert_eq!(outcome, Ok(()), "a reply that came in is not thrown away");
 }

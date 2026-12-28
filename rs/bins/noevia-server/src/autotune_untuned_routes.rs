@@ -127,5 +127,33 @@ pub async fn serve(
     if status != 0 {
         return unavailable();
     }
+    if app.config.autotune.is_some() {
+        let Some(mut parsed) = wtf16::parse(&text).ok() else {
+            return unavailable();
+        };
+        let router_paths = crate::autotune_guards::router_paths_from_scan_rows(facts.get("rows"));
+        let maint = Arc::clone(&app.config.maint);
+        let filtered = tokio::task::spawn_blocking(move || {
+            crate::autotune_guards::apply_scan_guards_blocking(
+                &maint,
+                &router_paths,
+                &mut parsed,
+                true,
+            )?;
+            Ok::<Option<String>, crate::autotune_guards::GuardError>(wtf16::stringify(&parsed))
+        })
+        .await;
+        return match filtered {
+            Ok(Ok(Some(out))) => reply::json_text(StatusCode::OK, out, true),
+            Ok(Err(err)) => error(
+                StatusCode::from_u16(err.status()).unwrap_or(StatusCode::SERVICE_UNAVAILABLE),
+                err.message(),
+            ),
+            _ => error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Could not verify auto-tune hands-off guards; nothing was changed.",
+            ),
+        };
+    }
     reply::json_text(StatusCode::OK, text, true)
 }

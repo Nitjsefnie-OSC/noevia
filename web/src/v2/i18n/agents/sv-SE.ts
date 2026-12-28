@@ -110,7 +110,7 @@ export const SV_SE_AGENTS: Record<AgentsKey, string> = {
   "agents.harness.localEndpoint": "Använder den här serverns modeller",
   "agents.harness.signInLater": "Inloggningen sker i en terminal, som webbappen inte har än.",
   "agents.harness.reason.cannotPin": "Dess behörigheter kan inte låsas än, så den är avstängd.",
-  "agents.harness.reason.notInstalled": "Den är inte installerad på den här servern.",
+  "agents.harness.reason.notInstalled": "Den här servern använder en annan kodagent.",
   "agents.harness.reason.disabled": "En administratör har stängt av den.",
   "agents.harness.reason.unknown": "Den kan inte användas på den här servern just nu.",
   "agents.policy.title": "Vad agenter får göra",

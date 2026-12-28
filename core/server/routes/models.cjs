@@ -28,12 +28,37 @@ const PATH_OPTION_ALIASES = Object.fromEntries([
   ['model-draft', ['model-draft', 'md', 'LLAMA_ARG_MODEL_DRAFT']],
 ].flatMap(([canonical, names]) => names.map(n => [n, canonical])));
 const { isSystemModel, modelPathFromArgs, SYSTEM_MODEL_DELETE_REASON, SYSTEM_MODEL_LOAD_REASON, SIDECAR_MODEL_LOAD_REASON, MISSING_MODEL_FILE_REASON, rerankModelNames, isSidecarModel, SIDECAR_MODEL_DELETE_REASON } = require('../model-system.cjs');
+const { pinnedBrainModel } = require('../route-preload.cjs');
+const PINNED_MODEL_UNLOAD_REASON = 'The pinned brain model is protected from unloads unless allowPinnedUnload is set.';
+const PINNED_MODEL_DELETE_REASON = 'The pinned brain model is protected from deletion.';
+const PINNED_MODEL_SCAN_UNAVAILABLE = 'Could not confirm this section is not the pinned brain model. Refresh the model list and try again.';
+
+function rowMatchesName(row, name) {
+  const t = String(name || '').trim();
+  if (!row || !t) return false;
+  if (String(row.id || '').trim() === t) return true;
+  return Array.isArray(row.aliases) && row.aliases.some((a) => typeof a === 'string' && a.trim() === t);
+}
+
+function rowMatchesPinned(row, pinned) {
+  return !!pinned && rowMatchesName(row, pinned);
+}
+
+function scanEntryMatchesPinned(entry, pinned, extraIds = null) {
+  if (!entry || !pinned) return false;
+  const hit = (v) => {
+    const t = String(v || '').trim();
+    return !!t && (t === pinned || (extraIds ? extraIds.has(t) : false));
+  };
+  if (hit(entry.modelId)) return true;
+  return Array.isArray(entry.sections) && entry.sections.some(hit);
+}
 
 // noevia#2115: a refusal from the inference gate, as { status, code, error, retryable }, or null. The gate answers in
 // the router's error shape; the model manager passes on a refusal it got while asking for a lease in its own shape.
 // Other failures (the memory budget, for one) keep their answers.
 const GATE_CODES = new Set(['inference_queue_full', 'inference_queue_timeout', 'engine_unavailable', 'engine_switch_stuck', 'lease_unknown',
-  'model_in_use', 'engine_busy', 'gate_busy', 'model_not_found', 'admin_required', 'maintenance_held', 'automated_load_denied']);
+  'model_in_use', 'engine_busy', 'gate_busy', 'model_not_found', 'admin_required', 'maintenance_held', 'automated_load_denied', 'pinned_model_protected']);
 function refusalOf(r) {
   const b = r?.body, e = b?.error;
   if (!Number.isInteger(r?.status) || r.status < 400 || r.status > 599) return null;
@@ -172,8 +197,9 @@ function createModelRoutes({ json, readBody, readJson, fetchJson, env, modelMana
     if (!scan || scan.length === 0) return { ok: false, status: 409, code: 'scanUntrusted', error: SCAN_UNTRUSTED };
     let installed;
     try { installed = await modelsInstalledNow(); } catch { return { ok: false, status: 502, error: 'Could not list installed models.' }; }
+    const pinned = pinnedBrainModel(env);
     const ordinary = (Array.isArray(installed) ? installed : [])
-      .filter((m) => m && m.system !== true && m.servedElsewhere !== true && !isSystemModel(m.name) && !isSidecarModel(m.name, env) && (m.source == null || m.source === 'preset'));
+      .filter((m) => m && m.system !== true && m.servedElsewhere !== true && !isSystemModel(m.name) && !isSidecarModel(m.name, env) && !(pinned && String(m.name || '').trim() === pinned) && (m.source == null || m.source === 'preset'));
     const candidates = ordinary.filter((m) => m.missingFile === true).map((m) => m.name);
     if (candidates.length && candidates.length * 2 > ordinary.length) return { ok: false, status: 409, code: 'scanUntrusted', error: SCAN_UNTRUSTED, missing: candidates.length, presets: ordinary.length };
     const removed = [], kept = [];
@@ -282,16 +308,34 @@ function createModelRoutes({ json, readBody, readJson, fetchJson, env, modelMana
         let payload; try{payload=JSON.parse(body||'{}');}catch{payload={};}
         const keys=Array.isArray(payload.models)?payload.models:[];
         let scanned=modelScanCache.get('models')?.body?.models;
+        let fetchedFresh=false;
         // An empty cache (cold start, or any write just cleared it) must not skip the guard: scan first.
         if(keys.length&&!Array.isArray(scanned)){
           const fresh=await fetchJson(`${env.MODEL_LOADER_URL.replace(/\/+$/,'')}/api/v1/models`,{method:'GET',headers:{'Content-Type':'application/json',...(env.MODEL_LOADER_TOKEN?{'X-Model-Loader-Token':env.MODEL_LOADER_TOKEN}:{})}},60*1000).catch(()=>null);
           scanned=fresh?.ok&&fresh.body&&typeof fresh.body==='object'?fresh.body.models:undefined;
           if(!Array.isArray(scanned))return json(res,409,{error:'Could not confirm these files are not system models. Refresh the model list and try again.'});
           modelScanCache.set('models',{at:Date.now(),body:fresh.body});
+          fetchedFresh=true;
         }
         if(keys.length){
           const blocked=keys.some(key=>{const entry=scanned.find(f=>f.key===key);return entry&&(isSystemModel(entry.modelId)||(entry.sections||[]).some(s=>isSystemModel(s)));});
           if(blocked)return json(res,400,{error:SYSTEM_MODEL_DELETE_REASON,errorId:'systemModel',service:'decision'});
+          const pinned=pinnedBrainModel(env);
+          if(pinned){
+            if(keys.some(key=>String(key||'').trim()===pinned)){
+              return json(res,409,{error:PINNED_MODEL_DELETE_REASON,code:'pinned_model_protected',retryable:false});
+            }
+            if(!fetchedFresh&&keys.some(key=>!scanned.find(f=>f.key===key))){
+              const fresh=await fetchJson(`${env.MODEL_LOADER_URL.replace(/\/+$/,'')}/api/v1/models`,{method:'GET',headers:{'Content-Type':'application/json',...(env.MODEL_LOADER_TOKEN?{'X-Model-Loader-Token':env.MODEL_LOADER_TOKEN}:{})}},60*1000).catch(()=>null);
+              const freshModels=fresh?.ok&&fresh.body&&typeof fresh.body==='object'?fresh.body.models:undefined;
+              if(!Array.isArray(freshModels))return json(res,409,{error:PINNED_MODEL_SCAN_UNAVAILABLE,code:'pinned_model_protected',retryable:true});
+              modelScanCache.set('models',{at:Date.now(),body:fresh.body});
+              scanned=freshModels;
+            }
+            if(keys.some(key=>{const entry=scanned.find(f=>f.key===key);return scanEntryMatchesPinned(entry,pinned);})){
+              return json(res,409,{error:PINNED_MODEL_DELETE_REASON,code:'pinned_model_protected',retryable:false});
+            }
+          }
           // #336: the folder-scan delete removes files directly, bypassing the /api/models/delete
           // guard below entirely — without this, canDelete:false on the installed list (models.cjs)
           // is cosmetic, since the client falls back to this very endpoint whenever canDelete is false.
@@ -308,10 +352,30 @@ function createModelRoutes({ json, readBody, readJson, fetchJson, env, modelMana
       const sectionMatch = /^sections\/([^/]+)(?:\/rename)?$/.exec(rest);
       if (sectionMatch && ['DELETE','POST','PUT'].includes(method)) {
         const name = sectionMatch[1];
-        const scanned = modelScanCache.get('models')?.body?.models;
-        const cachedEntry = Array.isArray(scanned) ? scanned.find(f => (f.sections||[]).includes(name)) : null;
+        let scanned = modelScanCache.get('models')?.body?.models;
+        let cachedEntry = Array.isArray(scanned) ? scanned.find(f => (f.sections||[]).includes(name)) : null;
         if (isSystemModel(name) || (cachedEntry && isSystemModel(cachedEntry.modelId))) {
           return json(res,400,{error:SYSTEM_MODEL_DELETE_REASON,errorId:'systemModel',service:'decision'});
+        }
+        const pinned = pinnedBrainModel(env);
+        const isSectionDeleteOrRename = method === 'DELETE' || (method === 'POST' && /^sections\/[^/]+\/rename$/.test(rest));
+        if (isSectionDeleteOrRename && pinned) {
+          if (String(name).trim() === pinned) {
+            return json(res, 409, { error: PINNED_MODEL_DELETE_REASON, code: 'pinned_model_protected', retryable: false });
+          }
+          if (!Array.isArray(scanned) || !cachedEntry) {
+            const fresh = await fetchJson(`${env.MODEL_LOADER_URL.replace(/\/+$/, '')}/api/v1/models`, { method: 'GET', headers: loaderHeaders() }, 60 * 1000).catch(() => null);
+            const freshModels = fresh?.ok && fresh.body && typeof fresh.body === 'object' ? fresh.body.models : undefined;
+            if (!Array.isArray(freshModels)) {
+              return json(res, 409, { error: PINNED_MODEL_SCAN_UNAVAILABLE, code: 'pinned_model_protected', retryable: true });
+            }
+            modelScanCache.set('models', { at: Date.now(), body: fresh.body });
+            scanned = freshModels;
+            cachedEntry = scanned.find(f => (f.sections || []).includes(name)) || null;
+          }
+          if (scanned.some(f => (f.sections || []).includes(name) && scanEntryMatchesPinned(f, pinned))) {
+            return json(res, 409, { error: PINNED_MODEL_DELETE_REASON, code: 'pinned_model_protected', retryable: false });
+          }
         }
         // Delete-only guard (#336): removing the section for a model a live sidecar depends on
         // leaves that sidecar pointed at nothing. Rename is left alone — out of scope here.
@@ -400,7 +464,10 @@ function createModelRoutes({ json, readBody, readJson, fetchJson, env, modelMana
         modelScanCache.clear();
         return json(res,result.status,{...detail,unloaded,rolesCleared:[...rolesCleared]});
       }
-      return json(res,result.status,result.ok?detail:{error:detail.detail||detail.error||'Model management request failed.'});
+      if(result.ok)return json(res,result.status,detail);
+      const errBody={error:detail.detail||detail.error||'Model management request failed.'};
+      if(typeof detail.code==='string'&&detail.code)errBody.code=detail.code;
+      return json(res,result.status,errBody);
     }
 
     // POST /api/models/presets/reload is the Rust front's (#2210, noevia-rs model_maint/reload.rs;
@@ -532,6 +599,8 @@ function createModelRoutes({ json, readBody, readJson, fetchJson, env, modelMana
       // client's confirm names the Decision service); without it the old refusal stands.
       const confirmSystem = body.confirmSystem === true;
       if (isSystemModel(body.name) && !confirmSystem) return json(res, 400, { error: SYSTEM_MODEL_DELETE_REASON, errorId: 'systemModel', service: 'decision' });
+      const pinned = pinnedBrainModel(env);
+      if (pinned && String(body.name).trim() === pinned) return json(res, 409, { error: PINNED_MODEL_DELETE_REASON, code: 'pinned_model_protected', retryable: false });
       // #336: the embedding model was deleted through this route while the embed sidecar was
       // still pointed at it, which crash-loops that sidecar with nothing to fall back to.
       // 409 (not 400): the name is a perfectly valid model, just not deletable right now.
@@ -539,12 +608,49 @@ function createModelRoutes({ json, readBody, readJson, fetchJson, env, modelMana
       if (embeddingProtectionUnknown(env) || isSidecarModel(body.name, env)) return json(res, 409, { error: SIDECAR_MODEL_DELETE_REASON, errorId: 'modelInUse', service: sidecarServiceOf(body.name) });
       if (!modelManager.enabled) return json(res, 404, { error: 'model management is disabled' });
       // A neutral id can still point at Laya's weights: check the router's --model path as well.
+      const pinnedIds = new Set(pinned ? [pinned] : []);
       if (modelManager.kind === 'llamacpp' && typeof modelManager.request === 'function') {
         const listing = await modelManager.request('/models').catch(() => null);
         if (!listing?.ok || !Array.isArray(listing.body?.data)) return json(res, 409, { error: 'Could not confirm this is not a system model. Try again.' });
         const row = listing.body.data.find(m => m.id === body.name);
+        if (pinned) {
+          const matchedRows = listing.body.data.filter(m => rowMatchesName(m, body.name));
+          if (matchedRows.some(m => rowMatchesPinned(m, pinned))) {
+            return json(res, 409, { error: PINNED_MODEL_DELETE_REASON, code: 'pinned_model_protected', retryable: false });
+          }
+          const pinnedPaths = new Set();
+          for (const m of listing.body.data) {
+            if (rowMatchesPinned(m, pinned)) {
+              if (typeof m.id === 'string' && m.id.trim()) pinnedIds.add(m.id.trim());
+              if (Array.isArray(m.aliases)) for (const a of m.aliases) if (typeof a === 'string' && a.trim()) pinnedIds.add(a.trim());
+              const mp = modelPathFromArgs(m.status?.args || []);
+              if (mp) pinnedPaths.add(mp.trim());
+            }
+          }
+          for (const m of matchedRows) {
+            const mp = modelPathFromArgs(m.status?.args || []);
+            if (mp && pinnedPaths.has(mp.trim())) {
+              return json(res, 409, { error: PINNED_MODEL_DELETE_REASON, code: 'pinned_model_protected', retryable: false });
+            }
+          }
+        }
         if (row && !confirmSystem && isSystemModel(row.id, modelPathFromArgs(row.status?.args || []))) return json(res, 400, { error: SYSTEM_MODEL_DELETE_REASON, errorId: 'systemModel', service: 'decision' });
         if (row && isSidecarModel(row.id, env)) return json(res, 409, { error: SIDECAR_MODEL_DELETE_REASON, errorId: 'modelInUse', service: sidecarServiceOf(row.id) });
+      }
+      if (pinned && env.MODEL_LOADER_URL) {
+        const scan = await freshFolderScan();
+        if (Array.isArray(scan)) {
+          const targetName = String(body.name).trim();
+          const sharesPinnedGguf = scan.some((entry) => {
+            if (!entry) return false;
+            const targetsEntry = String(entry.modelId || '').trim() === targetName
+              || (Array.isArray(entry.sections) && entry.sections.some((s) => String(s || '').trim() === targetName));
+            return targetsEntry && scanEntryMatchesPinned(entry, pinned, pinnedIds);
+          });
+          if (sharesPinnedGguf) {
+            return json(res, 409, { error: PINNED_MODEL_DELETE_REASON, code: 'pinned_model_protected', retryable: false });
+          }
+        }
       }
       // Confirm the model is known before touching it: an unknown name 404s instead of
       // forwarding a delete the manager might silently accept for anything. When the
@@ -617,6 +723,25 @@ function createModelRoutes({ json, readBody, readJson, fetchJson, env, modelMana
         // 400: a valid model, just not one this route may touch.
         if (isSystemModel(body.name)) return json(res, 409, { error: SYSTEM_MODEL_LOAD_REASON });
         if (isSidecarModel(body.name, env)) return json(res, 409, { error: SIDECAR_MODEL_LOAD_REASON });
+        const pinned = pinnedBrainModel(env);
+        let isPinnedUnload = verb === 'unload' && !!pinned && String(body.name).trim() === pinned;
+        if (verb === 'unload' && !!pinned && !isPinnedUnload) {
+          let listing = null;
+          if (typeof modelManager.request === 'function') {
+            listing = await modelManager.request('/models').catch(() => null);
+          } else if (typeof modelManager.listModels === 'function') {
+            listing = await modelManager.listModels().catch(() => null);
+          }
+          if (listing?.ok && Array.isArray(listing.body?.data)) {
+            if (listing.body.data.some((m) => rowMatchesName(m, body.name) && rowMatchesPinned(m, pinned))) {
+              isPinnedUnload = true;
+            }
+          }
+        }
+        const allowPinnedUnload = body.allowPinnedUnload === true;
+        if (isPinnedUnload && !allowPinnedUnload) {
+          return json(res, 409, { error: PINNED_MODEL_UNLOAD_REASON, code: 'pinned_model_protected', retryable: false });
+        }
         // #545: a preset whose GGUF is gone can only fail to load. Unloading it stays allowed.
         if (verb === 'load') {
           let installed = null;
@@ -641,7 +766,9 @@ function createModelRoutes({ json, readBody, readJson, fetchJson, env, modelMana
         // The admin may then unload it anyway (`force: true`), which ends what it is answering; the gate logs it.
         if (verb === 'unload' && body.force === true) {
           if (typeof modelManager.unloadAnyway !== 'function') return json(res, 400, { error: 'This model engine cannot unload a model in use.' });
-          const forced = await modelManager.unloadAnyway(body.name);
+          const forced = isPinnedUnload && allowPinnedUnload
+            ? await modelManager.unloadAnyway(body.name, { allowPinnedUnload: true })
+            : await modelManager.unloadAnyway(body.name);
           if (forced.ok) return json(res, 200, { ok: true, forced: true });
           const refusal = refusalOf(forced);
           return refusal ? json(res, refusal.status, { error: refusal.error, code: refusal.code, retryable: refusal.retryable }) : json(res, 502, { error: `unload failed: ${forced.status}` });
@@ -652,7 +779,13 @@ function createModelRoutes({ json, readBody, readJson, fetchJson, env, modelMana
         const onClose = () => { if (!res.writableEnded) gone.abort(); };
         res.once?.('close', onClose);
         let r;
-        try { r = verb === 'load' ? await modelManager.load(body.name, {}, gone.signal) : await modelManager[verb](body.name); }
+        try {
+          r = verb === 'load'
+            ? await modelManager.load(body.name, {}, gone.signal)
+            : (isPinnedUnload && allowPinnedUnload
+                ? await modelManager.unload(body.name, { allowPinnedUnload: true })
+                : await modelManager[verb](body.name));
+        }
         catch (error) { if (gone.signal.aborted) return true; throw error; }
         finally { res.off?.('close', onClose); }
         if (r.ok) return json(res, 200, { ok: true });

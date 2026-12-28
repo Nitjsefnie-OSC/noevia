@@ -586,7 +586,9 @@ pub fn native_for(route: &Route) -> Option<Native> {
                 || p == crate::calibration_routes::PATH
                 || p == crate::model_routes::PLAN
                 || p == crate::autotune_queue_routes::PATH
-                || p == crate::autotune_queue_routes::START) =>
+                || p == crate::autotune_queue_routes::START
+                || p == crate::autotune_restore_routes::PATH
+                || p == crate::autotune_restore_routes::SNAPSHOTS) =>
         {
             return Some(Native::Models)
         }
@@ -787,6 +789,7 @@ pub fn dispatch_under(method: &str, path: &str, switches: Switches) -> Option<Na
         || route.path == server_account::vault_mirror::PATH
         || route.path == crate::model_manager_scan::PATH
         || route.path == crate::model_downloads_read::PATH
+        || route.path == crate::model_helpers_routes::PATH
         || route.path == crate::model_library::PATH
         || route.path == crate::inference_queue::PATH
         || route.path == crate::agent_status_routes::PATH
@@ -1722,6 +1725,7 @@ mod tests {
                 (crate::model_routes::CAPABILITIES, &["GET"][..]),
                 (crate::model_maint::DELETE, &["POST"][..]),
                 (crate::model_downloads_read::PATH, &["GET"][..]),
+                (crate::model_helpers_routes::PATH, &["GET"][..]),
                 (crate::model_sizing::ESTIMATE, &["GET"][..]),
                 (crate::model_maint::EVIDENCE, &["GET"][..]),
                 (crate::model_maint::EVIDENCE_IMPORT, &["POST"][..]),
@@ -1735,6 +1739,8 @@ mod tests {
                 (crate::inference_machines::PATH, &[][..]),
                 (crate::autotune_queue_routes::PATH, &["GET"][..]),
                 (crate::autotune_queue_routes::START, &["POST"][..]),
+                (crate::autotune_restore_routes::PATH, &["POST"][..]),
+                (crate::autotune_restore_routes::SNAPSHOTS, &["GET"][..]),
                 (crate::model_routes::PLAN, &["POST"][..]),
                 (crate::preset_read_routes::PATH, &["GET"][..]),
                 (crate::model_sizing::SUGGEST, &["GET"][..]),

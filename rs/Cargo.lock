@@ -2932,6 +2932,7 @@ dependencies = [
  "html5ever",
  "http-body",
  "http-body-util",
+ "hw-baseline",
  "hyper",
  "hyper-util",
  "js-json",

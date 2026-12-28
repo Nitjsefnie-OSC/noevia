@@ -75,6 +75,9 @@ pub(crate) async fn gate_endpoint(gate: Arc<Gate>, request: Request) -> Response
         (Method::GET, crate::agent_status::PATH) => {
             crate::agent_status::serve(&gate, request.headers()).await
         }
+        (Method::GET | Method::POST, crate::clear_kept::PATH) => {
+            crate::clear_kept::serve(&gate, request.method(), request.headers())
+        }
         (Method::POST, crate::scheduled_wake::PATH) => {
             crate::scheduled_wake::serve(gate, request).await
         }
@@ -203,6 +206,23 @@ async fn acquire(gate: Arc<Gate>, request: Request) -> Response {
     let explicit_class = crate::queue::explicit_class_of(&headers);
     let meta = crate::queue::meta_of(&gate, &headers);
     let client = crate::client_label(&headers);
+    if gate.with(|inner, _| inner.sched.blocks_model_for_pinned(&model)) {
+        gate.count_refusal(Refusal::PinnedModelProtected);
+        let (client_label, client_source) = crate::client_label_with_source(&headers);
+        gate.emit_log(
+            "gate.refused",
+            &[
+                ("code", Refusal::PinnedModelProtected.code().into()),
+                ("method", "POST".into()),
+                ("path", "/gate/v1/leases".into()),
+                ("client", client_label.into()),
+                ("client_source", client_source.as_str().into()),
+                ("lane", lane.label().into()),
+                ("class", meta.class.as_str().into()),
+            ],
+        );
+        return respond::refusal(Refusal::PinnedModelProtected);
+    }
     let mut turn = gate
         .live
         .as_ref()
@@ -245,7 +265,7 @@ async fn acquire(gate: Arc<Gate>, request: Request) -> Response {
             return respond::refusal(refusal);
         }
         return answer_lease(
-            gate, arrival, None, model, holder, meta.class, &client, None, max_wait,
+            gate, arrival, None, model, holder, lane, meta.class, &client, None, max_wait,
         );
     }
     let (arrival, rx, claimed_ticket) = arrive_lease(
@@ -281,7 +301,7 @@ async fn acquire(gate: Arc<Gate>, request: Request) -> Response {
             gate.emit_log("gate.queue", &fields);
             let (tx, events) = events_channel();
             tokio::spawn(lease_after_hold(
-                gate, tx, model, holder, max_wait, by_hold, meta, client, waiting, turn,
+                gate, tx, model, holder, max_wait, by_hold, lane, meta, client, waiting, turn,
             ));
             stream_response(events)
         }
@@ -291,6 +311,7 @@ async fn acquire(gate: Arc<Gate>, request: Request) -> Response {
             rx,
             model,
             holder,
+            lane,
             meta.class,
             &client,
             claimed_ticket.as_deref(),
@@ -376,6 +397,7 @@ fn answer_lease(
     rx: Option<oneshot::Receiver<Outcome>>,
     model: String,
     holder: String,
+    lane: crate::queue::Lane,
     class: Priority,
     client: &str,
     ticket: Option<&str>,
@@ -387,7 +409,7 @@ fn answer_lease(
             respond::refusal(Refusal::InvalidLease)
         }
         Arrival::Admitted(Admission::Lease(lease)) => {
-            let token = issue_token(&gate, lease);
+            let token = issue_token(&gate, lease, lane);
             gate.emit_log(
                 "gate.lease",
                 &[
@@ -421,7 +443,7 @@ fn answer_lease(
                 rx,
             };
             tokio::spawn(wait_for_lease(
-                gate, guard, tx, model, holder, class, position, max_wait,
+                gate, guard, tx, model, holder, lane, class, position, max_wait,
             ));
             stream_response(events)
         }
@@ -435,6 +457,7 @@ async fn wait_for_lease(
     tx: Events,
     model: String,
     holder: String,
+    lane: crate::queue::Lane,
     class: Priority,
     first_position: usize,
     max_wait: u64,
@@ -459,7 +482,7 @@ async fn wait_for_lease(
             outcome = guard.wait(remaining) => {
                 match outcome {
                     Some(Outcome::Granted(Grant::Lease(lease), waited)) => {
-                        let token = issue_token(&gate, lease);
+                        let token = issue_token(&gate, lease, lane);
                         // The lease goes back unless the body hands the grant to the client: both a
                         // client already gone and one that leaves with the grant still buffered.
                         if tx.send_grant(&gate, lease, granted_event(&gate, &model, &token, waited)).await {
@@ -511,6 +534,7 @@ async fn lease_after_hold(
     holder: String,
     max_wait: u64,
     by_hold: Option<HoldKey>,
+    lane: crate::queue::Lane,
     meta: ArrivalMeta,
     client: String,
     waiting: HoldWaiter,
@@ -594,7 +618,7 @@ async fn lease_after_hold(
                 return;
             }
             Arrival::Admitted(Admission::Lease(lease)) => {
-                let token = issue_token(&gate, lease);
+                let token = issue_token(&gate, lease, lane);
                 if tx
                     .send_grant(&gate, lease, granted_event(&gate, &model, &token, waited))
                     .await
@@ -619,7 +643,7 @@ async fn lease_after_hold(
                     rx,
                 };
                 wait_for_lease(
-                    gate, guard, tx, model, holder, meta.class, position, left_ms,
+                    gate, guard, tx, model, holder, lane, meta.class, position, left_ms,
                 )
                 .await;
                 return;
@@ -870,7 +894,7 @@ fn end_hold(gate: &Arc<Gate>, headers: &axum::http::HeaderMap, token: &str) -> R
     respond::empty(StatusCode::NO_CONTENT)
 }
 
-fn issue_token(gate: &Arc<Gate>, lease: LeaseKey) -> String {
+fn issue_token(gate: &Arc<Gate>, lease: LeaseKey, lane: crate::queue::Lane) -> String {
     let mut raw = [0u8; 16];
     if getrandom::getrandom(&mut raw).is_err() {
         // No randomness: the lease cannot be handed out safely.
@@ -887,6 +911,7 @@ fn issue_token(gate: &Arc<Gate>, lease: LeaseKey) -> String {
     let mut inner = gate.lock();
     inner.lease_by_hash.insert(hash, lease);
     inner.hash_by_lease.insert(lease, hash);
+    inner.lane_by_lease.insert(lease, lane);
     token
 }
 

@@ -32,6 +32,9 @@
 //! Input is untrusted JSON (see [`check_json`]); anything malformed or over a cap is refused with
 //! a fixed error code and never echoed. Nothing here panics.
 
+mod router_verify;
+pub use router_verify::{check_against_router, is_allowed_router_cli_overlay, RouterRow};
+
 use serde_json::{json, Map, Value};
 
 /// Requests longer than this are refused: two files at the model manager's 1 MiB editor limit,

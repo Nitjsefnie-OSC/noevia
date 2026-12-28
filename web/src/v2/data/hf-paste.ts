@@ -160,6 +160,49 @@ export function downloadBody(repo: string, c: RepoChoice): Record<string, unknow
   return c.shards ? { repo, shardBase: c.shardBase } : { repo, path: c.path };
 }
 
-/** A finished file that becomes a model (a GGUF that is not a vision projector), and the settings section it gets. */
-export const isModelFile = (filename: string) => /\.gguf$/i.test(filename) && !/mmproj/i.test(filename);
+/** Size ceiling for drafter/MTP head name matching, matching the server (`HEAD_MAX_BYTES = 2 GiB`). */
+const HEAD_MAX_BYTES = 2 * 1024 * 1024 * 1024;
+const ALWAYS_COMPANION = /mmproj|imatrix/i;
+const VECTOR_OR_PROJECTOR = /(?:^|[-_./])(?:projector|control[-_]?vector|controlvector|steering[-_]?vector|steering)(?:$|[-_./])/i;
+const NEGATED_DRAFT_OR_MTP = /(?:nomtp|no[-_]mtp|nodraft|no[-_]draft)/;
+const DRAFT_OR_MTP_HINT = /-draft[-.]|_draft_|\.draft\.|-mtp[-.]|_mtp_|\.mtp\.|draft[-_]head|mtp[-_]head/;
+
+/** Vision projectors and imatrix files are always companions regardless of size or repository card metadata. */
+export function isAlwaysCompanion(filename: string): boolean {
+  const base = (filename.split('/').pop() ?? filename).trim();
+  return isGguf(base) && ALWAYS_COMPANION.test(base);
+}
+
+/** Server-aligned display rule (mirrors rs/bins/noevia-model-manager/src/sections/mod.rs & model-autoconfig/src/files.rs):
+ *  used ONLY to word a finished non-unregistered file as a helper vs plain download, never to decide setup. */
+export function isHelperDownloadName(filename: string, bytes?: number | null): boolean {
+  const base = (filename.split('/').pop() ?? filename).trim();
+  if (!isGguf(base)) return false;
+  if (ALWAYS_COMPANION.test(base) || VECTOR_OR_PROJECTOR.test(base)) return true;
+  const low = base.toLowerCase();
+  const stem = low.replace(/\.gguf$/i, '');
+  const tokens = stem.split(/[-_./\s]+/).filter(Boolean);
+  if (tokens.some((tok) => /^dflash\d*$/.test(tok)) && tokens.some((tok) => /^tap\d+$/.test(tok))) return true;
+  if (NEGATED_DRAFT_OR_MTP.test(low)) return false;
+  if (bytes != null && bytes > HEAD_MAX_BYTES) return false;
+  if (DRAFT_OR_MTP_HINT.test(low)) return true;
+  const dashParts = stem.replace(/_/g, '-').split('-').filter(Boolean);
+  const first = dashParts[0], last = dashParts[dashParts.length - 1];
+  if (first === 'draft' || last === 'draft' || first === 'mtp' || last === 'mtp') return true;
+  return tokens.some((tok) => tok === 'medusa' || tok === 'drafter' || /^(?:dflash|dspark|eagle)\d*$/.test(tok));
+}
+
+/** A GGUF file that does not look like a helper file, and the settings section it gets. */
+export const isModelFile = (filename: string, bytes?: number | null): boolean => isGguf(filename) && !isHelperDownloadName(filename, bytes);
 export const sectionFor = (filename: string) => (filename.split('/').pop() ?? '').replace(/\.gguf$/i, '').replace(/-\d{5}-of-\d{5}$/, '');
+
+/** Parse `-00001-of-00002.gguf` shard suffix (1-indexed part and total). Null for single-file models. */
+export function parseShardInfo(filename: string): { part: number; total: number } | null {
+  const base = (filename.split('/').pop() ?? filename).trim();
+  const m = /-(\d{5})-of-(\d{5})\.gguf$/i.exec(base);
+  if (!m) return null;
+  const part = Number(m[1]);
+  const total = Number(m[2]);
+  if (!(part >= 1 && total > 1 && part <= total)) return null;
+  return { part, total };
+}

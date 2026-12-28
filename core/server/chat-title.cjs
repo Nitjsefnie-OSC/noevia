@@ -100,7 +100,7 @@ function cleanTitle(raw) {
   if (!text || !/\p{L}/u.test(text)) return null;
   if (text.split(' ').length > TITLE_MAX_WORDS) return null;
   if (text.length > TITLE_MAX) {
-    const cut = text.slice(0, TITLE_MAX - 1);
+    const cut = text.slice(0, TITLE_MAX - 1).replace(/[\uD800-\uDBFF]$/, '');
     const boundary = cut.lastIndexOf(' ');
     text = (boundary >= TITLE_MAX / 2 ? cut.slice(0, boundary) : cut).replace(/[\s.,;:!?]+$/u, '') + '…';
   }
@@ -109,7 +109,7 @@ function cleanTitle(raw) {
 
 /** The title request's messages: the first message and the start of the reply, as data. */
 function titleMessages(message, reply) {
-  const clip = (s, n) => { const v = String(s ?? '').trim(); return v.length > n ? `${v.slice(0, n)}…` : v; };
+  const clip = (s, n) => { const v = String(s ?? '').trim(); return v.length > n ? `${v.slice(0, n).replace(/[\uD800-\uDBFF]$/, '')}…` : v; };
   return [
     { role: 'system', content: TITLE_SYSTEM },
     { role: 'user', content: `User message:\n${clip(message, MESSAGE_CHARS)}\n\nAssistant reply (start):\n${clip(reply, REPLY_CHARS)}\n\nTitle:` },

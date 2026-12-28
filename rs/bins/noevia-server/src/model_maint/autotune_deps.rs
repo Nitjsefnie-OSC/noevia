@@ -167,6 +167,8 @@ pub struct FrontDeps {
     memory_floor_gib: f64,
     /// EMBEDDING_MODEL (or EMBED_MODEL), EMBEDDING_NEXT_MODEL and RERANK_MODEL, until Core answers.
     env_sidecars: Vec<String>,
+    /// Stored model-card files directory (`<dir>/<model>/README.md`, `generation_config.json`, ...).
+    cards_dir: Option<PathBuf>,
     /// The load advisor (core load-advisor.cjs), over the deployment's decision service.
     advisor: super::load_advisor::LoadAdvisor,
 }
@@ -179,6 +181,10 @@ impl FrontDeps {
         recoveries: tokio::sync::mpsc::UnboundedSender<String>,
         get: &impl Fn(&str) -> Option<String>,
     ) -> Self {
+        let cards_dir = get("NOEVIA_RUST_AUTOENGINE_CARDS_DIR")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| maint.data_dir.as_ref().map(|d| d.join("autoengine-cards")));
         FrontDeps {
             maint,
             state_file,
@@ -190,6 +196,7 @@ impl FrontDeps {
             owed: Arc::new(Mutex::new(Default::default())),
             apply_restores: Mutex::new(Default::default()),
             advisor: super::load_advisor::LoadAdvisor::from_lookup(get),
+            cards_dir,
             env_sidecars: {
                 let embed = get("EMBEDDING_MODEL")
                     .filter(|v| !v.trim().is_empty())
@@ -795,6 +802,62 @@ impl Deps for FrontDeps {
     }
 
     async fn presets_commit(&self, candidate: JValue, options: JValue) -> Result<(), Fail> {
+        // Defense-in-depth before `ensure_long_section` writes a newly-created section (e.g.
+        // `[M-long]`): never block rollbacks/restores that revert existing sections, but refuse
+        // creating a new section for a hand-tuned model or draft helper (fail closed).
+        if let Some(new_text) = candidate.get("text").as_str() {
+            let (before_text, _) = snapshot_of(&self.maint);
+            let before_names: std::collections::HashSet<String> =
+                crate::autotune_guards::parse_ini_sections(&before_text)
+                    .into_iter()
+                    .map(|s| s.name)
+                    .collect();
+            let added: Vec<String> = crate::autotune_guards::parse_ini_sections(new_text)
+                .into_iter()
+                .map(|s| s.name)
+                .filter(|name| name != "*" && !before_names.contains(name))
+                .collect();
+            if !added.is_empty() {
+                let token = self.current.get().and_then(|h| h.token());
+                let router_paths =
+                    crate::autotune_guards::resolve_router_paths(&self.maint, token.as_deref())
+                        .await;
+                for section in &added {
+                    let mut targets = vec![section.as_str()];
+                    if let Some(base) = section.strip_suffix("-long").filter(|b| !b.is_empty()) {
+                        targets.push(base);
+                    }
+                    for target in targets {
+                        let rpath = router_paths.get(target).map(String::as_str);
+                        match crate::autotune_guards::check_model(
+                            &self.maint,
+                            None,
+                            None,
+                            target,
+                            rpath,
+                        )
+                        .await
+                        {
+                            Ok(Some(protection)) => {
+                                return Err(Fail {
+                                    status: Some(409),
+                                    public_message: Some(protection.reason().to_owned()),
+                                    ..Fail::new(protection.reason())
+                                });
+                            }
+                            Err(err) => {
+                                return Err(Fail {
+                                    status: Some(err.status()),
+                                    public_message: Some(err.message().to_owned()),
+                                    ..Fail::new(err.message())
+                                });
+                            }
+                            Ok(None) => {}
+                        }
+                    }
+                }
+            }
+        }
         // `backup: false` only when asked (auto-tune's later writes); the writer's default otherwise.
         let backup = options.get("backup") != &JValue::Bool(false);
         commit_of(&self.maint, &self.current, &candidate, backup).await
@@ -810,6 +873,75 @@ impl Deps for FrontDeps {
             .map(|(k, v)| (k.clone(), v.as_str().map(str::to_owned)))
             .collect();
         let backup = write_options.get("backup") != &JValue::Bool(false);
+        // Defense-in-depth: refuse writing any section that is (or became) hand-tuned or a draft
+        // helper between enqueue and apply, resolving router paths and failing closed on error.
+        let token = hold.token();
+        let router_paths =
+            crate::autotune_guards::resolve_router_paths(&self.maint, token.as_deref()).await;
+        let targets: Vec<&str> = match model.strip_suffix("-long") {
+            Some(base_model) if !base_model.is_empty() => vec![model.as_str(), base_model],
+            _ => vec![model.as_str()],
+        };
+        for target in targets {
+            let rpath = router_paths.get(target).map(String::as_str);
+            match crate::autotune_guards::check_model(&self.maint, None, None, target, rpath).await
+            {
+                Ok(Some(protection)) => {
+                    return Err(Fail {
+                        status: Some(409),
+                        public_message: Some(protection.reason().to_owned()),
+                        ..Fail::new(protection.reason())
+                    });
+                }
+                Err(err) => {
+                    return Err(Fail {
+                        status: Some(err.status()),
+                        public_message: Some(err.message().to_owned()),
+                        ..Fail::new(err.message())
+                    });
+                }
+                Ok(None) => {}
+            }
+        }
+        // Save the original pre-tune snapshot atomically before the trial runner modifies
+        // models.ini (never overwriting an earlier pre-tune snapshot). Distinguishes a valid
+        // 0-byte `models.ini` (which MUST still save an `existed: false` snapshot) from a missing
+        // or unreadable `models.ini` (which fails closed).
+        if self.maint.data_dir.is_some() && !model.is_empty() {
+            let Some(ini) = self.maint.ini.clone() else {
+                return Err(Fail::public(
+                    "Could not save pre-tune settings snapshot; nothing was changed.",
+                ));
+            };
+            let snap = tokio::task::spawn_blocking(move || ini.snapshot())
+                .await
+                .map_err(|_| {
+                    Fail::public(
+                        "Could not read models.ini to save pre-tune settings snapshot; nothing was changed.",
+                    )
+                })?
+                .map_err(|_| {
+                    Fail::public(
+                        "Could not read models.ini to save pre-tune settings snapshot; nothing was changed.",
+                    )
+                })?;
+            let maint = Arc::clone(&self.maint);
+            let model_owned = model.clone();
+            let saved = tokio::task::spawn_blocking(move || {
+                crate::autotune_snapshots::save_if_absent(
+                    &maint,
+                    &model_owned,
+                    &snap.text,
+                    &snap.revision,
+                )
+            })
+            .await;
+            if !matches!(saved, Ok(Ok(_))) {
+                return Err(Fail::public(
+                    "Could not save pre-tune settings snapshot; nothing was changed.",
+                ));
+            }
+        }
         // applyUnlocked: `maintenance.assertCovered(PRESET_STEP_MS)` before the write and its reload.
         self.covered_for(PRESET_STEP)?;
         let reply = self
@@ -867,6 +999,20 @@ impl Deps for FrontDeps {
     }
 
     async fn sampling_for(&self, model: &str) -> Result<JValue, Fail> {
+        if let Some(dir) = self.cards_dir.clone() {
+            let model_name = model.to_owned();
+            if let Some((card, revision)) = tokio::task::spawn_blocking(move || {
+                crate::autoengine_tune::read_card_settings_from_dir(&dir, &model_name)
+            })
+            .await
+            .ok()
+            .flatten()
+            {
+                if let Some(plan) = card_sampling_plan(model, &card, &revision) {
+                    return Ok(plan);
+                }
+            }
+        }
         Ok(self.maint.sampling_for(model).await)
     }
 
@@ -900,24 +1046,14 @@ impl Deps for FrontDeps {
     }
 
     fn quirks(&self, model: &str) -> Quirks {
-        let mut q = Quirks::default();
-        if let Some(f) = super::evidence::family_of(model).and_then(|f| f.sampling.as_ref()) {
-            for (k, v) in f.quirks {
-                match (*k, v) {
-                    ("harmony", super::evidence::Quirk::Bool(b)) => q.harmony = *b,
-                    ("reasoningEffort", super::evidence::Quirk::Str(s)) => {
-                        q.reasoning_effort = Some((*s).to_owned())
-                    }
-                    ("qualityBudget", super::evidence::Quirk::Num(n))
-                        if n.is_finite() && *n >= 0.0 =>
-                    {
-                        q.quality_budget = Some(*n as u32);
-                    }
-                    _ => {}
-                }
-            }
-        }
-        q
+        let card = self
+            .cards_dir
+            .as_deref()
+            .and_then(|dir| {
+                blocking(|| crate::autoengine_tune::read_card_settings_from_dir(dir, model))
+            })
+            .map(|(c, _)| c);
+        quirks_with_card(model, card.as_ref())
     }
 
     fn read_memory(&self) -> Option<f64> {
@@ -1189,12 +1325,31 @@ impl Deps for FrontDeps {
     }
 
     fn scan(&self, request: JValue) -> Result<JValue, Fail> {
+        let is_scan = request.get("op").as_str() == Some("scan");
+        let router_paths = if is_scan {
+            crate::autotune_guards::router_paths_from_scan_rows(request.get("rows"))
+        } else {
+            std::collections::HashMap::new()
+        };
         let (code, reply) =
             autotune_plan::scan::run_json(&wtf16::stringify(&request).unwrap_or_default());
         if code != 0 {
             return Err(Fail::new("Auto-tune scan is unavailable."));
         }
-        wtf16::parse(&reply).map_err(|_| Fail::new("Auto-tune scan is unavailable."))
+        let mut parsed =
+            wtf16::parse(&reply).map_err(|_| Fail::new("Auto-tune scan is unavailable."))?;
+        if is_scan {
+            blocking(|| {
+                crate::autotune_guards::apply_scan_guards_blocking(
+                    &self.maint,
+                    &router_paths,
+                    &mut parsed,
+                    false,
+                )
+            })
+            .map_err(|err| Fail::public(err.message()))?;
+        }
+        Ok(parsed)
     }
 
     fn long_pairs(&self, rows: &JValue) -> JValue {
@@ -1244,6 +1399,81 @@ fn js_entries(v: &JValue) -> impl Iterator<Item = &(String, JValue)> {
     autotune_runner::js::entries(v).into_iter().flatten()
 }
 
+/// Converts parsed `model-card-settings` into `autotune-runner`'s sampling recommendation plan.
+/// Returns `None` when the card declares no sampling overrides so callers fall back to the
+/// evidence store and the `model-family` regex table.
+pub(crate) fn card_sampling_plan(
+    model: &str,
+    card: &model_card_settings::CardSettings,
+    revision: &str,
+) -> Option<JValue> {
+    let rec = crate::autoengine_tune::card_recommended_sampling(card)?;
+    let mut vals: Vec<(String, JValue)> = Vec::new();
+    if let Some(t) = rec.temperature {
+        vals.push(("temperature".into(), JValue::Num(t)));
+    }
+    vals.push(("top_p".into(), JValue::Num(rec.top_p)));
+    vals.push(("top_k".into(), JValue::Num(rec.top_k as f64)));
+    vals.push(("min_p".into(), JValue::Num(rec.min_p)));
+    if let Some(rp) = rec.repeat_penalty {
+        vals.push(("repeat_penalty".into(), JValue::Num(rp)));
+    }
+    let provenance = JValue::obj([
+        ("source", JValue::from("model-card-settings")),
+        ("revision", JValue::from(revision)),
+        ("mode", JValue::from(rec.mode.name().as_str())),
+    ]);
+    let mut plan = super::evidence::sampling_plan(model, &JValue::Obj(vals), &provenance);
+    if plan.get("tier").as_str() != Some("model-card") {
+        return None;
+    }
+    if let JValue::Obj(items) = &mut plan {
+        wtf16::set(items, "source", JValue::from("model-card-settings"));
+        wtf16::set(items, "sourceId", JValue::from("model-card-settings"));
+    }
+    Some(plan)
+}
+
+/// Derives `autotune-runner` [`Quirks`] from `model-card-settings` (ahead of the regex table for
+/// output/thinking budgets) while preserving `model-family` regex fallbacks (`gpt-oss`, etc.).
+pub(crate) fn quirks_with_card(
+    model: &str,
+    card: Option<&model_card_settings::CardSettings>,
+) -> Quirks {
+    let mut q = Quirks::default();
+    if let Some(f) = super::evidence::family_of(model).and_then(|f| f.sampling.as_ref()) {
+        for (k, v) in f.quirks {
+            match (*k, v) {
+                ("harmony", super::evidence::Quirk::Bool(b)) => q.harmony = *b,
+                ("reasoningEffort", super::evidence::Quirk::Str(s)) => {
+                    q.reasoning_effort = Some((*s).to_owned())
+                }
+                ("qualityBudget", super::evidence::Quirk::Num(n)) if n.is_finite() && *n >= 0.0 => {
+                    q.quality_budget = Some(*n as u32);
+                }
+                _ => {}
+            }
+        }
+    }
+    if let Some(c) = card {
+        let rec = c.recommended();
+        if let Some(max_out) = rec.max_output_tokens.filter(|&n| n > 0) {
+            let card_budget = max_out.clamp(64, 4096) as u32;
+            q.quality_budget = Some(card_budget.max(q.quality_budget.unwrap_or(0)));
+        } else if q.quality_budget.is_none() && c.can_think() {
+            q.quality_budget = Some(512);
+        }
+        if q.reasoning_effort.is_none()
+            && c.template_kwargs
+                .iter()
+                .any(|k| k.value == model_card_settings::TemplateKwarg::ReasoningEffort)
+        {
+            q.reasoning_effort = Some("low".to_owned());
+        }
+    }
+    q
+}
+
 /// `save()`: a temp file beside the state file, mode 0600, then a rename over it.
 fn write_atomic(file: &std::path::Path, text: &str) -> std::io::Result<()> {
     use std::io::Write as _;
@@ -1265,4 +1495,163 @@ fn write_atomic(file: &std::path::Path, text: &str) -> std::io::Result<()> {
         let _ = std::fs::remove_file(&tmp);
     }
     result
+}
+
+#[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic
+)]
+mod tests {
+    use super::*;
+
+    const REV: &str = "0123456789abcdef0123456789abcdef01234567";
+
+    fn parse_card(
+        readme: Option<&[u8]>,
+        gen_cfg: Option<&[u8]>,
+        cfg: Option<&[u8]>,
+        chat_tpl: Option<&[u8]>,
+    ) -> model_card_settings::CardSettings {
+        fn src(b: Option<&[u8]>) -> Option<model_card_settings::Source<'_>> {
+            b.map(|bytes| model_card_settings::Source {
+                bytes,
+                revision: REV,
+            })
+        }
+        model_card_settings::parse(&model_card_settings::Inputs {
+            readme: src(readme),
+            generation_config: src(gen_cfg),
+            config: src(cfg),
+            tokenizer_config: None,
+            chat_template: src(chat_tpl),
+            quant_readme: None,
+        })
+    }
+
+    #[test]
+    fn card_sampling_plan_supports_arbitrary_unknown_family_outside_regex_table() {
+        // Arbitrary GGUF names outside model-family's 10-row regex table.
+        for model in [
+            "Nemotron-Ultra-253B-Q4_K_M",
+            "Command-A-111B-Q4_K_M",
+            "GLM-4.7-9B-Q6_K",
+            "Qwen4-35B-A3B-Q8_0",
+        ] {
+            assert!(
+                super::super::evidence::family_of(model).is_none(),
+                "{model} must not match legacy regex table"
+            );
+            let card = parse_card(
+                None,
+                Some(br#"{"temperature": 0.75, "top_p": 0.92, "top_k": 32, "min_p": 0.03, "repetition_penalty": 1.08}"#),
+                Some(br#"{"max_position_embeddings": 131072}"#),
+                None,
+            );
+            let plan = card_sampling_plan(model, &card, REV)
+                .expect("model-card-settings should supply sampling for unknown model");
+            assert_eq!(plan.get("tier").as_str(), Some("model-card"));
+            assert_eq!(plan.get("source").as_str(), Some("model-card-settings"));
+            assert_eq!(plan.get("sourceId").as_str(), Some("model-card-settings"));
+            let vals = plan.get("values");
+            assert_eq!(vals.get("temperature").as_num(), Some(0.75));
+            assert_eq!(vals.get("top_p").as_num(), Some(0.92));
+            assert_eq!(vals.get("top_k").as_num(), Some(32.0));
+            assert_eq!(vals.get("min_p").as_num(), Some(0.03));
+            assert_eq!(vals.get("repeat_penalty").as_num(), Some(1.08));
+        }
+    }
+
+    #[test]
+    fn card_sampling_plan_takes_precedence_over_regex_table_and_falls_back_when_silent() {
+        let known = "Llama-3.3-70B-Q4_K_M";
+        assert_eq!(
+            super::super::evidence::family_of(known).map(|f| f.id),
+            Some("llama-3")
+        );
+
+        // Card with explicit sampling overrides beats the llama-3 regex row (0.6 / 0.9).
+        let with_overrides = parse_card(
+            None,
+            Some(br#"{"temperature": 0.85, "top_p": 0.97, "top_k": 40}"#),
+            None,
+            None,
+        );
+        let plan = card_sampling_plan(known, &with_overrides, REV).expect("card overrides win");
+        assert_eq!(plan.get("tier").as_str(), Some("model-card"));
+        assert_eq!(plan.get("values").get("temperature").as_num(), Some(0.85));
+        assert_eq!(plan.get("values").get("top_p").as_num(), Some(0.97));
+        assert_eq!(plan.get("values").get("top_k").as_num(), Some(40.0));
+
+        // Card with only config.json (no sampling overrides) returns None so the regex fallback runs.
+        let silent = parse_card(
+            None,
+            None,
+            Some(br#"{"max_position_embeddings": 131072}"#),
+            None,
+        );
+        assert!(card_sampling_plan(known, &silent, REV).is_none());
+        let fallback = super::super::evidence::sampling_plan(known, &JValue::Null, &JValue::Null);
+        assert_eq!(fallback.get("tier").as_str(), Some("family"));
+        assert_eq!(fallback.get("familyId").as_str(), Some("llama-3"));
+        assert_eq!(
+            fallback.get("values").get("temperature").as_num(),
+            Some(0.6)
+        );
+        assert_eq!(fallback.get("values").get("top_p").as_num(), Some(0.9));
+    }
+
+    #[test]
+    fn quirks_with_card_applies_output_budget_and_thinking_while_preserving_regex_fallback() {
+        // Unknown thinking model with README output length + reasoning_effort template kwarg.
+        let card = parse_card(
+            Some(b"Recommended sampling: temperature=0.7, top_p=0.95. We recommend an output length of 2,048 tokens."),
+            None,
+            None,
+            Some(b"{% if reasoning_effort %}<think>{% endif %}"),
+        );
+        let q = quirks_with_card("Nemotron-Custom-70B", Some(&card));
+        assert!(!q.harmony);
+        assert_eq!(q.quality_budget, Some(2048));
+        assert_eq!(q.reasoning_effort.as_deref(), Some("low"));
+
+        // Unknown thinking model without explicit max_output_tokens still gets 512 (not 64).
+        let think_only = parse_card(
+            None,
+            None,
+            None,
+            Some(b"{% if enable_thinking %}<think>{% endif %}"),
+        );
+        let q_think = quirks_with_card("Command-A-Reasoning", Some(&think_only));
+        assert_eq!(q_think.quality_budget, Some(512));
+
+        // No card on disk preserves gpt-oss regex fallback exactly.
+        let q_gpt = quirks_with_card("openai/gpt-oss-20b", None);
+        assert!(q_gpt.harmony);
+        assert_eq!(q_gpt.reasoning_effort.as_deref(), Some("low"));
+        assert_eq!(q_gpt.quality_budget, Some(512));
+
+        // A card with a smaller max_output_tokens never shrinks gpt-oss's 512 family minimum.
+        let small_out = parse_card(
+            Some(b"We recommend an output length of 128 tokens."),
+            None,
+            None,
+            None,
+        );
+        let q_gpt_small = quirks_with_card("openai/gpt-oss-20b", Some(&small_out));
+        assert!(q_gpt_small.harmony);
+        assert_eq!(q_gpt_small.quality_budget, Some(512));
+
+        // A card with a larger max_output_tokens may raise the floor above 512.
+        let large_out = parse_card(
+            Some(b"We recommend an output length of 2,048 tokens."),
+            None,
+            None,
+            None,
+        );
+        let q_gpt_large = quirks_with_card("openai/gpt-oss-20b", Some(&large_out));
+        assert_eq!(q_gpt_large.quality_budget, Some(2048));
+    }
 }

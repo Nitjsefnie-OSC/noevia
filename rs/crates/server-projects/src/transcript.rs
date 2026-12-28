@@ -191,6 +191,61 @@ pub fn tombstoned(dir: &Path, safe: &str) -> Result<bool, StoreError> {
     })
 }
 
+/// What became of a write that must not bring a deleted chat back ([`unless_deleted`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Guarded<R> {
+    Written(R),
+    /// The chat is deleted: nothing was written.
+    Deleted,
+    /// The lock stayed taken (or the account's folder or list cannot be read), so nobody knows: nothing was written.
+    Unknown,
+}
+
+/// Runs `write` for a file of the chat `safe`, unless the chat is deleted (noevia#2977). The check and the write share
+/// the lock every delete holds, so a delete comes before both (nothing is written) or after both (it removes the file).
+/// Without the lock nothing is ever written; it is waited for at most `wait_ms`. `write` must not take it itself.
+pub fn unless_deleted<R>(
+    dir: &Path,
+    safe: &str,
+    wait_ms: i64,
+    write: impl FnOnce() -> R,
+) -> Guarded<R> {
+    let Ok(_held) = lock::acquire_within(&dir.join(LOCK_NAME), wait_ms) else {
+        return Guarded::Unknown;
+    };
+    match tombstoned(dir, safe) {
+        Ok(false) => Guarded::Written(write()),
+        Ok(true) => Guarded::Deleted,
+        Err(_) => Guarded::Unknown,
+    }
+}
+
+/// Whether the chat `safe` is deleted for good: read under the lock, since a delete whose list could not be saved takes
+/// its tombstone back before it lets go. False while the lock is taken for longer than `wait_ms`.
+pub fn deleted(dir: &Path, safe: &str, wait_ms: i64) -> bool {
+    unless_deleted(dir, safe, wait_ms, || ()) == Guarded::Deleted
+}
+
+/// Whether `chat` is deleted for good for `user`, checked under `chat-transcripts.lock` (waiting
+/// at most `wait_ms`, noevia#2977). Returns `Err(TranscriptError::Store(StoreError::Busy))` if the
+/// lock stays taken past `wait_ms`, never `Ok(true)`.
+pub fn check_deleted(
+    data_dir: &Path,
+    user: &str,
+    chat: &str,
+    wait_ms: i64,
+) -> Result<bool, TranscriptError> {
+    let (dir, safe) = locate(data_dir, user, chat)?;
+    let _held =
+        lock::acquire_within(&dir.join(LOCK_NAME), wait_ms).map_err(
+            |e| match StoreError::from(e) {
+                StoreError::Io(io) if io.kind() == std::io::ErrorKind::NotFound => StoreError::Gone,
+                other => other,
+            },
+        )?;
+    Ok(tombstoned(&dir, &safe)?)
+}
+
 /// The parsed file (`None`: missing, unreadable or not JSON, Node's catch).
 fn read_file(file: &Path) -> Result<(Option<JValue>, bool), StoreError> {
     let exists = file.exists();
@@ -1135,6 +1190,38 @@ mod tests {
 
     fn saved_text(dir: &Path, id: &str) -> String {
         std::fs::read_to_string(history_file(dir, id)).unwrap()
+    }
+
+    /// noevia#2977: no write without the lock, however long it is taken, and none for a deleted chat; the same chat id
+    /// in another account is another chat.
+    #[test]
+    fn a_guarded_write_needs_the_lock_and_a_chat_that_is_there() {
+        let (root, dir) = setup();
+        let other = store::user_dir(root.path(), OTHER).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        let file = dir.join("qa-guarded");
+        let put = |wait| unless_deleted(&dir, "qa-c1", wait, || std::fs::write(&file, "x").is_ok());
+
+        let held = lock_user(&dir).unwrap();
+        let began = std::time::Instant::now();
+        assert_eq!(put(700), Guarded::Unknown);
+        assert!(began.elapsed() >= std::time::Duration::from_millis(600));
+        assert!(!file.exists(), "written without the lock");
+        // A delete at work, or one that takes its tombstone back: nothing is certain while it holds the lock.
+        std::fs::write(dir.join(TOMBSTONES_FILE), r#"["qa-c1"]"#).unwrap();
+        assert!(!deleted(&dir, "qa-c1", 50));
+        drop(held);
+
+        assert!(deleted(&dir, "qa-c1", 50));
+        assert_eq!(put(50), Guarded::Deleted);
+        assert!(!file.exists(), "written for a deleted chat");
+        assert_eq!(
+            unless_deleted(&other, "qa-c1", 50, || 7),
+            Guarded::Written(7)
+        );
+        std::fs::remove_file(dir.join(TOMBSTONES_FILE)).unwrap();
+        assert_eq!(put(50), Guarded::Written(true));
+        assert!(file.exists());
     }
 
     #[test]
@@ -2497,5 +2584,77 @@ mod tests {
             read_whole(root.path(), USER, "c1").unwrap(),
             JValue::Arr(many(0, HISTORY_CAP + 25))
         );
+    }
+
+    #[test]
+    fn check_deleted_waits_for_lock_ignores_rolled_back_tombstone_and_isolates_accounts() {
+        let (root, dir) = setup();
+        let other = "99999999-2222-4333-8444-555555555555";
+        let other_dir = root.path().join("users").join(other);
+        std::fs::create_dir_all(&other_dir).unwrap();
+
+        assert!(!check_deleted(root.path(), USER, "qa-c1", 200).unwrap());
+        std::fs::write(other_dir.join(TOMBSTONES_FILE), r#"["qa-c1"]"#).unwrap();
+        assert!(check_deleted(root.path(), other, "qa-c1", 200).unwrap());
+        assert!(
+            !check_deleted(root.path(), USER, "qa-c1", 200).unwrap(),
+            "another account's tombstone must not affect this account"
+        );
+
+        assert!(matches!(
+            check_deleted(root.path(), "../escape", "qa-c1", 200),
+            Err(TranscriptError::Store(StoreError::InvalidUser))
+        ));
+        assert!(matches!(
+            check_deleted(root.path(), USER, "", 200),
+            Err(TranscriptError::InvalidChat)
+        ));
+        let gone = "aaaaaaaa-2222-4333-8444-555555555555";
+        assert!(matches!(
+            check_deleted(root.path(), gone, "qa-c1", 200),
+            Err(TranscriptError::Store(StoreError::Gone))
+        ));
+        assert!(!root.path().join("users").join(gone).exists());
+
+        // While the lock is held past wait_ms, check_deleted reports Busy (never true).
+        {
+            let _held = lock::acquire(&dir.join(LOCK_NAME)).unwrap();
+            std::fs::write(dir.join(TOMBSTONES_FILE), r#"["qa-c1"]"#).unwrap();
+            assert!(matches!(
+                check_deleted(root.path(), USER, "qa-c1", 30),
+                Err(TranscriptError::Store(StoreError::Busy))
+            ));
+            std::fs::write(dir.join(TOMBSTONES_FILE), "[]").unwrap();
+        }
+
+        // While the lock is held with a transient tombstone that is rolled back before release,
+        // check_deleted blocks until unlock and observes false.
+        let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let lock_dir = dir.clone();
+        let holder = std::thread::spawn(move || {
+            let _held = lock::acquire(&lock_dir.join(LOCK_NAME)).unwrap();
+            std::fs::write(lock_dir.join(TOMBSTONES_FILE), r#"["qa-rollback"]"#).unwrap();
+            locked_tx.send(()).unwrap();
+            release_rx.recv().unwrap();
+            std::fs::write(lock_dir.join(TOMBSTONES_FILE), "[]").unwrap();
+        });
+        locked_rx.recv().unwrap();
+        let root_path = root.path().to_path_buf();
+        let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let done_reader = done.clone();
+        let reader = std::thread::spawn(move || {
+            let res = check_deleted(&root_path, USER, "qa-rollback", 1000);
+            done_reader.store(true, Ordering::SeqCst);
+            res
+        });
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert!(
+            !done.load(Ordering::SeqCst),
+            "check_deleted must wait for chat-transcripts.lock instead of reading unlocked"
+        );
+        release_tx.send(()).unwrap();
+        holder.join().unwrap();
+        assert!(!reader.join().unwrap().unwrap());
     }
 }

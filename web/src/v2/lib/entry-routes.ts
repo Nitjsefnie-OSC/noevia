@@ -54,7 +54,7 @@ export const SETTINGS: Record<string, { page: string } | { hash: string }> = {
 /** The v2 category a `#/settings/<page>` hash names (a page slug such as `your-data`), or null for no page. */
 export const SETTINGS_PAGES: Record<string, string> = {
   appearance: 'Appearance', layout: 'Layout', mods: 'Mods', keybindings: 'Keybindings', account: 'Account', devices: 'Devices', assistant: 'Assistant', memory: 'Memory', integrations: 'Integrations',
-  privacy: 'Privacy', constitution: 'Constitution', 'your-data': 'Your data', engine: 'Engine', members: 'Members', 'service-tokens': 'Service tokens', backups: 'Backups', 'web-address': 'Web address',
+  privacy: 'Privacy', constitution: 'Constitution', 'your-data': 'Your data', engine: 'Engine', members: 'Members', 'service-tokens': 'Service tokens', backups: 'Backups', 'web-address': 'Web address', mail: 'Mail',
 };
 
 function segments(pathname: string): string[] | null {

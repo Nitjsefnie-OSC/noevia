@@ -856,6 +856,14 @@ path = "/api/models/downloads"
 owner = "rust"
 methods = ["GET"]
 
+# Helper models outside llama-server (voice, music, draws, auto-router), admin only, read from
+# models.helpers.json beside models.ini with real reachability checks (bins/noevia-server
+# model_helpers_routes.rs). New path: Node has no route for it.
+[[route]]
+path = "/api/models/helpers"
+owner = "rust"
+methods = ["GET"]
+
 # PB64: the live model library as a type -> specialty -> model tree, admin only (bins/noevia-server
 # model_library.rs). New path: Node has no route for it.
 [[route]]
@@ -956,6 +964,19 @@ methods = ["GET"]
 path = "/api/models/autotune/queue/{id}/start"
 owner = "rust"
 methods = ["POST"]
+
+# Pre-tune snapshot listing and restore ("Put back my settings"), the front's
+# (bins/noevia-server autotune_restore_routes.rs): administrators only. The front handles
+# unsupported methods as residuals. HEAD on snapshots follows GET.
+[[route]]
+path = "/api/models/autotune/restore"
+owner = "rust"
+methods = ["POST"]
+
+[[route]]
+path = "/api/models/autotune/snapshots"
+owner = "rust"
+methods = ["GET"]
 
 # The scripted placement plan, the front's (bins/noevia-server model_routes.rs): administrators only,
 # answered by the model management service. The front handles unsupported methods as residuals.

@@ -990,7 +990,7 @@ afterNativeReady(() => { for (const f of features.describe()) {
 // #778: one decision layer for the sensitivity check, rebuilt only when the backend changes.
 let sensitivityBackend = null, sensitivityDecisions = null;
 // ── Chat: the loop lives in chat.cjs; everything it needs is handed over here ──
-const { handleChat } = require('./chat.cjs').createChatHandler({
+const { handleChat, resumeDiaryNotes } = require('./chat.cjs').createChatHandler({
   dataDir: DATA_DIR,
   stepSupervision: chatStepSupervision,
   recordOutcome: (entry) => recordDecision('outcome', entry),
@@ -1222,6 +1222,9 @@ function publicHeaders(res) {
   res.setHeader('Strict-Transport-Security', 'max-age=15552000');
   // #1480: the browser features this app never calls are switched off for every page and API reply.
   res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=(), usb=(), serial=(), bluetooth=(), hid=(), midi=(), magnetometer=(), gyroscope=(), accelerometer=()');
+  if (String(res.req?.url || '').startsWith('/api/')) {
+    res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+  }
 }
 
 const autoRolesWriteBridge = require('./rust-auto-roles-write.cjs').createBridge({
@@ -1229,9 +1232,36 @@ const autoRolesWriteBridge = require('./rust-auto-roles-write.cjs').createBridge
   asUser: diaryAsUser, user: id => authService.db.prepare('SELECT role FROM users WHERE id=?').get(id),
 });
 const modelStateBridge = require('./rust-model-state-bridge.cjs').createBridge({ secret: FRONT_SECRET, json, readJson, service: modelService });
+function clearLegacyCookiesIfDisabled(req, res) {
+  if (process.env.NOEVIA_OLD_COOKIE_NAMES !== '0') return;
+  const raw = String(req.headers?.cookie || '');
+  const hasLegacy = raw.split(';').some((part) => {
+    const name = part.split('=')[0].trim();
+    return name === 'cowork_session' || name === 'cowork_csrf';
+  });
+  if (!hasLegacy) return;
+  const configured = String(authService.origin || '');
+  let secure = configured.toLowerCase().startsWith('https://');
+  if (!secure && process.env.TRUST_PROXY === 'true') {
+    const proto = String(req.headers?.['x-forwarded-proto'] || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .pop() || '';
+    secure = proto.toLowerCase() === 'https';
+  }
+  const s = secure ? '; Secure' : '';
+  const prev = res.getHeader('Set-Cookie');
+  const list = Array.isArray(prev) ? prev.slice() : prev ? [String(prev)] : [];
+  list.push(`cowork_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${s}`);
+  list.push(`cowork_csrf=; Path=/; SameSite=Lax; Max-Age=0${s}`);
+  res.setHeader('Set-Cookie', list);
+}
+
 async function handleRequestInner(req, res) {
   // The ownership refusals below answer before handleRequestScoped; they carry the same headers.
   publicHeaders(res);
+  clearLegacyCookiesIfDisabled(req, res);
   if (require('./rust-auto-roles-write.cjs').refuseOwned(req, res, { parseRequestUrl, json })) return;
   if (await autoRolesWriteBridge(req, res)) return;
   if (await modelStateBridge(req, res)) return;
@@ -1400,6 +1430,7 @@ async function handleRequestScoped(req, res) {
   if (!url) return badRequestUrl(res);
   const p = url.pathname;
   publicHeaders(res);
+  if (p.startsWith('/api/')) res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
 
   try {
     // Sign-in and the account are the Rust front's (#1071): a request that reaches Node bypassed it.
@@ -1511,13 +1542,18 @@ projectCatalogue.publish();
 let processReady = false;
 
 if (require.main === module) {
+  const { createSteps, listening } = require('./startup-fault.cjs');
+  const steps = createSteps('readiness');
   (async () => {
-  // Authenticated native readiness precedes listeners and scheduled runtime work.
-  await readyFeatures();
+  // Authenticated native readiness precedes listeners and scheduled runtime work (readyFeatures, each half by its name).
+  await Promise.all([featureRuntime.ready().catch(steps.failing('feature runtime')), autoRolesReady().catch(steps.failing('auto-roles pairing'))]);
+  steps.now('runtime work');
   // Egress is not part of that: without it only network grants are refused. It connects, and reconnects, by itself.
   if (codeEgress) codeEgress.start();
   for (const start of readyRuntime) start();
+  steps.now('data folder');
   fs.mkdirSync(DATA_DIR, { recursive: true });
+  steps.now('listener setup');
   authTokens.warnings.forEach((w) => console.warn(w));
   if (!DIARY_TENANT_KEY) console.warn('WARNING: DIARY_TENANT_KEY is unset; Diary calls carry no tenant assertion and remote storage secrets ride on every call.');
   // A throw outside handleRequestScoped's own try (authentication, the workspace load) answers 500
@@ -1539,6 +1575,7 @@ if (require.main === module) {
   // Dedicated sharing is owned by the paired native listener (rust-dav-listener.cjs).
   // ── noevia's own MCP server ──────────────────────────────────────────
   //
+  steps.now('own MCP server');
   // Second listener, loopback only, started only when a port is configured
   // AND MCP_SERVERS actually names it. Configuring one without the other is a
   // half-built setup, so say which half is missing rather than binding a port
@@ -1612,9 +1649,11 @@ if (require.main === module) {
       internalServer.requestTimeout = 120000;
       internalServer.headersTimeout = 15000;
       shutdownHooks.add(closeServer(internalServer));
+      await listening(internalServer);
     }
   }
 
+  steps.now('listen');
   // Diary backup is owned by the paired front build (rust-diary.cjs marker).
   server.requestTimeout = 20 * 60 * 1000;
   // A stray rejected promise in one request or task must not take the whole web process (and
@@ -1635,8 +1674,18 @@ if (require.main === module) {
     // #2516: so is an auto-tune run when the front owns the runner (no Node auto-tuner is built then).
     // A GGUF that appears in the models folder becomes usable without anyone opening a page.
     folderSync?.start();
+    console.log(`[diary] talk is on for ${require('./diary-talk.cjs').talkCount(process.env.NOEVIA_DIARY_TALK)}`);
+    // The Diary as a conversation: the notes a restart left missing, a minute after the start, one account after the other.
+    setTimeout(async () => {
+      for (const { id } of authService.listUsers()) {
+        try { if (authService.diaryEnabled(id)) await diaryAsUser(id, resumeDiaryNotes); }
+        catch (error) { console.warn(`[diary] missing summaries were not looked for (${error?.code || error?.name || 'error'})`); }
+      }
+    }, 60_000).unref();
   });
-  })().catch(() => { console.error('[startup] readiness or initialisation failed'); process.exitCode = 1; });
+  await listening(server);
+  // By now timers and connections are at work, which would keep a server without a port alive.
+  })().catch((err) => { console.error(`[startup] readiness or initialisation failed: ${steps.fault(err)}`); process.exit(1); });
 }
 
 module.exports = { readyFeatures, handleRequest, chatListHolder, sanitizeChats, MCP_SERVERS, toolboxOffered, prefill, TOOL_PREFILL_TARGET_MS, isWriteTool, chatWideApproved, resolveTools, allToolboxes, mcpCredentialOriginAllowed, toolTokenBudgetFor, MCP_TOOLBOX_MANIFEST, estimateToolTokens, toolCapFor, sanitizeToolboxes, executeToolCall, TOOLBOXES, classifierVerdict, heuristicWantsSmart, heuristicWantsCode, CLASSIFIER_MAX_TOKENS, recordUsage, recordToolUse, readUsage, usageDayKey, USAGE_RETENTION_DAYS };

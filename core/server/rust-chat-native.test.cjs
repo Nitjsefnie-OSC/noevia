@@ -308,7 +308,7 @@ test('a turn it cannot run goes on in Node, exactly as without the request', asy
   const guarded = { before: () => { egress.__setStreamGuardEnabledForTests(true); egress.setToolArgumentSchema('drive_read_file', { type: 'object' }); } };
   t.after(() => { egress.setToolArgumentSchema('drive_read_file', null); egress.__setStreamGuardEnabledForTests(false); });
   for (const [why, options] of [['step-supervision', { supervising: true }], ['provider-key', { headersFor: () => ({ Authorization: 'Bearer qa-key' }) }],
-    ['deleted', { before: (dir) => require('./chat-lists.cjs').addTombstone(dir, 'qa-chat-1') }], ['stream-guard', guarded]]) {
+    ['stream-guard', guarded]]) {
     const logged = [];
     const log = console.log;
     console.log = (line) => logged.push(String(line));
@@ -597,6 +597,7 @@ test('a turn of a chat deleted while it was prepared hands off only to a front n
   } finally { console.log = log; }
   assert.notEqual(kept.events.at(-1).type, 'prepared');
   assert.ok(logged.includes('[chat] native executor not used for this turn: deleted'));
+  assert.equal(kept.requests.length, 0, 'the model is asked nothing for a deleted chat (noevia#2977)');
   assert.equal(handed.events.at(-1).type, 'prepared');
   assert.equal(handed.events.at(-1).chat.id, 'qa-chat-1');
   assert.equal(handed.requests.length, 0);

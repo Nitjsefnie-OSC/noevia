@@ -178,7 +178,15 @@ async fn run_with<C: codex_turn::Conversation>(
         .process_group(0);
     let turn = talk(&dirs.work);
     let mut out: Vec<u8> = Vec::new();
-    codex_turn::run(&mut out, command, turn, &tokio::sync::Notify::new()).await;
+    let running = cli_runner::spawn::Running::default();
+    codex_turn::run(
+        &mut out,
+        command,
+        &running,
+        turn,
+        &tokio::sync::Notify::new(),
+    )
+    .await;
     let events = String::from_utf8(out)
         .unwrap()
         .lines()

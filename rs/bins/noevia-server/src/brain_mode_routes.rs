@@ -161,7 +161,13 @@ fn view(models: Option<&[Model]>, admin: bool) -> Value {
 pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response<Body> {
     let (parts, _body) = req.into_parts();
     let creds = identity::creds_of(&parts);
-    if app.identity.authenticator().is_some() && !server_auth::request::could_authenticate(&creds) {
+    let allow_old = app
+        .identity
+        .authenticator()
+        .is_none_or(|a| a.config().old_cookie_names);
+    if app.identity.authenticator().is_some()
+        && !server_auth::request::could_authenticate_with(&creds, allow_old)
+    {
         return identity::Rejection::Refused(server_auth::Refusal::Unauthorized).into_response();
     }
     let layer = Arc::clone(&app.identity);

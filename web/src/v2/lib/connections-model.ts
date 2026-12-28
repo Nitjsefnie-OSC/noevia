@@ -3,7 +3,7 @@
 // the same things; the sentences here are for a person who has never seen a server. The server's own words are never shown, only
 // sentences from this file chosen by the server's stable error codes (plainError lets a clean sentence through, nothing else).
 import type { StorageConnection, StorageSaveResult } from '../../shared/api';
-import type { ConnTool, ToolMode } from '../data/connections-api';
+import type { ConnTool, NextcloudInfo, ToolMode } from '../data/connections-api';
 import { plainError } from './errors';
 import '../i18n/account';
 import { t, tPlural } from '../i18n';
@@ -57,13 +57,32 @@ export function savedNote(saved: StorageSaveResult, ok: string, folder = false):
   return ok;
 }
 
-/** A failed save or test in the connection form ('save', 'test'), or a folder that could not be listed or saved with the saved sign-in
- *  ('browse', 'folder'): what went wrong and what to do. The save route sends codes. The folder list and the test send only a fixed text with
- *  the storage server's answer in it ("storage returned 404", "WebDAV returned 401", "S3 returned 403 …", pinned by the server's own tests),
- *  so the number is read from there; the text itself is never shown. */
-export function storageProblem(e: unknown, action: 'save' | 'test' | 'browse' | 'folder' | 'find'): string {
-  const { code, message = '' } = (e ?? {}) as { code?: string; message?: string };
-  const picking = action === 'browse' || action === 'folder';
+export const FOLDER_NAME_MAX = 200;
+export const FOLDER_PATH_MAX = 500;
+/** Bidi format/override/isolate/mark controls plus C0/DEL/C1 control characters. */
+export const UNSAFE_FOLDER_CHARS = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/;
+/** Offline/network error messages across Node, Chromium, Safari, and Firefox. */
+export const OFFLINE_ERROR_RE = /could not be reached|^fetch failed$|failed to fetch|load failed|networkerror|network request failed/i;
+
+/** Plain validation for a single new folder name (and combined path length <= 500 units) before sending anything. */
+export function validateFolderName(raw: string, parentPath = ''): string | null {
+  const name = raw.trim();
+  if (!name) return t('account.storage.newFolderEmpty');
+  if (name.length > FOLDER_NAME_MAX) return t('account.storage.newFolderTooLong');
+  if (name === '.' || name === '..' || /[/\\]/.test(name) || UNSAFE_FOLDER_CHARS.test(name)) return t('account.storage.newFolderBadName');
+  const cleanParent = parentPath.trim().replace(/^\/+|\/+$/g, '');
+  const fullPath = cleanParent ? `${cleanParent}/${name}` : name;
+  if (fullPath.length > FOLDER_PATH_MAX) return t('account.storage.newFolderPathTooLong');
+  return null;
+}
+
+/** A failed save or test in the connection form ('save', 'test'), a folder that could not be listed or saved with the saved sign-in
+ *  ('browse', 'folder'), finding a space ('find'), or creating a folder ('createFolder'): what went wrong and what to do. The save route
+ *  sends codes. The folder list, folder create, and test send fixed texts with the storage server's answer in them, so the number is read
+ *  from there; the server's raw text is never shown. */
+export function storageProblem(e: unknown, action: 'save' | 'test' | 'browse' | 'folder' | 'find' | 'createFolder'): string {
+  const { code, message = '', status: httpStatus } = (e ?? {}) as { code?: string; message?: string; status?: number };
+  const picking = action === 'browse' || action === 'folder' || action === 'createFolder';
   const rejected = () => t(picking ? 'account.conn.stSavedRejected' : 'account.conn.storageRejected');
   if (code === 'storageLoginRejected') return rejected();
   if (code === 'diary_tainted_external_refused') return t('account.conn.stDiaryLock');
@@ -71,6 +90,22 @@ export function storageProblem(e: unknown, action: 'save' | 'test' | 'browse' | 
   if (code === 'storageFolderRefused') return t('account.conn.stFolderRefused');
   if (code === 'storageSpaceNotOffered') return t('account.storage.findNone');
   if (code === 'storageSecretRequired') return t('account.conn.stNeedSecret');
+  if (action === 'createFolder') {
+    if (/S3|object store|does not support folders/i.test(message)) return t('account.storage.newFolderS3');
+    if (/no browsable storage/i.test(message)) return t('account.storage.newFolderNoStorage');
+    if (/not approved for member connections/.test(message)) return t('account.conn.stNotAllowed');
+    const mkcol = /could not create ".*" \((\d{3})\)/.exec(message);
+    const codeNum = mkcol ? Number(mkcol[1]) : 0;
+    if (codeNum === 401 || httpStatus === 401) return rejected();
+    if (codeNum === 403 || httpStatus === 403) return t('account.storage.newFolderNoPermission');
+    if (codeNum === 409) return t('account.storage.newFolderNoParent');
+    if (codeNum === 429 || httpStatus === 429) return t('account.conn.stThrottled');
+    if (httpStatus === 503) return t('account.storage.newFolderBusy');
+    if (httpStatus === 504 || /did not answer in time|aborted due to timeout/.test(message)) return t('account.conn.stTimeout');
+    if (OFFLINE_ERROR_RE.test(message)) return t('account.conn.stUnreachable');
+    if (httpStatus === 400 || /invalid folder path|storage path could not be checked/i.test(message)) return t('account.storage.newFolderBadName');
+    return t('account.storage.newFolderFailed');
+  }
   const answered = /^(storage|the storage server|WebDAV|S3) returned (\d{3})\b/.exec(message);
   if (answered) {
     const [s3, status] = [answered[1] === 'S3', Number(answered[2])];
@@ -81,7 +116,7 @@ export function storageProblem(e: unknown, action: 'save' | 'test' | 'browse' | 
     if (status >= 500) return t('account.conn.stServerTrouble');
   }
   if (/did not answer in time|aborted due to timeout/.test(message)) return t('account.conn.stTimeout');
-  if (/could not be reached|^fetch failed$/.test(message)) return t('account.conn.stUnreachable');
+  if (OFFLINE_ERROR_RE.test(message)) return t('account.conn.stUnreachable');
   if (/not approved for member connections/.test(message)) return t('account.conn.stNotAllowed');
   // Finding an address can be answered with the server's own sentences (a list too long, a connection changed elsewhere): never shown.
   if (action === 'find') return t('account.storage.findFailed');
@@ -171,6 +206,24 @@ export const driveBadge = (state: string): string => {
     default: return state;
   }
 };
+
+export const nextcloudBadge = (nc: Pick<NextcloudInfo, 'state' | 'account' | 'baseUrl'>): string => {
+  switch (nc.state) {
+    case 'connected': return nc.account ? t('account.conn.connectedAs', { who: nc.account }) : t('account.conn.badgeConnected');
+    case 'disconnected': return t('account.conn.badgeDisconnected');
+    case 'error': return nc.baseUrl ? t('account.conn.ncBadgeNotAllowed') : t('account.conn.ncBadgePreparing');
+    case 'not-configured': return t('account.conn.badgeNotConfigured');
+  }
+};
+
+/** Plain failure wording for saving Nextcloud tool permissions (never raw server words). */
+export function nextcloudPolicyFailure(e: unknown): string {
+  const status = (e as { status?: number } | null)?.status;
+  if (status === 503) return t('account.conn.ncBusy');
+  if (status === 401 || status === 403) return t('account.conn.ncPolicyNotAllowed');
+  if (status === 400) return t('account.conn.ncPolicyRefused');
+  return connectorFailure('policy');
+}
 
 /** Short, plain failure sentences for the connectors page; the server's own wording is not shown. */
 export const connectorFailure = (kind: 'load' | 'connect' | 'disconnect' | 'policy' | 'backup' | 'claim'): string => t(`account.conn.failure.${kind}` as const);

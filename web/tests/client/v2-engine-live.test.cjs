@@ -102,8 +102,8 @@ test('switch off (and unknown): nothing about Live is visible, its address falls
 test('switch on: Live view button is available on the unified page, and a member sees it too', async () => {
   for (const role of ['admin', 'member']) {
     const st = world({ role });
-    await withDom(server, { role, hash: '#/engine', handler: st.handler }, async (d) => {
-      await page(d, '#/engine');
+    await withDom(server, { role, hash: '#/engine/all', handler: st.handler }, async (d) => {
+      await page(d, '#/engine/all');
       const btn = d.q('[data-engine-open-live]');
       assert.ok(btn, `${role}: the Live view button`);
       await d.click(btn);

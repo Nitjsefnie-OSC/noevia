@@ -414,7 +414,15 @@ async function approve(d, quant) {
   await d.click(quantRow(d, quant).querySelector('[data-quant-download]'));
   await d.waitFor(() => d.q('[data-approve-where]') && /\/models/.test(d.q('[data-approve-where]').textContent), { what: 'the approve dialog' });
 }
-const confirmDownload = async (d) => { await d.click(d.q('[data-approve-confirm]')); await d.settle(150); };
+const confirmDownload = async (d) => {
+  const extra = d.q('[data-approve-untrusted-confirm]');
+  if (extra) {
+    assert.equal(d.q('[data-approve-confirm]').disabled, true, 'unverified pasted link requires second yes');
+    await d.click(extra);
+  }
+  await d.click(d.q('[data-approve-confirm]'));
+  await d.settle(150);
+};
 const queued = (d) => d.requests.filter((r) => r.url === '/api/model-manager/downloads' && r.method === 'POST');
 
 test('Get a model: a Hugging Face link shows the files with size, quant and fit before anything downloads; the pasted quant is preselected', async () => {
@@ -425,8 +433,8 @@ test('Get a model: a Hugging Face link shows the files with size, quant and fit 
     await paste(d, 'https://huggingface.co/owner/model-8B-GGUF');
     assert.equal(d.requests.filter((r) => r.url.startsWith('/api/model-manager/search/repo?repo=owner%2Fmodel-8B-GGUF')).length, 1);
     assert.equal(d.qa('[data-quant-row]').length, 3, 'the vision projector is not offered on its own');
-    assert.match(quantRow(d, 'Q4_K_M').textContent, /Q4_K_M[\s\S]*5\.0 GB[\s\S]*Fits[\s\S]*As the model service checked it/);
-    assert.match(quantRow(d, 'BF16').textContent, /BF16[\s\S]*16\.4 GB[\s\S]*2 parts[\s\S]*Too big/);
+    assert.match(quantRow(d, 'Q4_K_M').textContent, /Q4_K_M[\s\S]*5\.0 GB[\s\S]*Not checked yet[\s\S]*No memory reading for the engine machine/);
+    assert.match(quantRow(d, 'BF16').textContent, /BF16[\s\S]*16\.4 GB[\s\S]*2 parts[\s\S]*Not checked yet/);
     assert.ok(radio(d, 'Q4_K_M').checked, 'the file that fits is suggested');
     assert.equal(queued(d).length, 0, 'nothing downloaded yet');
     // The id form with a tag preselects that quant.
@@ -742,7 +750,7 @@ test('Get a model: the "not in this repository" warning follows what was pasted,
     await d.click(radio(d, 'Q8_0'));
     assert.match(d.text(), /Q2_K is not in this repository/, 'still missing after a pick');
     const chip = quantRow(d, 'BF16').querySelector('[data-fit-chip]');
-    assert.equal(chip.textContent, 'Too big');
+    assert.equal(chip.textContent, 'Not checked yet');
     assert.doesNotMatch(chip.className, /(^|\s)hidden(\s|$)/, 'not hidden below the sm breakpoint');
   });
 });
@@ -789,6 +797,7 @@ test('Downloads: queueing a new download re-reads the list without remounting it
     const list = d.qa('h2').find((h) => h.textContent === 'Downloads').parentElement;
     assert.match(list.textContent, /Watched-Q4_K_M\.gguf[\s\S]*40%/);
     st.jobs[0] = { ...st.jobs[0], status: 'done', pct: 100 };
+    st.unregistered.push('Watched-Q4_K_M');
     await paste(d, 'owner/model-8B-GGUF:Q8_0');
     await approve(d, 'Q8_0');
     await confirmDownload(d);

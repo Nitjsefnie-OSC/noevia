@@ -65,9 +65,25 @@ pub fn acquire(file: &Path) -> Result<FileLock, LockError> {
     })
 }
 
+/// [`acquire`], waiting at most `wait_ms`: for a caller that has another way when the lock is busy.
+pub fn acquire_within(file: &Path, wait_ms: i64) -> Result<FileLock, LockError> {
+    take(file, wait_ms, &now_ms, &|ms| {
+        std::thread::sleep(Duration::from_millis(ms))
+    })
+}
+
 /// [`acquire`] with the clock and the sleep supplied (tests).
 pub fn acquire_with(
     file: &Path,
+    now: &dyn Fn() -> i64,
+    sleep: &dyn Fn(u64),
+) -> Result<FileLock, LockError> {
+    take(file, WAIT_MS, now, sleep)
+}
+
+fn take(
+    file: &Path,
+    wait_ms: i64,
     now: &dyn Fn() -> i64,
     sleep: &dyn Fn(u64),
 ) -> Result<FileLock, LockError> {
@@ -79,7 +95,7 @@ pub fn acquire_with(
         options.mode(0o600);
     }
     let f = options.open(path_for(file)).map_err(LockError::Io)?;
-    let deadline = now().saturating_add(WAIT_MS);
+    let deadline = now().saturating_add(wait_ms);
     loop {
         match f.try_lock() {
             Ok(()) => return Ok(FileLock { _file: f }),

@@ -67,6 +67,7 @@ pub const ROUTES: &[&str] = &[
     crate::idle_unload_read::PATH,
     crate::model_assignments::PATH,
     crate::model_downloads_read::PATH,
+    crate::model_helpers_routes::PATH,
     crate::model_library::PATH,
     crate::inference_queue::PATH,
     crate::agent_status_routes::PATH,
@@ -319,6 +320,9 @@ pub async fn serve(
     if crate::autotune_queue_routes::matches(&path) {
         return crate::autotune_queue_routes::serve(app, req, path).await;
     }
+    if crate::autotune_restore_routes::matches(&path) {
+        return crate::autotune_restore_routes::serve(app, req, path).await;
+    }
     if path == PLAN && req.method() == Method::POST {
         return plan(app, req).await;
     }
@@ -342,6 +346,9 @@ pub async fn serve(
     };
     if path == crate::model_downloads_read::PATH {
         return crate::model_downloads_read::serve(app).await;
+    }
+    if path == crate::model_helpers_routes::PATH {
+        return crate::model_helpers_routes::serve(app, id.user.role == Role::Admin).await;
     }
     if path == crate::model_library::PATH {
         return crate::model_library::serve(app, id.user.role == Role::Admin).await;

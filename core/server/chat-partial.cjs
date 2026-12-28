@@ -122,36 +122,96 @@ function partialFor(dir, chatId) {
 
 /**
  * Starts saving `record`'s partial every `everyMs` for the chat in `dir` (the request's own workspace).
+ * `deleted()`: whether the chat was deleted meanwhile (noevia#2977); then nothing is written any more.
  * Returns { finish() }, which stops the saves and clears the file; call it once the reply has ended.
  */
-function startPartialSaves({ dir, chatId, record, everyMs = PARTIAL_SAVE_MS }) {
+function startPartialSaves({ dir, chatId, record, everyMs = PARTIAL_SAVE_MS, deleted = () => false, watchMs = 1000 }) {
   const id = String(chatId);
   clearPartial(dir, id);
   active.add(id);
   let done = false;
-  const save = () => {
-    if (done) return;
+  let knownDeleted = false;
+  let watchInFlight = false;
+  let saveInFlight = false;
+  const writeNow = () => {
+    if (done || knownDeleted) return;
     const entry = record.partialEntry();
     if (entry) {
       try { writePartial(dir, id, entry); } catch (error) { console.warn('[chat] could not save the partial reply:', error?.message || error); }
     }
   };
+  const markDeleted = () => {
+    knownDeleted = true;
+    clearInterval(watch);
+    clearInterval(timer);
+  };
+  const save = () => {
+    if (done || knownDeleted || saveInFlight) return;
+    let check;
+    try { check = deleted(); } catch { return; }
+    if (check && typeof check.then === 'function') {
+      saveInFlight = true;
+      check.then((isDel) => {
+        if (isDel === true) { markDeleted(); return; }
+        writeNow();
+      }, () => {}).finally(() => { saveInFlight = false; });
+      return;
+    }
+    if (check === true) { markDeleted(); return; }
+    writeNow();
+  };
   const timer = setInterval(save, everyMs);
   timer.unref?.();
+  // A delete ends the turn within about a second, not only at the next save (noevia#2977).
+  const watch = setInterval(() => {
+    if (done || knownDeleted || watchInFlight) return;
+    let check;
+    try { check = deleted(); } catch { return; }
+    if (check && typeof check.then === 'function') {
+      watchInFlight = true;
+      check.then((isDel) => {
+        if (isDel === true) markDeleted();
+      }, () => {}).finally(() => { watchInFlight = false; });
+      return;
+    }
+    if (check === true) markDeleted();
+  }, watchMs);
+  watch.unref?.();
   return {
     // `keep`: the reply's final partial entry when the transcript did not take it (store failure,
     // no user message to append after). The file is then rewritten with it, without the running
     // marker, so the reply is still offered as an interrupted turn instead of lost.
-    finish({ keep } = {}) {
+    finish({ keep, deleted: deletedOverride } = {}) {
       if (done) return;
       done = true;
       clearInterval(timer);
+      clearInterval(watch);
       active.delete(id);
-      if (keep) {
-        const outcome = writeUnmarked(fileFor(dir, id), JSON.stringify({ ...bounded(keep), interrupted: true }));
-        if (outcome === 'unmarked') return;
+      const finalize = (isDeleted) => {
+        if (keep && !isDeleted) {
+          const outcome = writeUnmarked(fileFor(dir, id), JSON.stringify({ ...bounded(keep), interrupted: true }));
+          if (outcome === 'unmarked') return;
+        }
+        endPartial(dir, id);
+      };
+      if (!keep || knownDeleted) return finalize(true);
+      if (typeof deletedOverride === 'boolean') {
+        if (deletedOverride) knownDeleted = true;
+        return finalize(deletedOverride);
       }
-      endPartial(dir, id);
+      let check;
+      try { check = deleted(); } catch { check = false; }
+      if (check && typeof check.then === 'function') {
+        return check.then(
+          (isDel) => {
+            if (isDel === true) knownDeleted = true;
+            finalize(isDel === true);
+          },
+          () => { finalize(false); },
+        );
+      }
+      if (check === true) knownDeleted = true;
+      return finalize(check === true);
     },
   };
 }

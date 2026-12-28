@@ -30,7 +30,7 @@ def synchronized(fn):
     return call
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import List, Optional
 
@@ -175,6 +175,33 @@ class Journal:
     def has_exchange(self) -> bool:
         """Includes pending intents so first-entry initialization is replayable."""
         return self._conn.execute("SELECT 1 FROM journal WHERE kind='exchange' LIMIT 1").fetchone() is not None
+
+    @synchronized
+    def exchange_day(self, xid: str) -> Optional[str]:
+        """The day (ISO) an exchange was first written for, waiting or written; None when this journal never had it."""
+        needle = '%"xid": ' + json.dumps(xid).replace("%", "") + "%"
+        for row in self._conn.execute("SELECT payload FROM journal WHERE kind='exchange' AND payload LIKE ? ORDER BY rowid", (needle,)):
+            payload = json.loads(row["payload"])
+            if payload.get("xid") == xid:
+                return payload.get("day")
+        return None
+
+    @synchronized
+    def has_recent_words(self, days: int = 7) -> bool:
+        """Whether messages were saved words first here lately (the account talks with its Diary)."""
+        since = (datetime.now() - timedelta(days=days)).isoformat(timespec="seconds")
+        return self._conn.execute("SELECT 1 FROM journal WHERE kind='exchange' AND created_at > ? AND payload LIKE '%\"words_only\": true%' LIMIT 1",
+                                  (since,)).fetchone() is not None
+
+    @synchronized
+    def exchange_state(self, xid: str) -> Optional[str]:
+        """What became of an exchange: "waiting" for the storage, "written" once into the corpus, "set aside" (never
+        written), or None when this journal never had it."""
+        needle = '%"xid": ' + json.dumps(xid).replace("%", "") + "%"
+        found = {"waiting" if not row["applied"] else "set aside" if (row["last_error"] or "").startswith("quarantined:") else "written"
+                 for row in self._conn.execute("SELECT payload, applied, last_error FROM journal WHERE kind='exchange' AND payload LIKE ?", (needle,))
+                 if json.loads(row["payload"]).get("xid") == xid}
+        return next((state for state in ("waiting", "written", "set aside") if state in found), None)
 
     @synchronized
     def unapplied_exchange_edit(self, xid: str) -> Optional[JournalEntry]:

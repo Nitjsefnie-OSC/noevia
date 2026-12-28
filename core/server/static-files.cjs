@@ -1,4 +1,4 @@
-// Serves the built web client. Hashed files under /assets/ never change, so
+// Serves the built web client. Files named by their content (/assets/, and the hashed ones in /v2-assets/) never change, so
 // browsers and Cloudflare may keep them for a year; everything else (index.html,
 // theme.js, …) is revalidated with an ETag so a deploy is picked up immediately
 // but an unchanged file costs a 304 instead of a download. Text files are sent
@@ -26,6 +26,13 @@ const REVALIDATE = 'no-cache';
 // nothing for that cache to serve stale. src/stale-shell-guard.ts is the
 // belt-and-suspenders fix for caches that ignore this header too.
 const NO_STORE = 'no-store';
+
+// Whether the name of a file directly in /v2-assets/ was made from its content, so the same address can never mean another file:
+// `<name>-<8 of A-Z a-z 0-9 _ ->.<ext>` from the bundler or `<name>-<10 hex>.<ext>` from web/scripts/build.cjs. The ending has to hold
+// a digit or a capital: `page-settings.js` has the same shape and no hash. The rare hash without either is asked about each time, as
+// every file was before. Nothing in a folder below counts (the logos have plain names). The Rust server's named_by_content is the same rule.
+const NAMED_BY_CONTENT = /^\/v2-assets\/[^/.]+-(?:(?=[\w-]{0,7}[0-9A-Z])[\w-]{8}|(?=[a-f]*[0-9])[0-9a-f]{10})\.[A-Za-z0-9]+$/;
+const namedByContent = (urlPath) => NAMED_BY_CONTENT.test(urlPath);
 
 function createStaticFiles(root) {
   const cache = new Map();
@@ -77,7 +84,7 @@ function createStaticFiles(root) {
   // (#1469), which skips the conditional-GET path because a 304 would drop the status.
   function send(req, res, filePath, urlPath, status = 200) {
     const file = entry(filePath);
-    const hashed = urlPath.startsWith('/assets/');
+    const hashed = urlPath.startsWith('/assets/') || namedByContent(urlPath);
     const encoding = encodingFor(req, file);
     // version.json is polled by src/stale-shell-guard.ts to detect a stale
     // shell; it must never be served from any cache (client, CDN, or a proxy
@@ -117,4 +124,4 @@ function createStaticFiles(root) {
   return { resolve, send, warm };
 }
 
-module.exports = { createStaticFiles };
+module.exports = { createStaticFiles, namedByContent };

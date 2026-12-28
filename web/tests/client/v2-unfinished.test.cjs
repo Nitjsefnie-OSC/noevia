@@ -228,6 +228,10 @@ test('Diary: the real screen with the switch OFF or ON (no fake dots, months, pr
   await withV2(async ({ React, load, render }) => {
     const { DiarySurface } = await load('/src/v2/surfaces/Diary.tsx');
     const opts = { shell: { inspectorOpen: true } };
+    // Nobody has said yet whether the Diary is a conversation here: neither page is shown for a moment.
+    const wait = render(React.createElement(DiarySurface), false, opts); assert.match(wait, /data-diary-wait/); assert.match(wait, /Reading your Diary/);
+    // It isn't, as this browser remembers: the Diary's own page at once.
+    (await load('/src/shared/safe-storage.ts')).safeLocal.set('noevia.v2.diary-talk', 'off'); (await load('/src/v2/data/diary-talk-switch.ts')).forgetTalkSwitch();
     for (const unfinished of [false, true]) {
       const html = render(React.createElement(DiarySurface), unfinished, opts);
       for (const re of [/Not saved: this preview/, /Agent read permission/, /Stored as/, /November 2026/, /entries<\/span>/, /has an entry/, /Reflect on this/, /Preview\./, /classic/i]) assert.doesNotMatch(html, re, `must not show ${re} (switch ${unfinished})`);
@@ -392,12 +396,13 @@ test('parseAutotune reads the classic job shape: models, steps under phases, oth
 });
 
 test('Auto-tune status words: passed = Finished, interrupted = Interrupted; another model\'s job is not shown as this one', () => {
-  const src = read('surfaces', 'Engine.tsx');
-  assert.match(src, /job\.status === 'passed'[^?]*\? t\('engine\.tune\.finished'\)/);
-  assert.match(src, /'interrupted' \? t\('engine\.tune\.interrupted'\)/);
-  assert.match(src, /m\.model === model \|\| m\.base === model/);
-  assert.match(src, /engine\.tune\.otherModel/);
-  assert.match(src, /<RealAutoTune key=\{model\}/, 'a late model change re-reads');
+  const engineSrc = read('surfaces', 'Engine.tsx');
+  const tuneSrc = read('surfaces', 'EngineAutoTune.tsx');
+  assert.match(tuneSrc, /status === 'passed'[\s\S]*?t\('engine\.tune\.finished'\)/);
+  assert.match(tuneSrc, /'interrupted'[\s\S]*?t\('engine\.tune\.interrupted'\)/);
+  assert.match(tuneSrc, /m\.model === model \|\| m\.base === model/);
+  assert.match(tuneSrc, /engine\.tune\.otherModel/);
+  assert.match(engineSrc, /<RealAutoTune key=\{model\}/, 'a late model change re-reads');
 });
 
 test('a failed poll keeps the last good data and retries; an access error does not retry', () => {
@@ -409,11 +414,12 @@ test('a failed poll keeps the last good data and retries; an access error does n
   assert.match(poll, /code === 401 \|\| code === 403\) return/, 'an access error does not retry');
 });
 
-test('Cancel download is disabled while a cancel is in flight; job errors go through plainError; Diary clears its error per month', () => {
+test('Cancel download is disabled while a cancel is in flight; job errors go through plainError or plain copy; Diary clears its error per month', () => {
   const src = read('surfaces', 'Engine.tsx');
+  const tuneSrc = read('surfaces', 'EngineAutoTune.tsx');
   assert.match(src, /disabled=\{cancelling !== null\}/);
-  assert.match(src, /plainError\(new Error\(j\.error\)/);
-  assert.match(src, /plainError\(new Error\(job\.error\)/);
+  assert.match(src, /plainError\(new Error\(j\.error\)|t\(downloadErrorKey\(j\.error\)\)/);
+  assert.match(tuneSrc, /t\('engine\.tune\.problem'\)/);
   assert.match(read('surfaces', 'Diary.tsx'), /setDays\(null\);\s*setMonthError\(''\);/, 'a month change clears only the month error, not the month-list error');
 });
 

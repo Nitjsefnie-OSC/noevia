@@ -700,9 +700,13 @@ async fn for_everybody_else_the_address_does_not_exist() {
         for (method, path) in [
             ("GET", "/status"),
             ("GET", "/history"),
+            ("GET", "/things"),
+            ("GET", "/thing?thing=h_q7m2x9k4ta"),
+            ("POST", "/thing"),
             ("POST", "/unlock"),
             ("POST", "/send"),
             ("POST", "/stop"),
+            ("POST", "/seen"),
             ("POST", "/approval"),
         ] {
             if method == "GET" && !reads {
@@ -820,9 +824,11 @@ async fn a_field_or_a_route_of_the_wider_api_is_refused_before_the_door() {
     );
     let send = json!({"message_id": UUID, "text": "Hello"});
     let begin = json!({"step": "begin"});
+    let seen = json!({"mark": "1798452727123", "chat": "t_1"});
     for (route, good) in [
         ("/send", &send),
         ("/stop", &stop),
+        ("/seen", &seen),
         ("/approval", &deny),
         ("/unlock", &begin),
     ] {
@@ -1375,6 +1381,7 @@ async fn a_hint_is_read_goes_on_as_the_next_message_or_comes_back() {
         json!({"message_id": uuid(), "text": "x", "run": run}),
         json!({"message_id": uuid(), "text": "x", "while": "redirect", "run": run}),
         json!({"message_id": uuid(), "text": "x", "while": "steer", "run": "../x"}),
+        json!({"message_id": uuid(), "text": "x", "while": "steer", "run": run, "files": ["f_1"]}),
     ] {
         assert_eq!(
             code(&him.post("/send", bad.clone()).await),
@@ -1397,6 +1404,263 @@ async fn a_hint_is_read_goes_on_as_the_next_message_or_comes_back() {
         );
         assert_eq!(names(&him.say("hi").await).last(), Some(&"end"));
     }
+}
+
+fn sha256(text: &str) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(text.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+impl Him {
+    /// Sends a file the way the page does: what it is in a header, the bytes as they are.
+    async fn file(&self, name: &str, size: usize, sha: &str, bytes: &str) -> Said {
+        let said = format!("name={name}&size={size}&sha256={sha}");
+        let mut headers = self.headers();
+        headers.retain(|(k, _)| !k.eq_ignore_ascii_case("content-type"));
+        headers.push(("content-type", "application/octet-stream"));
+        headers.push(("x-novie-file", &said));
+        call(self.at, "POST", "/api/novie-tab/file", &headers, bytes).await
+    }
+    async fn whole_file(&self, name: &str, bytes: &str) -> Value {
+        let said = self.file(name, bytes.len(), &sha256(bytes), bytes).await;
+        assert_eq!(said.status, 200, "{}", said.text);
+        said.json()["file"].clone()
+    }
+}
+
+/// Files go straight through in pieces, on where they broke off, and are there when he sends them. Her pictures come back
+/// as pictures and as nothing else.
+#[tokio::test]
+async fn files_go_to_her_and_pictures_come_back() {
+    let (data, door, him) = tab().await;
+    let long = format!("{MARKER}{}", "0123456789".repeat(60_000));
+    door.set(json!({"breakFile": 2}));
+    let broke = him
+        .file("list%20one.txt", long.len(), &sha256(&long), &long)
+        .await;
+    assert_eq!(code(&broke), (503, "lost".into()));
+    let list = him.whole_file("list%20one.txt", &long).await;
+    assert_eq!(
+        him.whole_file("list%20one.txt", &long).await,
+        list,
+        "it is all there already"
+    );
+    let dot = him.whole_file("dot.gif", "GIF89a made up").await;
+    let body = json!({"message_id": uuid(), "text": "", "files": [list, dot]});
+    let said = events(&him.post("/send", body).await.text);
+    assert_eq!(said.last().unwrap()["event"], "end");
+    let kept = him.get("/history").await.json();
+    let mine = &kept["messages"][0];
+    assert_eq!(
+        (&mine["files"], &mine["pictures"]),
+        (&json!(["list one.txt"]), &json!(1))
+    );
+    assert_eq!(
+        (&mine["shown"][0]["type"], &mine["shown"][0]["size"]),
+        (&json!("image/gif"), &json!(14))
+    );
+    let id = mine["shown"][0]["picture"].as_str().unwrap().to_owned();
+    let picture = him.get(&format!("/picture?picture={id}")).await;
+    let header = |name: &str| {
+        picture
+            .headers
+            .iter()
+            .find(|(k, _)| k == name)
+            .unwrap()
+            .1
+            .clone()
+    };
+    assert_eq!(
+        (picture.status, picture.text.as_str()),
+        (200, "GIF89a made up")
+    );
+    assert_eq!(header("content-type"), "image/gif");
+    assert_eq!(header("x-content-type-options"), "nosniff");
+    assert_eq!(
+        header("content-security-policy"),
+        "default-src 'none'; sandbox"
+    );
+    assert!(header("cache-control").starts_with("no-store"));
+    let hers = him.say("#draw me something").await;
+    let reply = hers.iter().find(|e| e["event"] == "reply").unwrap();
+    assert_eq!(
+        (&reply["pictures"], reply["shown"].as_array().unwrap().len()),
+        (&json!(1), 1)
+    );
+
+    // Used up; another content than was said; too much, too little, too large; a door without room or folder.
+    let again = json!({"message_id": uuid(), "text": "x", "files": [dot]});
+    assert_eq!(
+        events(&him.post("/send", again).await.text)[0]["code"],
+        "not_found"
+    );
+    let wrong = him.file("a", 2, &sha256("ho"), "hi").await;
+    assert_eq!(code(&wrong), (409, "file_broken".into()));
+    assert_eq!(
+        code(&him.file("a", 2, &sha256("hi"), "hi!").await),
+        (400, "bad_request".into())
+    );
+    assert_eq!(
+        code(&him.file("a", 3, &sha256("hi!"), "hi").await),
+        (409, "unfinished".into())
+    );
+    let large = him.file("a", 26 * 1024 * 1024, &sha256("hi"), "hi").await;
+    assert_eq!(code(&large), (413, "too_large".into()));
+    door.set(json!({"fileFail": "no_room"}));
+    assert_eq!(
+        code(&him.file("a", 2, &sha256("hi"), "hi").await),
+        (503, "no_room".into())
+    );
+    door.set(json!({"fileFail": "no_folder"}));
+    assert_eq!(
+        code(&him.file("a", 2, &sha256("hi"), "hi").await),
+        (503, "no_folder".into())
+    );
+    door.set(json!({"fileFail": null}));
+
+    let heard = door.heard().len();
+    let id_twice = json!({"message_id": uuid(), "text": "x", "files": ["f_1", "f_1"]});
+    assert_eq!(
+        code(&him.post("/send", id_twice).await),
+        (400, "bad_request".into())
+    );
+    let eleven: Vec<String> = (0..11).map(|i| format!("f_{i}")).collect();
+    let eleven = json!({"message_id": uuid(), "text": "x", "files": eleven});
+    assert_eq!(
+        code(&him.post("/send", eleven).await),
+        (400, "bad_request".into())
+    );
+    for bad in [
+        json!({"files": []}),
+        json!({"files": ["../x"]}),
+        json!({"files": vec!["f_1"; 11]}),
+        json!({"files": ["f_1"], "all": true}),
+    ] {
+        assert_eq!(code(&him.post("/drop", bad).await).0, 400);
+    }
+    assert_eq!(door.heard().len(), heard, "none of it reached the door");
+
+    // Nobody else, and not without an unlock.
+    let locked = Him::new(him.at);
+    assert_eq!(
+        code(&locked.file("a", 2, &sha256("hi"), "hi").await),
+        (423, "locked".into())
+    );
+    assert_eq!(
+        code(&locked.post("/drop", json!({"files": ["f_1"]})).await),
+        (423, "locked".into())
+    );
+    assert_eq!(
+        files_with(data.path().to_path_buf(), MARKER),
+        Vec::<PathBuf>::new()
+    );
+
+    // Doors before files: no files accepted, history reports an empty list, and the talk goes on.
+    for older in [
+        json!({"older": "days"}),
+        json!({"older": "steer"}),
+        json!({"older": true}),
+        json!({"older": null, "noFiles": true}),
+    ] {
+        door.set(older.clone());
+        let state = him.get("/status").await.json();
+        assert_eq!(state["files"], json!(false), "{older}");
+        assert_eq!(
+            code(&him.file("a", 2, &sha256("hi"), "hi").await),
+            (400, "bad_request".into()),
+            "{older}"
+        );
+        assert_eq!(
+            code(&him.post("/drop", json!({"files": ["f_1"]})).await),
+            (400, "bad_request".into()),
+            "{older}"
+        );
+        let old = him.get("/history").await.json();
+        assert_eq!(old["messages"][0]["files"], json!([]), "{older}");
+        assert_eq!(names(&him.say("hi").await).last(), Some(&"end"));
+    }
+}
+
+/// A stalled file upload ends as `unfinished` after one silence window, not two,
+/// and never drains for a second 25 s afterwards.
+#[tokio::test]
+async fn stalled_file_upload_ends_without_a_second_drain() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let (_data, _door, him) = tab().await;
+    let body_size = 1024usize;
+    let body_sha = sha256(&"a".repeat(body_size));
+    let said_header = format!("name=stall.bin&size={body_size}&sha256={body_sha}");
+    let mut socket = TcpStream::connect(him.at).await.unwrap();
+    let mut head = format!(
+        "POST /api/novie-tab/file HTTP/1.1\r\nhost: front.test\r\ncontent-type: application/octet-stream\r\ncontent-length: {body_size}\r\nx-novie-file: {said_header}\r\n"
+    );
+    for (k, v) in him.headers() {
+        if !k.eq_ignore_ascii_case("content-type") {
+            head.push_str(&format!("{k}: {v}\r\n"));
+        }
+    }
+    head.push_str("\r\n");
+    let started = std::time::Instant::now();
+    socket.write_all(head.as_bytes()).await.unwrap();
+    socket.write_all(b"a").await.unwrap();
+    socket.flush().await.unwrap();
+    let mut buf = vec![0u8; 4096];
+    let n = tokio::time::timeout(std::time::Duration::from_secs(60), socket.read(&mut buf))
+        .await
+        .expect("server must answer stalled upload")
+        .unwrap();
+    let elapsed = started.elapsed();
+    let reply = String::from_utf8_lossy(&buf[..n]).into_owned();
+    assert!(reply.starts_with("HTTP/1.1 409"), "{reply}");
+    assert!(reply.contains("unfinished"), "{reply}");
+    assert!(
+        elapsed < std::time::Duration::from_secs(35),
+        "expected no second 25 s drain after stall, took {elapsed:?}"
+    );
+    drop(socket);
+}
+
+/// What waits names its files. Stopped before she read it, its files keep their ids; dropped ones are forgotten.
+#[tokio::test]
+async fn a_waiting_message_names_its_files_and_drop_forgets_them() {
+    let (_data, door, him) = tab().await;
+    let (_, _answer) = him.say_until("#slow", "accepted").await;
+    let file = him.whole_file("list.txt", "made up").await;
+    let waits = json!({"message_id": uuid(), "text": "waiting with a file", "files": [file]});
+    let _line = start_hint(&him, &waits).await;
+    let mut state = him.get("/status").await.json();
+    for _ in 0..200 {
+        if state["waiting"][0].is_object() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        state = him.get("/status").await.json();
+    }
+    assert_eq!(state["files"], true);
+    let one = &state["waiting"][0];
+    assert_eq!(
+        one["files"],
+        json!([{"file": file, "name": "list.txt", "size": 7}])
+    );
+    let run = one["run"].clone();
+    assert_eq!(
+        him.post("/stop", json!({"run": run})).await.json(),
+        json!({"stopping": true})
+    );
+    // The same id goes with the next message; one that is dropped is unknown afterwards.
+    let again = json!({"message_id": uuid(), "text": "x", "files": [file]});
+    let _line = start_hint(&him, &again).await;
+    let other = him.whole_file("b.txt", "made up too").await;
+    let dropped = him.post("/drop", json!({"files": [other]})).await;
+    assert_eq!(dropped.json(), json!({"dropped": true}));
+    let gone = json!({"message_id": uuid(), "text": "x", "files": [other]});
+    let gone = events(&him.post("/send", gone).await.text);
+    assert_eq!(gone[0]["code"], "not_found");
+    door.set(json!({"noFiles": true}));
+    assert_eq!(him.get("/status").await.json()["files"], json!(false));
 }
 
 async fn start_hint(him: &Him, body: &Value) -> Incoming {
@@ -1502,6 +1766,96 @@ async fn her_status_says_what_she_is_doing_elsewhere() {
     assert_eq!(him.get("/status").await.json()["doing"], Value::Null);
 }
 
+/// She writes first: his page hears which one is the newest and whether he has seen it, on all his devices; the words are in the history only.
+#[tokio::test]
+async fn what_she_writes_first_is_in_the_history_and_seen_is_kept_for_all_his_devices() {
+    let (_data, door, him) = tab().await;
+    let status = him.get("/status").await.json();
+    assert_eq!(status["began"], Value::Null);
+    assert!(
+        status.as_object().unwrap().contains_key("began"),
+        "there is none"
+    );
+    assert!(status["chat"].is_string());
+    let answer = him.say("What's my lemon tree called?").await;
+    assert_eq!(names(&answer).last(), Some(&"end"));
+
+    door.set(json!({"begins": ["Bertha has her first bud.", "And a second one."]}));
+    let status = him.get("/status").await.json();
+    let (began, chat) = (status["began"].clone(), status["chat"].clone());
+    let fields: BTreeSet<&String> = began.as_object().unwrap().keys().collect();
+    assert_eq!(fields.len(), 4, "{began}");
+    assert_eq!(began["seen"], json!(false));
+    assert!(
+        !status.to_string().contains("bud"),
+        "the words are not in the status"
+    );
+    let history = him.get("/history").await.json();
+    let hers: Vec<&Value> = history["messages"].as_array().unwrap().iter().collect();
+    let marked: Vec<bool> = hers.iter().map(|m| m["began"] == json!(true)).collect();
+    assert_eq!(marked, [false, false, true, true]);
+    assert!(
+        hers[1].get("began").is_none(),
+        "an answer has no such field"
+    );
+    assert_eq!(hers[3]["message"], began["message"]);
+
+    // Another device, unlocked by itself: seen there is seen here.
+    let mut other = Him::new(him.at);
+    other.unlock(&door).await;
+    let seen = json!({"mark": began["mark"], "chat": chat});
+    let said = other.post("/seen", seen.clone()).await;
+    assert_eq!(
+        (said.status, said.json()),
+        (200, json!({"mark": began["mark"]}))
+    );
+    assert_eq!(
+        him.get("/status").await.json()["began"]["seen"],
+        json!(true)
+    );
+
+    // Locked, another chat, an odd mark: nothing.
+    let before = door.heard().len();
+    assert_eq!(
+        code(&Him::new(him.at).post("/seen", seen).await),
+        (423, "locked".into())
+    );
+    for odd in [
+        json!({}),
+        json!({"mark": "1"}),
+        json!({"mark": 1798452727123u64}),
+        json!({"mark": "1798452727123", "chat": "a/b"}),
+    ] {
+        assert_eq!(
+            code(&him.post("/seen", odd.clone()).await),
+            (400, "bad_request".into()),
+            "{odd}"
+        );
+    }
+    assert_eq!(door.heard().len(), before, "none of it reached the door");
+    let elsewhere = json!({"mark": began["mark"], "chat": "t_another"});
+    assert_eq!(
+        code(&him.post("/seen", elsewhere).await),
+        (409, "not_found".into())
+    );
+
+    // Nobody can say just now, and a door from before this: the field is not there, which is something else than "none".
+    for less in [
+        json!({"mute": true}),
+        json!({"mute": false, "older": "silent"}),
+    ] {
+        door.set(less.clone());
+        let status = him.get("/status").await.json();
+        assert!(!status.as_object().unwrap().contains_key("began"), "{less}");
+    }
+    let history = him.get("/history").await.json();
+    assert!(!history.to_string().contains("began"));
+    assert_eq!(
+        code(&him.post("/seen", json!({"mark": began["mark"]})).await),
+        (400, "bad_request".into())
+    );
+}
+
 /// Newer than the first version of the door: what she is doing, why an answer failed, asleep in the middle of one. And the
 /// same with a door that says none of it.
 #[tokio::test]
@@ -1551,7 +1905,7 @@ async fn an_older_door_and_a_newer_one_both_work() {
     // What she does is only in the answer itself.
     let status = him.get("/status").await.json();
     let keys: Vec<&String> = status.as_object().unwrap().keys().collect();
-    assert_eq!(keys.len(), 10, "{keys:?}");
+    assert_eq!(keys.len(), 13, "{keys:?}");
 
     door.set(json!({"older": true}));
     let older = him.say("#tool What's my lemon tree called?").await;
@@ -1569,6 +1923,79 @@ async fn an_older_door_and_a_newer_one_both_work() {
         (&reply["code"], &reply["text"]),
         (&json!("failed"), &json!("I was about to say"))
     );
+}
+
+/// Her pictures come back as pictures and as nothing else, to him alone, and never through a side door.
+#[tokio::test]
+async fn her_pictures_come_back_as_pictures_and_as_nothing_else() {
+    let (data, door, him) = tab().await;
+    let said = him.say("#draw me a lemon").await;
+    let reply = said.iter().find(|e| e["event"] == "reply").unwrap();
+    assert_eq!(
+        (&reply["pictures"], &reply["shown"][0]["type"]),
+        (&json!(1), &json!("image/png"))
+    );
+    let id = reply["shown"][0]["picture"].as_str().unwrap().to_owned();
+    let kept = him.get("/history").await.json();
+    assert_eq!(kept["messages"][1]["shown"], reply["shown"]);
+    let address = format!("/picture?picture={id}");
+    let picture = him.get(&address).await;
+    let header = |name: &str| {
+        let found = picture.headers.iter().find(|(k, _)| k == name);
+        found.unwrap().1.clone()
+    };
+    assert_eq!(picture.status, 200);
+    assert_eq!(header("content-type"), "image/png");
+    assert_eq!(header("x-content-type-options"), "nosniff");
+    assert_eq!(
+        header("content-security-policy"),
+        "default-src 'none'; sandbox"
+    );
+    assert!(header("cache-control").starts_with("no-store"));
+
+    // What isn't a picture never leaves as one, whatever the door says of it; pieces out of order are none either.
+    for not_one in [
+        "<svg onload=alert(1)>",
+        "<html><script>1</script>",
+        "%PDF-1.7 hello",
+    ] {
+        let bytes = base64::engine::general_purpose::STANDARD.encode(not_one);
+        door.set(json!({"picture": bytes}));
+        let named = {
+            let hash = <sha2::Sha256 as sha2::Digest>::digest(not_one.as_bytes());
+            let whole = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(hash);
+            format!("p_{}", &whole[..22])
+        };
+        let got = him.get(&format!("/picture?picture={named}")).await;
+        assert_eq!(got.status, 503, "{not_one}");
+        assert!(!got.text.contains(not_one));
+    }
+    door.set(json!({"falsely": "piece"}));
+    assert_eq!(him.get(&address).await.status, 503);
+    door.set(json!({"falsely": null}));
+
+    let heard = door.heard().len();
+    for wrong in [
+        "/picture",
+        "/picture?picture=../x",
+        "/picture?picture=p_1&x=1",
+        "/picture?file=p_1",
+    ] {
+        assert_eq!(code(&him.get(wrong).await), (400, "bad_request".into()));
+    }
+    let locked = Him::new(him.at);
+    assert_eq!(code(&locked.get(&address).await), (423, "locked".into()));
+    assert_eq!(door.heard().len(), heard, "none of it reached the door");
+    door.set(json!({"forgetPictures": true}));
+    assert_eq!(code(&him.get(&address).await), (409, "not_found".into()));
+    let _ = data;
+
+    // A door from before pictures: none are named, and the talk goes on.
+    door.set(json!({"older": true}));
+    assert_eq!(code(&him.get(&address).await), (400, "bad_request".into()));
+    let old = him.get("/history").await.json();
+    assert_eq!(old["messages"][1]["shown"], json!([]));
+    assert_eq!(names(&him.say("hi").await).last(), Some(&"end"));
 }
 
 /// noevia#4689: tab A asked with the unlock from before her door started again, tab B unlocked meanwhile, and A's answer
@@ -1750,6 +2177,7 @@ async fn nothing_he_or_she_says_is_left_in_the_app() {
             format!("{{\"message_id\":\"{MARKER}\",\"text\":\"{MARKER}\"}}"),
         ),
         ("/stop", format!("{{\"run\":\"{MARKER}\"}}")),
+        ("/seen", format!("{{\"mark\":\"{MARKER}\"}}")),
         ("/unlock", format!("{{\"step\":\"{MARKER}\"}}")),
     ] {
         let said = him.post_text(route, &body).await;
@@ -2167,4 +2595,260 @@ async fn nothing_of_his_voice_is_left_in_the_app() {
         let found = files_with(data.path().to_owned(), word);
         assert!(found.is_empty(), "{word}: {found:?}");
     }
+}
+
+/// Live things (Section 15): tick list, open list, one step back, concurrent edits, planted faults, older door, and no storage.
+#[tokio::test]
+async fn live_things_follow_section_15_and_refuse_planted_faults() {
+    let (data, door, him) = tab().await;
+
+    // Before any thing exists, status omits `things` and `GET /things` is empty.
+    let before = him.get("/status").await.json();
+    assert!(!before.as_object().unwrap().contains_key("things"));
+    assert_eq!(him.get("/things").await.json(), json!({"things": []}));
+
+    // She creates a checklist in her answer; reply, history, status and GET /things all see it.
+    let said = him.say("#list Garden shed").await;
+    let reply = said.iter().find(|e| e["event"] == "reply").unwrap();
+    assert_eq!(reply["things"][0]["title"], "Garden shed");
+    let tid = reply["things"][0]["thing"].as_str().unwrap().to_owned();
+    assert!(tid.starts_with("h_"), "{tid}");
+
+    let kept = him.get("/history").await.json();
+    assert_eq!(kept["messages"][1]["things"], reply["things"]);
+    let st = him.get("/status").await.json();
+    assert_eq!(st["things"], json!([{"thing": tid, "rev": 1}]));
+
+    // A second thing she opened elsewhere (under no message) still appears in GET /things and status.
+    door.set(json!({
+        "openThing": {
+            "id": "h_elsewhere01",
+            "title": "Weekend errands",
+            "values": {"items": [{"text": "Pick up seed packets", "done": false}]}
+        }
+    }));
+    let all = him.get("/things").await;
+    assert_eq!(all.status, 200);
+    assert_eq!(all.json()["things"].as_array().unwrap().len(), 2);
+
+    // Fetch one thing: security + no-store headers, exact Section 15 fields.
+    let fetched = him.get(&format!("/thing?thing={tid}")).await;
+    assert_eq!(fetched.status, 200);
+    let cache = fetched
+        .headers
+        .iter()
+        .find(|(k, _)| k == "cache-control")
+        .unwrap()
+        .1
+        .clone();
+    assert!(cache.starts_with("no-store"), "{cache}");
+    let snap = fetched.json();
+    assert_eq!((&snap["rev"], &snap["by"], &snap["back"]), (&json!(1), &json!("her"), &json!(false)));
+
+    // Step back at rev 1 has nothing before it -> bad_thing (422).
+    assert_eq!(
+        code(&him.post("/thing", json!({"thing": tid, "base": 1, "back": true})).await),
+        (422, "bad_thing".into())
+    );
+
+    // Tick item 1 and add an item at the end -> rev 2, by him, back true, exact `last`.
+    let mut items = snap["values"]["items"].as_array().unwrap().clone();
+    items[1]["done"] = json!(true);
+    items.push(json!({"text": "Wood glue", "done": false}));
+    let saved = him
+        .post(
+            "/thing",
+            json!({"thing": tid, "base": 1, "set": {"items": items}}),
+        )
+        .await;
+    assert_eq!(saved.status, 200, "{}", saved.text);
+    let v2 = saved.json();
+    assert_eq!(v2["rev"], 2);
+    assert_eq!(v2["by"], "him");
+    assert_eq!(v2["back"], true);
+    assert_eq!(v2["last"]["ticked"], json!(["Screws, 5 x 60 mm"]));
+    assert_eq!(v2["last"]["added"], json!(["Wood glue"]));
+
+    // A no-op set returns the same rev.
+    let noop = him
+        .post(
+            "/thing",
+            json!({"thing": tid, "base": 2, "set": {"items": v2["values"]["items"]}}),
+        )
+        .await;
+    assert_eq!(noop.status, 200);
+    assert_eq!(noop.json()["rev"], 2);
+
+    // Rewriting or removing an existing item is refused with 422 bad_thing.
+    let mut rewritten = v2["values"]["items"].as_array().unwrap().clone();
+    rewritten[0]["text"] = json!("Rewritten");
+    assert_eq!(
+        code(
+            &him.post(
+                "/thing",
+                json!({"thing": tid, "base": 2, "set": {"items": rewritten}})
+            )
+            .await
+        ),
+        (422, "bad_thing".into())
+    );
+    let shorter = v2["values"]["items"].as_array().unwrap()[..2].to_vec();
+    assert_eq!(
+        code(
+            &him.post(
+                "/thing",
+                json!({"thing": tid, "base": 2, "set": {"items": shorter}})
+            )
+            .await
+        ),
+        (422, "bad_thing".into())
+    );
+
+    // One step back saves rev 1 as rev 3; a second step back restores rev 2 as rev 4.
+    let back1 = him
+        .post("/thing", json!({"thing": tid, "base": 2, "back": true}))
+        .await;
+    assert_eq!(back1.status, 200, "{}", back1.text);
+    let v3 = back1.json();
+    assert_eq!(v3["rev"], 3);
+    assert_eq!(v3["values"], snap["values"]);
+    let back2 = him
+        .post("/thing", json!({"thing": tid, "base": 3, "back": true}))
+        .await;
+    assert_eq!(back2.status, 200, "{}", back2.text);
+    let v4 = back2.json();
+    assert_eq!(v4["rev"], 4);
+    assert_eq!(v4["values"], v2["values"]);
+
+    // Concurrent edit: Novie updates to rev 5 while he sends base 4 -> 409 changed with full newest thing.
+    let mut hers = v4["values"]["items"].as_array().unwrap().clone();
+    hers.push(json!({"text": "Roof felt, 5 m", "done": false}));
+    door.set(json!({"herThingEdit": {"thing": tid, "values": {"items": hers}}}));
+    let mut his_late = v4["values"]["items"].as_array().unwrap().clone();
+    his_late[2]["done"] = json!(true);
+    let conflict = him
+        .post(
+            "/thing",
+            json!({"thing": tid, "base": 4, "set": {"items": his_late}}),
+        )
+        .await;
+    assert_eq!(conflict.status, 409, "{}", conflict.text);
+    let cj = conflict.json();
+    assert_eq!((&cj["changed"], &cj["rev"], &cj["by"]), (&json!(true), &json!(5), &json!("her")));
+    assert_eq!(cj["look"]["title"], "Garden shed");
+    assert_eq!(cj["last"]["added"], json!(["Roof felt, 5 m"]));
+
+    // Planted faults from door: unknown kind, extra field, > 64 KB -> 422 bad_thing.
+    for (bad_id, bad_look, bad_values) in [
+        (
+            "h_badkind01",
+            json!({"title": "Bad", "parts": [{"kind": "slider", "name": "s"}]}),
+            json!({"s": []}),
+        ),
+        (
+            "h_badbutton",
+            json!({"title": "Bad", "parts": [{"kind": "button", "label": "Go", "say": "Hi"}]}),
+            json!({}),
+        ),
+        (
+            "h_badfield1",
+            json!({"title": "Bad", "parts": [{"kind": "list", "name": "items", "css": "x"}]}),
+            json!({"items": []}),
+        ),
+        (
+            "h_toobig001",
+            json!({"title": "Big", "parts": [{"kind": "list", "name": "a"}, {"kind": "list", "name": "b"}]}),
+            json!({
+                "a": (0..200).map(|i| json!({"text": format!("{i:03}{}", "x".repeat(197)), "done": false})).collect::<Vec<_>>(),
+                "b": (0..200).map(|i| json!({"text": format!("{i:03}{}", "y".repeat(197)), "done": false})).collect::<Vec<_>>()
+            }),
+        ),
+    ] {
+        door.set(json!({
+            "rawThing": {
+                "thing": bad_id,
+                "rev": 1,
+                "look": bad_look,
+                "values": bad_values,
+                "by": "her",
+                "at": "2026-12-28T14:00:00Z",
+                "back": false,
+                "last": {"added": [], "removed": [], "ticked": [], "unticked": []}
+            }
+        }));
+        assert_eq!(
+            code(&him.get(&format!("/thing?thing={bad_id}")).await),
+            (422, "bad_thing".into()),
+            "{bad_id}"
+        );
+    }
+    door.set(json!({"clearRawThings": true}));
+
+    // Oversized POST body -> 413 too_large; bad query / bad post -> 400 bad_request; locked -> 423 locked.
+    let huge = format!(
+        "{{\"thing\":\"{tid}\",\"base\":5,\"set\":{{\"items\":[{{\"text\":\"{}\",\"done\":false}}]}}}}",
+        "a".repeat(70_000)
+    );
+    assert_eq!(
+        code(&him.post_text("/thing", &huge).await),
+        (413, "too_large".into())
+    );
+    let heard = door.heard().len();
+    for bad_q in ["/thing", "/thing?thing=../x", "/thing?thing=h_1&x=1", "/things?x=1"] {
+        assert_eq!(code(&him.get(bad_q).await), (400, "bad_request".into()), "{bad_q}");
+    }
+    let locked = Him::new(him.at);
+    assert_eq!(code(&locked.get("/things").await), (423, "locked".into()));
+    assert_eq!(
+        code(&locked.get(&format!("/thing?thing={tid}")).await),
+        (423, "locked".into())
+    );
+    assert_eq!(
+        code(&locked.post("/thing", json!({"thing": tid, "base": 5, "back": true})).await),
+        (423, "locked".into())
+    );
+    assert_eq!(door.heard().len(), heard, "bad/locked requests must not reach door");
+
+    // HTML/URL/script strings in title/label/item stay plain text and nothing of them is stored on disk.
+    let hostile_said = him.say("#list-hostile").await;
+    let h_reply = hostile_said.iter().find(|e| e["event"] == "reply").unwrap();
+    let h_id = h_reply["things"][0]["thing"].as_str().unwrap().to_owned();
+    let h_got = him.get(&format!("/thing?thing={h_id}")).await;
+    assert_eq!(h_got.status, 200);
+    assert!(h_got.json()["look"]["title"].as_str().unwrap().contains("<script>"));
+    assert!(files_with(data.path().to_owned(), "Garden shed").is_empty());
+    assert!(files_with(data.path().to_owned(), "Roof felt").is_empty());
+
+    // Mismatched answers from the door (wrong thing id, rev < base on set, rev == base on back or changed) are rejected.
+    door.set(json!({"falsely": "thing-id"}));
+    assert_eq!(code(&him.get(&format!("/thing?thing={tid}")).await), (503, "door_failed".into()));
+    door.set(json!({"falsely": "thing-old-rev"}));
+    assert_eq!(
+        code(&him.post("/thing", json!({"thing": tid, "base": 5, "set": {"items": cj["values"]["items"]}})).await),
+        (503, "door_failed".into())
+    );
+    door.set(json!({"falsely": "thing-same-changed"}));
+    assert_eq!(
+        code(&him.post("/thing", json!({"thing": tid, "base": 5, "set": {"items": cj["values"]["items"]}})).await),
+        (503, "door_failed".into())
+    );
+    door.set(json!({"falsely": "thing-back-same"}));
+    assert_eq!(
+        code(&him.post("/thing", json!({"thing": tid, "base": 5, "back": true})).await),
+        (503, "door_failed".into())
+    );
+    door.set(json!({"falsely": null}));
+
+    // Closing a thing -> 409 not_found and gone from status/things.
+    door.set(json!({"closeThing": tid}));
+    assert_eq!(
+        code(&him.get(&format!("/thing?thing={tid}")).await),
+        (409, "not_found".into())
+    );
+
+    // Older door (no things): status omits `things`, routes return 400 bad_request, normal chat works.
+    door.set(json!({"older": true}));
+    assert!(!him.get("/status").await.json().as_object().unwrap().contains_key("things"));
+    assert_eq!(code(&him.get("/things").await), (400, "bad_request".into()));
+    assert_eq!(names(&him.say("hi").await).last(), Some(&"end"));
 }

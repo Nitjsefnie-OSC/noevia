@@ -254,6 +254,14 @@ async fn the_examples_of_the_format_are_understood() {
             "stop" => "stop",
             "approval" => "approval",
             "history" => "history",
+            "seen" => "seen",
+            "drop" => "drop",
+            "file" => "file",
+            "picture" => "picture",
+            "things" => "things",
+            "thing" => "thing",
+            "thing-set" => "thing-set",
+            "thing-back" => "thing-back",
             other => {
                 assert_eq!(other, "status");
                 "status"
@@ -322,6 +330,7 @@ async fn the_examples_of_the_format_are_understood() {
         want["code"] = code;
         want["steps"] = Value::Null;
         want["seconds"] = Value::Null;
+        want["shown"] = json!([]);
         assert_eq!(page(line).await, want);
     }
     let mut words = Vec::new();
@@ -338,7 +347,7 @@ async fn the_examples_of_the_format_are_understood() {
         assert_eq!(events[0].for_page().unwrap()["run"], line["run"]);
         words.push(code.word());
     }
-    assert_eq!(words.len(), 12);
+    assert_eq!(words.len(), 17);
 }
 
 /// The worked values of the format, and nothing but the five known fields.
@@ -651,6 +660,50 @@ fn a_page_can_say_nothing_else() {
 }
 
 /// What she is up to: closed lists and her own words as one plain line. What her door shouldn't have said goes no further.
+/// "There is none" and "nobody can say" are two answers, and what can't be read is the second one.
+#[test]
+fn what_she_began_is_there_or_none_or_nobody_can_say() {
+    let began = |more: Value| {
+        let mut line = json!({"event": "state", "unlocked": true});
+        for (k, v) in more.as_object().unwrap() {
+            line[k] = v.clone();
+        }
+        let Event::State { began, chat, .. } = serde_json::from_value(line).unwrap() else {
+            unreachable!()
+        };
+        (began.map(|b| json!(b)), json!(chat))
+    };
+    let good = json!({"message": "m_1", "at": "2026-12-28T10:12:07Z", "mark": "1798452727123", "seen": false});
+    assert_eq!(began(json!({})), (None, Value::Null));
+    assert_eq!(
+        began(json!({"began": null})),
+        (Some(Value::Null), Value::Null)
+    );
+    let mut more = good.clone();
+    more["text"] = json!("MARKER");
+    assert_eq!(
+        began(json!({"began": more, "chat": "t_1"})),
+        (Some(good.clone()), json!("t_1"))
+    );
+    for (field, bad) in [
+        ("mark", json!("179845272712")),
+        ("mark", json!("17984527271234")),
+        ("mark", json!("179845272712x")),
+        ("mark", json!(1798452727123u64)),
+        ("message", json!("a b")),
+        ("at", json!("yesterday")),
+        ("seen", json!("no")),
+    ] {
+        let mut odd = good.clone();
+        odd[field] = bad;
+        assert_eq!(
+            began(json!({"began": odd, "chat": "a/b"})),
+            (None, Value::Null),
+            "{field}"
+        );
+    }
+}
+
 #[test]
 fn what_she_is_doing_says_only_what_belongs_to_it() {
     let doing = |v: Value| {
@@ -708,5 +761,154 @@ fn what_she_is_doing_says_only_what_belongs_to_it() {
     );
     for none in [json!(null), json!({"kind": "own_time"}), json!("own")] {
         assert_eq!(doing(none.clone()), Value::Null, "{none}");
+    }
+}
+
+#[test]
+fn a_picture_is_what_its_first_bytes_say() {
+    let of = |b: &[u8]| Picture::of(b).map(Picture::word);
+    assert_eq!(of(b"\x89PNG\r\n\x1a\n...."), Some("image/png"));
+    assert_eq!(of(b"\xff\xd8\xff\xe0"), Some("image/jpeg"));
+    assert_eq!(of(b"GIF89a"), Some("image/gif"));
+    assert_eq!(of(b"RIFF\x01\x02\x03\x04WEBPVP8 "), Some("image/webp"));
+    for none in [
+        b"".as_slice(),
+        b"<svg onload=x>",
+        b"RIFF\x01\x02\x03\x04WAVE",
+        b"<html>GIF89a",
+        b"\0\0\0\x18ftypheic",
+        b"%PDF-1.7",
+    ] {
+        assert_eq!(of(none), None);
+    }
+}
+
+#[test]
+fn turned_down_strips_body_cookie_and_file_header() {
+    let mut req = Request::builder()
+        .method(Method::POST)
+        .uri("/api/novie-tab/file")
+        .header(header::CONTENT_LENGTH, "5")
+        .header(header::TRANSFER_ENCODING, "chunked")
+        .header(
+            FILE_HEADER,
+            "name=secret-tax.pdf&size=5&sha256=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        )
+        .header(header::COOKIE, format!("{COOKIE}=abc.def; other=1"))
+        .body(Body::from("hello"))
+        .unwrap();
+    turned_down(&mut req);
+    assert!(req.headers().get(FILE_HEADER).is_none());
+    assert!(req.headers().get(header::CONTENT_LENGTH).is_none());
+    assert!(req.headers().get(header::TRANSFER_ENCODING).is_none());
+    let cookies: Vec<&str> = req
+        .headers()
+        .get_all(header::COOKIE)
+        .iter()
+        .map(|v| v.to_str().unwrap())
+        .collect();
+    assert_eq!(cookies, vec!["other=1"]);
+}
+
+#[tokio::test]
+async fn empty_trailer_and_drip_frames_hit_file_deadlines() {
+    use axum::http::HeaderMap;
+    use futures_util::stream;
+    use http_body::Frame;
+
+    // 1. Repeated empty DATA frames never reset `between`.
+    let mut empty_body = Body::from_stream(stream::unfold((), |()| async {
+        tokio::time::sleep(Duration::from_millis(15)).await;
+        Some((Ok::<_, std::io::Error>(Bytes::new()), ()))
+    }));
+    let started = Instant::now();
+    let why = next_data(
+        &mut empty_body,
+        Duration::from_millis(80),
+        Instant::now() + Duration::from_millis(500),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(why.word(), "unfinished");
+    assert!(started.elapsed() < Duration::from_millis(300));
+
+    // 2. Repeated non-DATA trailer frames never reset `between`.
+    let trailer_stream = stream::unfold((), |()| async {
+        tokio::time::sleep(Duration::from_millis(15)).await;
+        Some((
+            Ok::<_, std::io::Error>(Frame::trailers(HeaderMap::new())),
+            (),
+        ))
+    });
+    let mut trailer_body = Body::new(http_body_util::StreamBody::new(trailer_stream));
+    let started = Instant::now();
+    let why = next_data(
+        &mut trailer_body,
+        Duration::from_millis(80),
+        Instant::now() + Duration::from_millis(500),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(why.word(), "unfinished");
+    assert!(started.elapsed() < Duration::from_millis(300));
+
+    // 3. 1-byte DATA frames faster than `between` still hit the overall `deadline`.
+    let mut drip_body = Body::from_stream(stream::unfold((), |()| async {
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        Some((Ok::<_, std::io::Error>(Bytes::from_static(b"x")), ()))
+    }));
+    let deadline = Instant::now() + Duration::from_millis(120);
+    let started = Instant::now();
+    let mut got = 0usize;
+    let err = loop {
+        match next_data(&mut drip_body, Duration::from_millis(80), deadline).await {
+            Ok(b) => got += b.len(),
+            Err(e) => break e,
+        }
+    };
+    assert_eq!(err.word(), "unfinished");
+    assert!(got >= 1);
+    assert!(started.elapsed() < Duration::from_millis(350));
+
+    // 4. Stalled/lost transfers skip the second drain.
+    assert!(!should_drain(&Err(Refusal::code(Code::Unfinished))));
+    assert!(!should_drain(&Err(Refusal::Lost)));
+    assert!(should_drain(&Err(Refusal::code(Code::TooLarge))));
+}
+
+#[test]
+fn a_file_is_named_once_and_whole() {
+    let sha = "a".repeat(64);
+    let said = |name: &str, size: &str, sha: &str| format!("name={name}&size={size}&sha256={sha}");
+    let good = Named::of(&said("a%20b.pdf", "7", &sha)).unwrap();
+    assert_eq!((good.name.as_str(), good.size), ("a b.pdf", 7));
+    let long = "a".repeat(256);
+    for bad in [
+        String::new(),
+        said("", "7", &sha),
+        said("   ", "7", &sha),
+        said(".", "7", &sha),
+        said("..", "7", &sha),
+        said("a..b.pdf", "7", &sha),
+        said("..%2F..%2Fetc%2Fpasswd", "7", &sha),
+        said("a%2Fb.pdf", "7", &sha),
+        said("a%5Cb.pdf", "7", &sha),
+        said("a%E2%80%AEfdp.exe", "7", &sha),
+        said("a%E2%81%A6b%E2%81%A9", "7", &sha),
+        said("a%E2%80%8Bb", "7", &sha),
+        said("a%E2%80%A8b", "7", &sha),
+        said("a%E2%80%A9b", "7", &sha),
+        said(&long, "7", &sha),
+        said("a%00", "7", &sha),
+        said("a%0A", "7", &sha),
+        said("a", "0", &sha),
+        said("a", "-1", &sha),
+        said("a", "x", &sha),
+        said("a", "7", "abc"),
+        said("a", "7", &"A".repeat(64)),
+        format!("{}&name=b", said("a", "7", &sha)),
+        format!("{}&other=1", said("a", "7", &sha)),
+    ] {
+        assert!(Named::of(&bad).is_none(), "{bad}");
     }
 }

@@ -8,8 +8,9 @@ const { steady } = require('./steady.cjs');
 const path = require('node:path');
 const fs = require('node:fs');
 const { spawn } = require('node:child_process');
+const { takePort } = require('./ports.cjs');
 const DIST = path.resolve(process.env.QA_DIST || path.join(__dirname, '..', 'dist'));
-const PORT = Number(process.env.QA_PORT || 31907);
+const PORT = takePort();
 const SHOTS = process.env.QA_SHOTS || '';
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const BASE = `http://127.0.0.1:${PORT}`;
@@ -94,9 +95,10 @@ const RUNS = [run('w4', 'Collect the opening hours of the three nurseries nearby
     }));
 
     // The tab as Novie, which is how he has it: the line on her (locked) page and on Earlier tasks.
-    const hers = spawn(process.execPath, [path.join(__dirname, 'v2-stub-server.cjs'), String(PORT + 40)], { env: { ...process.env, QA_DIST: DIST, QA_CODE: '1', AGENTS_BACKEND: '1', QA_AGENT_STATES: '1', QA_NOVIE_TAB: '1' }, stdio: 'ignore' });
+    const herPort = takePort();
+    const hers = spawn(process.execPath, [path.join(__dirname, 'v2-stub-server.cjs'), String(herPort)], { env: { ...process.env, QA_DIST: DIST, QA_CODE: '1', AGENTS_BACKEND: '1', QA_AGENT_STATES: '1', QA_NOVIE_TAB: '1' }, stdio: 'ignore' });
     try {
-      const base = `http://127.0.0.1:${PORT + 40}`;
+      const base = `http://127.0.0.1:${herPort}`;
       for (let i = 0; i < 100; i++) { try { if ((await fetch(`${base}/api/ready`)).status < 500) break; } catch { /* not yet */ } await new Promise((r) => setTimeout(r, 100)); }
       for (const phone of [true, false]) {
         const at = `Novie, ${phone ? 'phone' : 'computer'}`;

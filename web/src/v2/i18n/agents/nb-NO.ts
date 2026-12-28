@@ -110,7 +110,7 @@ export const NB_NO_AGENTS: Record<AgentsKey, string> = {
   "agents.harness.localEndpoint": "Bruker modellene på denne serveren",
   "agents.harness.signInLater": "Innloggingen skjer i en terminal, som nettappen ikke har ennå.",
   "agents.harness.reason.cannotPin": "Tillatelsene kan ikke låses ennå, så den er slått av.",
-  "agents.harness.reason.notInstalled": "Den er ikke installert på denne serveren.",
+  "agents.harness.reason.notInstalled": "Denne serveren bruker en annen kodeagent.",
   "agents.harness.reason.disabled": "En administrator har slått den av.",
   "agents.harness.reason.unknown": "Den kan ikke brukes på denne serveren akkurat nå.",
   "agents.policy.title": "Hva agenter kan gjøre",

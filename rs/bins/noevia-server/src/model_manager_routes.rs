@@ -91,6 +91,8 @@ pub struct Settings {
     /// `MODEL_LOADER_URL` as set.
     pub loader_url: Option<String>,
     pub loader_token: Option<String>,
+    /// Opt-in pinned brain model id (`NOEVIA_PINNED_BRAIN_MODEL`, trimmed; `None` = off).
+    pub pinned_brain_model: Option<String>,
 }
 
 impl std::fmt::Debug for Settings {
@@ -100,6 +102,7 @@ impl std::fmt::Debug for Settings {
             .field("sweep", &self.sweep)
             .field("loader_url", &self.loader_url.is_some())
             .field("loader_token", &self.loader_token.is_some())
+            .field("pinned_brain_model", &self.pinned_brain_model)
             .finish()
     }
 }
@@ -113,6 +116,7 @@ impl Settings {
             sweep: on && get(crate::sweep_host::SWITCH).as_deref() == Some("rust"),
             loader_url: get("MODEL_LOADER_URL"),
             loader_token: get("MODEL_LOADER_TOKEN").filter(|t| !t.is_empty()),
+            pinned_brain_model: crate::model_maint::parse_pinned_brain_model(get),
         }
     }
 
@@ -244,6 +248,10 @@ pub async fn serve(
         loader_url: settings.loader_url.clone(),
         loader_token: settings.loader_token.clone(),
         caps: caps(app),
+        pinned_brain_model: settings
+            .pinned_brain_model
+            .clone()
+            .or_else(|| app.config.maint.pinned_brain_model.clone()),
     };
     let (app2, user, rt) = (
         Arc::clone(app),
@@ -897,5 +905,198 @@ mod tests {
         })
         .await
         .unwrap();
+    }
+
+    #[tokio::test]
+    async fn pinned_brain_settings_and_proxy_block_delete_and_rename_in_rust_front() {
+        use axum::{body::Body, http::Request, http::Response};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        // 1. Settings::from_lookup parses NOEVIA_PINNED_BRAIN_MODEL opt-in (trimmed / None by default).
+        assert_eq!(Settings::from_lookup(&|_| None).pinned_brain_model, None);
+        assert_eq!(
+            Settings::from_lookup(&|k| (k == "NOEVIA_PINNED_BRAIN_MODEL").then(|| "  ".into()))
+                .pinned_brain_model,
+            None
+        );
+        assert_eq!(
+            Settings::from_lookup(&|k| {
+                (k == "NOEVIA_PINNED_BRAIN_MODEL").then(|| "  synthetic-brain  ".into())
+            })
+            .pinned_brain_model
+            .as_deref(),
+            Some("synthetic-brain")
+        );
+
+        // 2. End-to-end FrontHost + model_manager_proxy::handle wiring refuses delete/section-delete/rename
+        //    with 409 pinned_model_protected and makes ZERO mutating calls to the model loader.
+        let mutating_calls = Arc::new(AtomicUsize::new(0));
+        let mutating_srv = Arc::clone(&mutating_calls);
+        let loader_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let loader_base = format!("http://{}", loader_listener.local_addr().unwrap());
+        let loader_app = axum::Router::new().fallback(move |req: Request<Body>| {
+            let mutating = Arc::clone(&mutating_srv);
+            async move {
+                let path = req.uri().path().to_owned();
+                if req.method() == Method::GET && path == "/api/v1/models" {
+                    return Response::builder()
+                        .status(200)
+                        .header("content-type", "application/json")
+                        .body(Body::from(
+                            r#"{"models":[{"key":"brain.gguf","modelId":"synthetic-brain","sections":["synthetic-brain","alt-shared"]},{"key":"other.gguf","modelId":"synthetic-other","sections":["synthetic-other"]}]}"#,
+                        ))
+                        .unwrap();
+                }
+                mutating.fetch_add(1, Ordering::SeqCst);
+                Response::builder()
+                    .status(200)
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"ok":true}"#))
+                    .unwrap()
+            }
+        });
+        let loader_srv = crate::egress::spawn_in_context(async move {
+            axum::serve(loader_listener, loader_app).await.unwrap();
+        });
+
+        let core_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let core_base = format!("http://{}", core_listener.local_addr().unwrap());
+        let core_app = axum::Router::new().fallback(move |req: Request<Body>| async move {
+            let body = if req.uri().path() == "/internal/models/facts" {
+                r#"{"sidecarNames":[]}"#
+            } else {
+                r#"{"ok":true,"cleared":true}"#
+            };
+            Response::builder()
+                .status(200)
+                .header("content-type", "application/json")
+                .body(Body::from(body))
+                .unwrap()
+        });
+        let core_srv = crate::egress::spawn_in_context(async move {
+            axum::serve(core_listener, core_app).await.unwrap();
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let db =
+            server_store::rusqlite::Connection::open(server_store::db_path(dir.path())).unwrap();
+        db.execute_batch(include_str!(
+            "../../../crates/server-store/tests/fixtures/node-schema.sql"
+        ))
+        .unwrap();
+        drop(db);
+        let config = crate::config::Config::from_lookup(|key| match key {
+            "NOEVIA_LEGACY_UPSTREAM" => Some(core_base.clone()),
+            "NOEVIA_PROJECT_STORE_TOKEN" => Some("synthetic-store-token-0123456789abcdef".into()),
+            "UI_DATA_DIR" => Some(dir.path().to_string_lossy().into_owned()),
+            "NOEVIA_START_ID" => Some("11111111111111111111111111111111".into()),
+            "PUBLIC_ORIGIN" => Some("https://noevia.example.test".into()),
+            "MODEL_LOADER_URL" => Some(loader_base.clone()),
+            "NOEVIA_RUST_MODEL_MANAGER_SCAN" => Some("1".into()),
+            "NOEVIA_RUST_AUTO_ROLES_NATIVE" => Some("1".into()),
+            "NOEVIA_PINNED_BRAIN_MODEL" => Some("  synthetic-brain  ".into()),
+            _ => None,
+        })
+        .unwrap();
+        let app = crate::App::new(config);
+
+        let cases: Vec<(&str, &str, Option<&[u8]>)> = vec![
+            (
+                "POST",
+                "/api/model-manager/models/delete",
+                Some(br#"{"models":["brain.gguf"]}"#),
+            ),
+            (
+                "DELETE",
+                "/api/model-manager/sections/synthetic-brain",
+                None,
+            ),
+            ("DELETE", "/api/model-manager/sections/alt-shared", None),
+            (
+                "POST",
+                "/api/model-manager/sections/synthetic-brain/rename",
+                Some(br#"{"newName":"renamed"}"#),
+            ),
+            (
+                "POST",
+                "/api/model-manager/sections/alt-shared/rename",
+                Some(br#"{"newName":"renamed"}"#),
+            ),
+        ];
+
+        for (method, path, body) in cases {
+            app.model_scan_cache.clear(); // force cold cache on every check
+            let app_c = Arc::clone(&app);
+            let rt = tokio::runtime::Handle::current();
+            let method_s = method.to_owned();
+            let path_s = path.to_owned();
+            let body_v = body.map(<[u8]>::to_vec);
+            let out = tokio::task::spawn_blocking(move || {
+                let settings = &app_c.config.model_manager;
+                let cfg = Config {
+                    loader_url: settings.loader_url.clone(),
+                    loader_token: settings.loader_token.clone(),
+                    caps: caps(&app_c),
+                    pinned_brain_model: settings
+                        .pinned_brain_model
+                        .clone()
+                        .or_else(|| app_c.config.maint.pinned_brain_model.clone()),
+                };
+                let mut host = FrontHost {
+                    app: app_c,
+                    rt,
+                    user: "owner".into(),
+                    roles: None,
+                    reranker_env: None,
+                    sidecars: None,
+                    scan_token: None,
+                    scan_generation: None,
+                    hold: None,
+                    sweep: None,
+                    clear_failed: false,
+                };
+                let req = model_manager_proxy::Request {
+                    method: &method_s,
+                    path: &path_s,
+                    search: "",
+                    role: "admin",
+                    body: body_v.as_deref(),
+                };
+                model_manager_proxy::handle(&req, &cfg, &mut host)
+            })
+            .await
+            .unwrap();
+            match out {
+                Outcome::Answer(a) => {
+                    assert_eq!(a.status, 409, "{method} {path}: {:?}", a.body);
+                    assert_eq!(
+                        a.body.get("code").as_str(),
+                        Some("pinned_model_protected"),
+                        "{method} {path}: {:?}",
+                        a.body
+                    );
+                    assert_eq!(
+                        a.body.get("retryable"),
+                        &JValue::Bool(false),
+                        "{method} {path}: {:?}",
+                        a.body
+                    );
+                }
+                other => {
+                    assert!(
+                        matches!(other, Outcome::Answer(_)),
+                        "{method} {path}: expected Answer, got {other:?}"
+                    );
+                }
+            }
+        }
+        assert_eq!(
+            mutating_calls.load(Ordering::SeqCst),
+            0,
+            "pinned delete/section-delete/rename must never forward mutating requests to model loader"
+        );
+
+        loader_srv.abort();
+        core_srv.abort();
     }
 }

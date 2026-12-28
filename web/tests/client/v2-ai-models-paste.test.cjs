@@ -56,6 +56,7 @@ function fixture({ free = 412e9, delays = {}, jobs = [], queue = [], unregistere
     if ((m = /^\/api\/model-manager\/sections\/([^/]+)\/safe-defaults$/.exec(p)) && method === 'POST') { setUps.push(decodeURIComponent(m[1])); return { ok: true }; }
     if (p === '/api/models/presets/reload' && method === 'POST') return { unloaded: [] };
     if (p === '/api/models/autotune/queue') return queue === null ? undefined : { items: queue };
+    if (p === '/api/models/autotune/untuned') return { models: [], skipped: [], skipsHandTuned: true };
     if (p === '/api/models/auto-roles') return { roles: {} };
     return undefined;
   };
@@ -116,6 +117,8 @@ test('a file of a pasted repository downloads only through the approve dialog, w
     await d.waitFor(() => d.q('[data-approve-where]') && /\/models/.test(textOf(d.q('[data-approve-where]'))), { what: 'approve dialog' });
     assert.equal(textOf(d.q('[data-approve-size]')), 'Size: 9.0 GB');
     assert.equal(posts(d, /\/downloads$/).length, 0, 'nothing before the OK');
+    assert.equal(d.q('[data-approve-confirm]').disabled, true, 'pasted repo whose publisher was not verified requires the extra yes');
+    await d.click(d.q('[data-approve-untrusted-confirm]'));
     await d.click(d.q('[data-approve-confirm]'));
     await d.waitFor(() => d.q('[data-download-result]'), { what: 'queued notice' });
     assert.deepEqual(posts(d, /\/downloads$/).map((r) => r.body), [{ repo: 'synthetic/Paste-GGUF', path: 'Paste-Q8_0.gguf', placement: 'single-gpu', target: '' }]);
@@ -137,6 +140,8 @@ test('a pasted direct file link opens the approve dialog with its host; Download
     assert.equal(posts(d, /\/downloads$/).length, 0, 'Cancel sends nothing');
     await submit(d, 'https://files.example.net/models/tiny-Q4_0.gguf');
     await d.waitFor(() => d.q('[data-approve-confirm]'), { what: 'the dialog again' });
+    assert.equal(d.q('[data-approve-confirm]').disabled, true, 'direct URL requires the extra yes');
+    await d.click(d.q('[data-approve-untrusted-confirm]'));
     await d.click(d.q('[data-approve-confirm]'));
     await d.waitFor(() => d.q('[data-download-result]'), { what: 'queued notice' });
     assert.deepEqual(posts(d, /\/downloads$/).map((r) => r.body), [{ url: 'https://files.example.net/models/tiny-Q4_0.gguf', filename: 'tiny-Q4_0.gguf', placement: 'single-gpu', target: '' }]);
@@ -177,7 +182,7 @@ test('a repository the hub refuses says which refusal it was, never the service\
 });
 
 test('only the newest search or paste answers, even when an older search comes back later', async () => {
-  await withDom(server, { role: 'admin', hash: '#/ai/models', handler: fixture({ delays: { 'GET /api/model-manager/search?q=slow&limit=20&showUnsuitable=true': 400 } }) }, async (d) => {
+  await withDom(server, { role: 'admin', hash: '#/ai/models', handler: fixture({ delays: { 'GET /api/model-manager/search?q=slow&limit=20&showUnsuitable=true&trustedOnly=false': 400 } }) }, async (d) => {
     await openAvailable(d);
     await submit(d, 'slow');
     await submit(d, 'synthetic/Paste-GGUF');

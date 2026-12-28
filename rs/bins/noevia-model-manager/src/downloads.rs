@@ -160,6 +160,19 @@ struct State {
     samples: Vec<(f64, i64)>,
 }
 
+/// Setup record deferred until all shards of a queued model finish downloading.
+#[cfg(feature = "native-download-plan")]
+pub(super) struct PendingSetup {
+    pub(super) setup: crate::setup::Setup,
+    pub(super) state: Mutex<PendingSetupState>,
+}
+
+#[cfg(feature = "native-download-plan")]
+pub(super) struct PendingSetupState {
+    pub(super) remaining: usize,
+    pub(super) aborted: bool,
+}
+
 /// `DownloadJob`.
 pub struct Job {
     id: String,
@@ -172,6 +185,9 @@ pub struct Job {
     cancel: tokio::sync::watch::Sender<bool>,
     /// noevia#1959: the directory handle the transfer opened (set once it starts).
     place: std::sync::OnceLock<Arc<engine::Place>>,
+    /// Deferred placement setup record saved only once all shards for the section finish.
+    #[cfg(feature = "native-download-plan")]
+    pending_setup: Option<Arc<PendingSetup>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -660,6 +676,79 @@ impl Downloads {
     /// file, or `Full`) leaves the table exactly as it was instead of orphaning `queued` jobs
     /// that never get a worker.
     pub fn queue(self: &Arc<Self>, planned: Vec<Planned>) -> Queued {
+        #[cfg(feature = "native-download-plan")]
+        {
+            self.queue_with_setups(planned, Vec::new())
+        }
+        #[cfg(not(feature = "native-download-plan"))]
+        {
+            let mut started = Vec::new();
+            {
+                let mut jobs = lock(&self.jobs);
+                let reserved = lock(&self.reserved);
+                let mut fresh: Vec<(Planned, String)> = Vec::new();
+                for p in planned {
+                    let dest = match pyfmt::safe_dest(&self.config.models_dir, &p.filename) {
+                        pyfmt::Dest::Inside(dest) => dest,
+                        pyfmt::Dest::Outside | pyfmt::Dest::Raised => return Queued::Raised,
+                    };
+                    if self.reserved_for(&reserved, &dest) {
+                        return Queued::Deleting;
+                    }
+                    if jobs.iter().any(|j| j.dest == dest && j.active())
+                        || fresh.iter().any(|(_, d)| *d == dest)
+                    {
+                        continue;
+                    }
+                    fresh.push((p, dest));
+                }
+                if jobs.len().saturating_add(fresh.len()) > JOB_CAP {
+                    return Queued::Full;
+                }
+                for (p, dest) in fresh {
+                    let job = Arc::new(Job {
+                        id: self.new_id(&jobs),
+                        repo_id: p.repo_id,
+                        filename: p.filename,
+                        url: p.url,
+                        temp: pyfmt::temp_path(&dest),
+                        dest,
+                        state: Mutex::new(State {
+                            status: "queued",
+                            error: None,
+                            total: p.total_bytes,
+                            downloaded: 0,
+                            started_at: None,
+                            completed_at: None,
+                            chunks: Vec::new(),
+                            parallel: false,
+                            samples: Vec::new(),
+                        }),
+                        cancel: tokio::sync::watch::channel(false).0,
+                        place: std::sync::OnceLock::new(),
+                    });
+                    jobs.push(job.clone());
+                    started.push(job);
+                }
+                drop(reserved);
+            }
+            for job in started {
+                let me = self.clone();
+                crate::work::spawn(async move { me.run(job).await });
+            }
+            Queued::Done
+        }
+    }
+
+    /// Like [`Downloads::queue`], attaching deferred placement setup records that are only written
+    /// to `DATA_DIR/model-setup/` once every queued shard for that section completes cleanly.
+    #[cfg(feature = "native-download-plan")]
+    pub fn queue_with_setups(
+        self: &Arc<Self>,
+        planned: Vec<Planned>,
+        setups: Vec<crate::setup::Setup>,
+    ) -> Queued {
+        use std::collections::HashMap;
         let mut started = Vec::new();
         {
             let mut jobs = lock(&self.jobs);
@@ -683,7 +772,42 @@ impl Downloads {
             if jobs.len().saturating_add(fresh.len()) > JOB_CAP {
                 return Queued::Full;
             }
+            let mut pending_by_section: HashMap<String, Arc<PendingSetup>> = HashMap::new();
+            for setup in setups {
+                if pending_by_section.contains_key(&setup.section) {
+                    continue;
+                }
+                let already_active = jobs.iter().any(|j| {
+                    j.active()
+                        && crate::setup::section_group_for(&j.filename).as_deref()
+                            == Some(setup.section.as_str())
+                });
+                if already_active {
+                    continue;
+                }
+                let count = fresh
+                    .iter()
+                    .filter(|(p, _)| {
+                        crate::setup::section_group_for(&p.filename).as_deref()
+                            == Some(setup.section.as_str())
+                    })
+                    .count();
+                if count > 0 {
+                    pending_by_section.insert(
+                        setup.section.clone(),
+                        Arc::new(PendingSetup {
+                            setup,
+                            state: Mutex::new(PendingSetupState {
+                                remaining: count,
+                                aborted: false,
+                            }),
+                        }),
+                    );
+                }
+            }
             for (p, dest) in fresh {
+                let pending_setup = crate::setup::section_group_for(&p.filename)
+                    .and_then(|sec| pending_by_section.get(&sec).cloned());
                 let job = Arc::new(Job {
                     id: self.new_id(&jobs),
                     repo_id: p.repo_id,
@@ -704,6 +828,7 @@ impl Downloads {
                     }),
                     cancel: tokio::sync::watch::channel(false).0,
                     place: std::sync::OnceLock::new(),
+                    pending_setup,
                 });
                 jobs.push(job.clone());
                 started.push(job);
@@ -822,6 +947,8 @@ mod tests {
                 }),
                 cancel: tokio::sync::watch::channel(false).0,
                 place: std::sync::OnceLock::new(),
+                #[cfg(feature = "native-download-plan")]
+                pending_setup: None,
             };
             assert_eq!(
                 job.render(now),
@@ -951,6 +1078,8 @@ mod tests {
             }),
             cancel: tokio::sync::watch::channel(false).0,
             place: std::sync::OnceLock::new(),
+            #[cfg(feature = "native-download-plan")]
+            pending_setup: None,
         })
     }
 

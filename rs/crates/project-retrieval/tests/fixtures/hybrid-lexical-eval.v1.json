@@ -1,0 +1,253 @@
+{
+  "version": 1,
+  "description": "100% synthetic deterministic before/after evaluation corpus for A97b hybrid lexical + dense vector project search. Shared by Rust (project-retrieval/tests/hybrid_lexical.rs) and Node (core/server/rag-hybrid-lexical.test.cjs) for exact parity verification.",
+  "target": {
+    "profile": "embeddinggemma-2",
+    "model": "qa-embed-hybrid-v1"
+  },
+  "dim": 8,
+  "chunks": [
+    {
+      "id": 1,
+      "file": "runbook-transport.md",
+      "body": "Diagnostic code ERR_EPIPE_7741 fires when the upstream socket closes mid-flush during chunked response streaming.",
+      "embedding": [0.15, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.988]
+    },
+    {
+      "id": 2,
+      "file": "parts-catalog-b.md",
+      "body": "Replacement valve assembly SKU-9942-B requires stainless steel bolts torqued to forty-two newton meters.",
+      "embedding": [0.0, 0.12, 0.0, 0.0, 0.0, 0.0, 0.0, 0.992]
+    },
+    {
+      "id": 3,
+      "file": "runtime-flags.md",
+      "body": "Setting INFERENCE_GATE_PINNED_MODEL keeps the primary model resident across idle intervals and skips eviction.",
+      "embedding": [0.0, 0.0, 0.38, 0.0, 0.0, 0.0, 0.0, 0.925]
+    },
+    {
+      "id": 4,
+      "file": "changelog-v241.md",
+      "body": "Release v2.4.1 removes the deprecated X-Legacy-Hook header and requires signed HMAC webhook digests.",
+      "embedding": [0.0, 0.0, 0.0, 0.18, 0.0, 0.0, 0.0, 0.983]
+    },
+    {
+      "id": 5,
+      "file": "consensus-notes.md",
+      "body": "A follower cannot grant a new lease until the prior fencing token expires. Every quorum member persists the highest epoch number before acknowledging writes.",
+      "embedding": [0.12, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.992]
+    },
+    {
+      "id": 6,
+      "file": "tls-audit.md",
+      "body": "Disable silent fallback to legacy cipher suites when negotiating TLS 1.3 handshakes with strict peers.",
+      "embedding": [0.15, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.988]
+    },
+    {
+      "id": 7,
+      "file": "finance/INV_8831_LEDGER.md",
+      "body": "Quarterly reconciliation balances vendor disbursements against approved purchase orders and tax accruals.",
+      "embedding": [0.0, 0.1, 0.0, 0.0, 0.0, 0.0, 0.0, 0.995]
+    },
+    {
+      "id": 8,
+      "file": "dr-playbook.md",
+      "body": "Automatic failover promotes the warm standby replica whenever heartbeat probes time out for thirty seconds.",
+      "embedding": [0.0, 0.0, 0.0, 0.0, 0.99, 0.0, 0.0, 0.14]
+    },
+    {
+      "id": 9,
+      "file": "chassis-airflow.md",
+      "body": "Intake fan curves ramp linearly once silicon junction temperature crosses eighty degrees Celsius.",
+      "embedding": [0.0, 0.0, 0.0, 0.0, 0.0, 0.99, 0.0, 0.14]
+    },
+    {
+      "id": 10,
+      "file": "trust-lifecycle.md",
+      "body": "Background daemons mint fresh asymmetric keypairs every ninety days and retire prior certificates smoothly.",
+      "embedding": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.99, 0.14]
+    },
+    {
+      "id": 11,
+      "file": "infra-overview.md",
+      "body": "Cluster nodes report periodic latency spikes during scheduled maintenance windows across regional gateways.",
+      "embedding": [0.95, 0.1, 0.05, 0.0, 0.0, 0.0, 0.0, 0.28]
+    },
+    {
+      "id": 12,
+      "file": "infra-metrics.md",
+      "body": "Dashboard panels aggregate throughput counters and packet queue depth every sixty seconds.",
+      "embedding": [0.94, 0.08, 0.06, 0.0, 0.0, 0.0, 0.0, 0.32]
+    },
+    {
+      "id": 13,
+      "file": "infra-routing.md",
+      "body": "Edge proxies balance inbound traffic using weighted round robin tables with health checks.",
+      "embedding": [0.93, 0.05, 0.05, 0.0, 0.0, 0.0, 0.0, 0.35]
+    },
+    {
+      "id": 14,
+      "file": "infra-storage.md",
+      "body": "Snapshot archives rotate nightly onto cold object buckets with checksum verification.",
+      "embedding": [0.92, 0.05, 0.05, 0.0, 0.0, 0.0, 0.0, 0.38]
+    },
+    {
+      "id": 15,
+      "file": "infra-alerts.md",
+      "body": "Pager schedules escalate unresolved warnings after fifteen minutes without operator acknowledgement.",
+      "embedding": [0.91, 0.05, 0.05, 0.0, 0.0, 0.0, 0.0, 0.4]
+    },
+    {
+      "id": 16,
+      "file": "security-notes.md",
+      "body": "Audit reviews note legacy protocols sometimes trigger fallback routing during client negotiation.",
+      "embedding": [0.9, 0.05, 0.05, 0.0, 0.0, 0.0, 0.0, 0.42]
+    },
+    {
+      "id": 17,
+      "file": "ml-serving-a.md",
+      "body": "Batch schedulers pack incoming prompt queues to keep matrix compute units saturated.",
+      "embedding": [0.05, 0.05, 0.96, 0.0, 0.0, 0.0, 0.0, 0.27]
+    },
+    {
+      "id": 18,
+      "file": "ml-serving-b.md",
+      "body": "Quantized weight shards load sequentially from local NVMe partitions at startup.",
+      "embedding": [0.05, 0.05, 0.95, 0.0, 0.0, 0.0, 0.0, 0.3]
+    },
+    {
+      "id": 19,
+      "file": "parts-catalog-a.md",
+      "body": "Replacement valve assembly SKU-9942-A uses aluminum flange bolts tightened to eighteen newton meters.",
+      "embedding": [0.05, 0.96, 0.05, 0.0, 0.0, 0.0, 0.0, 0.27]
+    },
+    {
+      "id": 20,
+      "file": "changelog-prev.md",
+      "body": "Release v2.4.0 introduced optional batch compression for outbound webhook payloads.",
+      "embedding": [0.05, 0.05, 0.05, 0.96, 0.0, 0.0, 0.0, 0.27]
+    },
+    {
+      "id": 21,
+      "file": "ml-serving-c.md",
+      "body": "Context cache eviction clears idle sessions whenever memory pressure exceeds threshold.",
+      "embedding": [0.05, 0.05, 0.94, 0.0, 0.0, 0.0, 0.0, 0.33]
+    },
+    {
+      "id": 22,
+      "file": "ml-serving-d.md",
+      "body": "Streaming decoders flush partial token buffers over persistent loopback channels.",
+      "embedding": [0.05, 0.05, 0.93, 0.0, 0.0, 0.0, 0.0, 0.36]
+    },
+    {
+      "id": 23,
+      "file": "ml-serving-e.md",
+      "body": "Warmup probes compile kernel graphs before external requests reach the worker pool.",
+      "embedding": [0.05, 0.05, 0.92, 0.0, 0.0, 0.0, 0.0, 0.38]
+    },
+    {
+      "id": 24,
+      "file": "ml-serving-f.md",
+      "body": "Telemetry exporters record prompt prefill duration and output token throughput per model.",
+      "embedding": [0.05, 0.05, 0.91, 0.0, 0.0, 0.0, 0.0, 0.4]
+    },
+    {
+      "id": 25,
+      "file": "ml-serving-g.md",
+      "body": "Slot allocators reserve contiguous tensor arenas for concurrent request pipelines.",
+      "embedding": [0.05, 0.05, 0.9, 0.0, 0.0, 0.0, 0.0, 0.42]
+    }
+  ],
+  "queries": [
+    {
+      "id": "q_err_code",
+      "kind": "exact",
+      "query": "What causes ERR_EPIPE_7741?",
+      "embedding": [0.98, 0.2, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+      "gold_file": "runbook-transport.md",
+      "expect_off_hit": false,
+      "expect_on_max_rank": 1
+    },
+    {
+      "id": "q_sku",
+      "kind": "exact",
+      "query": "Replacement valve assembly SKU-9942-B torque spec",
+      "embedding": [0.05, 0.99, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+      "gold_file": "parts-catalog-b.md",
+      "expect_off_hit": false,
+      "expect_on_max_rank": 2
+    },
+    {
+      "id": "q_config_flag",
+      "kind": "exact",
+      "query": "How does INFERENCE_GATE_PINNED_MODEL work?",
+      "embedding": [0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+      "gold_file": "runtime-flags.md",
+      "expect_off_hit": false,
+      "expect_on_max_rank": 1
+    },
+    {
+      "id": "q_version",
+      "kind": "exact",
+      "query": "Breaking changes in release v2.4.1",
+      "embedding": [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0],
+      "gold_file": "changelog-v241.md",
+      "expect_off_hit": false,
+      "expect_on_max_rank": 2
+    },
+    {
+      "id": "q_noncontig_terms",
+      "kind": "exact",
+      "query": "quorum lease fencing epoch",
+      "embedding": [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+      "gold_file": "consensus-notes.md",
+      "expect_off_hit": false,
+      "expect_on_max_rank": 2
+    },
+    {
+      "id": "q_exact_phrase",
+      "kind": "exact",
+      "query": "silent fallback to legacy cipher",
+      "embedding": [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+      "gold_file": "tls-audit.md",
+      "expect_off_hit": false,
+      "expect_on_max_rank": 2
+    },
+    {
+      "id": "q_filename",
+      "kind": "exact",
+      "query": "Check INV_8831_LEDGER specs",
+      "embedding": [0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+      "gold_file": "finance/INV_8831_LEDGER.md",
+      "expect_off_hit": false,
+      "expect_on_max_rank": 1
+    },
+    {
+      "id": "q_sem_outage",
+      "kind": "semantic",
+      "query": "restoring service after an unexpected crash",
+      "embedding": [0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0],
+      "gold_file": "dr-playbook.md",
+      "expect_off_hit": true,
+      "expect_on_max_rank": 1
+    },
+    {
+      "id": "q_sem_thermal",
+      "kind": "semantic",
+      "query": "preventing processor overheating under sustained load",
+      "embedding": [0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+      "gold_file": "chassis-airflow.md",
+      "expect_off_hit": true,
+      "expect_on_max_rank": 1
+    },
+    {
+      "id": "q_sem_rotation",
+      "kind": "semantic",
+      "query": "replacing expired signing credentials automatically",
+      "embedding": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+      "gold_file": "trust-lifecycle.md",
+      "expect_off_hit": true,
+      "expect_on_max_rank": 1
+    }
+  ]
+}

@@ -174,6 +174,7 @@ pub mod shared;
 pub mod skills;
 pub mod sources;
 pub mod system_one;
+pub mod thinking_budget;
 pub mod time;
 pub mod toolboxes;
 pub mod tools_mode;

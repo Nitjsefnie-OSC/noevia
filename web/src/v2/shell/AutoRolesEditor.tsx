@@ -4,6 +4,7 @@ import { cn } from '../lib/utils';
 import { Button } from '../components/ui/button';
 import { Section } from './settings-ui';
 import { fetchAutoRoles, fetchInstalledModels, setAutoRoles } from '../../shared/api';
+import { useModelsChanged } from '../../shared/models-changed';
 import { invalidateModelReads } from '../../shared/model-reads';
 import { notifyModelsChanged } from '../../shared/models-changed';
 import { modelDisplayName } from '../../shared/model-display-name';
@@ -38,17 +39,21 @@ export function AutoRolesEditor() {
   const selects = useRef<Partial<Record<RoleId, HTMLSelectElement | null>>>({});
   const uid = useId();
 
+  const [modelsRev, setModelsRev] = useState(0);
+  useModelsChanged(useCallback(() => setModelsRev((n) => n + 1), []));
+
   useEffect(() => {
     let live = true;
     Promise.all([fetchAutoRoles(), fetchInstalledModels()])
       .then(([raw, models]) => {
         if (!live) return;
         const parsed = parseRolesReply(raw);
-        setReply(parsed); setRows(models); setSaved(parsed.roles); setDraft(parsed.roles);
+        setReply(parsed); setRows(models);
+        if (modelsRev === 0) { setSaved(parsed.roles); setDraft(parsed.roles); }
       })
-      .catch(() => { if (live) setFailed(true); });
+      .catch(() => { if (live && modelsRev === 0) setFailed(true); });
     return () => { live = false; };
-  }, []);
+  }, [modelsRev]);
 
   useEffect(() => {
     if (!focusRole || busy) return; // a picker that is disabled while a save is still finishing cannot take focus

@@ -42,6 +42,7 @@ import { useAgentStop } from './AgentStop';
 import { useAgentLabel } from './ModeSwitch';
 import { useNovieHome } from './novie-home';
 import { useHer } from '../data/novie-mood';
+import { NovieThingsRailRows } from '../surfaces/NovieThings';
 import { RECENT_RUNS, useRecentRuns } from './agent-recent';
 import {
   createAgentChannel,
@@ -52,6 +53,7 @@ import {
 } from '../data/agents-channels';
 import { useAgentsAvailable } from '../data/agents-availability';
 import { ARCHIVED_EVENT, takeArchivedRequest } from '../lib/entry-routes';
+import { Button } from '../components/ui/button';
 import '../i18n/common';
 import '../i18n/projects';
 import '../i18n/shell';
@@ -486,7 +488,7 @@ function VirtualChatRows({
 }
 
 function RecentsList({ onOpen, sheet }: { onOpen: (id: string) => void; sheet?: boolean }) {
-  const { chats: rows, projects, loaded, error, patchChat, deleteChat, moveChat } = useWorkspace();
+  const { chats: rows, projects, loaded, error, again, patchChat, deleteChat, moveChat } = useWorkspace();
   const t = useT();
   const surface = useSurface();
   const openId = useSubroute();
@@ -674,6 +676,13 @@ function RecentsList({ onOpen, sheet }: { onOpen: (id: string) => void; sheet?: 
     </div>
   );
 
+  // The heading stands above the list or after the pinned chats. When the filter empties or fills the pinned ones it moves, and its button is a new one: that takes the focus over.
+  const filterRef = useRef<HTMLButtonElement>(null);
+  const filterHeld = useRef(false);
+  useLayoutEffect(() => {
+    if (filterHeld.current && document.activeElement !== filterRef.current) filterRef.current?.focus({ preventScroll: true });
+    filterHeld.current = false;
+  }, [activeOnly]);
   const heading = (
       <SectionLabel
         trailing={
@@ -681,10 +690,11 @@ function RecentsList({ onOpen, sheet }: { onOpen: (id: string) => void; sheet?: 
             <Tooltip>
               <TooltipTrigger asChild>
                 <button
+                  ref={filterRef}
                   type="button"
                   aria-label={activeOnly ? t('rail.showAllChats') : t('rail.showActiveChats')}
                   aria-pressed={activeOnly}
-                  onClick={() => setActiveOnly(!activeOnly)}
+                  onClick={(e) => { filterHeld.current = document.activeElement === e.currentTarget; setActiveOnly(!activeOnly); }}
                   className={cn('flex size-6 items-center justify-center rounded-sm text-fg-subtle hover:bg-hover hover:text-fg', activeOnly && 'bg-selected text-fg')}
                 >
                   <ListFilter className="size-3.5" strokeWidth={1.75} />
@@ -740,6 +750,7 @@ function RecentsList({ onOpen, sheet }: { onOpen: (id: string) => void; sheet?: 
       ) : rest.map(row)}
       {searchFailed && <span role="alert" className="px-2 py-1.5 text-xs text-danger">{t('rail.searchChatsFailed')}</span>}
       {error && <span role="alert" className="px-2 py-1.5 text-xs text-danger">{error}</span>}
+      {error && again && <Button size="sm" variant="ghost" data-chats-again="" className="self-start" onClick={again}>{t('common.tryAgain')}</Button>}
       {visible.length === 0 && !error && (
         <span className="px-2 py-1.5 text-xs text-fg-subtle">{!loaded ? t('rail.loadingChats') : q ? t('rail.noMatch', { query: query ?? '' }) : showArchived ? t('rail.nothingArchived') : t('rail.noChats')}</span>
       )}
@@ -1107,6 +1118,7 @@ function HerList({ surface, nav, place, computer, extra }: { surface: Surface | 
   const waiting = counted(useWaiting().agents).length;
   return (
     <>
+      <NovieThingsRailRows onNavigate={() => nav('agents')} />
       {computer && <RailRow icon={Monitor} label={computer.name} collapsed={false} active={computer.open} onClick={computer.go} />}
       {place && <RailRow icon={Waves} label={place.name} collapsed={false} active={place.open} onClick={place.go} />}
       {extra}

@@ -326,6 +326,9 @@ pub struct Outcome {
     pub read: Option<String>,
     /// The whole result (the client's and the model's copies are cut from it): what the cloud hold reads.
     pub result: String,
+    /// Whether the underlying tool execution reported failure (preserved across per-turn cache hits
+    /// for the opt-in tool-loop breaker without altering OFF-by-default gate semantics).
+    pub(crate) call_failed: bool,
 }
 
 /// The turn's tool state shared across its rounds.
@@ -357,7 +360,7 @@ pub struct Tools<'a> {
     pub reduce: &'a (dyn Fn(&str, usize) -> String + Sync),
     pub source_links: &'a (dyn Fn(&str) -> Vec<String> + Sync),
     pub tool_result_cap: usize,
-    cache: HashMap<Vec<u16>, (String, bool)>,
+    cache: HashMap<Vec<u16>, (String, bool, bool)>,
     pub declined: Vec<String>,
     /// #2968: the writes whose card ran out after the client had left: nobody is there for another round, so the reply
     /// ends saying so.
@@ -372,6 +375,9 @@ pub struct Tools<'a> {
     pub egress: Option<&'a Egress>,
     /// #844: chat.cjs `cloudHold`.
     hold: chat_egress::CloudHold,
+    /// Opt-in turn-local 3-stage near-duplicate guard for web search/fetch results (`None` when
+    /// `NOEVIA_WEB_DEDUP_GUARD` is OFF or on Diary turns). Dropped when the turn ends.
+    pub web_dedup: Option<crate::web_dedup::WebDedupGuard>,
 }
 
 fn audit_denied<H: Host>(host: &H, name: &str, reason: &str) {
@@ -505,6 +511,41 @@ impl<'a> Tools<'a> {
             client: ClientResults::default(),
             egress: None,
             hold: chat_egress::CloudHold::default(),
+            web_dedup: None,
+        }
+    }
+
+    /// Permanently disable the turn-local web dedup guard for the rest of this turn (e.g. if a
+    /// Diary tool is invoked mid-turn).
+    pub(crate) fn disable_web_dedup(&mut self) {
+        self.web_dedup = None;
+    }
+
+    /// Annotate a successful web search / web fetch result strictly AFTER `frame_untrusted` closes
+    /// `</untrusted>` (flags-only: 100% of `framed_content` is preserved verbatim and the appended
+    /// `[Note: ...]` block sits outside the untrusted boundary so web content cannot spoof flags).
+    /// No-op when `web_dedup` is `None`, `host.web_dedup_guard()` is false, or `tool_name` is not
+    /// an allowlisted web tool.
+    pub(crate) fn annotate_web_result<H: Host>(
+        &mut self,
+        host: &H,
+        tool_name: &str,
+        raw_result: &str,
+        for_model_view: &str,
+        framed_content: String,
+    ) -> String {
+        if crate::web_dedup::is_diary_tool(tool_name) || !host.web_dedup_guard() {
+            self.web_dedup = None;
+            return framed_content;
+        }
+        match self.web_dedup.as_mut() {
+            Some(guard) => guard.annotate_tool_result_with_view(
+                tool_name,
+                raw_result,
+                for_model_view,
+                framed_content,
+            ),
+            None => framed_content,
         }
     }
 
@@ -596,6 +637,7 @@ impl<'a> Tools<'a> {
         };
         let mut ran_ok = false;
         let mut failed = false;
+        let mut cached_failed = false;
         let mut card_target = None;
         let mut write_print = None;
         let mut wrote = false;
@@ -611,7 +653,10 @@ impl<'a> Tools<'a> {
             Err(_) => CHECK_FAULT.to_string(),
             Ok(tool_exchange::Check::Answer(a)) => js::from_units(&a),
             Ok(tool_exchange::Check::Run(key)) => match self.cache.get(&key) {
-                Some((r, _)) => r.clone(),
+                Some((r, _, f)) => {
+                    cached_failed = *f;
+                    r.clone()
+                }
                 None => {
                     let write = self.is_write(&call.name);
                     let r = match self
@@ -691,7 +736,7 @@ impl<'a> Tools<'a> {
                                             Ran::Refused | Ran::Unavailable | Ran::Aborted
                                         )
                                     {
-                                        self.cache.retain(|_, (_, w)| *w);
+                                        self.cache.retain(|_, (_, w, _)| *w);
                                         wrote = true;
                                     }
                                     match ran {
@@ -751,22 +796,35 @@ impl<'a> Tools<'a> {
                             }
                         }
                     };
-                    self.cache.insert(key, (r.clone(), write));
+                    self.cache.insert(key, (r.clone(), write, failed));
                     r
                 }
             },
         };
+        if crate::web_dedup::is_diary_tool(&call.name) {
+            self.disable_web_dedup();
+        }
+        let is_error = result.starts_with("ERROR")
+            && !result.get(5..).is_some_and(|rest| {
+                rest.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+            });
+        let applied = ran_ok && write_print.is_some() && !failed && !is_error;
+        let ok = !failed && !is_error;
+        let result_succeeded = ok
+            && !self.not_approved.contains(&result)
+            && !self.not_run.contains(&result);
         let for_model = (self.reduce)(&result, self.tool_result_cap);
         let framed = prompt_framing::framing::frame_untrusted(
             &js::to_units("tool result"),
             &name_units,
             &js::to_units(&for_model),
         );
-        let is_error = result.starts_with("ERROR")
-            && !result.get(5..).is_some_and(|rest| {
-                rest.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
-            });
-        let applied = ran_ok && write_print.is_some() && !failed && !is_error;
+        let framed_text = js::from_units(&framed);
+        let model_content = if result_succeeded {
+            self.annotate_web_result(host, &call.name, &result, &for_model, framed_text)
+        } else {
+            framed_text
+        };
         let user = host.user_id();
         if applied {
             if let Some(fp) = &write_print {
@@ -795,7 +853,6 @@ impl<'a> Tools<'a> {
         if self.is_public(&call.name, applied) {
             event.push(("public", JValue::Bool(true)));
         }
-        let ok = !failed && !is_error;
         let links = if ok {
             (self.source_links)(&result)
         } else {
@@ -806,13 +863,14 @@ impl<'a> Tools<'a> {
             message: js::obj([
                 ("role", js::s("tool")),
                 ("tool_call_id", call.id.clone()),
-                ("content", js::s(js::from_units(&framed))),
+                ("content", js::s(model_content)),
             ]),
             applied: applied.then(|| (call.name.clone(), card_target.clone())),
             wrote,
             links,
             read: ok.then(|| result.clone()),
             result,
+            call_failed: failed || cached_failed || is_error,
         }
     }
 
@@ -875,12 +933,12 @@ impl<'a> Tools<'a> {
             // A revoked skill outranks the block, as in `gate()`. An allowed call gets the skill
             // check in `after_answer`.
             if let Some(r) = self.skill_refusal(host, &cleaned.name).await {
-                self.cache.insert(key, (r.clone(), false));
+                self.cache.insert(key, (r.clone(), false, false));
                 return refused(cleaned, name_units, r);
             }
             audit_denied(host, &cleaned.name, "blocked");
             let r = blocked_text(&cleaned.name);
-            self.cache.insert(key, (r.clone(), false));
+            self.cache.insert(key, (r.clone(), false, false));
             return refused(cleaned, name_units, r);
         }
         if policy != "allow" {
@@ -899,7 +957,7 @@ impl<'a> Tools<'a> {
             )
             .await
         {
-            self.cache.insert(key, (text.clone(), false));
+            self.cache.insert(key, (text.clone(), false, false));
             return refused(cleaned, name_units, text);
         }
         let run = ToolRun {
@@ -998,30 +1056,43 @@ impl<'a> Tools<'a> {
             }
         };
         if cacheable {
-            self.cache.insert(prep.key, (result.clone(), false));
+            self.cache.insert(prep.key, (result.clone(), false, failed));
         }
         self.finalize_read_outcome(host, &prep.call, &prep.name_units, offset, result, failed)
     }
 
     fn finalize_read_outcome<H: Host>(
         &mut self,
-        _host: &H,
+        host: &H,
         call: &Call,
         name_units: &[u16],
         offset: f64,
         result: String,
         failed: bool,
     ) -> Outcome {
+        if crate::web_dedup::is_diary_tool(&call.name) {
+            self.disable_web_dedup();
+        }
+        let is_error = result.starts_with("ERROR")
+            && !result.get(5..).is_some_and(|rest| {
+                rest.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+            });
+        let ok = !failed && !is_error;
+        let result_succeeded = ok
+            && !self.not_approved.contains(&result)
+            && !self.not_run.contains(&result);
         let for_model = (self.reduce)(&result, self.tool_result_cap);
         let framed = prompt_framing::framing::frame_untrusted(
             &js::to_units("tool result"),
             name_units,
             &js::to_units(&for_model),
         );
-        let is_error = result.starts_with("ERROR")
-            && !result.get(5..).is_some_and(|rest| {
-                rest.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
-            });
+        let framed_text = js::from_units(&framed);
+        let model_content = if result_succeeded {
+            self.annotate_web_result(host, &call.name, &result, &for_model, framed_text)
+        } else {
+            framed_text
+        };
         let mut event = vec![
             ("type", js::s("tool_result")),
             ("index", js::n(offset + call.index)),
@@ -1037,7 +1108,6 @@ impl<'a> Tools<'a> {
         if self.is_public(&call.name, false) {
             event.push(("public", JValue::Bool(true)));
         }
-        let ok = !failed && !is_error;
         let links = if ok {
             (self.source_links)(&result)
         } else {
@@ -1048,13 +1118,14 @@ impl<'a> Tools<'a> {
             message: js::obj([
                 ("role", js::s("tool")),
                 ("tool_call_id", call.id.clone()),
-                ("content", js::s(js::from_units(&framed))),
+                ("content", js::s(model_content)),
             ]),
             applied: None,
             wrote: false,
             links,
             read: ok.then(|| result.clone()),
             result,
+            call_failed: failed || is_error,
         }
     }
 
@@ -1075,7 +1146,7 @@ impl<'a> Tools<'a> {
             Ok(tool_exchange::Check::Answer(a)) => return (js::from_units(&a), false),
             Ok(tool_exchange::Check::Run(key)) => key,
         };
-        if let Some((r, _)) = self.cache.get(&key) {
+        if let Some((r, _, _)) = self.cache.get(&key) {
             return (r.clone(), false);
         }
         let run = ToolRun {
@@ -1100,7 +1171,7 @@ impl<'a> Tools<'a> {
             // Only a grant's redeem answers these; a prefetch carries none.
             Ran::Refused | Ran::Unavailable => (CHECK_FAULT.to_string(), false),
         };
-        self.cache.insert(key, (text.clone(), false));
+        self.cache.insert(key, (text.clone(), false, failed));
         (text, failed)
     }
 
@@ -1403,7 +1474,17 @@ impl<'a> Tools<'a> {
                 .write_target(name, &call.args, self.chat_key.as_deref())
                 .await
             {
-                Target::Refused(_) => return self.revoked(host, TARGET_CHANGED).await,
+                // Nothing is known of the target now, so the call does not run; whether it changed is not known either.
+                Target::Refused(error) => {
+                    let (text, why) = if host.left() {
+                        (format!("ERROR: the reply was stopped before {name} could run, so it was not run. Nothing was changed."), "aborted")
+                    } else {
+                        (format!("ERROR: {} {name} was not run and nothing was changed. Ask again if it is still wanted.", sentence(&error)), "write-target")
+                    };
+                    audit_denied(host, name, why);
+                    self.not_run.insert(text.clone());
+                    return self.revoked(host, &text).await;
+                }
                 Target::Found { target, kind } if !target.is_empty() => {
                     (Some(target), kind.filter(|k| !k.is_empty()))
                 }

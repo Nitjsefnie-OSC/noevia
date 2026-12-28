@@ -109,7 +109,7 @@ export const EN_GB_AGENTS = {
   "agents.harness.localEndpoint": "Uses this server's models",
   "agents.harness.signInLater": "Signing in runs in a terminal, which the web app does not have yet.",
   "agents.harness.reason.cannotPin": "Its permissions cannot be locked down yet, so it is switched off.",
-  "agents.harness.reason.notInstalled": "It is not installed on this server.",
+  "agents.harness.reason.notInstalled": "This server uses a different coding agent.",
   "agents.harness.reason.disabled": "An administrator has switched it off.",
   "agents.harness.reason.unknown": "It cannot be used on this server right now.",
   "agents.policy.title": "What agents may do",

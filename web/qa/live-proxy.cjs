@@ -32,6 +32,8 @@ const remember = (setCookie) => {
     if (i > 0) { const name = pair.slice(0, i).trim(); const value = pair.slice(i + 1).trim(); if (/max-age=0|expires=thu, 01 jan 1970/i.test(line) || value === '') jar.delete(name); else jar.set(name, value); }
   }
 };
+/** The token the server compares, under its new or its old name. */
+const csrfToken = () => jar.get('__Host-noevia_csrf') || jar.get('cowork_csrf') || '';
 const cookieHeader = () => [...jar].map(([k, v]) => `${k}=${v}`).join('; ');
 
 function qaEnvHost() {
@@ -73,7 +75,7 @@ function signIn() {
 
 // Sign the QA session out again when the proxy stops, so it leaves no extra device behind.
 const signOut = () => new Promise((resolve) => {
-  const csrf = jar.get('noevia_csrf') || jar.get('cowork_csrf');
+  const csrf = csrfToken();
   upstream('POST', '/api/auth/logout', { cookie: cookieHeader(), origin: ORIGIN.origin, 'content-type': 'application/json', 'content-length': 2, ...(csrf ? { 'x-csrf-token': csrf } : {}) }, '{}', (res) => { res.resume(); res.on('end', resolve); });
   setTimeout(resolve, 5000);
 });
@@ -97,6 +99,8 @@ for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => { signOut().then(
       delete headers['accept-encoding'];
       headers.cookie = cookieHeader();
       if (headers.origin) headers.origin = ORIGIN.origin;
+      // Once the server has given up the old names the page finds no token here (see below), so this proxy adds the one it keeps.
+      if (!['GET', 'HEAD', 'OPTIONS'].includes(req.method) && !headers['x-csrf-token'] && csrfToken()) headers['x-csrf-token'] = csrfToken();
       if (headers.referer) headers.referer = headers.referer.replace(/^http:\/\/[^/]+/, ORIGIN.origin);
       upstream(req.method, req.url, headers, body.length ? body : null, (up) => {
         remember(up.headers['set-cookie']);
@@ -104,9 +108,8 @@ for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => { signOut().then(
         const out = { ...up.headers };
         delete out['set-cookie'];
         // The client reads the CSRF cookie in JS; the session cookie stays inside this proxy.
-        // The server is moving the cookie from cowork_csrf to noevia_csrf; pass on whichever it set.
-        out['set-cookie'] = ['noevia_csrf', 'cowork_csrf'].filter((name) => jar.get(name)).map((name) => `${name}=${jar.get(name)}; Path=/; SameSite=Lax`);
-        if (!out['set-cookie'].length) delete out['set-cookie'];
+        // A browser takes no __Host- cookie over plain http, so the page gets the token under the old name, whichever name the server used.
+        if (csrfToken()) out['set-cookie'] = [`cowork_csrf=${csrfToken()}; Path=/; SameSite=Lax`];
         res.writeHead(up.statusCode, out);
         up.pipe(res);
       });

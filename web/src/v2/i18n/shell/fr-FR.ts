@@ -332,10 +332,12 @@ export const FR_FR_SHELL: Record<ShellKey, string> = {
   "rail.hers.stopAllBody": "Novie arrête la réponse en cours. Toutes les tâches précédentes en cours s’arrêtent maintenant, et aucune ne démarre avant que vous les repreniez. Code continue.",
   "rail.hers.awake": "réveillée",
   "rail.hers.asleep": "endormie",
+  "rail.hers.wrote": "vous a écrit",
   "rail.hers.stopLockedBody": "Toutes les tâches précédentes en cours s’arrêtent maintenant, et aucune ne démarre avant que vous les repreniez. Code continue. Pour arrêter Novie elle-même, déverrouillez-la d’abord.",
   "rail.hers.stopAsleepBody": "Novie dort. À son réveil, elle ne reprendra pas votre message. Toutes les tâches précédentes en cours s’arrêtent maintenant, et aucune ne démarre avant que vous les repreniez. Code continue.",
   "rail.hers.notStopped.one": "Sa réponse n’a pas été arrêtée. 1 tâche précédente interrompue.",
   "rail.hers.notStopped.other": "Sa réponse n’a pas été arrêtée. {count} tâches précédentes interrompues.",
   "rail.hers.onlyHers": "Sa réponse a été arrêtée, mais pas les tâches précédentes. Réessayez.",
   "shell.notLoaded": "Cette page n’a pas pu être chargée. Noevia réessaie automatiquement.",
+  "settingsPage.mail": "E-mail",
 };

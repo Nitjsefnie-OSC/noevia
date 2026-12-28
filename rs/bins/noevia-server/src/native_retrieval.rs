@@ -40,9 +40,12 @@ use std::sync::Mutex;
 
 use embedding_worker::{http::Http, runtime, Config as EmbeddingConfig, Target};
 use project_retrieval::hits::Hit;
-use project_retrieval::policy::{current_snapshot, embedding_off, observe, Observation};
+use project_retrieval::policy::{
+    current_snapshot, embedding_off, hybrid_lexical_enabled, observe, Observation,
+    HYBRID_LEXICAL_ENV,
+};
 use project_retrieval::rerank::{self, Chain};
-use project_retrieval::search::{self, ImageSettings, Versions, WithImages};
+use project_retrieval::search::{self, ImageSettings, VersionCut, Versions, WithImages};
 use prompt_framing::embedding_input::{self, Kind, Profile};
 use prompt_framing::js::units;
 
@@ -127,11 +130,12 @@ pub struct Deps<'a> {
     pub knobs: &'a HashMap<String, String>,
 }
 
-const KNOBS: [&str; 4] = [
+const KNOBS: [&str; 5] = [
     "RAG_RERANK_POOL",
     "RAG_RERANK_KEEP",
     "RAG_RERANK_DEADLINE_MS",
     "RERANK_API_KEY",
+    HYBRID_LEXICAL_ENV,
 ];
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -281,7 +285,9 @@ impl Retrieval {
                 maintenance_held: &held,
                 rerank_env: Some(&rerank_env),
                 versions: Versions::new(),
-                limit: TOP_K,
+                // Text hits are discarded here: limit = 0 skips both dense text search and any
+                // hybrid lexical scan while still running the image search.
+                limit: 0,
                 until: None,
             },
             Some(self.images),
@@ -442,22 +448,56 @@ where
         return none;
     }
     let versions = inputs.versions;
+    let limit = inputs.limit;
+    let hybrid = hybrid_lexical_enabled(deps.knobs.get(HYBRID_LEXICAL_ENV).map(String::as_str));
+    let question_for_search = inputs.question.to_owned();
     let mut found = blocking(move || {
         let conn = search::open_index(&path).ok()??;
         let target = search::Target {
             profile: &profile,
             model: &model,
         };
-        match images {
-            Some(settings) => {
+        match (images, hybrid) {
+            (Some(settings), _) if limit == 0 => {
+                search::search_images_only(&conn, target, &query, settings).ok()
+            }
+            (None, _) if limit == 0 => Some(WithImages::default()),
+            (Some(settings), false) => {
                 search::search_with_images(&conn, target, &query, pool, &versions, settings).ok()
             }
-            None => search::search(&conn, target, &query, pool, &versions)
+            (None, false) => search::search(&conn, target, &query, pool, &versions)
                 .ok()
                 .map(|text| WithImages {
                     text,
                     ..WithImages::default()
                 }),
+            (Some(settings), true) => search::search_with_images_hybrid(
+                &conn,
+                target,
+                &question_for_search,
+                &query,
+                pool,
+                &versions,
+                settings,
+                VersionCut::AfterLimit,
+                true,
+            )
+            .ok(),
+            (None, true) => search::search_hybrid(
+                &conn,
+                target,
+                &question_for_search,
+                &query,
+                pool,
+                &versions,
+                VersionCut::AfterLimit,
+                true,
+            )
+            .ok()
+            .map(|text| WithImages {
+                text,
+                ..WithImages::default()
+            }),
         }
     })
     .await

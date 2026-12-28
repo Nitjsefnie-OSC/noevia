@@ -233,3 +233,116 @@ test('the start id comes from the supervisor when it is well formed', () => {
   }
   assert.notEqual(read(''), read(''), 'each process without one makes its own');
 });
+
+test('noevia#2977: once the chat is deleted nothing of its reply is written again, by a save or at the end', async () => {
+  const dir = temp(), record = createTurnRecord();
+  record.observe({ type: 'delta', text: 'Synthetic words.' });
+  let deleted = false;
+  const saves = partial.startPartialSaves({ dir, chatId: 'c-2977', record, everyMs: 5, deleted: () => deleted });
+  await wait(40);
+  assert.equal(partial.readPartial(dir, 'c-2977').content, 'Synthetic words.');
+  deleted = true;
+  fs.rmSync(partial.fileFor(dir, 'c-2977'));
+  await wait(40);
+  assert.equal(partial.readPartial(dir, 'c-2977'), null, 'no save brings it back');
+  saves.finish({ keep: record.partialEntry() });
+  assert.equal(partial.readPartial(dir, 'c-2977'), null, 'nor does the end of the turn');
+});
+
+test('noevia#2977: a delete is looked for between two saves too', async () => {
+  const dir = temp(), record = createTurnRecord();
+  let asked = 0;
+  const saves = partial.startPartialSaves({ dir, chatId: 'c-2977-w', record, everyMs: 60000, watchMs: 5, deleted: () => { asked += 1; return asked >= 3; } });
+  await wait(80);
+  assert.equal(asked, 3, 'asked until the chat is deleted, then no more');
+  saves.finish();
+});
+
+test('noevia#2977: async deleted check does not stack overlapping watch ticks and stops once deleted', async () => {
+  const dir = temp(), record = createTurnRecord();
+  record.observe({ type: 'delta', text: 'Synthetic words.' });
+  let inFlight = 0, maxConcurrent = 0, calls = 0;
+  let releaseFirst;
+  const firstPending = new Promise((resolve) => { releaseFirst = resolve; });
+  const saves = partial.startPartialSaves({
+    dir,
+    chatId: 'c-2977-async',
+    record,
+    everyMs: 60000,
+    watchMs: 5,
+    deleted: async () => {
+      calls += 1;
+      inFlight += 1;
+      maxConcurrent = Math.max(maxConcurrent, inFlight);
+      try {
+        if (calls === 1) {
+          await firstPending;
+          return false;
+        }
+        return true;
+      } finally {
+        inFlight -= 1;
+      }
+    },
+  });
+  await wait(45);
+  assert.equal(calls, 1, 'overlapping ticks must not start a second check while one is in flight');
+  assert.equal(maxConcurrent, 1);
+  releaseFirst();
+  await wait(45);
+  assert.equal(calls, 2, 'stops polling once async check confirms deleted');
+  assert.equal(maxConcurrent, 1);
+  saves.finish({ keep: record.partialEntry() });
+  assert.equal(partial.readPartial(dir, 'c-2977-async'), null, 'confirmed delete prevents keep write at finish');
+});
+
+test('noevia#2977: finish({ keep }) awaits async deleted: () => true without writing partial even before watchMs fires', async () => {
+  const dir = temp(), record = createTurnRecord();
+  record.observe({ type: 'delta', text: 'Synthetic words.' });
+  const saves = partial.startPartialSaves({
+    dir,
+    chatId: 'c-2977-finish-del',
+    record,
+    everyMs: 60000,
+    watchMs: 60000,
+    deleted: async () => true,
+  });
+  await saves.finish({ keep: record.partialEntry() });
+  assert.equal(partial.readPartial(dir, 'c-2977-finish-del'), null, 'async deleted: true must prevent keep write');
+});
+
+test('noevia#2977: finish({ keep }) handles rejecting async deleted without unhandled rejection and honors pre-checked deleted override', async (t) => {
+  const unhandled = [];
+  const onUnhandled = (err) => unhandled.push(err);
+  process.on('unhandledRejection', onUnhandled);
+  t.after(() => process.off('unhandledRejection', onUnhandled));
+
+  const dir = temp(), record = createTurnRecord();
+  record.observe({ type: 'delta', text: 'Synthetic keep.' });
+  const saves = partial.startPartialSaves({
+    dir,
+    chatId: 'c-2977-finish-busy',
+    record,
+    everyMs: 60000,
+    watchMs: 60000,
+    deleted: async () => { throw new Error('PROJECTS_BUSY'); },
+  });
+  await saves.finish({ keep: record.partialEntry() });
+  await wait(20);
+  assert.equal(unhandled.length, 0, 'rejecting async deleted must not trigger unhandledRejection');
+  assert.equal(partial.readPartial(dir, 'c-2977-finish-busy')?.content, 'Synthetic keep.');
+
+  // Pre-checked deleted boolean avoids redundant async calls in finish({ keep, deleted }).
+  let called = 0;
+  const preChecked = partial.startPartialSaves({
+    dir,
+    chatId: 'c-2977-finish-override',
+    record,
+    everyMs: 60000,
+    watchMs: 60000,
+    deleted: async () => { called += 1; return false; },
+  });
+  await preChecked.finish({ keep: record.partialEntry(), deleted: true });
+  assert.equal(called, 0, 'pre-checked deleted override must not invoke deleted() again');
+  assert.equal(partial.readPartial(dir, 'c-2977-finish-override'), null);
+});

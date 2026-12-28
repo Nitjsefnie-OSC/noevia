@@ -6,9 +6,10 @@
 const path = require('node:path');
 const fs = require('node:fs');
 const { spawn } = require('node:child_process');
+const { takePort } = require('./ports.cjs');
 const ROOT = path.join(__dirname, '..');
 const DIST = path.resolve(process.env.QA_DIST || path.join(ROOT, 'dist'));
-const PORT = Number(process.env.QA_PORT || 31881);
+const PORT = takePort();
 const SHOTS = process.env.QA_SHOTS || '';
 const BEFORE = process.env.QA_BEFORE === '1';
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');

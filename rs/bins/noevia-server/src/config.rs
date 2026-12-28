@@ -106,6 +106,9 @@ pub struct RhythmTickSettings {
 /// kit: the release flips it with the normal rollback-dry/flip procedure.
 pub const UI_V2_DEFAULT: &str = "NOEVIA_UI_V2_DEFAULT";
 
+/// Switch for legacy `cowork_*` cookie names (default on; `0` disables reading/setting and clears them).
+pub const OLD_COOKIE_NAMES: &str = "NOEVIA_OLD_COOKIE_NAMES";
+
 #[derive(Debug, Clone)]
 pub struct Config {
     pub approval_revocation: crate::approval_revocation::Revoker,

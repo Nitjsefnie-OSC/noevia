@@ -3,6 +3,7 @@
 #
 # Usage: memcap [--max SIZE] [--] <command...>
 #   SIZE: PCRUN_MEM_MAX from the environment, default 12G (K/M/G/T suffix, bytes without one).
+#   PCRUN_ID: optional run identifier; sets --unit=pcrun-$PCRUN_ID on the systemd scope so journalctl OOM checks match.
 #   Set PCRUN_MEM_MAX=0 (or "off") only for a job that legitimately needs more and say why in the job's brief.
 #
 # Mode 1 (preferred): a transient systemd user scope with MemoryMax=SIZE and MemorySwapMax=0 (cgroup v2). The kernel
@@ -42,10 +43,24 @@ if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ] && [ -S "$XDG_RUNTIME_DIR/bus" ]; then
   export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
 fi
 
+unit_args=()
+unit_name=""
+if [ -n "${PCRUN_ID:-}" ]; then
+  [[ "$PCRUN_ID" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "memcap: bad PCRUN_ID '$PCRUN_ID' (use letters, digits, '.', '_', or '-')" >&2; exit 2; }
+  stripped_id="${PCRUN_ID%.scope}"
+  [ -n "$stripped_id" ] || { echo "memcap: bad PCRUN_ID '$PCRUN_ID' (use letters, digits, '.', '_', or '-')" >&2; exit 2; }
+  unit_name="pcrun-${stripped_id}"
+  unit_args=(--unit="$unit_name")
+fi
+
 if [ "${MEMCAP_FORCE_FALLBACK:-0}" != 1 ] && command -v systemd-run >/dev/null 2>&1 \
    && timeout 10 systemd-run --user --scope --quiet -p "MemoryMax=$bytes" -p MemorySwapMax=0 true >/dev/null 2>&1; then
-  echo "memcap: MemoryMax=$size MemorySwapMax=0 (systemd user scope)" >&2
-  exec systemd-run --user --scope --quiet -p "MemoryMax=$bytes" -p MemorySwapMax=0 -- "$@"
+  if [ -n "$unit_name" ]; then
+    echo "memcap: MemoryMax=$size MemorySwapMax=0 (systemd user scope ${unit_name}.scope)" >&2
+  else
+    echo "memcap: MemoryMax=$size MemorySwapMax=0 (systemd user scope)" >&2
+  fi
+  exec systemd-run --user --scope --quiet --collect ${unit_args[@]+"${unit_args[@]}"} -p "MemoryMax=$bytes" -p MemorySwapMax=0 -- "$@"
 fi
 
 factor=${PCRUN_VMEM_FACTOR:-4}

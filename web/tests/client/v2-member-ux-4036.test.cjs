@@ -130,3 +130,19 @@ test("#4036: CodeRouteOff renders a plain-language explanation with Back to Chat
     assert.match(d.q("[data-code-off]").textContent, /Back to Chat/i);
   });
 });
+
+test("Code switched off: an administrator's Settings button opens the page that has the switch", async () => {
+  await withDom(server, { role: "admin", hash: "#/code", handler: () => undefined }, async (d) => {
+    ensureDomShims(d);
+    const { CodeRouteOff } = await d.ssr("/src/v2/surfaces/AgentsOff.tsx");
+    const { switchesFor } = await d.ssr("/src/v2/lib/feature-places.ts");
+    const { AreasProvider } = await d.ssr("/src/v2/data/areas.tsx");
+    const { UnfinishedProvider } = await d.ssr("/src/v2/lib/unfinished.tsx");
+    const h = d.React.createElement;
+    await d.mount(h(AreasProvider, null, h(UnfinishedProvider, null, h(CodeRouteOff))));
+    const button = await d.waitFor(() => d.byText("[data-code-off] button", "Settings"), { what: "the Settings button" });
+    await d.click(button);
+    assert.match(d.w.location.hash, /^#\/settings\/agent$/i);
+    assert.equal(switchesFor("Agent", [{ name: "codeHarness", enabled: false }]).length, 1, "the switch is on that page");
+  });
+});

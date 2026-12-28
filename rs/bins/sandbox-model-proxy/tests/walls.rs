@@ -25,6 +25,10 @@ struct Fake {
     /// The gateway has no token route (an older build).
     no_token_route: AtomicBool,
     stream: AtomicBool,
+    /// The stream is sent as fast as it is taken.
+    flood: AtomicBool,
+    /// Pieces of a flood that were taken.
+    taken: AtomicUsize,
     /// Streams whose connection the proxy closed.
     closed: AtomicUsize,
     seen: Mutex<Vec<String>>,
@@ -115,6 +119,14 @@ async fn upstream(fake: Arc<Fake>) -> SocketAddr {
                 let head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\n\r\n";
                 let _ = sock.write_all(head.as_bytes()).await;
                 let mut probe = [0u8; 1];
+                let piece = format!("10000\r\n{}\r\n", "d".repeat(0x10000));
+                while fake.flood.load(Ordering::SeqCst) {
+                    if sock.write_all(piece.as_bytes()).await.is_err() {
+                        fake.closed.fetch_add(1, Ordering::SeqCst);
+                        return;
+                    }
+                    fake.taken.fetch_add(1, Ordering::SeqCst);
+                }
                 loop {
                     if sock.write_all(b"6\r\ndata:\n\r\n").await.is_err() {
                         break;
@@ -291,6 +303,47 @@ async fn an_owner_chat_cuts_a_running_reply_and_holds_new_ones() {
     assert!(
         held.contains("owner_active") && held.contains("retry-after"),
         "{held}"
+    );
+}
+
+/// The reader is slower than the model, so everything between them is full when the owner comes.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reply_cut_behind_a_slow_reader_does_not_look_complete() {
+    let fake = Arc::new(Fake::default());
+    fake.stream.store(true, Ordering::SeqCst);
+    fake.flood.store(true, Ordering::SeqCst);
+    let addr = start(Arc::clone(&fake)).await;
+    let mut sock = TcpStream::connect(addr).await.unwrap();
+    sock.write_all(post("/v1/chat/completions", CHAT).as_bytes())
+        .await
+        .unwrap();
+    let mut chunk = [0u8; 4096];
+    assert!(sock.read(&mut chunk).await.unwrap() > 0);
+    let mut before = usize::MAX;
+    loop {
+        let now = fake.taken.load(Ordering::SeqCst);
+        if now == before {
+            break;
+        }
+        before = now;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+    fake.owner.store(true, Ordering::SeqCst);
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while fake.closed.load(Ordering::SeqCst) == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the model was let go although nobody was reading");
+    let mut rest = Vec::new();
+    let _ = tokio::time::timeout(Duration::from_secs(20), sock.read_to_end(&mut rest))
+        .await
+        .expect("the reply ended");
+    assert!(!rest.is_empty());
+    assert!(
+        !rest.ends_with(b"0\r\n\r\n"),
+        "a cut reply must not look complete"
     );
 }
 

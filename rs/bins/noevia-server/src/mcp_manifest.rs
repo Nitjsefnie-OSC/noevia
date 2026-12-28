@@ -271,6 +271,29 @@ mod tests {
         assert_eq!(off[1], on[1]);
     }
 
+    /// noevia#4511: the storage is no longer Nextcloud, so no built-in box is labelled with its name, and
+    /// no two boxes look alike in a picker. Ids keep their `nextcloud-` prefix: saved choices use them.
+    #[test]
+    fn built_in_labels_are_distinct_and_never_say_nextcloud() {
+        // The storage file tools' box is in the list in a build that has them.
+        let boxes = manifest_with(true, true);
+        let builtin =
+            js_json::parse(include_str!("../../../contracts/builtin-toolboxes.json")).unwrap();
+        let JValue::Arr(builtins) = builtin.get("boxes") else {
+            panic!("contracts/builtin-toolboxes.json has no boxes")
+        };
+        let seen: Vec<String> = boxes
+            .iter()
+            .chain(builtins)
+            .map(|b| b.get("label").as_str().unwrap().to_lowercase())
+            .collect();
+        assert!(seen.len() >= 24 + 3, "{seen:?}");
+        for (i, label) in seen.iter().enumerate() {
+            assert!(!label.contains("nextcloud"), "{label}");
+            assert!(!seen[..i].contains(label), "two boxes are called {label}");
+        }
+    }
+
     #[test]
     fn a_hint_is_appended_once_and_never_replaces() {
         let t = tool("a", "does a thing");

@@ -6,3 +6,5 @@ coverage/
 *.log
 # QA screenshots stay outside the repo (#1794); scripts write them to $QA_SHOTS.
 qa-shots*/
+# What qa/run.cjs leaves behind: pictures and logs, one folder per script.
+qa-out*/

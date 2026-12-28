@@ -482,17 +482,24 @@ async fn service() -> Result<(), Box<dyn std::error::Error>> {
     // #1747: idle chat models unload themselves (llama.cpp `sleep-idle-seconds` in the chat
     // preset's `[*]` section). A bad value stops startup; a preset that cannot be rewritten does not.
     // noevia#1863: an admin's choice, kept in DATA_DIR, wins over the env seed.
-    let idle_unload = Arc::new(noevia_model_manager::idle_unload::Reconciler::with_store(
-        environment("MODELS_INI_PATH", "/models/models.ini")?.into(),
-        noevia_model_manager::idle_unload::parse_env(Some(&environment(
-            noevia_model_manager::idle_unload::ENV,
-            "",
-        )?))?,
-        Some(
-            std::path::Path::new(&environment("DATA_DIR", "/data")?)
-                .join(noevia_model_manager::idle_unload::STORE_FILE),
-        ),
-    ));
+    let pinned_ids = noevia_model_manager::idle_unload::parse_pinned_ids(Some(&environment(
+        noevia_model_manager::idle_unload::PINNED_ENV,
+        "",
+    )?));
+    let idle_unload = Arc::new(
+        noevia_model_manager::idle_unload::Reconciler::with_store(
+            environment("MODELS_INI_PATH", "/models/models.ini")?.into(),
+            noevia_model_manager::idle_unload::parse_env(Some(&environment(
+                noevia_model_manager::idle_unload::ENV,
+                "",
+            )?))?,
+            Some(
+                std::path::Path::new(&environment("DATA_DIR", "/data")?)
+                    .join(noevia_model_manager::idle_unload::STORE_FILE),
+            ),
+        )
+        .with_pinned(pinned_ids),
+    );
     if let Err(error) = idle_unload.reconcile().await {
         eprintln!("idle unload: {error}");
     }
@@ -619,6 +626,14 @@ async fn service() -> Result<(), Box<dyn std::error::Error>> {
             estimates_cache_cap_mib: section_autoconfig.settings.as_ref().map(|s| s.cache_cap),
             #[cfg(not(feature = "native-section-autoconfig"))]
             estimates_cache_cap_mib: None,
+        });
+    }
+    #[cfg(all(feature = "native-search", feature = "native-download-plan"))]
+    if let (Some(search), Some(host)) = (search.as_ref(), host.as_ref()) {
+        search.set_host_fit(noevia_model_manager::search::HostFitSource {
+            host: Arc::clone(host),
+            drm: noevia_model_manager::placement::DRM_ROOT.into(),
+            vram_live: Some(noevia_model_manager::vram_live::configured_path()),
         });
     }
     let telemetry_native = true;

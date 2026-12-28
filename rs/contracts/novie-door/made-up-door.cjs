@@ -36,12 +36,20 @@ const which = { run: anId, request: anId, generation: whole(0, 2 ** 53) };
 const pass = { pass: text(128) };
 const SHAPES = {
   unlock: [[{ step: is('begin') }], [{ step: is('answer'), challenge_id: anId, credential }], [{ step: is('lock'), ...pass }]],
-  send: [[{ message_id: (v) => typeof v === 'string' && UUID.test(v), text: (v) => typeof v === 'string' }, { ...pass, while: is('steer'), run: anId }]],
+  send: [[{ message_id: (v) => typeof v === 'string' && UUID.test(v), text: (v) => typeof v === 'string' }, { ...pass, while: is('steer'), run: anId, files: (v) => Array.isArray(v) && v.length > 0 && v.length <= 10 && v.every(anId) && new Set(v).size === v.length }]],
+  file: [[{ name: text(1024), size: whole(1, 2 ** 40), sha256: (v) => typeof v === 'string' && /^[0-9a-f]{64}$/.test(v), ...pass }]],
+  drop: [[{ files: (v) => Array.isArray(v) && v.length > 0 && v.length <= 10 && v.every(anId), ...pass }]],
   stop: [[{ run: anId }]],
   approval: [[{ step: is('answer'), choice: is('deny'), ...which }], [{ step: is('begin'), choice: is('once'), ...which }, pass],
     [{ step: is('answer'), choice: is('once'), challenge_id: anId, credential, ...which }, pass]],
   history: [[{ limit: whole(1, 100) }, { before: anId, ...pass }]],
   status: [[{}, pass]],
+  picture: [[{ picture: anId, ...pass }]],
+  seen: [[{ mark: (v) => typeof v === 'string' && /^\d{13}$/.test(v) }, { chat: anId, ...pass }]],
+  things: [[{}, pass]],
+  thing: [[{ thing: anId }, pass]],
+  'thing-set': [[{ thing: anId, base: whole(1, 2 ** 53), set: plain }, pass]],
+  'thing-back': [[{ thing: anId, base: whole(1, 2 ** 53) }, pass]],
 };
 
 /** A passkey that exists only while this door runs. */
@@ -60,20 +68,91 @@ function makePasskey() {
   };
 }
 
+const PIECE = 262144;
+/** What her door shows, told by the first bytes. */
+const kindOf = (b) => (b.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex')) ? 'image/png' : b.subarray(0, 3).equals(Buffer.from('ffd8ff', 'hex')) ? 'image/jpeg' : /^GIF8[79]a/.test(b.toString('latin1', 0, 6)) ? 'image/gif' : /^RIFF[^]{4}WEBP/.test(b.toString('latin1', 0, 12)) ? 'image/webp' : null);
+/** A picture of hers: a lemon on a dark table, 48 by 32, made here pixel by pixel so that nothing has to be stored. */
+const LEMON = (() => {
+  const w = 48, h = 32, raw = Buffer.alloc((w * 3 + 1) * h);
+  for (let y = 0; y < h; y += 1) for (let x = 0; x < w; x += 1) {
+    const inside = ((x - 24) / 15) ** 2 + ((y - 16) / 10) ** 2 < 1, tip = ((x - 40) / 3) ** 2 + ((y - 16) / 2.5) ** 2 < 1;
+    raw.set(inside || tip ? [255, 216 - Math.abs(y - 13) * 4, 40] : [38, 24 + y, 44], y * (w * 3 + 1) + 1 + x * 3);
+  }
+  const zlib = require('node:zlib'), chunk = (name, data) => { const body = Buffer.concat([Buffer.from(name), data]), len = Buffer.alloc(4), sum = Buffer.alloc(4); len.writeUInt32BE(data.length); sum.writeUInt32BE(zlib.crc32(body)); return Buffer.concat([len, body, sum]); };
+  const head = Buffer.alloc(13); head.writeUInt32BE(w, 0); head.writeUInt32BE(h, 4); head.set([8, 2, 0, 0, 0], 8);
+  return Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), chunk('IHDR', head), chunk('IDAT', zlib.deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]);
+})();
 const COMMAND = 'rm -rf /tmp/made-up-folder';
 /** Looks finished at the top; what matters is at its end. */
 const LONG = `echo "tidy up"${'\n'.repeat(160)}rm -rf /tmp/made-up-folder/photos`;
 const FOREIGN = '<img src=x onerror="window.__bad=1"><script>window.__bad=1</script>\n\n![away](https://elsewhere.invalid/p.png?q=secret) and [a link](javascript:window.__bad=1)\n\n**Bold** and `code`.';
+const HOSTILE_THING_LINE = '<script>window.__bad=1</script> https://elsewhere.invalid [x](https://elsewhere.invalid) <img src=x onerror="window.__bad=1">';
+const thingId = () => `h_${crypto.randomBytes(8).toString('base64url').slice(0, 10)}`;
+const DISALLOWED_THING_CHAR = /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b\u200c\u200e\u200f\u2028-\u202e\u2060-\u206f\ufeff\ufff9-\ufffb\u{e0000}-\u{e007f}]/u;
+const oneLine = (v, most) => typeof v === 'string' && !/^[\s\u200d\ufe0f]*$/.test(v) && [...v].length <= most && !DISALLOWED_THING_CHAR.test(v);
+const diffLists = (prevValues, nextValues) => {
+  const added = [], removed = [], ticked = [], unticked = [];
+  for (const name of new Set([...Object.keys(prevValues || {}), ...Object.keys(nextValues || {})])) {
+    const a = Array.isArray(prevValues?.[name]) ? prevValues[name] : [];
+    const b = Array.isArray(nextValues?.[name]) ? nextValues[name] : [];
+    // Prefix match first so in-place tick/untick is always exact even with duplicate texts.
+    const usedA = new Set(), usedB = new Set();
+    const common = Math.min(a.length, b.length);
+    for (let i = 0; i < common; i += 1) {
+      if (a[i].text === b[i].text) {
+        usedA.add(i); usedB.add(i);
+        if (!a[i].done && b[i].done) ticked.push(b[i].text);
+        else if (a[i].done && !b[i].done) unticked.push(b[i].text);
+      }
+    }
+    for (let i = 0; i < a.length; i += 1) {
+      if (usedA.has(i)) continue;
+      const match = b.findIndex((x, j) => !usedB.has(j) && x.text === a[i].text);
+      if (match >= 0) {
+        usedA.add(i); usedB.add(match);
+        if (!a[i].done && b[match].done) ticked.push(b[match].text);
+        else if (a[i].done && !b[match].done) unticked.push(b[match].text);
+      } else { removed.push(a[i].text); }
+    }
+    for (let j = 0; j < b.length; j += 1) if (!usedB.has(j)) added.push(b[j].text);
+  }
+  return { added, removed, ticked, unticked };
+};
 
 function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], challengeMs = 120000, approvalMs = 300000, stepMs = 40, aliveMs = 15000 } = {}) {
   const key = makePasskey();
-  const door = { key, rpId, origins, novie: 'awake', wakes: null, heard: [], history: [], kept: [], passes: new Map(), away: false, touches: 0, left: 0 };
+  const door = { key, rpId, origins, novie: 'awake', wakes: null, heard: [], history: [], kept: [], passes: new Map(), away: false, touches: 0, left: 0, chat: id('t'), begun: null, seenTo: '0000000000000', dropped: [] };
   const challenges = new Map(), runs = new Map(), messages = new Map(), pages = new Map();
+  const files = new Map(), pictures = new Map(), things = new Map(), rawThings = new Map();
+  let hadThings = false;
+  const clone = (x) => JSON.parse(JSON.stringify(x));
+  const show = (bytes) => { const picture = `p_${sha(bytes).toString('base64url').slice(0, 22)}`; pictures.set(picture, bytes); return { picture, type: kindOf(bytes), size: bytes.length }; };
+  const createThing = ({ id: givenId, title, parts, values, by = 'her', at = stamp(Date.now()) }) => {
+    const tid = givenId || thingId();
+    const look = { title, parts: parts ?? [{ kind: 'list', name: 'items' }] };
+    const snap = { thing: tid, rev: 1, look: clone(look), values: clone(values), by, at, back: false, last: diffLists({}, values) };
+    things.set(tid, { id: tid, versions: [snap] });
+    hadThings = true;
+    return snap;
+  };
+  const updateThing = (tid, { look, values, by = 'her', at = stamp(Date.now()) }) => {
+    const entry = things.get(tid);
+    if (!entry) return null;
+    const prev = entry.versions[entry.versions.length - 1];
+    const nextLook = clone(look ?? prev.look), nextValues = clone(values ?? prev.values);
+    const snap = { thing: tid, rev: prev.rev + 1, look: nextLook, values: nextValues, by, at, back: true, last: diffLists(prev.values, nextValues) };
+    entry.versions.push(snap);
+    if (entry.versions.length > 500) entry.versions.splice(0, entry.versions.length - 500);
+    return snap;
+  };
+  const openRefs = (refs) => (refs || []).filter((r) => things.has(r.thing) || rawThings.has(r.thing)).slice(0, 4);
   let refused = 0;
+  let news = 0;
   /** `older`: true is a door from before steps and reasons, 'days' the one that was installed first (novie 8c27f1d6), 'waiting' one that lists what waits
-   *  and can't be told anything in the middle of an answer. */
-  const lacks = (what) => door.older === true || (door.older === 'waiting' && what === 'steer') || (door.older === 'days' && what !== 'steps' && what !== 'days');
-  const waits = (r, why) => ({ run: r.id, message_id: r.message_id, since: r.since, why, text: r.his.slice(0, 4096), cut: r.his.length > 4096 });
+   *  and can't be told anything in the middle of an answer, 'steer' one before files and began, 'silent' the last one before she could write first. */
+  const lacks = (what) => door.older === true || (what === 'began' && !!door.older) || (what === 'files' && (door.older === 'days' || door.older === 'steer' || !!door.noFiles)) || (door.older === 'waiting' && what === 'steer') || (door.older === 'days' && what !== 'steps' && what !== 'days');
+  const named = (f) => ({ file: f.id, name: f.name, size: f.size });
+  const waits = (r, why) => ({ run: r.id, message_id: r.message_id, since: r.since, why, text: r.his.slice(0, 4096), cut: r.his.length > 4096, ...(lacks('files') ? {} : { files: r.files.map(named) }) });
   /** She reads one message after the other, in the order they came. */
   let turn = Promise.resolve();
 
@@ -151,7 +230,8 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
       return;
     }
     run.begun = !has('asleep');
-    door.history.push({ message: id('m'), at: stamp(Date.now()), who: 'him', text: his, cut: false, pictures: 0 });
+    door.history.push({ message: id('m'), at: stamp(Date.now()), who: 'him', text: his, cut: false, pictures: run.shown.length, files: run.names, shown: run.shown });
+    door.seenTo = String(Date.now()); // his own message says that he has seen what she began before it
     if (has('asleep')) { say('asleep', { until: stamp(door.wakes ?? Date.now() + 3600000) }); await wait(stepMs * 20); while (has('night') && !run.stopped && door.novie === 'asleep') await wait(stepMs); run.begun = true; }
     if (has('cut')) run.hangUp();
     if (has('silent')) { run.listening = false; run.quiet = true; await wait(3600000); }
@@ -176,9 +256,45 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
       const said = await ask(has('long') ? LONG : has('unreadable') ? '' : COMMAND, 'deletes a folder with everything in it', has('unreadable') ? ['deny'] : undefined);
       answer = said === 'once' ? 'Done. The folder is gone.' : 'Fine, I left it alone.';
     }
+    if (has('list-hostile')) answer = 'Here is a list with unusual words.';
+    else if (has('list-update')) answer = 'Ticked on your side, I see it. I added the roof felt, 5 m is enough for 2 x 2 m.';
+    else if (has('list')) answer = 'Here it is. I put in what we need first. Change whatever you like.';
     if (!(await words(answer)) || run.stopped) result = 'stopped';
     const all = run.said.trim();
-    const hers = (t) => door.history.push({ message: id('m'), at: stamp(Date.now()), who: 'novie', text: t, cut: false, pictures: 0 });
+    const drawn = has('draw') && result === 'completed' ? (has('many') ? Array.from({ length: 9 }, (_, i) => show(Buffer.concat([LEMON, Buffer.from([i])]))) : [show(LEMON)]) : [];
+    const madeThings = [];
+    if (result === 'completed' && !lacks('things')) {
+      if (has('list-hostile')) {
+        const snap = createThing({
+          title: HOSTILE_THING_LINE.slice(0, 120),
+          parts: [{ kind: 'list', name: 'items', label: HOSTILE_THING_LINE.slice(0, 120) }],
+          values: { items: [{ text: HOSTILE_THING_LINE, done: false }] },
+        });
+        madeThings.push({ thing: snap.thing, title: snap.look.title });
+      } else if (has('list-update') && things.size > 0) {
+        const entry = [...things.values()].at(-1);
+        const prev = entry.versions[entry.versions.length - 1];
+        const nextItems = [...(prev.values.items || []), { text: 'Roof felt, 5 m', done: false }];
+        const snap = updateThing(entry.id, { values: { ...prev.values, items: nextItems }, by: 'her' });
+        madeThings.push({ thing: snap.thing, title: snap.look.title });
+      } else if (has('list')) {
+        const snap = createThing({
+          title: 'Garden shed',
+          values: {
+            items: [
+              { text: 'Measure the floor', done: true },
+              { text: 'Screws, 5 x 60 mm', done: false },
+              { text: 'Four posts', done: false },
+              { text: 'Ask the neighbor for the long ladder', done: false },
+              { text: 'Paint the door', done: false },
+            ],
+          },
+        });
+        madeThings.push({ thing: snap.thing, title: snap.look.title });
+      }
+    }
+    const missed = has('missing') ? 1 : 0;
+    const hers = (t) => door.history.push({ message: id('m'), at: stamp(Date.now()), who: 'novie', text: t, cut: false, pictures: drawn.length + missed, files: [], shown: drawn, ...(madeThings.length ? { things: madeThings } : {}) });
     if (result !== 'failed') code = null;
     if ((all || !run.read.length) && (!code || code === 'limit')) hers(all);
     // What she keeps is not in the history until she gets to it; what the broken line hid may be there a little later.
@@ -187,7 +303,7 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
     runs.delete(run.id);
     // Not read before the end: her next message now, once. After a Stop it went nowhere, and he is told.
     for (const h of run.hints.splice(0)) { if (run.stopped) { messages.delete(h.message_id); h.out(new Problem('not_read').line); h.done(); } else h.next(); }
-    say('reply', { run: run.id, result, code, text: all, cut: false, pictures: 0, steps, seconds: Math.round((Date.now() - began) / 1000), ...(has('extra') ? { messages: [MARKER], usage: { model: MARKER } } : {}) });
+    say('reply', { run: run.id, result, code, text: all, cut: false, pictures: drawn.length + missed, ...(lacks('picture') ? {} : { shown: drawn }), ...(madeThings.length ? { things: madeThings } : {}), steps, seconds: Math.round((Date.now() - began) / 1000), ...(has('extra') ? { messages: [MARKER], usage: { model: MARKER } } : {}) });
     run.end();
     next();
   }
@@ -201,7 +317,8 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
       door.passes.set(sha(secret).toString('hex'), at);
       return [{ event: 'unlocked', pass: secret, until: stamp(at) }];
     },
-    stop(body) { const run = aRun(body.run); run.stopped = true; run.leaveIt(); run.approval?.answer('stopped'); return [{ event: 'stopping', run: run.id }]; },
+    stop(body) { const run = aRun(body.run); run.stopped = true; run.leaveIt(); run.approval?.answer('stopped'); if (!run.begun) for (const f of run.files) files.set(f.id, f); return [{ event: 'stopping', run: run.id }]; },
+    drop(body) { needPass(body); for (const f of body.files) { files.delete(f); door.dropped.push(f); } return [{ event: 'dropped' }]; },
     approval(body) {
       if (body.choice === 'once') needPass(body);
       const run = aRun(body.run), a = run.approval;
@@ -219,14 +336,116 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
       const end = body.before ? pages.get(body.before) : door.history.length, start = Math.max(0, end - body.limit);
       let older = null;
       if (start > 0) { older = id('m'); pages.set(older, start); }
-      return [...door.history.slice(start, end).map((m) => ({ event: 'message', ...m })), { event: 'page', older }];
+      return [...door.history.slice(start, end).map(({ began, shown, files: keptFiles, things: msgThings, ...m }) => {
+        const live = !lacks('things') && m.who === 'novie' ? openRefs(msgThings) : [];
+        return { event: 'message', ...m, ...(lacks('files') ? {} : { files: keptFiles ?? [] }), ...(lacks('picture') ? {} : { shown: shown ?? [] }), ...(live.length ? { things: live } : {}), ...(began && !lacks('began') ? { began } : {}) };
+      }), { event: 'page', older }];
+    },
+    picture(body) {
+      needPass(body);
+      const bytes = pictures.get(body.picture);
+      if (!bytes) throw new Problem('not_found');
+      const lines = [];
+      for (let at = 0; at < bytes.length; at += PIECE) lines.push({ event: 'piece', at: door.falsely === 'piece' ? at + 1 : at, data: bytes.subarray(at, at + PIECE).toString('base64') });
+      return lines;
+    },
+    seen(body) {
+      needPass(body);
+      if (body.chat && body.chat !== door.chat) throw new Problem('not_found');
+      const now = String(Math.max(Date.now(), news)), upTo = body.mark > now ? now : body.mark;
+      if (upTo > door.seenTo) door.seenTo = upTo;
+      return [{ event: 'seen', mark: door.seenTo }];
+    },
+    things(body) {
+      needPass(body);
+      return [...things.values()].map((e) => ({ event: 'thing', ...clone(e.versions[e.versions.length - 1]) }));
+    },
+    thing(body) {
+      needPass(body);
+      if (rawThings.has(body.thing)) return [{ event: 'thing', ...clone(rawThings.get(body.thing)) }];
+      const entry = things.get(body.thing);
+      if (!entry) throw new Problem('not_found');
+      const snap = clone(entry.versions[entry.versions.length - 1]);
+      if (door.falsely === 'thing-id') snap.thing = 'h_wrong00001';
+      return [{ event: 'thing', ...snap }];
+    },
+    'thing-set'(body) {
+      needPass(body);
+      const entry = things.get(body.thing);
+      if (!entry) throw new Problem('not_found');
+      const cur = entry.versions[entry.versions.length - 1];
+      if (door.falsely === 'thing-old-rev') return [{ event: 'thing', ...clone(cur), rev: Math.max(1, body.base - 1) }];
+      if (door.falsely === 'thing-same-changed') return [{ event: 'changed', ...clone(cur), rev: body.base }];
+      if (body.base !== cur.rev) return [{ event: 'changed', ...clone(cur) }];
+      const names = new Set(cur.look.parts.map((p) => p.name));
+      const setKeys = Object.keys(body.set);
+      if (!setKeys.length || setKeys.some((k) => !names.has(k))) throw new Problem('bad_thing');
+      const nextValues = clone(cur.values);
+      for (const name of setKeys) {
+        const next = body.set[name], prev = cur.values[name] || [];
+        if (!Array.isArray(next) || next.length > 200 || next.length < prev.length) throw new Problem('bad_thing');
+        for (let i = 0; i < next.length; i += 1) {
+          const item = next[i];
+          if (!plain(item) || !fits(item, { text: (x) => oneLine(x, 200), done: (x) => typeof x === 'boolean' })) throw new Problem('bad_thing');
+          if (i < prev.length && item.text !== prev[i].text) throw new Problem('bad_thing');
+        }
+        nextValues[name] = next.map(({ text: t, done: d }) => ({ text: t, done: d }));
+      }
+      if (Buffer.byteLength(JSON.stringify(cur.look)) + Buffer.byteLength(JSON.stringify(nextValues)) > 65536) throw new Problem('bad_thing');
+      if (JSON.stringify(nextValues) === JSON.stringify(cur.values)) return [{ event: 'thing', ...clone(cur) }];
+      return [{ event: 'thing', ...clone(updateThing(entry.id, { values: nextValues, by: 'him' })) }];
+    },
+    'thing-back'(body) {
+      needPass(body);
+      const entry = things.get(body.thing);
+      if (!entry) throw new Problem('not_found');
+      const cur = entry.versions[entry.versions.length - 1];
+      if (door.falsely === 'thing-back-same') return [{ event: 'thing', ...clone(cur), rev: body.base }];
+      if (body.base !== cur.rev) return [{ event: 'changed', ...clone(cur) }];
+      if (entry.versions.length < 2) throw new Problem('bad_thing');
+      const prev = entry.versions[entry.versions.length - 2];
+      return [{ event: 'thing', ...clone(updateThing(entry.id, { look: prev.look, values: prev.values, by: 'him' })) }];
     },
     status(body) {
       const at = until(body);
       if (!at) return [{ event: 'state', unlocked: false }];
       const open = [...runs.values()];
-      return [{ event: 'state', unlocked: true, until: stamp(at), novie: door.away ? 'away' : open.length && door.novie === 'awake' ? 'answering' : door.novie, wakes: door.novie === 'asleep' ? stamp(door.wakes ?? Date.now() + 3600000) : null, runs: open.map((r) => r.id), ...(lacks('steer') ? {} : { steer: true, added: open.flatMap((r) => r.hints.map((h) => ({ run: r.id, message_id: h.message_id, since: h.since, at: r.at, text: h.text.slice(0, 4096), cut: h.text.length > 4096 }))) }), ...(lacks('doing') ? {} : { doing: door.doing ?? (open.length ? { kind: 'here', words: null, done: null, of: null, since: open[0].since } : null) }), ...(lacks('waiting') ? {} : { waiting: [...door.kept, ...open.filter((r) => !r.begun).map((r) => waits(r, door.novie === 'asleep' ? 'asleep' : 'behind'))] }), approval: open.map(card).find(Boolean) ?? null }];
+      const thingRevs = !lacks('things') && hadThings ? { things: [...things.values()].map((e) => ({ thing: e.id, rev: e.versions[e.versions.length - 1].rev })) } : {};
+      return [{ event: 'state', unlocked: true, until: stamp(at), novie: door.away ? 'away' : open.length && door.novie === 'awake' ? 'answering' : door.novie, wakes: door.novie === 'asleep' ? stamp(door.wakes ?? Date.now() + 3600000) : null, runs: open.map((r) => r.id), ...(lacks('files') ? {} : { files: true }), ...(lacks('steer') ? {} : { steer: true, added: open.flatMap((r) => r.hints.map((h) => ({ run: r.id, message_id: h.message_id, since: h.since, at: r.at, text: h.text.slice(0, 4096), cut: h.text.length > 4096 }))) }), ...(lacks('doing') ? {} : { doing: door.doing ?? (open.length ? { kind: 'here', words: null, done: null, of: null, since: open[0].since } : null) }), ...(lacks('waiting') ? {} : { waiting: [...door.kept, ...open.filter((r) => !r.begun).map((r) => waits(r, door.novie === 'asleep' ? 'asleep' : 'behind'))] }), ...(lacks('began') ? {} : { chat: door.chat, ...(door.mute ? {} : { began: door.begun && { ...door.begun, seen: door.begun.mark <= door.seenTo } }) }), ...thingRevs, approval: open.map(card).find(Boolean) ?? null }];
     },
+  };
+
+  /** A whole file: says how much is there, then takes piece after piece. */
+  const takeFile = (body, out, done, fail) => {
+    needPass(body);
+    if (body.size > 25 * 1024 * 1024) throw new Problem('too_large');
+    if (door.fileFail) throw new Problem(door.fileFail, { retry_after: 60 });
+    const key = JSON.stringify([body.name, body.size, body.sha256]);
+    let file = [...files.values()].find((f) => f.key === key);
+    if (!file) { file = { id: id('f'), key, name: body.name, size: body.size, sha256: body.sha256, bytes: Buffer.alloc(0) }; files.set(file.id, file); }
+    const tell = () => out({ event: 'file', file: file.id, have: file.bytes.length });
+    tell();
+    if (file.bytes.length === file.size) { out({ event: 'end' }); done(); return undefined; }
+    let over = false;
+    const leave = () => { over = true; };
+    leave.more = (line) => {
+      if (over) return;
+      try {
+        let b;
+        try { b = JSON.parse(line); } catch { throw new Problem('bad_request'); }
+        const piece = Buffer.from(typeof b?.data === 'string' && Object.keys(b).length === 1 ? b.data : '', 'base64');
+        if (!piece.length || piece.length > PIECE || file.bytes.length + piece.length > file.size) throw new Problem('bad_request');
+        file.bytes = Buffer.concat([file.bytes, piece]);
+        if (door.breakFile > 0) { door.breakFile -= 1; if (door.breakFile === 0) { over = true; done(); return; } }
+        tell();
+        if (file.bytes.length < file.size) return;
+        over = true;
+        if (sha(file.bytes).toString('hex') !== file.sha256) { files.delete(file.id); throw new Problem('file_broken'); }
+        out({ event: 'end' });
+        done();
+      } catch (e) { over = true; fail(e); }
+    };
+    return leave;
   };
 
   /** One request. `write(line)` gets each line of the answer; `done()` closes the line. */
@@ -248,23 +467,26 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
       name = body.id;
       door.heard.push(body);
       const { v, id: _, do: what, ...rest } = body;
-      if (v !== 1 || !(SHAPES[what] || []).some(([must, may]) => fits(rest, must, may))) throw new Problem('bad_request');
-      if (what === 'send' && ('while' in rest || 'run' in rest) && (lacks('steer') || !('while' in rest && 'run' in rest))) throw new Problem('bad_request');
+      if (v !== 1 || (what === 'seen' && lacks('began')) || (what === 'picture' && lacks('picture')) || (['things', 'thing', 'thing-set', 'thing-back'].includes(what) && lacks('things')) || ((what === 'file' || what === 'drop' || (what === 'send' && 'files' in rest)) && lacks('files')) || !(SHAPES[what] || []).some(([must, may]) => fits(rest, must, may))) throw new Problem('bad_request');
+      if (what === 'send' && ('while' in rest || 'run' in rest) && (lacks('steer') || 'files' in rest || !('while' in rest && 'run' in rest))) throw new Problem('bad_request');
       if (door.fail) throw new Problem(door.fail);
+      if (what === 'file') return takeFile(rest, out, done, fail);
       if (what !== 'send') { for (const a of answers[what](rest)) out(a); out({ event: 'end' }); done(); return; }
       needPass(rest);
       if (Buffer.byteLength(rest.text) > 65536) throw new Problem('too_large');
-      if (!rest.text.trim() || rest.text.includes('\0')) throw new Problem('bad_request');
+      if ((!rest.text.trim() && !rest.files) || rest.text.includes('\0')) throw new Problem('bad_request');
       const before = messages.get(rest.message_id);
       if (before) throw new Problem('already_sent', { run: before });
       if (door.away || rest.text.includes('#away')) throw new Problem('away');
+      const sent = (rest.files ?? []).map((f) => { const file = files.get(f); if (!file) throw new Problem('not_found'); if (file.bytes.length < file.size) throw new Problem('unfinished'); return file; });
       const start = (late) => {
-        const run = { id: id('r'), message_id: rest.message_id, his: rest.text, since: Date.now(), begun: false, said: '', listening: true, late, at: 'thought', hints: [], read: [], isAt(at) { run.at = at; for (const h of run.hints) h.out({ event: 'added', run: run.id, at }); }, tell(x) { if (run.listening) out(x); } };
+        const run = { id: id('r'), message_id: rest.message_id, his: rest.text, since: Date.now(), begun: false, files: sent, shown: sent.filter((f) => kindOf(f.bytes)).map((f) => show(f.bytes)), names: sent.filter((f) => !kindOf(f.bytes)).map((f) => f.name), said: '', listening: true, late, at: 'thought', hints: [], read: [], isAt(at) { run.at = at; for (const h of run.hints) h.out({ event: 'added', run: run.id, at }); }, tell(x) { if (run.listening) out(x); } };
         const alive = setInterval(() => run.tell({ event: 'alive' }), aliveMs);
         run.hangUp = () => { run.listening = false; clearInterval(alive); done(); };
         run.end = () => { if (run.listening) out({ event: 'end' }); run.hangUp(); };
         run.leave = () => { if (runs.has(run.id) && !run.quiet) door.left += 1; run.listening = false; clearInterval(alive); };
         run.left = new Promise((r) => { run.leaveIt = r; });
+        for (const f of sent) files.delete(f.id);
         runs.set(run.id, run);
         messages.set(rest.message_id, run.id);
         void play(run, rest.text);
@@ -288,7 +510,32 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
     } catch (e) { fail(e); }
     return undefined;
   };
-  door.set = (what) => { for (const k of ['novie', 'wakes', 'away', 'fail', 'version', 'history', 'falsely', 'older', 'doing']) if (k in what) door[k] = what[k]; if (what.forget) door.passes.clear(); if (what.forgetPages) pages.clear(); if (what.forgetHints) for (const r of runs.values()) for (const h of r.hints.splice(0)) h.done(); if (what.approvalMs) approvalMs = what.approvalMs; if (what.challengeMs) challengeMs = what.challengeMs; };
+  /** She writes first: a message that answers nothing. The mark says which is newer; two in the same millisecond still differ. */
+  door.begin = (said) => {
+    news = Math.max(Date.now(), news + 1);
+    const m = { message: id('m'), at: stamp(news), who: 'novie', text: said, cut: false, pictures: 0, began: true };
+    door.history.push(m);
+    door.begun = { message: m.message, at: m.at, mark: String(news) };
+  };
+  door.set = (what) => {
+    if (what.begins) for (const said of [what.begins].flat()) door.begin(said);
+    if (what.seenTo) door.seenTo = what.seenTo;
+    for (const k of ['novie', 'wakes', 'away', 'fail', 'version', 'history', 'falsely', 'older', 'doing', 'mute', 'chat', 'begun', 'fileFail', 'breakFile', 'noFiles']) if (k in what) door[k] = what[k];
+    if (what.forget) door.passes.clear();
+    if (what.forgetPages) pages.clear();
+    if (what.forgetFiles) files.clear();
+    if (what.forgetPictures) pictures.clear();
+    if (what.picture) door.pictureId = show(Buffer.from(what.picture, 'base64')).picture;
+    if (what.openThing) createThing(what.openThing);
+    if (what.herThingEdit) updateThing(what.herThingEdit.thing, { ...what.herThingEdit, by: 'her' });
+    if (what.closeThing) things.delete(what.closeThing);
+    if (what.rawThing) { rawThings.set(what.rawThing.thing, what.rawThing); hadThings = true; }
+    if (what.clearRawThings) rawThings.clear();
+    if (what.forgetHints) for (const r of runs.values()) for (const h of r.hints.splice(0)) h.done();
+    if (what.approvalMs) approvalMs = what.approvalMs;
+    if (what.challengeMs) challengeMs = what.challengeMs;
+  };
+  door.things = things;
   return door;
 }
 
@@ -307,12 +554,17 @@ if (require.main === module) {
     const door = makeDoor({ aliveMs: 300, ...(rpId ? { rpId } : {}), ...(origin ? { origins: [origin] } : {}) });
     fs.rmSync(at, { force: true });
     net.createServer({ allowHalfOpen: true }, (s) => {
-      let got = '', leave;
+      let got = '', more = '', leave;
       s.on('error', () => leave?.());
       s.on('close', () => leave?.());
       s.setEncoding('utf8');
       s.on('data', (d) => {
-        if (got === null) return;
+        if (got === null) {
+          if (!leave?.more) return;
+          more += d;
+          for (let i = more.indexOf('\n'); i !== -1; i = more.indexOf('\n')) { const line = more.slice(0, i); more = more.slice(i + 1); leave.more(line); }
+          return;
+        }
         got += d;
         if (!got.includes('\n')) return;
         const line = got.slice(0, got.indexOf('\n'));
@@ -330,4 +582,4 @@ if (require.main === module) {
     s.pipe(process.stdout);
   } else { process.stderr.write('usage: made-up-door.cjs --serve|--ask <socket>\n'); process.exit(2); }
 }
-module.exports = { makeDoor, signed, COMMAND, LONG, MARKER };
+module.exports = { makeDoor, signed, COMMAND, LONG, MARKER, LEMON, PIECE, HOSTILE_THING_LINE };

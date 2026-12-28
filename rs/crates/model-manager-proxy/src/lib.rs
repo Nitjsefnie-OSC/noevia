@@ -122,6 +122,10 @@ pub const MAX_ALIASES: usize = 64;
 pub const SYSTEM_MODEL_DELETE_REASON: &str = "System routing model — not deleted";
 pub const SIDECAR_MODEL_DELETE_REASON: &str =
     "A running sidecar (embedding or reranking) depends on this model — not deleted";
+pub const PINNED_MODEL_CODE: &str = "pinned_model_protected";
+pub const PINNED_MODEL_DELETE_REASON: &str = "The pinned brain model is protected from deletion.";
+pub const PINNED_MODEL_SCAN_UNAVAILABLE: &str =
+    "Could not confirm this section is not the pinned brain model. Refresh the model list and try again.";
 pub const PRESETS_BUSY: &str = "Models are busy, so nothing was changed. Try again shortly.";
 /// benchmark-sweep-guard.cjs: the reason the sweep's maintenance hold gives.
 pub const SWEEP_PAUSE_REASON: &str = "Chat is paused while noevia runs a throughput sweep. It will be available again when the sweep finishes or is cancelled.";
@@ -181,6 +185,8 @@ pub struct Config {
     pub loader_url: Option<String>,
     pub loader_token: Option<String>,
     pub caps: Caps,
+    /// Opt-in pinned brain model id (`NOEVIA_PINNED_BRAIN_MODEL`, trimmed; `None` = off).
+    pub pinned_brain_model: Option<String>,
 }
 
 impl std::fmt::Debug for Config {
@@ -189,6 +195,7 @@ impl std::fmt::Debug for Config {
             .field("loader_url", &self.loader_url)
             .field("loader_token", &self.loader_token.as_ref().map(|_| "<set>"))
             .field("caps", &self.caps)
+            .field("pinned_brain_model", &self.pinned_brain_model)
             .finish()
     }
 }
@@ -534,6 +541,60 @@ fn is_system(host: &mut impl Host, v: &JValue) -> Result<bool, Thrown> {
     Ok(!key.is_empty() && host.is_system_model(key))
 }
 
+fn pinned_name(cfg: &Config) -> Option<&str> {
+    cfg.pinned_brain_model
+        .as_deref()
+        .map(trim)
+        .filter(|s| !s.is_empty())
+}
+
+fn is_pinned(pinned: Option<&str>, v: &JValue) -> Result<bool, Thrown> {
+    let Some(pinned) = pinned else {
+        return Ok(false);
+    };
+    if v.is_nullish() {
+        return Ok(false);
+    }
+    let text = string(v)?;
+    Ok(trim(&text) == pinned)
+}
+
+fn entry_matches_pinned(pinned: &str, entry: &JValue) -> Result<bool, Thrown> {
+    if is_pinned(Some(pinned), entry.get("modelId"))? {
+        return Ok(true);
+    }
+    for s in sections_of(entry)? {
+        if is_pinned(Some(pinned), &s)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn pinned_delete_answer() -> Outcome {
+    answer(
+        409,
+        JValue::obj([
+            ("error", JValue::from(PINNED_MODEL_DELETE_REASON)),
+            ("code", JValue::from(PINNED_MODEL_CODE)),
+            ("retryable", JValue::Bool(false)),
+        ]),
+        false,
+    )
+}
+
+fn pinned_scan_unavailable_answer() -> Outcome {
+    answer(
+        409,
+        JValue::obj([
+            ("error", JValue::from(PINNED_MODEL_SCAN_UNAVAILABLE)),
+            ("code", JValue::from(PINNED_MODEL_CODE)),
+            ("retryable", JValue::Bool(true)),
+        ]),
+        false,
+    )
+}
+
 /// `isSidecarModel(v, env)` for any value.
 fn is_sidecar(host: &mut impl Host, v: &JValue) -> Result<bool, Thrown> {
     let text = string_or_empty(v)?;
@@ -839,6 +900,7 @@ fn route(
             _ => Vec::new(),
         };
         let mut scanned = host.scan_cache_get().get("models").clone();
+        let mut fetched_fresh = false;
         if !keys.is_empty() && !matches!(scanned, JValue::Arr(_)) {
             let fresh = host.fetch(&Fetch {
                 url: format!("{base}/api/v1/models"),
@@ -855,37 +917,96 @@ fn route(
                 return Ok(answer(409, error("Could not confirm these files are not system models. Refresh the model list and try again."), false));
             };
             host.scan_cache_set(&fresh.body);
+            fetched_fresh = true;
         }
         if !keys.is_empty() {
-            let list: &[JValue] = match &scanned {
-                JValue::Arr(items) => items,
-                _ => &[],
-            };
-            for key in &keys {
-                let Some(entry) = find_key(list, key)?.and_then(|i| list.get(i)) else {
-                    continue;
+            {
+                let list: &[JValue] = match &scanned {
+                    JValue::Arr(items) => items,
+                    _ => &[],
                 };
-                let mut blocked = is_system(host, entry.get("modelId"))?;
-                if !blocked {
-                    for s in sections_of(entry)? {
-                        if is_system(host, &s)? {
-                            blocked = true;
+                for key in &keys {
+                    let Some(entry) = find_key(list, key)?.and_then(|i| list.get(i)) else {
+                        continue;
+                    };
+                    let mut blocked = is_system(host, entry.get("modelId"))?;
+                    if !blocked {
+                        for s in sections_of(entry)? {
+                            if is_system(host, &s)? {
+                                blocked = true;
+                                break;
+                            }
+                        }
+                    }
+                    if blocked {
+                        return Ok(answer(
+                            400,
+                            JValue::obj([
+                                ("error", JValue::from(SYSTEM_MODEL_DELETE_REASON)),
+                                ("errorId", JValue::from("systemModel")),
+                                ("service", JValue::from("decision")),
+                            ]),
+                            false,
+                        ));
+                    }
+                }
+            }
+            if let Some(pinned) = pinned_name(cfg) {
+                for key in &keys {
+                    if is_pinned(Some(pinned), key)? {
+                        return Ok(pinned_delete_answer());
+                    }
+                }
+                let mut missing_from_cache = false;
+                if !fetched_fresh {
+                    let list_now: &[JValue] = match &scanned {
+                        JValue::Arr(items) => items,
+                        _ => &[],
+                    };
+                    for key in &keys {
+                        if find_key(list_now, key)?.is_none() {
+                            missing_from_cache = true;
                             break;
                         }
                     }
                 }
-                if blocked {
-                    return Ok(answer(
-                        400,
-                        JValue::obj([
-                            ("error", JValue::from(SYSTEM_MODEL_DELETE_REASON)),
-                            ("errorId", JValue::from("systemModel")),
-                            ("service", JValue::from("decision")),
-                        ]),
-                        false,
-                    ));
+                if missing_from_cache {
+                    let fresh = host.fetch(&Fetch {
+                        url: format!("{base}/api/v1/models"),
+                        method: "GET".to_string(),
+                        headers: headers.clone(),
+                        body: None,
+                        timeout_ms: SCAN_TIMEOUT_MS,
+                    });
+                    let fresh =
+                        fresh.filter(|r| r.ok && r.body.truthy() && r.body.type_of() == "object");
+                    let fresh_models = fresh
+                        .as_ref()
+                        .map_or(JValue::Undefined, |r| r.body.get("models").clone());
+                    let Some(fresh) = fresh.filter(|_| matches!(fresh_models, JValue::Arr(_)))
+                    else {
+                        return Ok(pinned_scan_unavailable_answer());
+                    };
+                    host.scan_cache_set(&fresh.body);
+                    scanned = fresh_models;
+                }
+                let list: &[JValue] = match &scanned {
+                    JValue::Arr(items) => items,
+                    _ => &[],
+                };
+                for key in &keys {
+                    let Some(entry) = find_key(list, key)?.and_then(|i| list.get(i)) else {
+                        continue;
+                    };
+                    if entry_matches_pinned(pinned, entry)? {
+                        return Ok(pinned_delete_answer());
+                    }
                 }
             }
+            let list: &[JValue] = match &scanned {
+                JValue::Arr(items) => items,
+                _ => &[],
+            };
             let mut sidecar_blocked = false;
             for key in &keys {
                 let Some(entry) = find_key(list, key)?.and_then(|i| list.get(i)) else {
@@ -944,7 +1065,7 @@ fn route(
 
     // sections/<name>[/rename]: the same guards for a models.ini section written directly.
     if let Some(name) = section.filter(|_| matches!(method, "DELETE" | "POST" | "PUT")) {
-        let scanned = host.scan_cache_get().get("models").clone();
+        let mut scanned = host.scan_cache_get().get("models").clone();
         let mut cached: Option<JValue> = None;
         if let JValue::Arr(list) = &scanned {
             for f in list {
@@ -968,6 +1089,41 @@ fn route(
                 ]),
                 false,
             ));
+        }
+        let is_delete_or_rename = method == "DELETE" || (method == "POST" && section_rename(rest));
+        if is_delete_or_rename {
+            if let Some(pinned) = pinned_name(cfg) {
+                if is_pinned(Some(pinned), &name_value)? {
+                    return Ok(pinned_delete_answer());
+                }
+                if !matches!(scanned, JValue::Arr(_)) || cached.is_none() {
+                    let fresh = host.fetch(&Fetch {
+                        url: format!("{base}/api/v1/models"),
+                        method: "GET".to_string(),
+                        headers: headers.clone(),
+                        body: None,
+                        timeout_ms: SCAN_TIMEOUT_MS,
+                    });
+                    let fresh =
+                        fresh.filter(|r| r.ok && r.body.truthy() && r.body.type_of() == "object");
+                    let fresh_models = fresh
+                        .as_ref()
+                        .map_or(JValue::Undefined, |r| r.body.get("models").clone());
+                    let Some(fresh) = fresh.filter(|_| matches!(fresh_models, JValue::Arr(_)))
+                    else {
+                        return Ok(pinned_scan_unavailable_answer());
+                    };
+                    host.scan_cache_set(&fresh.body);
+                    scanned = fresh_models;
+                }
+                if let JValue::Arr(list) = &scanned {
+                    for f in list {
+                        if sections_include(f, name)? && entry_matches_pinned(pinned, f)? {
+                            return Ok(pinned_delete_answer());
+                        }
+                    }
+                }
+            }
         }
         if method == "DELETE"
             && (host.embedding_protection_unknown()
@@ -1158,7 +1314,12 @@ fn route(
         } else {
             JValue::from("Model management request failed.")
         };
-        JValue::obj([("error", message)])
+        match detail.get("code") {
+            JValue::Str(code) if !code.is_empty() => {
+                JValue::obj([("error", message), ("code", JValue::Str(code.clone()))])
+            }
+            _ => JValue::obj([("error", message)]),
+        }
     };
     Ok(answer(result.status, body, true))
 }

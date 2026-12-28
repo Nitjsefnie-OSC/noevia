@@ -14,18 +14,20 @@ FROM rust:1.99-slim-bookworm@sha256:2c3a22f0a5533ea2dd5a16627bc841228151faa2d4de
 # its pin is a commit of THIS repo and the tar is the rs/ subtree of it: git archive <ref>:rs with the
 # commit time as mtime (stage-rs-pins.sh reads ARG NOEVIA_RS_SUBTREE). The sha256 below is that tar's, checked before anything is built. The other four
 # sidecars stay on their imported noevia-rs pin.
-ARG NOEVIA_RS_REF=5ebc620dadb5d68b8e5b1827f493f6972e47a3e0
-ARG NOEVIA_RS_SHA256=75c63da9f6fd9e061f2acba8ac47899c84f7345fe174315bf93c4c7d39238c2c
+ARG NOEVIA_RS_REF=84a38e56b84ef08f7a53eb772d24d01238f3b047
+ARG NOEVIA_RS_SHA256=b585df185a2ecb92096295814694712e87f1258a324c7d8b0c2bc73ff4bfd810
 ARG NOEVIA_RS_SUBTREE=rs
 # The source's rust-toolchain.toml names 1.99.0 plus clippy/rustfmt; pin to the image's own
 # toolchain so the build never downloads components it does not need.
-ENV RUSTUP_TOOLCHAIN=1.99.0 CARGO_TERM_COLOR=never CARGO_BUILD_JOBS=8
+ARG CARGO_BUILD_JOBS=4
+ENV RUSTUP_TOOLCHAIN=1.99.0 CARGO_TERM_COLOR=never CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS}
 WORKDIR /src
 # The noevia-rs snapshot comes from this repo's own history, never from GitHub: deploy/tools/stage-rs-pins.sh
 # (assemble-release.sh runs it for every release tree) writes `git archive --prefix=noevia-rs-<ref>/ <ref>` of
 # NOEVIA_RS_REF to rs-pins/<ref>.tar in this build context; NOEVIA_RS_SHA256 is that tar's sha256, checked before
 # anything is built. No token or secret is involved.
 RUN --mount=type=bind,source=rs-pins,target=/pins \
+    --mount=type=cache,id=noevia-mm-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
     echo "${NOEVIA_RS_SHA256}  /pins/${NOEVIA_RS_REF}.tar" | sha256sum -c - \
  && tar -xf "/pins/${NOEVIA_RS_REF}.tar" --strip-components=1 \
  && printf '%s\n' "${NOEVIA_RS_REF}" > /src/.noevia-rs-ref \
@@ -72,13 +74,15 @@ RUN --mount=type=bind,source=rs-pins,target=/pins \
 FROM rust:1.99-slim-bookworm@sha256:2c3a22f0a5533ea2dd5a16627bc841228151faa2d4de2644ac9987e4a2f1f2fa AS legacy-builder
 ARG LEGACY_ORACLE_REF=76a8e682a8cb0f02f9df5363281bbe0ede381d5b
 ARG LEGACY_ORACLE_SHA256=495ffc48a345f689ccb7cdf7decc308c1d8486470bd2cbd2fbba86097318d2a8
-ENV RUSTUP_TOOLCHAIN=1.99.0 CARGO_TERM_COLOR=never CARGO_BUILD_JOBS=8
+ARG CARGO_BUILD_JOBS=4
+ENV RUSTUP_TOOLCHAIN=1.99.0 CARGO_TERM_COLOR=never CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS}
 WORKDIR /src
 # The noevia-rs snapshot comes from this repo's own history, never from GitHub: deploy/tools/stage-rs-pins.sh
 # (assemble-release.sh runs it for every release tree) writes `git archive --prefix=noevia-rs-<ref>/ <ref>` of
 # LEGACY_ORACLE_REF to rs-pins/<ref>.tar in this build context; LEGACY_ORACLE_SHA256 is that tar's sha256, checked before
 # anything is built. No token or secret is involved.
 RUN --mount=type=bind,source=rs-pins,target=/pins \
+    --mount=type=cache,id=noevia-mm-legacy-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
     echo "${LEGACY_ORACLE_SHA256}  /pins/${LEGACY_ORACLE_REF}.tar" | sha256sum -c - \
  && tar -xf "/pins/${LEGACY_ORACLE_REF}.tar" --strip-components=1 \
  && cargo build --release --locked -p gguf-meta -p model-files-cli -p model-autoconfig-cli -p noevia-model-manager --features noevia-model-manager/native-host,noevia-model-manager/native-sections,noevia-model-manager/native-prompts,noevia-model-manager/native-diagnose
@@ -110,7 +114,8 @@ CMD ["noevia-model-manager"]
 # shipping dependency. The fixed launcher suppresses hardware/engine startup.
 FROM legacy-builder AS qualification-builder
 COPY qualification/main.rs /tmp/sections-image-probe.rs
-RUN rustc --edition=2021 /tmp/sections-image-probe.rs -o /tmp/sections-image-probe \
+RUN --mount=type=cache,id=noevia-mm-legacy-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
+    rustc --edition=2021 /tmp/sections-image-probe.rs -o /tmp/sections-image-probe \
  && cargo build --release --locked -p noevia-model-manager --features native-host
 
 COPY qualification/prompts.rs qualification/prompts-image.rs /tmp/prompts-qualification/
@@ -158,7 +163,8 @@ LABEL org.opencontainers.image.revision="${OCI_REVISION}" \
 # Compile the exact shipping-process contract against the same verified source.
 
 FROM gguf-meta AS native-qualification-builder
-RUN set -eu; \
+RUN --mount=type=cache,id=noevia-mm-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
+    set -eu; \
     cargo test --release --locked -p noevia-model-manager --features native-routing --test native_service --no-run; \
     n=0; for artifact in target/release/deps/native_service-*; do \
       if [ -f "$artifact" ] && [ -x "$artifact" ]; then \

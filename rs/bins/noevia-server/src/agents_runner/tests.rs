@@ -67,9 +67,15 @@ struct Mock {
     preferred: Option<String>,
     /// Runs at each model listing, with the number of the listing (1 is the first).
     on_models: Mutex<Option<OnModels>>,
+    /// The first completion never answers; the later ones answer after `delay`.
+    first_never: std::sync::atomic::AtomicBool,
 }
 
 type OnModels = Box<dyn FnMut(usize) + Send>;
+
+/// A reply that never comes: the test ends the call. (A reply after a fixed time could come before a busy
+/// machine let the test look, noevia#4534.)
+const NEVER: Duration = Duration::from_secs(24 * 60 * 60);
 
 struct DropFlag(Arc<AtomicUsize>, bool);
 impl Drop for DropFlag {
@@ -93,6 +99,7 @@ impl Mock {
             dropped: Arc::new(AtomicUsize::new(0)),
             preferred: None,
             on_models: Mutex::new(None),
+            first_never: std::sync::atomic::AtomicBool::new(false),
         })
     }
 }
@@ -114,7 +121,11 @@ impl Engine for Mock {
             .unwrap()
             .push(crate::identity::now_ms());
         let answer = self.answer.lock().unwrap().clone();
-        let delay = self.delay;
+        let delay = if self.first_never.swap(false, Ordering::SeqCst) {
+            NEVER
+        } else {
+            self.delay
+        };
         let dropped = Arc::clone(&self.dropped);
         Box::pin(async move {
             let mut flag = DropFlag(dropped, false);
@@ -208,11 +219,13 @@ fn start(svc: &Arc<Service>) -> String {
     id
 }
 
+/// Waits for `f`. The limit only decides how long a test that is about to fail takes to say so: a run writes
+/// its steps to disk one by one, and on a busy build machine ten seconds were not enough (noevia#4534).
 async fn until(what: &str, mut f: impl FnMut() -> bool) {
     let t = Instant::now();
     while !f() {
         assert!(
-            t.elapsed() < Duration::from_secs(10),
+            t.elapsed() < Duration::from_secs(60),
             "timed out waiting for {what}"
         );
         tokio::time::sleep(Duration::from_millis(5)).await;
@@ -344,8 +357,9 @@ async fn a_chat_turn_makes_the_run_step_aside_then_resume_when_quiet() {
     let mock = Mock::new(
         chat_rows(),
         answer(&good_brief(), "qa-chat-model", 5, 5),
-        Duration::from_millis(400),
+        Duration::from_millis(5),
     );
+    mock.first_never.store(true, Ordering::SeqCst);
     let (_d, svc) = service(Arc::clone(&mock), Arc::new(AtomicUsize::new(0)));
     let id = start(&svc);
     until("completion in flight", || {
@@ -405,7 +419,7 @@ async fn the_kill_switch_cancels_the_run_pauses_and_audits() {
     let mock = Mock::new(
         chat_rows(),
         answer(&good_brief(), "qa-chat-model", 5, 5),
-        Duration::from_secs(5),
+        NEVER,
     );
     let (_d, svc) = service(Arc::clone(&mock), Arc::new(AtomicUsize::new(0)));
     let id = start(&svc);
@@ -728,31 +742,63 @@ fn busy_counts_leases_and_the_quiet_window() {
 async fn with_no_model_the_model_list_is_asked_with_backoff_then_the_run_fails() {
     let rows = vec![json!({"id": "qa-other-model", "status": {"value": "unloaded"}})];
     let mock = Mock::new(
+        rows.clone(),
+        answer(&good_brief(), "qa-other-model", 1, 1),
+        Duration::from_millis(1),
+    );
+    let looks = Arc::new(Mutex::new(Vec::<Instant>::new()));
+    let seen = Arc::clone(&looks);
+    *mock.on_models.lock().unwrap() = Some(Box::new(move |_| {
+        seen.lock().unwrap().push(Instant::now());
+    }));
+    // 10, 20, 40, 40 ms apart at least (a busy machine only makes them longer): a plain 10 ms poll, or no
+    // second look at all, fails here. How many looks fit into a fixed time would depend on the machine.
+    let (_d, svc) = service(Arc::clone(&mock), Arc::new(AtomicUsize::new(0)));
+    let id = start(&svc);
+    until("five looks", || {
+        let run = svc.store.run(A, &id).unwrap().unwrap();
+        assert!(run.active(), "the run ended: {:?}", run.error_code);
+        looks.lock().unwrap().len() >= 5
+    })
+    .await;
+    let at = looks.lock().unwrap().clone();
+    for (n, least) in [10u64, 20, 40, 40].into_iter().enumerate() {
+        let gap = at[n + 1].duration_since(at[n]);
+        assert!(
+            gap >= Duration::from_millis(least),
+            "look {} came {gap:?} after the one before, not {least} ms",
+            n + 2
+        );
+    }
+    assert_eq!(svc.cancel(A, &id, "user").as_deref(), Some("cancelled"));
+
+    // A run whose wait for a model has a limit fails at it, and says so.
+    let mock = Mock::new(
         rows,
         answer(&good_brief(), "qa-other-model", 1, 1),
         Duration::from_millis(1),
     );
-    let d = tempfile::tempdir().unwrap();
-    let store = Arc::new(Store::open(d.path()).unwrap());
-    allow(&store);
-    let t = Timing {
-        no_model_max: Duration::from_millis(400),
-        ..timing()
-    };
-    let svc = Service::new(
-        store,
-        Some(Arc::clone(&mock) as Arc<dyn Engine>),
-        t,
-        Arc::new(|| 0),
-        Some(d.path().join(LOCK_FILE)),
+    let (_d, svc) = service_timed(
+        Arc::clone(&mock),
+        Arc::new(AtomicUsize::new(0)),
+        Timing {
+            no_model_max: Duration::from_millis(400),
+            ..timing()
+        },
     );
+    let began = Instant::now();
     let id = start(&svc);
     until("failed", || state(&svc, &id) == "failed").await;
+    // Looks 10, 20 and then 40 ms apart at least: this many fit into the time it really took, never more.
+    let most = began.elapsed().as_millis() / 40 + 3;
+    let made = mock.model_calls.load(Ordering::SeqCst);
+    assert!(
+        made >= 2 && made as u128 <= most,
+        "{made} looks at the model list, at most {most} fit"
+    );
     let run = svc.store.run(A, &id).unwrap().unwrap();
     assert_eq!(run.error_code.as_deref(), Some("no-model"));
-    // 10, 20, 40, 40, ... ms apart over >= 400 ms: far fewer looks than a 10 ms poll would make.
-    let looks = mock.model_calls.load(Ordering::SeqCst);
-    assert!((3..=20).contains(&looks), "{looks} looks at the model list");
+    assert_eq!(mock.complete_calls.load(Ordering::SeqCst), 0);
     let feed = svc.store.feed(A, None, None, 10).unwrap();
     assert!(feed.iter().any(|f| f.title == "The brief did not finish"));
 }
@@ -843,7 +889,7 @@ async fn the_admin_stop_cancels_the_runs_and_stays_stopped() {
     let mock = Mock::new(
         chat_rows(),
         answer(&good_brief(), "qa-chat-model", 5, 5),
-        Duration::from_secs(5),
+        NEVER,
     );
     let (_d, svc) = service(Arc::clone(&mock), Arc::new(AtomicUsize::new(0)));
     let id = start(&svc);
@@ -1553,7 +1599,7 @@ async fn an_account_taken_off_the_list_while_the_model_answers_stops_the_call() 
     let mock = Mock::new(
         chat_rows(),
         answer(&good_brief(), "qa-chat-model", 5, 5),
-        Duration::from_secs(5),
+        NEVER,
     );
     let (_d, svc) = service(Arc::clone(&mock), Arc::new(AtomicUsize::new(0)));
     let id = start(&svc);

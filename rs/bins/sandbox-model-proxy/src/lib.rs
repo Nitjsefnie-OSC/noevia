@@ -34,7 +34,7 @@ use hyper::service::service_fn;
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{mpsc, watch, OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{mpsc, oneshot, watch, OwnedSemaphorePermit, Semaphore};
 
 /// Largest request body taken from the sandbox.
 pub const MAX_BODY: usize = 4 * 1024 * 1024;
@@ -42,6 +42,10 @@ pub const MAX_BODY: usize = 4 * 1024 * 1024;
 const MAX_STATUS_BODY: usize = 256 * 1024;
 /// The agent lane's credential header at the inference gate.
 pub const GATE_TOKEN_HEADER: &str = "x-noevia-class-token";
+/// The client-label header sent on every inference-gate call.
+pub const GATE_CLIENT_HEADER: &str = "x-noevia-client";
+/// Static client label identifying sandbox-model-proxy in inference-gate logs.
+pub const GATE_CLIENT_LABEL: &str = "sandbox-proxy";
 /// The gate route that says whether the owner is using the models.
 pub const GATE_PATH: &str = "/gate/v1/user-active";
 /// The gate route that says it is up; it needs no credential.
@@ -123,7 +127,12 @@ type Reply = Response<ReplyBody>;
 /// A reply body: either a fixed answer, or the upstream's frames until the owner needs the GPU.
 pub enum ReplyBody {
     Full(Full<Bytes>),
-    Stream(mpsc::Receiver<io::Result<Frame<Bytes>>>),
+    /// The frames, and why the reply was cut, if it was. The reason has its own channel: behind a reader that stopped
+    /// reading the frames' queue is full, and a cut that finds no room there would end the reply as if it were whole.
+    Stream(
+        mpsc::Receiver<Frame<Bytes>>,
+        oneshot::Receiver<&'static str>,
+    ),
 }
 
 impl Body for ReplyBody {
@@ -138,7 +147,11 @@ impl Body for ReplyBody {
             Self::Full(full) => Pin::new(full)
                 .poll_frame(cx)
                 .map(|f| f.map(|r| r.map_err(|never| match never {}))),
-            Self::Stream(rx) => rx.poll_recv(cx),
+            // The reason is sent before the frames' sender goes, so it is there once they have ended.
+            Self::Stream(rx, cut) => rx.poll_recv(cx).map(|next| match next {
+                Some(frame) => Some(Ok(frame)),
+                None => cut.try_recv().ok().map(|why| Err(io::Error::other(why))),
+            }),
         }
     }
 }
@@ -378,7 +391,10 @@ async fn get_verified_gate_json(
     header: Option<(&str, &str)>,
     timeout: Duration,
 ) -> GateAnswer {
-    let mut headers: Vec<(&str, &str)> = header.into_iter().collect();
+    let mut headers: Vec<(&str, &str)> = vec![(GATE_CLIENT_HEADER, GATE_CLIENT_LABEL)];
+    if let Some(h) = header {
+        headers.push(h);
+    }
     let nonce = if cfg.gate_pubkey.is_some() {
         let Some(n) = fresh_nonce() else {
             return GateAnswer::BadIdentity;
@@ -595,6 +611,7 @@ async fn forward(
     let content_type = response.headers().get(CONTENT_TYPE).cloned();
     let mut incoming = response.into_body();
     let (tx, rx) = mpsc::channel(8);
+    let (cut, was_cut) = oneshot::channel();
     let owner = state.owner.clone();
     let idle = cfg.idle_timeout;
     tokio::spawn(async move {
@@ -605,7 +622,7 @@ async fn forward(
             loop {
                 match tokio::time::timeout(idle, incoming.frame()).await {
                     Ok(Some(Ok(frame))) => {
-                        if tx.send(Ok(frame)).await.is_err() {
+                        if tx.send(frame).await.is_err() {
                             return None;
                         }
                     }
@@ -621,11 +638,11 @@ async fn forward(
         };
         if let Some(why) = failed {
             eprintln!("{}", serde_json::json!({ "cut": why }));
-            // Do not wait for a reader that stopped reading: the GPU has to be freed now.
-            let _ = tx.try_send(Err(io::Error::other(why)));
+            // Never waits for a reader that stopped reading: the GPU has to be freed now.
+            let _ = cut.send(why);
         }
     });
-    let mut reply = Response::new(ReplyBody::Stream(rx));
+    let mut reply = Response::new(ReplyBody::Stream(rx, was_cut));
     *reply.status_mut() = status;
     if let Some(value) = content_type {
         reply.headers_mut().insert(CONTENT_TYPE, value);
@@ -693,8 +710,19 @@ pub async fn verify_gate(cfg: &Config) -> Result<(), &'static str> {
         (None, StatusCode::UNAUTHORIZED, "token_required"),
         (wrong, StatusCode::FORBIDDEN, "forbidden"),
     ] {
+        let mut headers = vec![(GATE_CLIENT_HEADER, GATE_CLIENT_LABEL)];
+        if let Some(h) = header {
+            headers.push(h);
+        }
         let refused = matches!(
-            get_answer(gate, GATE_PATH, header, timeout).await,
+            get_raw(gate, GATE_PATH, &headers, timeout)
+                .await
+                .map(|(st, _, body)| {
+                    (
+                        st,
+                        serde_json::from_slice::<serde_json::Value>(&body).unwrap_or_default(),
+                    )
+                }),
             Some((got, body)) if got == status
                 && body.pointer("/error/code").and_then(serde_json::Value::as_str) == Some(code)
         );

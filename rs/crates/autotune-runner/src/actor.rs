@@ -1443,4 +1443,22 @@ impl<D: Deps> Runner<D> {
     pub fn job_record(&self) -> JValue {
         self.job()
     }
+
+    /// Removes `model`'s recorded tune history from state and persists it (e.g. after restoring
+    /// pre-tune settings so `/untuned` reflects that the tuned settings are no longer applied).
+    pub fn clear_model_history(&self, model: &str) {
+        let removed = {
+            let mut st = self.st();
+            if let Some(JValue::Obj(items)) = js::get_mut(&mut st.state, "history") {
+                let before = items.len();
+                items.retain(|(k, _)| k != model);
+                items.len() != before
+            } else {
+                false
+            }
+        };
+        if removed {
+            let _ = self.save();
+        }
+    }
 }

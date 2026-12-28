@@ -23,6 +23,7 @@
 pub mod captions;
 pub mod context;
 pub mod hits;
+pub mod hybrid;
 pub mod images;
 pub mod names;
 pub mod policy;

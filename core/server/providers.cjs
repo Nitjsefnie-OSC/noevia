@@ -47,24 +47,28 @@ function createProviderRegistry({ PROVIDERS, DEFAULT_PROVIDER_ID }) {
   function providerHeaders(provider, extra) {
     const h = { 'Content-Type': 'application/json', ...(extra || {}) };
     if (provider.apiKey && provider.apiKey !== 'local') h.Authorization = `Bearer ${provider.apiKey}`;
-    // H2 / R2-M1: authenticate local default-engine user-facing calls (Node chat, vision,
-    // auto-router, framing-reasoner) on the user lane ONLY when the default provider is a local
-    // llama.cpp gate matching INFERENCE_BASE_URL's exact origin; never leak to external hosts.
+    // H2 / R2-M1 / D26: label and authenticate local default-engine user-facing calls (Node chat,
+    // vision, auto-router, framing-reasoner) ONLY when the default provider is a local llama.cpp
+    // gate matching INFERENCE_BASE_URL's exact origin; never leak to external hosts.
     if (
       provider &&
       provider.id === DEFAULT_PROVIDER_ID &&
       !provider.machine &&
       !provider.external &&
       process.env.MODEL_MANAGER_KIND === 'llamacpp' &&
-      matchesLocalGateOrigin(provider.baseUrl, process.env.INFERENCE_BASE_URL) &&
-      !Object.keys(h).some((k) => k.toLowerCase() === 'x-noevia-class-token')
+      matchesLocalGateOrigin(provider.baseUrl, process.env.INFERENCE_BASE_URL)
     ) {
-      const userToken = checkedGateToken(parseGateToken(process.env.INFERENCE_GATE_USER_TOKEN));
-      if (!userToken || userToken === parseGateToken(process.env.INFERENCE_GATE_ADMIN_TOKEN)) return h;
-      if (!Object.keys(h).some((k) => k.toLowerCase() === 'x-noevia-class')) {
-        h['X-Noevia-Class'] = 'user';
+      if (!Object.keys(h).some((k) => k.toLowerCase() === 'x-noevia-client')) {
+        h['X-Noevia-Client'] = 'web-node';
       }
-      h['X-Noevia-Class-Token'] = userToken;
+      if (!Object.keys(h).some((k) => k.toLowerCase() === 'x-noevia-class-token')) {
+        const userToken = checkedGateToken(parseGateToken(process.env.INFERENCE_GATE_USER_TOKEN));
+        if (!userToken || userToken === parseGateToken(process.env.INFERENCE_GATE_ADMIN_TOKEN)) return h;
+        if (!Object.keys(h).some((k) => k.toLowerCase() === 'x-noevia-class')) {
+          h['X-Noevia-Class'] = 'user';
+        }
+        h['X-Noevia-Class-Token'] = userToken;
+      }
     }
     return h;
   }

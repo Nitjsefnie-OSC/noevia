@@ -30,7 +30,7 @@ export function setNotificationsEnabled(on: boolean): void {
   try { if (on) safeLocal.set(NOTIFY_KEY, '1'); else safeLocal.remove(NOTIFY_KEY); } catch { /* private mode */ }
 }
 
-/** Title is short; body never includes message content (lock screens are not private). The picture is the chosen logo, the one the page's own icon link holds. */
+/** Title is short; body never includes message content (lock screens are not private). The picture is the logo, the one the page's own icon link holds. */
 export function notifyIfAway(title: string, body: string, tag: string, event: NotifyEvent): void {
   if (typeof window === 'undefined' || !('Notification' in window)) return;
   if (!shouldNotify({ enabled: notificationsEnabled(), eventEnabled: eventEnabled(event), permission: Notification.permission, hidden: document.visibilityState === 'hidden' })) return;

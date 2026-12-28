@@ -31,7 +31,7 @@ use tokio::net::UnixStream;
 
 /// A sidecar unused this long is stopped.
 pub const IDLE: Duration = Duration::from_secs(10 * 60);
-/// How long a new sidecar may take to open its socket.
+/// How long a new sidecar may take to listen on its socket.
 const START_WAIT: Duration = Duration::from_secs(15);
 /// The event kinds turn-claude.mjs emits; anything else is dropped.
 pub const EVENT_KINDS: [&str; 6] = ["init", "text", "tool_use", "rate_limit", "result", "error"];
@@ -72,6 +72,12 @@ impl Endpoint {
             Ok(socket)
         })?;
         UnixStream::from_std(socket.into())
+    }
+
+    /// Whether somebody listens on the socket yet. Its file is there from `bind`, but until `listen` a connection is
+    /// refused. Nothing is sent, and who listens is still checked by [`request`].
+    fn listens(&self) -> bool {
+        !matches!(self.connect(), Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused)
     }
 }
 
@@ -230,7 +236,13 @@ impl Sidecars {
             );
         }
         let deadline = Instant::now() + START_WAIT;
-        while !is_socket(&socket, owner) {
+        let ep = Endpoint {
+            socket: socket.clone(),
+            uid,
+            pid: started,
+            check_uid: cfg.privileged,
+        };
+        while !(is_socket(&socket, owner) && ep.listens()) {
             if Instant::now() > deadline {
                 self.stop(uid);
                 return Err(std::io::Error::new(

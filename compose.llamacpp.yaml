@@ -144,6 +144,7 @@ services:
       MODEL_MANAGER_KIND: llamacpp
       MODEL_MANAGER_BASE_URL: http://inference-gate:8080
       LLAMACPP_PRESET_PATH: /llamacpp-config/models.ini
+      LLAMACPP_ROUTER_CLI_OVERLAYS: ${LLAMACPP_ROUTER_CLI_OVERLAYS:-metrics=1,slots=false}
       EMBEDDING_MODEL: ${LLAMACPP_EMBED_MODEL:?Set an installed native embedding identity}
       # #1636: how text is framed for that identity: nomic-v1 (default, unchanged text) or
       # embeddinggemma-2 (the model card's task prompts). Vectors are stored per (profile, model), so

@@ -9,11 +9,12 @@
 const path = require('node:path');
 const fs = require('node:fs');
 const { spawn } = require('node:child_process');
+const { takePort } = require('./ports.cjs');
 
 const DIST = path.resolve(process.env.QA_DIST || path.join(__dirname, '..', 'dist'));
 const SHOTS = process.env.QA_SHOTS || '';
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
-const PORT = 31881, BASE = `http://127.0.0.1:${PORT}`;
+const PORT = takePort(), BASE = `http://127.0.0.1:${PORT}`;
 const NAME = `A made-up project with a verylongnameverylongname ${'verylongname'.repeat(5)} end`;
 const FILES = ['a-made-up-note-about-dinner.txt', 'a-made-up-note-about-dinner (2).txt'];
 

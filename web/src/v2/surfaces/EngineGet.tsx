@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
-import { ChevronDown, ChevronRight, ExternalLink, Loader2 } from 'lucide-react';
+import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
+import { ChevronDown, ChevronRight, ExternalLink, Loader2, ShieldAlert, Square } from 'lucide-react';
 import { safeLocal } from '../../shared/safe-storage';
 import { Badge } from '../components/ui/badge';
 import { Button } from '../components/ui/button';
@@ -12,7 +12,7 @@ import { fetchDownloadJobs, fetchModelsDir, fetchRepoPreview, startDownload, typ
 import { fetchDevices } from '../data/engine-devices';
 import { autoBudget, engineMachine } from '../data/engine-health';
 import { downloadBody, isWantedChoice, looksLikeLink, parseModelPaste, type PasteResult, type RepoChoice } from '../data/hf-paste';
-import { fetchModelCard, fetchModelPlan, fetchServerHardware, hubSearchUrl, notifyDownloadsChanged, searchHub, type CardFacts, type HubResult, type PlanAnswer } from '../data/model-catalog';
+import { fetchModelCard, fetchModelPlan, fetchServerHardware, findMatchingChoice, findMatchingOption, hubSearchUrl, notifyDownloadsChanged, resultFitVerdict, searchHub, type CardFacts, type HubOption, type HubResult, type ParsedVerdict, type PlanAnswer, type SearchFitVerdict } from '../data/model-catalog';
 import { MIB, PLACEMENTS, bestChoice, hardwareFromServer, hardwareOf, placeFit, planFit, remainingBytes, shownWhenFitOnly, type Fit, type Hardware, type Placement } from '../data/model-fit';
 import { useT, type V2Key } from '../i18n';
 import { formatSizeGB } from '../i18n/format';
@@ -41,9 +41,11 @@ type Look =
   /** A link is being typed: nothing is opened until Enter (or a paste), so a half-typed link is never an error. */
   | { state: 'link' }
   | { state: 'failed'; text: string; retry: boolean }
-  | { state: 'ready'; q: string; results: HubResult[]; want?: Want };
+  | { state: 'ready'; q: string; results: HubResult[]; found: number; hiddenUntrusted: number; want?: Want };
 type Files = { state: 'loading' } | { state: 'failed'; text: string } | { state: 'ready'; preview: RepoPreview };
-type Asking = { kind: 'file'; repo: string; choice: RepoChoice; fit: Fit } | { kind: 'url'; url: string; filename: string; host: string };
+type Asking =
+  | { kind: 'file'; repo: string; owner: string; trusted: boolean | null; choice: RepoChoice; fit: Fit; fitVerdict: ParsedVerdict }
+  | { kind: 'url'; url: string; filename: string; host: string };
 
 const PASTE_ERROR: Record<Extract<PasteResult, { kind: 'error' }>['reason'], V2Key> = {
   empty: 'engine.get.errEmpty', notModel: 'engine.get.errNotModel', badRepo: 'engine.get.errBadRepo', notGguf: 'engine.get.errNotGguf', insecure: 'engine.get.errInsecure',
@@ -72,6 +74,29 @@ function searchError(t: Translate, e: unknown): string {
 const FIT_VARIANT: Record<Fit['verdict'], 'success' | 'warning' | 'destructive' | 'outline'> = { fits: 'success', tight: 'warning', tooBig: 'destructive', unknown: 'outline' };
 const FIT_WORD: Record<Fit['verdict'], V2Key> = { fits: 'ai.models.fit.fits', tight: 'ai.models.fit.tight', tooBig: 'ai.models.fit.tooBig', unknown: 'ai.models.fit.unknown' };
 
+const VERDICT_VARIANT: Record<SearchFitVerdict, 'success' | 'warning' | 'destructive' | 'outline'> = {
+  beside: 'success',
+  instead: 'warning',
+  does_not_fit: 'destructive',
+  unknown: 'outline',
+};
+const VERDICT_WORD: Record<SearchFitVerdict, V2Key> = {
+  beside: 'ai.models.verdict.beside',
+  instead: 'ai.models.verdict.instead',
+  does_not_fit: 'ai.models.verdict.doesNotFit',
+  unknown: 'ai.models.verdict.unknown',
+};
+
+/** PR #4925 server fit verdict: fits beside the loaded model / fits only instead of the loaded model / too big for your cards / not checked yet. */
+export function ServerFitBadge({ verdict }: { verdict: SearchFitVerdict }) {
+  const t = useT();
+  return (
+    <span data-fit-verdict={verdict} className="inline-flex min-w-0">
+      <Badge data-fit-chip variant={VERDICT_VARIANT[verdict]} className="whitespace-normal">{t(VERDICT_WORD[verdict])}</Badge>
+    </span>
+  );
+}
+
 /** How one file fits under the chosen placement: "Fits GPU1", "GPU0 + 6.0 GB RAM", "Too big", with the reason where the chip does not say it all. */
 export function FitLine({ fit, machine }: { fit: Fit; machine: string }) {
   const t = useT();
@@ -96,7 +121,7 @@ function PlacementPicker({ value, onChange }: { value: Placement; onChange: (p: 
   return (
     <fieldset data-placement className="flex min-w-0 flex-col gap-1.5">
       <legend className="mb-1.5 text-xs text-fg-muted">{t('ai.models.mode.label')}</legend>
-      <div className="grid grid-cols-2 gap-1.5">
+      <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
         {PLACEMENTS.map((p) => (
           <label key={p} className={cn('flex min-h-touch cursor-pointer items-start gap-2.5 rounded-lg px-3 py-2', value === p ? 'bg-selected' : 'bg-field hover:bg-hover')}>
             <input type="radio" name="v2-placement" value={p} checked={value === p} onChange={() => onChange(p)} className="mt-1 shrink-0" />
@@ -130,11 +155,11 @@ function CardSettings({ repo, file }: { repo: string; file: string }) {
     ...(c.kind ? [[t('ai.models.card.kind'), c.kind] as [string, string]] : []),
   ];
   return (
-    <div data-card-settings className="mx-3 mb-3 flex flex-col gap-2 rounded-md bg-field px-3 py-2 sm:ml-9">
+    <div data-card-settings className="mx-2 mb-3 flex flex-col gap-2 rounded-md bg-field px-3 py-2 sm:ml-9 sm:mr-3">
       <h4 className="text-xs font-medium text-fg">{t('ai.models.card.title')}</h4>
-      <dl className="grid grid-cols-2 gap-x-4 gap-y-1.5 text-xs sm:grid-cols-3">
+      <dl className="grid grid-cols-1 gap-x-4 gap-y-2 text-xs sm:grid-cols-3">
         {rows.map(([name, value]) => (
-          <div key={name} className="min-w-0"><dt className="text-fg-subtle">{name}</dt><dd className="break-words tabular-nums text-fg">{value}</dd></div>
+          <div key={name} className="min-w-0"><dt className="break-words text-fg-subtle">{name}</dt><dd className="break-words tabular-nums text-fg">{value}</dd></div>
         ))}
       </dl>
     </div>
@@ -165,7 +190,7 @@ function PlanSection({ answer }: { answer: PlanAnswer | null }) {
   if (answer.state === 'failed') return <p data-plan-failed className="px-3 pb-3 text-xs text-fg-muted sm:pl-9">{t('ai.models.plan.failed')}</p>;
   const p = answer.plan;
   return (
-    <div data-plan={p.fits ? 'fits' : 'no'} className="mx-3 mb-3 flex flex-col gap-1.5 rounded-md bg-field px-3 py-2 text-xs sm:ml-9">
+    <div data-plan={p.fits ? 'fits' : 'no'} className="mx-2 mb-3 flex flex-col gap-1.5 rounded-md bg-field px-3 py-2 text-xs sm:ml-9 sm:mr-3">
       <h4 className="flex flex-wrap items-center gap-2 font-medium text-fg">
         {t('ai.models.plan.title')}
         <Badge variant={p.fits ? 'success' : 'destructive'}>{t(p.fits ? 'ai.models.fit.fits' : 'ai.models.plan.noFit')}</Badge>
@@ -215,10 +240,12 @@ export function ModelSearch({ machine, fitOnly, progress, onQueued }: { machine:
   const [q, setQ] = useState('');
   const [look, setLook] = useState<Look>({ state: 'idle' });
   const [searching, setSearching] = useState(false);
+  const [searchStopped, setSearchStopped] = useState(false);
   const [open, setOpen] = useState<Record<string, Files>>({});
   const [picked, setPicked] = useState<Record<string, string>>({});
   const [done, setDone] = useState<Record<string, number>>({});
   const [asking, setAsking] = useState<Asking | null>(null);
+  const [untrustedOk, setUntrustedOk] = useState(false);
   const [dir, setDir] = useState<{ path: string | null; free: number | null } | null>(null);
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<{ ok: boolean; text: string } | null>(null);
@@ -231,6 +258,7 @@ export function ModelSearch({ machine, fitOnly, progress, onQueued }: { machine:
   const asked = useRef(0);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const flight = useRef<AbortController | null>(null);
+  const trustedRef = useRef<Set<string>>(new Set());
   const field = useRef<HTMLInputElement>(null);
   const list = useRef<HTMLUListElement>(null);
 
@@ -266,24 +294,37 @@ export function ModelSearch({ machine, fitOnly, progress, onQueued }: { machine:
       .catch((e: unknown) => setOpen((o) => (o[repo] ? { ...o, [repo]: { state: 'failed', text: lookupError(t, e, repo) } } : o)));
   };
   const ask = (a: Asking) => {
-    setAsking(a); setResult(null);
-    if (!dir) void fetchModelsDir().then(setDir);
+    setAsking(a); setUntrustedOk(false); setResult(null);
+    if (!dir || (dir.path === null && dir.free === null)) void fetchModelsDir().then(setDir);
   };
 
   /** A repository: its files right away, as the one result, with what was pasted marked. */
   const openRepo = (text: string, repo: string, want: Want) => {
+    const owner = repo.includes('/') ? repo.slice(0, repo.indexOf('/')) : '';
+    const trusted = trustedRef.current.size > 0 && owner ? trustedRef.current.has(owner.toLowerCase()) : null;
+    setSearchStopped(false);
     setPicked(({ [repo]: _old, ...rest }) => rest);
-    setLook({ state: 'ready', q: text, results: [{ repo, downloads: 0, have: [], smallest: null, smallestFit: null }], want });
+    setLook({
+      state: 'ready', q: text,
+      results: [{ repo, owner, downloads: 0, have: [], smallest: null, trusted, suggested: null, options: [], smallestFitVerdict: { state: 'absent' } }],
+      found: 1, hiddenUntrusted: 0, want,
+    });
     readFiles(repo);
   };
-  const search = async (text: string) => {
+  const search = async (text: string, options?: { trustedOnly?: boolean }) => {
     const mine = ++asked.current;
     const request = new AbortController();
     flight.current = request;
+    setSearchStopped(false);
+    setLook((prev) => (prev.state === 'failed' ? { state: 'idle' } : prev));
     setSearching(true);
     try {
-      const results = await searchHub(text, request.signal);
-      if (mine === asked.current) { setLook({ state: 'ready', q: text, results }); setSearching(false); }
+      const answer = await searchHub(text, request.signal, options);
+      if (mine === asked.current) {
+        if (answer.trustedList.length > 0) trustedRef.current = new Set(answer.trustedList);
+        setLook({ state: 'ready', q: text, results: answer.results, found: answer.found, hiddenUntrusted: answer.hiddenUntrusted });
+        setSearching(false);
+      }
     } catch (e) {
       if (mine === asked.current) { setLook({ state: 'failed', text: searchError(t, e), retry: true }); setSearching(false); }
     }
@@ -293,6 +334,7 @@ export function ModelSearch({ machine, fitOnly, progress, onQueued }: { machine:
     const text = value.trim();
     if (!text) return;
     stop();
+    setSearchStopped(false);
     setResult(null);
     const pasted = parseModelPaste(text);
     if (looksLikeLink(text) || pasted.kind !== 'error') {
@@ -307,6 +349,7 @@ export function ModelSearch({ machine, fitOnly, progress, onQueued }: { machine:
   const type = (value: string) => {
     setQ(value);
     stop();
+    setSearchStopped(false);
     const text = value.trim();
     if (text.length < SEARCH_MIN_CHARS) { setLook({ state: 'idle' }); return; }
     if (looksLikeLink(text)) { setLook({ state: 'link' }); return; }
@@ -339,6 +382,8 @@ export function ModelSearch({ machine, fitOnly, progress, onQueued }: { machine:
 
   const confirm = async () => {
     if (!asking || busy) return;
+    const requiresSecondYes = asking.kind === 'url' || asking.trusted !== true;
+    if (requiresSecondYes && !untrustedOk) return;
     setBusy(true);
     const label = asking.kind === 'url' ? asking.filename : asking.choice.path.split('/').pop() ?? asking.choice.path;
     try {
@@ -347,18 +392,39 @@ export function ModelSearch({ machine, fitOnly, progress, onQueued }: { machine:
       const queued = await startDownload(placeable ? { ...body, placement: mode } : body);
       notifyDownloadsChanged();
       onQueued?.();
-      setResult({ ok: true, text: progress === 'tray' ? t('ai.models.queued') : queued.length > 1 ? t('engine.get.queuedWith', { file: label, n: String(queued.length - 1) }) : t('engine.get.queued', { file: label }) });
+      const text = queued.length === 0
+        ? t('ai.models.alreadyQueued', { file: label })
+        : progress === 'tray'
+          ? t('ai.models.queued')
+          : queued.length > 1
+            ? t('engine.get.queuedWith', { file: label, n: String(queued.length - 1) })
+            : t('engine.get.queued', { file: label });
+      setResult({ ok: true, text });
       if (asking.kind === 'url') setQ('');
     } catch (e) {
       const err = e as GetModelError;
-      setResult({ ok: false, text: err.status === 409 ? t('engine.get.errBusy') : err.status === 401 || err.status === 403 ? t('engine.api.adminOnly') : t('ai.models.startFailed') });
-    } finally { setBusy(false); setAsking(null); }
+      setResult({ ok: false, text: err.status === 409 || err.status === 503 ? t('engine.get.errBusy') : err.status === 401 || err.status === 403 ? t('engine.api.adminOnly') : t('ai.models.startFailed') });
+    } finally { setBusy(false); setAsking(null); setUntrustedOk(false); }
   };
 
   const want = look.state === 'ready' ? look.want : undefined;
-  const results = look.state === 'ready' ? look.results.filter((r) => !!want || r.have.length > 0 || shownWhenFitOnly(placeFit(r.smallest, hw, mode, r.smallestFit), fitOnly)) : [];
+  // Never take a fit verdict from the search response's fixed 6 GB `fits` boolean: use PR #4925's `fitVerdict` when present, else real hardware/plan for fitOnly.
+  const results = look.state === 'ready' ? look.results.filter((r) => {
+    if (!!want || r.have.length > 0 || r.smallestFitVerdict.state === 'invalid') return true;
+    // As long as its smallest version fits, the model has one that does, whatever the suggested one needs.
+    const v = r.smallestFitVerdict.state === 'known' ? r.smallestFitVerdict.verdict : resultFitVerdict(r);
+    if (v !== null) return !fitOnly || v !== 'does_not_fit';
+    if (r.suggested?.fitVerdict.state === 'invalid') return true;
+    return shownWhenFitOnly(placeFit(r.smallest, hw, mode), fitOnly);
+  }) : [];
+  const hiddenByFit = look.state === 'ready' ? Math.max(0, look.results.length - results.length) : 0;
+  const hiddenUntrusted = look.state === 'ready' ? look.hiddenUntrusted : 0;
   const askBytes = asking?.kind === 'file' ? asking.choice.bytes : null;
   const noRoom = askBytes !== null && dir?.free != null && askBytes > dir.free;
+  // Require a second yes whenever the publisher is NOT positively verified as trusted (untrusted, unknown/pasted link, or direct URL).
+  const needsUntrustedYes = !!asking && (asking.kind === 'url' || asking.trusted !== true);
+  const trustState: 'untrusted' | 'unknown' = asking?.kind === 'file' && asking.trusted === false ? 'untrusted' : 'unknown';
+  const trustOwner = asking?.kind === 'url' ? asking.host : (asking?.owner || asking?.repo || '');
   return (
     <div className="flex min-w-0 flex-col gap-3">
       <form role="search" className="flex gap-2" onSubmit={(e) => { e.preventDefault(); submit(q); }}>
@@ -384,7 +450,19 @@ export function ModelSearch({ machine, fitOnly, progress, onQueued }: { machine:
       </p>
       {placeable && <PlacementPicker value={mode} onChange={chooseMode} />}
       <div aria-live="polite" className="flex flex-col gap-2 empty:hidden">
-        {searching && <p role="status" data-searching className="flex items-center gap-2 text-sm text-fg-subtle"><Loader2 className="size-4 motion-safe:animate-spin" aria-hidden />{t('ai.models.search.busy')}</p>}
+        {searching && (
+          <div role="status" data-searching className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-surface px-3 py-2 text-sm text-fg-muted">
+            <span className="flex min-w-0 items-center gap-2">
+              <Loader2 className="size-4 shrink-0 motion-safe:animate-spin" aria-hidden />
+              <span className="min-w-0 break-words">{t('ai.models.search.busy')}</span>
+            </span>
+            <Button type="button" size="sm" variant="outline" data-search-stop className="min-h-touch shrink-0" onClick={() => { stop(); setSearchStopped(true); }}>
+              <Square className="mr-1.5 size-3" aria-hidden />
+              {t('ai.models.search.stop')}
+            </Button>
+          </div>
+        )}
+        {!searching && searchStopped && <p role="status" data-search-stopped className="text-sm text-fg-subtle">{t('ai.models.search.stopped')}</p>}
         {look.state === 'link' && <p className="text-sm text-fg-subtle">{t('ai.models.search.linkHint')}</p>}
         {look.state === 'failed' && (
           <div className="flex flex-wrap items-center gap-2">
@@ -393,25 +471,52 @@ export function ModelSearch({ machine, fitOnly, progress, onQueued }: { machine:
           </div>
         )}
         {result && <p role={result.ok ? 'status' : 'alert'} data-download-result className={cn('text-sm', result.ok ? 'text-fg-muted' : 'text-danger')}>{result.text}</p>}
-        {!searching && look.state === 'ready' && results.length === 0 && <p data-search-none className="text-sm text-fg-muted">{t('ai.models.search.none', { q: look.q })}</p>}
+        {!searching && look.state === 'ready' && hiddenUntrusted > 0 && (
+          <div role="status" data-hidden-untrusted className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-surface px-3 py-2 text-sm text-fg-muted">
+            <span className="min-w-0 break-words">{t.plural('ai.models.search.hiddenUntrusted', hiddenUntrusted)}</span>
+            <Button type="button" size="sm" variant="outline" data-show-untrusted className="min-h-touch shrink-0" onClick={() => void search(look.q, { trustedOnly: false })}>
+              {t('ai.models.search.showHidden')}
+            </Button>
+          </div>
+        )}
+        {!searching && look.state === 'ready' && results.length === 0 && hiddenByFit > 0 && (
+          <p role="status" data-search-filtered className="text-sm text-fg-muted">{t.plural('ai.models.search.allTooBig', hiddenByFit, { machine })}</p>
+        )}
+        {!searching && look.state === 'ready' && look.results.length === 0 && hiddenUntrusted === 0 && (
+          <p data-search-none className="text-sm text-fg-muted">{t('ai.models.search.none', { q: look.q })}</p>
+        )}
       </div>
       {results.length > 0 && (
         <ul ref={list} onKeyDown={listKeys} aria-busy={searching || undefined} className="divide-y divide-border overflow-hidden rounded-lg bg-surface">
           {results.map((r) => {
             const files = open[r.repo];
             const Chevron = files ? ChevronDown : ChevronRight;
+            const serverVerdict = resultFitVerdict(r);
             return (
-              <li key={r.repo} data-hub-result={r.repo} className="flex min-w-0 flex-col">
+              <li key={r.repo} data-hub-result={r.repo} data-trusted={r.trusted === null ? undefined : String(r.trusted)} className="flex min-w-0 flex-col">
                 <button type="button" data-result-button aria-expanded={!!files} aria-label={t('ai.models.expand', { repo: r.repo })} onClick={() => toggle(r.repo)}
-                  className="flex min-h-touch w-full min-w-0 items-center gap-2 px-3 py-2.5 text-left outline-none hover:bg-hover focus-visible:bg-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
-                  <Chevron className="size-4 shrink-0 text-fg-subtle" aria-hidden />
-                  <span className="min-w-0 flex-1 truncate text-sm font-medium text-fg" title={r.repo}>{r.repo}</span>
-                  {r.have.length > 0 && <Badge variant="outline">{t('ai.models.installed', { machine })}</Badge>}
+                  className="flex min-h-touch w-full min-w-0 items-start gap-2 px-3 py-2.5 text-left outline-none hover:bg-hover focus-visible:bg-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
+                  <Chevron className="mt-0.5 size-4 shrink-0 text-fg-subtle" aria-hidden />
+                  <span className="flex min-w-0 flex-1 flex-col gap-1">
+                    <span className="truncate text-sm font-medium text-fg" title={r.repo}>{r.repo}</span>
+                    {(r.trusted !== true || r.have.length > 0 || (!want && !files && serverVerdict !== null)) && (
+                      <span className="flex flex-wrap items-center gap-1.5">
+                        {r.trusted === false && <Badge data-untrusted-publisher="untrusted" variant="warning" className="whitespace-normal">{t('ai.models.untrustedBadge')}</Badge>}
+                        {r.trusted === null && <Badge data-untrusted-publisher="unknown" variant="warning" className="whitespace-normal">{t('ai.models.unverifiedBadge')}</Badge>}
+                        {r.have.length > 0 && <Badge variant="outline" className="whitespace-normal">{t('ai.models.installed', { machine })}</Badge>}
+                        {!want && !files && serverVerdict !== null && (
+                          <span data-result-fit={serverVerdict} className="inline-flex">
+                            <ServerFitBadge verdict={serverVerdict} />
+                          </span>
+                        )}
+                      </span>
+                    )}
+                  </span>
                 </button>
                 {files?.state === 'loading' && <p role="status" className="px-9 pb-3 text-xs text-fg-subtle">{t('ai.models.loadingQuants')}</p>}
                 {files?.state === 'failed' && <p role="alert" className="px-9 pb-3 text-xs text-danger">{files.text}</p>}
                 {files?.state === 'ready' && (
-                  <QuantRows repo={r.repo} preview={files.preview} have={r.have} done={done} hw={hw} mode={mode} placeable={placeable} machine={machine} fitOnly={fitOnly} want={want}
+                  <QuantRows repo={r.repo} owner={r.owner} trusted={r.trusted} suggested={r.suggested} searchOptions={r.options} preview={files.preview} have={r.have} done={done} hw={hw} mode={mode} placeable={placeable} machine={machine} fitOnly={fitOnly} want={want}
                     picked={picked[r.repo] ?? null} onPick={(key) => setPicked((p) => ({ ...p, [r.repo]: key }))} onDownload={ask} />
                 )}
               </li>
@@ -419,7 +524,7 @@ export function ModelSearch({ machine, fitOnly, progress, onQueued }: { machine:
           })}
         </ul>
       )}
-      <AlertDialog open={!!asking} onOpenChange={(o) => { if (!o && !busy) setAsking(null); }}>
+      <AlertDialog open={!!asking} onOpenChange={(o) => { if (!o && !busy) { setAsking(null); setUntrustedOk(false); } }}>
         <AlertDialogContent data-approve-download>
           {asking && (
             <>
@@ -435,10 +540,28 @@ export function ModelSearch({ machine, fitOnly, progress, onQueued }: { machine:
                     ) : (
                       <>
                         <span data-approve-size>{t('ai.models.approve.size', { size: size(asking.choice.bytes) })}</span>
-                        <FitLine fit={asking.fit} machine={machine} />
+                        {asking.fitVerdict.state === 'known' ? (
+                          <ServerFitBadge verdict={asking.fitVerdict.verdict} />
+                        ) : asking.fitVerdict.state === 'absent' ? (
+                          <FitLine fit={asking.fit} machine={machine} />
+                        ) : null}
                       </>
                     )}
-                    {asking.kind === 'file' && asking.fit.verdict === 'tooBig' && <span data-approve-too-big className="text-danger">{t('ai.models.approve.tooBig', { machine })}</span>}
+                    {needsUntrustedYes && (
+                      <div data-approve-untrusted={trustState} className="flex flex-col gap-2 rounded-md bg-field p-3 text-fg">
+                        <span className="flex items-start gap-2 text-xs text-warning">
+                          <ShieldAlert className="mt-0.5 size-4 shrink-0" aria-hidden />
+                          <span className="min-w-0 break-words">
+                            {t(trustState === 'untrusted' ? 'ai.models.approve.untrustedWarn' : 'ai.models.approve.unverifiedWarn', { owner: trustOwner, machine })}
+                          </span>
+                        </span>
+                        <label className="flex min-h-touch cursor-pointer items-center gap-2 text-xs font-medium text-fg">
+                          <input type="checkbox" data-approve-untrusted-confirm checked={untrustedOk} onChange={(e) => setUntrustedOk(e.target.checked)} className="shrink-0" />
+                          <span className="min-w-0 break-words">{t('ai.models.approve.untrustedCheck', { owner: trustOwner })}</span>
+                        </label>
+                      </div>
+                    )}
+                    {asking.kind === 'file' && (asking.fitVerdict.state === 'known' ? asking.fitVerdict.verdict === 'does_not_fit' : asking.fitVerdict.state === 'absent' && asking.fit.verdict === 'tooBig') && <span data-approve-too-big className="text-danger">{t('ai.models.approve.tooBig', { machine })}</span>}
                     {placeable && <span data-approve-mode>{t('ai.models.approve.mode', { mode: t(MODE_KEY[mode].name) })}</span>}
                     <span data-approve-where>{dir?.path ? t('ai.models.approve.where', { path: dir.path, machine }) : t('ai.models.approve.whereNoPath', { machine })}</span>
                     {dir?.free != null && (noRoom
@@ -450,7 +573,7 @@ export function ModelSearch({ machine, fitOnly, progress, onQueued }: { machine:
               </AlertDialogHeader>
               <AlertDialogFooter>
                 <AlertDialogCancel disabled={busy}>{t('common.cancel')}</AlertDialogCancel>
-                <AlertDialogAction data-approve-confirm disabled={busy || noRoom} onClick={(e) => { e.preventDefault(); void confirm(); }}>{t('ai.models.approve.confirm')}</AlertDialogAction>
+                <AlertDialogAction data-approve-confirm disabled={busy || noRoom || (needsUntrustedYes && !untrustedOk)} onClick={(e) => { e.preventDefault(); void confirm(); }}>{t('ai.models.approve.confirm')}</AlertDialogAction>
               </AlertDialogFooter>
             </>
           )}
@@ -460,20 +583,44 @@ export function ModelSearch({ machine, fitOnly, progress, onQueued }: { machine:
   );
 }
 
-function QuantRows({ repo, preview, have, done, hw, mode, placeable, machine, fitOnly, want, picked, onPick, onDownload }: {
-  repo: string; preview: RepoPreview; have: string[]; done: Record<string, number>; hw: Hardware | null; mode: Placement; placeable: boolean; machine: string; fitOnly: boolean; want?: Want;
+function QuantRows({ repo, owner, trusted, suggested, searchOptions, preview, have, done, hw, mode, placeable, machine, fitOnly, want, picked, onPick, onDownload }: {
+  repo: string; owner: string; trusted: boolean | null; suggested: HubOption | null; searchOptions: HubOption[]; preview: RepoPreview; have: string[]; done: Record<string, number>; hw: Hardware | null; mode: Placement; placeable: boolean; machine: string; fitOnly: boolean; want?: Want;
   picked: string | null; onPick: (key: string) => void; onDownload: (a: Asking) => void;
 }) {
   const t = useT();
+  const listId = useId();
+  const [showAll, setShowAll] = useState(false);
   const haveSet = new Set(have.map(baseName));
   const pasted = want && (want.file || want.quant) ? want : null;
-  const fitOf = (c: RepoChoice) => placeFit(c.bytes, hw, mode, c.fit);
+  const allOptions = suggested ? [...searchOptions, suggested] : searchOptions;
+  // Never take a fit verdict from search/repo's fixed 6 GB service verdict: use PR #4925's `fitVerdict` when present, else /api/models/plan or /api/models/hardware.
+  // A server that judges some versions and not this one hasn't looked at it: "not checked yet", never our own estimate beside its word (that one knows nothing of the loaded model).
+  const unsaid: ParsedVerdict = allOptions.some((o) => o.fitVerdict.state !== 'absent') ? { state: 'known', verdict: 'unknown' } : { state: 'absent' };
+  const fitOf = (c: RepoChoice) => placeFit(c.bytes, hw, mode);
   // The pasted file or quant is always listed, whatever the fit switch says: the owner asked for it by name.
-  const rows = preview.choices.map((c) => ({ c, fit: fitOf(c), have: haveSet.has(baseName(c.path)), wanted: !!pasted && isWantedChoice(c, pasted) }))
-    .filter((x) => x.have || x.wanted || shownWhenFitOnly(x.fit, fitOnly));
-  // Selected: what the person picked, else what they pasted, else the suggestion for this placement.
-  const best = bestChoice(rows.map((x) => x.c), fitOf);
-  const selected = rows.find((x) => x.c.key === picked) ?? rows.find((x) => x.wanted) ?? rows.find((x) => x.c.key === best?.key) ?? null;
+  const rows = preview.choices.map((c) => {
+    const matchedOpt = findMatchingOption(c, allOptions);
+    const verdict: ParsedVerdict = matchedOpt ? matchedOpt.fitVerdict : unsaid;
+    return { c, fit: fitOf(c), verdict, have: haveSet.has(baseName(c.path)), wanted: !!pasted && isWantedChoice(c, pasted) };
+  }).filter((x) => {
+    if (x.have || x.wanted) return true;
+    if (x.verdict.state === 'known') return !fitOnly || x.verdict.verdict !== 'does_not_fit';
+    if (x.verdict.state === 'invalid') return true;
+    return shownWhenFitOnly(x.fit, fitOnly);
+  });
+  // Only the server marks a version as suggested (`r.best`). If it marked none (or its pick isn't in this list), show all as today and claim nothing.
+  const suggestedChoice = suggested ? findMatchingChoice(suggested, rows.map((x) => x.c)) : null;
+  const serverSuggested = suggestedChoice ? (rows.find((x) => x.c.key === suggestedChoice.key) ?? null) : null;
+  const otherCount = serverSuggested ? rows.length - 1 : 0;
+  const canFold = !!serverSuggested && otherCount > 0 && !pasted;
+  const visibleRows = canFold && !showAll ? [serverSuggested] : rows;
+  // Selected: what the person picked, else what they pasted, else the server's suggested version, else the placement pick.
+  const fallbackPick = bestChoice(rows.map((x) => x.c), fitOf);
+  const selected = visibleRows.find((x) => x.c.key === picked)
+    ?? rows.find((x) => x.wanted)
+    ?? serverSuggested
+    ?? rows.find((x) => x.c.key === fallbackPick?.key)
+    ?? null;
   const plan = usePlan(repo, placeable ? selected?.c.path ?? null : null, mode);
   const notes = (
     <>
@@ -487,38 +634,63 @@ function QuantRows({ repo, preview, have, done, hw, mode, placeable, machine, fi
   return (
     <>
       {notes}
-      <ul role="radiogroup" aria-label={t('ai.models.quants', { repo })} className="flex flex-col gap-1 px-3 pb-3 sm:pl-9">
-        {rows.map(({ c, fit: estimate, have: on, wanted }) => {
+      <ul id={listId} role="radiogroup" aria-label={t('ai.models.quants', { repo })} className="flex flex-col gap-1 px-2 pb-2 sm:pl-9 sm:pr-3">
+        {visibleRows.map(({ c, fit: estimate, verdict, have: on, wanted }) => {
           const left = remainingBytes(c.bytes, on, done[baseName(c.path)] ?? null);
           const isSelected = selected?.c.key === c.key;
+          const isServerSuggested = serverSuggested?.c.key === c.key;
           // The selected file says what the server's plan says, so the chip and the plan below it never disagree.
           const fit = isSelected && plan?.state === 'ready' ? planFit(plan.plan) : estimate;
           return (
             <li key={c.key} role="presentation" data-quant-row={c.quant ?? c.key} data-wanted={wanted || undefined} data-selected={isSelected || undefined}
-              className={cn('flex flex-wrap items-center gap-x-3 gap-y-1 rounded-md px-3 py-2', isSelected ? 'bg-selected' : 'bg-field')}>
+              className={cn('flex flex-col gap-2 rounded-md px-3 py-2 sm:flex-row sm:items-center sm:gap-x-3', isSelected ? 'bg-selected' : 'bg-field')}>
               <label className="flex min-h-touch min-w-0 flex-1 cursor-pointer items-center gap-3">
                 <input type="radio" name={`v2-quant-${repo}`} className="shrink-0" checked={isSelected} onChange={() => onPick(c.key)} />
-                <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                  <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                    <span className="text-sm font-medium text-fg" title={c.path}>{c.quant ?? t('engine.get.noQuant')}</span>
+                <span className="flex min-w-0 flex-1 flex-col gap-1">
+                  <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                    <span className="break-words text-sm font-medium text-fg" title={c.path}>{c.quant ?? t('engine.get.noQuant')}</span>
                     <span data-quant-size className="text-xs tabular-nums text-fg-muted">
                       {c.bytes > 0 ? size(c.bytes) : t('ai.models.sizeUnknown')}
                       {left === 0 ? ` · ${t('ai.models.downloaded')}` : left !== null && left < c.bytes ? ` · ${t('ai.models.left', { size: size(left) })}` : ''}
                     </span>
                     {c.shards ? <span className="text-xs text-fg-subtle">{t('engine.get.parts', { n: String(c.shards) })}</span> : null}
-                    {best?.key === c.key && fit.verdict !== 'tooBig' && fit.verdict !== 'unknown' && <Badge data-suggested variant="outline">{t('ai.models.best')}</Badge>}
+                    {isServerSuggested && <Badge data-suggested variant="outline">{t('ai.models.best')}</Badge>}
                   </span>
-                  <FitLine fit={fit} machine={machine} />
+                  {verdict.state === 'known' ? (
+                    <ServerFitBadge verdict={verdict.verdict} />
+                  ) : verdict.state === 'absent' ? (
+                    <FitLine fit={fit} machine={machine} />
+                  ) : null}
                 </span>
               </label>
-              <Button size="sm" variant={isSelected ? 'brand' : 'secondary'} className="min-h-touch" data-quant-download disabled={on || !(c.bytes > 0)}
-                aria-label={t('ai.models.downloadName', { name: c.quant ?? baseName(c.path) })} onClick={() => onDownload({ kind: 'file', repo, choice: c, fit })}>
+              <Button size="sm" variant={isSelected ? 'brand' : 'secondary'} className="h-auto min-h-touch max-w-full shrink-0 self-start whitespace-normal py-2 sm:self-auto" data-quant-download disabled={on || !(c.bytes > 0)}
+                aria-label={t('ai.models.downloadName', { name: c.quant ?? baseName(c.path) })} onClick={() => onDownload({ kind: 'file', repo, owner, trusted, choice: c, fit, fitVerdict: verdict })}>
                 {t('ai.models.download')}
               </Button>
             </li>
           );
         })}
       </ul>
+      {canFold && (
+        <div className="px-2 pb-2 sm:pl-9 sm:pr-3">
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            data-other-sizes={String(otherCount)}
+            aria-expanded={showAll}
+            aria-controls={listId}
+            className="h-auto min-h-touch max-w-full whitespace-normal px-2 py-2 text-left text-xs text-fg-muted hover:text-fg"
+            onClick={() => {
+              if (showAll && serverSuggested && picked && picked !== serverSuggested.c.key) onPick(serverSuggested.c.key);
+              setShowAll((v) => !v);
+            }}
+          >
+            {showAll ? <ChevronDown className="size-3.5 shrink-0" aria-hidden /> : <ChevronRight className="size-3.5 shrink-0" aria-hidden />}
+            <span>{showAll ? t('ai.models.hideOtherSizes') : t.plural('ai.models.otherSizes', otherCount)}</span>
+          </Button>
+        </div>
+      )}
       {selected && <PlanSection answer={plan} />}
       {selected && <CardSettings repo={repo} file={selected.c.path} />}
     </>

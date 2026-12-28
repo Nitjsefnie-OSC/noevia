@@ -104,6 +104,7 @@ fn is_true(raw: &Raw, key: &str) -> bool {
 
 fn is_drafter_arch(arch_lower: &str) -> bool {
     arch_lower.starts_with("dflash")
+        || arch_lower.starts_with("dspark")
         || arch_lower == "mtp"
         || arch_lower.starts_with("mtp_")
         || arch_lower.starts_with("mtp-")
@@ -126,10 +127,13 @@ pub fn classify_raw_header(raw: &Raw) -> Option<ModelKind> {
         let gt_lower = gt.trim().to_ascii_lowercase();
         match gt_lower.as_str() {
             "mmproj" | "projector" => return Some(ModelKind::Projector),
-            "controlvector" | "control_vector" | "control-vector" => {
+            "controlvector" | "control_vector" | "control-vector" | "adapter" | "lora" => {
                 return Some(ModelKind::Control)
             }
-            "drafter" | "draft" | "dflash" | "eagle" | "mtp" => return Some(ModelKind::Drafter),
+            "imatrix" | "vocab" => return Some(ModelKind::System),
+            "drafter" | "draft" | "dflash" | "dspark" | "eagle" | "mtp" => {
+                return Some(ModelKind::Drafter)
+            }
             _ => {}
         }
     }
@@ -143,7 +147,7 @@ pub fn classify_raw_header(raw: &Raw) -> Option<ModelKind> {
         }
         if matches!(
             lower.as_str(),
-            "controlvector" | "control_vector" | "control-vector"
+            "controlvector" | "control_vector" | "control-vector" | "adapter" | "lora"
         ) {
             return Some(ModelKind::Control);
         }
@@ -166,7 +170,10 @@ pub fn classify_raw_header(raw: &Raw) -> Option<ModelKind> {
         }
     }
 
-    if raw.contains_key("controlvector.layer_count") || raw.contains_key("controlvector.model_hint")
+    if raw.contains_key("controlvector.layer_count")
+        || raw.contains_key("controlvector.model_hint")
+        || raw.contains_key("adapter.type")
+        || raw.contains_key("adapter.lora.alpha")
     {
         return Some(ModelKind::Control);
     }
@@ -174,10 +181,12 @@ pub fn classify_raw_header(raw: &Raw) -> Option<ModelKind> {
     // Standalone drafter marker keys (dflash.* / eagle.* / mtp.* / is_draft / speculative.type).
     // Note: `<arch>.nextn_predict_layers` on a full chat model is an embedded MTP head, NOT a
     // standalone drafter, so it deliberately does NOT match here.
-    let has_drafter_keys = raw
-        .keys()
-        .any(|k| k.starts_with("dflash.") || k.starts_with("eagle.") || k.starts_with("mtp."))
-        || is_true(raw, "general.is_draft")
+    let has_drafter_keys = raw.keys().any(|k| {
+        k.starts_with("dflash.")
+            || k.starts_with("dspark.")
+            || k.starts_with("eagle.")
+            || k.starts_with("mtp.")
+    }) || is_true(raw, "general.is_draft")
         || is_true(raw, "speculative.is_draft")
         || raw_arch.is_some_and(|a| is_true(raw, &format!("{a}.is_draft")))
         || ["speculative.type", "general.speculative_type"]
@@ -186,7 +195,7 @@ pub fn classify_raw_header(raw: &Raw) -> Option<ModelKind> {
             .any(|v| {
                 matches!(
                     v.trim().to_ascii_lowercase().as_str(),
-                    "dflash" | "mtp" | "eagle" | "draft" | "drafter"
+                    "dflash" | "dspark" | "mtp" | "eagle" | "draft" | "drafter"
                 )
             });
     if has_drafter_keys {
@@ -234,7 +243,7 @@ pub fn classify_arch_hint(arch: &str) -> Option<ModelKind> {
     }
     if matches!(
         lower.as_str(),
-        "controlvector" | "control_vector" | "control-vector"
+        "controlvector" | "control_vector" | "control-vector" | "adapter" | "lora"
     ) {
         return Some(ModelKind::Control);
     }
@@ -252,6 +261,35 @@ pub fn classify_arch_hint(arch: &str) -> Option<ModelKind> {
         return Some(ModelKind::Embedding);
     }
     None
+}
+
+/// Structural GGUF header facts needed by Auto-Tune guards: structural kind plus optional
+/// `split.no` shard index (0-indexed: shard 1 is `0`, shard 2 is `1`, etc.).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct HeaderInspection {
+    pub kind: Option<ModelKind>,
+    pub split_no: Option<i128>,
+}
+
+/// Extracts `split.no` from raw GGUF KV metadata (handles all GGUF integer widths).
+pub fn raw_split_no(raw: &Raw) -> Option<i128> {
+    int(raw, "split.no")
+}
+
+/// Reads the GGUF header via `gguf::read_raw_stream_with_limits` (scanning past `tokenizer.*`
+/// with bounded `LIMITS` so trailing `split.no` metadata is never missed) and returns both
+/// structural [`ModelKind`] and `split.no`.
+pub fn inspect_header(path: &Path) -> Result<HeaderInspection, &'static str> {
+    let file = std::fs::File::open(path).map_err(|_| "file could not be opened")?;
+    let raw =
+        gguf::read_raw_stream_with_limits(file, LIMITS).map_err(|_| "header could not be read")?;
+    if raw.contains_key("_error") {
+        return Err("header is cut short");
+    }
+    Ok(HeaderInspection {
+        kind: classify_raw_header(&raw),
+        split_no: raw_split_no(&raw),
+    })
 }
 
 /// Reads the GGUF header via `gguf::read_raw_until` (stopping before `tokenizer.*` once the
@@ -726,6 +764,55 @@ mod tests {
             Some(ModelKind::Projector)
         );
 
+        // 6b. LoRA adapter (general.type = adapter, standalone adapter.type, and FLOAT32 adapter.lora.alpha)
+        assert_eq!(
+            read_fixture_kind(
+                &[
+                    ("general.architecture", "llama"),
+                    ("general.type", "adapter"),
+                ],
+                &[],
+                &[],
+            ),
+            Some(ModelKind::Control)
+        );
+        assert_eq!(
+            read_fixture_kind(
+                &[("general.architecture", "llama"), ("adapter.type", "lora")],
+                &[],
+                &[],
+            ),
+            Some(ModelKind::Control)
+        );
+        // Real GGUF FLOAT32 (type 6) adapter.lora.alpha without general.type or adapter.type.
+        {
+            let mut buf = b"GGUF".to_vec();
+            buf.extend(3u32.to_le_bytes());
+            buf.extend(0u64.to_le_bytes());
+            buf.extend(2u64.to_le_bytes());
+            let push_str = |b: &mut Vec<u8>, st: &str| {
+                b.extend((st.len() as u64).to_le_bytes());
+                b.extend(st.as_bytes());
+            };
+            push_str(&mut buf, "general.architecture");
+            buf.extend(8u32.to_le_bytes());
+            push_str(&mut buf, "llama");
+            push_str(&mut buf, "adapter.lora.alpha");
+            buf.extend(6u32.to_le_bytes()); // GGUF_TYPE_FLOAT32
+            buf.extend(16.0f32.to_le_bytes());
+            let dir = tempfile::tempdir().unwrap();
+            let p = dir.path().join("lora-float.gguf");
+            std::fs::write(&p, &buf).unwrap();
+            let got = inspect_header(&p).unwrap();
+            assert_eq!(got.kind, Some(ModelKind::Control));
+        }
+        assert_eq!(
+            read_fixture_kind(&[("general.type", "imatrix")], &[], &[]),
+            Some(ModelKind::System)
+        );
+        assert_eq!(classify_arch_hint("adapter"), Some(ModelKind::Control));
+        assert_eq!(classify_arch_hint("lora"), Some(ModelKind::Control));
+
         // 7. Control vector (real MODELHOST layout: controlvector)
         assert_eq!(
             read_fixture_kind(
@@ -865,5 +952,47 @@ mod tests {
         assert!(!ModelKind::Reranker.is_chat_capable());
         assert!(ModelKind::Chat.is_chat_capable());
         assert!(ModelKind::Vision.is_chat_capable());
+    }
+
+    #[test]
+    fn inspect_header_reads_split_no_across_int_types_even_after_tokenizer_keys() {
+        fn build_split_gguf(vtype: u32, val_bytes: &[u8]) -> Vec<u8> {
+            let mut out = b"GGUF".to_vec();
+            out.extend(3u32.to_le_bytes());
+            out.extend(0u64.to_le_bytes()); // tensor_count
+            out.extend(3u64.to_le_bytes()); // kv_count
+            let push_str = |buf: &mut Vec<u8>, s: &str| {
+                buf.extend((s.len() as u64).to_le_bytes());
+                buf.extend(s.as_bytes());
+            };
+            push_str(&mut out, "general.architecture");
+            out.extend(8u32.to_le_bytes());
+            push_str(&mut out, "llama");
+            // Place a tokenizer.* key BEFORE split.no to ensure inspect_header does not stop early.
+            push_str(&mut out, "tokenizer.ggml.model");
+            out.extend(8u32.to_le_bytes());
+            push_str(&mut out, "gpt2");
+            push_str(&mut out, "split.no");
+            out.extend(vtype.to_le_bytes());
+            out.extend_from_slice(val_bytes);
+            out
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        // GGUF types: UINT16=2, UINT32=4, INT32=5, UINT64=10
+        let cases: &[(&str, u32, Vec<u8>, i128)] = &[
+            ("u16_0.gguf", 2, 0u16.to_le_bytes().to_vec(), 0),
+            ("u16_1.gguf", 2, 1u16.to_le_bytes().to_vec(), 1),
+            ("u32_2.gguf", 4, 2u32.to_le_bytes().to_vec(), 2),
+            ("i32_1.gguf", 5, 1i32.to_le_bytes().to_vec(), 1),
+            ("u64_3.gguf", 10, 3u64.to_le_bytes().to_vec(), 3),
+        ];
+        for (name, vtype, bytes, expected) in cases {
+            let p = dir.path().join(name);
+            std::fs::write(&p, build_split_gguf(*vtype, bytes)).unwrap();
+            let got = inspect_header(&p).expect(name);
+            assert_eq!(got.kind, None, "{name}");
+            assert_eq!(got.split_no, Some(*expected), "{name}");
+        }
     }
 }

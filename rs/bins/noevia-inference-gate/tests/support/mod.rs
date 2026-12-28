@@ -123,6 +123,8 @@ pub struct FakeConfig {
     pub props_delay_ms: u64,
     /// When true, `GET /props?model=...` returns 503 while the model is `St::Loading`.
     pub props_503_while_loading: bool,
+    /// What the listing says of a model whose process is stopping.
+    pub stopping_says: &'static str,
 }
 
 /// How the fake's session lookup answers.
@@ -161,6 +163,7 @@ impl Default for FakeConfig {
             props_total_slots: Some(serde_json::json!(1)),
             props_delay_ms: 0,
             props_503_while_loading: false,
+            stopping_says: "loaded",
         }
     }
 }
@@ -172,6 +175,7 @@ pub struct State {
     pub cfg: FakeConfig,
     pub seen_headers: Vec<(String, hyper::HeaderMap)>,
     pub download_bodies: Vec<String>,
+    pub unload_bodies: Vec<String>,
     /// Conversation id to (model, instance, chunks still to send) of a session generation.
     pub sessions: BTreeMap<String, (String, u64, u64)>,
     /// Conversation ids whose session generation reached its end.
@@ -225,6 +229,7 @@ impl FakeRouter {
             cfg,
             seen_headers: Vec::new(),
             download_bodies: Vec::new(),
+            unload_bodies: Vec::new(),
             sessions: BTreeMap::new(),
             done_sessions: Default::default(),
             lookups: 0,
@@ -412,7 +417,8 @@ fn listing(state: &State) -> serde_json::Value {
             let value = match m.status {
                 St::Unloaded => "unloaded",
                 St::Loading => "loading",
-                St::Loaded | St::Stopping => "loaded",
+                St::Loaded => "loaded",
+                St::Stopping => state.cfg.stopping_says,
                 St::Sleeping => "sleeping",
             };
             let args: Vec<&str> = if m.small {
@@ -825,7 +831,9 @@ async fn route(
         }
         ("POST", "/models/unload") => {
             let (answer_ms, unload_error) = {
-                let s = state.lock().unwrap();
+                let mut s = state.lock().unwrap();
+                s.unload_bodies
+                    .push(String::from_utf8_lossy(&body).into_owned());
                 (s.cfg.unload_answer_ms, s.cfg.unload_error)
             };
             if answer_ms > 0 {
@@ -1166,6 +1174,7 @@ pub fn test_config(upstream: String) -> noevia_inference_gate::GateConfig {
     cfg.admission = inference_admission::Config {
         exempt: Default::default(),
         not_chat: Default::default(),
+        pinned_model: None,
         max_waiters: 16,
         max_leases: 16,
         max_wait_ms: 5_000,

@@ -280,3 +280,381 @@ async fn unsupported_queue_methods_match_the_model_load_refusal() {
     let forwarded: Vec<_> = rig.core.seen().into_iter().map(|r| r.path).collect();
     assert_eq!(forwarded, [format!("{start_path}/")]);
 }
+
+async fn rig_with_loader_url(loader_url: String) -> Rig {
+    let dir = tempfile::tempdir().unwrap();
+    seed(dir.path());
+    let core_up = upstream().await;
+    core_up.set(core);
+    let loader_up = upstream().await;
+    loader_up.set(loader("all-gpus"));
+    let (engine, mut env) = cal::native(dir.path(), true).await;
+    let plan = dir.path().join("plan.json");
+    std::fs::write(&plan, PLAN).unwrap();
+    let bin = dir.path().join("ae-plan");
+    std::fs::write(&bin, format!("#!/bin/sh\ncat '{}'\n", plan.display())).unwrap();
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    env.push(("NOEVIA_RUST_AUTOENGINE_PLAN", bin.display().to_string()));
+    for (k, f) in [
+        ("NOEVIA_RUST_AUTOENGINE_HW", "hw.json"),
+        ("NOEVIA_RUST_AUTOENGINE_RULES", "rules.json"),
+    ] {
+        std::fs::write(dir.path().join(f), "{}").unwrap();
+        env.push((k, dir.path().join(f).display().to_string()));
+    }
+    env.push((
+        "NOEVIA_RUST_AUTOENGINE_CARDS_DIR",
+        dir.path().join("cards").display().to_string(),
+    ));
+    env.push(("NOEVIA_RUST_AUTOENGINE_MODELS_PREFIX", "/models".into()));
+    env.push(("NOEVIA_LEGACY_UPSTREAM", core_up.base()));
+    env.push(("NOEVIA_PROJECT_STORE_TOKEN", STORE_TOKEN.into()));
+    env.push(("MODEL_LOADER_URL", loader_url));
+    env.push(("MODEL_LOADER_TOKEN", "qa-loader-token".into()));
+    let front = front_env(dir.path(), true, &env).await;
+    Rig {
+        dir,
+        front,
+        loader: loader_up,
+        core: core_up,
+        _engine: engine,
+    }
+}
+
+fn last_diag(rig: &Rig) -> noevia_server::autotune_queue_routes::QueueDiag {
+    rig.front
+        .app
+        .config
+        .autoengine
+        .as_ref()
+        .unwrap()
+        .last_queue_diag()
+        .expect("expected QueueDiag to be recorded")
+}
+
+fn assert_log_has_no_leaks(line: &str, forbidden: &[&str]) {
+    let parsed: Value = serde_json::from_str(line).unwrap();
+    let obj = parsed.as_object().unwrap();
+    assert_eq!(obj["event"], "autotune_queue_diag");
+    for needle in forbidden {
+        assert!(
+            !line.contains(needle),
+            "diagnostic log line leaked forbidden text {needle:?}: {line}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn queue_diag_records_ok_and_hostname_without_changing_200_response() {
+    use noevia_server::autotune_queue_routes::{QueueDiagBranch, QueueDiagErrorKind};
+
+    // 1. Normal 200 via IP literal (127.0.0.1) -> dns_ms == 0, exact headers & JSON.
+    let rig = rig("all-gpus").await;
+    let (status, headers, body) = raw_text(rig.front.addr, "GET", QUEUE, ADMIN, "", b"").await;
+    assert_eq!(status, 200, "{body}");
+    assert!(headers.contains("cache-control: no-store"), "{headers}");
+    assert!(
+        headers.contains("content-type: application/json"),
+        "{headers}"
+    );
+    let parsed = j(&body);
+    assert_eq!(parsed["items"].as_array().unwrap().len(), 1);
+    assert_eq!(parsed["items"][0]["id"], cal::MODEL);
+    let diag = last_diag(&rig);
+    assert_eq!(diag.status, 200);
+    assert_eq!(diag.branch, QueueDiagBranch::Ok);
+    assert_eq!(diag.error_kind, QueueDiagErrorKind::None);
+    assert_eq!(diag.upstream_status, Some(200));
+    assert_eq!(diag.dns_ms, 0, "IP literal skips DNS lookup");
+    assert!(diag.connect_ms <= diag.total_ms);
+    assert!(diag.request_ms <= diag.total_ms);
+    assert!(!diag.should_log(), "fast 200 must not emit stderr noise");
+    assert_log_has_no_leaks(
+        &diag.format_log_line(),
+        &["127.0.0.1", cal::MODEL, "qa-loader-token"],
+    );
+
+    // 2. Normal 200 via hostname (`localhost`) exercises live DNS + TCP connect path.
+    let loader_up = upstream().await;
+    loader_up.set(loader("all-gpus"));
+    let host_url = format!("http://localhost:{}", loader_up.addr.port());
+    let rig_host = rig_with_loader_url(host_url).await;
+    let (status, body) = get(rig_host.front.addr, QUEUE, ADMIN).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["items"][0]["id"], cal::MODEL);
+    let diag_host = last_diag(&rig_host);
+    assert_eq!(diag_host.status, 200);
+    assert_eq!(diag_host.branch, QueueDiagBranch::Ok);
+    assert_eq!(diag_host.error_kind, QueueDiagErrorKind::None);
+    assert_eq!(diag_host.upstream_status, Some(200));
+    assert!(diag_host.dns_ms <= diag_host.total_ms);
+    assert!(diag_host.connect_ms <= diag_host.total_ms);
+    assert_log_has_no_leaks(
+        &diag_host.format_log_line(),
+        &["localhost", "127.0.0.1", cal::MODEL, "qa-loader-token"],
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn queue_diag_classifies_records_502_non200_and_parse_without_body_leaks() {
+    use noevia_server::autotune_queue_routes::{QueueDiagBranch, QueueDiagErrorKind};
+
+    let rig = rig("all-gpus").await;
+
+    // 1. Upstream 503 with sensitive text/hostname/IP in response body.
+    rig.loader.set(|_| {
+        reply(
+            "503 Service Unavailable",
+            r#"{"detail":"CANARY_503_BODY_SECRET secret-loader.invalid 127.0.0.1"}"#,
+        )
+    });
+    let (status, body) = get(rig.front.addr, QUEUE, ADMIN).await;
+    assert_eq!(status, 502);
+    assert_eq!(
+        body["error"],
+        "The model management service did not answer."
+    );
+    let diag = last_diag(&rig);
+    assert_eq!(diag.status, 502);
+    assert_eq!(diag.branch, QueueDiagBranch::Records);
+    assert_eq!(diag.error_kind, QueueDiagErrorKind::Non200);
+    assert_eq!(diag.upstream_status, Some(503));
+    assert_eq!(diag.dns_ms, 0);
+    assert_eq!(diag.tuner_ms, 0);
+    assert!(diag.connect_ms <= diag.total_ms);
+    assert!(diag.should_log());
+    let line = diag.format_log_line();
+    let parsed = j(&line);
+    assert_eq!(parsed["branch"], "records");
+    assert_eq!(parsed["error_kind"], "non_200");
+    assert_eq!(parsed["upstream_status"], 503);
+    assert_log_has_no_leaks(
+        &line,
+        &[
+            "CANARY_503_BODY_SECRET",
+            "secret-loader.invalid",
+            "127.0.0.1",
+            "model management",
+        ],
+    );
+
+    // 2. Upstream 200 with malformed JSON body.
+    rig.loader
+        .set(|_| reply("200 OK", "not-json CANARY_MALFORMED_BODY"));
+    let (status, body) = get(rig.front.addr, QUEUE, ADMIN).await;
+    assert_eq!(status, 502);
+    assert_eq!(
+        body["error"],
+        "The model management service did not answer."
+    );
+    let diag = last_diag(&rig);
+    assert_eq!(diag.status, 502);
+    assert_eq!(diag.branch, QueueDiagBranch::Records);
+    assert_eq!(diag.error_kind, QueueDiagErrorKind::Parse);
+    assert_eq!(diag.upstream_status, Some(200));
+    assert!(diag.should_log());
+    let line = diag.format_log_line();
+    assert_log_has_no_leaks(&line, &["CANARY_MALFORMED_BODY", "not-json", "127.0.0.1"]);
+
+    // 3. Upstream 200 with JSON missing `items` array.
+    rig.loader
+        .set(|_| reply("200 OK", r#"{"items":"CANARY_WRONG_SHAPE"}"#));
+    let (status, _) = get(rig.front.addr, QUEUE, ADMIN).await;
+    assert_eq!(status, 502);
+    let diag = last_diag(&rig);
+    assert_eq!(diag.branch, QueueDiagBranch::Records);
+    assert_eq!(diag.error_kind, QueueDiagErrorKind::Parse);
+    assert_eq!(diag.upstream_status, Some(200));
+    assert_log_has_no_leaks(&diag.format_log_line(), &["CANARY_WRONG_SHAPE"]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn queue_diag_separates_dns_failure_and_tcp_connect_refused() {
+    use noevia_server::autotune_queue_routes::{QueueDiagBranch, QueueDiagErrorKind};
+
+    // 1. TCP connect refused on a closed loopback port (IP literal -> dns_ms == 0).
+    let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let closed_addr = closed.local_addr().unwrap();
+    drop(closed);
+    let rig_refused = rig_with_loader_url(format!("http://{closed_addr}")).await;
+    let (status, body) = get(rig_refused.front.addr, QUEUE, ADMIN).await;
+    assert_eq!(status, 502);
+    assert_eq!(
+        body["error"],
+        "The model management service did not answer."
+    );
+    let diag_refused = last_diag(&rig_refused);
+    assert_eq!(diag_refused.status, 502);
+    assert_eq!(diag_refused.branch, QueueDiagBranch::Records);
+    assert_eq!(diag_refused.error_kind, QueueDiagErrorKind::ConnectFailed);
+    assert_eq!(diag_refused.upstream_status, None);
+    assert_eq!(diag_refused.dns_ms, 0);
+    assert_eq!(diag_refused.request_ms, 0);
+    assert_eq!(diag_refused.tuner_ms, 0);
+    assert!(diag_refused.connect_ms <= diag_refused.total_ms);
+    assert!(diag_refused.should_log());
+    let line_refused = diag_refused.format_log_line();
+    assert_eq!(j(&line_refused)["error_kind"], "connect_failed");
+    assert_log_has_no_leaks(
+        &line_refused,
+        &[&closed_addr.to_string(), "127.0.0.1", "refused"],
+    );
+
+    // 2. DNS lookup failure on RFC 2606 `.invalid` host -> DnsFailed, connect_ms == 0.
+    let bad_host = "nonexistent-autotune-queue-diag.invalid";
+    let rig_dns = rig_with_loader_url(format!("http://{bad_host}:18080")).await;
+    let (status, body) = get(rig_dns.front.addr, QUEUE, ADMIN).await;
+    assert_eq!(status, 502);
+    assert_eq!(
+        body["error"],
+        "The model management service did not answer."
+    );
+    let diag_dns = last_diag(&rig_dns);
+    assert_eq!(diag_dns.status, 502);
+    assert_eq!(diag_dns.branch, QueueDiagBranch::Records);
+    assert_eq!(diag_dns.error_kind, QueueDiagErrorKind::DnsFailed);
+    assert_eq!(diag_dns.upstream_status, None);
+    assert_eq!(diag_dns.connect_ms, 0);
+    assert_eq!(diag_dns.request_ms, 0);
+    assert_eq!(diag_dns.tuner_ms, 0);
+    assert!(diag_dns.dns_ms <= diag_dns.total_ms);
+    assert!(diag_dns.should_log());
+    let line_dns = diag_dns.format_log_line();
+    assert_eq!(j(&line_dns)["error_kind"], "dns_failed");
+    assert_log_has_no_leaks(&line_dns, &[bad_host, "18080"]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn queue_diag_records_tuner_queue_502_branch_without_message_text() {
+    use noevia_server::autotune_queue_routes::{QueueDiagBranch, QueueDiagErrorKind};
+    use std::sync::atomic::Ordering;
+
+    let rig = rig("all-gpus").await;
+
+    // 1. Router returns 502 on `/models` while model-manager `/api/v1/setups` succeeds.
+    rig._engine.down.store(true, Ordering::SeqCst);
+    let (status, body) = get(rig.front.addr, QUEUE, ADMIN).await;
+    assert_eq!(status, 502);
+    assert_eq!(body["error"], "The model server is not responding.");
+    let diag = last_diag(&rig);
+    assert_eq!(diag.status, 502);
+    assert_eq!(diag.branch, QueueDiagBranch::TunerQueue);
+    assert_eq!(diag.error_kind, QueueDiagErrorKind::RouterUnavailable);
+    assert_eq!(diag.upstream_status, Some(502));
+    assert_eq!(diag.dns_ms, 0);
+    assert!(diag.tuner_ms <= diag.total_ms);
+    assert!(diag.should_log());
+    let line = diag.format_log_line();
+    let parsed = j(&line);
+    assert_eq!(parsed["branch"], "tuner_queue");
+    assert_eq!(parsed["error_kind"], "router_unavailable");
+    assert_eq!(parsed["upstream_status"], 502);
+    assert_log_has_no_leaks(
+        &line,
+        &[
+            "The model server is not responding.",
+            "model server",
+            "127.0.0.1",
+            cal::MODEL,
+        ],
+    );
+
+    // 2. Router recovers, but duplicate section in models.ini trips hands-off guards.
+    rig._engine.down.store(false, Ordering::SeqCst);
+    let ini_path = rig.dir.path().join("models.ini");
+    let dup = format!("{}\n[synth]\nmodel = /models/{}\n", cal::INI, cal::FILE);
+    std::fs::write(&ini_path, dup).unwrap();
+    let (status, body) = get(rig.front.addr, QUEUE, ADMIN).await;
+    assert_eq!(status, 502);
+    assert_eq!(
+        body["error"],
+        "Duplicate preset sections require operator repair"
+    );
+    let diag_guards = last_diag(&rig);
+    assert_eq!(diag_guards.status, 502);
+    assert_eq!(diag_guards.branch, QueueDiagBranch::TunerQueue);
+    assert_eq!(diag_guards.error_kind, QueueDiagErrorKind::GuardsFailed);
+    assert_eq!(diag_guards.upstream_status, None);
+    assert!(diag_guards.should_log());
+    let line_guards = diag_guards.format_log_line();
+    assert_eq!(j(&line_guards)["branch"], "tuner_queue");
+    assert_eq!(j(&line_guards)["error_kind"], "guards_failed");
+    assert_log_has_no_leaks(
+        &line_guards,
+        &[
+            "Duplicate preset sections",
+            "operator repair",
+            "synth",
+            "127.0.0.1",
+        ],
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn queue_diag_records_403_on_diary_tainted_egress_refusal() {
+    use axum::body::Body;
+    use axum::http::Request;
+    use noevia_server::autotune_queue_routes::{self, QueueDiagBranch, QueueDiagErrorKind};
+    use noevia_server::egress::{self, EgressContext};
+
+    let rig = rig_with_loader_url("http://1.1.1.1:18080".into()).await;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    rig.front
+        .app
+        .hermes_diary_bridge
+        .test_set_tenant_taint_times_for_verification(
+            rig.dir.path(),
+            A,
+            now,
+            now + noevia_server::hermes_diary_bridge::MIN_TAINT_CLEAR_WAIT_MS,
+        );
+
+    // 1. Full front HTTP stack refuses tainted external queue request with 403.
+    let (status, body) = get(rig.front.addr, QUEUE, ADMIN).await;
+    assert_eq!(status, 403, "{body}");
+    assert_eq!(body["code"], "diary_tainted_external_refused");
+
+    // 2. When taint activates by the time `autotune_queue_routes::serve` calls `timed_get_capped`,
+    //    `egress` marks `was_taint_refused()` (causing `lib.rs` to serve 403) and `QueueDiag`
+    //    records & logs `status: 403` with `error_kind: "egress_refused"` and zero leaks.
+    let ctx = EgressContext::for_tenant(&rig.front.app, A);
+    let req = Request::builder()
+        .method("GET")
+        .uri(QUEUE)
+        .header("cookie", ADMIN)
+        .body(Body::empty())
+        .unwrap();
+    let _resp = egress::scope_context(
+        ctx.clone(),
+        autotune_queue_routes::serve(&rig.front.app, req, QUEUE.to_owned()),
+    )
+    .await;
+    assert!(
+        ctx.was_taint_refused(),
+        "expected timed_get_capped to mark ctx.was_taint_refused() for lib.rs 403 override"
+    );
+
+    let diag = last_diag(&rig);
+    assert_eq!(diag.status, 403);
+    assert_eq!(diag.branch, QueueDiagBranch::Records);
+    assert_eq!(diag.error_kind, QueueDiagErrorKind::EgressRefused);
+    assert_eq!(diag.upstream_status, None);
+    assert_eq!(diag.dns_ms, 0);
+    assert_eq!(diag.connect_ms, 0);
+    assert_eq!(diag.request_ms, 0);
+    assert_eq!(diag.tuner_ms, 0);
+    assert!(diag.should_log());
+
+    let line = diag.format_log_line();
+    let parsed = j(&line);
+    assert_eq!(parsed["status"], 403);
+    assert_eq!(parsed["branch"], "records");
+    assert_eq!(parsed["error_kind"], "egress_refused");
+    assert_log_has_no_leaks(
+        &line,
+        &["1.1.1.1", "18080", "diary_tainted_external_refused"],
+    );
+}

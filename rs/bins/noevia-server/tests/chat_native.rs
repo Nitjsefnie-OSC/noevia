@@ -80,6 +80,10 @@ const SKIPPED: &[(&str, &str)] = &[
         "edit_allow_then_ask",
         "the same: a write is never allowed by the account's policy, so its change to ask cannot happen; the crate replay covers the branch",
     ),
+    (
+        "deleted_chat_read",
+        "a named difference (noevia#2977): the recorded turn of a deleted chat ran on and was cleaned up after it; it now ends before it asks the engine (chat_native.rs deleting_a_chat_stops_its_running_turn_and_the_engine)",
+    ),
 ];
 
 type UpBody = http_body_util::combinators::BoxBody<Bytes, std::io::Error>;

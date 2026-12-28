@@ -90,6 +90,26 @@ test('a moment is not enough: the end must stay in view', async () => {
   assert.match(require('node:fs').readFileSync(require('node:path').join(__dirname, '../../src/v2/components/use-seen.ts'), 'utf8'), /HOLD = \{ ms: 150 \}/);
 });
 
+test('a page that nobody sees shows nothing: hidden, no time counts, and back again it starts anew; what was seen before stays seen', async () => {
+  const is = (d, as) => d.act(async () => { Object.defineProperty(d.w.document, 'visibilityState', { configurable: true, value: as }); d.w.document.dispatchEvent(new d.w.Event('visibilitychange')); });
+  await page(0, async (d, w) => {
+    await is(d, 'hidden');
+    await w.tell(true); await d.settle(250);
+    assert.notEqual(w.says(), 'seen', 'hidden');
+    await is(d, 'visible'); await d.settle(150);
+    assert.equal(w.says(), 'seen');
+    await is(d, 'hidden'); await d.settle(150);
+    assert.equal(w.says(), 'seen');
+    await is(d, 'visible');
+  });
+  await page(400, async (d, w) => {
+    await w.tell(true); await d.settle(250);
+    await is(d, 'hidden'); await is(d, 'visible'); // gone and back between two looks
+    await d.settle(250); assert.notEqual(w.says(), 'seen', 'the time before does not count');
+    await d.settle(500); assert.equal(w.says(), 'seen');
+  });
+});
+
 test('a page that moves itself (turned, following an answer, going back to its place): only standing still counts, and only what was drawn. The app\'s own time', async () => {
   await page(150, async (d, w) => {
     // In view all the time, but somewhere else every 60 ms, and the whole text with it.

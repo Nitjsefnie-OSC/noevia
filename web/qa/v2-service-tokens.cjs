@@ -6,24 +6,16 @@
 'use strict';
 const path = require('node:path');
 const fs = require('node:fs');
-const net = require('node:net');
 const { spawn } = require('node:child_process');
+const { takePort } = require('./ports.cjs');
 
 const ROOT = path.join(__dirname, '..');
 const DIST = path.resolve(process.env.QA_DIST || path.join(ROOT, 'dist'));
 const SHOTS = process.env.QA_SHOTS || process.env.QA_SCREENSHOTS || '';
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 
-let PORT = Number(process.env.QA_PORT || 31902);
+let PORT = 0;
 let BASE = `http://127.0.0.1:${PORT}`;
-const freePort = () => new Promise((res, rej) => {
-  const s = net.createServer();
-  s.once('error', rej);
-  s.listen(0, '127.0.0.1', () => {
-    const { port } = s.address();
-    s.close(() => res(port));
-  });
-});
 
 const SIZES = {
   desktop: { viewport: { width: 1280, height: 800 } },
@@ -47,7 +39,7 @@ const shot = async (page, name) => {
 };
 
 async function startStub() {
-  PORT = await freePort();
+  PORT = takePort();
   BASE = `http://127.0.0.1:${PORT}`;
   const child = spawn(process.execPath, [path.join(__dirname, 'v2-stub-server.cjs'), String(PORT)], {
     env: { ...process.env, QA_DIST: DIST },

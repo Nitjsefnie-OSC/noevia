@@ -17,6 +17,7 @@ import json
 import logging
 import sqlite3
 import threading
+from contextvars import ContextVar
 from functools import wraps
 
 def synchronized(fn):
@@ -42,6 +43,13 @@ from .llm import LLMClient
 from . import tenant_writer
 
 log = logging.getLogger(__name__)
+
+# The document a talk is held in (the Diary as a conversation): the model is given its text whole, so its waiting for the
+# index says nothing about whether older entries can be searched.
+OPEN_DOCUMENT: ContextVar[str] = ContextVar("open_document", default="")
+# How long a talk waits for the vector of its question before it goes on without the search; 0: not asked for. None: as long
+# as the engine's own timeouts take.
+QUERY_PATIENCE_S: ContextVar[Optional[float]] = ContextVar("query_patience", default=None)
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS dirty_documents (document TEXT PRIMARY KEY);
@@ -189,6 +197,19 @@ class Retriever:
         from .corpus_parse import parse
         return parse(month_text).chunks
 
+    @synchronized
+    def holds(self, file_name: str) -> bool:
+        """Whether the index has anything of this file."""
+        return self._conn.execute("SELECT 1 FROM chunks WHERE file = ? LIMIT 1", (file_name,)).fetchone() is not None
+
+    @synchronized
+    def files(self) -> list:
+        return [r[0] for r in self._conn.execute("SELECT DISTINCT file FROM chunks").fetchall()]
+
+    @synchronized
+    def hashes(self, file_name: str) -> set:
+        return {r[0] for r in self._conn.execute("SELECT content_hash FROM chunks WHERE file = ?", (file_name,)).fetchall()}
+
     def _indexed(self, file_name: str, target: Optional[Target] = None) -> dict:
         """{content_hash: (chunk id, has a current vector for ``target``)} for one file. Read-only."""
         slot = slots.find_slot(self._conn, target) if (self.vec_available and target is not None) else None
@@ -199,9 +220,10 @@ class Retriever:
             out[row["content_hash"]] = (row["id"], has_vector)
         return out
 
-    def prepare_reindex(self, file_name: str, month_text: Optional[str], embed: bool = True) -> Optional["ReindexPlan"]:
+    def prepare_reindex(self, file_name: str, month_text: Optional[str], embed=True) -> Optional["ReindexPlan"]:
         """Parse one document and embed its new/changed chunks — no write lock. With embed=False,
-        None when a chunk would need a new embedding (the caller embeds it in a later pass).
+        None when a chunk would need a new embedding (the caller embeds it in a later pass); with embed="later"
+        a plan that takes out what no longer stands in the text and leaves the new chunks pending.
 
         Embedding can take minutes against a slow or cold embed server. The
         index database is shared with the write-ahead journal, so nothing here
@@ -229,12 +251,15 @@ class Retriever:
                     continue
                 if not embed:
                     return None
+                if embed == "later":
+                    pending = True
+                    continue
                 emb = self._embed_one(chunk_text, target, "document")
                 if emb is not None and dim is None:
                     dim = len(emb)  # the first vector fixes a new slot's width
                 if emb is None or len(emb) != dim:
                     pending = True
-                    log.warning("embedding failed for a chunk in %s — will retry on next reindex", file_name)
+                    log.warning("embedding failed for a chunk — will retry on next reindex")  # the file's name is a date
                     continue
                 embeddings[h] = emb
         return ReindexPlan(file_name, rows, embeddings, pending, target)
@@ -346,6 +371,12 @@ class Retriever:
 
     # ---------------- search ----------------
 
+    @synchronized
+    def passages(self) -> List[dict]:
+        """Every passage as it is indexed, without documents whose change is still waiting. No engine is asked."""
+        return [{"day": r["day"], "header": r["header"], "text": r["body"]} for r in self._conn.execute(
+            "SELECT day, header, body FROM chunks WHERE file NOT IN (SELECT document FROM dirty_documents) ORDER BY day, id").fetchall()]
+
     def search(self, query: str, top_k: int = 8, min_score: float = 0.30, with_ids: bool = False,
                diag: Optional[dict] = None) -> List[dict]:
         """Cosine-similarity search over past chunks. Returns [{'day','header','text','score'}].
@@ -363,9 +394,23 @@ class Retriever:
             return []
         # Embed outside the lock: apply_reindex runs under the store write
         # lock and must not wait behind a slow query embedding.
-        q = self._embed_one(query, target, "query")
+        q = self._embed_query(query, target)
         with self._lock:
             return self._search_vector(q, top_k, min_score, slot, with_ids, diag)
+
+    def _embed_query(self, query: str, target: Target) -> Optional[List[float]]:
+        patience = QUERY_PATIENCE_S.get()
+        if patience is None:
+            return self._embed_one(query, target, "query")
+        got: list = []
+
+        def ask():
+            got.append(self._embed_one(query, target, "query"))
+        if patience > 0:
+            waiting = threading.Thread(target=ask, name="talk-query", daemon=True)
+            waiting.start()
+            waiting.join(patience)
+        return got[0] if got else None
 
     def _no_index(self, diag: Optional[dict]) -> None:
         """No vector index to search. Only a diary with nothing indexed or waiting is not a failure."""
@@ -373,7 +418,8 @@ class Retriever:
             return
         with self._lock:
             held = self._conn.execute(
-                "SELECT EXISTS(SELECT 1 FROM chunks) OR EXISTS(SELECT 1 FROM dirty_documents)").fetchone()[0]
+                "SELECT EXISTS(SELECT 1 FROM chunks WHERE file != ?1) OR EXISTS(SELECT 1 FROM dirty_documents WHERE document != ?1)",
+                (OPEN_DOCUMENT.get(),)).fetchone()[0]
         diag.update(status="index_unavailable", failed=bool(held))
 
     def _search_vector(self, q: Optional[List[float]], top_k: int, min_score: float, slot: Optional[dict] = None,

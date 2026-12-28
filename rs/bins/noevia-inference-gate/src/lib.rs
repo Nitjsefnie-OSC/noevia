@@ -61,6 +61,7 @@
 
 mod agent_status;
 mod body_json;
+pub mod clear_kept;
 pub mod env;
 pub(crate) mod eof_watch;
 mod forward;
@@ -94,9 +95,10 @@ use tokio::sync::{oneshot, Notify, Semaphore};
 /// Every fixed route of the gate, printed at startup so that the binary keeps each one as text.
 /// The release check (`deploy/tools/check-service-binaries.sh`) looks for them in the built image,
 /// and a path used only as a match pattern can be compiled away.
-pub const ROUTES: [&str; 14] = [
+pub const ROUTES: [&str; 15] = [
     "/gate/v1",
     "/gate/v1/agent-status",
+    "/gate/v1/clear-kept",
     "/gate/v1/events",
     "/gate/v1/health",
     "/gate/v1/leases",
@@ -356,6 +358,7 @@ struct Inner {
     waiter_log: HashMap<WaiterKey, WaiterLog>,
     lease_by_hash: HashMap<[u8; 32], LeaseKey>,
     hash_by_lease: HashMap<LeaseKey, [u8; 32]>,
+    lane_by_lease: HashMap<LeaseKey, queue::Lane>,
     gate_refusals: BTreeMap<&'static str, u64>,
     router_was_up: Option<bool>,
     /// Conversation id to the model its session runs on, as admitted (bounded, oldest first out).
@@ -514,6 +517,7 @@ impl Gate {
                 waiter_log: HashMap::new(),
                 lease_by_hash: HashMap::new(),
                 hash_by_lease: HashMap::new(),
+                lane_by_lease: HashMap::new(),
                 gate_refusals: BTreeMap::new(),
                 router_was_up: None,
                 sessions: Sessions::default(),
@@ -1482,6 +1486,7 @@ pub(crate) fn unload_outcome(status: u16) -> UnloadOutcome {
 }
 
 fn forget_lease(inner: &mut Inner, lease: LeaseKey) {
+    inner.lane_by_lease.remove(&lease);
     if let Some(hash) = inner.hash_by_lease.remove(&lease) {
         inner.lease_by_hash.remove(&hash);
     }
@@ -1583,8 +1588,10 @@ impl ClientSource {
 pub(crate) struct InflightGuard {
     gate: Arc<Gate>,
     ticket: Option<Ticket>,
-    /// The request's class, client label and ticket id, and when it was admitted (the gate's clock).
+    /// The request's class, authenticated lane, client label and ticket id, and when it was
+    /// admitted (the gate's clock).
     class: Priority,
+    lane: queue::Lane,
     client: String,
     client_source: ClientSource,
     ticket_id: Option<String>,
@@ -1618,6 +1625,7 @@ impl InflightGuard {
             gate,
             ticket: Some(ticket),
             class: Priority::default(),
+            lane: queue::Lane::Unproven,
             client: "relay".to_owned(),
             client_source: ClientSource::Default,
             ticket_id: None,
@@ -1662,10 +1670,19 @@ impl InflightGuard {
                 .is_some_and(|t| t.class == Priority::User)
     }
 
+    /// Whether this request is eligible for opt-in soft decode preemption when a user queues.
+    ///
+    /// Returns `false` for both `Priority::User` (owner turns, including user-leased turns without
+    /// a repeated class header) and `Lane::HermesAgent` (Novie is never preempted mid-reply).
+    /// Returns `true` only for lower automated (`Lane::Agent`) and `Background`/`Unproven` lanes.
+    pub(crate) fn is_preemptible(&self) -> bool {
+        !self.is_user_priority() && self.lane != queue::Lane::HermesAgent
+    }
+
     /// Marks this request as a chat/completion response eligible for the opt-in user-queued soft
-    /// decode budget (when enabled and non-user).
+    /// decode budget (when enabled and preemptible).
     pub(crate) fn enable_decode_budget(&mut self) {
-        if !self.is_user_priority() && self.gate.cfg.user_queued_decode_budget_secs > 0 {
+        if self.is_preemptible() && self.gate.cfg.user_queued_decode_budget_secs > 0 {
             self.allow_decode_budget = true;
         }
     }
@@ -1676,7 +1693,7 @@ impl InflightGuard {
         &self,
     ) -> Option<(tokio::sync::watch::Receiver<bool>, u64, u64, u64)> {
         if !self.allow_decode_budget
-            || self.is_user_priority()
+            || !self.is_preemptible()
             || self.gate.cfg.user_queued_decode_budget_secs == 0
         {
             return None;
@@ -1687,6 +1704,13 @@ impl InflightGuard {
             self.gate.cfg.user_queued_decode_budget_tokens,
             self.gate.cfg.user_queued_tool_grace_secs,
         ))
+    }
+
+    /// Records the authenticated/effective request lane (used to exempt `Lane::HermesAgent` from
+    /// soft decode preemption).
+    pub(crate) fn with_lane(mut self, lane: queue::Lane) -> Self {
+        self.lane = lane;
+        self
     }
 
     /// Records the request's class and ticket id: its service time feeds the wait estimates, and
@@ -2281,6 +2305,7 @@ pub(crate) async fn admit_request(
     body_kib: usize,
     by_hold: Option<HoldKey>,
     meta: ArrivalMeta,
+    lane: queue::Lane,
     client: &str,
     client_source: ClientSource,
     following: Option<bool>,
@@ -2395,6 +2420,7 @@ pub(crate) async fn admit_request(
             Ok(Some(
                 InflightGuard::new(Arc::clone(gate), ticket)
                     .with_meta(meta)
+                    .with_lane(lane)
                     .with_client(client.to_owned(), client_source),
             ))
         }
@@ -2427,6 +2453,7 @@ pub(crate) async fn admit_request(
                     Ok(Some(
                         InflightGuard::new(Arc::clone(gate), ticket)
                             .with_meta(meta)
+                            .with_lane(lane)
                             .with_client(client.to_owned(), client_source),
                     ))
                 }

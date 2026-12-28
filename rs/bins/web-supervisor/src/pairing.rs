@@ -47,10 +47,25 @@ impl Features {
     }
 }
 
-/// The result of one `node -e` probe: whether it exited 0, and what it printed.
+/// How a probe ended (noevia#2702). Only [`End::Ran`] says anything about the version.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum End {
+    /// It ran to its own end, whatever it answered.
+    #[default]
+    Ran,
+    /// It gave no answer in time and was stopped.
+    Slow,
+    /// The program could not be started.
+    NotStarted,
+    /// It was ended by a signal (no memory left, say), whatever it had printed until then.
+    Crashed,
+}
+
+/// The result of one `node -e` probe: whether it exited 0, how it ended, and what it printed.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct NodeOut {
     pub ok: bool,
+    pub end: End,
     pub stdout: String,
 }
 
@@ -718,13 +733,16 @@ pub const ROUTE_PAIRS: &[(&str, &str, &str)] = &[
 
 const INDEX: &str = "server/index.cjs";
 
-// The Core probes, verbatim from the script (each runs in the Core directory).
+// The Core probes, from the script (each runs in the Core directory). The three that evaluate a file stop after 2 s, but
+// that counts the clock, not the work: stopped before it had 5 s of the processor, the machine was slow, and it is
+// evaluated again until the probe's own time limit ends it as slow (noevia#2702). An export that never returns uses
+// its 5 s up and is invalid.
 const MACHINES_PROBE: &str = "try { const m = require('./server/rust-inference-machines.cjs'); if (m.MACHINES_CLIENT_MARKER === 'noevia-inference-machines-client/1') process.stdout.write('rust'); } catch {}";
 const AUTO_ROLES_PROBE: &str = r#"
     const fs = require("node:fs"), vm = require("node:vm");
     const src = fs.readFileSync(process.argv[1], "utf8");
     let value;
-    try {
+    for (;;) try {
       // Invocation and export access both run inside the timed evaluation.
       value = vm.runInNewContext(
         "(function () {" +
@@ -734,7 +752,11 @@ const AUTO_ROLES_PROBE: &str = r#"
         "  const v = module.exports.RUST_AUTO_ROLES_WRITE_OWNED;" +
         "  return v === undefined ? undefined : typeof v === \"string\" ? v : null;" +
         "})()", {}, { timeout: 2000 });
-    } catch { process.stdout.write("invalid"); process.exit(0); }
+      break;
+    } catch (e) {
+      if (e && e.code === "ERR_SCRIPT_EXECUTION_TIMEOUT" && process.cpuUsage().user < 5e6) continue;
+      process.stdout.write("invalid"); process.exit(0);
+    }
     if (value === undefined) { process.stdout.write("invalid"); process.exit(0); }
     const markers = src.match(/["\x27]rust-auto-roles-write[^"\x27\r\n]*["\x27]/g) || [];
     process.stdout.write(value === "rust-auto-roles-write" && markers.length === 1 ? "rust" : "invalid");
@@ -743,19 +765,27 @@ const EMBEDDING_PROBE: &str = "try { const m = require('./server/rust-embedding-
 const CHAT_MIRROR_PROBE: &str = "try { const m = require('./server/rust-chat-mirror.cjs'); if (m.RUST_CHAT_MIRROR_OWNED === 'rust-chat-mirror-v1') process.stdout.write('rust'); } catch {}";
 const SOURCE_STARTUP_PROBE: &str = r#"
     const fs=require("node:fs"),vm=require("node:vm");
-    try {
+    for (;;) try {
       const src=fs.readFileSync(process.argv[1],"utf8");
       const value=vm.runInNewContext("const module={exports:{}};"+src+"\nmodule.exports.RUST_SOURCE_STARTUP_OWNED",{}, {timeout:2000});
       process.stdout.write(value === "rust-source-startup-v1" ? "v1" : "invalid");
-    } catch { process.stdout.write("invalid"); }
+      break;
+    } catch (e) {
+      if (e && e.code === "ERR_SCRIPT_EXECUTION_TIMEOUT" && process.cpuUsage().user < 5e6) continue;
+      process.stdout.write("invalid"); break;
+    }
   "#;
 const DAV_LISTENER_PROBE: &str = r#"
     const fs=require("node:fs"),vm=require("node:vm");
-    try {
+    for (;;) try {
       const src=fs.readFileSync(process.argv[1],"utf8");
       const value=vm.runInNewContext("const module={exports:{}};"+src+"\nmodule.exports.RUST_DAV_LISTENER_OWNED",{}, {timeout:2000});
       process.stdout.write(value === "rust-dav-listener-v1" ? "v1" : "invalid");
-    } catch { process.stdout.write("invalid"); }
+      break;
+    } catch (e) {
+      if (e && e.code === "ERR_SCRIPT_EXECUTION_TIMEOUT" && process.cpuUsage().user < 5e6) continue;
+      process.stdout.write("invalid"); break;
+    }
   "#;
 const WEB_READ_PROBE: &str = "try { const m = require('./server/rust-web-address.cjs'); if (m.WEB_ADDRESS_READ_OWNER === 'noevia-web-address-read-rust/1') process.stdout.write('rust'); } catch {}";
 const WEB_WRITE_PROBE: &str = "try { const m = require('./server/rust-web-address.cjs'); if (m.WEB_ADDRESS_WRITE_OWNER === 'noevia-web-address-write-rust/1') process.stdout.write('rust'); } catch {}";
@@ -765,19 +795,55 @@ const CALIBRATION_PROBE: &str = "try { const m = require('./server/rust-calibrat
 const SOURCE_CLIENT_PROBE: &str =
     "const c=require(process.argv[1]); if(c.SOURCE_JOBS_CLIENT_MARKER) process.stdout.write(c.SOURCE_JOBS_CLIENT_MARKER)";
 
-/// `$(node -e … 2>/dev/null || true)`: whatever it printed, success or not.
-fn probe(core: &dyn CoreView, script: &str) -> String {
-    core.node(script, &[]).stdout
+/// Refuses a probe without an answer in its own words: too slow and not started say nothing about the version, so
+/// neither may read as a mismatch (noevia#2702).
+fn answered(out: &NodeOut, who: &str) -> Result<(), Refusal> {
+    match out.end {
+        End::Ran => Ok(()),
+        End::Slow => refuse(format!(
+            "{who} did not answer a start check within {} seconds, so this start is given up; the machine is too slow right now, and this says nothing about the installed version. Start it again",
+            crate::PROBE_TIMEOUT.as_secs()
+        )),
+        End::NotStarted => refuse(format!(
+            "{who} could not be run for a start check: the program is missing or cannot be executed"
+        )),
+        End::Crashed => crashed(who),
+    }
 }
 
-/// A probe guarded by `|| x=invalid`: a failed or timed-out run reads as invalid.
-fn probe_file(core: &dyn CoreView, script: &str, rel: &str) -> String {
-    let out = core.node(script, &[core.abs(rel)]);
-    if out.ok {
-        out.stdout
-    } else {
-        "invalid".to_owned()
+fn crashed<T>(who: &str) -> Result<T, Refusal> {
+    refuse(format!(
+        "{who} crashed during a start check; this says nothing about the installed version. Look whether the machine has memory left, then start it again"
+    ))
+}
+
+/// The front's `--features` answer. One that ended with a failure is none: its list may be cut off.
+pub fn front_features(out: &NodeOut) -> Result<Features, Refusal> {
+    answered(out, "noevia-server")?;
+    if !out.ok {
+        return crashed("noevia-server");
     }
+    Ok(Features::parse(&out.stdout))
+}
+
+const CORE: &str = "node (noevia-core)";
+
+/// What a probe printed. Each one catches what the module it asks throws, so one that fails has crashed.
+fn probe_with(core: &dyn CoreView, script: &str, args: &[String]) -> Result<String, Refusal> {
+    let out = core.node(script, args);
+    answered(&out, CORE)?;
+    if !out.ok {
+        return crashed(CORE);
+    }
+    Ok(out.stdout)
+}
+
+fn probe(core: &dyn CoreView, script: &str) -> Result<String, Refusal> {
+    probe_with(core, script, &[])
+}
+
+fn probe_file(core: &dyn CoreView, script: &str, rel: &str) -> Result<String, Refusal> {
+    probe_with(core, script, &[core.abs(rel)])
 }
 
 /// What the checks hand to the launch.
@@ -930,7 +996,7 @@ pub fn check(
     }
     // #1638: Core's native-owner clients export their marker (loaded from routes, not index.cjs).
     pair(
-        probe(core, MACHINES_PROBE) == "rust",
+        probe(core, MACHINES_PROBE)? == "rust",
         features.has("rust-inference-machines"),
         "inference machines route ownership",
     )?;
@@ -940,7 +1006,7 @@ pub fn check(
     } else if !core.has_node() {
         "invalid".to_owned()
     } else {
-        probe_file(core, AUTO_ROLES_PROBE, "server/rust-auto-roles-write.cjs")
+        probe_file(core, AUTO_ROLES_PROBE, "server/rust-auto-roles-write.cjs")?
     };
     let mut auto_front = "none";
     for line in features
@@ -967,7 +1033,7 @@ pub fn check(
         "model maintenance route ownership",
     )?;
     // Embedding background: a new front beside an old Core stays idle; a new Core needs the front.
-    let embedding_core = probe(core, EMBEDDING_PROBE) == "rust";
+    let embedding_core = probe(core, EMBEDDING_PROBE)? == "rust";
     if requires(core, INDEX, "rust-embedding-background.cjs") && !embedding_core {
         return refuse("invalid embedding background ownership marker");
     }
@@ -976,7 +1042,7 @@ pub fn check(
             "embedding background requires rust-embedding-background-v1; update the paired image",
         );
     }
-    let chat_mirror_core = probe(core, CHAT_MIRROR_PROBE) == "rust";
+    let chat_mirror_core = probe(core, CHAT_MIRROR_PROBE)? == "rust";
     if requires(core, INDEX, "rust-chat-mirror.cjs") && !chat_mirror_core {
         return refuse("invalid chat mirror ownership marker");
     }
@@ -987,10 +1053,10 @@ pub fn check(
         if core.is_file(rel) {
             probe_file(core, script, rel)
         } else {
-            "none".to_owned()
+            Ok("none".to_owned())
         }
     };
-    let source_startup_core = generation("server/rust-source-startup.cjs", SOURCE_STARTUP_PROBE);
+    let source_startup_core = generation("server/rust-source-startup.cjs", SOURCE_STARTUP_PROBE)?;
     let source_startup_front = if features.has("rust-source-startup-v1") {
         "v1"
     } else {
@@ -999,7 +1065,7 @@ pub fn check(
     if source_startup_core == "invalid" || source_startup_core != source_startup_front {
         return refuse("source startup ownership mismatch; update the paired image");
     }
-    let dav_listener_core = generation("server/rust-dav-listener.cjs", DAV_LISTENER_PROBE);
+    let dav_listener_core = generation("server/rust-dav-listener.cjs", DAV_LISTENER_PROBE)?;
     let dav_listener_front = if features.has("rust-dav-listener-v1") {
         "v1"
     } else {
@@ -1018,17 +1084,17 @@ pub fn check(
         return refuse("this noevia-core asks the front for the preset reload baseline, but this noevia-server has no rust-preset-baseline; update the paired image");
     }
     pair(
-        probe(core, WEB_READ_PROBE) == "rust",
+        probe(core, WEB_READ_PROBE)? == "rust",
         features.has("rust-web-address-read"),
         "web-address GET ownership",
     )?;
     pair(
-        probe(core, WEB_WRITE_PROBE) == "rust",
+        probe(core, WEB_WRITE_PROBE)? == "rust",
         features.has("rust-web-address-write"),
         "web-address POST ownership",
     )?;
     pair(
-        probe(core, DIARY_BACKUP_PROBE) == "rust",
+        probe(core, DIARY_BACKUP_PROBE)? == "rust",
         features.has("rust-diary-backup-worker"),
         "diary backup worker ownership",
     )?;
@@ -1042,7 +1108,7 @@ pub fn check(
             budget_front = level;
         }
     }
-    if budget_front != probe(core, BUDGET_WATCH_PROBE) {
+    if budget_front != probe(core, BUDGET_WATCH_PROBE)? {
         return refuse(mismatch("budget watch ownership"));
     }
     let mut calibration_front = "";
@@ -1054,7 +1120,7 @@ pub fn check(
             calibration_front = level;
         }
     }
-    if calibration_front != probe(core, CALIBRATION_PROBE) {
+    if calibration_front != probe(core, CALIBRATION_PROBE)? {
         return refuse(mismatch("calibration worker ownership"));
     }
     check_source_jobs(features, core)?;
@@ -1108,7 +1174,10 @@ pub fn check(
 fn check_source_jobs(features: &Features, core: &dyn CoreView) -> Result<(), Refusal> {
     const CLIENT: &str = "server/project-store-client.cjs";
     const CANONICAL: &str = "noevia-source-jobs-client/1";
-    let marker = core.node(SOURCE_CLIENT_PROBE, &[core.abs(CLIENT)]).stdout;
+    let out = core.node(SOURCE_CLIENT_PROBE, &[core.abs(CLIENT)]);
+    // This one lets a missing module throw: no marker then.
+    answered(&out, CORE)?;
+    let marker = out.stdout;
     let declares = core
         .read(CLIENT)
         .is_some_and(|t| t.contains("SOURCE_JOBS_CLIENT_MARKER") || t.contains("sourceJobsFor("))
@@ -1160,6 +1229,7 @@ mod tests {
                 module.to_owned(),
                 NodeOut {
                     ok: true,
+                    end: End::Ran,
                     stdout: out.to_owned(),
                 },
             );
@@ -1183,7 +1253,10 @@ mod tests {
                 .iter()
                 .find(|(m, _)| haystack.contains(m.as_str()))
                 .map(|(_, o)| o.clone())
-                .unwrap_or_default()
+                .unwrap_or(NodeOut {
+                    ok: true,
+                    ..NodeOut::default()
+                })
         }
         fn has_node(&self) -> bool {
             true
@@ -1490,8 +1563,69 @@ mod tests {
         assert!(refusal(&invalid, &features("rust-auto-roles-write")).contains("ambiguous"));
     }
 
+    /// noevia#2702: a probe that is slow or cannot be started refuses in its own words; a wrong answer is still the
+    /// mismatch it was.
     #[test]
-    fn generations_compare_exactly_and_a_failed_probe_is_invalid() {
+    fn slow_missing_and_wrong_are_three_different_refusals() {
+        let with = |end| {
+            let mut core = Fake::default().file("server/rust-dav-listener.cjs", "x");
+            for module in ["rust-dav-listener.cjs", "rust-inference-machines.cjs"] {
+                core.probes.insert(
+                    module.to_owned(),
+                    NodeOut {
+                        ok: false,
+                        end,
+                        stdout: String::new(),
+                    },
+                );
+            }
+            core
+        };
+        let front = features("rust-dav-listener-v1");
+        let slow = refusal(&with(End::Slow), &front);
+        assert!(slow.contains("did not answer a start check within 60 seconds"));
+        let missing = refusal(&with(End::NotStarted), &front);
+        assert!(missing.contains("could not be run for a start check"));
+        for end in [End::Crashed, End::Ran] {
+            let crashed = refusal(&with(end), &front);
+            assert!(
+                crashed.contains("crashed during a start check"),
+                "{crashed}"
+            );
+            assert!(!crashed.contains("mismatch"));
+        }
+        let old = Fake::default()
+            .file("server/rust-dav-listener.cjs", "x")
+            .probe("rust-dav-listener.cjs", "invalid");
+        let wrong = refusal(&old, &front);
+        assert!(wrong.contains("DAV listener ownership mismatch"), "{wrong}");
+        assert!(!slow.contains("mismatch") && !missing.contains("mismatch"));
+
+        let answer = |ok, end, stdout: &str| {
+            front_features(&NodeOut {
+                ok,
+                end,
+                stdout: stdout.to_owned(),
+            })
+        };
+        assert!(answer(false, End::Slow, "rust-auth").is_err_and(|r| r.0.contains("60 seconds")));
+        assert!(answer(false, End::NotStarted, "").is_err_and(|r| r.0.contains("could not be run")));
+        for (end, printed) in [
+            (End::Ran, ""),
+            (End::Ran, "rust-auth"),
+            (End::Crashed, "rust-auth"),
+        ] {
+            assert!(answer(false, end, printed).is_err_and(|r| r.0.contains("crashed")));
+        }
+        assert!(answer(true, End::Ran, "rust-auth\n").is_ok_and(|f| f.has("rust-auth")));
+        assert!(
+            answer(true, End::Ran, "").is_ok(),
+            "an old front that lists nothing is refused by the pairing"
+        );
+    }
+
+    #[test]
+    fn generations_compare_exactly_and_a_failed_probe_is_a_crash() {
         let core = Fake::default()
             .file("server/rust-dav-listener.cjs", "x")
             .probe("rust-dav-listener.cjs", "v1");
@@ -1503,11 +1637,78 @@ mod tests {
             "rust-source-startup.cjs".to_owned(),
             NodeOut {
                 ok: false,
+                end: End::Ran,
                 stdout: "v1".to_owned(),
             },
         );
         assert!(refusal(&failed, &features("rust-source-startup-v1"))
-            .contains("source startup ownership mismatch"));
+            .contains("crashed during a start check"));
+    }
+
+    /// noevia#2702, with the real node: a file whose evaluation stands still for longer than its 2 s is asked again and
+    /// answers; one that never returns is still invalid, and so is a wrong marker.
+    #[test]
+    fn a_stalled_evaluation_is_asked_again_and_an_endless_one_is_invalid() {
+        if std::process::Command::new("node")
+            .arg("--version")
+            .output()
+            .is_err()
+        {
+            assert!(std::env::var_os("CI").is_none(), "this test needs node");
+            eprintln!("skip - needs node on PATH");
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let env = Env::from_process();
+        let core = crate::FsCore {
+            dir: dir.path().to_path_buf(),
+            env: &env,
+        };
+        let rel = "marker.cjs";
+        for (script, export, marker, good) in [
+            (
+                AUTO_ROLES_PROBE,
+                "RUST_AUTO_ROLES_WRITE_OWNED",
+                "rust-auto-roles-write",
+                "rust",
+            ),
+            (
+                SOURCE_STARTUP_PROBE,
+                "RUST_SOURCE_STARTUP_OWNED",
+                "rust-source-startup-v1",
+                "v1",
+            ),
+            (
+                DAV_LISTENER_PROBE,
+                "RUST_DAV_LISTENER_OWNED",
+                "rust-dav-listener-v1",
+                "v1",
+            ),
+        ] {
+            let until = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_millis()
+                + 3_000;
+            // Stands still without using the processor, as on a stalled machine.
+            let stall = format!("while (Date.now() < {until}) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);");
+            for (before, value, expected) in [
+                (stall.as_str(), marker, good),
+                ("for (;;) {}", marker, "invalid"),
+                ("", "rust-something-else", "invalid"),
+            ] {
+                std::fs::write(
+                    dir.path().join(rel),
+                    format!("{before}\nmodule.exports = {{ {export}: '{value}' }};\n"),
+                )
+                .unwrap();
+                assert_eq!(
+                    probe_file(&core, script, rel).unwrap(),
+                    expected,
+                    "{export}: {before}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -1631,8 +1832,14 @@ mod tests {
 
     #[test]
     fn owner_loop_pairing_matrix_requires_both_front_feature_and_core_verify_key_export() {
-        let with_cap = Features::parse(&format!("{}\nowner-loop-cap-ed25519-v1", BASE.split_whitespace().collect::<Vec<_>>().join("\n")));
-        let with_old_feat = Features::parse(&format!("{}\nowner-loop-secret-fd", BASE.split_whitespace().collect::<Vec<_>>().join("\n")));
+        let with_cap = Features::parse(&format!(
+            "{}\nowner-loop-cap-ed25519-v1",
+            BASE.split_whitespace().collect::<Vec<_>>().join("\n")
+        ));
+        let with_old_feat = Features::parse(&format!(
+            "{}\nowner-loop-secret-fd",
+            BASE.split_whitespace().collect::<Vec<_>>().join("\n")
+        ));
         let new_core = Fake::default().file(
             "server/owner-loop.cjs",
             "module.exports = { takeLoopVerifyKeyFromEnv };",

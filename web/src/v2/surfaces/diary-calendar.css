@@ -33,7 +33,7 @@
 .journal-day-nav { display: flex; align-items: center; flex-wrap: wrap; }
 .journal-day-nav button:disabled { opacity: 0.35; }
 .journal-back { margin-inline-end: auto; gap: 4px; }
-.journal-filename { font-size: var(--text-sm); color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.journal-filename { font-size: 12px; line-height: 16px; color: var(--text-muted); font-variant-numeric: tabular-nums; }
 .journal-picker .journal-toolbar { justify-content: space-between; }
 .journal-months { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .journal-status, .journal-legend, .journal-days > span { font-size: var(--text-sm); color: var(--text-muted); }
@@ -104,5 +104,13 @@
 @media (hover: hover) { .journal-summary-days button:hover { background: var(--hover); } }
 .journal-column.journal-wide [data-diary-section="journal"] > :not(.journal-calendar):not(.journal-view) { width: 100%; max-width: var(--diary-max); }
 .journal-legend .journal-keys { margin-inline-start: auto; color: var(--text-subtle); font-size: 12px }
-.journal-body { display: flex; flex-direction: column; gap: var(--sp-6); margin-top: var(--sp-4) }
+/* Writing comes first, the month under it. In the month and the list the box has room for a few lines at once, and a long day scrolls inside it, so the month
+   is never far. While the day is being read its room is kept, so the month does not jump. */
+.journal-write { display: flex; flex-direction: column; gap: var(--sp-4) }
+.journal-write-first .dcomp textarea { min-height: 7.5rem; max-height: 45dvh; overflow-y: auto }
+.journal-write-first [data-diary-phase="loading"] { min-height: 18rem }
+/* On a phone Save stays above the bottom bar: with a long day, and on a low screen with an empty one. */
+@media (max-width: 767px) { .journal-write-first .dcomp textarea { max-height: 32dvh } }
+@media (max-width: 767px) and (max-height: 40rem) { .journal-write-first .dcomp textarea { min-height: 5rem } }
+@media (pointer: coarse) { .journal-write :is(.btn, [data-slot="button"]) { min-height: 44px } }
 .journal-main { min-width: 0 }

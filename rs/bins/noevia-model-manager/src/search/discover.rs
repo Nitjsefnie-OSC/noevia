@@ -513,13 +513,27 @@ fn build_options(candidate: &Candidate, budget_gb: f64) -> Result<Vec<Opt>, Unsu
 }
 
 /// `discover.judge(candidate, budget_gb=..., trusted=...)`. `quantisers` and `labs` are
-/// lower-case.
+/// lower-case. Keeps Python's 12-option cap for differential parity.
 pub fn judge(
     candidate: &Candidate,
     budget_gb: f64,
     quantisers: &std::collections::HashSet<String>,
     labs: &std::collections::HashSet<String>,
     now: Instant,
+) -> Result<Judged, Unsupported> {
+    judge_with_option_limit(candidate, budget_gb, quantisers, labs, now, Some(12))
+}
+
+/// Like [`judge`], with an optional cap on returned options. Passing `None` keeps every
+/// quant option so real-card per-option `fitVerdict` and `smallestFitVerdict` never lose
+/// smaller variants behind a largest-first cut.
+pub fn judge_with_option_limit(
+    candidate: &Candidate,
+    budget_gb: f64,
+    quantisers: &std::collections::HashSet<String>,
+    labs: &std::collections::HashSet<String>,
+    now: Instant,
+    max_options: Option<usize>,
 ) -> Result<Judged, Unsupported> {
     let options = build_options(candidate, budget_gb)?;
     let usable: Vec<&Opt> = options.iter().filter(|o| o.fits).collect();
@@ -577,7 +591,10 @@ pub fn judge(
         moe: is_moe(candidate, active_b)?,
         vision,
         trusted,
-        options: options.into_iter().take(12).collect(),
+        options: match max_options {
+            Some(limit) => options.into_iter().take(limit).collect(),
+            None => options,
+        },
         best,
         suitable,
         reasons,

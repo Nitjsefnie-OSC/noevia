@@ -13,8 +13,8 @@
 'use strict';
 const path = require('node:path');
 const fs = require('node:fs');
-const net = require('node:net');
 const { spawn } = require('node:child_process');
+const { takePort } = require('./ports.cjs');
 
 const ROOT = path.join(__dirname, '..');
 const DIST = path.resolve(process.env.QA_DIST || path.join(ROOT, 'dist'));
@@ -32,18 +32,9 @@ const check = (ok, msg) => {
   console.log(`${ok ? 'PASS' : 'FAIL'}: ${msg}`);
 };
 
-const freePort = () =>
-  new Promise((res, rej) => {
-    const s = net.createServer();
-    s.once('error', rej);
-    s.listen(0, '127.0.0.1', () => {
-      const { port } = s.address();
-      s.close(() => res(port));
-    });
-  });
 
 async function startStub() {
-  const port = await freePort();
+  const port = takePort();
   const base = `http://127.0.0.1:${port}`;
   const child = spawn(process.execPath, [path.join(__dirname, 'v2-stub-server.cjs'), String(port)], {
     env: { ...process.env, QA_DIST: DIST, QA_AI_PANE: '1', QA_CLI_RUNNER: '1', QA_AGENT: '1' },
@@ -229,7 +220,7 @@ async function openAt(browser, base, size, hash, user = 'qa-v2') {
 
       // Check Ai.tsx live-status link card (no duplicates)
       await p.goto(`${base}/#/ai`);
-      await p.waitForTimeout(800);
+      await p.locator('[data-ai-accounts-link]').waitFor({ timeout: 10000 }).catch(() => {});
       check(await p.locator('[data-ai-accounts-link]').isVisible(), 'desktop 1440: Ai.tsx shows live sign-in status link card');
       check((await p.locator('[data-cli-row]').count()) === 0, 'desktop 1440: Ai.tsx has zero duplicate CLI sign-in rows');
       check(errors.length === 0, `desktop 1440: zero page errors (${errors.join('; ')})`);

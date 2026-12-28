@@ -68,6 +68,103 @@ class RunOne(Scratch):
         time.sleep(3)
         self.assertFalse(os.path.exists(mark))
 
+    @unittest.skipUnless(os.path.isdir("/proc"), "GUARD_ENV cleanup scans /proc on Linux")
+    def test_setsid_grandchild_is_killed(self):
+        mark = self.path("escaped")
+        child = "import time; time.sleep(1.5); open(%r, 'w').close()" % mark
+        row = self.run_body(
+            "import subprocess,sys\n"
+            "subprocess.Popen([sys.executable, '-c', %r], start_new_session=True)" % child
+        )
+        self.assertEqual(row["status"], "pass")
+        self.assertNotIn("guard_leftover", row)
+        time.sleep(2.5)
+        self.assertFalse(os.path.exists(mark))
+
+
+class CargoTimeout(Scratch):
+    @unittest.skipUnless(os.path.isdir("/proc"), "GUARD_ENV cleanup scans /proc on Linux")
+    def test_cargo_timeout_kills_group_and_setsid_grandchild(self):
+        mark = self.path("cargo-escaped")
+        fake = script(
+            self.path("hang-cargo"),
+            """
+            import subprocess, sys, time
+            child = "import time; time.sleep(3.0); open(%r, 'w').close()"
+            subprocess.Popen([sys.executable, "-c", child], start_new_session=True)
+            time.sleep(60)
+            """
+            % (mark,),
+        )
+        old = os.environ.get("CARGO")
+        os.environ["CARGO"] = fake
+        try:
+            start = time.monotonic()
+            code, out = sweep.cargo(["build"], self.dir, timeout=1)
+        finally:
+            if old is None:
+                os.environ.pop("CARGO", None)
+            else:
+                os.environ["CARGO"] = old
+        self.assertEqual(code, sweep.TIMEOUT_EXIT)
+        self.assertEqual(out, "")
+        self.assertLess(time.monotonic() - start, 15)
+        time.sleep(3.5)
+        self.assertFalse(os.path.exists(mark))
+
+    def test_cargo_normal_exit_kills_group_child_without_guard_env(self):
+        mark = self.path("cargo-stripped-guard")
+        fake = script(
+            self.path("exit-cargo"),
+            """
+            import os, subprocess, sys
+            env = dict(os.environ)
+            env.pop(%r, None)
+            child = "import time; time.sleep(2.0); open(%r, 'w').close()"
+            subprocess.Popen(
+                [sys.executable, "-c", child],
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            """
+            % (sweep.GUARD_ENV, mark),
+        )
+        old = os.environ.get("CARGO")
+        os.environ["CARGO"] = fake
+        try:
+            code, _ = sweep.cargo(["build"], self.dir, timeout=10)
+        finally:
+            if old is None:
+                os.environ.pop("CARGO", None)
+            else:
+                os.environ["CARGO"] = old
+        self.assertEqual(code, 0)
+        time.sleep(2.5)
+        self.assertFalse(os.path.exists(mark))
+
+
+class DoneFile(Scratch):
+    def test_header_roundtrip_and_stale_cleanup(self):
+        p = self.path(sweep.DONE_FILE)
+        sweep.write_done_file(p, "run-abc-1", {"a:lib:a": {}, "b:test:b": {}})
+        header, done = sweep.parse_done_file(p)
+        self.assertEqual(header.get("run_id"), "run-abc-1")
+        self.assertEqual(header.get("pid"), str(os.getpid()))
+        self.assertEqual(done, {"a:lib:a", "b:test:b"})
+        # Live PID file is preserved.
+        self.assertFalse(sweep.cleanup_stale_done_file(p))
+        self.assertTrue(os.path.exists(p))
+        # Dead PID file is removed.
+        write(p, sweep.format_done_header("old-run", pid=999999999, started=1) + "a:lib:a\n")
+        self.assertTrue(sweep.cleanup_stale_done_file(p))
+        self.assertFalse(os.path.exists(p))
+        # Headerless legacy file is removed.
+        write(p, "a:lib:a\n")
+        self.assertTrue(sweep.cleanup_stale_done_file(p))
+        self.assertFalse(os.path.exists(p))
+
 
 class Judge(unittest.TestCase):
     rows = {
@@ -93,7 +190,7 @@ class Judge(unittest.TestCase):
 # `metadata` declares three targets, one behind a feature; `build` produces two, one of them only when asked
 # for with its feature; `gone` never builds.
 FAKE_CARGO = """
-import json, os, sys
+import json, os, sys, time
 root = os.getcwd()
 args = sys.argv[1:]
 if args[0] == "metadata":
@@ -102,6 +199,8 @@ if args[0] == "metadata":
         "id": "p1", "name": "p", "version": "1.0.0", "manifest_path": root + "/rs/Cargo.toml",
         "targets": [target("good"), target("gone"), target("gated", **{"required-features": ["f"]})]}]}))
     raise SystemExit(0)
+if os.environ.get("FAKE_CARGO_HANG"):
+    time.sleep(60)
 name = "gated" if "--features" in args else "good"
 print(json.dumps({"reason": "compiler-artifact", "package_id": "p1", "executable": root + "/" + name,
                   "target": {"name": name, "kind": ["test"]}, "profile": {"test": True}}))
@@ -120,10 +219,12 @@ if os.environ.get("FAKE_DEAD"):
     raise SystemExit(2)
 command = sys.argv[sys.argv.index("--") + 1].split()
 command[0:2] = [sys.executable, os.environ["SWEEP"]]
-out = subprocess.run(command, stdout=subprocess.PIPE, text=True).stdout.splitlines(True)
+done = subprocess.run(command, stdout=subprocess.PIPE, text=True)
+out = done.stdout.splitlines(True)
 if os.environ.get("FAKE_ONCE") and count == 0:
     out = out[:2]
 sys.stdout.write("".join(out))
+raise SystemExit(done.returncode)
 """
 
 
@@ -144,7 +245,7 @@ class EndToEnd(Scratch):
         script(self.path("pcrun"), FAKE_PCRUN)
         write(self.path("known"), "# empty\n")
 
-    def sweep(self, **env):
+    def sweep(self, extra_args=(), **env):
         full = dict(
             os.environ,
             CARGO=self.path("cargo"),
@@ -154,7 +255,8 @@ class EndToEnd(Scratch):
         )
         done = subprocess.run(
             [sys.executable, sweep.__file__, "--pcrun", self.path("pcrun"), "--known", self.path("known"),
-             "--report", self.path("report.txt"), "--inbox", self.path("inbox"), "--retry", "0", "--wait", "30"],
+             "--report", self.path("report.txt"), "--inbox", self.path("inbox"), "--retry", "0", "--wait", "30"]
+            + list(extra_args),
             cwd=self.dir,
             env=full,
             stdout=subprocess.PIPE,
@@ -188,6 +290,40 @@ class EndToEnd(Scratch):
         code, inbox = self.sweep(FAKE_DEAD="1")
         self.assertEqual(code, 2, inbox)
         self.assertIn("INCOMPLETE: a run made no progress (exit 2): sync failed", inbox)
+
+    def test_build_timeout_aborts_cleanly_as_incomplete(self):
+        code, inbox = self.sweep(extra_args=("--build-timeout", "1"), FAKE_CARGO_HANG="1")
+        self.assertEqual(code, 2, inbox)
+        self.assertIn("INCOMPLETE: a run made no progress (exit 124)", inbox)
+        self.assertIn("build timed out after 1s", inbox)
+        self.assertIn("0 build-fail, 3 not run", inbox)
+
+    def test_stale_done_file_is_removed_before_run(self):
+        write(
+            self.path(sweep.DONE_FILE),
+            sweep.format_done_header("stale-run", pid=999999999, started=1) + "p:test:good\n",
+        )
+        code, inbox = self.sweep()
+        self.assertEqual(code, 1, inbox)
+        self.assertIn("3 targets, 2 pass, 0 fail, 0 timeout, 1 build-fail", inbox)
+        self.assertFalse(os.path.exists(self.path(sweep.DONE_FILE)))
+
+    def test_inner_ignores_mismatched_run_id_done_file(self):
+        write(
+            self.path(sweep.DONE_FILE),
+            sweep.format_done_header("other-run", pid=os.getpid(), started=1) + "p:test:good\n",
+        )
+        done = subprocess.run(
+            [sys.executable, sweep.__file__, "--inner", "--run-id", "expected-run"],
+            cwd=self.dir,
+            env=dict(os.environ, CARGO=self.path("cargo")),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("ignoring stale", done.stderr)
+        self.assertIn('"id": "p:test:good"', done.stdout)
 
 
 if __name__ == "__main__":

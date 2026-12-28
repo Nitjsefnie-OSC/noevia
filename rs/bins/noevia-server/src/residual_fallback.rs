@@ -476,6 +476,7 @@ pub(crate) fn classify(method: &str, path: &str) -> Option<Kind> {
         "/api/models/downloads" if method != "GET" => return Some(Kind::Downloads),
         "/api/models/capabilities" if method != "GET" => return Some(Kind::Missing),
         "/api/models/hardware" if method != "GET" => return Some(Kind::Method),
+        "/api/models/helpers" if method != "GET" => return Some(Kind::Method),
         "/api/models/estimate" | "/api/models/preset/suggest" if method != "GET" => {
             return Some(Kind::SharedProfilesMethod)
         }
@@ -514,6 +515,8 @@ pub(crate) fn classify(method: &str, path: &str) -> Option<Kind> {
     }
     if (path == crate::autotune_queue_routes::PATH && method != "GET")
         || (method != "POST" && crate::autotune_queue_routes::start_id(path).is_some())
+        || (path == crate::autotune_restore_routes::SNAPSHOTS && method != "GET")
+        || (path == crate::autotune_restore_routes::PATH && method != "POST")
     {
         return Some(Kind::Missing);
     }

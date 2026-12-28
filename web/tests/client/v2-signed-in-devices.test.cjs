@@ -293,7 +293,7 @@ test('no button when this device is the only one, or when the server does not sa
 test('every locale has the new strings, translated, with the same placeholders', async () => {
   const names = { 'en-GB': 'EN_GB', 'de-DE': 'DE_DE', 'es-ES': 'ES_ES', 'fr-FR': 'FR_FR', 'it-IT': 'IT_IT', 'nb-NO': 'NB_NO', 'nl-NL': 'NL_NL', 'pt-BR': 'PT_BR', 'sv-SE': 'SV_SE' };
   const keys = ['showMore', 'count', 'signOutNamed', 'appOn', 'noeviaApp', 'details', 'detailsNamed', 'says', 'mayBeIpad', 'others', 'othersBusy', 'othersAsk', 'othersBody',
-    'othersKeeps', 'othersLost', 'othersConfirm', 'othersDone', 'othersSomeLeft', 'othersFailed', 'othersUnchecked'].map((k) => `settings.devices.${k}`);
+    'othersKeeps', 'othersLost', 'othersConfirm', 'othersDone', 'othersSomeLeft', 'othersFailed', 'othersUnchecked', 'oneStillIn', 'oneGone', 'oneUnchecked'].map((k) => `settings.devices.${k}`);
   const en = (await server.ssrLoadModule('/src/v2/i18n/settings/en-GB.ts')).EN_GB_SETTINGS;
   for (const [loc, id] of Object.entries(names)) {
     const cat = (await server.ssrLoadModule(`/src/v2/i18n/settings/${loc}.ts`))[`${id}_SETTINGS`];

@@ -1462,9 +1462,12 @@ impl Worker {
     /// models than were counted ends as Node's own time-out does.
     async fn unload_all(&self, hold: &Hold, models: u32) -> Result<(), Thrown> {
         let late = || Thrown::Other("Models did not unload in time.".into());
-        tokio::time::timeout(self.unload_allowance(models), self.unload_all_inner(hold))
-            .await
-            .unwrap_or_else(|_| Err(late()))
+        tokio::time::timeout(
+            self.unload_allowance(models),
+            self.unload_all_inner(hold, false),
+        )
+        .await
+        .unwrap_or_else(|_| Err(late()))
     }
 
     /// The longest [`Worker::unload_all`] may take with `models` live: the listing, one unload
@@ -1474,9 +1477,13 @@ impl Worker {
         super::router::DEFAULT_TIMEOUT + l.unload * models.max(1) + self.polled(l.unload)
     }
 
-    async fn unload_all_inner(&self, hold: &Hold) -> Result<(), Thrown> {
+    async fn unload_all_inner(&self, hold: &Hold, skip_pinned: bool) -> Result<(), Thrown> {
+        let is_skipped = |m: &Value| skip_pinned && self.maint.is_pinned_brain_row(m);
         let models = self.listing(hold, None).await?;
         for m in &models {
+            if is_skipped(m) {
+                continue;
+            }
             if matches!(status_of(m), Some("loaded" | "loading" | "sleeping")) {
                 if let Some(id) = id_of(m) {
                     self.post_unload(hold, id).await;
@@ -1486,7 +1493,10 @@ impl Worker {
         let deadline = tokio::time::Instant::now() + self.limits.unload;
         while tokio::time::Instant::now() < deadline {
             let rows = self.listing(hold, None).await?;
-            if !rows.iter().any(|m| status_of(m) != Some("unloaded")) {
+            if !rows
+                .iter()
+                .any(|m| !is_skipped(m) && status_of(m) != Some("unloaded"))
+            {
                 return Ok(());
             }
             tokio::time::sleep(self.limits.poll).await;
@@ -1960,7 +1970,8 @@ impl Worker {
                         "model": model, "temperature": 0, "stream": false,
                         "chat_template_kwargs": { "enable_thinking": false },
                         "messages": [{ "role": "user", "content": "Reply with the single word OK." }],
-                        "max_tokens": 16
+                        // Token 1 comes from prefill logits; 2 forces a real decode step without checking text.
+                        "max_tokens": 2
                     })),
                     self.limits.smoke,
                     Some(abort),
@@ -3013,7 +3024,7 @@ impl Worker {
     }
 
     async fn recover_once(&self, hold: &Hold) -> bool {
-        if self.unload_all_inner(hold).await.is_err() {
+        if self.unload_all_inner(hold, true).await.is_err() {
             return false;
         }
         let pending = self.job_get("pendingRestore");
@@ -7143,5 +7154,266 @@ mod tests {
             .lock()
             .unwrap()
             .retain(|(p, _)| p != &ini);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn load_smoke_probe_requests_two_tokens_and_accepts_thinking_reply() {
+        use axum::body::Body;
+        use axum::http::{Request, Response};
+        use http_body_util::BodyExt;
+
+        let d = tempfile::tempdir().unwrap();
+        let ini = d.path().join("models.ini");
+        std::fs::write(&ini, INI).unwrap();
+        let captured = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let cap = Arc::clone(&captured);
+        let status = Arc::new(Mutex::new("unloaded".to_owned()));
+        let app = axum::Router::new().fallback(move |req: Request<Body>| {
+            let (cap, status) = (Arc::clone(&cap), Arc::clone(&status));
+            async move {
+                let (parts, body) = req.into_parts();
+                let path = parts.uri.path().to_owned();
+                let body = body.collect().await.map(|b| b.to_bytes()).unwrap_or_default();
+                let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+                let json = |code: u16, v: Value| {
+                    Response::builder()
+                        .status(code)
+                        .header("content-type", "application/json")
+                        .body(Body::from(v.to_string()))
+                        .unwrap()
+                };
+                match (parts.method.as_str(), path.as_str()) {
+                    ("POST", "/internal/model-maintenance/load-refusal") => {
+                        json(200, json!({"refusal": null}))
+                    }
+                    ("POST", "/gate/v1/maintenance") => {
+                        json(201, json!({"hold": "0123456789abcdef0123456789abcdef", "idle_ttl_ms": 60000}))
+                    }
+                    ("GET", "/gate/v1/status") => json(200, json!({"maintenance": {"held": false}})),
+                    (_, p) if p.starts_with("/gate/") => json(200, json!({})),
+                    ("GET", "/models") => {
+                        let v = status.lock().unwrap().clone();
+                        json(200, json!({"data": [{"id": "synthetic", "status": {"value": v, "failed": false}}]}))
+                    }
+                    ("POST", "/models/unload") => {
+                        *status.lock().unwrap() = "unloaded".into();
+                        json(200, json!({"success": true}))
+                    }
+                    ("POST", "/models/load") => {
+                        *status.lock().unwrap() = "loaded".into();
+                        json(200, json!({"success": true}))
+                    }
+                    ("POST", "/v1/chat/completions") => {
+                        cap.lock().unwrap().push(body);
+                        // Thinking-model style answer: empty content, reasoning_content present.
+                        json(200, json!({"choices": [{"message": {"content": "", "reasoning_content": "ok"}, "finish_reason": "length"}]}))
+                    }
+                    _ => json(404, json!({"error": "not found"})),
+                }
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move { axum::serve(listener, app).await });
+
+        let w = worker(d.path(), port);
+        w.launch("synthetic", plan(8192.0, 120.0)).await.unwrap();
+        let _ = tokio::time::timeout(WATCHDOG, settled(&w)).await.unwrap();
+
+        let probes = captured.lock().unwrap();
+        let smoke_probes: Vec<&Value> = probes
+            .iter()
+            .filter(|b| b.get("stream").and_then(Value::as_bool) == Some(false))
+            .collect();
+        assert!(
+            !smoke_probes.is_empty(),
+            "expected at least one load smoke probe"
+        );
+        for body in smoke_probes {
+            assert_eq!(body.get("max_tokens").and_then(Value::as_u64), Some(2));
+            assert_eq!(
+                body.pointer("/chat_template_kwargs/enable_thinking")
+                    .and_then(Value::as_bool),
+                Some(false)
+            );
+        }
+        let job = w.job();
+        let JValue::Arr(steps) = job.get("steps") else {
+            panic!("steps")
+        };
+        let load_step = steps
+            .iter()
+            .find(|s| s.get("kind").as_str() == Some("load"))
+            .expect("load step recorded");
+        assert_eq!(load_step.get("status").as_str(), Some("passed"));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn recover_once_skips_pinned_brain_and_unloads_non_pinned() {
+        use axum::body::Body;
+        use axum::http::{Request, Response};
+        use http_body_util::BodyExt;
+
+        let states: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(vec![
+            ("synthetic-brain".into(), "loaded".into()),
+            ("side-model".into(), "loaded".into()),
+        ]));
+        let unloaded: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let states_srv = Arc::clone(&states);
+        let unloaded_srv = Arc::clone(&unloaded);
+
+        let app = axum::Router::new().fallback(move |req: Request<Body>| {
+            let states = Arc::clone(&states_srv);
+            let unloaded = Arc::clone(&unloaded_srv);
+            async move {
+                let (parts, body) = req.into_parts();
+                let path = parts.uri.path().to_owned();
+                let body = body
+                    .collect()
+                    .await
+                    .map(|b| b.to_bytes())
+                    .unwrap_or_default();
+                let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+                let json = |code: u16, v: Value| {
+                    Response::builder()
+                        .status(code)
+                        .header("content-type", "application/json")
+                        .body(Body::from(v.to_string()))
+                        .unwrap()
+                };
+                match (parts.method.as_str(), path.as_str()) {
+                    ("POST", "/gate/v1/maintenance") => json(
+                        201,
+                        json!({"hold": "0123456789abcdef0123456789abcdef", "idle_ttl_ms": 60000}),
+                    ),
+                    ("DELETE", p) if p.starts_with("/gate/") => {
+                        Response::builder().status(204).body(Body::empty()).unwrap()
+                    }
+                    (_, p) if p.starts_with("/gate/") => json(200, json!({})),
+                    ("GET", "/models") => {
+                        let data: Vec<Value> = states
+                            .lock()
+                            .unwrap()
+                            .iter()
+                            .map(|(id, st)| json!({"id": id, "status": {"value": st}}))
+                            .collect();
+                        json(200, json!({"data": data}))
+                    }
+                    ("POST", "/models/unload") => {
+                        if let Some(id) = body.get("model").and_then(Value::as_str) {
+                            unloaded.lock().unwrap().push(id.to_owned());
+                            for (m, st) in states.lock().unwrap().iter_mut() {
+                                if m == id {
+                                    *st = "unloaded".into();
+                                }
+                            }
+                        }
+                        json(200, json!({"success": true}))
+                    }
+                    _ => json(404, json!({"error": "not found"})),
+                }
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let srv = tokio::spawn(async move { axum::serve(listener, app).await });
+
+        let make_worker = |pinned: Option<&str>| {
+            let d = tempfile::tempdir().unwrap();
+            let ini = d.path().join("models.ini");
+            std::fs::write(&ini, INI).unwrap();
+            let mut env = vec![
+                ("MODEL_MANAGER_KIND".to_owned(), "llamacpp".to_owned()),
+                (
+                    "MODEL_MANAGER_BASE_URL".to_owned(),
+                    format!("http://127.0.0.1:{port}"),
+                ),
+                ("LLAMACPP_PRESET_PATH".to_owned(), ini.display().to_string()),
+                (
+                    "LLAMACPP_MODELS_PATH".to_owned(),
+                    d.path().display().to_string(),
+                ),
+                ("UI_DATA_DIR".to_owned(), d.path().display().to_string()),
+                (
+                    "INFERENCE_GATE_ADMIN_TOKEN".to_owned(),
+                    "synthetic-admin".to_owned(),
+                ),
+                (
+                    "NOEVIA_LEGACY_UPSTREAM".to_owned(),
+                    format!("http://127.0.0.1:{port}"),
+                ),
+                (
+                    "NOEVIA_PROJECT_STORE_TOKEN".to_owned(),
+                    "synthetic-store-token".to_owned(),
+                ),
+            ];
+            if let Some(p) = pinned {
+                env.push((
+                    super::super::PINNED_BRAIN_MODEL_ENV.to_owned(),
+                    p.to_owned(),
+                ));
+            }
+            let get = |k: &str| env.iter().find(|(e, _)| e == k).map(|(_, v)| v.clone());
+            let engine = Arc::new(server_stats::Engine::from_lookup(&get).unwrap());
+            let sizing = Arc::new(crate::model_sizing::Sizing::from_lookup(
+                engine.kind(),
+                Arc::clone(&engine),
+                &get,
+            ));
+            let maint = Arc::new(Maint::from_lookup(engine.kind(), &engine, sizing, &get).unwrap());
+            let limits = Limits {
+                exclusion_poll: Duration::from_millis(20),
+                poll: Duration::from_millis(10),
+                unload: Duration::from_secs(5),
+                recover: Duration::from_millis(500),
+                backend_poll: Duration::from_millis(50),
+                memory_poll: Duration::from_millis(50),
+                memory_settle: Duration::from_millis(10),
+                ..Limits::default()
+            };
+            (d, Worker::new(maint, Arc::new(|| Some(64.0)), 2.0, limits))
+        };
+
+        // 1. Pinned brain configured: recover_once unloads ONLY side-model and returns true
+        //    without deadlocking while synthetic-brain stays loaded.
+        let (_d1, w_pinned) = make_worker(Some(" synthetic-brain "));
+        let hold = w_pinned
+            .maint
+            .acquire_recovery("qa calibration recovery", Duration::from_secs(60))
+            .await
+            .unwrap();
+        let ok = tokio::time::timeout(Duration::from_secs(5), w_pinned.recover_once(&hold))
+            .await
+            .expect("calibration recover_once must not deadlock on pinned brain");
+        assert!(ok);
+        hold.release().await;
+        assert_eq!(*unloaded.lock().unwrap(), vec!["side-model".to_owned()]);
+        assert_eq!(
+            *states.lock().unwrap(),
+            vec![
+                ("synthetic-brain".into(), "loaded".into()),
+                ("side-model".into(), "unloaded".into()),
+            ]
+        );
+
+        // 2. Unset NOEVIA_PINNED_BRAIN_MODEL: exact baseline behavior unloads synthetic-brain too.
+        unloaded.lock().unwrap().clear();
+        let (_d2, w_unset) = make_worker(None);
+        let hold2 = w_unset
+            .maint
+            .acquire_recovery("qa calibration recovery unset", Duration::from_secs(60))
+            .await
+            .unwrap();
+        let ok2 = tokio::time::timeout(Duration::from_secs(5), w_unset.recover_once(&hold2))
+            .await
+            .expect("unset calibration recover_once must complete");
+        assert!(ok2);
+        hold2.release().await;
+        assert_eq!(
+            *unloaded.lock().unwrap(),
+            vec!["synthetic-brain".to_owned()]
+        );
+
+        srv.abort();
     }
 }

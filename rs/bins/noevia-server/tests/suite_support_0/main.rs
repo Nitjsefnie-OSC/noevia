@@ -25,6 +25,7 @@ mod system_one_roles;
 
 mod autoengine_tune;
 mod autotune_clear;
+mod autotune_hands_off;
 mod autotune_queue;
 mod autotune_resume;
 mod autotune_untuned;
@@ -35,6 +36,7 @@ mod inference_machines_ownership;
 mod maintenance_lease_authority;
 mod model_delete;
 mod model_facts_native;
+mod model_helpers;
 mod model_library;
 mod model_manager_proxy;
 mod model_manager_recovers;
