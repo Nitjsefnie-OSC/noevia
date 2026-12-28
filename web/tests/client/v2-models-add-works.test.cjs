@@ -1235,6 +1235,20 @@ test('models-simpler (item 1): shows ONE server-suggested version + counted "18 
   });
 });
 
+test('without the used memory of the cards nobody knows whether a model fits beside the loaded one: "instead" is not said then, "too big" still is', async () => {
+  const o = (n, bytes, fitVerdict) => ({ path: `${n}.gguf`, bytes, shards: 1, gb: bytes / 1e9, quant: n, fits: true, fitVerdict, reasons: [] });
+  const answer = (besideGb) => ({ budgetGb: 31.1, fitBudgets: { besideGb, insteadGb: 29, totalVramGb: 32, usedVramGb: besideGb === null ? null : 20, freeVramGb: null, cardFloorGb: 1.5, readAt: '2026-12-28T17:40:37Z' }, counts: { found: 2, shown: 2, hiddenUntrusted: 0, hiddenUnsuitable: 0 }, trusted: ['synth-org'], results: [
+    { id: 'synth-org/Tiny-GGUF', owner: 'synth-org', downloads: 9, trusted: true, options: [o('Q8_0', 0.64e9, 'instead')], best: o('Q8_0', 0.64e9, 'instead'), smallestFitVerdict: 'instead', downloaded: [] },
+    { id: 'synth-org/Huge-GGUF', owner: 'synth-org', downloads: 8, trusted: true, options: [o('Q8_0', 90e9, 'does_not_fit')], best: o('Q8_0', 90e9, 'does_not_fit'), smallestFitVerdict: 'does_not_fit', downloaded: [] }] });
+  for (const [besideGb, tiny] of [[null, 'Not checked yet'], [0.1, 'Fits only instead of the loaded model']]) await withDom(server, { role: 'admin', hash: '#/engine/get', handler: makeFixture({ searchHandler: () => answer(besideGb), repoHandler: (repo) => ({ repo, gated: '', groups: [group('Q8_0', 'Q8_0.gguf', 0.64e9)] }) }) }, async (d) => {
+    await mountSearch(d); await submitSearch(d, 'tiny'); await d.waitFor(() => d.q('[data-hub-result="synth-org/Huge-GGUF"]'), { what: 'both rows' });
+    const chip = (id) => d.qa(`[data-hub-result="synth-org/${id}"] [data-fit-chip]`).map(textOf);
+    assert.deepEqual([chip('Tiny-GGUF'), chip('Huge-GGUF')], [[tiny], ['Too big for your cards']]);
+    await d.click(d.q('[data-hub-result="synth-org/Tiny-GGUF"] [data-result-button]')); await d.waitFor(() => d.q('[data-hub-result="synth-org/Tiny-GGUF"] [data-quant-row]'), { what: 'its version' });
+    assert.deepEqual(d.qa('[data-hub-result="synth-org/Tiny-GGUF"] [data-quant-row] [data-fit-chip]').map(textOf), [tiny]);
+  });
+});
+
 test('models-simpler (review): a version the server did not judge is "not checked yet", and a model with a version that fits is never "too big" as a whole', async () => {
   const o = (n, bytes, fitVerdict) => ({ path: `Many-Q${n}.gguf`, bytes, shards: 1, gb: bytes / 1e9, quant: `Q${n}`, fits: false, fitVerdict, reasons: [] });
   const judged = Array.from({ length: 12 }, (_, i) => o(i + 1, (20 - i) * 1e9, 'instead'));
