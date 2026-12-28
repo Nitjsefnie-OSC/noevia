@@ -76,6 +76,8 @@ pub mod diary_context;
 pub mod diary_folder;
 pub mod document_ingest;
 pub mod document_pages;
+pub mod door_files;
+pub mod door_read;
 pub mod extract;
 pub mod extract_queue;
 pub mod file_read;

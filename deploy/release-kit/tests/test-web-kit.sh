@@ -515,6 +515,17 @@ diary_env NOEVIA_HERMES_DIARY_BRIDGE=1 NOEVIA_DIARY_PERSISTENT_GRANT=1
 check "Diary: lasting grants without the token scope are refused" '[ $rc = 1 ] && grep -qF "NOEVIA_DIARY_PERSISTENT_GRANT>NOEVIA_DIARY_TAINT_SCOPE" <<<"$out"'
 diary_env NOEVIA_HERMES_DIARY_BRIDGE=1 NOEVIA_DIARY_TAINT_SCOPE=Token
 check "Diary: a misspelt scope is refused" '[ $rc = 1 ] && grep -qF "keys=[NOEVIA_DIARY_TAINT_SCOPE]" <<<"$out"'
+# Novie's door (docs/novie-door-into-noevia.md): the switch only with all six of its settings, and only as 1.
+door=(NOEVIA_NOVIE_DOOR_ACCOUNT=qa NOEVIA_NOVIE_DOOR_BIND=auto:8098 NOEVIA_NOVIE_DOOR_CLIENT=192.0.2.20 NOEVIA_NOVIE_DOOR_CERT_FILE=/run/c NOEVIA_NOVIE_DOOR_KEY_FILE=/run/k NOEVIA_NOVIE_DOOR_HER_KEY_FILE=/run/h)
+diary_env NOEVIA_NOVIE_DOOR=1 "${door[@]}"
+check "Novie's door: with all six settings it is accepted" '[ $rc = 0 ] && grep -qx env_values=ok <<<"$out"'
+for i in "${!door[@]}"; do
+  less=("${door[@]}"); unset "less[$i]"; miss=${door[$i]%%=*}
+  diary_env NOEVIA_NOVIE_DOOR=1 "${less[@]}"
+  check "Novie's door: without $miss it is refused" '[ $rc = 1 ] && grep -qF "NOEVIA_NOVIE_DOOR>$miss" <<<"$out"'
+done
+diary_env NOEVIA_NOVIE_DOOR=yes "${door[@]}"
+check "Novie's door: a misspelt value is refused" '[ $rc = 1 ] && grep -qF "keys=[NOEVIA_NOVIE_DOOR]" <<<"$out"'
 cp "$S/env.keep" "$A/config/.env"
 for line in "NOEVIA_RUST_SUPERVISOR=1" "NOEVIA_RUST_SUPERVISOR_ACK=1"; do
   cp "$A/config/.env" "$S/env.keep"; printf '%s\n' "$line" >>"$A/config/.env"; run bash "$K/check-env-held.sh" "$A/config/.env"

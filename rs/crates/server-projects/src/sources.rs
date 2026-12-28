@@ -3,7 +3,7 @@
 use crate::{js, Ctx, Reply};
 use js_json::{wtf16, JValue};
 use std::io::Read;
-const MAX_TEXT: u64 = 64 * 1024 * 1024;
+pub(crate) const MAX_TEXT: u64 = 64 * 1024 * 1024;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TextUnavailable;
 
@@ -43,6 +43,27 @@ pub fn text(
         return Err(TextUnavailable);
     }
     Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// How long the text [`text`] would read is, in bytes, without reading it. `None`: there is none to read.
+pub(crate) fn text_len(dir: &std::path::Path, project: &str, file: &JValue) -> Option<u64> {
+    if let JValue::Obj(items) = file {
+        if let Some((_, content)) = items.iter().find(|(k, _)| k == "content") {
+            return u64::try_from(content.as_str()?.len()).ok();
+        }
+    }
+    let reference = file.get("textRef").as_str()?;
+    let hex = |b: u8| b.is_ascii_digit() || (b'a'..=b'f').contains(&b);
+    if reference.len() != 64 || !reference.bytes().all(hex) {
+        return None;
+    }
+    Some(
+        open_text(dir, project, reference)
+            .ok()?
+            .metadata()
+            .ok()?
+            .len(),
+    )
 }
 
 /// A source's text file, `users/<id>/project-sources/<safeId>/<ref>.txt`, opened for reading without

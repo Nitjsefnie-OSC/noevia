@@ -128,3 +128,6 @@ NOEVIA_DIARY_BACKGROUND_JOBS ^(proven|block)$ front
 # 1 = every account with a Diary, or account ids separated by commas (the one switch that takes a list): only these.
 NOEVIA_DIARY_TALK ^(1|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(,[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})*)$ core
 NOEVIA_OLD_COOKIE_NAMES ^(0|1)$ both
+# docs/novie-door-into-noevia.md: Novie reads one account's projects. Its six other settings are deployment values; lib.sh kit_switch_requires
+# refuses the switch while one of them is missing (the front would not start).
+NOEVIA_NOVIE_DOOR ^1$ front

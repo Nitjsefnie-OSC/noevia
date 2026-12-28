@@ -594,6 +594,107 @@ pub(super) fn release_jobs(app: &App, uid: &str, token_id: &str) {
     }
 }
 
+// ── his chats that used the Diary, read through her door into Noevia (novie_door.rs) ──
+
+/// The grant behind the switch while it is on and collected. Callers hold the bridge's I/O lock.
+fn switch_grant(app: &App, uid: &str) -> Result<Option<PersistentGrant>, &'static str> {
+    if app.config.hermes_diary_bridge.is_none()
+        || !app.config.diary_persistent_grant
+        || app.hermes_diary_bridge.scope_mode() != TaintScopeMode::Token
+    {
+        return Ok(None);
+    }
+    let file = live_persistent_grants(app, uid)?;
+    Ok(file.novie_switch.and_then(|s| {
+        let id = s.grant_id?;
+        file.grants.into_iter().find(|g| g.grant_id == id)
+    }))
+}
+
+async fn current_grant(app: &Arc<App>, uid: &str) -> Option<PersistentGrant> {
+    if !matches!(
+        check_live_account_eligibility(app, uid).await,
+        AccountEligibility::Eligible(_)
+    ) {
+        return None;
+    }
+    let (app, uid) = (Arc::clone(app), uid.to_owned());
+    tokio::task::spawn_blocking(move || {
+        let _lock = app.hermes_diary_bridge.io_lock.lock().ok()?;
+        switch_grant(&app, &uid).ok()?
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+/// Whether she may read a chat that used the Diary: the switch is on, now. Anything unclear is a no.
+pub(crate) async fn chats_open(app: &Arc<App>, uid: &str) -> bool {
+    current_grant(app, uid).await.is_some()
+}
+
+/// Before the text of such a chat leaves: it counts as a read under the switch, so her model key gets
+/// the same lock, and the log the same line, as when she reads a day. `Err`: hand out nothing.
+pub(crate) async fn note_chat_read(
+    app: &Arc<App>,
+    uid: &str,
+    ip: IpAddr,
+    bytes: usize,
+) -> Result<(), ()> {
+    let grant = current_grant(app, uid).await.ok_or(())?;
+    let payload = GrantPayload {
+        v: 2,
+        gid: grant.grant_id.clone(),
+        uid: uid.to_owned(),
+        sid: grant.session_id.clone(),
+        scope: grant.scope.clone(),
+        iat: grant.issued_at_ms,
+        exp: 0,
+        idle: 0,
+        max_calls: 0,
+        max_bytes: 0,
+        nonce: String::new(),
+    };
+    record_tenant_taint(
+        app,
+        &payload,
+        grant.token_hash,
+        grant.token_id.clone(),
+        "novie".to_owned(),
+        // Which of her chats asks isn't known here, so every chat begun until now counts as one that read.
+        None,
+        identity::now_ms(),
+    )
+    .await
+    .map_err(|_| ())?;
+    let written = audit_written(
+        app,
+        AuditEntry {
+            id: random_uuid_v4(),
+            ts_utc: now_utc_iso(),
+            user_id: uid.to_owned(),
+            grant_id: Some(grant.grant_id),
+            hermes_session_id: Some(grant.session_id),
+            event_type: "read".to_owned(),
+            operation: "read_chat".to_owned(),
+            scope_summary: None,
+            entries_returned: 1,
+            bytes_returned: bytes,
+            model_id: None,
+            provider_class: "local".to_owned(),
+            decision: "allow".to_owned(),
+            deny_reason: None,
+            source_ip: ip.to_string(),
+            token_id: Some(grant.token_id),
+            lineage_hash_prefix: None,
+            caller: Some("noevia command".to_owned()),
+            chat_number_came: Some(false),
+            taint_scope_mode: Some(app.hermes_diary_bridge.scope_mode().as_str().to_owned()),
+        },
+    );
+    written.then_some(()).ok_or(())
+}
+
 // ── the pickup (Surface B) ──
 
 #[derive(Deserialize)]

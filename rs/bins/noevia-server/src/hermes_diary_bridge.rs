@@ -78,6 +78,7 @@ mod chat_record;
 pub(crate) use chat_record::start_records;
 pub use chat_record::{chats_never_read_diary, MAX_RECORDED_CHATS};
 mod novie_switch;
+pub(crate) use novie_switch::{chats_open, note_chat_read};
 pub use novie_switch::{
     pickup_message, proof_message, proof_message_v2, CALLER_HEADER, CHAT_ID_HEADER, PROOF_HEADER,
     PROOF_WINDOW_MS, SWITCH_SESSION_ID,
@@ -501,7 +502,7 @@ fn probe_udp_local_v4(gateway: Ipv4Addr) -> Result<Ipv4Addr, String> {
 }
 
 #[cfg(target_os = "linux")]
-fn resolve_default_route_v4_live(allow_loopback: bool) -> Result<Ipv4Addr, String> {
+pub(crate) fn resolve_default_route_v4_live(allow_loopback: bool) -> Result<Ipv4Addr, String> {
     let proc_route = std::fs::read_to_string("/proc/net/route").map_err(|e| {
         format!("{BIND_ENV} auto:default-route failed to read /proc/net/route: {e}")
     })?;
@@ -509,7 +510,7 @@ fn resolve_default_route_v4_live(allow_loopback: bool) -> Result<Ipv4Addr, Strin
 }
 
 #[cfg(not(target_os = "linux"))]
-fn resolve_default_route_v4_live(_allow_loopback: bool) -> Result<Ipv4Addr, String> {
+pub(crate) fn resolve_default_route_v4_live(_allow_loopback: bool) -> Result<Ipv4Addr, String> {
     Err(format!(
         "{BIND_ENV} auto:default-route:<port> is only supported on Linux (/proc/net/route)"
     ))
@@ -2365,7 +2366,18 @@ fn now_utc_iso() -> String {
     Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
 }
 
-fn record_audit(app: &App, mut entry: AuditEntry) {
+fn record_audit(app: &App, entry: AuditEntry) {
+    let _ = audit(app, entry, false);
+}
+
+/// [`record_audit`] for a reader that gives nothing out without its row: whether it is in the account's file. If it
+/// isn't, nothing was read, and the owner's list doesn't show it either.
+fn audit_written(app: &App, entry: AuditEntry) -> bool {
+    audit(app, entry, true)
+}
+
+/// Writes the row to the account's file, then into memory: always, or only when it was written.
+fn audit(app: &App, mut entry: AuditEntry, only_written: bool) -> bool {
     entry.model_id = sanitise_audit_model_id(entry.model_id.as_deref());
     if app.hermes_diary_bridge.scope_mode() == TaintScopeMode::Account
         && !app.config.diary_persistent_grant
@@ -2381,41 +2393,44 @@ fn record_audit(app: &App, mut entry: AuditEntry) {
     let source_ip = entry.source_ip.clone();
     let json_line = serde_json::to_string(&entry).ok();
 
-    if let Ok(mut guard) = app.hermes_diary_bridge.inner.lock() {
-        if user_id == "unknown" || !is_safe_ascii_id(&user_id) {
-            if !check_sliding_limit(
+    if user_id == "unknown" || !is_safe_ascii_id(&user_id) {
+        if let Ok(mut guard) = app.hermes_diary_bridge.inner.lock() {
+            if check_sliding_limit(
                 &mut guard.unknown_audit_by_ip,
                 &source_ip,
                 MAX_UNKNOWN_AUDIT_PER_IP_PER_MIN,
                 Instant::now(),
             ) {
-                return;
-            }
-            guard.unknown_audit.push_front(entry);
-            while guard.unknown_audit.len() > MAX_UNKNOWN_AUDIT {
-                guard.unknown_audit.pop_back();
-            }
-            return;
-        }
-        let q = guard.audit_by_user.entry(user_id.clone()).or_default();
-        q.push_front(entry);
-        while q.len() > MAX_AUDIT_PER_USER {
-            q.pop_back();
-        }
-    }
-
-    if let (Some(data_dir), Some(line)) = (app.config.data_dir.as_deref(), json_line) {
-        if is_safe_ascii_id(&user_id) && user_id != "unknown" {
-            let dir = data_dir.join("users").join(&user_id);
-            if std::fs::create_dir_all(&dir).is_ok() {
-                let path = dir.join("hermes-diary-audit.jsonl");
-                if let Ok(mut f) = open_append_0600(&path) {
-                    use std::io::Write as _;
-                    let _ = writeln!(f, "{line}");
+                guard.unknown_audit.push_front(entry);
+                while guard.unknown_audit.len() > MAX_UNKNOWN_AUDIT {
+                    guard.unknown_audit.pop_back();
                 }
             }
         }
+        return false;
     }
+
+    let written = match (app.config.data_dir.as_deref(), json_line) {
+        (Some(data_dir), Some(line)) => {
+            use std::io::Write as _;
+            let dir = data_dir.join("users").join(&user_id);
+            std::fs::create_dir_all(&dir)
+                .and_then(|()| open_append_0600(&dir.join("hermes-diary-audit.jsonl")))
+                .and_then(|mut f| f.write_all(format!("{line}\n").as_bytes()))
+                .is_ok()
+        }
+        _ => false,
+    };
+    if written || !only_written {
+        if let Ok(mut guard) = app.hermes_diary_bridge.inner.lock() {
+            let q = guard.audit_by_user.entry(user_id).or_default();
+            q.push_front(entry);
+            while q.len() > MAX_AUDIT_PER_USER {
+                q.pop_back();
+            }
+        }
+    }
+    written
 }
 
 fn open_append_0600(path: &Path) -> std::io::Result<std::fs::File> {

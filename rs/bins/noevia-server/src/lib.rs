@@ -285,6 +285,7 @@ pub mod constitution_routes;
 pub mod egress;
 pub mod hermes_diary_bridge;
 pub mod node_presence;
+pub mod novie_door;
 pub mod novie_hand;
 pub mod novie_screen;
 pub mod novie_tab;
@@ -1678,10 +1679,19 @@ async fn answer(app: Arc<App>, conn: serve::Conn, mut req: Request<Body>) -> Res
         }
         None => None,
     };
+    // His side of her door into Noevia (novie_door.rs), the same way.
+    let door = match novie_door::knock(&app, &req) {
+        Some(creds) => {
+            let path = req.uri().path().to_owned();
+            novie_door::is_him(&app, creds, &path).await
+        }
+        None => false,
+    };
     let top_raw_path = req.uri().path();
     let allow_conditional_rust = gateway::owns(&app, top_raw_path)
         || watcher.is_some()
         || talker.is_some()
+        || door
         || (top_raw_path == "/api/providers/test"
             && routes::dispatch_under(req.method().as_str(), top_raw_path, app.config.switches())
                 == Some(routes::Native::ProviderTest))
@@ -1715,6 +1725,9 @@ async fn answer(app: Arc<App>, conn: serve::Conn, mut req: Request<Body>) -> Res
     }
     if let Some((him, creds)) = talker {
         return novie_tab::serve(&app, him, creds, req).await;
+    }
+    if door {
+        return novie_door::serve(&app, req).await;
     }
     // Owner-account loop Slice 1 (AT-1 / AT-45): internal loop turn paths are never reachable
     // through the public listener (regardless of Host header or headers sent by the caller).

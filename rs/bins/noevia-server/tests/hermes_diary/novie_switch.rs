@@ -10,12 +10,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 const PICKUP: &str = "/api/internal/hermes-diary/v1/switch/pickup";
 const APPROVED: &str = "/api/internal/hermes-diary/v1/facts/approved";
 
-struct Mac {
+pub(super) struct Mac {
     key: SigningKey,
 }
 
 impl Mac {
-    fn new(seed: u8) -> Mac {
+    pub(super) fn new(seed: u8) -> Mac {
         Mac {
             key: SigningKey::from_slice(&[seed; 32]).unwrap(),
         }
@@ -82,7 +82,7 @@ async fn switch(b: &Booted) -> Value {
     r.json()
 }
 
-async fn turn(b: &Booted, on: bool) -> Reply {
+pub(super) async fn turn(b: &Booted, on: bool) -> Reply {
     let (route, body) = if on {
         (
             "novie-switch/enable",
@@ -100,7 +100,7 @@ async fn started(dir: &Path) -> Booted {
 }
 
 /// Switched on and collected by `mac`.
-async fn collected(b: &Booted, mac: &Mac) -> Value {
+pub(super) async fn collected(b: &Booted, mac: &Mac) -> Value {
     let r = turn(b, true).await;
     assert_eq!(r.status, 200, "{}", r.body);
     let r = mac.pickup(b, SVC_A_LOCAL).await;

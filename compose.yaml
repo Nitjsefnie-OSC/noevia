@@ -144,6 +144,8 @@ services:
     restart: unless-stopped
     ports:
       - "${COWORK_PORT:-127.0.0.1:8021}:8021"
+      # Only with NOEVIA_NOVIE_DOOR=1, and only on the private line to her machine:
+      # - "<private address of this server>:8098:8098"
     environment:
       COWORK_DECISION_URL: ${COWORK_DECISION_URL:-}
       COWORK_DECISION_MODEL: ${COWORK_DECISION_MODEL:-}
@@ -309,6 +311,15 @@ services:
       # NOEVIA_NOVIE_HEAR_AT: "<another user>@<private address>:<port>"
       # NOEVIA_NOVIE_HEAR_KEY_FILE: /run/novie-hear/key
       # NOEVIA_NOVIE_HEAR_HOST_KEY_FILE: /run/novie-hear/host
+      # Novie reads one account's projects, on a listener of its own that is never published to a proxy
+      # (default OFF; docs/novie-door-into-noevia.md):
+      # NOEVIA_NOVIE_DOOR: "1"
+      # NOEVIA_NOVIE_DOOR_ACCOUNT: "<account id>"
+      # NOEVIA_NOVIE_DOOR_BIND: "auto:8098"
+      # NOEVIA_NOVIE_DOOR_CLIENT: "<private address of her machine>"
+      # NOEVIA_NOVIE_DOOR_CERT_FILE: /run/novie-reads/server.pem
+      # NOEVIA_NOVIE_DOOR_KEY_FILE: /run/novie-reads/server.key
+      # NOEVIA_NOVIE_DOOR_HER_KEY_FILE: /run/novie-reads/her-key.pem
       # What a running answer is doing, for a page that comes back to it (default OFF; live_state.rs):
       # NOEVIA_LIVE_STATUS: "1"
       PROJECT_SOURCE_LIMIT: ${PROJECT_SOURCE_LIMIT:-}

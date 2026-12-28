@@ -5,7 +5,8 @@
 //! access token (`nvs_…`, no refresh token). server-auth restricts such a grant to the operations its
 //! scopes name (`chat`: `POST /api/chat`, `agent`: `POST /api/agents/runs`, `brain_read`:
 //! `GET /api/brain/pages/<name>`; `inference` is reserved and grants nothing here; `workspace:hermes`,
-//! always alone, opens only `/app/hermes/`), whether or not the
+//! always alone, opens only `/app/hermes/`; `workspace:novie`, always alone, opens nothing on this listener and is made
+//! only by a command on the server, `novie_key.rs`, never here), whether or not the
 //! nativeClientAuth switch is on. Issuing, listing and revoking need an administrator's signed-in
 //! browser session: not a device, service or legacy credential.
 //!
@@ -27,6 +28,7 @@ use server_auth::identity::SERVICE_CLIENT_PREFIX;
 use server_auth::request::SERVICE_PREFIX;
 use server_auth::service::{self, Scope};
 use server_auth::{Credential, Identity, Role};
+use server_store::{Reader, StoreError, WriteTx};
 
 pub const PATH: &str = "/api/admin/service-tokens";
 /// Most service grants one account holds.
@@ -141,7 +143,7 @@ fn label_of(client_name: &str) -> String {
         .unwrap_or_else(|| client_name.to_string())
 }
 
-fn scope_names(scopes: &[Scope]) -> JValue {
+pub(crate) fn scope_names(scopes: &[Scope]) -> JValue {
     JValue::Arr(scopes.iter().map(|s| JValue::from(s.as_str())).collect())
 }
 
@@ -209,7 +211,7 @@ fn list(acct: &Account, uid: &str, now: i64) -> Result<Option<Outcome>, Fault> {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Expiry {
+pub(crate) enum Expiry {
     Days(i64),
     Never,
 }
@@ -359,6 +361,92 @@ fn set_expiry(
     })
 }
 
+/// Who makes a token.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MadeBy {
+    /// The account itself, in its signed-in browser.
+    Page,
+    /// Somebody with a shell on the server, by the command named here.
+    Command(&'static str),
+}
+
+/// A token about to be stored. The one way there is, for the page and for the command (novie_key.rs).
+pub(crate) struct NewToken<'a> {
+    pub user: &'a str,
+    pub label: &'a str,
+    pub scopes: &'a [Scope],
+    pub expiry: Expiry,
+    pub grant: &'a str,
+    pub token: &'a str,
+    pub ip: &'a str,
+    pub agent: &'a str,
+    pub made_by: MadeBy,
+}
+
+/// Why the account has no room for this token, if it hasn't. `ending`: keys that end with it, which don't count.
+pub(crate) fn no_room(
+    r: &Reader<'_>,
+    new: &NewToken<'_>,
+    ending: &[String],
+    now: i64,
+) -> Result<Option<(u16, &'static str)>, StoreError> {
+    let live: Vec<(String, String)> = r.rows(
+        &format!(
+            "SELECT id, client_name FROM device_grants WHERE user_id=?1 AND {} AND expires_at>?2",
+            service::REAL_GRANT_SQL
+        ),
+        (new.user, now),
+        |x| Ok((x.get(0)?, x.get(1)?)),
+    )?;
+    let staying = || live.iter().filter(|(id, _)| !ending.contains(id));
+    if staying().count() as i64 >= MAX_PER_ACCOUNT {
+        return Ok(Some((409, "at most 6 service tokens: revoke one first")));
+    }
+    let same_label = format!("{SERVICE_CLIENT_PREFIX}{}:", new.label);
+    let taken = staying().any(|(_, name)| name.starts_with(&same_label));
+    Ok(taken.then_some((409, "a service token with that label exists")))
+}
+
+/// Stores the token's digest and writes the audit row. The token itself goes nowhere from here.
+pub(crate) fn insert(tx: &WriteTx<'_>, new: &NewToken<'_>, now: i64) -> Result<(), StoreError> {
+    let expires = new.expiry.ends_at(now);
+    let name = service::client_name(new.label, new.scopes);
+    tx.execute(
+        "INSERT INTO device_grants(id,user_id,client_name,created_at,last_used_at,expires_at,ip,user_agent) VALUES(?1,?2,?3,?4,?4,?5,?6,?7)",
+        (new.grant, new.user, &name, now, expires, new.ip, new.agent),
+    )?;
+    tx.execute(
+        "INSERT INTO device_tokens(token_hash,grant_id,kind,created_at,expires_at) VALUES(?1,?2,'access',?3,?4)",
+        (util::digest(new.token), new.grant, now, expires),
+    )?;
+    let mut detail = vec![
+        ("grantId", JValue::from(new.grant)),
+        ("label", JValue::from(new.label)),
+        ("scopes", scope_names(new.scopes)),
+        (
+            "ownerClass",
+            JValue::Bool(new.scopes.contains(&Scope::InferenceOwner)),
+        ),
+        ("days", new.expiry.days_json()),
+        ("never", JValue::Bool(new.expiry.never())),
+    ];
+    let actor = match new.made_by {
+        MadeBy::Page => Some(new.user),
+        MadeBy::Command(name) => {
+            detail.push(("via", JValue::from(name)));
+            None
+        }
+    };
+    audit(
+        tx,
+        "service_token.create",
+        actor,
+        Some(new.user),
+        &JValue::obj(detail),
+        now,
+    )
+}
+
 fn create(
     acct: &Account,
     req: &Request,
@@ -380,6 +468,8 @@ fn create(
             .collect(),
         _ => None,
     };
+    // Novie's key is made on the server (novie_key.rs). Here its scope is no scope at all.
+    let scopes = scopes.filter(|s| !s.contains(&Scope::WorkspaceNovie));
     let Some(mut scopes) = scopes else {
         return reply(Reply::error(
             400,
@@ -419,61 +509,22 @@ fn create(
     let never = expiry.never();
     let token = format!("{SERVICE_PREFIX}{}", util::random_token(32));
     let grant = util::random_hex(16);
-    let expires = expiry.ends_at(now);
-    let name = service::client_name(label, &scopes);
-    let same_label = format!("{SERVICE_CLIENT_PREFIX}{label}:");
-    let ua = util::slice16(&req.user_agent, 300);
+    let new = NewToken {
+        user: uid,
+        label,
+        scopes: &scopes,
+        expiry,
+        grant: &grant,
+        token: &token,
+        ip: req.client_ip.as_str(),
+        agent: &util::slice16(&req.user_agent, 300),
+        made_by: MadeBy::Page,
+    };
     let made = acct.writer.write(|tx| {
-        let r = tx.reader();
-        let held: i64 = r
-            .row(
-                &format!("SELECT count(*) FROM device_grants WHERE user_id=?1 AND {} AND expires_at>?2", server_auth::service::REAL_GRANT_SQL),
-                (uid, now),
-                |x| x.get(0),
-            )?
-            .unwrap_or(0);
-        if held >= MAX_PER_ACCOUNT {
-            return Ok(Err((
-                409,
-                "at most 6 service tokens: revoke one first",
-            )));
+        if let Some(full) = no_room(&tx.reader(), &new, &[], now)? {
+            return Ok(Err(full));
         }
-        let same: i64 = r
-            .row(
-                &format!("SELECT count(*) FROM device_grants WHERE user_id=?1 AND substr(client_name,1,length(?2))=?2 AND {} AND expires_at>?3", server_auth::service::REAL_GRANT_SQL),
-                (uid, &same_label, now),
-                |x| x.get(0),
-            )?
-            .unwrap_or(0);
-        if same > 0 {
-            return Ok(Err((409, "a service token with that label exists")));
-        }
-        tx.execute(
-            "INSERT INTO device_grants(id,user_id,client_name,created_at,last_used_at,expires_at,ip,user_agent) VALUES(?1,?2,?3,?4,?4,?5,?6,?7)",
-            (&grant, uid, &name, now, expires, req.client_ip.as_str(), &ua),
-        )?;
-        tx.execute(
-            "INSERT INTO device_tokens(token_hash,grant_id,kind,created_at,expires_at) VALUES(?1,?2,'access',?3,?4)",
-            (util::digest(&token), &grant, now, expires),
-        )?;
-        audit(
-            tx,
-            "service_token.create",
-            Some(uid),
-            Some(uid),
-            &JValue::obj([
-                ("grantId", JValue::from(grant.as_str())),
-                ("label", JValue::from(label)),
-                ("scopes", scope_names(&scopes)),
-                (
-                    "ownerClass",
-                    JValue::Bool(scopes.contains(&Scope::InferenceOwner)),
-                ),
-                ("days", expiry.days_json()),
-                ("never", JValue::Bool(never)),
-            ]),
-            now,
-        )?;
+        insert(tx, &new, now)?;
         Ok(Ok(()))
     })?;
     if let Err((status, message)) = made {

@@ -1559,6 +1559,8 @@ fn bare_spawn_daemon_allowlist() -> HashSet<&'static str> {
         "workspace_proxy.rs",
         "node_presence.rs",
         "mcp_internal_server.rs",
+        // Novie's door: the accept loop and one task a connection; every request in it has its own EgressContext.
+        "novie_door.rs",
         "code_relay.rs",
         // Non-tenant background maintenance / local inference / admission / storage daemons
         "agents_tick.rs",

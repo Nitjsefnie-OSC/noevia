@@ -12,6 +12,7 @@
 //! | `inference`  | reserved: nothing generic (see below)    |
 //! | `web_search` | `POST /api/web/search`, `POST /api/web/fetch`; held alone, read-only |
 //! | `workspace:hermes` | `/app/hermes/` (a phone app); held alone, by an administrator |
+//! | `workspace:novie` | Novie's own list of reads on a listener of its own (noevia-server `novie_door.rs`); held alone, by an administrator, and no route here |
 //!
 //! `inference` is for the inbound `/v1/*` gateway, which authorises itself with
 //! [`verify_service_bearer`]; no generic route accepts it, so a service token gets 403 on every `/v1/*`
@@ -56,10 +57,14 @@ pub enum Scope {
     /// `workspace_token.rs`). No generic route or gateway accepts it, it is never held beside another
     /// scope, and only an active administrator account may exercise it.
     WorkspaceHermes,
+    /// Novie's reads of one account's projects (noevia-server `novie_door.rs`), on a listener of its own.
+    /// No generic route, gateway or workspace accepts it, it is never held beside another scope, and only
+    /// an active administrator account may exercise it.
+    WorkspaceNovie,
 }
 
 impl Scope {
-    pub const ALL: [Scope; 9] = [
+    pub const ALL: [Scope; 10] = [
         Scope::Agent,
         Scope::BrainRead,
         Scope::Chat,
@@ -69,6 +74,7 @@ impl Scope {
         Scope::InferenceSwap,
         Scope::WebSearch,
         Scope::WorkspaceHermes,
+        Scope::WorkspaceNovie,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -82,6 +88,7 @@ impl Scope {
             Scope::InferenceSwap => "inference:swap",
             Scope::WebSearch => "web_search",
             Scope::WorkspaceHermes => "workspace:hermes",
+            Scope::WorkspaceNovie => "workspace:novie",
         }
     }
 
@@ -129,9 +136,12 @@ pub fn parse_client_name(name: &str) -> Option<ServiceName> {
     scopes.dedup();
     // Standalone scopes are a whole token of their own: a name that holds one beside anything else
     // holds nothing.
-    if (scopes.contains(&Scope::WorkspaceHermes) || scopes.contains(&Scope::WebSearch))
-        && scopes.len() != 1
-    {
+    let alone = [
+        Scope::WorkspaceHermes,
+        Scope::WorkspaceNovie,
+        Scope::WebSearch,
+    ];
+    if alone.iter().any(|s| scopes.contains(s)) && scopes.len() != 1 {
         scopes.clear();
     }
     Some(ServiceName {
@@ -359,7 +369,8 @@ pub fn verify_service_bearer(
             }
             // Owner-class gateway and workspace tokens are valid only while their account is an admin.
             if (parsed.scopes.contains(&Scope::InferenceOwner)
-                || parsed.scopes.contains(&Scope::WorkspaceHermes))
+                || parsed.scopes.contains(&Scope::WorkspaceHermes)
+                || parsed.scopes.contains(&Scope::WorkspaceNovie))
                 && account_role != Role::Admin
             {
                 return Ok(Err(ServiceTokenDenied::WrongScope));
@@ -604,6 +615,62 @@ mod tests {
             Err(ServiceTokenDenied::WrongScope)
         );
         assert!(!any_live_admin_grant(&f.store, Scope::WorkspaceHermes, NOW).unwrap());
+    }
+
+    #[test]
+    fn novies_scope_is_held_alone_by_an_admin_and_opens_no_route() {
+        let f = fixture();
+        for (id, name, token) in [
+            ("g-nd", "service:door:workspace:novie", "nvs_nd"),
+            ("g-n2", "service:two:chat+workspace:novie", "nvs_n2"),
+            (
+                "g-n3",
+                "service:ws:workspace:hermes+workspace:novie",
+                "nvs_n3",
+            ),
+        ] {
+            grant(&f.node, id, "u1", name, token, FAR);
+        }
+        let it = verify(&f, "nvs_nd", Scope::WorkspaceNovie).unwrap();
+        assert_eq!(it.scopes, [Scope::WorkspaceNovie]);
+        for scope in Scope::ALL {
+            assert_eq!(
+                verify(&f, "nvs_nd", scope).is_ok(),
+                scope == Scope::WorkspaceNovie,
+                "{scope:?}"
+            );
+            for mixed in ["nvs_n2", "nvs_n3"] {
+                assert_eq!(
+                    verify(&f, mixed, scope),
+                    Err(ServiceTokenDenied::WrongScope),
+                    "{mixed} {scope:?}"
+                );
+            }
+        }
+        for other in ["nvs_all", "nvs_inf", "nvs_chat"] {
+            assert_eq!(
+                verify(&f, other, Scope::WorkspaceNovie),
+                Err(ServiceTokenDenied::WrongScope)
+            );
+        }
+        for m in ["GET", "POST", "HEAD"] {
+            for p in [
+                "/api/novie/v1/projects",
+                "/api/novie-door",
+                "/api/workspace",
+                "/app/hermes/api/status",
+                "/v1/models",
+            ] {
+                assert!(!allows(&[Scope::WorkspaceNovie], m, p), "{m} {p}");
+            }
+        }
+        f.node
+            .execute("UPDATE users SET role='member' WHERE id='u1'", [])
+            .unwrap();
+        assert_eq!(
+            verify(&f, "nvs_nd", Scope::WorkspaceNovie),
+            Err(ServiceTokenDenied::WrongScope)
+        );
     }
 
     #[test]
