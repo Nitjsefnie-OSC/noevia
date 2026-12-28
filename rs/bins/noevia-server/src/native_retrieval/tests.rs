@@ -978,4 +978,56 @@ async fn hybrid_lexical_switch_rescues_exact_id_and_feeds_reranker_in_native_ret
     let fallback_pairs = pairs(fallback_out);
     assert_eq!(fallback_pairs.len(), TOP_K);
     assert_eq!(fallback_pairs[0].0, gold);
+
+    // 4. LOW-2: Image-only probe (`limit: 0`, as used by `Retrieval::no_images`) skips text dense
+    // and lexical search even with `RAG_HYBRID_LEXICAL=1`, returning empty `text` and exact `images`.
+    {
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        let profile = f["target"]["profile"].as_str().unwrap();
+        let model = f["target"]["model"].as_str().unwrap();
+        let sid = project_retrieval::search::slot_id(project_retrieval::search::Target {
+            profile,
+            model,
+        });
+        let vec_table = format!("vec_{sid}");
+        let map_table = format!("vecmap_{sid}");
+        let img_blob: Vec<u8> = qvec.iter().flat_map(|x| x.to_le_bytes()).collect();
+        conn.execute(
+            "INSERT INTO chunks (id, file, chunk_no, body, content_hash, version, direct, kind, meta)
+             VALUES (901, 'probe.png', 0, 'ERR_EPIPE_7741 diagram', 'img:901', NULL, 0, 'image', '{\"width\":100}')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            &format!("INSERT INTO {vec_table} (chunk_id, embedding) VALUES (901, ?)"),
+            [img_blob],
+        )
+        .unwrap();
+        conn.execute(
+            &format!("INSERT INTO {map_table} (chunk_id, content_hash) VALUES (901, 'img:901')"),
+            [],
+        )
+        .unwrap();
+    }
+    let q_clone = qvec.clone();
+    let mut img_probe_inputs = make_inputs(dir.path(), question, &empty_env);
+    img_probe_inputs.limit = 0;
+    let img_probe_out = retrieve_with(
+        &deps(&observed, &bench, &on_knobs),
+        img_probe_inputs,
+        Some(ImageSettings::from_env(None, None)),
+        |_, _| async move { Ok(q_clone) },
+        no_reranker,
+    )
+    .await;
+    let Outcome::Hits(probe_found) = img_probe_out else {
+        panic!("image probe unexpectedly deferred");
+    };
+    assert!(
+        probe_found.text.is_empty(),
+        "limit=0 image probe must skip text search"
+    );
+    assert_eq!(probe_found.images.len(), 1);
+    assert_eq!(probe_found.images[0].row.file, "probe.png");
+    assert_eq!(probe_found.indexed.len(), 1);
 }

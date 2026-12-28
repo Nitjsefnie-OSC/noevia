@@ -411,7 +411,7 @@ fn lexical_scan_docs(
              FROM chunks c
              JOIN {map} m ON m.chunk_id = c.id AND m.content_hash = c.content_hash
              WHERE COALESCE({kind}, 'text') = 'text' AND COALESCE({direct}, 0) = 0{current}
-             ORDER BY c.id ASC
+             ORDER BY c.id DESC
              LIMIT ?2"
         ),
         None => format!(
@@ -419,7 +419,7 @@ fn lexical_scan_docs(
              FROM chunks c
              WHERE COALESCE({kind}, 'text') = 'text' AND COALESCE({direct}, 0) = 0
                AND c.id IN (SELECT chunk_id FROM {}){current}
-             ORDER BY c.id ASC
+             ORDER BY c.id DESC
              LIMIT ?2",
             slot.table
         ),
@@ -441,7 +441,7 @@ fn lexical_scan_docs(
         }
         let next_bytes = scanned_bytes.saturating_add(body.len());
         if next_bytes > MAX_LEXICAL_SCAN_BYTES {
-            break;
+            continue;
         }
         scanned_bytes = next_bytes;
         out.push((id, file, body));
@@ -817,6 +817,28 @@ pub fn search_with_images_hybrid(
     let (images, indexed) = image_hits(conn, &slot, query, settings)?;
     Ok(WithImages {
         text,
+        images,
+        indexed,
+    })
+}
+
+/// Image-only half of [`search_with_images`]: skips text dense/lexical search entirely when the
+/// caller discards text hits (e.g., `Retrieval::no_images`).
+pub fn search_images_only(
+    conn: &Connection,
+    target: Target,
+    query: &[f32],
+    settings: ImageSettings,
+) -> Result<WithImages, Fault> {
+    let Some(slot) = find_slot(conn, target)? else {
+        return Ok(WithImages::default());
+    };
+    if query.len() != slot.dim {
+        return Ok(WithImages::default());
+    }
+    let (images, indexed) = image_hits(conn, &slot, query, settings)?;
+    Ok(WithImages {
+        text: Vec::new(),
         images,
         indexed,
     })

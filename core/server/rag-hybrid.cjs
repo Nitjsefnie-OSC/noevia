@@ -21,17 +21,26 @@ const BM25_K1 = 1.5;
 const BM25_B = 0.75;
 const RRF_K = 60.0;
 const RRF_W_VEC = 1.0;
-const RRF_W_LEX = 1.0;
-const RRF_W_IDENT = 0.25;
+const RRF_W_LEX = 0.80;
+const RRF_W_MULTI = 0.20;
+const RRF_W_IDENT = 0.45;
 
 const STOPWORDS = new Set([
-  'a', 'an', 'and', 'are', 'as', 'at', 'be', 'by', 'do', 'does', 'for', 'from', 'has', 'have',
-  'how', 'in', 'is', 'it', 'its', 'of', 'on', 'or', 'that', 'the', 'this', 'to', 'was', 'were',
-  'what', 'when', 'where', 'which', 'who', 'why', 'with',
+  'a', 'about', 'after', 'again', 'all', 'already', 'also', 'always', 'an', 'and', 'any', 'are',
+  'as', 'at', 'be', 'been', 'before', 'being', 'between', 'both', 'by', 'can', 'could', 'do',
+  'does', 'during', 'each', 'ever', 'few', 'for', 'from', 'had', 'has', 'have', 'here', 'how',
+  'in', 'into', 'is', 'it', 'its', 'just', 'many', 'may', 'might', 'more', 'most', 'much',
+  'must', 'never', 'not', 'of', 'off', 'on', 'only', 'or', 'other', 'out', 'over', 'same',
+  'should', 'some', 'still', 'such', 'than', 'that', 'the', 'their', 'them', 'then', 'there',
+  'these', 'they', 'this', 'those', 'through', 'to', 'under', 'very', 'was', 'were', 'what',
+  'when', 'where', 'which', 'while', 'who', 'why', 'will', 'with', 'within', 'without', 'would',
 ]);
 
-const ALNUM_CHAR_RE = /^[\p{L}\p{N}]$/u;
-const WS_CHAR_RE = /^\s$/u;
+// Match Rust char::is_alphanumeric() (Alphabetic | Number) and char::is_whitespace() (White_Space).
+const ALNUM_CHAR_RE = /^[\p{Alphabetic}\p{N}]$/u;
+const WS_CHAR_RE = /^\p{White_Space}$/u;
+const SLOT_TABLE_RE = /^(vec_items|vec_[0-9a-f]{16})$/;
+const SLOT_MAP_RE = /^vecmap_[0-9a-f]{16}$/;
 
 /** Strictly off by default; only "1", "true", "yes", or "on" (trimmed, case-insensitive) enable it. */
 function isHybridEnabled(value) {
@@ -300,6 +309,7 @@ function scoreLexical(query, docs, limit) {
     let fileBoost = 0.0;
     let identBoost = 0.0;
     let exactIdent = false;
+    let matchedTerms = 0;
 
     for (let j = 0; j < qTerms.length; j += 1) {
       const qt = qTerms[j];
@@ -307,6 +317,7 @@ function scoreLexical(query, docs, limit) {
       const tf = tfBody.get(qt) || 0;
       const inFile = fileHits.has(qt);
       const isIdent = qIdentSet.has(qt);
+      if (tf > 0 || inFile) matchedTerms += 1;
       if (tf > 0) bm25Body += idf * ((tf * (BM25_K1 + 1.0)) / (tf + denomBase));
       if (inFile) fileBoost += idf * (isIdent ? 1.5 : 0.8);
       if (isIdent && (tf > 0 || inFile)) {
@@ -319,7 +330,14 @@ function scoreLexical(query, docs, limit) {
     const phraseBoost = exactPhrase ? 2.0 : 0.0;
     const total = bm25Body + fileBoost + identBoost + phraseBoost;
     if (Number.isFinite(total) && total > 0) {
-      scored.push({ id: doc.id, file: doc.file, body: doc.body, score: total, exactIdent: exactIdent || exactPhrase });
+      scored.push({
+        id: doc.id,
+        file: doc.file,
+        body: doc.body,
+        score: total,
+        exactIdent: exactIdent || exactPhrase,
+        multiTerm: matchedTerms >= 2,
+      });
     }
   }
 
@@ -362,7 +380,9 @@ function fuseRrf(dense, lexical, pool) {
   for (let i = 0; i < (lexical ? lexical.length : 0); i += 1) {
     const h = lexical[i];
     const rank = i + 1;
-    const lexWeight = h.exactIdent ? RRF_W_LEX + RRF_W_IDENT : RRF_W_LEX;
+    const lexWeight = h.exactIdent
+      ? RRF_W_LEX + RRF_W_IDENT
+      : (h.multiTerm ? RRF_W_LEX + RRF_W_MULTI : RRF_W_LEX);
     const contrib = lexWeight / (RRF_K + rank);
     const existing = entries.get(h.id);
     if (existing) {
@@ -409,6 +429,8 @@ function fuseRrf(dense, lexical, pool) {
  * Mirrors project-retrieval/src/search.rs `lexical_scan_docs`.
  */
 function scanLexicalDocs(db, slot, versionsJson, isCurrentFn) {
+  if (!slot || typeof slot.table !== 'string' || !SLOT_TABLE_RE.test(slot.table)) return [];
+  if (slot.map != null && (typeof slot.map !== 'string' || !SLOT_MAP_RE.test(slot.map))) return [];
   const cols = new Set(db.prepare('PRAGMA table_info(chunks)').all().map((c) => c.name));
   const versionCol = cols.has('version') ? 'c.version' : 'NULL';
   const kindCol = cols.has('kind') ? 'c.kind' : 'NULL';
@@ -419,13 +441,13 @@ function scanLexicalDocs(db, slot, versionsJson, isCurrentFn) {
        FROM chunks c
        JOIN ${slot.map} m ON m.chunk_id = c.id AND m.content_hash = c.content_hash
        WHERE COALESCE(${kindCol}, 'text') = 'text' AND COALESCE(${directCol}, 0) = 0${currentSql}
-       ORDER BY c.id ASC
+       ORDER BY c.id DESC
        LIMIT ?`
     : `SELECT c.id, c.file, c.body, ${versionCol} AS version
        FROM chunks c
        WHERE COALESCE(${kindCol}, 'text') = 'text' AND COALESCE(${directCol}, 0) = 0
          AND c.id IN (SELECT chunk_id FROM ${slot.table})${currentSql}
-       ORDER BY c.id ASC
+       ORDER BY c.id DESC
        LIMIT ?`;
 
   const out = [];
@@ -434,7 +456,7 @@ function scanLexicalDocs(db, slot, versionsJson, isCurrentFn) {
     if (isCurrentFn && !isCurrentFn(row.file, row.version)) continue;
     const body = String(row.body ?? '');
     const nextBytes = scannedBytes + Buffer.byteLength(body, 'utf8');
-    if (nextBytes > MAX_LEXICAL_SCAN_BYTES) break;
+    if (nextBytes > MAX_LEXICAL_SCAN_BYTES) continue;
     scannedBytes = nextBytes;
     out.push({ id: row.id, file: row.file, body });
   }
@@ -456,6 +478,7 @@ module.exports = {
   RRF_K,
   RRF_W_VEC,
   RRF_W_LEX,
+  RRF_W_MULTI,
   RRF_W_IDENT,
   isHybridEnabled,
   isIdentifierToken,
