@@ -1402,6 +1402,7 @@ test('review #4921 probe 5a: kept message during >1h away and >1h asleep never b
     await d.act(async () => { await m.next(30_000); });
     assert.ok(tab.awayUntil(), 'status restores awayUntil');
     assert.deepEqual(m.waiting(), [3_600_000], 'must wait 1h cap instead of polling every 30s during away');
+    assert.equal(d.q('[data-novie-failed="kept"]').textContent, 'Novie has your message and answers it as soon as she is back.', 'why she is away stands in the bar and the note; here no reason that may be wrong');
     assert.equal(d.q('[data-novie-failed="silent"]'), null);
 
     // 1 hour passes (still away): looks must NOT burn down, must NOT turn silent
@@ -1472,7 +1473,7 @@ test('she keeps his message: it is never offered again, it stays on the page, an
     const { tab } = await page(d, m);
     m.she.novie = 'away';
     await d.act(async () => { await ends(m, tab, 'kept', ''); });
-    assert.match(d.q('[data-novie-failed="kept"]').textContent, /She has your message and answers it/);
+    assert.match(d.q('[data-novie-failed="kept"]').textContent, /^Novie has your message and answers it as soon as she is back\.$/);
     assert.doesNotMatch(d.q('.nt').textContent, /again/i);
     assert.deepEqual([tab.snapshot().draft, tab.snapshot().note, m.waiting()], ['', null, [30000]]);
     assert.match(d.q('.nt-bar small').textContent, /Not answering right now/);
@@ -1484,7 +1485,7 @@ test('she keeps his message: it is never offered again, it stays on the page, an
     m.she.messages.push(line('m_1', 'him', 'Hello'));
     await d.act(async () => { await m.next(30000); });
     assert.deepEqual([texts(tab), m.waiting()], [['novie Before.', 'him Hello', 'novie back'], [30000]]);
-    assert.doesNotMatch(d.q('.nt').textContent, /restarting|again/i, 'she is there, so nothing says that she is restarting');
+    assert.doesNotMatch(d.q('.nt').textContent, /as soon as she is back|restarting|again/i, 'she is there, so nothing says that she is restarting');
     assert.match(d.q('[data-novie-failed="back"]').textContent, /^She has your message\./);
     m.she.messages.push(line('m_2', 'novie', 'Here I am.'));
     await d.act(async () => { await m.next(30000); });

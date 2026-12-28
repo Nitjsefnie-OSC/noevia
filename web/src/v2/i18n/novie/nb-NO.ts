@@ -101,7 +101,7 @@ export const NB_NO_NOVIE: Record<NovieKey, string> = {
   "novie.newQuestion": "Novie har et spørsmål til deg",
   "novie.noLine": "Ingen forbindelse",
   "novie.lostAnswer": "Forbindelsen er borte. Svaret hennes kommer her når den er tilbake.",
-  "novie.failed.kept": "Novie starter på nytt. Hun har meldingen din og svarer så snart hun er tilbake.",
+  "novie.failed.kept": "Novie har meldingen din og svarer så snart hun er tilbake.",
   "novie.failed.away": "Forbindelsen til Novie ble brutt. Kanskje svarer hun fortsatt; da kommer det her.",
   "novie.failed.gone": "Forbindelsen til Novie ble brutt, og det kom ikke noe svar. Du kan spørre henne igjen.",
   "novie.failed.model": "Modellen hennes ga opp før hun ble ferdig. Du kan spørre henne igjen.",

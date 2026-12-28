@@ -599,7 +599,7 @@ export class NovieTab {
   private withOwed(history: Said[], more: boolean, there: boolean, waitingOnReturn = false): Line[] {
     const lines: Line[] = [...history], found = new Set<string>();
     this.owed = this.owed.filter((o) => {
-      // It must not say that she is restarting when she is long there, or that an answer is coming when none has come for an hour.
+      // It must not say that she is away when she is long there, or that an answer is coming when none has come for an hour.
       // While she is due back from a planned away/sleep window, the looks for a message she keeps don't burn down yet (the hour counts from her return at the earliest). Where only the line broke, it is looked for as ever.
       if (there && o.line.why === 'kept') o.line = { ...o.line, why: 'back' };
       if (o.looks && !(waitingOnReturn && o.kept)) { o.looks -= 1; if (!o.looks) o.line = { ...o.line, why: o.kept ? 'silent' : 'gone' }; }

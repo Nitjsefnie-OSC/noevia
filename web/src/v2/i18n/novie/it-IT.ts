@@ -101,7 +101,7 @@ export const IT_IT_NOVIE: Record<NovieKey, string> = {
   "novie.newQuestion": "Novie ha una domanda per te",
   "novie.noLine": "Nessuna connessione",
   "novie.lostAnswer": "La connessione è caduta. La sua risposta apparirà qui appena torna.",
-  "novie.failed.kept": "Novie si sta riavviando. Ha il tuo messaggio e risponderà appena torna.",
+  "novie.failed.kept": "Novie ha il tuo messaggio e risponderà appena torna.",
   "novie.failed.away": "La linea con Novie si è interrotta. Forse sta ancora rispondendo; in tal caso apparirà qui.",
   "novie.failed.gone": "La linea con Novie si è interrotta e non è arrivata alcuna risposta. Puoi chiederglielo di nuovo.",
   "novie.failed.model": "Il suo modello si è bloccato prima che potesse finire. Puoi chiederglielo di nuovo.",
