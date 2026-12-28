@@ -11,13 +11,13 @@ import { useT } from '../i18n';
 const from = (picture: string) => `/api/novie-tab/picture?picture=${encodeURIComponent(picture)}`;
 const ENDING: Record<Shown['type'], string> = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif' };
 
-export function NoviePictures({ shown, his, at, gone }: { shown: Shown[]; his: boolean; /** When it was said: the name of a saved picture. */ at: string; gone: (picture: string) => Promise<void> }) {
+export function NoviePictures({ shown, his, line, at, gone }: { shown: Shown[]; his: boolean; /** His whole message, when there is no word with it: the talk keeps its place by it. */ line?: string; /** When it was said: the name of a saved picture. */ at: string; gone: (picture: string) => Promise<void> }) {
   const t = useT();
   const [large, setLarge] = useState<number | null>(null);
   const open = large === null ? null : shown[large] ?? null, name = t(his ? 'novie.picture.his' : 'novie.picture.hers');
   const saveAs = (p: Shown, i: number) => `novie-${at.slice(0, 10)}${shown.length > 1 ? `-${i + 1}` : ''}.${ENDING[p.type]}`;
   return (
-    <div className="nt-pictures" data-novie-pictures="" data-his={his ? '' : undefined}>
+    <div className="nt-pictures" data-novie-pictures="" data-line={line} data-his={his ? '' : undefined}>
       {shown.map((p, i) => <One key={p.picture} picture={p.picture} name={shown.length > 1 ? t('novie.picture.nth', { name, n: String(i + 1), of: String(shown.length) }) : name} gone={gone} onOpen={() => setLarge(i)} />)}
       <Dialog open={!!open} onOpenChange={(o) => { if (!o) setLarge(null); }}>
         {open && (
