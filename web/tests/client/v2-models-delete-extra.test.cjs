@@ -64,7 +64,7 @@ const fast = async () => { (await server.ssrLoadModule('/src/v2/data/engine-admi
 
 test('a model that holds a chat or vision role: the confirm names the roles and says they are cleared and auto-routing picks another; the result keeps saying so', async () => {
   const st = world();
-  await withDom(server, { role: 'admin', hash: '#/engine', handler: st.handler }, async (d) => {
+  await withDom(server, { role: 'admin', hash: '#/engine/all', handler: st.handler }, async (d) => {
     await engine(d);
     await open(d, 'synth-27b');
     const note = d.q('[role="alertdialog"] [role="note"]');
@@ -81,19 +81,19 @@ test('a model that holds a chat or vision role: the confirm names the roles and 
 });
 
 test('one role reads in the singular; a model with no role shows no warning; an unreadable roles list says so honestly and still allows the delete', async () => {
-  await withDom(server, { role: 'admin', hash: '#/engine', handler: world({ roles: { fast: 'synth-27b' } }).handler }, async (d) => {
+  await withDom(server, { role: 'admin', hash: '#/engine/all', handler: world({ roles: { fast: 'synth-27b' } }).handler }, async (d) => {
     await engine(d);
     await open(d, 'synth-27b');
     assert.match(d.q('[role="alertdialog"] [role="note"]').textContent, /for Fast\. If you delete it, that role is cleared and auto-routing will pick another model for it/);
   });
-  await withDom(server, { role: 'admin', hash: '#/engine', handler: world().handler }, async (d) => {
+  await withDom(server, { role: 'admin', hash: '#/engine/all', handler: world().handler }, async (d) => {
     await engine(d);
     await open(d, 'plain-7b');
     assert.equal(d.q('[role="alertdialog"] [role="note"]'), null);
     assert.doesNotMatch(d.q('[role="alertdialog"]').textContent, /could not check/);
   });
   const st = world({ rolesStatus: 500 });
-  await withDom(server, { role: 'admin', hash: '#/engine', handler: st.handler }, async (d) => {
+  await withDom(server, { role: 'admin', hash: '#/engine/all', handler: st.handler }, async (d) => {
     await engine(d);
     await open(d, 'synth-27b');
     const text = d.q('[role="alertdialog"]').textContent;
@@ -110,7 +110,7 @@ test('the service lets go slowly: Delete waits with a plain message and tries ag
   // looks at it however slowly the machine runs the retry timers (#160). Nothing here depends on a fixed pause.
   let release; const held = new Promise((r) => { release = r; });
   const handler = (rel, method, body) => (rel === '/api/models/delete' && st.deletes === 3 ? held.then(() => st.handler(rel, method, body)) : st.handler(rel, method, body));
-  await withDom(server, { role: 'admin', hash: '#/engine', handler }, async (d) => {
+  await withDom(server, { role: 'admin', hash: '#/engine/all', handler }, async (d) => {
     await engine(d);
     await open(d, 'plain-7b');
     await d.click(dialogButton(d, 'Delete for good'));
@@ -128,7 +128,7 @@ test('the service lets go slowly: Delete waits with a plain message and tries ag
 test('a service that really uses the model is not waited for: one try, then the plain explanation', async () => {
   await fast();
   const st = world({ refuseAlways: true, embedModel: 'plain-7b' });
-  await withDom(server, { role: 'admin', hash: '#/engine', handler: st.handler }, async (d) => {
+  await withDom(server, { role: 'admin', hash: '#/engine/all', handler: st.handler }, async (d) => {
     await engine(d);
     await open(d, 'plain-7b');
     await d.click(dialogButton(d, 'Delete for good'));
@@ -144,7 +144,7 @@ test('a service that really uses the model is not waited for: one try, then the 
 test('a model opened as "in use" whose service has already let go can still be deleted, waiting as needed; when the assignments cannot be read it stays explained only', async () => {
   await fast();
   const st = world({ refuseFirst: 2 });
-  await withDom(server, { role: 'admin', hash: '#/engine', handler: st.handler }, async (d) => {
+  await withDom(server, { role: 'admin', hash: '#/engine/all', handler: st.handler }, async (d) => {
     await engine(d);
     await open(d, 'embed-small');
     assert.match(d.text(), /has just stopped using this model/);
@@ -155,7 +155,7 @@ test('a model opened as "in use" whose service has already let go can still be d
     assert.match(d.text(), /embed-small was deleted/);
   });
   const blind = world({ assignmentsStatus: 500 });
-  await withDom(server, { role: 'admin', hash: '#/engine', handler: blind.handler }, async (d) => {
+  await withDom(server, { role: 'admin', hash: '#/engine/all', handler: blind.handler }, async (d) => {
     await engine(d);
     await open(d, 'embed-small');
     assert.match(d.text(), /Choose a different model for that service first/);
@@ -168,7 +168,7 @@ test('a folder model a service is letting go of: the confirm runs the same file 
   await fast();
   const folder = { name: 'embed-folder', sizeGB: 0.6, loaded: true, labels: ['embedding'], maxContext: 8192, suggested: false, sidecarProtected: true, source: 'preset', canDelete: false };
   const st = world({ models: [...MODELS(), folder] });
-  await withDom(server, { role: 'admin', hash: '#/engine', handler: st.handler }, async (d) => {
+  await withDom(server, { role: 'admin', hash: '#/engine/all', handler: st.handler }, async (d) => {
     await engine(d);
     await open(d, 'embed-folder');
     assert.match(d.text(), /has just stopped using this model/);
@@ -185,7 +185,7 @@ const SYSTEM_MODEL = { name: 'decision-router', sizeGB: 1.2, loaded: false, labe
 test('system model: Delete goes by name with confirmSystem, and a modelInUse refusal is waited out and retried the same way', async () => {
   await fast();
   const st = world({ models: [...MODELS(), SYSTEM_MODEL], refuseFirst: 2 });
-  await withDom(server, { role: 'admin', hash: '#/engine', handler: st.handler }, async (d) => {
+  await withDom(server, { role: 'admin', hash: '#/engine/all', handler: st.handler }, async (d) => {
     await engine(d);
     await open(d, 'decision-router');
     assert.match(d.q('[role="alertdialog"]').textContent, /auto routing[\s\S]*permanently deletes its downloaded files/);
@@ -200,7 +200,7 @@ test('system model: Delete goes by name with confirmSystem, and a modelInUse ref
 
 test('a systemModel refusal switches to the plain system explanation instead of a generic failure', async () => {
   const st = world({ refuseWith: 'systemModel' });
-  await withDom(server, { role: 'admin', hash: '#/engine', handler: st.handler }, async (d) => {
+  await withDom(server, { role: 'admin', hash: '#/engine/all', handler: st.handler }, async (d) => {
     await engine(d);
     await open(d, 'plain-7b');
     await d.click(dialogButton(d, 'Delete for good'));
@@ -223,7 +223,7 @@ test('the wait ends after classic\'s number of tries, and "Stop waiting" ends it
   mod.RELEASE_RETRY.attempts = 3; mod.RELEASE_RETRY.waitMs = 5;
   try {
     const st = world({ refuseAlways: true });
-    await withDom(server, { role: 'admin', hash: '#/engine', handler: st.handler }, async (d) => {
+    await withDom(server, { role: 'admin', hash: '#/engine/all', handler: st.handler }, async (d) => {
       await engine(d);
       await open(d, 'plain-7b');
       await d.click(dialogButton(d, 'Delete for good'));
@@ -233,7 +233,7 @@ test('the wait ends after classic\'s number of tries, and "Stop waiting" ends it
     });
     mod.RELEASE_RETRY.attempts = 12; mod.RELEASE_RETRY.waitMs = 60;
     const st2 = world({ refuseAlways: true });
-    await withDom(server, { role: 'admin', hash: '#/engine', handler: st2.handler }, async (d) => {
+    await withDom(server, { role: 'admin', hash: '#/engine/all', handler: st2.handler }, async (d) => {
       await engine(d);
       await open(d, 'plain-7b');
       await d.click(dialogButton(d, 'Delete for good'));
