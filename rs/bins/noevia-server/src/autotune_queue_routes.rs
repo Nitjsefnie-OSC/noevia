@@ -146,10 +146,11 @@ impl QueueDiag {
         .to_string()
     }
 
-    /// Emits diagnostics on any 5xx response (including both 502 branches) and on slow requests
-    /// (`total_ms >= SLOW_THRESHOLD_MS`) so retried DNS stalls that still return 200 are captured.
+    /// Emits diagnostics on any error response (`403` egress refusal, `502` gateway failure) and
+    /// on slow requests (`total_ms >= SLOW_THRESHOLD_MS`) so retried DNS stalls that still return
+    /// 200 are captured.
     pub const fn should_log(&self) -> bool {
-        self.status >= 500 || self.total_ms >= SLOW_THRESHOLD_MS
+        self.status >= 400 || self.total_ms >= SLOW_THRESHOLD_MS
     }
 }
 
@@ -311,8 +312,13 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
         Ok(pair) => pair,
         Err(fetch_err) => {
             if start.is_none() {
+                let diag_status = if fetch_err.kind == QueueDiagErrorKind::EgressRefused {
+                    StatusCode::FORBIDDEN.as_u16()
+                } else {
+                    StatusCode::BAD_GATEWAY.as_u16()
+                };
                 let diag = QueueDiag {
-                    status: StatusCode::BAD_GATEWAY.as_u16(),
+                    status: diag_status,
                     branch: QueueDiagBranch::Records,
                     error_kind: fetch_err.kind,
                     upstream_status: fetch_err.upstream_status,
@@ -519,6 +525,22 @@ mod tests {
             total_ms: 6,
         };
         assert!(failure.should_log());
+
+        let egress_refused = QueueDiag {
+            status: 403,
+            branch: QueueDiagBranch::Records,
+            error_kind: QueueDiagErrorKind::EgressRefused,
+            upstream_status: None,
+            dns_ms: 0,
+            connect_ms: 0,
+            request_ms: 0,
+            tuner_ms: 0,
+            total_ms: 1,
+        };
+        assert!(egress_refused.should_log());
+        let parsed_403: Value = serde_json::from_str(&egress_refused.format_log_line()).unwrap();
+        assert_eq!(parsed_403["status"], 403);
+        assert_eq!(parsed_403["error_kind"], "egress_refused");
     }
 
     #[test]

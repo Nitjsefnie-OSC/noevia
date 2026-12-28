@@ -589,3 +589,48 @@ async fn queue_diag_records_tuner_queue_502_branch_without_message_text() {
         ],
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn queue_diag_records_403_on_diary_tainted_egress_refusal() {
+    use noevia_server::autotune_queue_routes::{QueueDiagBranch, QueueDiagErrorKind};
+
+    let rig = rig_with_loader_url("http://1.1.1.1:18080".into()).await;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    rig.front
+        .app
+        .hermes_diary_bridge
+        .test_set_tenant_taint_times_for_verification(
+            rig.dir.path(),
+            A,
+            now,
+            now + noevia_server::hermes_diary_bridge::MIN_TAINT_CLEAR_WAIT_MS,
+        );
+
+    let (status, body) = get(rig.front.addr, QUEUE, ADMIN).await;
+    assert_eq!(status, 403, "{body}");
+    assert_eq!(body["code"], "diary_tainted_external_refused");
+
+    let diag = last_diag(&rig);
+    assert_eq!(diag.status, 403);
+    assert_eq!(diag.branch, QueueDiagBranch::Records);
+    assert_eq!(diag.error_kind, QueueDiagErrorKind::EgressRefused);
+    assert_eq!(diag.upstream_status, None);
+    assert_eq!(diag.dns_ms, 0);
+    assert_eq!(diag.connect_ms, 0);
+    assert_eq!(diag.request_ms, 0);
+    assert_eq!(diag.tuner_ms, 0);
+    assert!(diag.should_log());
+
+    let line = diag.format_log_line();
+    let parsed = j(&line);
+    assert_eq!(parsed["status"], 403);
+    assert_eq!(parsed["branch"], "records");
+    assert_eq!(parsed["error_kind"], "egress_refused");
+    assert_log_has_no_leaks(
+        &line,
+        &["1.1.1.1", "18080", "diary_tainted_external_refused"],
+    );
+}
