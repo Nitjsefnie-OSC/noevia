@@ -3,13 +3,26 @@
 //! `data:` lines with a payload other than `[DONE]` kept. A line split across chunks keeps its
 //! leading fragment until the rest arrives.
 
-/// Hard single-line safety cap (bytes of decoded UTF-8 text) for [`Lines::feed_bounded`].
+use std::ops::ControlFlow;
+
+/// Hard single-line safety cap (bytes of raw decoded UTF-8 text before `\n`, including any
+/// trailing `\r` prior to `\r\n` trimming — the only chunk-boundary-invariant definition under
+/// `\n` splitting) for [`Lines::feed_bounded`] and [`Lines::feed_bounded_each`].
 /// Prevents a pathological newline-free upstream response (for example a minified HTML/JSON error
 /// body) from growing the line buffer without bound.
 pub const MAX_SSE_LINE_BYTES: usize = 4 * 1024 * 1024;
 
-/// Returned by [`Lines::feed_bounded`] (and [`Lines::feed_bounded_with`]) when an incoming SSE
-/// line — either completed or still buffered without `\n` — exceeds the configured byte cap.
+/// Maximum buffer capacity retained across completed lines before reclaiming excess heap memory.
+const BUFFER_RETAIN_CAP: usize = 64 * 1024;
+
+/// Bounded decode window size used by bounded feed methods so a giant single chunk (for example
+/// 16 MiB of invalid `0xFF` bytes that expand 3x into `U+FFFD`) only allocates O(64 KiB) per
+/// window before hitting `max_line_bytes`.
+const DECODE_WINDOW_BYTES: usize = 64 * 1024;
+
+/// Returned by [`Lines::feed_bounded`] / [`Lines::feed_bounded_each`] (and their `*_with`
+/// variants) when an incoming SSE line — either completed or still buffered without `\n` —
+/// exceeds the configured byte cap.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SseLineTooLong {
     pub limit_bytes: usize,
@@ -44,10 +57,17 @@ impl Utf8Stream {
 
     /// Decodes `chunk`, keeping an unfinished trailing sequence for the next call.
     pub fn decode(&mut self, chunk: &[u8]) -> String {
-        let mut bytes = std::mem::take(&mut self.pending);
-        bytes.extend_from_slice(chunk);
+        let owned;
+        let bytes: &[u8] = if self.pending.is_empty() {
+            chunk
+        } else {
+            let mut joined = std::mem::take(&mut self.pending);
+            joined.extend_from_slice(chunk);
+            owned = joined;
+            &owned
+        };
         let mut out = String::with_capacity(bytes.len());
-        let mut rest: &[u8] = &bytes;
+        let mut rest: &[u8] = bytes;
         loop {
             match std::str::from_utf8(rest) {
                 Ok(text) => {
@@ -96,11 +116,11 @@ impl Utf8Stream {
     }
 }
 
-fn extract_data_payload(line: &str) -> Option<&str> {
+fn extract_payload(line: &str, include_done: bool) -> Option<&str> {
     let line = crate::js::trim(line);
     let payload = line.strip_prefix("data:")?;
     let payload = crate::js::trim(payload);
-    (payload != "[DONE]").then_some(payload)
+    (include_done || payload != "[DONE]").then_some(payload)
 }
 
 /// The SSE line reader of one model round. The decoder is the exchange's (chat.cjs makes one
@@ -109,6 +129,7 @@ fn extract_data_payload(line: &str) -> Option<&str> {
 #[derive(Debug, Default, Clone)]
 pub struct Lines {
     buffer: String,
+    poisoned: Option<SseLineTooLong>,
 }
 
 impl Lines {
@@ -122,98 +143,228 @@ impl Lines {
         self.buffer.len()
     }
 
-    fn reject_line(&mut self, limit_bytes: usize, line_bytes: usize) -> SseLineTooLong {
-        self.buffer.clear();
-        self.buffer.shrink_to(0);
-        SseLineTooLong {
+    /// Current allocated capacity in bytes of the internal line buffer.
+    #[must_use]
+    pub fn buffered_capacity(&self) -> usize {
+        self.buffer.capacity()
+    }
+
+    /// Releases the internal line buffer back to zero capacity (used when a stream reader
+    /// transitions to pass-through or terminates).
+    pub(crate) fn clear_and_shrink(&mut self) {
+        self.buffer = String::new();
+    }
+
+    fn clear_buffer_bounded(&mut self) {
+        if self.buffer.capacity() > BUFFER_RETAIN_CAP {
+            self.buffer = String::new();
+        } else {
+            self.buffer.clear();
+        }
+    }
+
+    fn reject_line(
+        &mut self,
+        decoder: &mut Utf8Stream,
+        limit_bytes: usize,
+        line_bytes: usize,
+    ) -> SseLineTooLong {
+        let err = SseLineTooLong {
             limit_bytes,
             line_bytes,
-        }
+        };
+        self.buffer = String::new();
+        let _ = decoder.finish();
+        self.poisoned = Some(err);
+        err
     }
 
     /// Single-pass line framing over `chunk`: scans only newly arrived bytes (never rescanning
     /// `self.buffer` when no `\n` arrives) and avoids reallocating the buffered prefix on every
-    /// chunk. When `max_line_bytes` is `Some(limit)`, any completed or buffered line exceeding
-    /// `limit` bytes clears and shrinks the buffer and returns `Err(SseLineTooLong)`.
-    fn feed_with_limit(
+    /// chunk.
+    ///
+    /// When `max_line_bytes` is `Some(limit)`:
+    /// - `chunk` is decoded in bounded `DECODE_WINDOW_BYTES` (64 KiB) slices to cap transient
+    ///   memory even on multi-MiB invalid UTF-8 inputs.
+    /// - Valid payloads completed before an oversized line or trailing fragment are delivered to
+    ///   `on_payload` in order before returning `Err(SseLineTooLong)`.
+    /// - Returning `ControlFlow::Break(b)` stops immediately without inspecting later bytes in
+    ///   `chunk`.
+    /// - On `Err(SseLineTooLong)`, `self.buffer` is freed (`capacity == 0`), `decoder` pending
+    ///   state is reset, and `self` is poisoned against further bounded reads.
+    fn feed_each_internal<B, F>(
         &mut self,
         decoder: &mut Utf8Stream,
         chunk: &[u8],
         max_line_bytes: Option<usize>,
-    ) -> Result<Vec<String>, SseLineTooLong> {
-        let text = decoder.decode(chunk);
-        let Some(first_nl) = text.find('\n') else {
-            let new_len = self.buffer.len().saturating_add(text.len());
-            if let Some(limit) = max_line_bytes {
-                if new_len > limit {
-                    return Err(self.reject_line(limit, new_len));
-                }
-            }
-            self.buffer.push_str(&text);
-            return Ok(Vec::new());
-        };
-
-        let first_line_len = self.buffer.len().saturating_add(first_nl);
-        if let Some(limit) = max_line_bytes {
-            if first_line_len > limit {
-                return Err(self.reject_line(limit, first_line_len));
-            }
+        include_done: bool,
+        mut on_payload: F,
+    ) -> Result<ControlFlow<B>, SseLineTooLong>
+    where
+        F: FnMut(&str) -> ControlFlow<B>,
+    {
+        if let Some(err) = self.poisoned {
+            return Err(err);
         }
 
-        let mut out = Vec::new();
-        let first_head = text.get(..first_nl).unwrap_or("");
-        if self.buffer.is_empty() {
-            if let Some(payload) = extract_data_payload(first_head) {
-                out.push(payload.to_string());
-            }
+        let window_size = if max_line_bytes.is_some() {
+            DECODE_WINDOW_BYTES
         } else {
-            self.buffer.push_str(first_head);
-            if let Some(payload) = extract_data_payload(&self.buffer) {
-                out.push(payload.to_string());
-            }
-            self.buffer.clear();
-        }
+            chunk.len().max(1)
+        };
+        let mut offset = 0usize;
 
-        let mut rest = text.get(first_nl.saturating_add(1)..).unwrap_or("");
-        while let Some(nl) = rest.find('\n') {
-            if let Some(limit) = max_line_bytes {
-                if nl > limit {
-                    return Err(self.reject_line(limit, nl));
+        loop {
+            let end = offset.saturating_add(window_size).min(chunk.len());
+            let slice = chunk.get(offset..end).unwrap_or_default();
+            offset = end;
+
+            let text = decoder.decode(slice);
+            if let Some(first_nl) = text.find('\n') {
+                let first_line_len = self.buffer.len().saturating_add(first_nl);
+                if let Some(limit) = max_line_bytes {
+                    if first_line_len > limit {
+                        return Err(self.reject_line(decoder, limit, first_line_len));
+                    }
+                }
+
+                let first_head = text.get(..first_nl).unwrap_or("");
+                if self.buffer.is_empty() {
+                    if let Some(payload) = extract_payload(first_head, include_done) {
+                        if let ControlFlow::Break(b) = on_payload(payload) {
+                            return Ok(ControlFlow::Break(b));
+                        }
+                    }
+                } else {
+                    self.buffer.push_str(first_head);
+                    let flow = match extract_payload(&self.buffer, include_done) {
+                        Some(payload) => on_payload(payload),
+                        None => ControlFlow::Continue(()),
+                    };
+                    self.clear_buffer_bounded();
+                    if let ControlFlow::Break(b) = flow {
+                        return Ok(ControlFlow::Break(b));
+                    }
+                }
+
+                let mut rest = text.get(first_nl.saturating_add(1)..).unwrap_or("");
+                while let Some(nl) = rest.find('\n') {
+                    if let Some(limit) = max_line_bytes {
+                        if nl > limit {
+                            return Err(self.reject_line(decoder, limit, nl));
+                        }
+                    }
+                    let line = rest.get(..nl).unwrap_or("");
+                    if let Some(payload) = extract_payload(line, include_done) {
+                        if let ControlFlow::Break(b) = on_payload(payload) {
+                            return Ok(ControlFlow::Break(b));
+                        }
+                    }
+                    rest = rest.get(nl.saturating_add(1)..).unwrap_or("");
+                }
+
+                if let Some(limit) = max_line_bytes {
+                    if rest.len() > limit {
+                        return Err(self.reject_line(decoder, limit, rest.len()));
+                    }
+                }
+                if !rest.is_empty() {
+                    self.buffer.push_str(rest);
+                }
+            } else {
+                let new_len = self.buffer.len().saturating_add(text.len());
+                if let Some(limit) = max_line_bytes {
+                    if new_len > limit {
+                        return Err(self.reject_line(decoder, limit, new_len));
+                    }
+                }
+                if !text.is_empty() {
+                    self.buffer.push_str(&text);
                 }
             }
-            let line = rest.get(..nl).unwrap_or("");
-            if let Some(payload) = extract_data_payload(line) {
-                out.push(payload.to_string());
-            }
-            rest = rest.get(nl.saturating_add(1)..).unwrap_or("");
-        }
 
-        if let Some(limit) = max_line_bytes {
-            if rest.len() > limit {
-                return Err(self.reject_line(limit, rest.len()));
+            if offset >= chunk.len() {
+                break;
             }
         }
-        if !rest.is_empty() {
-            self.buffer.push_str(rest);
-        }
-        Ok(out)
+        Ok(ControlFlow::Continue(()))
     }
 
     /// The `data:` payloads (trimmed, `[DONE]` left out) completed by `chunk`, in order.
     pub fn feed(&mut self, decoder: &mut Utf8Stream, chunk: &[u8]) -> Vec<String> {
-        self.feed_with_limit(decoder, chunk, None)
-            .unwrap_or_default()
+        let mut out = Vec::new();
+        let _ = self.feed_each_internal(decoder, chunk, None, false, |payload| {
+            out.push(payload.to_string());
+            ControlFlow::<()>::Continue(())
+        });
+        out
+    }
+
+    /// Streams each completed `data:` payload (trimmed, `[DONE]` left out) from `chunk` to
+    /// `on_payload` in order while enforcing [`MAX_SSE_LINE_BYTES`].
+    ///
+    /// Payloads completed before an oversized line or trailing fragment in the same coalesced
+    /// chunk are delivered before returning `Err(SseLineTooLong)`. Returning
+    /// [`ControlFlow::Break`] stops processing `chunk` immediately (remaining bytes in `chunk`
+    /// are not buffered).
+    ///
+    /// Returning `Err(SseLineTooLong)` is a fatal stream error: the internal buffer is freed
+    /// (`capacity == 0`), `decoder` pending bytes are cleared, and this `Lines` instance is
+    /// poisoned so subsequent bounded calls return the same error.
+    pub fn feed_bounded_each<B, F>(
+        &mut self,
+        decoder: &mut Utf8Stream,
+        chunk: &[u8],
+        on_payload: F,
+    ) -> Result<ControlFlow<B>, SseLineTooLong>
+    where
+        F: FnMut(&str) -> ControlFlow<B>,
+    {
+        self.feed_bounded_each_with(decoder, chunk, MAX_SSE_LINE_BYTES, on_payload)
+    }
+
+    /// Like [`Lines::feed_bounded_each`], with a caller-specified single-line byte cap.
+    pub fn feed_bounded_each_with<B, F>(
+        &mut self,
+        decoder: &mut Utf8Stream,
+        chunk: &[u8],
+        max_line_bytes: usize,
+        on_payload: F,
+    ) -> Result<ControlFlow<B>, SseLineTooLong>
+    where
+        F: FnMut(&str) -> ControlFlow<B>,
+    {
+        self.feed_each_internal(decoder, chunk, Some(max_line_bytes), false, on_payload)
+    }
+
+    /// Like [`Lines::feed_bounded_each`], also yielding `[DONE]` payloads for internal callers
+    /// such as [`crate::cap::Cap`] that must observe `[DONE]` frames.
+    pub(crate) fn feed_bounded_raw_each<B, F>(
+        &mut self,
+        decoder: &mut Utf8Stream,
+        chunk: &[u8],
+        on_payload: F,
+    ) -> Result<ControlFlow<B>, SseLineTooLong>
+    where
+        F: FnMut(&str) -> ControlFlow<B>,
+    {
+        self.feed_each_internal(decoder, chunk, Some(MAX_SSE_LINE_BYTES), true, on_payload)
     }
 
     /// Like [`Lines::feed`], enforcing [`MAX_SSE_LINE_BYTES`] on every completed and buffered
     /// line so a pathological newline-free upstream response fails cleanly instead of growing
-    /// without bound. On error, the internal buffer is cleared and shrunk to zero.
+    /// without bound.
+    ///
+    /// Returning `Err(SseLineTooLong)` is a fatal stream error: `self.buffer` is freed, `decoder`
+    /// pending bytes are cleared, and this `Lines` instance is poisoned. Callers that must
+    /// observe valid frames preceding an overflow inside the same coalesced chunk should use
+    /// [`Lines::feed_bounded_each`].
     pub fn feed_bounded(
         &mut self,
         decoder: &mut Utf8Stream,
         chunk: &[u8],
     ) -> Result<Vec<String>, SseLineTooLong> {
-        self.feed_with_limit(decoder, chunk, Some(MAX_SSE_LINE_BYTES))
+        self.feed_bounded_with(decoder, chunk, MAX_SSE_LINE_BYTES)
     }
 
     /// Like [`Lines::feed_bounded`], with a caller-specified single-line byte cap.
@@ -223,7 +374,12 @@ impl Lines {
         chunk: &[u8],
         max_line_bytes: usize,
     ) -> Result<Vec<String>, SseLineTooLong> {
-        self.feed_with_limit(decoder, chunk, Some(max_line_bytes))
+        let mut out = Vec::new();
+        let _ = self.feed_bounded_each_with(decoder, chunk, max_line_bytes, |payload| {
+            out.push(payload.to_string());
+            ControlFlow::<()>::Continue(())
+        })?;
+        Ok(out)
     }
 
     /// Flushes any incomplete UTF-8 sequence in `decoder` and any buffered unterminated line at
@@ -235,14 +391,19 @@ impl Lines {
     /// `chat.cjs` does rather than calling `flush_eof`.
     pub fn flush_eof(&mut self, decoder: &mut Utf8Stream) -> Option<String> {
         let tail = decoder.finish();
+        if self.poisoned.is_some() {
+            self.clear_and_shrink();
+            return None;
+        }
         if !tail.is_empty() {
             self.buffer.push_str(&tail);
         }
         if self.buffer.is_empty() {
+            self.clear_buffer_bounded();
             return None;
         }
-        let payload = extract_data_payload(&self.buffer).map(str::to_string);
-        self.buffer.clear();
+        let payload = extract_payload(&self.buffer, false).map(str::to_string);
+        self.clear_buffer_bounded();
         payload
     }
 }
@@ -290,23 +451,26 @@ mod tests {
 
     #[test]
     fn no_newline_chunks_accumulate_linearly_and_emit_once_terminated() {
+        // 20,000 x 64 B = 1.28 MiB without `\n` (~12.8 GiB of copies under O(N^2), <20ms under O(N)).
         let (mut l, mut d) = (Lines::new(), Utf8Stream::new());
         assert!(l.feed(&mut d, b"data: ").is_empty());
-        let piece = "a".repeat(512);
+        let piece = "a".repeat(64);
         let started = std::time::Instant::now();
-        for _ in 0..1_000 {
+        for _ in 0..20_000 {
             assert!(l.feed(&mut d, piece.as_bytes()).is_empty());
         }
         assert!(started.elapsed().as_secs() < 2, "{:?}", started.elapsed());
-        assert_eq!(l.buffered_len(), 6 + 512 * 1_000);
+        assert_eq!(l.buffered_len(), 6 + 64 * 20_000);
         let out = l.feed(&mut d, b"\n");
         assert_eq!(out.len(), 1);
-        assert_eq!(out[0].len(), 512 * 1_000);
+        assert_eq!(out[0].len(), 64 * 20_000);
         assert_eq!(l.buffered_len(), 0);
+        // F3: excess capacity after a large valid line (> 64 KiB) is reclaimed immediately.
+        assert_eq!(l.buffered_capacity(), 0);
     }
 
     #[test]
-    fn feed_bounded_rejects_oversized_line_and_keeps_buffer_bounded() {
+    fn feed_bounded_rejects_oversized_line_clears_decoder_and_poisons_reader() {
         let (mut l, mut d) = (Lines::new(), Utf8Stream::new());
         let block = vec![b'x'; 64 * 1024];
         // Fill exactly MAX_SSE_LINE_BYTES without a newline (64 * 64 KiB = 4 MiB).
@@ -314,8 +478,9 @@ mod tests {
             assert!(l.feed_bounded(&mut d, &block).unwrap().is_empty());
         }
         assert_eq!(l.buffered_len(), MAX_SSE_LINE_BYTES);
-        // One more byte without `\n` trips the bound and clears the buffer.
-        let err = l.feed_bounded(&mut d, b"y").unwrap_err();
+        // One more byte + truncated UTF-8 sequence without `\n` trips the bound, clears buffer
+        // and decoder.pending, and poisons subsequent bounded reads.
+        let err = l.feed_bounded(&mut d, b"y\xf0\x9f").unwrap_err();
         assert_eq!(
             err,
             SseLineTooLong {
@@ -324,7 +489,12 @@ mod tests {
             }
         );
         assert_eq!(l.buffered_len(), 0);
-        assert_eq!(l.buffer.capacity(), 0);
+        assert_eq!(l.buffered_capacity(), 0);
+        // F5: decoder.pending must be empty (finish returns empty string, no spurious U+FFFD).
+        assert_eq!(d.finish(), "");
+        // F5: Lines stays poisoned so tail bytes are never parsed as a brand-new `data:` frame.
+        assert_eq!(l.feed_bounded(&mut d, b"data: forged\n"), Err(err));
+        assert_eq!(l.flush_eof(&mut d), None);
     }
 
     #[test]
@@ -346,8 +516,158 @@ mod tests {
         oversized_completed.push(b'\n');
         let err = l.feed_bounded(&mut d, &oversized_completed).unwrap_err();
         assert_eq!(err.limit_bytes, MAX_SSE_LINE_BYTES);
-        assert_eq!(err.line_bytes, MAX_SSE_LINE_BYTES + 1);
+        assert!(err.line_bytes > MAX_SSE_LINE_BYTES);
         assert_eq!(l.buffered_len(), 0);
+        assert_eq!(l.buffered_capacity(), 0);
+    }
+
+    #[test]
+    fn feed_bounded_each_delivers_valid_preceding_frames_before_overflow_error() {
+        let mut coalesced = Vec::new();
+        coalesced.extend_from_slice(b"data: {\"n\":1}\n");
+        coalesced.extend_from_slice(b"data: {\"n\":2}\r\n");
+        coalesced.extend_from_slice(b"data: 0123456789abcdef\n");
+
+        // Limit = 16: lines 1 (14 B) and 2 (15 B incl. `\r`) fit; line 3 (22 B) overflows.
+        let (mut l, mut d) = (Lines::new(), Utf8Stream::new());
+        let mut seen = Vec::new();
+        let err = l
+            .feed_bounded_each_with(&mut d, &coalesced, 16, |p| {
+                seen.push(p.to_string());
+                ControlFlow::<()>::Continue(())
+            })
+            .unwrap_err();
+        assert_eq!(seen, vec!["{\"n\":1}", "{\"n\":2}"]);
+        assert_eq!(
+            err,
+            SseLineTooLong {
+                limit_bytes: 16,
+                line_bytes: 22,
+            }
+        );
+
+        // ControlFlow::Break on an earlier frame stops before the later overflow.
+        let (mut l2, mut d2) = (Lines::new(), Utf8Stream::new());
+        let mut seen2 = Vec::new();
+        let res = l2
+            .feed_bounded_each_with(&mut d2, &coalesced, 16, |p| {
+                seen2.push(p.to_string());
+                ControlFlow::Break("stopped-on-first")
+            })
+            .unwrap();
+        assert_eq!(res, ControlFlow::Break("stopped-on-first"));
+        assert_eq!(seen2, vec!["{\"n\":1}"]);
+    }
+
+    #[test]
+    fn crlf_and_invalid_utf8_expansion_respect_limit_identically_across_splits() {
+        let limit = 16usize;
+        // Exact limit with `\n`: 16 bytes before `\n` -> Ok.
+        let exact_lf = b"data: 0123456789\n";
+        assert_eq!(exact_lf.len() - 1, limit);
+        // Exact limit with `\r\n`: 15 bytes + `\r` = 16 bytes before `\n` -> Ok.
+        let exact_crlf = b"data: 012345678\r\n";
+        assert_eq!(exact_crlf.len() - 1, limit);
+        // Limit + 1 with `\r\n`: 16 bytes + `\r` = 17 bytes before `\n` -> Err (even when split `\r|\n`).
+        let over_crlf = b"data: 0123456789\r\n";
+        assert_eq!(over_crlf.len() - 1, limit + 1);
+
+        for chunk_size in [1usize, 2, 17, 18] {
+            let (mut l, mut d) = (Lines::new(), Utf8Stream::new());
+            let mut got = Vec::new();
+            for c in exact_lf.chunks(chunk_size) {
+                got.extend(l.feed_bounded_with(&mut d, c, limit).unwrap());
+            }
+            assert_eq!(got, vec!["0123456789"]);
+
+            let (mut l, mut d) = (Lines::new(), Utf8Stream::new());
+            let mut got = Vec::new();
+            for c in exact_crlf.chunks(chunk_size) {
+                got.extend(l.feed_bounded_with(&mut d, c, limit).unwrap());
+            }
+            assert_eq!(got, vec!["012345678"]);
+
+            let (mut l, mut d) = (Lines::new(), Utf8Stream::new());
+            let mut res = Ok(());
+            for c in over_crlf.chunks(chunk_size) {
+                if let Err(e) = l.feed_bounded_with(&mut d, c, limit) {
+                    res = Err(e);
+                    break;
+                }
+            }
+            assert_eq!(
+                res,
+                Err(SseLineTooLong {
+                    limit_bytes: limit,
+                    line_bytes: limit + 1,
+                })
+            );
+        }
+
+        // Invalid UTF-8 3x expansion (`0xFF` -> 3-byte `U+FFFD`):
+        // "data: " (6) + 3 * 3 = 15 <= 15 (Ok), + 4 * 3 = 18 > 15 (Err), identical for 1-byte vs full.
+        let mut ok_invalid = b"data: ".to_vec();
+        ok_invalid.extend_from_slice(&[0xFF; 3]);
+        ok_invalid.push(b'\n');
+        let mut over_invalid = b"data: ".to_vec();
+        over_invalid.extend_from_slice(&[0xFF; 4]);
+        over_invalid.push(b'\n');
+
+        for chunk_size in [1usize, 64] {
+            let (mut l, mut d) = (Lines::new(), Utf8Stream::new());
+            let mut got = Vec::new();
+            for c in ok_invalid.chunks(chunk_size) {
+                got.extend(l.feed_bounded_with(&mut d, c, 15).unwrap());
+            }
+            assert_eq!(got, vec!["\u{FFFD}\u{FFFD}\u{FFFD}"]);
+
+            let (mut l, mut d) = (Lines::new(), Utf8Stream::new());
+            let mut hit_err = false;
+            for c in over_invalid.chunks(chunk_size) {
+                if l.feed_bounded_with(&mut d, c, 15).is_err() {
+                    hit_err = true;
+                    break;
+                }
+            }
+            assert!(hit_err, "invalid UTF-8 3x expansion must hit limit");
+        }
+
+        // F4: giant 16 MiB single chunk of `0xFF` bytes rejects cleanly via 64 KiB decode windows.
+        let (mut l, mut d) = (Lines::new(), Utf8Stream::new());
+        let giant_invalid = vec![0xFFu8; 16 * 1024 * 1024];
+        let started = std::time::Instant::now();
+        let err = l.feed_bounded(&mut d, &giant_invalid).unwrap_err();
+        assert!(started.elapsed().as_secs() < 2, "{:?}", started.elapsed());
+        assert_eq!(err.limit_bytes, MAX_SSE_LINE_BYTES);
+        assert!(err.line_bytes > MAX_SSE_LINE_BYTES);
+        assert_eq!(l.buffered_len(), 0);
+        assert_eq!(l.buffered_capacity(), 0);
+        assert_eq!(d.finish(), "");
+    }
+
+    #[test]
+    fn buffer_capacity_shrinks_after_large_valid_line_and_flush_eof() {
+        let (mut l, mut d) = (Lines::new(), Utf8Stream::new());
+        let big = format!("data: {}", "a".repeat(256 * 1024));
+        assert!(l.feed_bounded(&mut d, big.as_bytes()).unwrap().is_empty());
+        assert!(l.buffered_capacity() >= 256 * 1024);
+        let frames = l.feed_bounded(&mut d, b"\n").unwrap();
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames[0].len(), 256 * 1024);
+        assert_eq!(l.buffered_len(), 0);
+        assert!(l.buffered_capacity() <= BUFFER_RETAIN_CAP);
+
+        // Subsequent small lines keep small retained capacity.
+        assert!(l.feed_bounded(&mut d, b"data: tiny").unwrap().is_empty());
+        assert!(l.buffered_capacity() <= BUFFER_RETAIN_CAP);
+        assert_eq!(l.feed_bounded(&mut d, b"\n").unwrap(), vec!["tiny"]);
+
+        // flush_eof also reclaims oversized buffer capacity.
+        assert!(l.feed_bounded(&mut d, big.as_bytes()).unwrap().is_empty());
+        assert!(l.buffered_capacity() >= 256 * 1024);
+        assert_eq!(l.flush_eof(&mut d).unwrap().len(), 256 * 1024);
+        assert_eq!(l.buffered_len(), 0);
+        assert!(l.buffered_capacity() <= BUFFER_RETAIN_CAP);
     }
 
     #[test]

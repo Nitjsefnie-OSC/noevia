@@ -83,11 +83,11 @@ fn build_realistic_sse_transcript() -> Vec<u8> {
         )
         .as_bytes(),
     );
-    // Content frame with 4-byte emoji + ZWJ sequence
+    // Content frame with 4-byte emoji + ZWJ sequence + mid-stream non-leading UTF-8 BOM (preserved)
     bytes.extend_from_slice(
         concat!(
             "data: {\"id\":\"chatcmpl-qwen4\",\"choices\":[{\"index\":0,",
-            "\"delta\":{\"content\":\"Launch 🚀 family 👨‍👩‍👧‍👦 ready! \"}}]}\n\n"
+            "\"delta\":{\"content\":\"Launch 🚀 family 👨‍👩‍👧‍👦 ready! \u{FEFF}mid-bom \"}}]}\n\n"
         )
         .as_bytes(),
     );
@@ -197,6 +197,12 @@ fn chunk_split_invariance_fixed_sizes_and_250_random_partitions() {
         6,
         "expected 6 non-[DONE] data frames in golden transcript"
     );
+    // Sanity-check that mid-stream non-leading BOM was preserved (unlike stripped leading BOM).
+    assert!(
+        oracle_unbounded[1].contains("\u{FEFF}mid-bom"),
+        "expected preserved mid-stream BOM in frame 2: {:?}",
+        oracle_unbounded[1]
+    );
     // Sanity-check that WHATWG replacement characters landed as expected in frame 5:
     // 0xC0 -> 1x U+FFFD; 0xE0 0x80 -> 2x U+FFFD; 0xF0 0x9F before 'e' -> 1x U+FFFD.
     assert!(
@@ -274,6 +280,10 @@ fn chunk_split_invariance_explicit_adversarial_cuts() {
     for off in 1..8 {
         cut_points.push(bad_at + off);
     }
+    // 7. Mid-stream non-leading BOM (`\xEF|\xBB|\xBF` when `started == true`).
+    let mid_bom = "\u{FEFF}mid-bom".as_bytes();
+    let mid_bom_at = find_subslice(&transcript, mid_bom);
+    cut_points.extend([mid_bom_at + 1, mid_bom_at + 2, mid_bom_at + 3]);
 
     cut_points.sort_unstable();
     cut_points.dedup();
@@ -349,6 +359,7 @@ struct DirectRoundOutcome {
     content: String,
     reasoning: String,
     tool_calls: Vec<(f64, String, String)>,
+    finish_reason_length: bool,
     effects: Vec<Effect>,
     content_rep_tripped: bool,
     reasoning_rep_tripped: bool,
@@ -409,6 +420,7 @@ fn replay_round_direct(chunks: &[&[u8]]) -> DirectRoundOutcome {
         content: round.content,
         reasoning: round.reasoning,
         tool_calls,
+        finish_reason_length: round.finish_reason_length,
         effects: all_effects,
         content_rep_tripped,
         reasoning_rep_tripped,
@@ -420,7 +432,9 @@ fn replay_round_direct(chunks: &[&[u8]]) -> DirectRoundOutcome {
 fn round_and_repetition_guard_golden_replay_invariance() {
     let transcript = build_realistic_sse_transcript();
     let full = replay_round_direct(&[&transcript]);
-    assert!(full.content.contains("Launch 🚀 family 👨‍👩‍👧‍👦 ready!"));
+    assert!(full
+        .content
+        .contains("Launch 🚀 family 👨‍👩‍👧‍👦 ready! \u{FEFF}mid-bom "));
     assert!(full.reasoning.contains("Checking 日本語 and Привет мир 🚀"));
     assert_eq!(
         full.tool_calls,
@@ -430,6 +444,7 @@ fn round_and_repetition_guard_golden_replay_invariance() {
             "{\"query\":\"日本語 🚀 Привет\"}".to_owned()
         )]
     );
+    assert!(!full.finish_reason_length);
     assert!(!full.content_rep_tripped);
     assert!(!full.reasoning_rep_tripped);
 
@@ -444,6 +459,25 @@ fn round_and_repetition_guard_golden_replay_invariance() {
             full,
             "Round replay mismatch at seed={seed}"
         );
+    }
+
+    // Also verify `finish_reason: "length"` invariance (flag + LENGTH_WARNING effect).
+    let length_stream = concat!(
+        "data: {\"id\":\"len-1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Cut off 🚀\"}}]}\r\n",
+        "data: {\"id\":\"len-1\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"length\"}]}\n\n",
+        "data: [DONE]\n\n"
+    )
+    .as_bytes();
+    let length_full = replay_round_direct(&[length_stream]);
+    assert!(length_full.finish_reason_length);
+    assert_eq!(
+        replay_round_direct(&fixed_chunks(length_stream, 1)),
+        length_full
+    );
+    for seed in 0u64..16 {
+        let mut rng = SplitMix64::new(0x1E67_0000_0000_0000u64.wrapping_add(seed));
+        let chunks = random_chunks(length_stream, &mut rng);
+        assert_eq!(replay_round_direct(&chunks), length_full);
     }
 }
 
@@ -851,20 +885,41 @@ fn native_stream_repetition_guard_is_invariant_between_1_byte_and_coalesced_full
 
 #[test]
 fn native_stream_fails_cleanly_when_upstream_exceeds_max_sse_line_bytes() {
-    // Stream one valid delta frame followed by > 4 MiB of newline-free garbage in 64 KiB chunks.
-    let mut chunks = vec![sse_content_frame("Partial before overflow. ")];
+    // Compare split `[frame1, overflow_chunks...]` against coalesced `[frame1 || overflow]`:
+    // both MUST preserve the valid preceding delta, emit the exact same partial-preserved error,
+    // and satisfy the full stream order invariant (#3627, F1 chunk-split invariance on overflow).
+    let frame1 = sse_content_frame("Partial before overflow. ");
+    let mut split_chunks = vec![frame1.clone()];
     let block = vec![b'X'; 64 * 1024];
     for _ in 0..=(MAX_SSE_LINE_BYTES / block.len()) {
-        chunks.push(block.clone());
+        split_chunks.push(block.clone());
     }
 
-    let host = StreamScriptHost::new(vec![chunks]);
-    let p = prepared_for_native(false);
-    let ended = block_on(native::run(&host, &Process::default(), &test_helpers(), &p));
+    let mut coalesced = frame1;
+    coalesced.resize(coalesced.len() + MAX_SSE_LINE_BYTES + 1, b'X');
 
-    assert_eq!(ended, Ended::Error);
-    let events = host.events();
-    let last = events.last().expect("terminal error event");
+    let run_case = |chunks: Vec<Vec<u8>>| {
+        let host = StreamScriptHost::new(vec![chunks]);
+        let p = prepared_for_native(false);
+        let ended = block_on(native::run(&host, &Process::default(), &test_helpers(), &p));
+        (ended, host.events(), p.model)
+    };
+
+    let (ended_split, events_split, model) = run_case(split_chunks);
+    let (ended_coalesced, events_coalesced, _) = run_case(vec![coalesced]);
+
+    assert_eq!(ended_split, Ended::Error);
+    assert_eq!(ended_coalesced, Ended::Error);
+    assert_eq!(
+        events_coalesced, events_split,
+        "coalesced [frame1 || overflow] must match split [frame1, overflow] byte for byte"
+    );
+
+    assert_eq!(
+        collect_text(&events_split, "delta"),
+        "Partial before overflow. "
+    );
+    let last = events_split.last().expect("terminal error event");
     assert_eq!(last.get("type").as_str(), Some("error"));
     let err_text = last.get("text").as_str().unwrap_or("");
     assert!(
@@ -874,14 +929,130 @@ fn native_stream_fails_cleanly_when_upstream_exceeds_max_sse_line_bytes() {
 
     // Stream order invariant (#3627): prepend the pre-handoff `meta` frame core emits before
     // `native::run` and verify the full turn stream terminates cleanly on `error` with no `done`.
-    assert!(events
+    assert!(events_split
         .iter()
         .all(|e| e.get("type").as_str() != Some("done")));
-    let mut serde_events = vec![serde_json::json!({ "type": "meta", "model": p.model })];
+    let mut serde_events = vec![serde_json::json!({ "type": "meta", "model": model })];
     serde_events.extend(
-        events
+        events_split
             .iter()
             .map(|e| serde_json::from_str::<serde_json::Value>(&js::stringify(e)).unwrap()),
     );
     check_stream(&serde_events, false).expect("stream order invariant must hold");
+}
+
+#[test]
+fn native_stream_coalesced_end_turn_and_repetition_preceding_overflow_match_split() {
+    let overflow = vec![b'X'; MAX_SSE_LINE_BYTES + 1];
+
+    // 1. Upstream error frame (`Flow::EndTurn`) followed by overflow in the same coalesced chunk
+    //    must preserve the upstream error event rather than masking it as generic stream failure.
+    let err_frame =
+        b"data: {\"error\":{\"code\":400,\"message\":\"exceed context size\"}}\n\n".to_vec();
+    let mut coalesced_err = err_frame.clone();
+    coalesced_err.extend_from_slice(&overflow);
+
+    let run_case = |chunks: Vec<Vec<u8>>| {
+        let host = StreamScriptHost::new(vec![chunks]);
+        let p = prepared_for_native(false);
+        let ended = block_on(native::run(&host, &Process::default(), &test_helpers(), &p));
+        (ended, host.events())
+    };
+
+    let (ended_split, events_split) = run_case(vec![err_frame, overflow.clone()]);
+    let (ended_coalesced, events_coalesced) = run_case(vec![coalesced_err]);
+    assert_eq!(ended_split, Ended::Error);
+    assert_eq!(ended_coalesced, Ended::Error);
+    assert_eq!(events_coalesced, events_split);
+
+    // 2. Repetition loop frames followed by overflow in the same coalesced chunk must still trip
+    //    RepetitionGuard (`code: "repetition_loop"`) identically to split delivery.
+    let row = "Alice,12,north\nBob,18,south\nCarol,25,east\n";
+    let mut loop_frames = vec![sse_content_frame("CSV summary:\n")];
+    for _ in 0..460 {
+        loop_frames.push(sse_content_frame(row));
+    }
+    let mut split_loop = loop_frames.clone();
+    split_loop.push(overflow.clone());
+
+    let mut coalesced_loop = Vec::new();
+    for f in &loop_frames {
+        coalesced_loop.extend_from_slice(f);
+    }
+    coalesced_loop.extend_from_slice(&overflow);
+
+    let (ended_split_rep, events_split_rep) = run_case(split_loop);
+    let (ended_coalesced_rep, events_coalesced_rep) = run_case(vec![coalesced_loop]);
+    assert_eq!(ended_split_rep, Ended::Error);
+    assert_eq!(ended_coalesced_rep, Ended::Error);
+    assert_eq!(events_coalesced_rep, events_split_rep);
+    assert_eq!(
+        events_coalesced_rep
+            .last()
+            .and_then(|e| e.get("code").as_str()),
+        Some("repetition_loop")
+    );
+}
+
+#[test]
+fn native_stream_thinking_capped_default_turn_is_linear_bounded_and_chunk_invariant() {
+    // F2: default thinking-capped turn (`thinking_off == false`, `effort == "high"`) runs
+    // `Cap::step` before `Turn::feed`. Verify 16,384 x 256 B newline-free chunks + overflow
+    // complete in O(N) time and fail cleanly with `Ended::Error` (no O(N^2) hang in `Cap`).
+    let mut p_overflow = prepared_for_native(false);
+    p_overflow.thinking_off = false;
+    p_overflow.effort = "high".to_owned();
+
+    let piece = vec![b'q'; 256];
+    let mut tiny_chunks = Vec::with_capacity((MAX_SSE_LINE_BYTES / piece.len()) + 2);
+    for _ in 0..(MAX_SSE_LINE_BYTES / piece.len()) {
+        tiny_chunks.push(piece.clone());
+    }
+    tiny_chunks.push(b"!".to_vec());
+
+    let host_overflow = StreamScriptHost::new(vec![tiny_chunks]);
+    let started = std::time::Instant::now();
+    let ended = block_on(native::run(
+        &host_overflow,
+        &Process::default(),
+        &test_helpers(),
+        &p_overflow,
+    ));
+    assert!(started.elapsed().as_secs() < 2, "{:?}", started.elapsed());
+    assert_eq!(ended, Ended::Error);
+    assert_eq!(
+        host_overflow
+            .events()
+            .last()
+            .and_then(|e| e.get("type").as_str()),
+        Some("error")
+    );
+
+    // Also verify thinking-capped stream with reasoning + answer + finish_reason:"length" is
+    // 100% invariant between full-chunk and 1-byte delivery.
+    let capped_stream = concat!(
+        "data: {\"id\":\"cap-1\",\"choices\":[{\"index\":0,\"delta\":{\"reasoning_content\":\"Step 1 日本語 🚀\"}}]}\r\n",
+        "data: {\"id\":\"cap-1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Answer 👨‍👩‍👧‍👦\"}}]}\n",
+        "data: {\"id\":\"cap-1\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"length\"}]}\n\n",
+        "data: [DONE]\n\n"
+    )
+    .as_bytes();
+
+    let run_capped = |chunks: Vec<Vec<u8>>| {
+        let mut p = prepared_for_native(false);
+        p.thinking_off = false;
+        p.effort = "high".to_owned();
+        let host = StreamScriptHost::new(vec![chunks]);
+        let ended = block_on(native::run(&host, &Process::default(), &test_helpers(), &p));
+        (ended, host.events())
+    };
+
+    let (ended_full, events_full) = run_capped(vec![capped_stream.to_vec()]);
+    let (ended_1b, events_1b) = run_capped(capped_stream.chunks(1).map(<[u8]>::to_vec).collect());
+    assert_eq!(ended_full, Ended::Done);
+    assert_eq!(ended_1b, Ended::Done);
+    assert_eq!(events_1b, events_full);
+    assert!(events_full
+        .iter()
+        .any(|e| e.get("type").as_str() == Some("warning")));
 }
