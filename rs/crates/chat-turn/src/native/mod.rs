@@ -960,15 +960,26 @@ impl<H: Host> Turn<'_, H> {
         // turns make zero extra host calls.
         let enable_web_dedup = if host.web_dedup_guard() && !crate::web_dedup::is_diary_prepared(p)
         {
-            let chat_id = p
-                .chat_id
-                .as_deref()
-                .filter(|s| !s.is_empty())
-                .or_else(|| (!p.title.chat_id.is_empty()).then_some(p.title.chat_id.as_str()));
-            match chat_id {
-                Some(cid) => !host.chat_used_diary(cid).await,
-                None => true,
+            let mut diary_used = false;
+            let mut checked: Vec<&str> = Vec::with_capacity(3);
+            for cid in [
+                p.chat_id.as_deref(),
+                p.chat_key.as_deref(),
+                Some(p.title.chat_id.as_str()),
+            ]
+            .into_iter()
+            .flatten()
+            .filter(|s| !s.is_empty())
+            {
+                if !checked.contains(&cid) {
+                    checked.push(cid);
+                    if host.chat_used_diary(cid).await {
+                        diary_used = true;
+                        break;
+                    }
+                }
             }
+            !diary_used
         } else {
             false
         };
