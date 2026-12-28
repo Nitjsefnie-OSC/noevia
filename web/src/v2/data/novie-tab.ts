@@ -787,19 +787,20 @@ export class NovieTab {
   // ── The passkey ───────────────────────────────────────────────────────────────────────────
 
   /** One touch, asked for by the press that is happening now. */
-  private async touch(begin: () => Promise<{ challenge_id: string; options: unknown }>): Promise<{ challenge_id: string; credential: unknown }> {
+  private async touch(begin: () => Promise<{ challenge_id: string; options: unknown }>, phone = false): Promise<{ challenge_id: string; credential: unknown }> {
     const asked = await begin();
     if (this.closed) throw new Refused('cancelled'); // nobody is asked for a finger after a sign-out
     try {
-      return { challenge_id: asked.challenge_id, credential: await this.deps.touch(asked.options) };
+      return { challenge_id: asked.challenge_id, credential: await this.deps.touch(phone ? { ...(asked.options as object), hints: ['hybrid'] } : asked.options) };
     } catch (e) {
       const name = (e as { name?: string } | null)?.name;
       throw new Refused(name === 'NotAllowedError' || name === 'AbortError' ? 'cancelled' : 'no_passkey');
     }
   }
 
-  /** `byItself`: nobody pressed (open() decides). It says nothing when the browser wants a press first: the button is there. */
-  async unlock(byItself = false): Promise<void> {
+  /** `byItself`: nobody pressed (open() decides). It says nothing when the browser wants a press first: the button is there. `phone`: the passkey is on another device; the
+   *  browser is asked to begin with its code to scan. What is signed and who checks it stays the same. */
+  async unlock(byItself = false, phone = false): Promise<void> {
     if (this.state.unlocking) return;
     this.set({ unlocking: true, unlockWhy: null });
     let shown = 0;
@@ -809,7 +810,7 @@ export class NovieTab {
         if (this.closed || (byItself && !this.deps.opening.still())) throw new Refused('not_now');
         shown = this.deps.now();
         return asked;
-      });
+      }, phone);
       await this.ask('POST', '/unlock', { step: 'answer', ...answer });
       safeLocal.set(HEARD + this.userId, '1');
       if (this.now?.stream) this.set({ at: 'open' }); else await this.refresh(true);
