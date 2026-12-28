@@ -157,10 +157,16 @@ const CASES = [
   (browser) => withDoor(browser, 'sideways', async ({ base, door, make }) => {
     const known = await make({ w: 568, h: 320, locale: 'de-DE', phone: true }, true), fresh = await make({ w: 568, h: 320, locale: 'de-DE', phone: true });
     await open(known.page, base); await unlock(known.page);
+    // She is answering: her Stop must stay in reach beside the card.
+    await known.page.locator('[data-novie-box]').fill('#tillstop'); await known.page.locator('[data-novie-send]').click(); await known.page.locator('[data-novie-stop]:enabled').waitFor({ timeout: 8000 });
     const number = await ask(fresh, base);
     const seen = await fresh.page.evaluate(() => { const n = document.querySelector('[data-novie-number]').getBoundingClientRect(); return n.top >= 0 && n.bottom <= innerHeight && document.elementFromPoint(n.left + n.width / 2, n.top + n.height / 2)?.closest('.nt-adding') !== null; });
     check(seen, 'sideways: the number is in view'); await looks(fresh, 'sideways-new-number');
-    await back(known.page); const card = known.page.locator('[data-novie-new-device]'); await card.waitFor({ timeout: 10000 }); await known.page.waitForTimeout(500);
+    await known.page.reload(); const card = known.page.locator('[data-novie-new-device]'); await card.waitFor({ timeout: 10000 });
+    const stop = known.page.locator('[data-novie-stop]:enabled'); await stop.waitFor({ timeout: 8000 });
+    const free = await stop.evaluate((b) => { const r = b.getBoundingClientRect(); return b.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)); });
+    check(free, 'sideways: while she answers, Stop is in reach beside the card'); await looks(known, 'sideways-known-stop');
+    await stop.click(); await stop.waitFor({ state: 'detached', timeout: 8000 }); await known.page.waitForTimeout(500);
     const room = await known.page.evaluate(() => Math.round(document.querySelector('.nt-new-key').getBoundingClientRect().height));
     check(room >= 120, 'sideways: there is room to read the card', String(room)); await looks(known, 'sideways-known-card');
     check((await cardFits(known.page)) <= 1 || await known.page.locator('[data-novie-new-yes]').isDisabled(), 'sideways: not to be added before its end was in view');
