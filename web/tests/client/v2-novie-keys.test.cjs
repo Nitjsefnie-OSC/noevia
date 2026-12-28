@@ -82,7 +82,7 @@ test('the new device shows its number, looks every two seconds, and one touch un
   assert.equal(d.q('[data-novie-number]').textContent, '482 913');
   assert.match(d.q('[data-novie-adding="waiting"]').textContent, /The number is 4 8 2 9 1 3\./);
   assert.match(d.q('[data-novie-adding="waiting"] [role="timer"]').textContent, /(5:00|4:5\d)/);
-  assert.equal(d.q('[data-novie-unlock]'), null, 'nothing to unlock with yet');
+  assert.equal(!!d.q('[data-novie-unlock]'), false, 'nothing to unlock with yet');
   // The server checks the registration itself: a key the browser also names is not sent.
   const [ask] = m.steps('ask');
   assert.deepEqual(ask.credential, { id: 'new', rawId: 'new', type: 'public-key', response: { clientDataJSON: 'c', attestationObject: 'a' } });
@@ -93,7 +93,7 @@ test('the new device shows its number, looks every two seconds, and one touch un
   assert.ok(d.q('[data-novie-number]'), 'it waits');
   m.she.state = 'added';
   await d.act(() => m.look());
-  assert.equal(d.q('[data-novie-number]'), null);
+  assert.equal(!!d.q('[data-novie-number]'), false);
   assert.match(d.q('[data-novie-adding="added"]').textContent, /was added/);
   assert.equal(m.waits.filter((w) => !w.off && w.ms === 2000).length, 0, 'nobody looks any more');
   // The touch after it can come to nothing too, and that is said.
@@ -104,7 +104,7 @@ test('the new device shows its number, looks every two seconds, and one touch un
   m.she.noTouch = null;
   await d.click(d.q('[data-novie-unlock]'));
   await d.waitFor(() => d.q('[data-novie-tab="open"]'), { what: 'her talk' });
-  assert.equal(d.q('[data-novie-adding]'), null);
+  assert.equal(!!d.q('[data-novie-adding]'), false);
   for (const store of [d.w.localStorage, d.w.sessionStorage]) assert.equal(JSON.stringify({ ...store }).includes('482913'), false, 'the number is written down nowhere');
 }));
 
@@ -165,11 +165,11 @@ test('an older door, a browser without passkeys and a door that says nothing off
   await stuck(d, m);
   await d.settle(50);
   assert.equal(m.steps('can').length > 0, true);
-  assert.equal(d.q('[data-novie-add]'), null);
+  assert.equal(!!d.q('[data-novie-add]'), false);
   m.says['/key can'] = () => refuse('away', {}, 503);
   await d.click(d.q('[data-novie-unlock]'));
   await d.settle(50);
-  assert.equal(d.q('[data-novie-add]'), null);
+  assert.equal(!!d.q('[data-novie-add]'), false);
 
   const open = madeUp({ keys: null }), tab = await load(d, open);
   await tab.open();
@@ -189,7 +189,7 @@ test('the device that opens her asks for the number and never has it itself', ()
   assert.match(card.textContent, /Unlocking Novie never asks for a number\. If you only want to unlock her, press “No, that isn’t me”\./);
   assert.equal(d.q('[data-novie-new-no]').textContent, 'No, that isn’t me', 'the button it names');
   assert.equal(card.querySelector('bdi').textContent, 'PC<U+202E> <b>x</b>', 'foreign words, as plain text, apart from the page’s own');
-  assert.equal(card.querySelector('b'), null);
+  assert.equal(!!card.querySelector('b'), false);
   assert.deepEqual([box().value, box().getAttribute('autocomplete'), box().getAttribute('inputmode')], ['', 'off', 'numeric']);
   assert.equal(d.q('[data-novie-new-yes]').disabled, true, 'not without a number');
   // Not six digits: said here, and nobody is asked.
@@ -217,7 +217,7 @@ test('the device that opens her asks for the number and never has it itself', ()
   await d.waitFor(() => d.q('[data-novie-key-added]'), { what: 'the notice' });
   assert.deepEqual(m.steps('begin').at(-1), { step: 'begin', ask: 'k_1', number: '482913' });
   assert.deepEqual(m.steps('answer'), [{ step: 'answer', ask: 'k_1', challenge_id: 'c_1', credential: { id: 'k' } }]);
-  assert.equal(d.q('[data-novie-new-device]'), null);
+  assert.equal(!!d.q('[data-novie-new-device]'), false);
 }));
 
 test('three wrong numbers end the card and say for how long; "No" is one press without a touch', () => withDom(server, {}, async (d) => {
@@ -229,9 +229,9 @@ test('three wrong numbers end the card and say for how long; "No" is one press w
   await d.click(d.q('[data-novie-new-yes]'));
   const over = await d.waitFor(() => d.q('[data-novie-new-over]'), { what: 'the end' });
   assert.match(over.textContent, /Too many tries.*15 minutes/);
-  assert.equal(d.q('[data-novie-new-device]'), null);
+  assert.equal(!!d.q('[data-novie-new-device]'), false);
   await d.click(over.querySelector('button'));
-  assert.equal(d.q('[data-novie-new-over]'), null);
+  assert.equal(!!d.q('[data-novie-new-over]'), false);
 
   m.she.keys = { most: 8, asking: { ...PC, ask: 'k_2' }, list: [HAND] };
   await d.act(() => tab.open());
@@ -241,7 +241,7 @@ test('three wrong numbers end the card and say for how long; "No" is one press w
   // An older look, still on its way, doesn't bring it back.
   m.she.keys = { most: 8, asking: { ...PC, ask: 'k_2' }, list: [HAND] };
   await d.act(() => tab.open());
-  assert.equal(d.q('[data-novie-new-device]'), null);
+  assert.equal(!!d.q('[data-novie-new-device]'), false);
 }));
 
 test('a touch for one device never goes to the next one, and a line that broke is looked after', () => withDom(server, {}, async (d) => {
@@ -317,7 +317,7 @@ test('every device says that a key was added until he has read it, and the list 
   delete m.says['/key noted'];
   await d.click(d.q('[data-novie-key-read]'));
   await d.act(() => tab.open());
-  assert.equal(d.q('[data-novie-key-added]'), null, 'also when an older look comes after it');
+  assert.equal(!!d.q('[data-novie-key-added]'), false, 'also when an older look comes after it');
   assert.deepEqual(m.steps('noted').at(-1), { step: 'noted', ask: 'k_1' });
 
   await d.act(async () => { tab.keys.show(); });
@@ -333,5 +333,5 @@ test('her question comes first: the card of a new device waits behind it', () =>
   m.she.approval = { run: 'r_1', request: 'a_1', generation: 1, command: 'ls', reason: 'looks', choices: ['once', 'deny'], expires: soon() };
   await page(d, m);
   await d.waitFor(() => d.q('[data-novie-ask]'), { what: 'her question' });
-  assert.equal(d.q('[data-novie-new-device]'), null);
+  assert.equal(!!d.q('[data-novie-new-device]'), false);
 }));
