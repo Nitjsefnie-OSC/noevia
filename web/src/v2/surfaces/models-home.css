@@ -16,6 +16,8 @@
 .mh-acts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--sp-2) }
 .mh-acts:has(> :nth-child(4)) { grid-template-columns: repeat(2, minmax(0, 1fr)) }
 @container (min-width: 720px) { .mh-acts:has(> :nth-child(4)) { grid-template-columns: repeat(4, minmax(0, 1fr)) } }
+/* Three of them (no list of Novie's helpers): the last one fills the row where there are two columns. */
+@media (max-width: 767px) { .mh-acts > :last-child:nth-child(odd) { grid-column: 1 / -1 } }
 .mh-act { min-width: 0; display: flex; flex-direction: column; gap: var(--sp-2); min-height: var(--tap); padding: var(--sp-3) var(--sp-4); border-radius: var(--radius-lg); background: var(--surface); text-align: start }
 .mh-act > svg { color: var(--accent) }
 .mh-act small { display: block }

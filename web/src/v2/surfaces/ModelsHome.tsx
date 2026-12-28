@@ -75,7 +75,7 @@ function Group({ group: g, open, onFlip, onAdd }: { group: KindGroup; open: bool
 function Role({ role: r, onAdd }: { role: KindRole; onAdd: () => void }) {
   const t = useT();
   const name = t(`engine.home.role.${r.id}` as V2Key);
-  const models: ReactNode = r.models.length ? r.models.map((m, i) => <span key={m.full || m.name || i} title={m.full || undefined}>{i > 0 && ', '}{m.name || t('engine.home.nameless')}</span>)
+  const models: ReactNode = r.models.length ? r.models.map((m, i) => <span key={m.full || m.name || i} title={m.full || undefined}>{i > 0 && ', '}{m.name || t(r.id === 'draft' ? 'engine.home.drafting' : 'engine.home.nameless')}</span>)
     : r.state === 'rules' ? t('engine.home.rules') : null;
   return (
     <li className="mh-role" data-home-role={r.id} data-state={r.state}>

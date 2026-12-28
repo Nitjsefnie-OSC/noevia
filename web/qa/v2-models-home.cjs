@@ -49,6 +49,13 @@ async function view(browser, { w, h: tall, phone = false, theme = 'black', lang 
       await shot('5-large-text'); check(out.length === 0, `${at}: text twice as large: nothing past the edge ${out.join(' | ')}`);
     }
     if (!phone) { await p.locator('[data-home-act=novie]').focus(); await p.keyboard.press('Enter'); check(await p.locator('[data-home-novie] li').count() === 5, `${at}: Novie's, by keyboard`); }
+    // Each on a page of its own: what he came for stands at the top, without scrolling.
+    for (const [act, what] of [['add', '[data-hub-search]'], ['free', 'li[data-model]']]) {
+      await p.goto('about:blank'); await p.goto(`${base}/ui-v2.html#/${phone ? 'engine' : 'settings/engine'}`); await p.locator(`[data-home-act=${act}]`).click(); await p.locator(`[data-engine-alone=${act}] ${what}`).first().waitFor({ timeout: 15000 }); await p.waitForTimeout(300);
+      const top = await p.locator(`[data-engine-alone=${act}] ${what}`).first().evaluate((e) => Math.round(e.getBoundingClientRect().top)), side = await p.evaluate(() => document.documentElement.scrollWidth - innerWidth);
+      check(top > 0 && top < tall * 0.62, `${at}: ${act}: in view at once (${top})`); check(side <= 1, `${at}: ${act}: nothing sideways (${side})`); await shot(`6-${act}`);
+      await p.locator('[data-engine-home]').click(); await p.locator('[data-models-home]').waitFor({ timeout: 15000 }); check(true, `${at}: ${act}: and back`);
+    }
     await ctx.close();
   } finally { server.kill(); }
 }

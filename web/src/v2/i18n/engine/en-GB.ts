@@ -1350,6 +1350,7 @@ export const EN_GB_ENGINE = {
   "engine.home.find": "Find one",
   "engine.home.rules": "Fixed rules, no model",
   "engine.home.nameless": "Built in",
+  "engine.home.drafting": "Speeds up the loaded model",
   "engine.home.cloudSays": "Only when you pick it, never for your Diary",
   "engine.home.cloudMain": "Your sign-ins",
   "engine.home.card": "Graphics card {n}",

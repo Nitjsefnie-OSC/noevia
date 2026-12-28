@@ -1351,6 +1351,7 @@ export const SV_SE_ENGINE: Record<EngineKey, string> = {
   "engine.home.find": "Hitta en",
   "engine.home.rules": "Fasta regler, ingen modell",
   "engine.home.nameless": "Inbyggd",
+  "engine.home.drafting": "Gör den laddade modellen snabbare",
   "engine.home.cloudSays": "Bara när du väljer det, aldrig för din dagbok",
   "engine.home.cloudMain": "Dina inloggningar",
   "engine.home.card": "Grafikkort {n}",
