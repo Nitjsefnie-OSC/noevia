@@ -719,18 +719,36 @@ impl Search {
             .collect();
         let labs: HashSet<String> = runtime.labs.iter().cloned().collect();
         let instant = py::instant_of_unix((self.clock)())?;
+        let keep_all_options = {
+            #[cfg(feature = "native-download-plan")]
+            {
+                host_budgets.is_some()
+            }
+            #[cfg(not(feature = "native-download-plan"))]
+            {
+                false
+            }
+        };
         let mut judged: Vec<Judged> = Vec::with_capacity(candidates.len());
         for candidate in &candidates {
-            judged.push(
-                discover::judge(candidate, budget_gb, &quantisers, &labs, instant).inspect_err(
-                    |_| {
-                        eprintln!(
-                            "search: refusing the answer, {:?} cannot be judged exactly",
-                            candidate.id
-                        );
-                    },
-                )?,
-            );
+            let entry = if keep_all_options {
+                discover::judge_with_option_limit(
+                    candidate,
+                    budget_gb,
+                    &quantisers,
+                    &labs,
+                    instant,
+                    None,
+                )
+            } else {
+                discover::judge(candidate, budget_gb, &quantisers, &labs, instant)
+            };
+            judged.push(entry.inspect_err(|_| {
+                eprintln!(
+                    "search: refusing the answer, {:?} cannot be judged exactly",
+                    candidate.id
+                );
+            })?);
         }
         let found_count = judged.len();
         let hidden_untrusted = judged.iter().filter(|r| !r.trusted).count();
@@ -2239,6 +2257,132 @@ mod host_fit_serialization_tests {
         let lv: serde_json::Value = serde_json::from_str(&legacy).unwrap();
         assert!(lv.get("smallestFitVerdict").is_none());
         assert!(lv["options"][0].get("fitVerdict").is_none());
+    }
+
+    #[test]
+    fn nineteen_version_repo_keeps_all_verdicts_and_true_smallest_verdict() {
+        use crate::search::discover::{Candidate, File};
+        // 15 oversized quants (35..63 GB) + 4 smaller quants (24, 18, 12, 0.4 GB) = 19 versions.
+        // Under budget_gb = 0.2 all 19 fail `fits`, so largest-first sort puts the 15 oversized
+        // quants first and legacy take(12) drops all 4 smaller fitting quants (#16..#19).
+        let mut files = Vec::new();
+        for i in 0..15_i128 {
+            let gb = 35 + i * 2;
+            files.push(File {
+                path: format!("model-Q8_K_{i:02}.gguf"),
+                size: gb * 1_000_000_000,
+            });
+        }
+        for (name, bytes) in [
+            ("model-Q4_K_M.gguf", 24_000_000_000_i128),
+            ("model-Q3_K_M.gguf", 18_000_000_000_i128),
+            ("model-Q2_K.gguf", 12_000_000_000_i128),
+            ("model-IQ1_S.gguf", 400_000_000_i128),
+        ] {
+            files.push(File {
+                path: name.to_owned(),
+                size: bytes,
+            });
+        }
+        let cand = Candidate {
+            id: "org/BigModel-70B-GGUF".into(),
+            owner: "org".into(),
+            downloads: 500,
+            likes: 10,
+            last_modified: "2026-12-27T00:00:00Z".into(),
+            license: Some("apache-2.0".into()),
+            tags: vec![],
+            files: std::sync::Arc::new(files),
+        };
+        let empty = std::collections::HashSet::new();
+        let now = crate::search::py::instant_of_unix(1_798_441_200.0).unwrap();
+
+        // Case A: budget_gb = 0.2 -> all 19 have fits=false so sort is strictly largest-first.
+        // Legacy judge() truncates to 12 largest (dropping all 4 fitting versions);
+        // judge_with_option_limit(..., None) keeps all 19 so smallestFitVerdict sees IQ1_S & Q2_K!
+        let legacy_j = discover::judge(&cand, 0.2, &empty, &empty, now).unwrap();
+        assert_eq!(legacy_j.options.len(), 12);
+
+        let full_j =
+            discover::judge_with_option_limit(&cand, 0.2, &empty, &empty, now, None).unwrap();
+        assert_eq!(full_j.options.len(), 19);
+
+        let fb = SearchFitBudgets {
+            beside_gb: Some(0.5),
+            instead_gb: 28.8,
+            total_vram_gb: 31.8,
+            used_vram_gb: Some(28.3),
+            free_vram_gb: Some(3.5),
+            card_floor_gb: 1.5,
+            read_at: Some("2026-12-28T07:50:00Z".into()),
+        };
+        let mut out = String::new();
+        write_judged(&mut out, &full_j, "", "[]", Some(&fb)).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+        let opts = v["options"].as_array().unwrap();
+        assert_eq!(opts.len(), 19);
+        for o in opts {
+            assert!(
+                o.get("fitVerdict").and_then(|x| x.as_str()).is_some(),
+                "every option must carry a server fitVerdict: {o}"
+            );
+        }
+        assert_eq!(v["smallestFitVerdict"], "beside");
+
+        // Case B: even when beside_gb is None (no live VRAM probe), smallestFitVerdict must be
+        // "instead" (from the 12 GB / 0.4 GB quants), NEVER "does_not_fit"!
+        let fb_no_live = SearchFitBudgets {
+            beside_gb: None,
+            instead_gb: 28.8,
+            total_vram_gb: 31.8,
+            used_vram_gb: None,
+            free_vram_gb: None,
+            card_floor_gb: 1.5,
+            read_at: None,
+        };
+        let mut out2 = String::new();
+        write_judged(&mut out2, &full_j, "", "[]", Some(&fb_no_live)).unwrap();
+        let v2: serde_json::Value = serde_json::from_str(&out2).unwrap();
+        assert_eq!(v2["smallestFitVerdict"], "instead");
+
+        // Case C: realistic budget_gb = fb.instead_decimal_gb() with 13 "instead" quants + 1 "beside" quant:
+        // legacy take(12) would drop the 14th ("beside") quant and misreport "instead"; full keeps all 14.
+        let mut files_c = Vec::new();
+        for i in 0..13_i128 {
+            files_c.push(File {
+                path: format!("model-Q5_K_{i:02}.gguf"),
+                size: (10 + i) * 1_000_000_000,
+            });
+        }
+        files_c.push(File {
+            path: "model-IQ1_S.gguf".to_owned(),
+            size: 400_000_000,
+        });
+        let cand_c = Candidate {
+            id: "org/MidModel-14B-GGUF".into(),
+            owner: "org".into(),
+            downloads: 500,
+            likes: 10,
+            last_modified: "2026-12-27T00:00:00Z".into(),
+            license: Some("apache-2.0".into()),
+            tags: vec![],
+            files: std::sync::Arc::new(files_c),
+        };
+        let full_c = discover::judge_with_option_limit(
+            &cand_c,
+            fb.instead_decimal_gb(),
+            &empty,
+            &empty,
+            now,
+            None,
+        )
+        .unwrap();
+        assert_eq!(full_c.options.len(), 14);
+        let mut out3 = String::new();
+        write_judged(&mut out3, &full_c, "", "[]", Some(&fb)).unwrap();
+        let v3: serde_json::Value = serde_json::from_str(&out3).unwrap();
+        assert_eq!(v3["options"].as_array().unwrap().len(), 14);
+        assert_eq!(v3["smallestFitVerdict"], "beside");
     }
 }
 
