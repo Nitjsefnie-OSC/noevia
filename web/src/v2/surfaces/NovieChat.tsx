@@ -129,26 +129,28 @@ function usePhoneKey(): boolean {
 function Locked({ state, tab }: { state: NovieState; tab: NovieTab }) {
   const t = useT();
   const [first] = useState(() => !tab.heard());
-  const phone = usePhoneKey(), adding = useKeys(tab.keys).mine, asks = adding?.how === 'making' || adding?.how === 'waiting', why = state.unlockWhy, stuck = !asks && !state.unlocking && (why === 'cancelled' || why === 'no_passkey' || why === 'touch_refused');
+  const phone = usePhoneKey(), { mine: adding, mineWhy } = useKeys(tab.keys), told = !!adding || !!mineWhy, asks = adding?.how === 'making' || adding?.how === 'waiting', why = state.unlockWhy, stuck = !asks && !state.unlocking && (why === 'cancelled' || why === 'no_passkey' || why === 'touch_refused');
   return (
     <div className="nt-scroll">
       <Middle>
         {/* While this device shows its number there is nothing to unlock with yet. */}
         {!asks && <p role="status" className="nt-one">{t(state.unlocking ? 'novie.lock.now' : 'novie.lock.body')}</p>}
-        {first && !asks && <p className="nt-heard" data-novie-first="">{t(tab.asks === 'opening' ? 'novie.lock.firstOpening' : 'novie.lock.first')}</p>}
+        {first && !told && <p className="nt-heard" data-novie-first="">{t(tab.asks === 'opening' ? 'novie.lock.firstOpening' : 'novie.lock.first')}</p>}
         {!asks && (
           <Button type="button" variant="brand" className="pointer-coarse:min-h-touch" data-novie-unlock="" disabled={state.unlocking} onClick={() => void tab.unlock()}>
             <KeyRound aria-hidden /> {t(state.unlocking ? 'novie.lock.waiting' : 'novie.lock.button')}
           </Button>
         )}
-        <p role="alert" className="nt-why">{why && !adding ? t(WHY[why]) : ''}</p>
+        <p role="alert" className="nt-why">{why && !told ? t(WHY[why]) : ''}</p>
+        {/* How adding this device went is the newest thing here: it comes before the older reason. */}
+        {told && <AddThisDevice keys={tab.keys} offered={stuck} />}
         {stuck && !adding && (
           <div className="nt-key" data-novie-key="">
             <p>{t(why === 'no_passkey' ? 'novie.key.cannot' : phone ? 'novie.key.phone' : 'novie.key.elsewhere')}</p>
             {phone && <Button type="button" variant="secondary" className="pointer-coarse:min-h-touch" data-novie-phone="" onClick={() => void tab.unlock(false, true)}><Smartphone aria-hidden /> {t('novie.key.button')}</Button>}
           </div>
         )}
-        <AddThisDevice keys={tab.keys} offered={stuck} />
+        {!told && <AddThisDevice keys={tab.keys} offered={stuck} />}
         {state.card && <Ask key={state.card.request} card={state.card} state={state} tab={tab} locked />}
         {state.live?.run && <Button type="button" variant="secondary" className="pointer-coarse:min-h-touch" disabled={state.live.stopping} onClick={() => void tab.stop()}><Square aria-hidden className="fill-current" /> {t(state.live.stopping ? 'novie.stopping' : 'novie.stop')}</Button>}
       </Middle>

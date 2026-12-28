@@ -19,7 +19,7 @@ async function waitUp(base) {
   for (let i = 0; i < 120; i += 1) { try { if ((await fetch(`${base}/api/ready`)).status < 500) return; } catch { /* not yet */ } await wait(100); }
   throw new Error('stub server did not start');
 }
-const LARGE = { w: 1280, h: 800, locale: 'en-GB' }, SMALL = { w: 320, h: 568, locale: 'de-DE', phone: true }, LIGHT = { w: 393, h: 852, locale: 'en-GB', phone: true, light: true };
+const LARGE = { w: 1280, h: 800, locale: 'en-GB' }, SMALL = { w: 320, h: 568, locale: 'de-DE', phone: true }, GERMAN = { ...LARGE, locale: 'de-DE' }, LIGHT = { w: 393, h: 852, locale: 'en-GB', phone: true, light: true };
 
 /** One browser of his: signed in, with a passkey device of its own. `key`: it opens her. */
 async function device(browser, base, { w, h, locale, phone = false, light = false }, key) {
@@ -67,6 +67,8 @@ async function withDoor(browser, name, run) {
     check(all.every((d) => !d.errors.length), `${name}: no page error`, all.flatMap((d) => d.errors).join(' | '));
   } catch (e) { check(false, `${name}: ${String(e.message).split('\n')[0]}`); for (const [i, d] of all.entries()) await d.page.screenshot({ path: path.join(OUT, `${name}-broken-${i}.png`) }).catch(() => {}); } finally { for (const d of all) await d.ctx.close().catch(() => {}); child.kill(); }
 }
+/** The whole card can be seen without scrolling, "No" too. */
+const cardFits = (page) => page.evaluate(() => { const c = document.querySelector('.nt-new-key'); return c.scrollHeight - c.clientHeight; });
 /** The new device up to its number. */
 async function ask(fresh, base) {
   await open(fresh.page, base);
@@ -96,8 +98,9 @@ const whole = (name, newHow, knownHow) => async (browser) => withDoor(browser, n
   const card = known.page.locator('[data-novie-new-device]'), box = known.page.locator('[data-novie-new-number]');
   await card.waitFor({ timeout: 10000 });
   check(await box.inputValue() === '' && !(await known.page.content()).includes(number) && !known.heard.join('').includes(number), `${name}: the other one never gets the number, and nothing is filled in`);
+  const cut = await cardFits(known.page); check(cut <= 1, `${name}: the whole card is in view, "No" too`, String(cut));
   await looks(known, `${name}-known-card`);
-  await box.fill(wrongOf(number)); await known.page.locator('[data-novie-new-yes]').click();
+  await known.page.waitForTimeout(600); await box.fill(wrongOf(number)); await known.page.locator('[data-novie-new-yes]').click(); // a press counts only once the button stood still for half a second
   await known.page.waitForFunction(() => /2/.test(document.querySelector('[data-novie-new-device] [role="alert"]')?.textContent ?? ''), null, { timeout: 8000 });
   check((await door()).touches === 1, `${name}: a wrong number gets no touch`);
   await looks(known, `${name}-known-wrong`);
@@ -130,7 +133,7 @@ const whole = (name, newHow, knownHow) => async (browser) => withDoor(browser, n
 });
 
 const CASES = [
-  whole('phone-de', SMALL, LARGE), whole('computer', LARGE, SMALL), whole('light', LIGHT, LIGHT),
+  whole('phone-de', SMALL, GERMAN), whole('computer', GERMAN, SMALL), whole('light', LIGHT, LIGHT),
   (browser) => withDoor(browser, 'no', async ({ base, make }) => {
     const known = await make(LARGE, true), fresh = await make(SMALL);
     await open(known.page, base); await unlock(known.page);
