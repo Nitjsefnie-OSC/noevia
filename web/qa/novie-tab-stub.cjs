@@ -12,7 +12,8 @@ const STATUS = { bad_request: 400, too_large: 413, locked: 423, touch_refused: 4
 /** Mirrors rs/bins/noevia-server/src/novie_tab/things.rs so QA planted-fault checks match the real front. */
 function validThingSnapshot(t) {
   const plain = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
-  const line = (v, most) => typeof v === 'string' && v.trim().length > 0 && [...v].length <= most && !/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/.test(v);
+  const disallowed = /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b\u200c\u200e\u200f\u2028-\u202e\u2060-\u206f\ufeff\ufff9-\ufffb\u{e0000}-\u{e007f}]/u;
+  const line = (v, most) => typeof v === 'string' && !/^[\s\u200d\ufe0f]*$/.test(v) && [...v].length <= most && !disallowed.test(v);
   const varName = (k) => /^[a-z][a-z0-9_]{0,31}$/.test(k);
   if (!plain(t) || !Number.isInteger(t.rev) || t.rev < 1 || !plain(t.look) || !plain(t.values)) return false;
   if (Buffer.byteLength(JSON.stringify(t.look)) + Buffer.byteLength(JSON.stringify(t.values)) > 65536) return false;

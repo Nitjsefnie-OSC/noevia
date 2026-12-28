@@ -210,4 +210,8 @@ export const NL_NL_NOVIE: Record<NovieKey, string> = {
   "novie.thing.railGroup": "Open lijsten",
   "novie.thing.uncertain": "De verbinding viel weg. Niet zeker of je wijziging is opgeslagen: {change}",
   "novie.thing.ambiguous": "Meerdere items hebben die tekst, dus dit is niet vanzelf herhaald. Pas het zelf aan op de lijst.",
+  "novie.thing.changedHim": "Dit is tegelijkertijd op een ander apparaat van jou gewijzigd. Je wijziging is niet opgeslagen: {change}",
+  "novie.thing.itemGone": "Staat niet meer op de lijst: {items}",
+  "novie.thing.badChars": "Verborgen tekens of regelafbrekingen zijn hier niet toegestaan.",
+  "novie.thing.tooLong": "Houd items op 200 tekens of minder.",
 };

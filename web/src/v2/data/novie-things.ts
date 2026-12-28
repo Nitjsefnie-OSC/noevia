@@ -1,8 +1,9 @@
 // Live things shared between him and Novie (server: rs/bins/noevia-server/src/novie_tab/things.rs, FORMAT.md section 15).
 //
+// Simple core per list: `server` (newest snapshot from the door, never a lower rev) and `mine` (an ordered list of his
+// changes not known to be saved). What he sees is always computed by `applyChanges(active, server)` with no stored draft.
+// One sender per list sends changes in order; `stepBack` is a change in the same line so nothing overtakes.
 // Everything lives in memory for the current account and browser tab and is wiped on lock, sign-out or account switch.
-// Every request carries a round number so answers from before a lock/clear are always dropped. Queued edits pin the
-// exact `base` rev they were built from so a newer version of hers can never be silently overwritten.
 import { useSyncExternalStore } from 'react';
 import { apiFetch } from '../../shared/api';
 
@@ -11,6 +12,12 @@ const DEBOUNCE_MS = 250;
 const POLL_MS = 2000;
 const MAX_LIST_ITEMS = 200;
 const MAX_ITEM_TEXT = 200;
+const MAX_KNOWN_REVS = 16;
+
+/** Exact same disallowed character set as rs/bins/noevia-server/src/novie_tab/things.rs (`PlainLine`).
+ *  Allows multi-sign emoji (U+200D ZWJ, U+FE0F VS-16, skin tones, flags); refuses controls, LS/PS, and other invisibles. */
+const DISALLOWED_TEXT_CHAR =
+  /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b\u200c\u200e\u200f\u2028-\u202e\u2060-\u206f\ufeff\ufff9-\ufffb\u{e0000}-\u{e007f}]/u;
 
 export interface ThingRef { thing: string; title: string }
 export interface ThingRev { thing: string; rev: number }
@@ -41,11 +48,18 @@ export interface PendingOp {
 
 export interface ThingConflict {
   kind: 'changed' | 'uncertain';
+  /** Who saved the newer version when kind === 'changed' ('her' or 'him' from another device). */
+  by?: 'him' | 'her';
   baseRev: number;
-  baseValues: Record<string, ListItem[]>;
   ops: PendingOp[];
+  /** True when at least one non-back, non-blocked unsaved change can be repeated with "Make it again". */
+  canRepeat: boolean;
   /** True when duplicate item texts made repeating automatically ambiguous. */
   ambiguous?: boolean;
+  /** Item texts that were removed before his tick/untick could be repeated. */
+  missing?: string[];
+  /** True when an add couldn't be repeated because the list already holds 200 items. */
+  full?: boolean;
 }
 
 export type ThingNotice = 'bad_thing' | 'load_failed' | 'lost';
@@ -56,9 +70,7 @@ export interface NovieThingsState {
   items: Record<string, ThingSnapshot>;
   loading: Record<string, boolean>;
   saving: Record<string, boolean>;
-  /** Optimistic values while edits are queued or in flight. */
-  draftValues: Record<string, Record<string, ListItem[]>>;
-  /** Input draft per thingId -> partName, preserved across background refreshes. */
+  /** Input draft per thingId -> partName, preserved across background refreshes and restored on bad_thing. */
   inputs: Record<string, Record<string, string>>;
   /** Set only when the latest rev of a thing was his own step-back in this browser window. */
   ownBackRev: Record<string, number>;
@@ -90,13 +102,61 @@ const EMPTY: NovieThingsState = {
   items: {},
   loading: {},
   saving: {},
-  draftValues: {},
   inputs: {},
   ownBackRev: {},
   conflicts: {},
   notices: {},
   closedNotice: null,
 };
+
+type ChangeStatus = 'queued' | 'sending' | 'unsaved';
+type BlockReason = 'ambiguous' | 'missing' | 'full';
+
+interface MyChange {
+  id: number;
+  kind: 'tick' | 'untick' | 'add' | 'back';
+  part: string;
+  text: string;
+  /** The rev this change will be sent against (pinned until confirmed or explicitly repeated). */
+  builtAtRev: number;
+  /** For tick/untick on a server item: the rev and list texts when he clicked it. */
+  origBaseRev?: number;
+  origIndex?: number;
+  origBaseTexts?: string[];
+  /** For tick/untick on an item added by an earlier unsaved `add` change in `mine`. */
+  addedChangeId?: number;
+  /** For `back`: values of `builtAtRev - 1` if seen in this session, for exact uncertain verification. */
+  expectedBackValues?: Record<string, ListItem[]>;
+  status: ChangeStatus;
+  reason?: 'changed' | 'uncertain';
+  conflictBy?: 'him' | 'her';
+  blocked?: BlockReason;
+  sentBaseRev?: number;
+}
+
+interface ListCore {
+  server: ThingSnapshot;
+  /** In-memory snapshots of recently seen revs for this list (wiped on clear). */
+  knownValues: Map<number, Record<string, ListItem[]>>;
+  /** Ordered list of his changes not yet known to be saved. */
+  mine: MyChange[];
+  debounceCancel: (() => void) | null;
+  senderPromise: Promise<void> | null;
+}
+
+interface AppliedItem {
+  text: string;
+  done: boolean;
+  serverIndex?: number;
+  fromChangeId?: number;
+}
+
+interface ApplyResult {
+  values: Record<string, ListItem[]>;
+  meta: Record<string, AppliedItem[]>;
+  addedAt: Map<number, { part: string; index: number }>;
+  blocked: Map<number, BlockReason>;
+}
 
 const cloneValues = (v: Record<string, ListItem[]>): Record<string, ListItem[]> => {
   const out: Record<string, ListItem[]> = {};
@@ -112,53 +172,176 @@ const listsEqual = (a: ListItem[] | undefined, b: ListItem[] | undefined): boole
   return true;
 };
 
+const valuesEqual = (a: Record<string, ListItem[]>, b: Record<string, ListItem[]>): boolean => {
+  const keysA = Object.keys(a), keysB = Object.keys(b);
+  if (keysA.length !== keysB.length) return false;
+  return keysA.every((k) => listsEqual(a[k], b[k]));
+};
+
 /** True when `actual` holds every changed part in `expected` item-for-item. */
 const partsMatch = (actual: Record<string, ListItem[]>, expected: Record<string, ListItem[]>): boolean =>
   Object.entries(expected).every(([k, list]) => listsEqual(actual[k], list));
 
-/** Safely resolves which item index a tick/untick op refers to in `curList` without guessing among shifted duplicates. */
-function resolveTickIndex(op: PendingOp, baseList: ListItem[], curList: ListItem[]): number | 'ambiguous' | 'missing' {
+/** Validates the shape of a ThingSnapshot returned by the server so malformed 200 bodies are caught as uncertain. */
+function isValidSnapshot(raw: unknown): raw is ThingSnapshot {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
+  const s = raw as Record<string, unknown>;
+  if (typeof s.thing !== 'string' || typeof s.rev !== 'number' || !Number.isInteger(s.rev) || s.rev < 1) return false;
+  if (!s.look || typeof s.look !== 'object' || !Array.isArray((s.look as ThingLook).parts)) return false;
+  if (!s.values || typeof s.values !== 'object' || Array.isArray(s.values)) return false;
+  if (s.by !== 'him' && s.by !== 'her') return false;
+  if (typeof s.at !== 'string' || typeof s.back !== 'boolean') return false;
+  if (!s.last || typeof s.last !== 'object') return false;
+  return true;
+}
+
+/** Resolves which item index a tick/untick refers to in `curServerTexts` without guessing among shifted duplicates. */
+function resolveTickIndex(
+  text: string,
+  origIndex: number | undefined,
+  origBaseTexts: string[],
+  curServerTexts: string[],
+): number | 'ambiguous' | 'missing' {
   const curMatches: number[] = [];
-  for (let i = 0; i < curList.length; i += 1) if (curList[i]!.text === op.text) curMatches.push(i);
+  for (let i = 0; i < curServerTexts.length; i += 1) if (curServerTexts[i] === text) curMatches.push(i);
   if (curMatches.length === 0) return 'missing';
-  const baseMatches = baseList.filter((it) => it.text === op.text).length;
+  const baseMatches = origBaseTexts.filter((t) => t === text).length;
   if (baseMatches === 1 && curMatches.length === 1) return curMatches[0]!;
-  // With duplicate texts, repeating is safe ONLY if the prefix through op.index kept identical texts in place.
-  if (op.index !== undefined && op.index < baseList.length && op.index < curList.length) {
+  // With duplicate texts, repeating is safe ONLY if the prefix through origIndex kept identical texts in place.
+  if (origIndex !== undefined && origIndex < origBaseTexts.length && origIndex < curServerTexts.length) {
     let prefixSame = true;
-    for (let i = 0; i <= op.index; i += 1) {
-      if (baseList[i]!.text !== curList[i]!.text) { prefixSame = false; break; }
+    for (let i = 0; i <= origIndex; i += 1) {
+      if (origBaseTexts[i] !== curServerTexts[i]) { prefixSame = false; break; }
     }
-    if (prefixSame) return op.index;
+    if (prefixSame) return origIndex;
   }
   return 'ambiguous';
 }
 
-/** True when every op in an uncertain conflict is already reflected in a newer server snapshot. */
-function opsAlreadyInSnapshot(conflict: ThingConflict, snap: ThingSnapshot): boolean {
-  if (snap.rev <= conflict.baseRev) return false;
-  if (conflict.ops.length === 1 && conflict.ops[0]?.kind === 'back') return snap.by === 'him';
-  const addedCounts = new Map<string, number>();
-  for (const op of conflict.ops) {
-    const baseList = conflict.baseValues[op.part] ?? [];
-    const curList = snap.values[op.part];
-    if (!curList) return false;
-    if (op.kind === 'add') {
-      const key = `${op.part}\0${op.text}`;
-      addedCounts.set(key, (addedCounts.get(key) ?? 0) + 1);
-    } else if (op.kind === 'tick' || op.kind === 'untick') {
-      const idx = resolveTickIndex(op, baseList, curList);
-      if (typeof idx !== 'number') return false;
-      if (curList[idx]!.done !== (op.kind === 'tick')) return false;
+/** Pure derivation: computes displayed or outgoing values by applying `changes` in order on top of `baseValues`. */
+function applyChanges(changes: MyChange[], baseValues: Record<string, ListItem[]>, baseRev: number): ApplyResult {
+  const meta: Record<string, AppliedItem[]> = {};
+  const serverTextsByPart: Record<string, string[]> = {};
+  for (const [k, list] of Object.entries(baseValues)) {
+    meta[k] = list.map((it, idx) => ({ text: it.text, done: it.done, serverIndex: idx }));
+    serverTextsByPart[k] = list.map((it) => it.text);
+  }
+  const addedAt = new Map<number, { part: string; index: number }>();
+  const blocked = new Map<number, BlockReason>();
+
+  for (const c of changes) {
+    if (c.kind === 'back') continue;
+    const list = meta[c.part];
+    if (!list) { blocked.set(c.id, 'missing'); continue; }
+    if (c.kind === 'add') {
+      if (list.length >= MAX_LIST_ITEMS) { blocked.set(c.id, 'full'); continue; }
+      const idx = list.length;
+      list.push({ text: c.text, done: false, fromChangeId: c.id });
+      addedAt.set(c.id, { part: c.part, index: idx });
+    } else {
+      const wantDone = c.kind === 'tick';
+      if (c.addedChangeId !== undefined) {
+        const idx = list.findIndex((it) => it.fromChangeId === c.addedChangeId);
+        if (idx >= 0) list[idx]!.done = wantDone;
+        else blocked.set(c.id, 'missing');
+      } else {
+        const curServerTexts = serverTextsByPart[c.part] ?? [];
+        if (
+          c.origBaseRev === baseRev
+          && c.origIndex !== undefined
+          && c.origIndex < curServerTexts.length
+          && curServerTexts[c.origIndex] === c.text
+        ) {
+          list[c.origIndex]!.done = wantDone;
+        } else {
+          const target = resolveTickIndex(c.text, c.origIndex, c.origBaseTexts ?? [], curServerTexts);
+          if (typeof target === 'number') list[target]!.done = wantDone;
+          else blocked.set(c.id, target);
+        }
+      }
     }
   }
-  for (const [key, needAdd] of addedCounts) {
+
+  const values: Record<string, ListItem[]> = {};
+  for (const [k, list] of Object.entries(meta)) values[k] = list.map((it) => ({ text: it.text, done: it.done }));
+  return { values, meta, addedAt, blocked };
+}
+
+/** True when every uncertain non-back change in `batch` is already confirmed in a newer snapshot `snap`. */
+function uncertainBatchConfirmed(
+  batch: MyChange[],
+  sentBaseRev: number,
+  baseValues: Record<string, ListItem[]> | undefined,
+  snap: ThingSnapshot,
+): boolean {
+  if (snap.rev <= sentBaseRev) return false;
+  // Fast exact path: single rev advance matches the exact values we sent for all touched parts.
+  if (baseValues && snap.rev === sentBaseRev + 1) {
+    const applied = applyChanges(batch, baseValues, sentBaseRev);
+    const touched: Record<string, ListItem[]> = {};
+    for (const c of batch) if (c.part && applied.values[c.part]) touched[c.part] = applied.values[c.part]!;
+    if (Object.keys(touched).length > 0 && partsMatch(snap.values, touched)) return true;
+  }
+  // General path (another change may have landed right after ours): check each added item and each base tick.
+  const addedDoneById = new Map<number, { part: string; text: string; done: boolean }>();
+  for (const c of batch) {
+    if (c.kind === 'add') addedDoneById.set(c.id, { part: c.part, text: c.text, done: false });
+    else if ((c.kind === 'tick' || c.kind === 'untick') && c.addedChangeId !== undefined) {
+      const entry = addedDoneById.get(c.addedChangeId);
+      if (entry) entry.done = c.kind === 'tick';
+    }
+  }
+  const needAdds = new Map<string, number>();
+  for (const entry of addedDoneById.values()) {
+    const key = `${entry.part}\0${entry.text}`;
+    needAdds.set(key, (needAdds.get(key) ?? 0) + 1);
+  }
+  for (const [key, need] of needAdds) {
     const [part, text] = key.split('\0') as [string, string];
-    const before = (conflict.baseValues[part] ?? []).filter((it) => it.text === text).length;
+    const before = (baseValues?.[part] ?? []).filter((it) => it.text === text).length;
     const now = (snap.values[part] ?? []).filter((it) => it.text === text).length;
-    if (now < before + needAdd) return false;
+    if (now < before + need) return false;
+  }
+  // Check last desired state for each base tick/untick.
+  for (const c of batch) {
+    if ((c.kind !== 'tick' && c.kind !== 'untick') || c.addedChangeId !== undefined) continue;
+    const curList = snap.values[c.part];
+    if (!curList) return false;
+    const idx = resolveTickIndex(c.text, c.origIndex, c.origBaseTexts ?? [], curList.map((it) => it.text));
+    if (typeof idx !== 'number') return false;
+    if (curList[idx]!.done !== (c.kind === 'tick')) return false;
   }
   return true;
+}
+
+/** Derives the UI conflict object purely from the `'unsaved'` changes still in `core.mine`. */
+function deriveConflict(core: ListCore): ThingConflict | undefined {
+  const unsaved = core.mine.filter((c) => c.status === 'unsaved');
+  if (unsaved.length === 0) return undefined;
+  const ops: PendingOp[] = unsaved.map((c) => ({
+    part: c.part,
+    kind: c.kind,
+    text: c.text,
+    ...(c.origIndex !== undefined ? { index: c.origIndex } : {}),
+  }));
+  const missing = unsaved.filter((c) => c.blocked === 'missing').map((c) => c.text);
+  const ambiguous = unsaved.some((c) => c.blocked === 'ambiguous');
+  const full = unsaved.some((c) => c.blocked === 'full');
+  const canRepeat = unsaved.some((c) => c.kind !== 'back' && !c.blocked);
+  const lastWithReason = [...unsaved].reverse().find((c) => c.reason);
+  const kind: 'changed' | 'uncertain' = lastWithReason?.reason ?? 'changed';
+  const by = kind === 'changed' ? lastWithReason?.conflictBy : undefined;
+  const baseRev = unsaved[0]!.sentBaseRev ?? unsaved[0]!.builtAtRev;
+  return {
+    kind,
+    ...(by ? { by } : {}),
+    baseRev,
+    ops,
+    canRepeat,
+    ...(ambiguous ? { ambiguous: true } : {}),
+    ...(missing.length ? { missing } : {}),
+    ...(full ? { full: true } : {}),
+  };
 }
 
 /** Parses `things` attached under a message or reply (at most 4). Older doors omit it. */
@@ -175,7 +358,7 @@ export function thingsOf(raw: unknown): { things?: ThingRef[] } {
   return things.length ? { things } : {};
 }
 
-/** Parses `status.things` (`undefined` when the field is absent on older doors or before any thing). */
+/** Parses `status.things` (`undefined` when the field is absent on older doors or during a door/heartbeat restart). */
 export function thingRevsOf(raw: unknown): ThingRev[] | undefined {
   if (raw === undefined || !Array.isArray(raw)) return undefined;
   const out: ThingRev[] = [];
@@ -199,33 +382,33 @@ export function countListProgress(snapshot: ThingSnapshot, values = snapshot.val
   return { done, total };
 }
 
-/** Validates single-line plain text for adding a list item (matching Section 15). */
-export function cleanNewItemText(raw: string): string | null {
+export type TextValidation =
+  | { ok: true; text: string }
+  | { ok: false; reason: 'empty' | 'too_long' | 'bad_chars' };
+
+/** Validates single-line plain text for adding a list item (exact same rule as server `PlainLine`). */
+export function validateNewItemText(raw: string): TextValidation {
+  if (DISALLOWED_TEXT_CHAR.test(raw)) return { ok: false, reason: 'bad_chars' };
   const text = raw.trim();
-  if (!text || [...text].length > MAX_ITEM_TEXT) return null;
-  if (/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/.test(text)) return null;
-  return text;
+  if (!text || /^[\s\u200d\ufe0f]+$/.test(text)) return { ok: false, reason: 'empty' };
+  if ([...text].length > MAX_ITEM_TEXT) return { ok: false, reason: 'too_long' };
+  return { ok: true, text };
 }
 
-interface PendingQueue {
-  /** The exact rev from which `values` were derived (pinned on first edit; never bumped by a concurrent snapshot). */
-  base: number;
-  baseValues: Record<string, ListItem[]>;
-  ops: PendingOp[];
-  values: Record<string, ListItem[]>;
-  timer: (() => void) | null;
+/** Convenience wrapper returning cleaned text or null when invalid. */
+export function cleanNewItemText(raw: string): string | null {
+  const res = validateNewItemText(raw);
+  return res.ok ? res.text : null;
 }
-
-type FlushOutcome = 'saved' | 'noop' | 'conflict' | 'error' | 'closed' | 'locked';
 
 export class NovieThingsStore {
   private state: NovieThingsState = EMPTY;
   private readonly listeners = new Set<() => void>();
-  private readonly pending = new Map<string, PendingQueue>();
-  private readonly inFlight = new Set<string>();
+  private readonly cores = new Map<string, ListCore>();
   private readonly fetchingOne = new Set<string>();
   private fetchingAll: Promise<void> | null = null;
   private pollCancel: (() => void) | null = null;
+  private nextChangeId = 0;
   /** Incremented on every clear/lock/dispose so in-flight requests from an older round are dropped cleanly. */
   private round = 0;
   private disposed = false;
@@ -245,21 +428,47 @@ export class NovieThingsStore {
     for (const fn of [...this.listeners]) fn();
   }
 
+  /** Rebuilds the derived view fields (`items`, `conflicts`, `saving`) from `cores` and emits. */
+  private syncDerived(extra: Partial<NovieThingsState> = {}): void {
+    const items: Record<string, ThingSnapshot> = {};
+    const conflicts: Record<string, ThingConflict> = {};
+    const saving: Record<string, boolean> = {};
+    for (const [id, core] of this.cores) {
+      items[id] = core.server;
+      const c = deriveConflict(core);
+      if (c) conflicts[id] = c;
+      if (core.senderPromise !== null) saving[id] = true;
+    }
+    this.emit({ items, conflicts, saving, ...extra });
+  }
+
   private debounceMs(): number { return this.deps.debounceMs ?? DEBOUNCE_MS; }
   private pollMs(): number { return this.deps.pollMs ?? POLL_MS; }
 
-  /** Current effective values for rendering (optimistic draft if editing, else server truth). */
+  private activeChanges(core: ListCore): MyChange[] {
+    return core.mine.filter((c) => c.status === 'sending' || c.status === 'queued');
+  }
+
+  private hasActiveChanges(thingId: string): boolean {
+    const core = this.cores.get(thingId);
+    return !!core && (core.senderPromise !== null || core.mine.some((c) => c.status === 'sending' || c.status === 'queued'));
+  }
+
+  /** What he sees: ALWAYS computed from `server` + active changes in `mine`. No stored draft. */
   valuesFor(thingId: string): Record<string, ListItem[]> {
-    return this.state.draftValues[thingId] ?? this.state.items[thingId]?.values ?? {};
+    const core = this.cores.get(thingId);
+    if (!core) return {};
+    const active = this.activeChanges(core);
+    if (active.length === 0) return core.server.values;
+    return applyChanges(active, core.server.values, core.server.rev).values;
   }
 
   /** Clears all cached things, bumps the round, and cancels all timers (called on lock, sign-out, or account switch). */
   clear(): void {
     this.round += 1;
     this.stopPoll();
-    for (const q of this.pending.values()) q.timer?.();
-    this.pending.clear();
-    this.inFlight.clear();
+    for (const core of this.cores.values()) core.debounceCancel?.();
+    this.cores.clear();
     this.fetchingOne.clear();
     this.fetchingAll = null;
     this.state = EMPTY;
@@ -272,28 +481,22 @@ export class NovieThingsStore {
     this.disposed = true;
   }
 
-  /** Syncs open things against `status.things` from the normal status poll (no new timer when closed). */
+  /** Syncs open things against `status.things`. Missing (`undefined`) keeps everything as it is; an array omitting a list
+   *  closes it only when no change of his is under way. */
   syncStatus(revs: ThingRev[] | undefined): void {
-    if (this.disposed) return;
-    if (revs === undefined) {
-      // If lists were previously open and `status.things` disappeared, close them so stale rows never linger.
-      if (this.state.openIds.length > 0) {
-        for (const id of [...this.state.openIds]) this.markClosed(id);
-      }
-      return;
-    }
+    if (this.disposed || revs === undefined) return;
     const liveIds = new Set(revs.map((r) => r.thing));
-    const gone = this.state.openIds.filter((id) => !liveIds.has(id));
+    const gone = this.state.openIds.filter((id) => !liveIds.has(id) && !this.hasActiveChanges(id));
     for (const id of gone) this.markClosed(id);
     if (revs.length === 0) return;
-    const missing = revs.some((r) => !this.state.items[r.thing]);
+    const missing = revs.some((r) => !this.cores.has(r.thing));
     if (missing) {
       void this.fetchAll();
       return;
     }
     for (const r of revs) {
-      const cur = this.state.items[r.thing];
-      if (cur && r.rev > cur.rev && !this.inFlight.has(r.thing) && !this.pending.has(r.thing)) {
+      const core = this.cores.get(r.thing);
+      if (core && r.rev > core.server.rev && !this.hasActiveChanges(r.thing)) {
         void this.fetchOne(r.thing);
       }
     }
@@ -302,39 +505,41 @@ export class NovieThingsStore {
   /** Called when a reply or history carries thing refs so counts and rail populate promptly. */
   noteRefs(refs: ThingRef[] | undefined): void {
     if (this.disposed || !refs?.length) return;
-    if (refs.some((r) => !this.state.items[r.thing])) void this.fetchAll();
+    if (refs.some((r) => !this.cores.has(r.thing))) void this.fetchAll();
   }
 
   /** Opens a thing beside the chat (wide) or as a sheet (phone) and starts the 2 s refresh while visible. */
   openThing(thingId: string): void {
     if (this.disposed) return;
-    if (this.state.openId && this.state.openId !== thingId && this.pending.has(this.state.openId)) {
-      void this.flush(this.state.openId);
+    if (this.state.openId && this.state.openId !== thingId && this.hasQueued(this.state.openId)) {
+      void this.runSender(this.state.openId);
     }
     this.emit({ openId: thingId, closedNotice: null });
     void this.fetchOne(thingId);
     this.schedulePoll();
   }
 
-  /** Closes the currently open thing, flushing any pending debounced edit immediately and stopping the 2 s refresh. */
+  /** Closes the currently open thing, flushing any queued edit immediately and stopping the 2 s refresh. */
   closeThing(): void {
     const id = this.state.openId;
-    if (id && this.pending.has(id)) void this.flush(id);
+    if (id && this.hasQueued(id)) void this.runSender(id);
     this.stopPoll();
     if (id !== null) this.emit({ openId: null });
   }
 
-  /** Flushes all pending debounced edits immediately (called on hide, close, or pagehide). */
+  /** Flushes all queued edits immediately (called on hide, close, or pagehide). */
   flushAll(keepalive = false): void {
     if (this.disposed) return;
-    for (const id of [...this.pending.keys()]) void this.flush(id, keepalive);
+    for (const id of [...this.cores.keys()]) {
+      if (this.hasQueued(id)) void this.runSender(id, keepalive);
+    }
   }
 
   dismissClosedNotice(): void {
     if (this.state.closedNotice) this.emit({ closedNotice: null });
   }
 
-  /** Called on browser visibilitychange: flushes pending edits and stops polling on hide; resumes when visible. */
+  /** Called on browser visibilitychange: flushes queued edits and stops polling on hide; resumes when visible. */
   onVisibilityChange(): void {
     if (this.disposed) return;
     if (!this.deps.visible()) {
@@ -347,8 +552,13 @@ export class NovieThingsStore {
       return;
     }
     const id = this.state.openId;
-    if (!this.inFlight.has(id) && !this.pending.has(id)) void this.fetchOne(id);
+    if (!this.hasActiveChanges(id)) void this.fetchOne(id);
     this.schedulePoll();
+  }
+
+  private hasQueued(thingId: string): boolean {
+    const core = this.cores.get(thingId);
+    return !!core && core.mine.some((c) => c.status === 'queued');
   }
 
   private stopPoll(): void {
@@ -364,7 +574,7 @@ export class NovieThingsStore {
     this.pollCancel = this.deps.later(() => {
       this.pollCancel = null;
       if (this.disposed || this.round !== myRound || this.state.openId !== id || !this.deps.visible()) return;
-      if (!this.inFlight.has(id) && !this.pending.has(id)) {
+      if (!this.hasActiveChanges(id)) {
         void this.fetchOne(id).finally(() => {
           if (!this.disposed && this.round === myRound) this.schedulePoll();
         });
@@ -372,6 +582,74 @@ export class NovieThingsStore {
         this.schedulePoll();
       }
     }, this.pollMs());
+  }
+
+  private rememberValues(core: ListCore, snap: ThingSnapshot): void {
+    core.knownValues.set(snap.rev, cloneValues(snap.values));
+    if (core.knownValues.size > MAX_KNOWN_REVS) {
+      const oldest = Math.min(...core.knownValues.keys());
+      core.knownValues.delete(oldest);
+    }
+  }
+
+  private acceptServerSnapshot(snap: ThingSnapshot, clearNotice: boolean): void {
+    let core = this.cores.get(snap.thing);
+    const prevRev = core?.server.rev ?? 0;
+    if (!core) {
+      core = { server: snap, knownValues: new Map(), mine: [], debounceCancel: null, senderPromise: null };
+      this.cores.set(snap.thing, core);
+    } else if (snap.rev < core.server.rev) {
+      // Never go back to a lower rev than what the page already has.
+      return;
+    } else {
+      core.server = snap;
+    }
+    this.rememberValues(core, snap);
+    this.reconcileUncertain(core, snap);
+
+    const openIds = this.state.openIds.includes(snap.thing) ? this.state.openIds : [...this.state.openIds, snap.thing];
+    const ownBackRev = { ...this.state.ownBackRev };
+    if (prevRev > 0 && prevRev !== snap.rev && ownBackRev[snap.thing] !== snap.rev) {
+      delete ownBackRev[snap.thing];
+    }
+    const notices = { ...this.state.notices };
+    if (clearNotice || notices[snap.thing] === 'load_failed' || notices[snap.thing] === 'lost') {
+      delete notices[snap.thing];
+    }
+    this.syncDerived({ openIds, ownBackRev, notices });
+  }
+
+  /** Resolves uncertain changes in `core.mine` once a newer snapshot proves they really landed on the door. */
+  private reconcileUncertain(core: ListCore, snap: ThingSnapshot): void {
+    const uncertain = core.mine.filter((c) => c.status === 'unsaved' && c.reason === 'uncertain');
+    if (uncertain.length === 0) return;
+
+    const confirmedIds = new Set<number>();
+    // Check uncertain step-backs strictly: ONLY confirmed if rev === baseRev + 1, by === 'him', and values match rev - 1!
+    for (const c of uncertain) {
+      if (c.kind !== 'back') continue;
+      const baseRev = c.sentBaseRev ?? c.builtAtRev;
+      if (snap.rev === baseRev + 1 && snap.by === 'him' && c.expectedBackValues && valuesEqual(snap.values, c.expectedBackValues)) {
+        confirmedIds.add(c.id);
+      }
+    }
+    // Check uncertain non-back edits grouped by their sentBaseRev.
+    const groups = new Map<number, MyChange[]>();
+    for (const c of uncertain) {
+      if (c.kind === 'back') continue;
+      const base = c.sentBaseRev ?? c.builtAtRev;
+      const arr = groups.get(base) ?? [];
+      arr.push(c);
+      groups.set(base, arr);
+    }
+    for (const [baseRev, batch] of groups) {
+      if (uncertainBatchConfirmed(batch, baseRev, core.knownValues.get(baseRev), snap)) {
+        for (const c of batch) confirmedIds.add(c.id);
+      }
+    }
+    if (confirmedIds.size > 0) {
+      core.mine = core.mine.filter((c) => !confirmedIds.has(c.id));
+    }
   }
 
   /** Fetches all open things (`GET /api/novie-tab/things`). */
@@ -389,28 +667,15 @@ export class NovieThingsStore {
           if (res.status === 423 || body?.code === 'locked') this.deps.onLocked?.();
           return;
         }
-        const list = Array.isArray(body?.things) ? body.things : [];
-        const items: Record<string, ThingSnapshot> = {};
-        const openIds: string[] = [];
-        const conflicts = { ...this.state.conflicts };
-        for (const t of list) {
-          openIds.push(t.thing);
-          const prev = this.state.items[t.thing];
-          // Never go back to a lower rev than what the page already has.
-          const kept = prev && t.rev < prev.rev ? prev : t;
-          items[t.thing] = kept;
-          const c = conflicts[t.thing];
-          if (c?.kind === 'uncertain' && opsAlreadyInSnapshot(c, kept)) delete conflicts[t.thing];
-        }
-        const openId = this.state.openId;
-        const closed = openId && !items[openId] ? this.state.items[openId]?.look.title ?? null : null;
-        this.emit({
-          openIds,
-          items,
-          conflicts,
-          ...(closed ? { openId: null, closedNotice: { title: closed } } : {}),
-        });
-        if (closed) this.stopPoll();
+        const list = Array.isArray(body?.things) ? body.things.filter(isValidSnapshot) : [];
+        const liveIds = new Set(list.map((t) => t.thing));
+        for (const t of list) this.acceptServerSnapshot(t, false);
+        // Close any previously open list missing from `things` UNLESS a change of his is currently under way.
+        const gone = this.state.openIds.filter((id) => !liveIds.has(id) && !this.hasActiveChanges(id));
+        for (const id of gone) this.markClosed(id);
+        // Keep the server's order for live IDs, plus any active-change IDs waiting to finish.
+        const openIds = [...list.map((t) => t.thing), ...this.state.openIds.filter((id) => !liveIds.has(id) && this.cores.has(id))];
+        this.syncDerived({ openIds });
       } catch { /* transient network error; next status poll retries */ }
     })().finally(() => {
       if (!stale()) this.fetchingAll = null;
@@ -425,7 +690,7 @@ export class NovieThingsStore {
     const myRound = this.round;
     const stale = () => this.disposed || this.round !== myRound;
     this.fetchingOne.add(thingId);
-    const had = !!this.state.items[thingId];
+    const had = this.cores.has(thingId);
     if (!had) this.emit({ loading: { ...this.state.loading, [thingId]: true } });
     try {
       const res = await this.deps.fetch(`${BASE}/thing?thing=${encodeURIComponent(thingId)}`, { cache: 'no-store' });
@@ -439,11 +704,11 @@ export class NovieThingsStore {
         if (!had) this.setNotice(thingId, 'load_failed');
         return;
       }
-      if (!body || typeof body.thing !== 'string') {
+      if (!isValidSnapshot(body)) {
         if (!had) this.setNotice(thingId, 'load_failed');
         return;
       }
-      this.applyServerSnapshot(body, false);
+      this.acceptServerSnapshot(body, false);
     } catch {
       if (!stale() && !had) this.setNotice(thingId, 'lost');
     } finally {
@@ -458,54 +723,21 @@ export class NovieThingsStore {
     }
   }
 
-  private applyServerSnapshot(snap: ThingSnapshot, clearNotice: boolean): void {
-    const prev = this.state.items[snap.thing];
-    // Never overwrite a newer rev with an older answer.
-    if (prev && snap.rev < prev.rev) return;
-    const openIds = this.state.openIds.includes(snap.thing) ? this.state.openIds : [...this.state.openIds, snap.thing];
-    const ownBackRev = { ...this.state.ownBackRev };
-    if (prev && prev.rev !== snap.rev && ownBackRev[snap.thing] !== snap.rev) {
-      delete ownBackRev[snap.thing];
-    }
-    const notices = { ...this.state.notices };
-    if (clearNotice || notices[snap.thing] === 'load_failed' || notices[snap.thing] === 'lost') {
-      delete notices[snap.thing];
-    }
-    const conflicts = { ...this.state.conflicts };
-    const existingConflict = conflicts[snap.thing];
-    if (existingConflict?.kind === 'uncertain' && opsAlreadyInSnapshot(existingConflict, snap)) {
-      delete conflicts[snap.thing];
-      delete notices[snap.thing];
-    }
-    this.emit({
-      openIds,
-      items: { ...this.state.items, [snap.thing]: snap },
-      ownBackRev,
-      notices,
-      conflicts,
-    });
-  }
-
   private markClosed(thingId: string): void {
-    const prev = this.state.items[thingId];
+    const core = this.cores.get(thingId);
+    const title = core?.server.look.title ?? null;
     const wasOpen = this.state.openId === thingId;
-    const q = this.pending.get(thingId);
-    if (q) { q.timer?.(); this.pending.delete(thingId); }
-    const items = { ...this.state.items }; delete items[thingId];
-    const draftValues = { ...this.state.draftValues }; delete draftValues[thingId];
-    const conflicts = { ...this.state.conflicts }; delete conflicts[thingId];
+    core?.debounceCancel?.();
+    this.cores.delete(thingId);
     const notices = { ...this.state.notices }; delete notices[thingId];
     const ownBackRev = { ...this.state.ownBackRev }; delete ownBackRev[thingId];
     const openIds = this.state.openIds.filter((id) => id !== thingId);
     if (wasOpen) this.stopPoll();
-    this.emit({
+    this.syncDerived({
       openIds,
-      items,
-      draftValues,
-      conflicts,
       notices,
       ownBackRev,
-      ...(wasOpen ? { openId: null, closedNotice: prev ? { title: prev.look.title } : null } : {}),
+      ...(wasOpen ? { openId: null, closedNotice: title ? { title } : null } : {}),
     });
   }
 
@@ -518,345 +750,419 @@ export class NovieThingsStore {
     this.emit({ inputs: { ...this.state.inputs, [thingId]: { ...forThing, [partName]: value } } });
   }
 
+  /** Restores rejected `add` text back into the input box so his typed words are never lost. */
+  private restoreInputs(thingId: string, added: MyChange[]): void {
+    if (added.length === 0) return;
+    const forThing = { ...(this.state.inputs[thingId] ?? {}) };
+    for (const c of added) {
+      const cur = (forThing[c.part] ?? '').trim();
+      forThing[c.part] = cur ? `${c.text} ${cur}` : c.text;
+    }
+    this.emit({ inputs: { ...this.state.inputs, [thingId]: forThing } });
+  }
+
+  /** Dismisses all unsaved conflict changes for `thingId` (never touches active queued/sending changes). */
   dismissConflict(thingId: string): void {
-    if (!this.state.conflicts[thingId]) return;
-    const conflicts = { ...this.state.conflicts };
-    delete conflicts[thingId];
-    this.emit({ conflicts });
+    const core = this.cores.get(thingId);
+    if (!core) return;
+    const next = core.mine.filter((c) => c.status !== 'unsaved');
+    if (next.length === core.mine.length) return;
+    core.mine = next;
+    this.syncDerived();
   }
 
-  /** Ticks or unticks one item at `index`, queuing `thing-set` after a short pause. */
+  /** Ticks or unticks one item at `index`, queuing a change after a short debounce pause. Never erases existing conflicts. */
   toggle(thingId: string, partName: string, index: number): void {
-    const snap = this.state.items[thingId];
-    if (!snap) return;
-    const currentValues = this.valuesFor(thingId);
-    const list = currentValues[partName];
+    const core = this.cores.get(thingId);
+    if (!core) return;
+    const active = this.activeChanges(core);
+    const applied = applyChanges(active, core.server.values, core.server.rev);
+    const list = applied.meta[partName];
     if (!list || index < 0 || index >= list.length) return;
-    const item = list[index]!;
-    const nextDone = !item.done;
-    const nextList = list.map((it, i) => (i === index ? { text: it.text, done: nextDone } : it));
-    const nextValues = { ...currentValues, [partName]: nextList };
-    this.queueEdit(thingId, snap, currentValues, nextValues, { part: partName, kind: nextDone ? 'tick' : 'untick', text: item.text, index }, false);
+    const target = list[index]!;
+    const nextDone = !target.done;
+    const change: MyChange = {
+      id: ++this.nextChangeId,
+      kind: nextDone ? 'tick' : 'untick',
+      part: partName,
+      text: target.text,
+      builtAtRev: core.server.rev,
+      ...(target.fromChangeId !== undefined
+        ? { addedChangeId: target.fromChangeId }
+        : {
+            origBaseRev: core.server.rev,
+            origIndex: target.serverIndex!,
+            origBaseTexts: (core.server.values[partName] ?? []).map((it) => it.text),
+          }),
+      status: 'queued',
+    };
+    core.mine.push(change);
+    const notices = { ...this.state.notices }; delete notices[thingId];
+    this.syncDerived({ notices });
+    this.scheduleSend(thingId, false);
   }
 
-  /** Adds a new item at the end of `partName` and flushes right away. */
+  /** Adds a new item at the end of `partName` and sends right away. Never erases existing conflicts. */
   addItem(thingId: string, partName: string, rawText: string): boolean {
-    const snap = this.state.items[thingId];
+    const core = this.cores.get(thingId);
     const text = cleanNewItemText(rawText);
-    if (!snap || !text) return false;
-    const currentValues = this.valuesFor(thingId);
-    const list = currentValues[partName] ?? [];
-    if (list.length >= MAX_LIST_ITEMS) return false;
-    const nextList = [...list, { text, done: false }];
-    const nextValues = { ...currentValues, [partName]: nextList };
-    this.setInput(thingId, partName, '');
-    this.queueEdit(thingId, snap, currentValues, nextValues, { part: partName, kind: 'add', text }, true);
+    if (!core || !text) return false;
+    const currentList = this.valuesFor(thingId)[partName] ?? [];
+    if (currentList.length >= MAX_LIST_ITEMS) return false;
+    const change: MyChange = {
+      id: ++this.nextChangeId,
+      kind: 'add',
+      part: partName,
+      text,
+      builtAtRev: core.server.rev,
+      status: 'queued',
+    };
+    core.mine.push(change);
+    const forThing = { ...(this.state.inputs[thingId] ?? {}), [partName]: '' };
+    const notices = { ...this.state.notices }; delete notices[thingId];
+    this.syncDerived({
+      inputs: { ...this.state.inputs, [thingId]: forThing },
+      notices,
+    });
+    this.scheduleSend(thingId, true);
     return true;
   }
 
-  private queueEdit(
-    thingId: string,
-    snap: ThingSnapshot,
-    beforeValues: Record<string, ListItem[]>,
-    nextValues: Record<string, ListItem[]>,
-    op: PendingOp,
-    immediate: boolean,
-  ): void {
-    let q = this.pending.get(thingId);
-    if (!q) {
-      // Pin the base rev and starting values from the moment the first edit in this batch was made.
-      q = { base: snap.rev, baseValues: cloneValues(beforeValues), ops: [], values: nextValues, timer: null };
-      this.pending.set(thingId, q);
-    }
-    q.ops.push(op);
-    q.values = nextValues;
-    q.timer?.();
-    q.timer = null;
-
-    const conflicts = { ...this.state.conflicts }; delete conflicts[thingId];
-    const notices = { ...this.state.notices }; delete notices[thingId];
-    this.emit({
-      draftValues: { ...this.state.draftValues, [thingId]: nextValues },
-      conflicts,
-      notices,
-    });
-
-    if (immediate) {
-      if (!this.inFlight.has(thingId)) void this.flush(thingId);
-    } else {
-      const myRound = this.round;
-      q.timer = this.deps.later(() => {
-        if (this.disposed || this.round !== myRound) return;
-        if (q) q.timer = null;
-        if (!this.inFlight.has(thingId)) void this.flush(thingId);
-      }, this.debounceMs());
-    }
-  }
-
-  /** Consumes any waiting edits queued while a request was in flight, returning them in order. */
-  private takeWaiting(thingId: string): PendingQueue | null {
-    const waiting = this.pending.get(thingId) ?? null;
-    if (waiting) {
-      waiting.timer?.();
-      this.pending.delete(thingId);
-    }
-    return waiting;
-  }
-
-  /** Sends queued edits as `POST /api/novie-tab/thing` (`thing-set`). */
-  async flush(thingId: string, keepalive = false): Promise<FlushOutcome> {
-    if (this.disposed || this.inFlight.has(thingId)) return 'noop';
-    const q = this.pending.get(thingId);
-    if (!q) return 'noop';
-    q.timer?.();
-    this.pending.delete(thingId);
-    const myRound = this.round;
-    const stale = () => this.disposed || this.round !== myRound;
-
-    const sentOps = q.ops;
-    const sentValues = q.values;
-    const sentBase = q.base;
-    const sentBaseValues = q.baseValues;
-    const changedParts: Record<string, ListItem[]> = {};
-    for (const op of sentOps) if (op.part && sentValues[op.part]) changedParts[op.part] = sentValues[op.part]!;
-    if (!Object.keys(changedParts).length) return 'noop';
-
-    this.inFlight.add(thingId);
-    this.emit({ saving: { ...this.state.saving, [thingId]: true } });
-    let outcome: FlushOutcome = 'error';
-    let allowNextFlush = false;
-    try {
-      const res = await this.deps.fetch(`${BASE}/thing`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ thing: thingId, base: sentBase, set: changedParts }),
-        ...(keepalive ? { keepalive: true } : {}),
-      });
-      const body = await res.json().catch(() => null) as (ThingSnapshot & { changed?: boolean; code?: string }) | null;
-      if (stale()) return 'locked';
-      if (res.status === 409 && body?.changed === true) {
-        // Novie changed it concurrently: merge any edits queued during flight into one ordered conflict; do NOT flush them.
-        const waiting = this.takeWaiting(thingId);
-        const allOps = [...sentOps, ...(waiting?.ops ?? [])];
-        this.clearDraft(thingId);
-        this.applyServerSnapshot(body, true);
-        this.emit({
-          conflicts: {
-            ...this.state.conflicts,
-            [thingId]: { kind: 'changed', baseRev: sentBase, baseValues: sentBaseValues, ops: allOps },
-          },
-        });
-        outcome = 'conflict';
-        return outcome;
-      }
-      if (!res.ok) {
-        const code = body?.code;
-        if (res.status === 423 || code === 'locked') { this.deps.onLocked?.(); outcome = 'locked'; return outcome; }
-        if (code === 'not_found') { this.markClosed(thingId); outcome = 'closed'; return outcome; }
-        const waiting = this.takeWaiting(thingId);
-        const allOps = [...sentOps, ...(waiting?.ops ?? [])];
-        this.clearDraft(thingId);
-        if (code === 'bad_thing') {
-          this.setNotice(thingId, 'bad_thing');
-          void this.fetchOne(thingId);
-        } else {
-          // Unknown fault: keep his words as uncertain and refetch to verify whether the door saved them.
-          this.emit({
-            conflicts: {
-              ...this.state.conflicts,
-              [thingId]: { kind: 'uncertain', baseRev: sentBase, baseValues: sentBaseValues, ops: allOps },
-            },
-          });
-          void this.fetchOne(thingId);
-        }
-        outcome = 'error';
-        return outcome;
-      }
-      if (body && typeof body.thing === 'string') {
-        const waiting = this.pending.get(thingId);
-        if (waiting) {
-          // Only proceed with queued edits on the new rev if the saved snapshot matches exactly what was sent.
-          if (partsMatch(body.values, changedParts)) {
-            waiting.base = body.rev;
-            waiting.baseValues = cloneValues(body.values);
-            allowNextFlush = true;
-          } else {
-            this.takeWaiting(thingId);
-            this.clearDraft(thingId);
-            this.emit({
-              conflicts: {
-                ...this.state.conflicts,
-                [thingId]: { kind: 'changed', baseRev: sentBase, baseValues: cloneValues(sentValues), ops: waiting.ops },
-              },
-            });
-          }
-        } else {
-          this.clearDraft(thingId);
-        }
-        const ownBackRev = { ...this.state.ownBackRev };
-        delete ownBackRev[thingId];
-        this.emit({ ownBackRev });
-        this.applyServerSnapshot(body, true);
-        outcome = 'saved';
-        return outcome;
-      }
-      return outcome;
-    } catch {
-      if (stale()) return 'locked';
-      // Line broke: keep his words as uncertain with "Make it again" and ask `thing` again.
-      const waiting = this.takeWaiting(thingId);
-      const allOps = [...sentOps, ...(waiting?.ops ?? [])];
-      this.clearDraft(thingId);
-      this.emit({
-        conflicts: {
-          ...this.state.conflicts,
-          [thingId]: { kind: 'uncertain', baseRev: sentBase, baseValues: sentBaseValues, ops: allOps },
-        },
-      });
-      void this.fetchOne(thingId);
-      outcome = 'error';
-      return outcome;
-    } finally {
-      if (!stale()) {
-        this.inFlight.delete(thingId);
-        const saving = { ...this.state.saving };
-        delete saving[thingId];
-        this.emit({ saving });
-        if (allowNextFlush && this.pending.has(thingId)) void this.flush(thingId);
-      }
-    }
-  }
-
-  /** One step back (`POST /api/novie-tab/thing` with `back: true`). */
+  /** Queues one step back in the same ordered line as ticks/adds so nothing overtakes. */
   async stepBack(thingId: string): Promise<void> {
-    if (this.disposed || this.inFlight.has(thingId)) return;
-    const myRound = this.round;
-    const stale = () => this.disposed || this.round !== myRound;
-    if (this.pending.has(thingId)) {
-      const outcome = await this.flush(thingId);
-      // Only proceed to step back if the queued edit actually saved; never step back over hers or an error.
-      if (stale() || (outcome !== 'saved' && outcome !== 'noop')) return;
-    }
-    const snap = this.state.items[thingId];
-    if (!snap || !snap.back) return;
-    const wasOwnBack = this.state.ownBackRev[thingId] === snap.rev;
-    const baseRev = snap.rev;
-    const baseValues = cloneValues(snap.values);
-    const conflicts = { ...this.state.conflicts }; delete conflicts[thingId];
-    const notices = { ...this.state.notices }; delete notices[thingId];
-    this.inFlight.add(thingId);
-    this.emit({ saving: { ...this.state.saving, [thingId]: true }, conflicts, notices });
-    try {
-      const res = await this.deps.fetch(`${BASE}/thing`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ thing: thingId, base: baseRev, back: true }),
-      });
-      const body = await res.json().catch(() => null) as (ThingSnapshot & { changed?: boolean; code?: string }) | null;
-      if (stale()) return;
-      if (res.status === 409 && body?.changed === true) {
-        this.applyServerSnapshot(body, true);
-        this.emit({
-          conflicts: {
-            ...this.state.conflicts,
-            [thingId]: { kind: 'changed', baseRev, baseValues, ops: [{ part: '', kind: 'back', text: '' }] },
-          },
-        });
-        return;
-      }
-      if (!res.ok) {
-        const code = body?.code;
-        if (res.status === 423 || code === 'locked') { this.deps.onLocked?.(); return; }
-        if (code === 'not_found') { this.markClosed(thingId); return; }
-        if (code === 'bad_thing') {
-          this.setNotice(thingId, 'bad_thing');
-          void this.fetchOne(thingId);
-        } else {
-          this.emit({
-            conflicts: {
-              ...this.state.conflicts,
-              [thingId]: { kind: 'uncertain', baseRev, baseValues, ops: [{ part: '', kind: 'back', text: '' }] },
-            },
-          });
-          void this.fetchOne(thingId);
-        }
-        return;
-      }
-      if (body && typeof body.thing === 'string') {
-        const ownBackRev = { ...this.state.ownBackRev };
-        if (wasOwnBack) delete ownBackRev[thingId]; else ownBackRev[thingId] = body.rev;
-        this.emit({ ownBackRev });
-        this.applyServerSnapshot(body, true);
-      }
-    } catch {
-      if (stale()) return;
-      this.emit({
-        conflicts: {
-          ...this.state.conflicts,
-          [thingId]: { kind: 'uncertain', baseRev, baseValues, ops: [{ part: '', kind: 'back', text: '' }] },
-        },
-      });
-      void this.fetchOne(thingId);
-    } finally {
-      if (!stale()) {
-        this.inFlight.delete(thingId);
-        const saving = { ...this.state.saving };
-        delete saving[thingId];
-        this.emit({ saving });
-      }
-    }
-  }
-
-  /** Re-applies his unsaved conflict change on top of the newest version, refusing ambiguous duplicate targets. */
-  repeatConflict(thingId: string): void {
-    const conflict = this.state.conflicts[thingId];
-    const snap = this.state.items[thingId];
-    if (!conflict || !snap || conflict.ambiguous) return;
-    if (conflict.ops.length === 1 && conflict.ops[0]?.kind === 'back') {
-      this.dismissConflict(thingId);
-      void this.stepBack(thingId);
+    if (this.disposed) return;
+    const core = this.cores.get(thingId);
+    if (!core) return;
+    // Do not stack a duplicate stepBack while one is already queued or in flight.
+    if (core.mine.some((c) => c.kind === 'back' && (c.status === 'queued' || c.status === 'sending'))) {
+      await core.senderPromise;
       return;
     }
-    const nextValues = cloneValues(snap.values);
-    const reapplied: PendingOp[] = [];
-    for (const op of conflict.ops) {
-      const list = nextValues[op.part];
-      const baseList = conflict.baseValues[op.part] ?? [];
-      if (!list) continue;
-      if (op.kind === 'add') {
-        if (list.length < MAX_LIST_ITEMS) {
-          list.push({ text: op.text, done: false });
-          reapplied.push(op);
-        }
-      } else if (op.kind === 'tick' || op.kind === 'untick') {
-        const target = resolveTickIndex(op, baseList, list);
-        if (target === 'ambiguous') {
-          this.emit({ conflicts: { ...this.state.conflicts, [thingId]: { ...conflict, ambiguous: true } } });
-          return;
-        }
-        if (target === 'missing') continue;
-        list[target] = { text: list[target]!.text, done: op.kind === 'tick' };
-        reapplied.push({ ...op, index: target });
-      }
-    }
-    this.dismissConflict(thingId);
-    if (!reapplied.length) return;
-    let q = this.pending.get(thingId);
-    if (!q) {
-      q = { base: snap.rev, baseValues: cloneValues(snap.values), ops: [], values: nextValues, timer: null };
-      this.pending.set(thingId, q);
-    }
-    q.ops.push(...reapplied);
-    q.values = nextValues;
-    this.emit({ draftValues: { ...this.state.draftValues, [thingId]: nextValues } });
-    if (!this.inFlight.has(thingId)) void this.flush(thingId);
+    const hasEditsAhead = core.mine.some((c) => c.status === 'queued' || c.status === 'sending');
+    if (!core.server.back && !hasEditsAhead) return;
+    const change: MyChange = {
+      id: ++this.nextChangeId,
+      kind: 'back',
+      part: '',
+      text: '',
+      builtAtRev: core.server.rev,
+      expectedBackValues: core.knownValues.get(core.server.rev - 1),
+      status: 'queued',
+    };
+    core.mine.push(change);
+    const notices = { ...this.state.notices }; delete notices[thingId];
+    this.syncDerived({ notices });
+    await this.runSender(thingId);
   }
 
-  private clearDraft(thingId: string): void {
-    if (!this.state.draftValues[thingId]) return;
-    const draftValues = { ...this.state.draftValues };
-    delete draftValues[thingId];
-    this.emit({ draftValues });
+  /** Re-queues repeatable unsaved edits on top of the newest `server`. Never repeats a refused `stepBack`.
+   *  Blocked items (missing / ambiguous / full) stay in `mine` as unsaved with their reason until he presses Dismiss. */
+  repeatConflict(thingId: string): void {
+    const core = this.cores.get(thingId);
+    if (!core) return;
+    const candidates = core.mine.filter((c) => c.status === 'unsaved' && c.kind !== 'back' && !c.blocked);
+    if (candidates.length === 0) return;
+
+    const applied = applyChanges(candidates, core.server.values, core.server.rev);
+    const requeued: MyChange[] = [];
+    for (const c of candidates) {
+      const reason = applied.blocked.get(c.id);
+      if (reason) {
+        c.blocked = reason;
+      } else {
+        c.status = 'queued';
+        c.builtAtRev = core.server.rev;
+        c.reason = undefined;
+        c.conflictBy = undefined;
+        c.blocked = undefined;
+        c.sentBaseRev = undefined;
+        requeued.push(c);
+      }
+    }
+    if (requeued.length > 0) {
+      // Keep `mine` ordered: held unsaved first, then active sending/queued, then newly re-queued.
+      const requeuedIds = new Set(requeued.map((c) => c.id));
+      core.mine = [...core.mine.filter((c) => !requeuedIds.has(c.id)), ...requeued];
+    }
+    this.syncDerived();
+    if (requeued.length > 0) this.scheduleSend(thingId, true);
+  }
+
+  private scheduleSend(thingId: string, immediate: boolean): void {
+    const core = this.cores.get(thingId);
+    if (!core) return;
+    core.debounceCancel?.();
+    core.debounceCancel = null;
+    if (immediate) {
+      void this.runSender(thingId);
+      return;
+    }
+    const myRound = this.round;
+    core.debounceCancel = this.deps.later(() => {
+      if (this.disposed || this.round !== myRound) return;
+      core.debounceCancel = null;
+      void this.runSender(thingId);
+    }, this.debounceMs());
+  }
+
+  /** The ONE sender per list: drains `'queued'` changes in strict order, waiting for each response before the next. */
+  private runSender(thingId: string, keepalive = false): Promise<void> {
+    const core = this.cores.get(thingId);
+    if (!core) return Promise.resolve();
+    core.debounceCancel?.();
+    core.debounceCancel = null;
+    if (core.senderPromise) return core.senderPromise;
+
+    const myRound = this.round;
+    const stale = () => this.disposed || this.round !== myRound || this.cores.get(thingId) !== core;
+
+    const loop = (async () => {
+      while (!stale()) {
+        const firstIdx = core.mine.findIndex((c) => c.status === 'queued');
+        if (firstIdx < 0) break;
+        const first = core.mine[firstIdx]!;
+
+        if (first.kind === 'back') {
+          if (!core.server.back) {
+            core.mine = core.mine.filter((c) => c.id !== first.id);
+            this.syncDerived();
+            continue;
+          }
+          const wasOwnBack = this.state.ownBackRev[thingId] === core.server.rev;
+          const baseRev = first.builtAtRev;
+          first.status = 'sending';
+          first.sentBaseRev = baseRev;
+          this.syncDerived();
+
+          let stop = false;
+          try {
+            const res = await this.deps.fetch(`${BASE}/thing`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ thing: thingId, base: baseRev, back: true }),
+            });
+            const body = await res.json().catch(() => null) as (ThingSnapshot & { changed?: boolean; code?: string }) | null;
+            if (stale()) return;
+
+            if (res.status === 409 && body?.changed === true && isValidSnapshot(body)) {
+              this.markActiveUnsaved(core, 'changed', body.by, baseRev);
+              this.acceptServerSnapshot(body, true);
+              stop = true;
+            } else if (!res.ok) {
+              const code = body?.code;
+              if (res.status === 423 || code === 'locked') { this.deps.onLocked?.(); return; }
+              if (code === 'not_found') { this.markClosed(thingId); return; }
+              if (code === 'bad_thing' || code === 'bad_request') {
+                core.mine = core.mine.filter((c) => c.id !== first.id);
+                this.markWaitingUnsaved(core, 'uncertain', baseRev);
+                this.setNotice(thingId, 'bad_thing');
+                this.syncDerived();
+                void this.fetchOne(thingId);
+                stop = true;
+              } else {
+                this.markActiveUnsaved(core, 'uncertain', undefined, baseRev);
+                this.syncDerived();
+                void this.fetchOne(thingId);
+                stop = true;
+              }
+            } else if (isValidSnapshot(body)) {
+              core.mine = core.mine.filter((c) => c.id !== first.id);
+              const ownBackRev = { ...this.state.ownBackRev };
+              if (wasOwnBack) delete ownBackRev[thingId]; else ownBackRev[thingId] = body.rev;
+              this.emit({ ownBackRev });
+              this.acceptServerSnapshot(body, true);
+              // Advance builtAtRev of any changes queued while stepBack was in flight so they apply cleanly to the rewound rev.
+              for (const rem of core.mine) {
+                if (rem.status === 'queued') {
+                  rem.builtAtRev = body.rev;
+                  if (rem.kind === 'back') rem.expectedBackValues = core.knownValues.get(body.rev - 1);
+                }
+              }
+            } else {
+              // Malformed 200 body: treat as uncertain and ask `thing` again.
+              this.markActiveUnsaved(core, 'uncertain', undefined, baseRev);
+              this.syncDerived();
+              void this.fetchOne(thingId);
+              stop = true;
+            }
+          } catch {
+            if (stale()) return;
+            this.markActiveUnsaved(core, 'uncertain', undefined, baseRev);
+            this.syncDerived();
+            void this.fetchOne(thingId);
+            stop = true;
+          }
+          if (stop) break;
+          continue;
+        }
+
+        // Collect contiguous queued non-back changes (never overtake a queued stepBack).
+        const batch: MyChange[] = [];
+        for (let i = firstIdx; i < core.mine.length; i += 1) {
+          const c = core.mine[i]!;
+          if (c.status !== 'queued' || c.kind === 'back') break;
+          batch.push(c);
+        }
+        const baseRev = batch[0]!.builtAtRev;
+        const baseValues = core.knownValues.get(baseRev) ?? core.server.values;
+        const applied = applyChanges(batch, baseValues, baseRev);
+
+        // Move any blocked changes (e.g., tick on an item just removed by stepBack) to unsaved with their reason.
+        const sendable: MyChange[] = [];
+        for (const c of batch) {
+          const reason = applied.blocked.get(c.id);
+          if (reason) {
+            c.status = 'unsaved';
+            c.reason = 'changed';
+            c.conflictBy = core.server.by;
+            c.blocked = reason;
+            c.sentBaseRev = baseRev;
+          } else {
+            sendable.push(c);
+          }
+        }
+        if (sendable.length === 0) {
+          this.syncDerived();
+          continue;
+        }
+
+        const changedParts: Record<string, ListItem[]> = {};
+        for (const c of sendable) if (c.part && applied.values[c.part]) changedParts[c.part] = applied.values[c.part]!;
+        if (Object.keys(changedParts).length === 0) {
+          const ids = new Set(sendable.map((c) => c.id));
+          core.mine = core.mine.filter((c) => !ids.has(c.id));
+          this.syncDerived();
+          continue;
+        }
+
+        for (const c of sendable) {
+          c.status = 'sending';
+          c.sentBaseRev = baseRev;
+        }
+        this.syncDerived();
+
+        let stop = false;
+        try {
+          const res = await this.deps.fetch(`${BASE}/thing`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ thing: thingId, base: baseRev, set: changedParts }),
+            ...(keepalive ? { keepalive: true } : {}),
+          });
+          const body = await res.json().catch(() => null) as (ThingSnapshot & { changed?: boolean; code?: string }) | null;
+          if (stale()) return;
+
+          if (res.status === 409 && body?.changed === true && isValidSnapshot(body)) {
+            this.markActiveUnsaved(core, 'changed', body.by, baseRev);
+            this.acceptServerSnapshot(body, true);
+            stop = true;
+          } else if (!res.ok) {
+            const code = body?.code;
+            if (res.status === 423 || code === 'locked') { this.deps.onLocked?.(); return; }
+            if (code === 'not_found') { this.markClosed(thingId); return; }
+            if (code === 'bad_thing' || code === 'bad_request') {
+              const sentIds = new Set(sendable.map((c) => c.id));
+              this.restoreInputs(thingId, sendable.filter((c) => c.kind === 'add'));
+              core.mine = core.mine.filter((c) => !sentIds.has(c.id));
+              this.markWaitingUnsaved(core, 'uncertain', baseRev);
+              this.setNotice(thingId, 'bad_thing');
+              this.syncDerived();
+              void this.fetchOne(thingId);
+              stop = true;
+            } else {
+              this.markActiveUnsaved(core, 'uncertain', undefined, baseRev);
+              this.syncDerived();
+              void this.fetchOne(thingId);
+              stop = true;
+            }
+          } else if (isValidSnapshot(body)) {
+            const matched = partsMatch(body.values, changedParts);
+            const sentIds = new Set(sendable.map((c) => c.id));
+            // If an `add` just saved, promote any queued tick referencing its change id to its confirmed server index.
+            if (matched) {
+              for (const rem of core.mine) {
+                if (rem.status !== 'queued') continue;
+                if (rem.addedChangeId !== undefined && applied.addedAt.has(rem.addedChangeId)) {
+                  const placed = applied.addedAt.get(rem.addedChangeId)!;
+                  rem.addedChangeId = undefined;
+                  rem.origBaseRev = body.rev;
+                  rem.origIndex = placed.index;
+                  rem.origBaseTexts = (body.values[placed.part] ?? []).map((it) => it.text);
+                } else if ((rem.kind === 'tick' || rem.kind === 'untick') && rem.addedChangeId === undefined && rem.origBaseRev === baseRev) {
+                  rem.origBaseRev = body.rev;
+                  rem.origBaseTexts = (body.values[rem.part] ?? []).map((it) => it.text);
+                }
+              }
+            }
+            core.mine = core.mine.filter((c) => !sentIds.has(c.id));
+            const ownBackRev = { ...this.state.ownBackRev };
+            delete ownBackRev[thingId];
+            this.emit({ ownBackRev });
+            this.acceptServerSnapshot(body, true);
+
+            if (matched) {
+              for (const rem of core.mine) {
+                if (rem.status === 'queued') {
+                  rem.builtAtRev = body.rev;
+                  if (rem.kind === 'back') rem.expectedBackValues = core.knownValues.get(body.rev - 1);
+                }
+              }
+            } else {
+              // 200 OK diverged from what was sent: do NOT blindly flush queued edits onto it.
+              this.markWaitingUnsaved(core, 'changed', baseRev, body.by);
+              this.syncDerived();
+              stop = true;
+            }
+          } else {
+            // Malformed 200 body: treat identically to broken line.
+            this.markActiveUnsaved(core, 'uncertain', undefined, baseRev);
+            this.syncDerived();
+            void this.fetchOne(thingId);
+            stop = true;
+          }
+        } catch {
+          if (stale()) return;
+          this.markActiveUnsaved(core, 'uncertain', undefined, baseRev);
+          this.syncDerived();
+          void this.fetchOne(thingId);
+          stop = true;
+        }
+        if (stop) break;
+      }
+    })().finally(() => {
+      if (!stale()) {
+        core.senderPromise = null;
+        this.syncDerived();
+      }
+    });
+
+    core.senderPromise = loop;
+    this.syncDerived();
+    return loop;
+  }
+
+  /** Marks all `'sending'` and `'queued'` changes in `core.mine` as `'unsaved'` (preserving their exact order). */
+  private markActiveUnsaved(core: ListCore, reason: 'changed' | 'uncertain', conflictBy: 'him' | 'her' | undefined, baseRev: number): void {
+    for (const c of core.mine) {
+      if (c.status === 'sending' || c.status === 'queued') {
+        c.status = 'unsaved';
+        c.reason = reason;
+        c.conflictBy = conflictBy;
+        c.sentBaseRev = baseRev;
+      }
+    }
+  }
+
+  /** Marks only `'queued'` changes waiting behind a finished batch as `'unsaved'`. */
+  private markWaitingUnsaved(core: ListCore, reason: 'changed' | 'uncertain', baseRev: number, conflictBy?: 'him' | 'her'): void {
+    for (const c of core.mine) {
+      if (c.status === 'queued') {
+        c.status = 'unsaved';
+        c.reason = reason;
+        c.conflictBy = conflictBy;
+        c.sentBaseRev = baseRev;
+      }
+    }
   }
 }
 

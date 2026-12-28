@@ -86,7 +86,8 @@ const LONG = `echo "tidy up"${'\n'.repeat(160)}rm -rf /tmp/made-up-folder/photos
 const FOREIGN = '<img src=x onerror="window.__bad=1"><script>window.__bad=1</script>\n\n![away](https://elsewhere.invalid/p.png?q=secret) and [a link](javascript:window.__bad=1)\n\n**Bold** and `code`.';
 const HOSTILE_THING_LINE = '<script>window.__bad=1</script> https://elsewhere.invalid [x](https://elsewhere.invalid) <img src=x onerror="window.__bad=1">';
 const thingId = () => `h_${crypto.randomBytes(8).toString('base64url').slice(0, 10)}`;
-const oneLine = (v, most) => typeof v === 'string' && v.trim().length > 0 && [...v].length <= most && !/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/.test(v);
+const DISALLOWED_THING_CHAR = /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b\u200c\u200e\u200f\u2028-\u202e\u2060-\u206f\ufeff\ufff9-\ufffb\u{e0000}-\u{e007f}]/u;
+const oneLine = (v, most) => typeof v === 'string' && !/^[\s\u200d\ufe0f]*$/.test(v) && [...v].length <= most && !DISALLOWED_THING_CHAR.test(v);
 const diffLists = (prevValues, nextValues) => {
   const added = [], removed = [], ticked = [], unticked = [];
   for (const name of new Set([...Object.keys(prevValues || {}), ...Object.keys(nextValues || {})])) {

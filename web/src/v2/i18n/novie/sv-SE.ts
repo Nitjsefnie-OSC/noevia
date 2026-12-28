@@ -210,4 +210,8 @@ export const SV_SE_NOVIE: Record<NovieKey, string> = {
   "novie.thing.railGroup": "Öppna listor",
   "novie.thing.uncertain": "Anslutningen bröts. Det är oklart om din ändring sparades: {change}",
   "novie.thing.ambiguous": "Flera punkter har samma text, så det gjordes inte om automatiskt. Ändra direkt i listan.",
+  "novie.thing.changedHim": "Det här ändrades samtidigt på en annan av dina enheter. Din ändring sparades inte: {change}",
+  "novie.thing.itemGone": "Finns inte längre på listan: {items}",
+  "novie.thing.badChars": "Dolda tecken eller radbrytningar är inte tillåtna här.",
+  "novie.thing.tooLong": "Håll varje punkt till högst 200 tecken.",
 };

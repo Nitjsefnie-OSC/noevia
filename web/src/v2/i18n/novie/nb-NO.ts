@@ -210,4 +210,8 @@ export const NB_NO_NOVIE: Record<NovieKey, string> = {
   "novie.thing.railGroup": "Åpne lister",
   "novie.thing.uncertain": "Tilkoblingen ble brutt. Det er uklart om endringen ble lagret: {change}",
   "novie.thing.ambiguous": "Flere punkter har samme tekst, så det ble ikke gjentatt automatisk. Gjør det selv i listen.",
+  "novie.thing.changedHim": "Dette ble endret samtidig på en annen av enhetene dine. Endringen din ble ikke lagret: {change}",
+  "novie.thing.itemGone": "Ikke lenger på listen: {items}",
+  "novie.thing.badChars": "Skjulte tegn eller linjeskift er ikke tillatt her.",
+  "novie.thing.tooLong": "Hold punktene på 200 tegn eller færre.",
 };

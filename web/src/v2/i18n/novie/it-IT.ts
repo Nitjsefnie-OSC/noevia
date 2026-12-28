@@ -210,4 +210,8 @@ export const IT_IT_NOVIE: Record<NovieKey, string> = {
   "novie.thing.railGroup": "Liste aperte",
   "novie.thing.uncertain": "La connessione si è interrotta. Non è chiaro se la modifica sia stata salvata: {change}",
   "novie.thing.ambiguous": "Più voci hanno questo testo, quindi non è stato ripetuto da solo. Rifallo nella lista.",
+  "novie.thing.changedHim": "Questo è stato modificato nello stesso momento su un altro tuo dispositivo. La tua modifica non è stata salvata: {change}",
+  "novie.thing.itemGone": "Non è più nella lista: {items}",
+  "novie.thing.badChars": "Qui non sono ammessi caratteri nascosti o interruzioni di riga.",
+  "novie.thing.tooLong": "Ogni voce può avere al massimo 200 caratteri.",
 };

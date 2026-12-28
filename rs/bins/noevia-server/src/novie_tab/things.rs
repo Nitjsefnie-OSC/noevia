@@ -25,23 +25,29 @@ pub const MAX_TITLE: usize = 120;
 pub const MAX_LABEL: usize = 120;
 pub const MAX_ITEM_TEXT: usize = 200;
 
-/// Invisible or bidi-override characters that can disguise plain text.
-fn is_invisible(c: char) -> bool {
-    matches!(
-        c,
-        '\u{ad}'
-            | '\u{61c}'
-            | '\u{180e}'
-            | '\u{200b}'..='\u{200f}'
-            | '\u{202a}'..='\u{202e}'
-            | '\u{2060}'..='\u{206f}'
-            | '\u{feff}'
-            | '\u{fff9}'..='\u{fffb}'
-            | '\u{e0000}'..='\u{e007f}'
-    )
+/// Disallowed control, line-break, bidi-override, and invisible characters.
+/// Multi-sign emoji (U+200D ZWJ, U+FE0F VS-16, skin tones, regional indicators) are allowed so
+/// phone keyboards work identically on page and server; every other invisible sign is refused.
+fn is_disallowed_char(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{ad}'
+                | '\u{61c}'
+                | '\u{180e}'
+                | '\u{200b}'
+                | '\u{200c}'
+                | '\u{200e}'
+                | '\u{200f}'
+                | '\u{2028}'..='\u{202e}'
+                | '\u{2060}'..='\u{206f}'
+                | '\u{feff}'
+                | '\u{fff9}'..='\u{fffb}'
+                | '\u{e0000}'..='\u{e007f}'
+        )
 }
 
-/// A single-line plain string, non-empty, up to `MOST` characters, with no control or bidi characters.
+/// A single-line plain string, non-empty, up to `MOST` characters, with no control, line-break, or disallowed invisible signs.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct PlainLine<const MOST: usize>(String);
@@ -49,9 +55,12 @@ pub struct PlainLine<const MOST: usize>(String);
 impl<const MOST: usize> TryFrom<String> for PlainLine<MOST> {
     type Error = &'static str;
     fn try_from(v: String) -> Result<Self, Self::Error> {
-        let good = !v.trim().is_empty()
+        let has_visible = !v
+            .chars()
+            .all(|c| c.is_whitespace() || matches!(c, '\u{200d}' | '\u{fe0f}'));
+        let good = has_visible
             && v.chars().count() <= MOST
-            && !v.chars().any(|c| c.is_control() || is_invisible(c));
+            && !v.chars().any(is_disallowed_char);
         good.then_some(PlainLine(v)).ok_or("bad plain line")
     }
 }
@@ -509,7 +518,7 @@ pub async fn get(settings: &Settings, pass: Option<Pass>, query: &str) -> Reply 
 /// `POST /api/novie-tab/thing`: sends his edits (`set`) or one step back (`back: true`) to her door.
 pub async fn set(settings: &Settings, pass: Option<Pass>, body: Body) -> Reply {
     let pass = need(pass)?;
-    let read = crate::account_routes::read_body(body, MAX_BYTES)
+    let read = crate::account_routes::read_body(body, MAX_BYTES + 1024)
         .await
         .map_err(|()| bad_request())?;
     if read.over {
@@ -789,13 +798,45 @@ mod tests {
             );
         }
 
-        // Bidi override, newline, and NUL byte refused in single-line fields
-        for bad_title in ["Bad \u{202e}title", "Bad\0title", "Line1\nLine2", "   "] {
+        // Multi-sign emoji (ZWJ U+200D, VS-16 U+FE0F, skin tones, flags) must pass identically to the page.
+        for good_emoji in [
+            "Fix \u{1f34b}\u{200d}\u{1f7e9}",
+            "Family \u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}\u{200d}\u{1f466}",
+            "Heart \u{2764}\u{fe0f}\u{200d}\u{1f525}",
+            "Coder \u{1f469}\u{200d}\u{1f4bb}",
+            "Flag \u{1f3f3}\u{fe0f}\u{200d}\u{1f308}",
+            "Wave \u{1f44b}\u{1f3fd}",
+        ] {
+            assert!(
+                validate_values(json!({"items": [{"text": good_emoji, "done": false}]})).is_ok(),
+                "multi-sign emoji {good_emoji} must pass"
+            );
+        }
+
+        // Bidi override, newline, LS/PS, NUL, and non-ZWJ invisible chars refused in single-line fields.
+        for bad_title in [
+            "Bad \u{202e}title",
+            "Bad\0title",
+            "Line1\nLine2",
+            "Line1\u{2028}Line2",
+            "Line1\u{2029}Line2",
+            "Buy \u{200b}soil",
+            "Buy \u{200c}soil",
+            "Buy \u{200e}soil",
+            "Buy \u{200f}soil",
+            "Soft\u{ad}hyphen",
+            "Bom\u{feff}mark",
+            "C1\u{85}ctrl",
+            "\u{200d}",
+            "\u{fe0f}",
+            "   ",
+        ] {
             assert_eq!(
                 bad(validate_look(
                     json!({"title": bad_title, "parts": [{"kind": "list", "name": "a"}]})
                 )),
-                Some("bad_thing")
+                Some("bad_thing"),
+                "disallowed text {bad_title:?} must be refused"
             );
         }
 

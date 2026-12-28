@@ -210,4 +210,8 @@ export const PT_BR_NOVIE: Record<NovieKey, string> = {
   "novie.thing.railGroup": "Listas abertas",
   "novie.thing.uncertain": "A conexão caiu. Não se sabe se a alteração foi salva: {change}",
   "novie.thing.ambiguous": "Mais de um item tem esse texto, então não foi repetido sozinho. Faça novamente na lista.",
+  "novie.thing.changedHim": "Isso foi alterado ao mesmo tempo em outro dispositivo seu. Sua alteração não foi salva: {change}",
+  "novie.thing.itemGone": "Não está mais na lista: {items}",
+  "novie.thing.badChars": "Caracteres ocultos ou quebras de linha não são permitidos aqui.",
+  "novie.thing.tooLong": "Mantenha os itens com até 200 caracteres.",
 };

@@ -209,5 +209,9 @@ export const EN_GB_NOVIE = {
   "novie.thing.railGroup": "Open lists",
   "novie.thing.uncertain": "The connection broke. It’s not known whether your change was saved: {change}",
   "novie.thing.ambiguous": "More than one item has that text, so it wasn’t repeated automatically. Please make it again on the list.",
+  "novie.thing.changedHim": "This was changed on another device of yours at the same time. Your change wasn’t saved: {change}",
+  "novie.thing.itemGone": "No longer on the list: {items}",
+  "novie.thing.badChars": "Hidden characters or line breaks aren’t allowed here.",
+  "novie.thing.tooLong": "Keep items to 200 characters or fewer.",
 };
 export type NovieKey = keyof typeof EN_GB_NOVIE;

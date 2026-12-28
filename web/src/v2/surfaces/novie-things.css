@@ -69,6 +69,7 @@
   max-width: var(--prose-max); width: 100%; margin: 0 auto var(--sp-2); padding: var(--sp-2) var(--sp-3);
   border-radius: var(--radius-lg); background: var(--surface); color: var(--text-muted); font-size: 14px;
 }
+.nt-thing-closed-bar span { min-width: 0; overflow-wrap: anywhere }
 
 /* Checklist parts. */
 .nt-thing-part { display: flex; flex-direction: column; gap: var(--sp-2); min-width: 0 }
@@ -102,6 +103,7 @@
 .nt-thing-removed { margin: var(--sp-1) 0 0; color: var(--text-muted); font-size: 13px; line-height: 1.4; overflow-wrap: anywhere }
 
 /* Add-item row & footer. */
+.nt-thing-add-wrap { display: flex; flex-direction: column; gap: var(--sp-1); min-width: 0 }
 .nt-thing-add { display: flex; align-items: center; gap: var(--sp-2); min-width: 0 }
 .nt-thing-add input {
   flex: 1; min-width: 0; min-height: var(--tap); padding: 0 var(--sp-3);
@@ -110,6 +112,7 @@
 .nt-thing-add input::placeholder { color: var(--text-subtle) }
 .nt-thing-add input:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px }
 .nt-thing-add button { flex: none; min-height: var(--tap) }
+.nt-thing-input-err { margin: 0; color: var(--danger); font-size: 13px; line-height: 1.35; overflow-wrap: anywhere }
 
 .nt-thing-foot {
   display: flex; flex: none; flex-direction: column; gap: var(--sp-3);

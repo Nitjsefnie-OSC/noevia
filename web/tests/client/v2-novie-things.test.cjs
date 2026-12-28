@@ -54,6 +54,11 @@ function fakeClock() {
       timers.clear();
       for (const [, t] of list) t.fn();
     },
+    fireDebounce: () => {
+      const list = [...timers.entries()].filter(([, t]) => t.ms < 1000);
+      for (const [id] of list) timers.delete(id);
+      for (const [, t] of list) t.fn();
+    },
     now: () => Date.now(),
   };
 }
@@ -690,7 +695,7 @@ test('case 7: pending change within 250ms flushes immediately on visibility hidd
   });
 });
 
-test('case 8: last closed list disappears on the left when status.things becomes [] OR disappears (undefined)', async () => {
+test('case 8: last closed list disappears on the left when status.things becomes [] (but stays when status.things is undefined)', async () => {
   await withDom(server, { role: 'admin' }, async (d) => {
     const { NovieThingsStore } = await d.ssr('/src/v2/data/novie-things.ts');
     const clock = fakeClock();
@@ -705,12 +710,12 @@ test('case 8: last closed list disappears on the left when status.things becomes
     store.syncStatus([]);
     assert.deepEqual(store.snapshot().openIds, [], 'status.things=[] removes last closed list');
 
-    // Re-populate, then status omits `things` (undefined): must ALSO remove the last closed list.
+    // Re-populate, then status omits `things` (undefined, e.g. door restart): keep everything as it is!
     store.syncStatus([{ thing: 'h_q7m2x9k4ta', rev: 1 }]);
     await d.settle(20);
     assert.deepEqual(store.snapshot().openIds, ['h_q7m2x9k4ta']);
     store.syncStatus(undefined);
-    assert.deepEqual(store.snapshot().openIds, [], 'status.things omitted after being present removes last closed list');
+    assert.deepEqual(store.snapshot().openIds, ['h_q7m2x9k4ta'], 'status.things omitted keeps open lists untouched');
     store.dispose();
   });
 });
@@ -771,6 +776,729 @@ test('case 9: duplicate item texts shifted by Novie are NOT blindly repeated ont
     await d.settle(20);
     assert.equal(posts.length, 1, 'must NOT post a guess onto an ambiguous duplicate item');
     assert.equal(store.snapshot().conflicts.h_q7m2x9k4ta?.ambiguous, true, 'explains why it was not repeated');
+    store.dispose();
+  });
+});
+
+// ── REVIEW-2 tests (PROBE1–PROBE7 + signs/emoji parity + random-order fuzz) ────────────────
+
+test('REVIEW-2 #1 (PROBE1A, PROBE1B, PROBE7): edits during stepBack flush or join conflict, and malformed 200 becomes uncertain', async () => {
+  // PROBE1A: adding while stepBack is in flight -> stepBack succeeds -> queued add flushes right after on the new rev!
+  await withDom(server, { role: 'admin' }, async (d) => {
+    const { NovieThingsStore } = await d.ssr('/src/v2/data/novie-things.ts');
+    const clock = fakeClock();
+    const v2 = makeSnap({ rev: 2, back: true, values: { items: [{ text: 'Water', done: false }, { text: 'Soil', done: false }] } });
+    const v3Back = makeSnap({ rev: 3, back: true, by: 'him', values: { items: [{ text: 'Water', done: false }] } });
+    let resolveBack;
+    const posts = [];
+    const store = new NovieThingsStore({
+      ...clock,
+      debounceMs: 10,
+      pollMs: 60_000,
+      fetch: async (url, init) => {
+        if (url.startsWith('/api/novie-tab/thing?')) return jsonRes(v2);
+        if (url === '/api/novie-tab/thing' && init?.method === 'POST') {
+          const b = JSON.parse(init.body);
+          posts.push(b);
+          if (b.back) return new Promise((r) => { resolveBack = () => r(jsonRes(v3Back)); });
+          return jsonRes({ ...v3Back, rev: 4, values: b.set, by: 'him' });
+        }
+        return jsonRes({}, 404);
+      },
+    });
+    store.openThing('h_q7m2x9k4ta');
+    await d.settle(20);
+    const backP = store.stepBack('h_q7m2x9k4ta');
+    await d.settle(10);
+    assert.equal(posts.length, 1);
+    assert.equal(store.addItem('h_q7m2x9k4ta', 'items', 'Buy milk'), true);
+    resolveBack();
+    await backP;
+    await d.settle(30);
+    assert.equal(posts.length, 2, 'add queued during stepBack must flush after stepBack finishes');
+    assert.equal(posts[1].base, 3);
+    assert.deepEqual(posts[1].set.items.map((x) => x.text), ['Water', 'Buy milk']);
+    assert.deepEqual(store.valuesFor('h_q7m2x9k4ta').items.map((x) => x.text), ['Water', 'Buy milk']);
+    assert.equal(store.snapshot().items.h_q7m2x9k4ta.rev, 4);
+    store.dispose();
+  });
+
+  // PROBE1B: adding while stepBack is in flight -> stepBack gets 409 changed -> Novie's new snapshot is shown AND his add joins conflict!
+  await withDom(server, { role: 'admin' }, async (d) => {
+    const { NovieThingsStore } = await d.ssr('/src/v2/data/novie-things.ts');
+    const clock = fakeClock();
+    const v2 = makeSnap({ rev: 2, back: true, values: { items: [{ text: 'Water', done: false }] } });
+    const v3Her = makeSnap({ rev: 3, back: true, by: 'her', values: { items: [{ text: 'Water', done: false }, { text: 'Her item', done: false }] } });
+    let resolveBack;
+    const posts = [];
+    const store = new NovieThingsStore({
+      ...clock,
+      debounceMs: 10,
+      pollMs: 60_000,
+      fetch: async (url, init) => {
+        if (url.startsWith('/api/novie-tab/thing?')) return jsonRes(v2);
+        if (url === '/api/novie-tab/thing' && init?.method === 'POST') {
+          const b = JSON.parse(init.body);
+          posts.push(b);
+          if (b.back) return new Promise((r) => { resolveBack = () => r(jsonRes({ changed: true, ...v3Her }, 409)); });
+          return jsonRes({ ...v3Her, rev: 4, values: b.set, by: 'him' });
+        }
+        return jsonRes({}, 404);
+      },
+    });
+    store.openThing('h_q7m2x9k4ta');
+    await d.settle(20);
+    const backP = store.stepBack('h_q7m2x9k4ta');
+    await d.settle(10);
+    store.addItem('h_q7m2x9k4ta', 'items', 'Buy milk');
+    resolveBack();
+    await backP;
+    await d.settle(30);
+    // Novie's item MUST be visible on screen (never hidden behind stale draft) and Buy milk MUST be in conflict!
+    assert.deepEqual(store.valuesFor('h_q7m2x9k4ta').items.map((x) => x.text), ['Water', 'Her item']);
+    const c = store.snapshot().conflicts.h_q7m2x9k4ta;
+    assert.ok(c);
+    assert.ok(c.ops.some((o) => o.kind === 'add' && o.text === 'Buy milk'), 'Buy milk kept in conflict');
+    assert.ok(c.ops.some((o) => o.kind === 'back'), 'refused back kept in conflict');
+    // Repeating conflict must save Buy milk WITHOUT ever sending back:true!
+    store.repeatConflict('h_q7m2x9k4ta');
+    await d.settle(30);
+    assert.equal(posts.length, 2);
+    assert.equal(posts[1].back, undefined, 'repeatConflict must never replay back');
+    assert.deepEqual(posts[1].set.items.map((x) => x.text), ['Water', 'Her item', 'Buy milk']);
+    store.dispose();
+  });
+
+  // PROBE7: HTTP 200 with malformed/truncated JSON body on POST /thing -> treated as uncertain + refetches thing!
+  await withDom(server, { role: 'admin' }, async (d) => {
+    const { NovieThingsStore } = await d.ssr('/src/v2/data/novie-things.ts');
+    const clock = fakeClock();
+    const v1 = makeSnap({ rev: 1 });
+    let gets = 0;
+    const store = new NovieThingsStore({
+      ...clock,
+      debounceMs: 10,
+      pollMs: 60_000,
+      fetch: async (url, init) => {
+        if (url.startsWith('/api/novie-tab/thing?')) { gets += 1; return jsonRes(v1); }
+        if (url === '/api/novie-tab/thing' && init?.method === 'POST') {
+          return new Response('{truncated', { status: 200, headers: { 'content-type': 'application/json' } });
+        }
+        return jsonRes({}, 404);
+      },
+    });
+    store.openThing('h_q7m2x9k4ta');
+    await d.settle(20);
+    store.addItem('h_q7m2x9k4ta', 'items', 'Wood glue');
+    await d.settle(30);
+    assert.equal(gets, 2, 'malformed 200 triggers refetch of thing');
+    const c = store.snapshot().conflicts.h_q7m2x9k4ta;
+    assert.equal(c?.kind, 'uncertain', 'malformed 200 keeps his change as uncertain');
+    assert.equal(c?.ops[0]?.text, 'Wood glue');
+    assert.deepEqual(store.valuesFor('h_q7m2x9k4ta').items.map((x) => x.text), v1.values.items.map((x) => x.text), 'no stuck draft');
+    store.dispose();
+  });
+});
+
+test('REVIEW-2 #2 (PROBE2A, PROBE2B, PROBE2C): [add X, tick X] repeats cleanly, removed item says gone, new tick never erases old unsaved text', async () => {
+  // PROBE2A: [add "Buy soil", tick "Buy soil"] across an in-flight POST that hits 409 changed.
+  await withDom(server, { role: 'admin' }, async (d) => {
+    const { NovieThingsStore } = await d.ssr('/src/v2/data/novie-things.ts');
+    const clock = fakeClock();
+    const v1 = makeSnap({ rev: 1, values: { items: [{ text: 'Water', done: false }] } });
+    const v2Her = makeSnap({ rev: 2, by: 'her', values: { items: [{ text: 'Water', done: false }, { text: 'Her note', done: false }] } });
+    let resolvePost1;
+    const posts = [];
+    const store = new NovieThingsStore({
+      ...clock,
+      debounceMs: 10,
+      pollMs: 60_000,
+      fetch: async (url, init) => {
+        if (url.startsWith('/api/novie-tab/thing?')) return jsonRes(v1);
+        if (url === '/api/novie-tab/thing' && init?.method === 'POST') {
+          const b = JSON.parse(init.body);
+          posts.push(b);
+          if (posts.length === 1) return new Promise((r) => { resolvePost1 = () => r(jsonRes({ changed: true, ...v2Her }, 409)); });
+          return jsonRes({ ...v2Her, rev: 3, by: 'him', back: true, values: b.set });
+        }
+        return jsonRes({}, 404);
+      },
+    });
+    store.openThing('h_q7m2x9k4ta');
+    await d.settle(20);
+    store.addItem('h_q7m2x9k4ta', 'items', 'Buy soil');
+    await d.settle(10);
+    // Tick the newly added item at index 1 while POST #1 is in flight.
+    store.toggle('h_q7m2x9k4ta', 'items', 1);
+    resolvePost1();
+    await d.settle(30);
+    assert.ok(store.snapshot().conflicts.h_q7m2x9k4ta);
+    store.repeatConflict('h_q7m2x9k4ta');
+    await d.settle(30);
+    assert.equal(store.snapshot().conflicts.h_q7m2x9k4ta, undefined, 'no false ambiguous conflict');
+    assert.equal(posts.length, 2);
+    assert.deepEqual(posts[1].set.items, [
+      { text: 'Water', done: false },
+      { text: 'Her note', done: false },
+      { text: 'Buy soil', done: true },
+    ]);
+    store.dispose();
+  });
+
+  // PROBE2B: Ticking an item Novie removed -> Make it again says it is gone instead of silently vanishing!
+  await withDom(server, { role: 'admin' }, async (d) => {
+    const { NovieThingsStore } = await d.ssr('/src/v2/data/novie-things.ts');
+    const clock = fakeClock();
+    const v1 = makeSnap({ rev: 1, values: { items: [{ text: 'Water', done: false }, { text: 'Buy soil', done: false }] } });
+    const v2Her = makeSnap({ rev: 2, by: 'her', values: { items: [{ text: 'Water', done: false }] }, last: { added: [], removed: ['Buy soil'], ticked: [], unticked: [] } });
+    const store = new NovieThingsStore({
+      ...clock,
+      debounceMs: 10,
+      pollMs: 60_000,
+      fetch: async (url, init) => {
+        if (url.startsWith('/api/novie-tab/thing?')) return jsonRes(v1);
+        if (url === '/api/novie-tab/thing' && init?.method === 'POST') return jsonRes({ changed: true, ...v2Her }, 409);
+        return jsonRes({}, 404);
+      },
+    });
+    store.openThing('h_q7m2x9k4ta');
+    await d.settle(20);
+    store.toggle('h_q7m2x9k4ta', 'items', 1);
+    clock.fireAll();
+    await d.settle(20);
+    store.repeatConflict('h_q7m2x9k4ta');
+    await d.settle(20);
+    const c = store.snapshot().conflicts.h_q7m2x9k4ta;
+    assert.ok(c, 'removed item conflict stays visible instead of vanishing silently');
+    assert.deepEqual(c.missing, ['Buy soil'], 'names the item that is gone');
+    assert.equal(c.canRepeat, false, 'no Make it again for a gone item');
+    store.dispose();
+  });
+
+  // PROBE2C: Ticking another item while an unsaved conflict is open must NEVER erase the old unsaved text!
+  await withDom(server, { role: 'admin' }, async (d) => {
+    const { NovieThingsStore } = await d.ssr('/src/v2/data/novie-things.ts');
+    const clock = fakeClock();
+    const v1 = makeSnap({ rev: 1, values: { items: [{ text: 'Water', done: false }] } });
+    const v2Her = makeSnap({ rev: 2, by: 'her', values: { items: [{ text: 'Water', done: false }, { text: 'Her item', done: false }] } });
+    let posts = 0;
+    const store = new NovieThingsStore({
+      ...clock,
+      debounceMs: 10,
+      pollMs: 60_000,
+      fetch: async (url, init) => {
+        if (url.startsWith('/api/novie-tab/thing?')) return jsonRes(v1);
+        if (url === '/api/novie-tab/thing' && init?.method === 'POST') {
+          posts += 1;
+          const b = JSON.parse(init.body);
+          if (posts === 1) return jsonRes({ changed: true, ...v2Her }, 409);
+          return jsonRes({ ...v2Her, rev: 3, by: 'him', back: true, values: b.set });
+        }
+        return jsonRes({}, 404);
+      },
+    });
+    store.openThing('h_q7m2x9k4ta');
+    await d.settle(20);
+    store.addItem('h_q7m2x9k4ta', 'items', 'Lost item');
+    await d.settle(20);
+    assert.equal(store.snapshot().conflicts.h_q7m2x9k4ta?.ops[0]?.text, 'Lost item');
+    // Now he ticks Water while the conflict is showing.
+    store.toggle('h_q7m2x9k4ta', 'items', 0);
+    clock.fireAll();
+    await d.settle(20);
+    // Water is saved, AND Lost item is STILL in the conflict banner!
+    assert.equal(store.snapshot().items.h_q7m2x9k4ta.values.items[0].done, true);
+    const c = store.snapshot().conflicts.h_q7m2x9k4ta;
+    assert.ok(c, 'new tick must not erase existing unsaved conflict');
+    assert.equal(c.ops[0]?.text, 'Lost item');
+    store.dispose();
+  });
+});
+
+test('REVIEW-2 #3 (PROBE3A, PROBE3B): other device says another device (never Novie), and uncertain stepBack checks exact rev & values', async () => {
+  // PROBE3A: 409 changed with by === "him" shows "another device of yours", NOT "Novie"!
+  await withDom(server, { role: 'admin' }, async (d) => {
+    const { NovieThingsStore } = await d.ssr('/src/v2/data/novie-things.ts');
+    const { NovieThingHost } = await d.ssr('/src/v2/surfaces/NovieThings.tsx');
+    const clock = fakeClock();
+    const v3 = makeSnap({ rev: 3, by: 'him', back: true });
+    const v4Other = makeSnap({ rev: 4, by: 'him', back: true, values: { items: [...v3.values.items, { text: 'From phone', done: false }] } });
+    const store = new NovieThingsStore({
+      ...clock,
+      debounceMs: 10,
+      pollMs: 60_000,
+      fetch: async (url, init) => {
+        if (url.startsWith('/api/novie-tab/thing?')) return jsonRes(v3);
+        if (url === '/api/novie-tab/thing' && init?.method === 'POST') return jsonRes({ changed: true, ...v4Other }, 409);
+        return jsonRes({}, 404);
+      },
+    });
+    store.openThing('h_q7m2x9k4ta');
+    await d.settle(20);
+    const E = d.React.createElement;
+    await d.mount(E(NovieThingHost, { store, side: true }));
+    store.addItem('h_q7m2x9k4ta', 'items', 'From laptop');
+    await d.settle(30);
+    assert.equal(store.snapshot().conflicts.h_q7m2x9k4ta?.by, 'him');
+    const banner = d.q('[data-novie-thing-conflict]');
+    assert.ok(banner, 'conflict banner rendered');
+    assert.match(banner.textContent, /another device/i, 'mentions another device of yours');
+    assert.doesNotMatch(banner.textContent, /Novie changed/i, 'never blames Novie when by === him');
+    store.dispose();
+  });
+
+  // PROBE3B: uncertain stepBack is NOT cleared when Device B ticks an item (rev=4, by='him', wrong values)!
+  await withDom(server, { role: 'admin' }, async (d) => {
+    const { NovieThingsStore } = await d.ssr('/src/v2/data/novie-things.ts');
+    const clock = fakeClock();
+    const v3 = makeSnap({ rev: 3, by: 'him', back: true });
+    const v4DeviceBTick = makeSnap({
+      rev: 4,
+      by: 'him',
+      back: true,
+      values: { items: v3.values.items.map((it, i) => (i === 1 ? { ...it, done: true } : it)) },
+    });
+    let gets = 0;
+    const store = new NovieThingsStore({
+      ...clock,
+      debounceMs: 10,
+      pollMs: 60_000,
+      fetch: async (url, init) => {
+        if (url.startsWith('/api/novie-tab/thing?')) { gets += 1; return jsonRes(gets === 1 ? v3 : v4DeviceBTick); }
+        if (url === '/api/novie-tab/thing' && init?.method === 'POST') throw new Error('line broke');
+        return jsonRes({}, 404);
+      },
+    });
+    store.openThing('h_q7m2x9k4ta');
+    await d.settle(20);
+    await store.stepBack('h_q7m2x9k4ta');
+    await d.settle(30);
+    const c = store.snapshot().conflicts.h_q7m2x9k4ta;
+    assert.ok(c, 'uncertain stepBack must NOT be cleared just because rev=4 has by=him');
+    assert.equal(c.kind, 'uncertain');
+    assert.equal(c.canRepeat, false);
+    store.dispose();
+  });
+});
+
+test('REVIEW-2 #4 (PROBE4): refused stepBack shows plain note with Dismiss ONLY (no Make it again, repeatConflict is a no-op)', async () => {
+  await withDom(server, { role: 'admin' }, async (d) => {
+    const { NovieThingsStore } = await d.ssr('/src/v2/data/novie-things.ts');
+    const { NovieThingHost } = await d.ssr('/src/v2/surfaces/NovieThings.tsx');
+    const clock = fakeClock();
+    const v3 = makeSnap({ rev: 3, back: true });
+    const v4Her = makeSnap({ rev: 4, by: 'her', back: true, values: { items: [...v3.values.items, { text: 'Her new line', done: false }] } });
+    const posts = [];
+    const store = new NovieThingsStore({
+      ...clock,
+      debounceMs: 10,
+      pollMs: 60_000,
+      fetch: async (url, init) => {
+        if (url.startsWith('/api/novie-tab/thing?')) return jsonRes(v3);
+        if (url === '/api/novie-tab/thing' && init?.method === 'POST') {
+          posts.push(JSON.parse(init.body));
+          return jsonRes({ changed: true, ...v4Her }, 409);
+        }
+        return jsonRes({}, 404);
+      },
+    });
+    store.openThing('h_q7m2x9k4ta');
+    await d.settle(20);
+    const E = d.React.createElement;
+    await d.mount(E(NovieThingHost, { store, side: true }));
+    await store.stepBack('h_q7m2x9k4ta');
+    await d.settle(30);
+
+    assert.equal(store.snapshot().conflicts.h_q7m2x9k4ta?.canRepeat, false);
+    assert.equal(d.q('[data-novie-thing-repeat]'), null, 'NO Make it again button after refused step back');
+    assert.ok(d.q('[data-novie-thing-dismiss]'), 'Dismiss button present');
+    assert.ok(d.q('[data-novie-thing-back]'), 'normal One step back button remains in footer');
+    // Calling repeatConflict programmatically must also refuse to re-send back:true!
+    store.repeatConflict('h_q7m2x9k4ta');
+    await d.settle(20);
+    assert.equal(posts.length, 1, 'repeatConflict never sends a second back:true');
+    store.dispose();
+  });
+});
+
+test('REVIEW-2 #5 (PROBE5A, PROBE5B): bad_thing/bad_request restores text to box; multi-sign emoji works and invisible/LS/PS refused at box', async () => {
+  // PROBE5A: bad_thing and bad_request put his added text back into the input box!
+  for (const [code, status] of [['bad_thing', 422], ['bad_request', 400]]) {
+    await withDom(server, { role: 'admin' }, async (d) => {
+      const { NovieThingsStore } = await d.ssr('/src/v2/data/novie-things.ts');
+      const clock = fakeClock();
+      const v1 = makeSnap({ rev: 1 });
+      const store = new NovieThingsStore({
+        ...clock,
+        debounceMs: 10,
+        pollMs: 60_000,
+        fetch: async (url, init) => {
+          if (url.startsWith('/api/novie-tab/thing?')) return jsonRes(v1);
+          if (url === '/api/novie-tab/thing' && init?.method === 'POST') return jsonRes({ event: 'error', code }, status);
+          return jsonRes({}, 404);
+        },
+      });
+      store.openThing('h_q7m2x9k4ta');
+      await d.settle(20);
+      store.addItem('h_q7m2x9k4ta', 'items', 'Buy organic soil for Bertha');
+      await d.settle(30);
+      assert.equal(store.snapshot().inputs.h_q7m2x9k4ta?.items, 'Buy organic soil for Bertha', `${code} restores text into input box`);
+      assert.equal(store.snapshot().conflicts.h_q7m2x9k4ta, undefined, `${code} must not show fake connection-broke conflict`);
+      assert.equal(store.snapshot().notices.h_q7m2x9k4ta, 'bad_thing', `${code} shows plain bad_thing notice`);
+      store.dispose();
+    });
+  }
+
+  // PROBE5B: multi-sign emoji (ZWJ U+200D, VS16 U+FE0F) accepted; invisible & U+2028/U+2029 refused with plain message at box!
+  await withDom(server, { role: 'admin' }, async (d) => {
+    const { cleanNewItemText, NovieThingsStore } = await d.ssr('/src/v2/data/novie-things.ts');
+    const { NovieThingHost } = await d.ssr('/src/v2/surfaces/NovieThings.tsx');
+    // Multi-sign emoji must PASS!
+    for (const good of ['Fix 🍋‍🟩', 'Family 👨‍👩‍👧‍👦', 'Heart ❤️‍🔥', 'Coder 👩‍💻', 'Flag 🏳️‍🌈', 'Wave 👋🏽']) {
+      assert.equal(cleanNewItemText(good), good, `emoji should be accepted: ${good}`);
+    }
+    // Every disallowed invisible/control/LS/PS char must FAIL before sending!
+    for (const bad of ['Buy \u200bsoil', 'Buy \u200csoil', 'Buy \u200esoil', 'Buy \u200fsoil', 'a\u2028b', 'a\u2029b', 'a\u202eb', 'a\ufeffb', 'a\u00adb', 'a\u0085b', '\u200d', '\ufe0f']) {
+      assert.equal(cleanNewItemText(bad), null, `disallowed text must be refused: ${JSON.stringify(bad)}`);
+    }
+    // In UI, typing a disallowed char shows plain words right at the box and never submits!
+    const clock = fakeClock();
+    const posts = [];
+    const store = new NovieThingsStore({
+      ...clock,
+      fetch: async (url, init) => {
+        if (url.startsWith('/api/novie-tab/thing?')) return jsonRes(makeSnap());
+        if (init?.method === 'POST') posts.push(init.body);
+        return jsonRes({}, 404);
+      },
+    });
+    store.openThing('h_q7m2x9k4ta');
+    await d.settle(20);
+    const E = d.React.createElement;
+    await d.mount(E(NovieThingHost, { store, side: true }));
+    store.setInput('h_q7m2x9k4ta', 'items', 'Buy \u200bsoil');
+    await d.settle(20);
+    const errEl = d.q('[data-novie-thing-input-error="bad_chars"]');
+    assert.ok(errEl, 'shows plain error right at the input box before sending');
+    assert.equal(posts.length, 0);
+    store.dispose();
+  });
+});
+
+test('REVIEW-2 #6 (PROBE6): status.things missing keeps open lists & pending edits; array without list waits for in-flight edit', async () => {
+  await withDom(server, { role: 'admin' }, async (d) => {
+    const { NovieThingsStore } = await d.ssr('/src/v2/data/novie-things.ts');
+    const clock = fakeClock();
+    const v1 = makeSnap({ rev: 1 });
+    let resolvePost;
+    const posts = [];
+    const store = new NovieThingsStore({
+      ...clock,
+      debounceMs: 250,
+      pollMs: 60_000,
+      fetch: async (url, init) => {
+        if (url.startsWith('/api/novie-tab/thing?')) return jsonRes(v1);
+        if (url === '/api/novie-tab/thing' && init?.method === 'POST') {
+          posts.push(JSON.parse(init.body));
+          return new Promise((r) => { resolvePost = () => r(jsonRes({ event: 'error', code: 'not_found' }, 409)); });
+        }
+        return jsonRes({}, 404);
+      },
+    });
+    store.openThing('h_q7m2x9k4ta');
+    await d.settle(20);
+    store.toggle('h_q7m2x9k4ta', 'items', 1);
+    // Door restarts -> status.things is undefined for a poll: MUST keep list open, no false closedNotice, pending edit kept!
+    store.syncStatus(undefined);
+    assert.equal(store.snapshot().openId, 'h_q7m2x9k4ta');
+    assert.deepEqual(store.snapshot().openIds, ['h_q7m2x9k4ta']);
+    assert.equal(store.snapshot().closedNotice, null);
+    assert.equal(store.valuesFor('h_q7m2x9k4ta').items[1].done, true);
+
+    // Explicit empty array while his edit is still queued/in-flight -> MUST NOT slam shut ahead of his POST!
+    store.syncStatus([]);
+    assert.equal(store.snapshot().openId, 'h_q7m2x9k4ta', 'does not close while change is queued');
+    clock.fireAll();
+    await d.settle(10);
+    assert.equal(posts.length, 1, 'his edit is still sent to the door');
+    store.syncStatus([]);
+    assert.equal(store.snapshot().openId, 'h_q7m2x9k4ta', 'does not close while POST is in flight');
+    // Once the door itself confirms not_found, it closes cleanly.
+    resolvePost();
+    await d.settle(20);
+    assert.equal(store.snapshot().openId, null);
+    assert.deepEqual(store.snapshot().closedNotice, { title: 'Garden shed' });
+    store.dispose();
+  });
+});
+
+test('REVIEW-2 #7: randomized interleaving (300 runs) — every change is saved, shown as unsaved, or dismissed (prints seed when red)', async () => {
+  await withDom(server, { role: 'admin' }, async (d) => {
+    const { NovieThingsStore } = await d.ssr('/src/v2/data/novie-things.ts');
+    const mulberry32 = (seed) => {
+      let a = seed >>> 0;
+      return () => {
+        a = (a + 0x6d2b79f5) >>> 0;
+        let t = Math.imul(a ^ (a >>> 15), 1 | a);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+      };
+    };
+    const clone = (x) => JSON.parse(JSON.stringify(x));
+    const singleSeed = process.env.NOVIE_THINGS_SEED ? Number(process.env.NOVIE_THINGS_SEED) : null;
+    const seeds = singleSeed !== null ? [singleSeed] : Array.from({ length: 300 }, (_, i) => 0x51a70001 + i * 7919);
+
+    for (let runIdx = 0; runIdx < seeds.length; runIdx += 1) {
+      const seed = seeds[runIdx];
+      const rng = mulberry32(seed);
+      const pick = (n) => Math.floor(rng() * n);
+      let stepIdx = 0;
+      try {
+        const clock = fakeClock();
+        const versions = [makeSnap({
+          rev: 1,
+          back: false,
+          values: { items: [{ text: 'Alpha', done: false }, { text: 'Beta', done: true }] },
+          last: { added: ['Alpha', 'Beta'], removed: [], ticked: [], unticked: [] },
+        })];
+        const curDoor = () => versions[versions.length - 1];
+        const everSavedAdds = new Set();
+        const hisAdds = new Set();
+        const dismissedAdds = new Set();
+        const network = []; // queued { deliver(), mode }
+
+        const doorHerEdit = () => {
+          const prev = curDoor();
+          const items = clone(prev.values.items);
+          const action = pick(3);
+          let last = { added: [], removed: [], ticked: [], unticked: [] };
+          if (action === 0 && items.length < 25) {
+            const text = `Her_${prev.rev + 1}`;
+            items.push({ text, done: false });
+            last.added.push(text);
+          } else if (action === 1 && items.length > 0) {
+            const idx = pick(items.length);
+            items[idx].done = !items[idx].done;
+            (items[idx].done ? last.ticked : last.unticked).push(items[idx].text);
+          } else if (items.length > 1) {
+            const idx = pick(items.length);
+            const [rem] = items.splice(idx, 1);
+            last.removed.push(rem.text);
+          }
+          versions.push({ ...prev, rev: prev.rev + 1, by: 'her', back: true, values: { items }, last });
+        };
+
+        const doorOtherDeviceEdit = () => {
+          const prev = curDoor();
+          const items = clone(prev.values.items);
+          if (items.length > 0 && rng() < 0.6) {
+            const idx = pick(items.length);
+            items[idx].done = !items[idx].done;
+            const last = { added: [], removed: [], ticked: items[idx].done ? [items[idx].text] : [], unticked: items[idx].done ? [] : [items[idx].text] };
+            versions.push({ ...prev, rev: prev.rev + 1, by: 'him', back: true, values: { items }, last });
+          } else if (items.length < 25) {
+            const text = `OtherDev_${prev.rev + 1}`;
+            items.push({ text, done: false });
+            versions.push({ ...prev, rev: prev.rev + 1, by: 'him', back: true, values: { items }, last: { added: [text], removed: [], ticked: [], unticked: [] } });
+          }
+        };
+
+        let dropResponses = true;
+        const store = new NovieThingsStore({
+          ...clock,
+          debounceMs: 10,
+          pollMs: 60_000,
+          fetch: (url, init) => new Promise((resolve, reject) => {
+            const method = init?.method ?? 'GET';
+            const rawBody = init?.body ? JSON.parse(init.body) : null;
+            // Execute against model door either on arrival or drop before arrival.
+            const roll = dropResponses ? rng() : 0.99;
+            if (method === 'GET') {
+              const snapAtRequest = clone(curDoor());
+              network.push(() => {
+                if (dropResponses && roll < 0.12) { reject(new Error('get dropped')); return; }
+                resolve(url === '/api/novie-tab/things' ? jsonRes({ things: [snapAtRequest] }) : jsonRes(snapAtRequest));
+              });
+              return;
+            }
+            // POST /thing
+            network.push(() => {
+              if (dropResponses && roll < 0.12) { reject(new Error('line broke before door')); return; }
+              const cur = curDoor();
+              let response;
+              if (rawBody.back === true) {
+                if (rawBody.base !== cur.rev) {
+                  response = jsonRes({ changed: true, ...clone(cur) }, 409);
+                } else if (versions.length < 2) {
+                  response = jsonRes({ event: 'error', code: 'bad_thing' }, 422);
+                } else {
+                  const prev = versions[versions.length - 2];
+                  const next = { ...clone(prev), rev: cur.rev + 1, by: 'him', back: true };
+                  versions.push(next);
+                  response = jsonRes(clone(next));
+                }
+              } else {
+                if (rawBody.base !== cur.rev) {
+                  response = jsonRes({ changed: true, ...clone(cur) }, 409);
+                } else {
+                  const nextItems = clone(rawBody.set.items);
+                  for (const it of nextItems) if (hisAdds.has(it.text)) everSavedAdds.add(it.text);
+                  const same = JSON.stringify(nextItems) === JSON.stringify(cur.values.items);
+                  if (same) {
+                    response = jsonRes(clone(cur));
+                  } else {
+                    const next = { ...clone(cur), rev: cur.rev + 1, by: 'him', back: true, values: { items: nextItems } };
+                    versions.push(next);
+                    response = jsonRes(clone(next));
+                  }
+                }
+              }
+              if (dropResponses && roll < 0.22) { reject(new Error('line broke after door')); return; }
+              if (dropResponses && roll < 0.28) { resolve(new Response('{bad-json', { status: 200 })); return; }
+              resolve(response);
+            });
+          }),
+        });
+
+        let addSeq = 0;
+        let maxSeenRev = 0;
+        const assertStepInvariants = () => {
+          const st = store.snapshot();
+          const item = st.items.h_q7m2x9k4ta;
+          if (item) {
+            assert.ok(item.rev >= maxSeenRev, `rev went backwards from ${maxSeenRev} to ${item.rev}`);
+            maxSeenRev = item.rev;
+          }
+          const c = st.conflicts.h_q7m2x9k4ta;
+          if (c && c.ops.every((o) => o.kind === 'back')) {
+            assert.equal(c.canRepeat, false, 'back-only conflict must never allow repeat');
+          }
+        };
+
+        store.openThing('h_q7m2x9k4ta');
+        // Deliver initial GET so list is loaded.
+        while (network.length) { network.shift()(); await Promise.resolve(); }
+        await Promise.resolve();
+        assertStepInvariants();
+
+        const steps = 25 + pick(15);
+        for (stepIdx = 1; stepIdx <= steps; stepIdx += 1) {
+          const action = pick(10);
+          if (action === 0 || action === 1) {
+            const list = store.valuesFor('h_q7m2x9k4ta').items || [];
+            if (list.length > 0) store.toggle('h_q7m2x9k4ta', 'items', pick(list.length));
+          } else if (action === 2) {
+            addSeq += 1;
+            const text = addSeq % 5 === 0 ? `His_${runIdx}_${addSeq} 🍋‍🟩` : `His_${runIdx}_${addSeq}`;
+            if (store.addItem('h_q7m2x9k4ta', 'items', text)) hisAdds.add(text);
+          } else if (action === 3) {
+            void store.stepBack('h_q7m2x9k4ta');
+          } else if (action === 4) {
+            doorHerEdit();
+          } else if (action === 5) {
+            doorOtherDeviceEdit();
+          } else if (action === 6) {
+            const c = store.snapshot().conflicts.h_q7m2x9k4ta;
+            if (c?.canRepeat) store.repeatConflict('h_q7m2x9k4ta');
+          } else if (action === 7) {
+            const c = store.snapshot().conflicts.h_q7m2x9k4ta;
+            if (c && rng() < 0.35) {
+              for (const op of c.ops) if (op.kind === 'add') dismissedAdds.add(op.text);
+              store.dismissConflict('h_q7m2x9k4ta');
+            }
+          } else if (action === 8) {
+            if (rng() < 0.4) store.syncStatus(undefined);
+            else store.syncStatus([{ thing: 'h_q7m2x9k4ta', rev: curDoor().rev }]);
+          } else {
+            clock.fireAll();
+          }
+          // Randomly deliver 0..2 queued network responses in random order!
+          const deliverCount = pick(3);
+          for (let k = 0; k < deliverCount && network.length > 0; k += 1) {
+            const idx = pick(network.length);
+            const [fn] = network.splice(idx, 1);
+            fn();
+            await Promise.resolve();
+            await Promise.resolve();
+          }
+          assertStepInvariants();
+        }
+
+        // Settle: disable drops, fire debounce timers (not the 60s poll timer), and deliver all remaining responses until quiescent.
+        dropResponses = false;
+        for (let guard = 0; guard < 60; guard += 1) {
+          clock.fireDebounce();
+          while (network.length > 0) {
+            network.shift()();
+          }
+          await new Promise((r) => setTimeout(r, 0));
+          if (network.length === 0 && !store.snapshot().saving.h_q7m2x9k4ta) {
+            clock.fireDebounce();
+            await new Promise((r) => setTimeout(r, 0));
+            if (network.length === 0 && !store.snapshot().saving.h_q7m2x9k4ta) break;
+          }
+        }
+        await d.settle(10);
+        assert.equal(network.length, 0, 'all queued network responses delivered');
+        assertStepInvariants();
+
+        // Final invariant: EVERY item he added is either saved on the door, shown as unsaved in conflict, restored in input, or dismissed by him!
+        const finalState = store.snapshot();
+        assert.equal(finalState.saving.h_q7m2x9k4ta, undefined, 'no stuck saving flag after settle');
+        const conflictAdds = new Set((finalState.conflicts.h_q7m2x9k4ta?.ops || []).filter((o) => o.kind === 'add').map((o) => o.text));
+        const inputVal = finalState.inputs.h_q7m2x9k4ta?.items || '';
+        for (const text of hisAdds) {
+          const accounted = everSavedAdds.has(text) || conflictAdds.has(text) || dismissedAdds.has(text) || inputVal.includes(text);
+          assert.ok(accounted, `his added item "${text}" was silently lost!`);
+        }
+        // Final displayed list equals door's current items (no stale optimistic ghost left behind after settle).
+        const shown = (store.valuesFor('h_q7m2x9k4ta').items || []).map((x) => `${x.text}:${x.done}`);
+        const serverKnown = (finalState.items.h_q7m2x9k4ta?.values.items || []).map((x) => `${x.text}:${x.done}`);
+        assert.deepEqual(shown, serverKnown, 'after settle with no active queue, displayed list matches server truth');
+        store.dispose();
+      } catch (err) {
+        const msg = `Random-order fuzz FAILED — Seed ${seed} (run ${runIdx + 1}/${seeds.length}, step ${stepIdx}): ${err.message}`;
+        console.error(msg);
+        throw new Error(msg);
+      }
+    }
+  });
+});
+
+test('UI: <bdi> isolates RTL thing text inside translated sentences (closed bar, removed line, conflict banner)', async () => {
+  await withDom(server, { role: 'admin' }, async (d) => {
+    const { NovieThingsStore } = await d.ssr('/src/v2/data/novie-things.ts');
+    const { NovieThingHost, NovieThingClosedNotice } = await d.ssr('/src/v2/surfaces/NovieThings.tsx');
+    const clock = fakeClock();
+    const rtlTitle = 'قائمة الشرفة';
+    const rtlItem = 'شراء التربة';
+    const v1 = makeSnap({
+      rev: 2,
+      by: 'her',
+      back: true,
+      look: { title: rtlTitle, parts: [{ kind: 'list', name: 'items' }] },
+      values: { items: [{ text: rtlItem, done: false }] },
+      last: { added: [], removed: [rtlItem], ticked: [], unticked: [] },
+    });
+    const store = new NovieThingsStore({
+      ...clock,
+      fetch: async () => jsonRes(v1),
+    });
+    store.openThing('h_q7m2x9k4ta');
+    await d.settle(20);
+    const E = d.React.createElement;
+    await d.mount(E('div', null,
+      E(NovieThingClosedNotice, { store }),
+      E(NovieThingHost, { store, side: true }),
+    ));
+    await d.settle(20);
+    const removedBdi = d.q('[data-novie-thing-removed] bdi');
+    assert.ok(removedBdi && removedBdi.textContent.includes(rtlItem), 'removed item wrapped in <bdi>');
+    // Now close it -> closed notice bar wraps title in <bdi>.
+    store.syncStatus([]);
+    await d.settle(20);
+    const closedBdi = d.q('[data-novie-thing-closed] bdi');
+    assert.ok(closedBdi && closedBdi.textContent === rtlTitle, 'closed bar title wrapped in <bdi>');
     store.dispose();
   });
 });

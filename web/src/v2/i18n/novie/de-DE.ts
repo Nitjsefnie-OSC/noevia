@@ -210,4 +210,8 @@ export const DE_DE_NOVIE: Record<NovieKey, string> = {
   "novie.thing.railGroup": "Offene Listen",
   "novie.thing.uncertain": "Die Verbindung brach ab. Unklar, ob gespeichert: {change}",
   "novie.thing.ambiguous": "Mehrere Einträge haben denselben Text. Bitte ändere ihn selbst in der Liste.",
+  "novie.thing.changedHim": "Das wurde gleichzeitig auf einem anderen Gerät von dir geändert. Deine Änderung wurde nicht gespeichert: {change}",
+  "novie.thing.itemGone": "Nicht mehr auf der Liste: {items}",
+  "novie.thing.badChars": "Unsichtbare Zeichen oder Zeilenumbrüche sind hier nicht erlaubt.",
+  "novie.thing.tooLong": "Einträge dürfen höchstens 200 Zeichen lang sein.",
 };

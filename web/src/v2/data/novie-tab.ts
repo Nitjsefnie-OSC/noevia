@@ -1415,7 +1415,11 @@ export function novieTabOf(userId: string): NovieTab {
 // Wherever the ordinary chats are forgotten, so is this one: a sign-out, a session that is gone, another account in this browser. Only his own unsent words
 // outlive a session that ran out under him; a sign-out, or anybody else signing in, takes them too.
 registerNovieClearer((how, userId) => {
-  if (how === 'signed-in') { if (unsent && unsent.userId !== userId) unsent = null; return; }
+  if (how === 'signed-in') {
+    if (unsent && unsent.userId !== userId) unsent = null;
+    if (current && current.userId !== userId) { current.close(); clearActiveNovieThings(); current = null; }
+    return;
+  }
   if (how === 'ran-out') unsent = current?.unsent() ?? unsent; else if (how === 'left' || current) unsent = null;
   current?.close();
   clearActiveNovieThings();

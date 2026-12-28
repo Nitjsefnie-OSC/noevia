@@ -134,13 +134,13 @@ async function one(browser, { name, w, h, locale, phone = false, light = false }
     check(itemBox && itemBox.height >= 44, `${name}: list item meets 44px tap target`, `${Math.round(itemBox?.height ?? 0)}px`);
     await noOverflow('open');
 
-    // 3. Him ticks an item and adds one at the end.
+    // 3. Him ticks an item and adds one at the end (including a multi-sign ZWJ emoji).
     await firstItem.click();
     await page.waitForFunction(() => document.querySelector('[data-novie-thing-item="1"]')?.getAttribute('aria-checked') === 'true', null, { timeout: 5000 });
     const addInput = pane.locator('[data-novie-thing-add="items"]');
-    await addInput.fill('Wood glue');
+    await addInput.fill('Wood glue 🍋‍🟩');
     await addInput.press('Enter');
-    await page.waitForFunction(() => document.querySelectorAll('[data-novie-thing-item]').length === 6, null, { timeout: 8000 });
+    await page.waitForFunction(() => [...document.querySelectorAll('[data-novie-thing-item]')].some((e) => e.textContent.includes('Wood glue 🍋‍🟩')), null, { timeout: 8000 });
     await page.waitForTimeout(350);
     await shot('2-edited');
 

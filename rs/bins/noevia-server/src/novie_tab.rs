@@ -723,11 +723,13 @@ async fn history(settings: &Settings, pass: Option<Pass>, query: &str) -> Reply 
             } if end.is_none() => {
                 let mut m = json!({"message": message, "at": at, "who": who, "text": text, "cut": cut, "pictures": pictures,
                     "shown": shown.unwrap_or_default()});
-                if let (Some(things), Some(m)) = (
-                    things.as_ref().filter(|t| !t.is_empty()),
-                    m.as_object_mut(),
-                ) {
-                    m.insert("things".into(), json!(things));
+                if matches!(who, door::Who::Novie) {
+                    if let (Some(things), Some(m)) = (
+                        things.as_ref().filter(|t| !t.is_empty()),
+                        m.as_object_mut(),
+                    ) {
+                        m.insert("things".into(), json!(things));
+                    }
                 }
                 if let (Some(true), Some(m)) = (began, m.as_object_mut()) {
                     m.insert("began".into(), json!(true));
