@@ -29,14 +29,15 @@ export const POLICY = "default-src 'none'; style-src 'unsafe-inline'; img-src da
 /** What the policy has no say over: a <link> can open a connection without asking for anything, and frames, templates and rules of her own could bring one back in. They go,
     and links lead nowhere but inside the page: on any element (MathML has them everywhere), nor may an animation write one. Nothing that could be seen behind the wall is lost. */
 const NEVER = 'link, meta, base, script, iframe, frame, object, embed, template, portal, fencedframe';
-const inside = (tag: string, to: string) => to.trim().startsWith('#') || (/^(image|feimage)$/i.test(tag) && /^\s*(data|blob):/i.test(to));
+/** A place in the page itself, or the picture of a drawing's own <image>: only SVG's, for in MathML the same name is a link. */
+const inside = (e: Element, to: string) => to.trim().startsWith('#') || (e.namespaceURI === 'http://www.w3.org/2000/svg' && /^(image|feimage)$/i.test(e.localName) && /^\s*data:image\//i.test(to));
 /** One round of every rule; says whether there was anything to take away. */
 function cleaned(doc: Document): boolean {
   let any = false;
   for (const e of doc.querySelectorAll(NEVER)) { e.remove(); any = true; }
   for (const e of doc.querySelectorAll('*')) {
     if (/^(set|animate)$/i.test(e.localName) && /^\s*$|href/i.test(e.getAttribute('attributeName') ?? '')) { e.remove(); any = true; continue; }
-    for (const a of [...e.attributes]) if (a.name === 'ping' || (/^(?:xlink:)?href$/i.test(a.name) && !inside(e.localName, a.value))) { e.removeAttributeNode(a); any = true; }
+    for (const a of [...e.attributes]) if (a.name === 'ping' || (/^(?:xlink:)?href$/i.test(a.name) && !inside(e, a.value))) { e.removeAttributeNode(a); any = true; }
   }
   return any;
 }
