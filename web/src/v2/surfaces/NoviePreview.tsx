@@ -39,8 +39,8 @@ function Page({ code }: { code: string }) {
   const t = useT();
   return (
     <>
-      <iframe title={t('novie.preview.title')} srcDoc={walled(code)} sandbox="" referrerPolicy="no-referrer" className="nt-stage" />
       {/<script|\son[a-z]+\s*=/i.test(code) && <p data-novie-still="" className="text-sm text-fg-muted">{t('novie.preview.still')}</p>}
+      <iframe title={t('novie.preview.title')} srcDoc={walled(code)} sandbox="" referrerPolicy="no-referrer" className="nt-stage" />
     </>
   );
 }
