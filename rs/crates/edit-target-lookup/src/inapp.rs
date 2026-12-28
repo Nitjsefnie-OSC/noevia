@@ -12,7 +12,7 @@
 //! `source` or `reservedFolder`): the caller lets core's server answer. The `content` closure
 //! must read `String(file.content || '')` (a source's text); core reads `file.content` itself,
 //! which differs only for a non-string inline value core never stores.
-use crate::{plan_edit_file, target_digest, EditPlan};
+use crate::{miss_diag, plan_edit_file, target_digest, EditPlan};
 use js_json::{wtf16, JValue};
 
 /// mcp-internal-tools.cjs `MAX_TEXT_BYTES`.
@@ -314,6 +314,40 @@ pub fn prepare(
     edit_target: Option<&str>,
     content: &dyn Fn(&JValue) -> String,
 ) -> Prepared {
+    prepare_inner(tool, args, project, account, edit_target, content, None)
+}
+
+/// Same as [`prepare`], with an explicit `hints_enabled` toggle for deterministic testing without
+/// reading or mutating `NOEVIA_EDIT_MISS_HINTS` in the process environment.
+pub fn prepare_with_hints(
+    tool: &str,
+    args: &JValue,
+    project: Option<&JValue>,
+    account: Option<&str>,
+    edit_target: Option<&str>,
+    content: &dyn Fn(&JValue) -> String,
+    hints_enabled: bool,
+) -> Prepared {
+    prepare_inner(
+        tool,
+        args,
+        project,
+        account,
+        edit_target,
+        content,
+        Some(hints_enabled),
+    )
+}
+
+fn prepare_inner(
+    tool: &str,
+    args: &JValue,
+    project: Option<&JValue>,
+    account: Option<&str>,
+    edit_target: Option<&str>,
+    content: &dyn Fn(&JValue) -> String,
+    hints_enabled: Option<bool>,
+) -> Prepared {
     // mcp-internal.cjs: arguments that are not an object are `{}`.
     let empty = JValue::Obj(Vec::new());
     let args = if matches!(args, JValue::Obj(_)) {
@@ -321,7 +355,15 @@ pub fn prepare(
     } else {
         &empty
     };
-    match handle(tool, args, project, account, edit_target, content) {
+    match handle(
+        tool,
+        args,
+        project,
+        account,
+        edit_target,
+        content,
+        hints_enabled,
+    ) {
         Ok(Some(p)) => p,
         Ok(None) => Prepared::Unsupported,
         Err(message) => Prepared::Answer(error_result(&message)),
@@ -335,6 +377,7 @@ fn handle(
     account: Option<&str>,
     edit_target: Option<&str>,
     content: &dyn Fn(&JValue) -> String,
+    hints_enabled: Option<bool>,
 ) -> Result<Option<Prepared>, String> {
     // requireProject
     let Some(project) = project.filter(|p| p.truthy()) else {
@@ -446,7 +489,13 @@ fn handle(
                 let fname = file.get("name").as_str().unwrap_or_default();
                 if found as f64 != expected {
                     return Err(if found == 0 {
-                        format!("that exact text is not in \"{fname}\", so nothing was changed")
+                        let expected_usize = if expected <= miss_diag::MAX_DIAG_BYTES as f64 {
+                            expected as usize
+                        } else {
+                            0
+                        };
+                        let enabled = hints_enabled.unwrap_or_else(miss_diag::env_enabled);
+                        miss_diag::format_not_found(fname, &current, &find, expected_usize, enabled)
                     } else {
                         format!(
                             "expected {} match{} but found {found} in \"{fname}\", so nothing was changed",

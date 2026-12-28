@@ -109,7 +109,7 @@ function cleanTitle(raw) {
 
 /** The title request's messages: the first message and the start of the reply, as data. */
 function titleMessages(message, reply) {
-  const clip = (s, n) => { const v = String(s ?? '').trim(); return v.length > n ? `${v.slice(0, n)}…` : v; };
+  const clip = (s, n) => { const v = String(s ?? '').trim(); return v.length > n ? `${v.slice(0, n).replace(/[\uD800-\uDBFF]$/, '')}…` : v; };
   return [
     { role: 'system', content: TITLE_SYSTEM },
     { role: 'user', content: `User message:\n${clip(message, MESSAGE_CHARS)}\n\nAssistant reply (start):\n${clip(reply, REPLY_CHARS)}\n\nTitle:` },

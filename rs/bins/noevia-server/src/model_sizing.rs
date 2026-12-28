@@ -496,6 +496,11 @@ impl Presets {
         self.section(name).is_some()
     }
 
+    /// Names of all sections present in `models.ini`, in file order.
+    pub(crate) fn section_names(&self) -> Vec<&str> {
+        self.sections.iter().map(|s| s.name.as_str()).collect()
+    }
+
     /// Preset-level kind flags for a single model section (`embedding`, `rerank`, `mmproj`,
     /// `no-mmproj`). Never inspects model or file names.
     pub fn kind_flags(&self, model: &str) -> PresetKindFlags {

@@ -146,6 +146,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             header_read: std::time::Duration::from_secs(15),
                             keep_alive_idle: std::time::Duration::from_secs(60),
                             max_connections: 64,
+                            ..noevia_server::serve::Limits::default()
                         },
                         async move {
                             let _ = dav_stop.wait_for(|s| *s).await;

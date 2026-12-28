@@ -19,6 +19,7 @@
 #![forbid(unsafe_code)]
 
 pub mod inapp;
+pub mod miss_diag;
 
 use js_json::{wtf16, JValue};
 use project_edit_target::{plan, Attachment, File, Refused, Request, Work};

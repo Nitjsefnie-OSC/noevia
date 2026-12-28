@@ -3,6 +3,9 @@
 //! 2066-2165) with thinking-budget.cjs's cap around it, and the empty stream's one non-streaming retry
 //! (2174-2209).
 
+use std::ops::ControlFlow;
+
+use chat_template_caps::markup::Guard;
 use js_json::{wtf16, JValue};
 
 use super::context::engine_request;
@@ -12,9 +15,10 @@ use crate::cap::{Cap, Cut, Step, CUT_MARK};
 use crate::effort::{self, Built};
 use crate::host::{Host, Read};
 use crate::js;
+use crate::prepared::Prepared;
 use crate::repetition::RepetitionGuard;
 use crate::round::{Effect, Flow, Round, Slot, MAX_TOOL_ARGS_UNITS};
-use crate::sse::Lines;
+use crate::sse::{Lines, SseLineTooLong};
 
 /// What one request brought back.
 pub(crate) struct Answer<B> {
@@ -56,6 +60,7 @@ enum FeedOutcome {
     EndTurn,
     RepetitionContent,
     RepetitionReasoning,
+    LineTooLong(SseLineTooLong),
 }
 
 impl<H: Host> Turn<'_, H> {
@@ -94,9 +99,9 @@ impl<H: Host> Turn<'_, H> {
         (self.p.stream_idle_ms > 0.0).then_some((self.p.stream_idle_ms * 2.0) as u64)
     }
 
-    /// `requestWithEffort`: the request, one retry when a 4xx refuses the effort or the budget, and the
-    /// `meta` it reports (when `report`), sent once the answer is in, failed or not.
-    pub(crate) async fn request(
+    /// `requestWithEffort` for non-round side requests (e.g. compaction summaries in
+    /// `context::summarize`): never observed by the per-round prefix-lineage tracker.
+    pub(crate) async fn request_unobserved(
         &self,
         body: &JValue,
         effort: &str,
@@ -105,131 +110,108 @@ impl<H: Host> Turn<'_, H> {
         timeout_ms: Option<u64>,
         first_byte_ms: Option<u64>,
     ) -> Result<Answer<H::Body>, String> {
-        let model = self.p.model.as_str();
-        let provider = &self.p.provider;
-        let mut built = {
-            let rejected = self
-                .process
-                .rejected
-                .lock()
-                .map(|r| r.clone())
-                .unwrap_or_default();
-            effort::build(body, provider, model, effort, cap, &rejected)
-        };
-        let stream = built.request.get("stream") == &JValue::Bool(true);
-        let mut answer = self
-            .send(&built.request, stream, timeout_ms, first_byte_ms)
-            .await?;
-        if (400..500).contains(&answer.status) {
-            let (text, _) = self.host.text(answer.body, PROVIDER_ERROR_BODY_CAP).await;
-            let warning = match self.process.rejected.lock() {
-                Ok(mut rejected) => effort::retry_after_refusal(
-                    &mut built,
-                    &text,
-                    provider,
-                    model,
-                    effort,
-                    &mut rejected,
-                ),
-                Err(_) => None,
-            };
-            let Some(w) = warning else {
-                if report {
-                    self.host.emit(&effort::meta_event(&built, effort));
-                }
-                return Ok(Answer {
-                    status: answer.status,
-                    headers: answer.headers,
-                    body: None,
-                    detail: Some(text),
-                    built,
-                });
-            };
-            if report {
-                self.host.emit(&event("warning", vec![("text", js::s(w))]));
-            }
-            answer = self
-                .send(&built.request, stream, timeout_ms, first_byte_ms)
-                .await?;
-        }
-        if report {
-            self.host.emit(&effort::meta_event(&built, effort));
-        }
-        if !(200..300).contains(&answer.status) {
-            let (text, _) = self.host.text(answer.body, PROVIDER_ERROR_BODY_CAP).await;
-            return Ok(Answer {
-                status: answer.status,
-                headers: answer.headers,
-                body: None,
-                detail: Some(text),
-                built,
-            });
-        }
-        Ok(Answer {
-            status: answer.status,
-            headers: answer.headers,
-            body: Some(answer.body),
-            detail: None,
-            built,
-        })
+        request_core(
+            self.host,
+            self.process,
+            self.p,
+            &self.lease,
+            RequestSpec {
+                body,
+                effort,
+                cap,
+                report,
+                timeout_ms,
+                first_byte_ms,
+            },
+            |_| {},
+        )
+        .await
+    }
+
+    /// `requestWithEffort` for round-level upstream requests (main rounds, retries, and
+    /// empty-stream `fallback`): observes the exact post-`effort::build` outgoing wire body right
+    /// before each `send(...)`, including any `effort::retry_after_refusal` retry.
+    pub(crate) async fn request_round(
+        &mut self,
+        body: &JValue,
+        effort: &str,
+        cap: Option<u64>,
+        report: bool,
+        timeout_ms: Option<u64>,
+        first_byte_ms: Option<u64>,
+    ) -> Result<Answer<H::Body>, String> {
+        let host = self.host;
+        let tracker = &mut self.prefix_lineage;
+        request_core(
+            host,
+            self.process,
+            self.p,
+            &self.lease,
+            RequestSpec {
+                body,
+                effort,
+                cap,
+                report,
+                timeout_ms,
+                first_byte_ms,
+            },
+            |wire| super::observe_prefix_lineage_slot(host, tracker, wire),
+        )
+        .await
     }
 
     /// `render_ui`, or its start while the name still streams in (unless an offered tool is called just that).
-    fn card_name(&self, name: &str) -> bool {
+    fn card_name_for(p: &Prepared, name: &str) -> bool {
         name == super::RENDER_UI
             || (!name.is_empty()
                 && super::RENDER_UI.starts_with(name)
-                && !self
-                    .p
+                && !p
                     .tools
                     .iter()
                     .any(|t| t.get("function").get("name").as_str() == Some(name)))
     }
 
-    fn effects(&mut self, out: Vec<Effect>) {
+    fn apply_effects(host: &H, p: &Prepared, markup: &mut Option<Guard>, out: Vec<Effect>) {
         for e in out {
             match e {
                 // #948: a round that offers no tools sends its answer text through the tool-call check.
-                Effect::Event(v)
-                    if self.markup.is_some() && v.get("type").as_str() == Some("delta") =>
-                {
+                Effect::Event(v) if markup.is_some() && v.get("type").as_str() == Some("delta") => {
                     let text = js_json::to_js_string(v.get("text")).unwrap_or_default();
-                    let shown = self
-                        .markup
-                        .as_mut()
-                        .map(|g| g.push(&text))
-                        .unwrap_or_default();
+                    let shown = markup.as_mut().map(|g| g.push(&text)).unwrap_or_default();
                     if shown == text {
-                        self.host.emit(&v);
+                        host.emit(&v);
                     } else if !shown.is_empty() {
-                        self.host
-                            .emit(&event("delta", vec![("text", js::s(shown))]));
+                        host.emit(&event("delta", vec![("text", js::s(shown))]));
                     }
                 }
                 // The card is what the person sees of a render_ui call: no tool row, and its text is not sent twice.
                 Effect::Event(v)
-                    if self.p.genui
-                        && v.get("name").as_str().is_some_and(|n| self.card_name(n))
+                    if p.genui
+                        && v.get("name")
+                            .as_str()
+                            .is_some_and(|n| Self::card_name_for(p, n))
                         && v.get("type")
                             .as_str()
                             .is_some_and(|t| t.starts_with("tool")) => {}
-                Effect::Event(v) => self.host.emit(&v),
-                Effect::Usage(reported) => self.host.record_usage(&self.p.model, &reported),
+                Effect::Event(v) => host.emit(&v),
+                Effect::Usage(reported) => host.record_usage(&p.model, &reported),
                 Effect::PrefillSample {
                     prompt,
                     first_token_ms,
-                } => self
-                    .host
-                    .prefill_sample(&self.p.model, prompt, first_token_ms),
-                Effect::Mtp { drafted, accepted } => {
-                    self.host.mtp_evidence(&self.p.model, drafted, accepted)
-                }
+                } => host.prefill_sample(&p.model, prompt, first_token_ms),
+                Effect::Mtp { drafted, accepted } => host.mtp_evidence(&p.model, drafted, accepted),
             }
         }
     }
 
+    fn effects(&mut self, out: Vec<Effect>) {
+        Self::apply_effects(self.host, self.p, &mut self.markup, out);
+    }
+
     /// Feeds bytes to the round's line reader, checking repetition guards on every parsed SSE
-    /// frame (so coalesced multi-frame chunks never bypass frame counting, #4031).
+    /// frame (so coalesced multi-frame chunks never bypass frame counting, #4031). Valid frames
+    /// preceding an oversized line in the same chunk are processed in order before reporting
+    /// `FeedOutcome::LineTooLong`.
     fn feed(
         &mut self,
         lines: &mut Lines,
@@ -237,36 +219,46 @@ impl<H: Host> Turn<'_, H> {
         bytes: &[u8],
         mut guards: Option<(&mut RepetitionGuard, &mut RepetitionGuard)>,
     ) -> FeedOutcome {
-        for payload in lines.feed(&mut self.decoder, bytes) {
+        let host = self.host;
+        let p = self.p;
+        let helpers = self.helpers;
+        let exchange = &mut self.exchange;
+        let markup = &mut self.markup;
+        let result = lines.feed_bounded_each(&mut self.decoder, bytes, |payload| {
             let prev_content = round.content.len();
             let prev_reasoning = round.reasoning.len();
             let mut out = Vec::new();
-            let flow = self.exchange.frame(
+            let flow = exchange.frame(
                 round,
-                &payload,
-                self.host.now_ms(),
-                self.helpers.clean_search_args,
+                payload,
+                host.now_ms(),
+                helpers.clean_search_args,
                 &|error, shown| provider_error(error, None, shown),
                 &mut out,
             );
-            self.effects(out);
+            Self::apply_effects(host, p, markup, out);
             if flow == Flow::EndTurn {
-                return FeedOutcome::EndTurn;
+                return ControlFlow::Break(FeedOutcome::EndTurn);
             }
             if let Some((rep_content, rep_reasoning)) = guards.as_mut() {
                 if let Some(delta) = round.content.get(prev_content..) {
                     if rep_content.push(delta) {
-                        return FeedOutcome::RepetitionContent;
+                        return ControlFlow::Break(FeedOutcome::RepetitionContent);
                     }
                 }
                 if let Some(delta) = round.reasoning.get(prev_reasoning..) {
                     if rep_reasoning.push(delta) {
-                        return FeedOutcome::RepetitionReasoning;
+                        return ControlFlow::Break(FeedOutcome::RepetitionReasoning);
                     }
                 }
             }
+            ControlFlow::Continue(())
+        });
+        match result {
+            Ok(ControlFlow::Continue(())) => FeedOutcome::Continue,
+            Ok(ControlFlow::Break(outcome)) => outcome,
+            Err(err) => FeedOutcome::LineTooLong(err),
         }
-        FeedOutcome::Continue
     }
 
     /// chat.cjs's check before each chunk the round's stream yields: at most once a second, a loaded skill
@@ -360,6 +352,14 @@ impl<H: Host> Turn<'_, H> {
                         continue;
                     }
                     FeedOutcome::EndTurn => return StreamEnd::EndTurn,
+                    FeedOutcome::LineTooLong(err) => {
+                        drop(current.take());
+                        return StreamEnd::Failed(provider_error(
+                            &js::s(err.to_string()),
+                            None,
+                            self.exchange.shown_text,
+                        ));
+                    }
                     FeedOutcome::RepetitionContent => {
                         drop(current.take());
                         return StreamEnd::Repetition(RepetitionSource::Content);
@@ -388,8 +388,17 @@ impl<H: Host> Turn<'_, H> {
                 if self.skill_cut().await {
                     return StreamEnd::Revoked;
                 }
-                if matches!(self.feed(&mut lines, round, &b, None), FeedOutcome::EndTurn) {
-                    return StreamEnd::EndTurn;
+                match self.feed(&mut lines, round, &b, None) {
+                    FeedOutcome::EndTurn => return StreamEnd::EndTurn,
+                    FeedOutcome::LineTooLong(err) => {
+                        drop(current.take());
+                        return StreamEnd::Failed(provider_error(
+                            &js::s(err.to_string()),
+                            None,
+                            self.exchange.shown_text,
+                        ));
+                    }
+                    _ => {}
                 }
             }
             // The old stream is cancelled before the forced answer is asked for (one engine slot).
@@ -399,11 +408,16 @@ impl<H: Host> Turn<'_, H> {
             if self.skill_cut().await {
                 return StreamEnd::Revoked;
             }
-            if matches!(
-                self.feed(&mut lines, round, CUT_MARK, None),
-                FeedOutcome::EndTurn
-            ) {
-                return StreamEnd::EndTurn;
+            match self.feed(&mut lines, round, CUT_MARK, None) {
+                FeedOutcome::EndTurn => return StreamEnd::EndTurn,
+                FeedOutcome::LineTooLong(err) => {
+                    return StreamEnd::Failed(provider_error(
+                        &js::s(err.to_string()),
+                        None,
+                        self.exchange.shown_text,
+                    ));
+                }
+                _ => {}
             }
             rep_reasoning.reset();
             // Both thinking-cap (`!cap.answered`) and reasoning-loop (`!round.has_content`) cuts
@@ -427,6 +441,7 @@ impl<H: Host> Turn<'_, H> {
                     markers.clone().unwrap_or_default(),
                 ));
             }
+            self.observe_prefix_lineage(&forced);
             match self.send(&forced, true, None, self.first_byte_ms()).await {
                 Ok(a) if (200..300).contains(&a.status) => current = Some(a.body),
                 Ok(a) => {
@@ -501,7 +516,7 @@ impl<H: Host> Turn<'_, H> {
         crate::identity::sync_capability_in_body(&mut request);
         let shown = self.exchange.shown_text;
         let answer = match self
-            .request(&request, &p.effort, cap, true, Some(300_000), None)
+            .request_round(&request, &p.effort, cap, true, Some(300_000), None)
             .await
         {
             Ok(a) => a,
@@ -656,4 +671,110 @@ impl<H: Host> Turn<'_, H> {
 
 fn cut_warning(cut: Cut) -> &'static str {
     cut.warning()
+}
+
+struct RequestSpec<'a> {
+    body: &'a JValue,
+    effort: &'a str,
+    cap: Option<u64>,
+    report: bool,
+    timeout_ms: Option<u64>,
+    first_byte_ms: Option<u64>,
+}
+
+async fn request_core<H: Host>(
+    host: &H,
+    process: &super::Process,
+    p: &crate::prepared::Prepared,
+    lease: &[(String, String)],
+    spec: RequestSpec<'_>,
+    mut on_wire: impl FnMut(&JValue),
+) -> Result<Answer<H::Body>, String> {
+    let model = p.model.as_str();
+    let provider = &p.provider;
+    let mut built = {
+        let rejected = process
+            .rejected
+            .lock()
+            .map(|r| r.clone())
+            .unwrap_or_default();
+        effort::build(spec.body, provider, model, spec.effort, spec.cap, &rejected)
+    };
+    let stream = built.request.get("stream") == &JValue::Bool(true);
+    let make_headers = || {
+        let mut h = vec![("Content-Type".to_string(), "application/json".to_string())];
+        h.extend(lease.iter().cloned());
+        h
+    };
+    on_wire(&built.request);
+    let mut answer = host
+        .request(&engine_request(
+            &p.upstream_url,
+            make_headers(),
+            &built.request,
+            stream,
+            spec.timeout_ms,
+            spec.first_byte_ms,
+        ))
+        .await?;
+    if (400..500).contains(&answer.status) {
+        let (text, _) = host.text(answer.body, PROVIDER_ERROR_BODY_CAP).await;
+        let warning = match process.rejected.lock() {
+            Ok(mut rejected) => effort::retry_after_refusal(
+                &mut built,
+                &text,
+                provider,
+                model,
+                spec.effort,
+                &mut rejected,
+            ),
+            Err(_) => None,
+        };
+        let Some(w) = warning else {
+            if spec.report {
+                host.emit(&effort::meta_event(&built, spec.effort));
+            }
+            return Ok(Answer {
+                status: answer.status,
+                headers: answer.headers,
+                body: None,
+                detail: Some(text),
+                built,
+            });
+        };
+        if spec.report {
+            host.emit(&event("warning", vec![("text", js::s(w))]));
+        }
+        on_wire(&built.request);
+        answer = host
+            .request(&engine_request(
+                &p.upstream_url,
+                make_headers(),
+                &built.request,
+                stream,
+                spec.timeout_ms,
+                spec.first_byte_ms,
+            ))
+            .await?;
+    }
+    if spec.report {
+        host.emit(&effort::meta_event(&built, spec.effort));
+    }
+    if !(200..300).contains(&answer.status) {
+        let (text, _) = host.text(answer.body, PROVIDER_ERROR_BODY_CAP).await;
+        return Ok(Answer {
+            status: answer.status,
+            headers: answer.headers,
+            body: None,
+            detail: Some(text),
+            built,
+        });
+    }
+    Ok(Answer {
+        status: answer.status,
+        headers: answer.headers,
+        body: Some(answer.body),
+        detail: None,
+        built,
+    })
 }

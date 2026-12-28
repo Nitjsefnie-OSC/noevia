@@ -17,6 +17,7 @@ pub mod frontend;
 pub mod indexing;
 pub mod journal;
 pub mod mcp;
+pub mod mcp_circuit;
 pub mod model_stream;
 #[cfg(target_os = "linux")]
 pub mod project_config;
@@ -48,10 +49,27 @@ pub enum Fault {
     Transport,
     Protocol,
     Unavailable,
+    CircuitOpen,
+    CircuitHalfOpenBusy,
+}
+impl Fault {
+    pub fn is_circuit_open(self) -> bool {
+        matches!(self, Self::CircuitOpen | Self::CircuitHalfOpenBusy)
+    }
 }
 impl fmt::Display for Fault {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "native backend operation refused: {self:?}")
+        match self {
+            Self::CircuitOpen => write!(
+                f,
+                r#"{{"persistence":"circuit_open","retryable":false,"reason":"endpoint_circuit_open","circuit_state":"open"}}"#
+            ),
+            Self::CircuitHalfOpenBusy => write!(
+                f,
+                r#"{{"persistence":"circuit_open","retryable":false,"reason":"endpoint_half_open_probe_busy","circuit_state":"half_open"}}"#
+            ),
+            other => write!(f, "native backend operation refused: {other:?}"),
+        }
     }
 }
 impl std::error::Error for Fault {}

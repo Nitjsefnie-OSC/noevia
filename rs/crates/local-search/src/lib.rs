@@ -13,7 +13,10 @@ pub mod sanitize;
 pub use client::{
     validate_public_url_with_dns, DnsResolver, EgressGuard, LocalSearchProvider, SystemDnsResolver,
 };
-pub use rerank::{lexical_rerank_scores, tei_rerank, RerankError};
+pub use rerank::{
+    lexical_rerank_scores, lexical_rerank_scores_with_tmm, tei_rerank, tmm_rerank_enabled,
+    RerankError, TMM_RERANK_ENV,
+};
 pub use sanitize::{frame_untrusted_text, strip_html, strip_html_async, truncate_chars};
 
 use serde::{Deserialize, Serialize};

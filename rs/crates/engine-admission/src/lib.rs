@@ -48,6 +48,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+/// How long an unused connection may be taken up again: well under the 5 s after which Node closes it on its side. A
+/// request written into a connection that is just being closed fails, and a lease ask is not sent twice blindly.
+const IDLE_REUSE: Duration = Duration::from_secs(2);
+
 const PATH: &str = "/internal/inference-admission/lease";
 const TOKEN_HEADER: &str = "x-noevia-store-token";
 /// The authority's epoch and the Node incarnation every latch call carries.
@@ -259,6 +263,7 @@ impl Admission {
         let client = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .no_proxy()
+            .pool_idle_timeout(IDLE_REUSE)
             .build()
             .map_err(|e| format!("inference admission client: {e}"))?;
         let token = token
@@ -825,6 +830,49 @@ mod tests {
             }
         });
         (base, state)
+    }
+
+    /// A server that keeps a connection for the next request, but not for ever: what comes on one that was idle for
+    /// longer than a second is dropped with it, as when its close crosses the request. Counts `(answered, lost)`.
+    async fn closes_idle() -> (String, Arc<std::sync::Mutex<(u32, u32)>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let count = Arc::new(std::sync::Mutex::new((0, 0)));
+        let c = Arc::clone(&count);
+        tokio::spawn(async move {
+            loop {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let c = Arc::clone(&c);
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    let mut since = std::time::Instant::now();
+                    while matches!(sock.read(&mut buf).await, Ok(n) if n > 0) {
+                        if since.elapsed() > Duration::from_secs(1) {
+                            c.lock().unwrap().1 += 1;
+                            return;
+                        }
+                        c.lock().unwrap().0 += 1;
+                        let ok = b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok";
+                        sock.write_all(ok).await.unwrap();
+                        since = std::time::Instant::now();
+                    }
+                });
+            }
+        });
+        (url, count)
+    }
+
+    /// After a wait (his answer to a card) the ask goes out on a new connection, once.
+    #[tokio::test]
+    async fn an_ask_after_a_wait_does_not_meet_a_connection_that_is_being_closed() {
+        let (url, count) = closes_idle().await;
+        let a = Admission::with_authority(&url, Some("secret"), Authority::default()).unwrap();
+        for wait in [0, 2200] {
+            tokio::time::sleep(Duration::from_millis(wait)).await;
+            let res = a.client.put(&url).send().await.unwrap();
+            assert_eq!(res.text().await.unwrap(), "ok");
+        }
+        assert_eq!(*count.lock().unwrap(), (2, 0));
     }
 
     async fn node(grant: (u16, String)) -> (String, Arc<Node>) {
