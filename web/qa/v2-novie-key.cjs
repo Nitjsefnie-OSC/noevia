@@ -46,6 +46,7 @@ async function one(browser, { name, w, h, locale, phone = false, light = false, 
       try { localStorage.setItem('noevia.v2.theme', JSON.stringify(l ? 'light' : 'dark')); } catch { /* no storage */ }
       window.__asked = [];
       if (no) { delete window.PublicKeyCredential; return; }
+      window.PublicKeyCredential.getClientCapabilities = async () => ({ hybridTransport: true }); // a test machine has no radio for a phone, and says so
       navigator.credentials.get = async (o) => { window.__asked.push({ hints: o.publicKey.hints ?? null, keys: o.publicKey.allowCredentials.length, verify: o.publicKey.userVerification }); throw new DOMException('no', 'NotAllowedError'); };
     }, [light, none]);
     const page = await ctx.newPage(), errors = []; page.on('pageerror', (e) => errors.push(e.message));
