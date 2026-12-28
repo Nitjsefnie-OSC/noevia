@@ -210,6 +210,8 @@ export class DiaryTalk {
     const a = this.again.get(id);
     if (a) { this.clock.cancel(a.timer); this.again.delete(id); }
     if (!this.state.answering) void this.deliver(id);
+    // The button is there as soon as it failed, a moment before that line has ended: the press counts, and it goes out right after it.
+    else if (this.state.live === id && ['failed', 'stopped'].includes(this.state.turns.find((x) => x.id === id)?.answerState ?? '')) this.next.add(id);
   }
 
   /** Words the server won't take as they are go back into the box, to be changed. Only those: of any others it may hold a record, and they would stand there twice. */

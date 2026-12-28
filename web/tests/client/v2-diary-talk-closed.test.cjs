@@ -25,3 +25,15 @@ test('a closed talk (signed out, another account) stops listening; words still o
     }
   });
 });
+
+test('Try again pressed while the line of the failed answer is still open: it is asked again right after, once', async () => {
+  await diary(play(), async (t) => {
+    const asked = [], { held, open } = gate();
+    const api = { records: async () => ({ rows: [], all: true }), text: async () => '', words: async () => ({ kind: 'saved' }), stop: async () => true, edit: async () => 'saved',
+      async *answer(ask) { asked.push(ask.exchangeId); yield { type: 'saved', part: 'words' }; if (asked.length === 1) { yield { type: 'answer_failed', code: 'modelFailed' }; await held; } else yield { type: 'done' }; } };
+    const talk = new t.data.DiaryTalk('u1', DAY, api, shelf(), { now: () => new Date(), later: () => ({}), cancel: () => {} });
+    assert.ok(talk.send('Made-up words.')); await t.settle(20); const id = asked[0]; assert.equal(talk.get().turns.find((x) => x.id === id).answerState, 'failed');
+    talk.retry(id); talk.retry(id); await t.settle(20); assert.equal(asked.length, 1, 'not twice at the same time');
+    open(); await t.settle(40); assert.deepEqual(asked, [id, id], 'THE PRESS IS LOST'); talk.close();
+  });
+});
