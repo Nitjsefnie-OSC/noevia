@@ -411,7 +411,8 @@ export function ModelSearch({ machine, fitOnly, progress, onQueued }: { machine:
   // Never take a fit verdict from the search response's fixed 6 GB `fits` boolean: use PR #4925's `fitVerdict` when present, else real hardware/plan for fitOnly.
   const results = look.state === 'ready' ? look.results.filter((r) => {
     if (!!want || r.have.length > 0) return true;
-    const v = resultFitVerdict(r);
+    // As long as its smallest version fits, the model has one that does, whatever the suggested one needs.
+    const v = r.smallestFitVerdict.state === 'known' ? r.smallestFitVerdict.verdict : resultFitVerdict(r);
     if (v !== null) return !fitOnly || v !== 'does_not_fit';
     if (r.suggested?.fitVerdict.state === 'invalid' || r.smallestFitVerdict.state === 'invalid') return true;
     return shownWhenFitOnly(placeFit(r.smallest, hw, mode), fitOnly);
