@@ -17,6 +17,7 @@
 
 pub mod door;
 pub mod hear;
+pub mod things;
 
 use crate::{egress, identity, reply, web_address_routes, App};
 use axum::body::Body;
@@ -84,7 +85,7 @@ pub struct Settings {
     hear: Option<hear::Hear>,
     silence: Duration,
     talks: Arc<Semaphore>,
-    shorts: Arc<Semaphore>,
+    pub(super) shorts: Arc<Semaphore>,
     urgent: Arc<Semaphore>,
     hints: Arc<Semaphore>,
     pictures: Arc<Semaphore>,
@@ -489,6 +490,15 @@ pub async fn serve(app: &Arc<App>, him: Him, creds: Creds, req: Request<Body>) -
             "picture",
             picture(&settings, pass, parts.uri.query().unwrap_or_default()).await,
         ),
+        ("GET", "/things") => (
+            "things",
+            things::list(&settings, pass, parts.uri.query().unwrap_or_default()).await,
+        ),
+        ("GET", "/thing") => (
+            "thing",
+            things::get(&settings, pass, parts.uri.query().unwrap_or_default()).await,
+        ),
+        ("POST", "/thing") => ("thing", things::set(&settings, pass, body).await),
         ("POST", "/unlock") => ("unlock", unlock(app, &settings, &him, pass, body).await),
         ("POST", "/stop") => ("stop", stop(&settings, body).await),
         ("POST", "/seen") => ("seen", seen(&settings, pass, body).await),
@@ -535,6 +545,7 @@ fn refuse(why: &Refusal) -> Response<Body> {
     let status = match why {
         Refusal::Door { code, .. } => match code {
             Code::BadRequest => StatusCode::BAD_REQUEST,
+            Code::BadThing => StatusCode::UNPROCESSABLE_ENTITY,
             Code::TooLarge => StatusCode::PAYLOAD_TOO_LARGE,
             // Never 401: that would mean the app's own sign-in is over.
             Code::Locked => StatusCode::LOCKED,
@@ -552,13 +563,13 @@ fn refuse(why: &Refusal) -> Response<Body> {
     reply::json(status, &why.for_page(), true)
 }
 
-type Reply = Result<Response<Body>, Refusal>;
+pub(super) type Reply = Result<Response<Body>, Refusal>;
 
-fn ok(v: Value) -> Reply {
+pub(super) fn ok(v: Value) -> Reply {
     Ok(reply::json(StatusCode::OK, &v, true))
 }
 
-fn bad_request() -> Refusal {
+pub(super) fn bad_request() -> Refusal {
     Refusal::code(Code::BadRequest)
 }
 
@@ -572,7 +583,7 @@ async fn body_of<T: serde::de::DeserializeOwned>(body: Body) -> Result<T, Refusa
     serde_json::from_slice(&read.bytes).map_err(|_| bad_request())
 }
 
-async fn place(lane: &Arc<Semaphore>) -> Result<OwnedSemaphorePermit, Refusal> {
+pub(super) async fn place(lane: &Arc<Semaphore>) -> Result<OwnedSemaphorePermit, Refusal> {
     place_within(lane, PLACE).await
 }
 
@@ -594,12 +605,12 @@ fn too_many() -> Refusal {
     }
 }
 
-fn need(pass: Option<Pass>) -> Result<Pass, Refusal> {
+pub(super) fn need(pass: Option<Pass>) -> Result<Pass, Refusal> {
     pass.ok_or_else(|| Refusal::code(Code::Locked))
 }
 
 /// The only answer line of a request that has just one.
-fn only(events: Vec<Event>) -> Result<Event, Refusal> {
+pub(super) fn only(events: Vec<Event>) -> Result<Event, Refusal> {
     let mut events = events.into_iter();
     match (events.next(), events.next()) {
         (Some(one), None) => Ok(one),
@@ -642,6 +653,7 @@ async fn status(settings: &Settings, pass: Option<Pass>) -> Reply {
         added,
         began,
         chat,
+        things,
         approval,
     } = only(door::once(settings, Ask::new("status", fields)).await?)?
     else {
@@ -655,6 +667,9 @@ async fn status(settings: &Settings, pass: Option<Pass>) -> Reply {
     // Null says that there is none. Without the field nobody knows.
     if let (Some(began), Some(state)) = (began, state.as_object_mut()) {
         state.insert("began".into(), json!(began));
+    }
+    if let (Some(things), Some(state)) = (things, state.as_object_mut()) {
+        state.insert("things".into(), json!(things));
     }
     ok(state)
 }
@@ -703,10 +718,17 @@ async fn history(settings: &Settings, pass: Option<Pass>, query: &str) -> Reply 
                 cut,
                 pictures,
                 shown,
+                things,
                 began,
             } if end.is_none() => {
                 let mut m = json!({"message": message, "at": at, "who": who, "text": text, "cut": cut, "pictures": pictures,
                     "shown": shown.unwrap_or_default()});
+                if let (Some(things), Some(m)) = (
+                    things.as_ref().filter(|t| !t.is_empty()),
+                    m.as_object_mut(),
+                ) {
+                    m.insert("things".into(), json!(things));
+                }
                 if let (Some(true), Some(m)) = (began, m.as_object_mut()) {
                     m.insert("began".into(), json!(true));
                 }

@@ -83,6 +83,30 @@
   {"v":1,"id":"9c0d1e2f-1313-4d3c-9f5e-4d3c2b1a0f13","n":0,"event":"piece","at":0,"data":"R0lGODlh"},
   {"v":1,"id":"9c0d1e2f-1313-4d3c-9f5e-4d3c2b1a0f13","n":1,"event":"end"}
  ]},
+{"name":"things",
+ "request":{"v":1,"id":"9e4f5a6b-3333-4d4e-8f5a-6b7c8d9e0f33","do":"things","pass":"p_made-up-pass-made-up-pass-made-up-pass-0001"},
+ "answer":[
+  {"v":1,"id":"9e4f5a6b-3333-4d4e-8f5a-6b7c8d9e0f33","n":0,"event":"thing","thing":"h_q7m2x9k4ta","rev":3,"look":{"title":"Balcony","parts":[{"kind":"list","name":"items"}]},"values":{"items":[{"text":"Water the lemon tree","done":true},{"text":"Buy soil","done":false},{"text":"Find the blue pot","done":false}]},"by":"him","at":"2026-12-28T14:02:11Z","back":true,"last":{"added":[],"removed":[],"ticked":["Water the lemon tree"],"unticked":[]}},
+  {"v":1,"id":"9e4f5a6b-3333-4d4e-8f5a-6b7c8d9e0f33","n":1,"event":"end"}
+ ]},
+{"name":"thing",
+ "request":{"v":1,"id":"6b1c2d3e-3030-4a1b-9c2d-3e4f5a6b7c30","do":"thing","pass":"p_made-up-pass-made-up-pass-made-up-pass-0001","thing":"h_q7m2x9k4ta"},
+ "answer":[
+  {"v":1,"id":"6b1c2d3e-3030-4a1b-9c2d-3e4f5a6b7c30","n":0,"event":"thing","thing":"h_q7m2x9k4ta","rev":3,"look":{"title":"Balcony","parts":[{"kind":"list","name":"items"}]},"values":{"items":[{"text":"Water the lemon tree","done":true},{"text":"Buy soil","done":false},{"text":"Find the blue pot","done":false}]},"by":"him","at":"2026-12-28T14:02:11Z","back":true,"last":{"added":[],"removed":[],"ticked":["Water the lemon tree"],"unticked":[]}},
+  {"v":1,"id":"6b1c2d3e-3030-4a1b-9c2d-3e4f5a6b7c30","n":1,"event":"end"}
+ ]},
+{"name":"thing-set",
+ "request":{"v":1,"id":"7c2d3e4f-3131-4b2c-8d3e-4f5a6b7c8d31","do":"thing-set","pass":"p_made-up-pass-made-up-pass-made-up-pass-0001","thing":"h_q7m2x9k4ta","base":3,"set":{"items":[{"text":"Water the lemon tree","done":true},{"text":"Buy soil","done":true},{"text":"Find the blue pot","done":false},{"text":"Ask about the frost","done":false}]}},
+ "answer":[
+  {"v":1,"id":"7c2d3e4f-3131-4b2c-8d3e-4f5a6b7c8d31","n":0,"event":"thing","thing":"h_q7m2x9k4ta","rev":4,"look":{"title":"Balcony","parts":[{"kind":"list","name":"items"}]},"values":{"items":[{"text":"Water the lemon tree","done":true},{"text":"Buy soil","done":true},{"text":"Find the blue pot","done":false},{"text":"Ask about the frost","done":false}]},"by":"him","at":"2026-12-28T14:05:40Z","back":true,"last":{"added":["Ask about the frost"],"removed":[],"ticked":["Buy soil"],"unticked":[]}},
+  {"v":1,"id":"7c2d3e4f-3131-4b2c-8d3e-4f5a6b7c8d31","n":1,"event":"end"}
+ ]},
+{"name":"thing-back",
+ "request":{"v":1,"id":"8d3e4f5a-3232-4c3d-9e4f-5a6b7c8d9e32","do":"thing-back","pass":"p_made-up-pass-made-up-pass-made-up-pass-0001","thing":"h_q7m2x9k4ta","base":4},
+ "answer":[
+  {"v":1,"id":"8d3e4f5a-3232-4c3d-9e4f-5a6b7c8d9e32","n":0,"event":"thing","thing":"h_q7m2x9k4ta","rev":5,"look":{"title":"Balcony","parts":[{"kind":"list","name":"items"}]},"values":{"items":[{"text":"Water the lemon tree","done":true},{"text":"Buy soil","done":false},{"text":"Find the blue pot","done":false}]},"by":"him","at":"2026-12-28T14:06:00Z","back":true,"last":{"added":[],"removed":["Ask about the frost"],"ticked":[],"unticked":["Buy soil"]}},
+  {"v":1,"id":"8d3e4f5a-3232-4c3d-9e4f-5a6b7c8d9e32","n":1,"event":"end"}
+ ]},
 {"name":"status",
  "request":{"v":1,"id":"7f8a9b0c-8888-4a0f-9c2b-1a0f9e8d7c10","do":"status","pass":"p_made-up-pass-made-up-pass-made-up-pass-0001"},
  "answer":[
@@ -147,6 +171,7 @@
  {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":0,"event":"error","code":"too_many","retry_after":10},
  {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":0,"event":"error","code":"away","retry_after":null},
  {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":0,"event":"error","code":"not_read","retry_after":null},
+ {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":0,"event":"error","code":"bad_thing","retry_after":null},
  {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":0,"event":"error","code":"door_failed","retry_after":null}
 ]
 }
