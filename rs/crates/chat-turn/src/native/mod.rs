@@ -942,6 +942,10 @@ impl<H: Host> Turn<'_, H> {
         gate.provenance = p.provenance.then(Taint::new);
         gate.skills = Some(self.skills);
         gate.egress = self.egress;
+        // Opt-in NOEVIA_WEB_DEDUP_GUARD=1: fresh turn-local web-results-only guard, dropped when
+        // this turn finishes. Never instantiated on Diary turns (`p.diary_journal.is_some()`).
+        gate.web_dedup = (host.web_dedup_guard() && p.diary_journal.is_none())
+            .then(crate::web_dedup::WebDedupGuard::new);
         // The tool gate's prefetch: the decided read runs before the model; when it cannot, the tool is required instead.
         if let (Some(tool), Some(args)) = (p.gate_tool.as_deref(), p.gate_prefetch.as_ref()) {
             if self.prefetch(&mut s, &mut gate, tool, args).await {
@@ -2203,11 +2207,6 @@ impl<H: Host> Turn<'_, H> {
         host.emit(&event("tool_result", result_event));
         self.exchange.tool_offset = index + 1.0;
         let reduced = (self.helpers.reduce_tool_result)(&result, self.helpers.tool_result_cap);
-        let framed = prompt_framing::framing::frame_untrusted(
-            &js::to_units("tool result"),
-            &js::to_units(tool),
-            &js::to_units(&reduced),
-        );
         let is_error = result.starts_with("ERROR")
             && !result.get(5..).is_some_and(|rest| {
                 rest.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
@@ -2219,6 +2218,12 @@ impl<H: Host> Turn<'_, H> {
         if gate.hold(host, &call.name, &result) {
             return false;
         }
+        let reduced = gate.annotate_web_result(&call.name, &result, reduced);
+        let framed = prompt_framing::framing::frame_untrusted(
+            &js::to_units("tool result"),
+            &js::to_units(tool),
+            &js::to_units(&reduced),
+        );
         self.skills.note_read(host, &call.args, &result).await;
         // #740 (framingReasoner): a confirmed search/action frame may hand the answer model the reasoner's task packet
         // instead of the raw result (core's condense op); any skip keeps the framed result exactly as before.

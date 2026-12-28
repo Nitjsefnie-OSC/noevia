@@ -372,6 +372,9 @@ pub struct Tools<'a> {
     pub egress: Option<&'a Egress>,
     /// #844: chat.cjs `cloudHold`.
     hold: chat_egress::CloudHold,
+    /// Opt-in turn-local 3-stage near-duplicate guard for web search/fetch results (`None` when
+    /// `NOEVIA_WEB_DEDUP_GUARD` is OFF or on Diary turns). Dropped when the turn ends.
+    pub web_dedup: Option<crate::web_dedup::WebDedupGuard>,
 }
 
 fn audit_denied<H: Host>(host: &H, name: &str, reason: &str) {
@@ -505,6 +508,22 @@ impl<'a> Tools<'a> {
             client: ClientResults::default(),
             egress: None,
             hold: chat_egress::CloudHold::default(),
+            web_dedup: None,
+        }
+    }
+
+    /// Annotate a successful web search / web fetch result for the model when `web_dedup` is
+    /// enabled for this turn (flags-only: 100% of `for_model` is preserved verbatim).
+    /// No-op when `web_dedup` is `None` or `tool_name` is not an allowlisted web tool.
+    pub(crate) fn annotate_web_result(
+        &mut self,
+        tool_name: &str,
+        raw_result: &str,
+        for_model: String,
+    ) -> String {
+        match self.web_dedup.as_mut() {
+            Some(guard) => guard.annotate_tool_result(tool_name, raw_result, for_model),
+            None => for_model,
         }
     }
 
@@ -756,17 +775,26 @@ impl<'a> Tools<'a> {
                 }
             },
         };
-        let for_model = (self.reduce)(&result, self.tool_result_cap);
-        let framed = prompt_framing::framing::frame_untrusted(
-            &js::to_units("tool result"),
-            &name_units,
-            &js::to_units(&for_model),
-        );
         let is_error = result.starts_with("ERROR")
             && !result.get(5..).is_some_and(|rest| {
                 rest.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
             });
         let applied = ran_ok && write_print.is_some() && !failed && !is_error;
+        let ok = !failed && !is_error;
+        let result_succeeded = ok
+            && !self.not_approved.contains(&result)
+            && !self.not_run.contains(&result);
+        let for_model = (self.reduce)(&result, self.tool_result_cap);
+        let for_model = if result_succeeded {
+            self.annotate_web_result(&call.name, &result, for_model)
+        } else {
+            for_model
+        };
+        let framed = prompt_framing::framing::frame_untrusted(
+            &js::to_units("tool result"),
+            &name_units,
+            &js::to_units(&for_model),
+        );
         let user = host.user_id();
         if applied {
             if let Some(fp) = &write_print {
@@ -795,7 +823,6 @@ impl<'a> Tools<'a> {
         if self.is_public(&call.name, applied) {
             event.push(("public", JValue::Bool(true)));
         }
-        let ok = !failed && !is_error;
         let links = if ok {
             (self.source_links)(&result)
         } else {
@@ -1012,16 +1039,25 @@ impl<'a> Tools<'a> {
         result: String,
         failed: bool,
     ) -> Outcome {
+        let is_error = result.starts_with("ERROR")
+            && !result.get(5..).is_some_and(|rest| {
+                rest.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+            });
+        let ok = !failed && !is_error;
+        let result_succeeded = ok
+            && !self.not_approved.contains(&result)
+            && !self.not_run.contains(&result);
         let for_model = (self.reduce)(&result, self.tool_result_cap);
+        let for_model = if result_succeeded {
+            self.annotate_web_result(&call.name, &result, for_model)
+        } else {
+            for_model
+        };
         let framed = prompt_framing::framing::frame_untrusted(
             &js::to_units("tool result"),
             name_units,
             &js::to_units(&for_model),
         );
-        let is_error = result.starts_with("ERROR")
-            && !result.get(5..).is_some_and(|rest| {
-                rest.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
-            });
         let mut event = vec![
             ("type", js::s("tool_result")),
             ("index", js::n(offset + call.index)),
@@ -1037,7 +1073,6 @@ impl<'a> Tools<'a> {
         if self.is_public(&call.name, false) {
             event.push(("public", JValue::Bool(true)));
         }
-        let ok = !failed && !is_error;
         let links = if ok {
             (self.source_links)(&result)
         } else {
