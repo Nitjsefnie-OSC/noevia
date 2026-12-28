@@ -627,6 +627,8 @@ export interface InstalledModel {
   /** #1084: the loader's architecture label for the model file, for loaded and unloaded models alike. */
   shape?: { arch?: string; moe?: boolean; experts?: number; active?: number; label: string } | null;
   source?: string | null;
+  /** Its file and settings are here, but the engine hasn't read its list since (`status` is then 'pending-reload', `servable` false). */
+  pendingReload?: boolean;
   mtp?: {supported:boolean;enabled:boolean;reason:string};
   /** #1179: true when the model is the system routing model (the decision role, as the server reports it); absent on older servers. */
   system?: boolean;

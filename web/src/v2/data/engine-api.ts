@@ -1,5 +1,6 @@
 import { apiFetch, fetchInstalledModels } from '../../shared/api';
 import { invalidateModelReads } from '../../shared/model-reads';
+import { isPending } from '../../shared/model-residency';
 import {
   mayTune, sameModelSet,
   parseAutotune, parseAutotuneSnapshots, parseTuneJob, parseUntuned,
@@ -287,7 +288,7 @@ export function setUpDownloaded(filename: string): Promise<SetUpResult> {
         try {
           invalidateModelReads();
           const installed = await fetchInstalledModels();
-          return installed.some((m) => m.name === section && !m.missingFile) ? 'existsReady' : 'exists';
+          return installed.some((m) => m.name === section && !m.missingFile && !isPending(m)) ? 'existsReady' : 'exists';
         } catch {
           return 'exists';
         }

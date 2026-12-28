@@ -5,7 +5,7 @@ import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
   AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from '../components/ui/alert-dialog';
-import { isResident, isSleeping } from '../../shared/model-residency';
+import { isPending, isResident, isSleeping } from '../../shared/model-residency';
 import { isSystemModel } from '../../shared/model-system';
 import { bytesToModelSizeGB, formatModelSizeGB } from '../../shared/model-size';
 import { notifyModelsChanged } from '../../shared/models-changed';
@@ -65,7 +65,7 @@ export function ModelAdminControls({ model, onChanged, onNotice }: { model: Inst
   const missing = model.missingFile === true;
   const protectedModel = !system && model.sidecarProtected === true;
   // The system decision model and the models a live service runs are run by their own services: the engine's Load and Unload would duplicate or break them.
-  const engineControls = !system && !protectedModel && !missing && !model.servedElsewhere;
+  const engineControls = !system && !protectedModel && !missing && !model.servedElsewhere && !isPending(model);
   const resident = isResident(model);
   const verb = resident ? 'unload' : 'load';
 

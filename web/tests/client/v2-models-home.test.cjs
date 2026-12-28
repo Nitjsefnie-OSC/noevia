@@ -183,13 +183,37 @@ test('Add a model and Free up space are pages of their own: the one thing, and t
     await d.mount(d.React.createElement(EngineSurface, { embedded: { section: 'add', lead: null } })); await d.waitFor(() => d.q('[data-hub-search]')); await d.settle(100); assert.equal(d.q('[data-engine-downloads]'), null, 'an old one is no news');
     const one = { ...jobs[0], id: 'new', repo: 'pub/new', filename: 'New-Q4.gguf' }; jobs = [{ ...one, status: 'downloading', pct: 40 }, ...jobs]; await d.act(async () => { notifyDownloadsChanged(); });
     const box = await d.waitFor(() => d.q('[data-engine-downloads]')); assert.ok(box.compareDocumentPosition(d.q('[data-hub-search]')) & 4, 'above the search'); assert.match(box.textContent, /New-Q4.*40%/); assert.doesNotMatch(box.textContent, /Old-Q4/);
-    jobs = [one, jobs[1]]; await d.act(async () => { notifyDownloadsChanged(); }); await d.waitFor(() => /shows in the list after the loaded models are unloaded/.test(d.q('[data-engine-downloads]')?.textContent ?? ''), { what: 'the truth about when it shows' }); assert.equal(posts.length, 1);
+    jobs = [one, jobs[1]]; await d.act(async () => { notifyDownloadsChanged(); }); await d.waitFor(() => /can be used once the loaded models have been unloaded/.test(d.q('[data-engine-downloads]')?.textContent ?? ''), { what: 'the truth about when it shows' }); assert.equal(posts.length, 1);
   });
   await page({}, async (t) => {
     await t.waitFor(() => t.q('[data-engine-alone=free] li[data-model]')); assert.equal(t.q('[data-hub-search]'), null); assert.equal(t.q('[data-engine-unified]'), null);
     const n = t.requests.filter((r) => r.url === '/api/models/installed').length; const { notifyModelsChanged } = await t.ssr('/src/shared/models-changed.ts'); await t.act(async () => { notifyModelsChanged(); }); await t.settle(100); assert.ok(t.requests.filter((r) => r.url === '/api/models/installed').length > n, 'it follows a removal');
   }, 'admin', 'free');
   for (const p of ['add', 'free']) await page({}, async (t) => { await t.waitFor(() => t.q('[data-engine-unified]')); assert.equal(t.q('[data-engine-alone]'), null); }, 'member', p);
+});
+
+test('a model whose file and settings are here but which the engine does not know yet: said so everywhere, never offered, and removable', async () => {
+  const NEW = m('Fresh-0.6B-Q4_K_M', { status: 'pending-reload', pendingReload: true, servable: false, source: 'preset', canDelete: false, sizeGB: 0.4 }), installed = [...INSTALLED, NEW];
+  await page({ helpers: HELPERS, installed }, async (t) => {
+    await t.home(); assert.match(t.say(t.q('.mh-hero p')), /^Everything is fine\. Synth4 is loaded/, 'nothing is wrong with it'); await t.click(t.row('talks')); assert.match(t.say(t.role('others')), /Fresh/); assert.match(t.say(t.role('brain')), /^.*Synth4Ready$/);
+  });
+  await page({ helpers: HELPERS, installed: [INSTALLED[0], NEW] }, async (t) => { await t.home(); await t.click(t.row('talks')); assert.match(t.say(t.role('others')), /FreshHere, but the engine doesn.t know it yet$/); });
+  await page({ installed }, async (t) => {
+    const li = await t.waitFor(() => t.q('li[data-model="Fresh-0.6B-Q4_K_M"]')), part = li.closest('section'); assert.match(t.say(part), /^Here, but the engine doesn.t know it yet1Its file and its settings are here\./); assert.equal(t.q('#v2-models-failed'), null, 'it did not fail');
+    await t.click(li.querySelector('button')); const names = [...li.querySelectorAll('button')].map((b) => b.textContent); assert.ok(names.includes('Delete') && !names.includes('Load') && !names.includes('Set role'), names.join('|'));
+  }, 'admin', 'free');
+  await withDom(server, {}, async (d) => {
+    const { isListableChatRow, isChatModelRow } = await d.ssr('/src/shared/model-kind.ts'), { offeredForRole } = await d.ssr('/src/v2/lib/auto-roles.ts'), { tunableModels } = await d.ssr('/src/v2/surfaces/Engine.tsx');
+    assert.deepEqual([isListableChatRow(NEW), isChatModelRow(NEW), offeredForRole(NEW), tunableModels([NEW]).length], [false, false, false, 0]);
+  });
+  // The page asks the list after a download: being listed is not being ready.
+  let jobs = [{ id: 'f', repo: 'pub/f', filename: 'Fresh-0.6B-Q4_K_M.gguf', status: 'downloading', pct: 50, bytes: 4e8, downloaded: 2e8, error: null }]; const answer = net({ installed });
+  await withDom(server, { role: 'admin', hash: '#/settings/engine#add', handler: (rel) => (/^\/api\/model-manager\/downloads/.test(rel) ? { jobs } : rel === '/api/model-manager/sections' ? { revision: 'r', unregistered: [] } : answer(rel)) }, async (d) => {
+    (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache(); const { EngineSurface } = await d.ssr('/src/v2/surfaces/Engine.tsx'), { notifyDownloadsChanged } = await d.ssr('/src/v2/data/model-catalog.ts');
+    await d.mount(d.React.createElement(EngineSurface, { embedded: { section: 'add', lead: null } })); await d.waitFor(() => /50%/.test(d.q('[data-engine-downloads]')?.textContent ?? ''));
+    jobs = [{ ...jobs[0], status: 'done', pct: 100 }]; await d.act(async () => { notifyDownloadsChanged(); }); await d.waitFor(() => /can be used once the loaded models/.test(d.q('[data-engine-downloads]').textContent)); assert.doesNotMatch(d.q('[data-engine-downloads]').textContent, /ready to use/);
+    jobs = [...jobs, { ...jobs[0], id: 'quick', filename: 'Quick-Q4.gguf', status: 'error', error: 'HTTP 404' }]; await d.act(async () => { notifyDownloadsChanged(); }); await d.waitFor(() => /Quick-Q4/.test(d.q('[data-engine-downloads]').textContent), { what: 'one that failed before it was seen running' });
+  });
 });
 
 test('everything else stays: an address with a part, a member, and a server that can\'t say it get the whole page', async () => {

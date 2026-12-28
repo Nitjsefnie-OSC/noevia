@@ -4,11 +4,11 @@
 import type { InstalledModel } from '../../shared/types';
 import type { ServiceAssignment, ServiceId } from '../../shared/models/assignments';
 import { isChatKindRow } from '../../shared/model-kind';
-import { isResident, isSleeping } from '../../shared/model-residency';
+import { isPending, isResident, isSleeping } from '../../shared/model-residency';
 
 /** `ready`: it answers now. `waiting`: it is here and starts when it is needed. `idle`: here, not loaded. `rules`: fixed rules do it, no model.
  *  `none`: the server knows of none. `unknown`: the server doesn't say. */
-export type RoleState = 'ready' | 'waiting' | 'idle' | 'loading' | 'switching' | 'missing' | 'failed' | 'off' | 'rules' | 'none' | 'unknown';
+export type RoleState = 'ready' | 'waiting' | 'idle' | 'pending' | 'loading' | 'switching' | 'missing' | 'failed' | 'off' | 'rules' | 'none' | 'unknown';
 export type GroupId = 'talks' | 'finds' | 'sees' | 'hears' | 'acts' | 'checks' | 'cloud';
 export type RoleId = 'brain' | 'draft' | 'others' | 'meaning' | 'exact' | 'best' | 'pictures' | 'scans' | 'documents' | 'draws' | 'video' | 'space'
   | 'voiceIn' | 'voiceOut' | 'notices' | 'music' | 'makesMusic' | 'router' | 'chooses' | 'screen' | 'private' | 'sensitive' | 'form' | 'outside';
@@ -45,7 +45,7 @@ export function helperName(full: string, target: string): string {
 }
 
 /** What is wrong, first; then what is on its way; then what works. */
-const ORDER: readonly RoleState[] = ['missing', 'failed', 'unknown', 'switching', 'loading', 'ready', 'waiting', 'idle', 'off'];
+const ORDER: readonly RoleState[] = ['missing', 'failed', 'unknown', 'switching', 'loading', 'ready', 'waiting', 'idle', 'pending', 'off'];
 const worst = (states: readonly RoleState[]): RoleState => ORDER.find((s) => states.includes(s)) ?? 'unknown';
 const of = (id: RoleId, models: KindModel[], empty: RoleState): KindRole => ({ id, models, state: models.length ? worst(models.map((m) => m.state)) : empty });
 export const WRONG: ReadonlySet<RoleState> = new Set(['missing', 'failed']);
@@ -53,6 +53,7 @@ export const WRONG: ReadonlySet<RoleState> = new Set(['missing', 'failed']);
 /** What the server says of one chat model. Asleep: it is there, and the next message wakes it. */
 function chatState(m: InstalledModel): RoleState {
   if (m.failed || m.status === 'failed' || m.loadProblem?.trim() || m.exitCode || m.exit_code) return 'failed';
+  if (isPending(m)) return 'pending';
   if (m.status === 'loading') return 'loading';
   if (isSleeping(m)) return 'waiting';
   return isResident(m) ? 'ready' : 'idle';
@@ -64,7 +65,7 @@ const SERVICE: Record<ServiceAssignment['state'], RoleState> = { active: 'ready'
 export function modelKinds(installed: readonly InstalledModel[], services: readonly ServiceAssignment[], helpers: readonly Helper[] | null, helped: readonly string[] = []): KindGroup[] {
   const here = installed.filter((m) => !m.missingFile && !m.servedElsewhere && !m.system);
   const chat = here.filter((m) => isChatKindRow(m)).map((m) => ({ m, state: chatState(m) }));
-  const names = chat.map((x) => x.m.name), up = chat.filter((x) => x.state !== 'idle' && x.state !== 'failed'), upNames = up.map((x) => x.m.name);
+  const names = chat.map((x) => x.m.name), up = chat.filter((x) => x.state !== 'idle' && x.state !== 'pending' && x.state !== 'failed'), upNames = up.map((x) => x.m.name);
   const as = (x: { m: InstalledModel; state: RoleState }, among: readonly string[]): KindModel => ({ name: shortName(x.m.name, among), full: x.m.name, state: x.state });
   const seeing = chat.filter((x) => x.m.kind === 'vision' || x.m.labels.includes('vision'));
   // The list names a speed helper and its model, not whether the engine uses it: only one that is loaded itself is called ready.
