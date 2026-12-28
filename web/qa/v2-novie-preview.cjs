@@ -66,8 +66,8 @@ new Image().src='${out}/image';const call="try{const p=new RTCPeerConnection({ic
 
 async function one(browser, { name, w, h, locale, phone = false, light = false }) {
   const port = takePort(), base = `http://localhost:${port}`, arrived = [];
-  const outside = http.createServer((q, r) => { arrived.push(q.url); r.writeHead(200, { 'access-control-allow-origin': '*' }); r.end('x'); }); outside.on('connection', () => arrived.push('a connection')); await new Promise((r) => { outside.listen(0, '127.0.0.1', r); }); const out = `http://127.0.0.1:${outside.address().port}`;
-  const calls = dgram.createSocket('udp4'); calls.on('message', () => arrived.push('a call')); await new Promise((r) => { calls.bind(0, '127.0.0.1', r); }); const udp = calls.address().port;
+  const outside = http.createServer((q, r) => { arrived.push(q.url); r.writeHead(200, { 'access-control-allow-origin': '*' }); r.end('x'); }); outside.on('connection', () => arrived.push('a connection')); await new Promise((r) => { outside.listen(takePort(), '127.0.0.1', r); }); const out = `http://127.0.0.1:${outside.address().port}`;
+  const calls = dgram.createSocket('udp4'); calls.on('message', () => arrived.push('a call')); await new Promise((r) => { calls.bind(takePort(), '127.0.0.1', r); }); const udp = calls.address().port;
   // The listeners themselves first: a bare connection and a single packet must both be heard, or a quiet outside would say nothing.
   await new Promise((r) => { const c = net.connect(outside.address().port, '127.0.0.1', () => { c.destroy(); r(); }); }); await new Promise((r) => { const c = dgram.createSocket('udp4'); c.send('x', udp, '127.0.0.1', () => { c.close(); r(); }); });
   for (let i = 0; i < 50 && arrived.length < 2; i += 1) await wait(20);
