@@ -146,6 +146,135 @@ struct Baseline {
     view: String,
 }
 
+enum LoadState {
+    /// No baseline file configured, or the authority has a failed write, queued write, or open
+    /// reload ticket: fail closed with `unknown`, never fall back to router-preset proof.
+    Blocked,
+    /// Authority is idle and healthy, but disk baseline is absent, unreadable, or `{}` tombstone.
+    Empty,
+    /// Authority is idle and healthy, and disk baseline was read.
+    Known(Baseline),
+}
+
+struct OwnedRouterRow {
+    id: String,
+    source: Option<String>,
+    preset: Option<String>,
+    tags: Option<Vec<String>>,
+}
+
+fn router_rows_serde(listing: &[Value]) -> Option<Vec<OwnedRouterRow>> {
+    let mut out = Vec::with_capacity(listing.len());
+    for row in listing {
+        let id = row.get("id")?.as_str()?.to_owned();
+        let source = row.get("source").and_then(Value::as_str).map(str::to_owned);
+        let preset = row
+            .get("status")
+            .and_then(|s| s.get("preset"))
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let tags = match row.get("tags") {
+            Some(Value::Array(items)) => items
+                .iter()
+                .map(|v| v.as_str().map(str::to_owned))
+                .collect::<Option<Vec<_>>>(),
+            _ => None,
+        };
+        out.push(OwnedRouterRow {
+            id,
+            source,
+            preset,
+            tags,
+        });
+    }
+    Some(out)
+}
+
+fn router_rows_js(listing: &[JValue]) -> Option<Vec<OwnedRouterRow>> {
+    let mut out = Vec::with_capacity(listing.len());
+    for row in listing {
+        let id = row.get("id").as_str()?.to_owned();
+        let source = row.get("source").as_str().map(str::to_owned);
+        let preset = row.get("status").get("preset").as_str().map(str::to_owned);
+        let tags = match row.get("tags") {
+            JValue::Arr(items) => items
+                .iter()
+                .map(|v| v.as_str().map(str::to_owned))
+                .collect::<Option<Vec<_>>>(),
+            _ => None,
+        };
+        out.push(OwnedRouterRow {
+            id,
+            source,
+            preset,
+            tags,
+        });
+    }
+    Some(out)
+}
+
+/// Env var declaring non-reserved llama-server router CLI overlays (`metrics=1`, `slots=false`)
+/// so fail-closed router-preset verification never has to infer CLI flags heuristically.
+pub const ROUTER_CLI_OVERLAYS_ENV: &str = "LLAMACPP_ROUTER_CLI_OVERLAYS";
+
+/// Parses `LLAMACPP_ROUTER_CLI_OVERLAYS` (comma-separated allowlisted `key=value` entries).
+/// Unset or blank yields empty; any unknown or duplicate entry refuses startup without echoing it.
+pub fn parse_router_cli_overlays(raw: Option<&str>) -> Result<Vec<(String, String)>, String> {
+    let Some(raw) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(Vec::new());
+    };
+    let mut out: Vec<(String, String)> = Vec::new();
+    for item in raw.split(',') {
+        let part = item.trim();
+        if part.is_empty() {
+            continue;
+        }
+        let Some((k, v)) = part.split_once('=') else {
+            return Err(format!(
+                "{ROUTER_CLI_OVERLAYS_ENV} must be a comma-separated list of allowlisted key=value entries (metrics=1, slots=false)"
+            ));
+        };
+        let k = k.trim();
+        let v = v.trim();
+        if !preset_reload::is_allowed_router_cli_overlay(k, v) || out.iter().any(|(ek, _)| ek == k)
+        {
+            return Err(format!(
+                "{ROUTER_CLI_OVERLAYS_ENV} contains an unsupported or duplicate entry (allowed: metrics=1, slots=false)"
+            ));
+        }
+        out.push((k.to_owned(), v.to_owned()));
+    }
+    Ok(out)
+}
+
+fn verify_against_router_rows(
+    current: Option<&str>,
+    rows: Option<&[OwnedRouterRow]>,
+    loaded: &[String],
+    overlays: &[(String, String)],
+) -> bool {
+    let (Some(current), Some(rows)) = (current, rows) else {
+        return false;
+    };
+    if loaded.is_empty() {
+        return false;
+    }
+    let borrowed: Vec<preset_reload::RouterRow<'_>> = rows
+        .iter()
+        .map(|r| preset_reload::RouterRow {
+            id: r.id.as_str(),
+            source: r.source.as_deref(),
+            preset: r.preset.as_deref(),
+            tags: r.tags.as_deref(),
+        })
+        .collect();
+    let overlay_refs: Vec<(&str, &str)> = overlays
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
+    preset_reload::check_against_router(current, &borrowed, loaded, &overlay_refs).safe()
+}
+
 /// May the router reload now without unloading any loaded model?
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Verdict {
@@ -297,6 +426,7 @@ struct Shared {
     file: Option<PathBuf>,
     epoch: String,
     timing: Timing,
+    router_cli_overlays: Vec<(String, String)>,
     write: WriteFn,
     log: LogFn,
     state: Mutex<State>,
@@ -621,9 +751,27 @@ impl Guard {
 
     /// `epoch`: this start's NOEVIA_START_ID.
     pub fn with(file: Option<PathBuf>, epoch: &str, timing: Timing) -> Guard {
-        Guard::build(file, epoch, timing, write_locked_within, stderr_note)
+        Guard::with_overlays(file, epoch, timing, Vec::new())
     }
 
+    /// Like [`Guard::with`], plus explicitly declared router CLI overlays (`LLAMACPP_ROUTER_CLI_OVERLAYS`).
+    pub fn with_overlays(
+        file: Option<PathBuf>,
+        epoch: &str,
+        timing: Timing,
+        router_cli_overlays: Vec<(String, String)>,
+    ) -> Guard {
+        Guard::build_with(
+            file,
+            epoch,
+            timing,
+            router_cli_overlays,
+            write_locked_within,
+            stderr_note,
+        )
+    }
+
+    #[cfg(test)]
     fn build(
         file: Option<PathBuf>,
         epoch: &str,
@@ -631,10 +779,22 @@ impl Guard {
         write: WriteFn,
         log: LogFn,
     ) -> Guard {
+        Guard::build_with(file, epoch, timing, Vec::new(), write, log)
+    }
+
+    fn build_with(
+        file: Option<PathBuf>,
+        epoch: &str,
+        timing: Timing,
+        router_cli_overlays: Vec<(String, String)>,
+        write: WriteFn,
+        log: LogFn,
+    ) -> Guard {
         let shared = Arc::new(Shared {
             file,
             epoch: epoch.to_owned(),
             timing,
+            router_cli_overlays,
             write,
             log,
             state: Mutex::new(State::default()),
@@ -684,11 +844,11 @@ impl Guard {
         self.shared.lock().bridged
     }
 
-    /// The saved baseline, or `None` (unknown): a failed or pending write, an open ticket, no
-    /// file, unreadable, or the `{}` tombstone.
-    fn load(&self) -> Option<Baseline> {
-        let file = self.shared.file.as_ref()?;
-        let (expired, unknown) = {
+    fn load_state(&self) -> LoadState {
+        let Some(file) = self.shared.file.as_ref() else {
+            return LoadState::Blocked;
+        };
+        let (expired, blocked) = {
             let mut st = self.shared.lock();
             let expired = self.shared.sweep(&mut st);
             (
@@ -697,10 +857,22 @@ impl Guard {
             )
         };
         self.shared.note_expired(expired);
-        if unknown {
-            return None;
+        if blocked {
+            return LoadState::Blocked;
         }
-        read_baseline(file)
+        match read_baseline(file) {
+            Some(base) => LoadState::Known(base),
+            None => LoadState::Empty,
+        }
+    }
+
+    /// The saved baseline, or `None` (unknown): a failed or pending write, an open ticket, no
+    /// file, unreadable, or the `{}` tombstone.
+    fn load(&self) -> Option<Baseline> {
+        match self.load_state() {
+            LoadState::Known(base) => Some(base),
+            LoadState::Blocked | LoadState::Empty => None,
+        }
     }
 
     /// Queue a write and wait until it was tried.
@@ -918,7 +1090,13 @@ impl Guard {
         listing: Option<&[Value]>,
         loaded: &[String],
     ) -> Verdict {
-        self.verdict_of_view(current, listing.map(engine_view), loaded)
+        let router_rows = listing.and_then(router_rows_serde);
+        self.verdict_of_view(
+            current,
+            listing.map(engine_view),
+            router_rows.as_deref(),
+            loaded,
+        )
     }
 
     /// `view`: `None` without a listing, `Some(None)` for a listing with no view.
@@ -926,15 +1104,44 @@ impl Guard {
         &self,
         current: Option<&str>,
         view: Option<Option<String>>,
+        router_rows: Option<&[OwnedRouterRow]>,
         loaded: &[String],
     ) -> Verdict {
-        let Some(base) = self.load() else {
-            return unsafe_because("unknown");
+        let base = match self.load_state() {
+            LoadState::Blocked => return unsafe_because("unknown"),
+            LoadState::Empty => {
+                if verify_against_router_rows(
+                    current,
+                    router_rows,
+                    loaded,
+                    &self.shared.router_cli_overlays,
+                ) {
+                    return Verdict {
+                        safe: true,
+                        reason: "router_verified".into(),
+                        changed: Vec::new(),
+                    };
+                }
+                return unsafe_because("unknown");
+            }
+            LoadState::Known(base) => base,
         };
         let Some(view) = view.flatten() else {
             return unsafe_because("unknown");
         };
         if view != base.view {
+            if verify_against_router_rows(
+                current,
+                router_rows,
+                loaded,
+                &self.shared.router_cli_overlays,
+            ) {
+                return Verdict {
+                    safe: true,
+                    reason: "router_verified".into(),
+                    changed: Vec::new(),
+                };
+            }
             return unsafe_because("engine_moved");
         }
         let Some(current) = current else {
@@ -1083,12 +1290,16 @@ impl Guard {
                 let Some(loaded) = loaded else {
                     return bad("loaded must be a list of ids", "bad_request");
                 };
-                let view = match body.get("rows") {
-                    JValue::Arr(rows) => Some(engine_view_js(rows)),
-                    JValue::Undefined | JValue::Null => None,
-                    _ => Some(None),
+                let (view, router_rows) = match body.get("rows") {
+                    JValue::Arr(rows) => (Some(engine_view_js(rows)), router_rows_js(rows)),
+                    JValue::Undefined | JValue::Null => (None, None),
+                    _ => (Some(None), None),
                 };
-                (200, self.verdict_of_view(current, view, &loaded).to_js())
+                (
+                    200,
+                    self.verdict_of_view(current, view, router_rows.as_deref(), &loaded)
+                        .to_js(),
+                )
             }
             "router-text" => {
                 let view = match body.get("rows") {
@@ -2913,5 +3124,60 @@ mod tests {
         write_locked(&file, b"{\"a\":1}").unwrap();
         t.join().unwrap();
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "{\"a\":1}");
+    }
+
+    #[test]
+    fn router_verified_recovery_works_when_idle_and_blocks_while_ticket_open() {
+        let d = tempfile::tempdir().unwrap();
+        let preset =
+            "[A]\ncache-ram = 512\nlog-colors = off\nmetrics = 1\nmodel = /models/a.gguf\n\n";
+        let rows = vec![json!({
+            "id": "A",
+            "source": "preset",
+            "tags": [],
+            "status": { "value": "loaded", "preset": preset }
+        })];
+        let appended = format!("{BASE}\n[B]\nmodel = /models/b.gguf\n");
+        let loaded = vec!["A".to_owned()];
+
+        // Without declared CLI overlay, extra `metrics = 1` in status.preset fails closed.
+        let strict_g = guard(d.path());
+        assert!(!strict_g.verdict(Some(&appended), Some(&rows), &loaded).safe);
+
+        // With `metrics=1` explicitly declared, idle empty baseline recovers cleanly.
+        let g = Guard::with_overlays(
+            Some(d.path().join("native-preset-reload-x.json")),
+            "",
+            Timing::default(),
+            vec![("metrics".into(), "1".into())],
+        );
+        let v = g.verdict(Some(&appended), Some(&rows), &loaded);
+        assert!(v.safe, "{v:?}");
+        assert_eq!(v.reason, "router_verified");
+
+        // An open reload ticket still blocks recovery fail-closed.
+        let ticket = g.begin(ORIGIN_RUST).ticket;
+        let blocked = g.verdict(Some(&appended), Some(&rows), &loaded);
+        assert!(!blocked.safe);
+        assert_eq!(blocked.reason, "unknown");
+        let _ = g.settle(&ticket, Settle::Forget);
+
+        // Editing loaded section still refuses fail-closed (`unknown`).
+        let edited = BASE.replace("cache-ram = 512", "cache-ram = 1024");
+        let refused = g.verdict(Some(&edited), Some(&rows), &loaded);
+        assert!(!refused.safe);
+        assert_eq!(refused.reason, "unknown");
+
+        // Strict overlay env parser accepts metrics=1,slots=false and rejects arbitrary keys.
+        assert_eq!(
+            parse_router_cli_overlays(Some("metrics=1, slots=false")).unwrap(),
+            vec![
+                ("metrics".to_owned(), "1".to_owned()),
+                ("slots".to_owned(), "false".to_owned())
+            ]
+        );
+        assert!(parse_router_cli_overlays(None).unwrap().is_empty());
+        assert!(parse_router_cli_overlays(Some("ctx-size=4096")).is_err());
+        assert!(parse_router_cli_overlays(Some("metrics=1,metrics=1")).is_err());
     }
 }
