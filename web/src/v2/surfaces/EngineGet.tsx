@@ -121,7 +121,7 @@ function PlacementPicker({ value, onChange }: { value: Placement; onChange: (p: 
   return (
     <fieldset data-placement className="flex min-w-0 flex-col gap-1.5">
       <legend className="mb-1.5 text-xs text-fg-muted">{t('ai.models.mode.label')}</legend>
-      <div className="grid grid-cols-2 gap-1.5">
+      <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
         {PLACEMENTS.map((p) => (
           <label key={p} className={cn('flex min-h-touch cursor-pointer items-start gap-2.5 rounded-lg px-3 py-2', value === p ? 'bg-selected' : 'bg-field hover:bg-hover')}>
             <input type="radio" name="v2-placement" value={p} checked={value === p} onChange={() => onChange(p)} className="mt-1 shrink-0" />
@@ -157,9 +157,9 @@ function CardSettings({ repo, file }: { repo: string; file: string }) {
   return (
     <div data-card-settings className="mx-3 mb-3 flex flex-col gap-2 rounded-md bg-field px-3 py-2 sm:ml-9">
       <h4 className="text-xs font-medium text-fg">{t('ai.models.card.title')}</h4>
-      <dl className="grid grid-cols-2 gap-x-4 gap-y-1.5 text-xs sm:grid-cols-3">
+      <dl className="grid grid-cols-1 gap-x-4 gap-y-2 text-xs sm:grid-cols-3">
         {rows.map(([name, value]) => (
-          <div key={name} className="min-w-0"><dt className="text-fg-subtle">{name}</dt><dd className="break-words tabular-nums text-fg">{value}</dd></div>
+          <div key={name} className="min-w-0"><dt className="break-words text-fg-subtle">{name}</dt><dd className="break-words tabular-nums text-fg">{value}</dd></div>
         ))}
       </dl>
     </div>
@@ -640,12 +640,12 @@ function QuantRows({ repo, owner, trusted, suggested, searchOptions, preview, ha
           const fit = isSelected && plan?.state === 'ready' ? planFit(plan.plan) : estimate;
           return (
             <li key={c.key} role="presentation" data-quant-row={c.quant ?? c.key} data-wanted={wanted || undefined} data-selected={isSelected || undefined}
-              className={cn('flex flex-wrap items-center gap-x-3 gap-y-1 rounded-md px-3 py-2', isSelected ? 'bg-selected' : 'bg-field')}>
+              className={cn('flex flex-col gap-2 rounded-md px-3 py-2 sm:flex-row sm:items-center sm:gap-x-3', isSelected ? 'bg-selected' : 'bg-field')}>
               <label className="flex min-h-touch min-w-0 flex-1 cursor-pointer items-center gap-3">
                 <input type="radio" name={`v2-quant-${repo}`} className="shrink-0" checked={isSelected} onChange={() => onPick(c.key)} />
-                <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                  <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                    <span className="text-sm font-medium text-fg" title={c.path}>{c.quant ?? t('engine.get.noQuant')}</span>
+                <span className="flex min-w-0 flex-1 flex-col gap-1">
+                  <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                    <span className="break-words text-sm font-medium text-fg" title={c.path}>{c.quant ?? t('engine.get.noQuant')}</span>
                     <span data-quant-size className="text-xs tabular-nums text-fg-muted">
                       {c.bytes > 0 ? size(c.bytes) : t('ai.models.sizeUnknown')}
                       {left === 0 ? ` · ${t('ai.models.downloaded')}` : left !== null && left < c.bytes ? ` · ${t('ai.models.left', { size: size(left) })}` : ''}
@@ -660,7 +660,7 @@ function QuantRows({ repo, owner, trusted, suggested, searchOptions, preview, ha
                   ) : null}
                 </span>
               </label>
-              <Button size="sm" variant={isSelected ? 'brand' : 'secondary'} className="min-h-touch" data-quant-download disabled={on || !(c.bytes > 0)}
+              <Button size="sm" variant={isSelected ? 'brand' : 'secondary'} className="min-h-touch shrink-0 self-start sm:self-auto" data-quant-download disabled={on || !(c.bytes > 0)}
                 aria-label={t('ai.models.downloadName', { name: c.quant ?? baseName(c.path) })} onClick={() => onDownload({ kind: 'file', repo, owner, trusted, choice: c, fit, fitVerdict: verdict })}>
                 {t('ai.models.download')}
               </Button>
@@ -677,7 +677,7 @@ function QuantRows({ repo, owner, trusted, suggested, searchOptions, preview, ha
             data-other-sizes={String(otherCount)}
             aria-expanded={showAll}
             aria-controls={listId}
-            className="min-h-touch px-2 text-xs text-fg-muted hover:text-fg"
+            className="h-auto min-h-touch max-w-full whitespace-normal px-2 py-2 text-left text-xs text-fg-muted hover:text-fg"
             onClick={() => {
               if (showAll && serverSuggested && picked && picked !== serverSuggested.c.key) onPick(serverSuggested.c.key);
               setShowAll((v) => !v);

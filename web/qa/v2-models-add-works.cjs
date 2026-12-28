@@ -234,6 +234,8 @@ async function runViewport(browser, base, { name, width, height, locale, colorSc
     await p.waitForTimeout(200);
     await p.locator('[data-hub-result="synth-org/Many-19-GGUF"]').scrollIntoViewIfNeeded();
     await shot(p, `models-add-200pct-${name}`);
+    const foldClip = await p.locator('[data-hub-result="synth-org/Many-19-GGUF"] [data-other-sizes="18"]').evaluate((e) => e.scrollWidth - e.clientWidth);
+    check(foldClip <= 1, `${name}: fold button text not clipped at 200% text (${foldClip})`);
     check(await overflow(p) <= 1, `${name}: no horizontal overflow at 200% text (${await overflow(p)})`);
     await p.addStyleTag({ content: 'html{font-size:100%!important}' });
     await p.waitForTimeout(100);

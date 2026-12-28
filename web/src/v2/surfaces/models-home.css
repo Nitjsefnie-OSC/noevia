@@ -63,7 +63,7 @@
   .mh-row > .mh-ic { grid-row: 1 / 4; align-self: start; margin-top: 2px }
   .mh-row > .mh-name { grid-column: 2; grid-row: 1; align-self: start }
   .mh-row > .mh-main { grid-column: 2; grid-row: 2 }
-  .mh-row > .mh-main:empty { display: none }
+  .mh-row > span:empty { display: none }
   .mh-row > .mh-state { grid-column: 2; grid-row: 3; max-width: none }
   .mh-row > .mh-chev { grid-column: 3; grid-row: 1 / 4 }
   .mh-roles { padding-inline: var(--sp-4) }
