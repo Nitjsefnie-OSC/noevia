@@ -183,6 +183,19 @@ async function one(browser, { name, w, h, locale, phone = false, light = false }
     }, null, { timeout: 20000 });
     const text = await page.locator('[data-novie-tab]').innerText();
     check(text.includes('shopping-list-very-long-name-for-narrow-phone.txt') && text.includes('dropped.md'), `${name}: file names survive reload`);
+    // His sent picture opens large, can be closed with Escape, and returns focus.
+    const hisPic = page.locator('button[data-novie-picture]').first();
+    const hisPicBox = await hisPic.boundingBox();
+    check(!!hisPicBox && hisPicBox.width >= 44 && hisPicBox.height >= 44, `${name}: his sent picture is 44px`, hisPicBox ? `${Math.round(hisPicBox.width)} x ${Math.round(hisPicBox.height)}` : 'missing');
+    await hisPic.click();
+    const large = page.locator('[data-novie-large]');
+    await large.waitFor({ timeout: 5000 });
+    await page.waitForTimeout(300);
+    const largeImg = await large.locator('img').boundingBox();
+    check(!!largeImg && largeImg.width > hisPicBox.width * 1.5, `${name}: his sent picture opens large`, largeImg ? `${Math.round(largeImg.width)} x ${Math.round(largeImg.height)}` : 'missing');
+    await page.keyboard.press('Escape');
+    await large.waitFor({ state: 'detached', timeout: 5000 });
+    check(await page.evaluate(() => document.activeElement?.hasAttribute('data-novie-picture')), `${name}: his sent picture returns focus on close`);
     await fits('reloaded');
     await shot('3-reloaded');
 
