@@ -10,6 +10,7 @@ const path = require('node:path');
 
 const DOCKERFILE = path.join(__dirname, '../../../build/web.Dockerfile');
 const ASSEMBLER = path.join(__dirname, '../../../deploy/tools/assemble-release.sh');
+const CI = path.join(__dirname, '../../../.github/workflows/ci.yml');
 const CHECKOUT = fs.existsSync(path.join(__dirname, '../../../release/versions.lock'));
 /** Read only if it is there, so the image does not need it: file name, path, why. */
 const OPTIONAL = [['search-limits-2399.test.cjs', 'noevia-core/server/routes/chat-lists.cjs', 'an old checkout beside this one; compared only if it exists']];
@@ -38,6 +39,15 @@ const missing = (paths, copies) => paths.filter((p) => !copies.some((c) => p ===
 /** The root's own files the recipe copies (`COPY noevia/x …`, any stage) that the packed release's .dockerignore still shuts out: it ignores noevia/ but for `!noevia/x`. */
 const shutOut = (dockerfile, assembler) => [...dockerfile.matchAll(/^COPY (noevia\/\S+) /gm)].map(([, from]) => from).filter((from) => !assembler.includes(`\\n!${from}\\n`));
 
+/** The root's own files the recipe copies that the path filter `assembly` of ci.yml does not list, by name or by a folder above them: a change to one alone would skip the jobs that build the image and run its tests (#4728). */
+function unwatched(dockerfile, ci) {
+  const block = /^( +)assembly:\n((?:\1 +\S.*\n)+)/m.exec(ci);
+  assert.ok(block, 'no assembly filter in ci.yml');
+  const listed = [...block[2].matchAll(/^ +- '([^']+)'/gm)].map(([, glob]) => glob);
+  const files = [...dockerfile.matchAll(/^COPY noevia\/(\S+) /gm)].map(([, file]) => file);
+  return files.filter((file) => !listed.some((glob) => file === glob || (glob.endsWith('/**') && file.startsWith(glob.slice(0, -2)))));
+}
+
 test('the check finds what it is for', () => {
   assert.deepEqual(climbs(`require('../../../rs/a.json'); path.join(__dirname, '..', '..', '..', 'docs', 'b.md'); path.resolve(__dirname, "../../..")`), ['rs/a.json', '', 'docs/b.md']);
   assert.deepEqual(climbs(`require('../../src/x.ts'); require('../../../core/server/y.cjs'); path.join(__dirname, '..', '..', 'src')`), []);
@@ -46,6 +56,8 @@ test('the check finds what it is for', () => {
   assert.deepEqual(climbs(`read('../fixtures/a.json'); require('../stub.cjs')`), [], 'without such a root one step up stays inside web/');
   assert.deepEqual(copied('FROM node AS build\nCOPY noevia/NOTICES.md /NOTICES.md\nCOPY noevia/b.md /c.md\n'), ['NOTICES.md']);
   assert.deepEqual(shutOut('COPY noevia/a.md /a.md\nCOPY noevia/b.sh /app/b.sh\nCOPY --from=x /y /z\n', "printf 'noevia\\n!noevia/a.md\\nservices\\n'"), ['noevia/b.sh']);
+  const filters = "filters: |\n    deploy:\n      - 'b.md'\n    assembly:\n      - 'build/**'\n      # why\n      - 'a.md'\n    split:\n      - 'c.md'\n";
+  assert.deepEqual(unwatched('COPY noevia/a.md /a.md\nCOPY noevia/b.md /b.md\nCOPY noevia/build/x.sh /x.sh\nCOPY noevia/builder /y\nCOPY noevia/c.md /c.md\nCOPY web/ ./\n', filters), ['b.md', 'builder', 'c.md']);
   const docker = 'FROM a AS front\nCOPY docs /docs\nFROM node AS build\nCOPY web/ ./\nCOPY rs/one.json /rs/one.json\nCOPY rs/dir/ /rs/dir/\nCOPY rs/moved.json /x.json\nFROM b\nCOPY docs /docs\n';
   assert.deepEqual(copied(docker), ['rs/one.json', 'rs/dir']);
   assert.deepEqual(missing(['rs/one.json', 'rs/dir/deep.json', 'rs/dir2/x', 'rs/moved.json', 'docs/a', ''], copied(docker)), ['rs/dir2/x', 'rs/moved.json', 'docs/a', '']);
@@ -63,4 +75,8 @@ test('every file the client tests read outside web/ and core/ is in the image to
 
 test("the root's own files the recipe copies get past the release's .dockerignore", { skip: !CHECKOUT && 'inside the image' }, () => {
   assert.deepEqual(shutOut(fs.readFileSync(DOCKERFILE, 'utf8'), fs.readFileSync(ASSEMBLER, 'utf8')), [], 'add "!<path>" to the .dockerignore line of deploy/tools/assemble-release.sh');
+});
+
+test("a change to one of the root's own files the recipe copies starts the CI jobs that build it", { skip: !CHECKOUT && 'inside the image' }, () => {
+  assert.deepEqual(unwatched(fs.readFileSync(DOCKERFILE, 'utf8'), fs.readFileSync(CI, 'utf8')), [], 'add "- \'<path>\'" to the assembly filter of .github/workflows/ci.yml');
 });

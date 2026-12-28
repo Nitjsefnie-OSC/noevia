@@ -117,6 +117,8 @@ jobs:
               - 'compose.yaml'
               - 'compose.*.yaml'
               - '.env.example'
+              # The web image copies it, and a client test reads it.
+              - 'THIRD_PARTY_NOTICES.md'
             split:
               - 'tools/repo-split/**'
             sandbox:
