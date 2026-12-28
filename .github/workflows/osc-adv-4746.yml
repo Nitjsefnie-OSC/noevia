@@ -49,9 +49,9 @@ jobs:
     - name: Build
       run: |
         sudo apt-get update -q && sudo apt-get install -y -q gdb > /dev/null
-        cargo test --locked -p policy-leaves -p chat-egress -p chat-prepare -p provider-egress -p autorouter -p borrowed-intelligence -p chat-graph-writer -p backend-runtime -p prompt-framing -p ssrf-policy -p stream-guard -p tool-gate -p toolboxes-permitted -p code-net-guard -p storage-path -p secret-envelope --no-run --message-format=json > "$RUNNER_TEMP/build.json"
+        cargo test --locked -p policy-leaves -p chat-egress -p chat-prepare -p provider-egress -p autorouter -p borrowed-intelligence -p chat-graph-writer -p backend-runtime -p prompt-framing -p ssrf-policy -p stream-guard -p tool-gate -p toolboxes-permitted -p code-net-guard -p storage-path -p secret-envelope --no-run --message-format=json-render-diagnostics > "$RUNNER_TEMP/build.json"
         jq -r 'select(.executable != null and .target.name == "suite" and (.manifest_path | endswith("chat-prepare/Cargo.toml"))) | .executable' "$RUNNER_TEMP/build.json" | tail -1 > "$RUNNER_TEMP/bin"
-        cat "$RUNNER_TEMP/bin"
+        cat "$RUNNER_TEMP/bin"; df -h . | tail -1
     - name: How often it overflows
       run: |
         bin=$(cat "$RUNNER_TEMP/bin")
