@@ -23,6 +23,8 @@ export interface KeysState {
   keys: Keys | null;
   /** The new device that asks now, on one that opens her. */
   asking: Asking | null;
+  /** The number as far as he has typed it, for this one device: the card can move between the page and an open list. */
+  typed: string;
   busy: boolean;
   why: KeyWhy | null;
   /** The list is open. */
@@ -51,7 +53,7 @@ export interface KeyDeps {
 
 const LOOK_MS = 2000;
 const FIVE_MINUTES = 300_000;
-const START: KeysState = { can: false, mine: null, mineWhy: null, keys: null, asking: null, busy: false, why: null, listed: false };
+const START: KeysState = { can: false, mine: null, mineWhy: null, keys: null, asking: null, typed: '', busy: false, why: null, listed: false };
 
 const text = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? v : null);
 function keysOf(raw: unknown): { keys: Keys; asking: Asking | null } | null {
@@ -105,7 +107,7 @@ export class NovieKeys {
 
   close(): void { this.closed = true; this.end(); this.state = START; }
   /** The talk is locked: what is known of her keys goes with it. This device's own request stays. */
-  locked(): void { if (this.state.keys || this.state.asking || this.state.why || this.state.listed) this.set({ keys: null, asking: null, why: null, busy: false, listed: false }); }
+  locked(): void { if (this.state.keys || this.state.asking || this.state.why || this.state.listed) this.set({ keys: null, asking: null, typed: '', why: null, busy: false, listed: false }); }
 
   // ── This device is new ────────────────────────────────────────────────────────────────────
 
@@ -186,14 +188,14 @@ export class NovieKeys {
     this.lookedAt = this.deps.now();
     if (this.state.mine || this.state.mineWhy) this.leave(); // it is open: this device needs nothing more
     const said = keysOf(raw);
-    if (!said) { if (this.state.keys) this.set({ keys: null, asking: null, why: null, busy: false, listed: false }); return; }
+    if (!said) { if (this.state.keys) this.set({ keys: null, asking: null, typed: '', why: null, busy: false, listed: false }); return; }
     const asking = said.asking && !this.done.has(said.asking.ask) ? said.asking : null, was = this.state.asking;
     const keys = { ...said.keys, list: said.keys.list.map((k) => (k.ask && this.read.has(k.ask) ? { ...k, noted: true } : k)) };
     const same = was?.ask === asking?.ask;
     if (same && this.state.keys && JSON.stringify([keys, asking]) === JSON.stringify([this.state.keys, was])) return;
     // It ran out, or he said no on another device: said once. Another one is another question, with nothing left over from the last.
     const ended = was && !asking && !keys.list.some((k) => k.ask === was.ask) ? { code: 'not_found' as Code, minutes: 0, left: null } : null;
-    this.set({ keys, asking, ...(same ? {} : { busy: false, why: asking || was ? ended : this.state.why }) });
+    this.set({ keys, asking, ...(same ? {} : { typed: '', busy: false, why: asking || was ? ended : this.state.why }) });
   }
   /** Looks whether a device asks, when nothing else has looked for a while: while she answers, sleeps or is away. */
   async glance(every: number): Promise<void> {
@@ -205,8 +207,9 @@ export class NovieKeys {
     try { const s = await this.deps.status(); if (s.unlocked && !this.closed) this.told(s.keys); } catch { /* the next look says it */ }
   }
 
+  type(typed: string): void { if (this.state.asking) this.set({ typed: typed.replace(/[^0-9 ]/g, '') }); }
   /** "Add this device": the number as he typed it, then one touch. */
-  async confirm(typed: string): Promise<void> {
+  async confirm(typed = this.state.typed): Promise<void> {
     const asking = this.state.asking, number = typed.replace(/\s/g, '');
     if (!asking || this.state.busy) return;
     if (!/^[0-9]{6}$/.test(number)) { this.set({ why: { code: 'wrong_number', minutes: 0, left: null } }); return; }
@@ -233,13 +236,14 @@ export class NovieKeys {
   }
   private over(ask: string, why: KeyWhy | null): void {
     this.done.add(ask);
-    if (this.state.asking?.ask === ask) this.set({ asking: null, busy: false, why });
+    if (this.state.asking?.ask === ask) this.set({ asking: null, typed: '', busy: false, why });
   }
   private failed(ask: string, why: KeyWhy): void {
     if (why.code === 'locked') { this.set({ busy: false }); this.deps.locked(); return; }
     // The request is gone, whichever of them it was.
     if (why.code === 'too_many' || why.code === 'not_found' || why.code === 'keys_full' || why.code === 'key_known') { this.over(ask, why); return; }
-    if (this.state.asking?.ask === ask) this.set({ busy: false, why });
+    // A wrong number goes away, so that the next one is typed anew.
+    if (this.state.asking?.ask === ask) this.set({ busy: false, why, ...(why.code === 'wrong_number' ? { typed: '' } : {}) });
   }
   /** He has read how it ended. */
   leaveCard(): void { this.set({ why: null }); }

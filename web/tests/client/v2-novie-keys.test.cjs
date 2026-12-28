@@ -204,6 +204,7 @@ test('the device that opens her asks for the number and never has it itself', ()
     await d.click(d.q('[data-novie-new-yes]'));
     await d.waitFor(() => says.test(card.querySelector('[role="alert"]').textContent), { what: `${left} left` });
     assert.equal(box().value, '', 'typed anew');
+    assert.equal(d.w.document.activeElement, box(), 'and the box is ready for it');
   }
   assert.equal(m.touches.length, 0, 'no touch for a wrong number');
   delete m.says['/key begin'];
@@ -221,7 +222,7 @@ test('the device that opens her asks for the number and never has it itself', ()
   assert.equal(!!d.q('[data-novie-new-device]'), false);
 }));
 
-test('nothing is added before the end of the card was in view, not with Enter either; "No" always works', () => withDom(server, {}, async (d) => {
+test('nothing is added before the end of the card was in view, not with Enter either; "No" works before that too', () => withDom(server, {}, async (d) => {
   const m = madeUp({ keys: { most: 8, asking: PC, list: [HAND] } });
   d.w.endAt = 5000; // far below what he sees
   global.IntersectionObserver = class { constructor(cb) { this.cb = cb; } observe(el) { this.cb([{ target: el, isIntersecting: el.hasAttribute('data-request-start') }]); } unobserve() {} disconnect() {} };
@@ -403,4 +404,59 @@ test('her own question stands on an open list too, before the device, and on the
   assert.deepEqual([where('ask'), where('new-device')], [[0, 0], [1, 0]]);
   await d.act(async () => { tab.things.closeThing(); });
   await d.waitFor(() => !d.q('[data-novie-thing-pane]') && d.q('.nt [data-novie-new-device]'), { what: 'the page again' });
+}));
+
+/** On a phone, with a list of theirs open. */
+async function overList(d) {
+  d.w.innerWidth = 390;
+  const m = madeUp({ keys: { most: 8, asking: PC, list: [HAND] } }), list = { thing: 'h_shed000001', rev: 1, look: { title: 'Garden shed', parts: [{ kind: 'list', name: 'items' }] }, values: { items: [{ text: 'Four posts', done: false }] }, by: 'her', at: soon(0), back: false, last: { added: ['Four posts'], removed: [], ticked: [], unticked: [] } };
+  m.says['/things'] = () => new Response(JSON.stringify({ things: [list] }));
+  m.says['/thing?thing=h_shed000001'] = () => new Response(JSON.stringify(list));
+  const tab = await page(d, m), show = async (open) => { await d.act(async () => { if (open) tab.things.openThing('h_shed000001'); else tab.things.closeThing(); }); await d.waitFor(() => !!d.q('[data-novie-thing-pane]') === open, { what: open ? 'the list' : 'the page' }); };
+  return { m, tab, show, box: () => d.q('[data-novie-new-number]') };
+}
+
+test('what he has typed moves with the card, onto the list and back, also past a question of hers', () => withDom(server, {}, async (d) => {
+  const { m, tab, show, box } = await overList(d);
+  await d.waitFor(box, { what: 'the card' });
+  await d.setValue(box(), '482');
+  await show(true);
+  assert.equal(box().value, '482');
+  await d.setValue(box(), '482 9');
+  m.she.runs = ['r_1'];
+  m.she.approval = { run: 'r_1', request: 'a_1', generation: 1, command: 'ls', reason: 'looks', choices: ['once', 'deny'], expires: soon() };
+  m.says['/approval answer'] = () => { m.she.approval = null; m.she.runs = []; return new Response('{"choice":"deny"}'); };
+  await d.act(() => tab.open());
+  assert.equal(box(), null);
+  await d.click(d.q('[data-novie-thing-pane] [data-novie-deny]'));
+  await d.waitFor(box, { what: 'the card again' });
+  assert.equal(box().value, '482 9');
+  await show(false);
+  assert.equal(box().value, '482 9');
+  assert.notEqual(d.w.document.activeElement?.hasAttribute('data-novie-new-number'), true, 'a card that has only moved doesn’t take the focus');
+}));
+
+test('a number that was typed for one device is not there for the next one', () => withDom(server, {}, async (d) => {
+  const m = madeUp({ keys: { most: 8, asking: PC, list: [HAND] } }), tab = await page(d, m), box = () => d.q('[data-novie-new-number]');
+  await d.waitFor(box, { what: 'the card' });
+  await d.setValue(box(), '482913');
+  m.she.keys = { most: 8, asking: { ...PC, ask: 'k_2', name: 'Another' }, list: [HAND] };
+  await d.act(() => tab.open());
+  assert.match(d.q('[data-novie-new-device]').textContent, /Another/);
+  assert.deepEqual([box().value, tab.keys.snapshot().typed], ['', '']);
+}));
+
+test('a sign-out ends all of it: no number, no key and nobody who still looks', () => withDom(server, {}, async (d) => {
+  const m = madeUp({ unlocked: false }), tab = await load(d, m);
+  await tab.keys.add();
+  assert.equal(tab.keys.snapshot().mine.how, 'waiting');
+  tab.close();
+  assert.deepEqual([tab.keys.snapshot().mine, tab.keys.snapshot().keys, m.waits.filter((w) => !w.off && w.ms === 2000).length], [null, null, 0]);
+  const asked = m.asked.length;
+  await tab.keys.add(); await tab.keys.glance(0); await tick();
+  assert.equal(m.asked.length, asked, 'nothing more is asked');
+  const open = madeUp({ keys: { most: 8, asking: PC, list: [HAND] } }), his = await load(d, open);
+  await his.open();
+  his.close();
+  assert.deepEqual([his.keys.snapshot().keys, his.keys.snapshot().asking], [null, null]);
 }));

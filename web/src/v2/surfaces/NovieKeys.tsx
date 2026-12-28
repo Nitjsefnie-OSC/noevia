@@ -115,18 +115,18 @@ export function NewDevice({ keys }: { keys: NovieKeys }) {
 /** He types what the new device shows; nothing fills it in, and "No" is always one press. */
 function Card({ asking, keys }: { asking: Asking; keys: NovieKeys }) {
   const t = useT();
-  const { busy, why } = useKeys(keys);
-  const [typed, setTyped] = useState('');
+  const { busy, why, typed } = useKeys(keys);
   // The device's own word for itself stands in the sentence as an element of its own, so it can't run on into it.
   const [before, after] = t('novie.new.key', { name: '\n' }).split('\n');
   const box = useRef<HTMLInputElement>(null), id = useId(), says = useId();
-  // A wrong number goes away, so that the next one is typed anew.
-  useEffect(() => { if (why?.code === 'wrong_number' && why.left) { setTyped(''); box.current?.focus(); } }, [why]);
+  // After a wrong number the box is ready for the next one. Not when the card has only moved: that would bring a phone's keyboard up again.
+  const met = useRef(why);
+  useEffect(() => { if (why !== met.current && why?.code === 'wrong_number' && why.left) box.current?.focus(); met.current = why; }, [why]);
   return (
     <ApprovalCard as="section" asks={asking.ask} data-novie-new-device="" aria-label={t('novie.new.title')} title={t('novie.new.title')}
       actions={(
         <>
-          <ApproveButton data-novie-new-yes="" disabled={busy} onClick={() => void keys.confirm(typed)}><KeyRound aria-hidden /> {t('novie.add.button')}</ApproveButton>
+          <ApproveButton data-novie-new-yes="" disabled={busy} onClick={() => void keys.confirm()}><KeyRound aria-hidden /> {t('novie.add.button')}</ApproveButton>
           <DenyButton data-novie-new-no="" disabled={busy} onClick={() => void keys.refuse()}>{t('novie.new.no')}</DenyButton>
         </>
       )}>
@@ -137,7 +137,7 @@ function Card({ asking, keys }: { asking: Asking; keys: NovieKeys }) {
       <form className="nt-type" onSubmit={(e) => { e.preventDefault(); e.currentTarget.closest('[data-novie-new-device]')?.querySelector<HTMLButtonElement>('[data-novie-new-yes]')?.click(); }}>
         <label htmlFor={id}>{t('novie.new.number')}</label>
         <Input id={id} ref={box} value={typed} inputMode="numeric" autoComplete="off" autoCorrect="off" spellCheck={false} maxLength={9} data-novie-new-number="" className="nt-digits" aria-describedby={why ? says : undefined} aria-invalid={why?.code === 'wrong_number' || undefined}
-          disabled={busy} onChange={(e) => setTyped(e.target.value.replace(/[^0-9 ]/g, ''))} />
+          disabled={busy} onChange={(e) => keys.type(e.target.value)} />
         <p id={says} role="alert" className="nt-why">{why ? whyCard(why, t) : ''}</p>
       </form>
     </ApprovalCard>

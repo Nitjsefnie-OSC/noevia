@@ -412,7 +412,7 @@ function Talk({ state, tab, name, awayAt, side, covered }: { state: NovieState; 
       </div>
       <NovieThingClosedNotice store={tab.things} />
       <Queue state={state} tab={tab} id={listId} open={listOpen} />
-      <Box state={state} tab={tab} waits={waitingFor > 0 ? { count: waitingFor, list: listId, open: listOpen, toggle: asking ? null : () => setListOpen(!listOpen) } : undefined} />
+      <Box state={state} tab={tab} covered={covered} waits={waitingFor > 0 ? { count: waitingFor, list: listId, open: listOpen, toggle: asking ? null : () => setListOpen(!listOpen) } : undefined} />
       </div>
     </>
   );
@@ -636,7 +636,7 @@ function useHearing(tab: NovieTab, box: RefObject<HTMLTextAreaElement | null>, d
 const clock = (seconds: number) => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
 
 /** The message box. While she answers there is Stop, and Send beside it as soon as he writes: what he sends then waits for her. Otherwise, while it is empty, the button is the microphone. */
-export function Box({ state, tab, waits: list, deps }: { state: NovieState; tab: NovieTab; /** The list of what waits, for the line that stands for it on a low view. */ waits?: { count: number; list: string; open: boolean; /** Not while she asks something. */ toggle: (() => void) | null }; /** For tests: a made-up microphone. */ deps?: HearDeps }) {
+export function Box({ state, tab, covered = false, waits: list, deps }: { state: NovieState; tab: NovieTab; /** A list lies over the page. */ covered?: boolean; /** The list of what waits, for the line that stands for it on a low view. */ waits?: { count: number; list: string; open: boolean; /** Not while she asks something. */ toggle: (() => void) | null }; /** For tests: a made-up microphone. */ deps?: HearDeps }) {
   const t = useT();
   const { sendKey } = useAccountPreferences();
   const { draft, live, note, files } = state;
@@ -665,6 +665,8 @@ export function Box({ state, tab, waits: list, deps }: { state: NovieState; tab:
   // Her answer has begun: its Stop needs the button.
   const answering = !!live && !live.lost;
   useEffect(() => { if (answering) hearing.hidden(); }, [answering, hearing]);
+  // Nor may it stay open where he can't see it: a list that lies over the page lies over its "Cancel" too. What he has said so far is written down.
+  useEffect(() => { if (covered) hearing.hidden(); }, [covered, hearing]);
   const listening = at === 'listening';
   // From the first moment there is a line that says so, and a way out beside it.
   const doing = at === 'off' ? '' : t(listening ? 'novie.hear.listening' : at === 'asking' ? 'novie.hear.asking' : 'novie.hear.writing');

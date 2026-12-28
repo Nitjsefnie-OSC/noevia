@@ -224,8 +224,8 @@ header.nt-bar { flex: none; padding: var(--sp-4) var(--sp-5) 0 }
 :root[data-short-viewport] .nt-queue[data-open] ~ .nt-box .composer > textarea { max-height: 44px }
 :root[data-short-viewport] .nt-queue { max-height: var(--list-h, 64px); padding-block: var(--sp-1) }
 /* A low view, or the keyboard is open for the number: the card gets the height for as long as it stands there, and the message box waits. Never by what has the focus: a press on
-   "Add" takes that from the number, and the box would come back under the finger. While she answers it stays, for its Stop. */
-:root[data-short-viewport] .nt:has(.nt-digits) > .nt-sky, :root[data-short-viewport] .nt:has(.nt-digits):not(:has([data-novie-stop])) > .nt-foot-run { display: none }
+   "Add" takes that from the number, and the box would come back under the finger. While she answers it stays, for its Stop, and while the microphone is open, for its Cancel. */
+:root[data-short-viewport] .nt:has(.nt-digits) > .nt-sky, :root[data-short-viewport] .nt:has(.nt-digits):not(:has([data-novie-stop], .nt-hear)) > .nt-foot-run { display: none }
 /* She answers while something waits, so nothing stands in the quiet place. */
 :root[data-short-viewport] .nt:has(.nt-waits) > .nt-sky { display: none }
 /* The open list lies where the way to what is new would be. */
