@@ -1,6 +1,6 @@
 // "Preview" beside a page or a drawing Novie wrote in her answer: drawn behind the wall (lib/wall.ts), large, with her words about it left where they are.
 // Her scripts never run in it.
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { Eye } from 'lucide-react';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '../components/ui/dialog';
 import { asPicture, drawable, walled, type Drawable } from '../lib/wall';
@@ -37,10 +37,11 @@ function Drawing({ code }: { code: string }) {
 /** Scripts never run here: a browser lets them out of a frame in ways no policy closes yet (Security, Dec 28). It says so where a page has some. */
 function Page({ code }: { code: string }) {
   const t = useT();
+  const page = useMemo(() => walled(code), [code]);
   return (
     <>
       {/<script|\son[a-z]+\s*=/i.test(code) && <p data-novie-still="" className="text-sm text-fg-muted">{t('novie.preview.still')}</p>}
-      <iframe title={t('novie.preview.title')} srcDoc={walled(code)} sandbox="" referrerPolicy="no-referrer" className="nt-stage" />
+      <iframe title={t('novie.preview.title')} srcDoc={page} sandbox="" referrerPolicy="no-referrer" className="nt-stage" />
     </>
   );
 }

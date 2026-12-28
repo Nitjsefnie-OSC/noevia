@@ -9,7 +9,7 @@ function drawingAt(code: string): number {
   for (let at = 0; ;) {
     while (/\s|\uFEFF/.test(code.charAt(at))) at += 1;
     if (/^<svg[\s/>]/i.test(code.slice(at, at + 5))) return at;
-    const end = code.startsWith('<!--', at) ? '-->' : code.startsWith('<?', at) ? '?>' : /^<!doctype svg/i.test(code.slice(at, at + 13)) ? '>' : null, to = end === null ? -1 : code.indexOf(end, at);
+    const end = code.startsWith('<!--', at) ? '-->' : code.startsWith('<?', at) ? '?>' : /^<!doctype\s+svg\b/i.test(code.slice(at, at + 40)) ? '>' : null, to = end === null ? -1 : code.indexOf(end, at);
     if (end === null || to < 0) return -1;
     at = to + end.length;
   }
@@ -27,17 +27,28 @@ export function drawable(code: string, lang: string): Drawable | null {
 /** Nothing from anywhere, no scripts, no forms. Several policies only ever add up to a stricter one, so nothing in her page can loosen it. */
 export const POLICY = "default-src 'none'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; base-uri 'none'; form-action 'none'";
 /** What the policy has no say over: a <link> can open a connection without asking for anything, and frames, templates and rules of her own could bring one back in. They go,
-    and links lead nowhere but inside the page. Nothing that could be seen behind the wall is lost. */
+    and links lead nowhere but inside the page: on any element (MathML has them everywhere), nor may an animation write one. Nothing that could be seen behind the wall is lost. */
 const NEVER = 'link, meta, base, script, iframe, frame, object, embed, template, portal, fencedframe';
-const read = (code: string) => new DOMParser().parseFromString(code, 'text/html');
-/** Written out and read again, a crooked page can hold what it didn't before: again until nothing is left, and after five rounds it isn't shown. */
-function still(code: string, rounds = 5): string {
-  const doc = read(code);
-  for (const e of doc.querySelectorAll(NEVER)) e.remove();
-  for (const a of doc.querySelectorAll('a, area')) for (const n of [...a.attributes]) if ((/href$/i.test(n.name) && !n.value.startsWith('#')) || n.name === 'ping') a.removeAttribute(n.name);
-  const out = doc.documentElement.outerHTML;
-  if (!read(out).querySelector(NEVER)) return out;
-  return rounds > 1 ? still(out, rounds - 1) : '<html><body></body></html>';
+const inside = (tag: string, to: string) => to.trim().startsWith('#') || (/^(image|feimage)$/i.test(tag) && /^\s*(data|blob):/i.test(to));
+/** One round of every rule; says whether there was anything to take away. */
+function cleaned(doc: Document): boolean {
+  let any = false;
+  for (const e of doc.querySelectorAll(NEVER)) { e.remove(); any = true; }
+  for (const e of doc.querySelectorAll('*')) {
+    if (/^(set|animate)$/i.test(e.localName) && /^\s*$|href/i.test(e.getAttribute('attributeName') ?? '')) { e.remove(); any = true; continue; }
+    for (const a of [...e.attributes]) if (a.name === 'ping' || (/^(?:xlink:)?href$/i.test(a.name) && !inside(e.localName, a.value))) { e.removeAttributeNode(a); any = true; }
+  }
+  return any;
+}
+/** Written out and read again, a crooked page can hold what it didn't before: again until a round finds nothing, and after five it isn't shown. */
+function still(code: string): string {
+  let out = code;
+  for (let round = 0; round < 6; round += 1) {
+    const doc = new DOMParser().parseFromString(out, 'text/html'), any = cleaned(doc);
+    if (!any && round > 0) return out;
+    out = doc.documentElement.outerHTML;
+  }
+  return '<html><body></body></html>';
 }
 /** The page is begun by us, with the policy first; hers comes after it. */
 export const walled = (code: string): string => `<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="${POLICY}"><meta http-equiv="x-dns-prefetch-control" content="off"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"></head>${still(code)}`;
