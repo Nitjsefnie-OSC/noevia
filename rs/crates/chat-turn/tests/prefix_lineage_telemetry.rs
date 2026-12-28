@@ -37,12 +37,42 @@ fn block_on<F: Future>(f: F) -> F::Output {
 
 struct MockBody {
     chunks: VecDeque<Vec<u8>>,
+    raw_text: String,
 }
 
 impl MockBody {
     fn sse(lines: Vec<String>) -> Self {
         Self {
             chunks: lines.into_iter().map(String::into_bytes).collect(),
+            raw_text: String::new(),
+        }
+    }
+
+    fn text(body: impl Into<String>) -> Self {
+        Self {
+            chunks: VecDeque::new(),
+            raw_text: body.into(),
+        }
+    }
+}
+
+struct MockReply {
+    status: u16,
+    body: MockBody,
+}
+
+impl MockReply {
+    fn sse(lines: Vec<String>) -> Self {
+        Self {
+            status: 200,
+            body: MockBody::sse(lines),
+        }
+    }
+
+    fn status_text(status: u16, text: impl Into<String>) -> Self {
+        Self {
+            status,
+            body: MockBody::text(text),
         }
     }
 }
@@ -107,13 +137,41 @@ fn sse_answer(text: &str) -> Vec<String> {
     ]
 }
 
+fn sse_reasoning_only(reasoning: &str) -> Vec<String> {
+    let chunk = js::obj([(
+        "choices",
+        JValue::Arr(vec![js::obj([
+            (
+                "delta",
+                js::obj([("reasoning_content", js::s(reasoning.to_string()))]),
+            ),
+            ("finish_reason", JValue::Null),
+        ])]),
+    )]);
+    let done = js::obj([(
+        "choices",
+        JValue::Arr(vec![js::obj([
+            ("delta", JValue::Obj(Vec::new())),
+            ("finish_reason", js::s("stop")),
+        ])]),
+    )]);
+    vec![
+        format!("data: {}\n\n", js::stringify(&chunk)),
+        format!("data: {}\n\n", js::stringify(&done)),
+        "data: [DONE]\n\n".to_string(),
+    ]
+}
+
 struct TelemetryHost {
     prefix_lineage_log: AtomicBool,
     stable_tool_schema: bool,
     chat_used_diary_flag: bool,
+    diary_chats: Vec<String>,
     chat_used_diary_calls: AtomicUsize,
+    tool_policy_value: String,
+    fail_tools: bool,
     round_time_note_text: Option<String>,
-    replies: Mutex<VecDeque<Vec<String>>>,
+    replies: Mutex<VecDeque<MockReply>>,
     requests: Mutex<Vec<JValue>>,
     events: Mutex<Vec<JValue>>,
     stage_logs: Mutex<Vec<String>>,
@@ -122,11 +180,21 @@ struct TelemetryHost {
 
 impl TelemetryHost {
     fn new(prefix_lineage_log: bool, replies: Vec<Vec<String>>) -> Self {
+        Self::with_replies(
+            prefix_lineage_log,
+            replies.into_iter().map(MockReply::sse).collect(),
+        )
+    }
+
+    fn with_replies(prefix_lineage_log: bool, replies: Vec<MockReply>) -> Self {
         Self {
             prefix_lineage_log: AtomicBool::new(prefix_lineage_log),
             stable_tool_schema: false,
             chat_used_diary_flag: false,
+            diary_chats: Vec::new(),
             chat_used_diary_calls: AtomicUsize::new(0),
+            tool_policy_value: "allow".to_string(),
+            fail_tools: false,
             round_time_note_text: None,
             replies: Mutex::new(replies.into()),
             requests: Mutex::new(Vec::new()),
@@ -143,6 +211,21 @@ impl TelemetryHost {
 
     fn with_chat_used_diary(mut self, used: bool) -> Self {
         self.chat_used_diary_flag = used;
+        self
+    }
+
+    fn with_diary_chat_id(mut self, id: &str) -> Self {
+        self.diary_chats.push(id.to_string());
+        self
+    }
+
+    fn with_tool_policy(mut self, policy: &str) -> Self {
+        self.tool_policy_value = policy.to_string();
+        self
+    }
+
+    fn with_fail_tools(mut self, fail: bool) -> Self {
+        self.fail_tools = fail;
         self
     }
 
@@ -210,16 +293,16 @@ impl Host for TelemetryHost {
     async fn request(&self, req: &EngineRequest) -> Result<Answer<Self::Body>, String> {
         let parsed = wtf16::parse(&req.body).expect("valid request json");
         self.requests.lock().unwrap().push(parsed);
-        let lines = self
+        let reply = self
             .replies
             .lock()
             .unwrap()
             .pop_front()
-            .unwrap_or_else(|| sse_answer("Final answer."));
+            .unwrap_or_else(|| MockReply::sse(sse_answer("Final answer.")));
         Ok(Answer {
-            status: 200,
+            status: reply.status,
             headers: Vec::new(),
-            body: MockBody::sse(lines),
+            body: reply.body,
         })
     }
 
@@ -230,8 +313,8 @@ impl Host for TelemetryHost {
         }
     }
 
-    async fn text(&self, _body: Self::Body, _cap: usize) -> (String, bool) {
-        (String::new(), false)
+    async fn text(&self, body: Self::Body, _cap: usize) -> (String, bool) {
+        (body.raw_text, false)
     }
 
     fn read_state(&self, _id: &str) -> JValue {
@@ -252,9 +335,9 @@ impl Host for TelemetryHost {
         false
     }
 
-    async fn chat_used_diary(&self, _chat: &str) -> bool {
+    async fn chat_used_diary(&self, chat: &str) -> bool {
         self.chat_used_diary_calls.fetch_add(1, Ordering::SeqCst);
-        self.chat_used_diary_flag
+        self.chat_used_diary_flag || self.diary_chats.iter().any(|c| c == chat)
     }
 
     fn title_save(&self, _l: Option<&str>, _c: &str, _t: &str, _f: &str) {}
@@ -270,7 +353,7 @@ impl Host for TelemetryHost {
     }
 
     fn tool_policy(&self, _name: &str, _write: bool) -> String {
-        "allow".to_string()
+        self.tool_policy_value.clone()
     }
 
     fn stable_tool_schema(&self) -> bool {
@@ -331,10 +414,18 @@ impl Host for TelemetryHost {
     fn audit(&self, _event: &str, _details: &JValue) {}
 
     async fn execute_tool(&self, run: &ToolRun) -> Ran {
-        Ran::Done {
-            text: format!("result for {}", run.name),
-            failed: false,
-            not_run: false,
+        if self.fail_tools {
+            Ran::Done {
+                text: format!("ERROR: {} failed", run.name),
+                failed: true,
+                not_run: false,
+            }
+        } else {
+            Ran::Done {
+                text: format!("result for {}", run.name),
+                failed: false,
+                not_run: false,
+            }
         }
     }
 
@@ -761,4 +852,341 @@ fn novie_turns_are_never_altered_or_blocked_by_prefix_lineage_telemetry() {
     assert_eq!(host_off.requests(), host_on.requests());
     assert_eq!(host_off.events(), host_on.events());
     assert_eq!(host_on.lineage_logs().len(), 2);
+}
+
+#[test]
+fn f1_diary_gate_tool_list_id_context_id_prefetch_and_alt_shapes_fail_closed() {
+    let tools = vec![
+        tool_schema("web_search", "Search"),
+        tool_schema("diary_read_today", "Read diary"),
+    ];
+
+    // 1. p.gate_tool = Some("diary_read_today") in required mode (no prefetch)
+    let mut p = base_prepared(tools.clone());
+    p.gate_tool = Some("diary_read_today".to_string());
+    let host = TelemetryHost::new(true, vec![sse_answer("ok")]);
+    assert_eq!(
+        block_on(native::run(&host, &Process::default(), &helpers(), &p)),
+        Ended::Done
+    );
+    assert!(
+        host.lineage_logs().is_empty(),
+        "gate_tool=diary_read_today leaked logs"
+    );
+
+    // 2. p.gate_tool = Some("diary_read_today") with prefetch blocked by policy (early return)
+    let mut p = base_prepared(tools.clone());
+    p.gate_tool = Some("diary_read_today".to_string());
+    p.gate_prefetch = Some(js::obj([("q", js::s("today"))]));
+    let host = TelemetryHost::new(true, vec![sse_answer("ok")]).with_tool_policy("block");
+    assert_eq!(
+        block_on(native::run(&host, &Process::default(), &helpers(), &p)),
+        Ended::Done
+    );
+    assert!(
+        host.lineage_logs().is_empty(),
+        "blocked diary prefetch leaked logs"
+    );
+
+    // 3. p.gate_tool = Some("diary_read_today") with failing prefetch execution (early return)
+    let mut p = base_prepared(tools.clone());
+    p.gate_tool = Some("diary_read_today".to_string());
+    p.gate_prefetch = Some(js::obj([("q", js::s("today"))]));
+    let host = TelemetryHost::new(true, vec![sse_answer("ok")]).with_fail_tools(true);
+    assert_eq!(
+        block_on(native::run(&host, &Process::default(), &helpers(), &p)),
+        Ended::Done
+    );
+    assert!(
+        host.lineage_logs().is_empty(),
+        "failed diary prefetch leaked logs"
+    );
+
+    // 4. p.title.list_id naming a Diary project while p.project_id is None
+    let mut p = base_prepared(tools.clone());
+    p.project_id = None;
+    p.title.list_id = Some("cowork-diary-extras".to_string());
+    let host = TelemetryHost::new(true, vec![sse_answer("ok")]);
+    assert_eq!(
+        block_on(native::run(&host, &Process::default(), &helpers(), &p)),
+        Ended::Done
+    );
+    assert!(
+        host.lineage_logs().is_empty(),
+        "title.list_id=cowork-diary-extras leaked logs"
+    );
+
+    // 5. p.context_id naming a Diary context directly
+    let mut p = base_prepared(tools.clone());
+    p.context_id = Some("diary-ctx-1".to_string());
+    let host = TelemetryHost::new(true, vec![sse_answer("ok")]);
+    assert_eq!(
+        block_on(native::run(&host, &Process::default(), &helpers(), &p)),
+        Ended::Done
+    );
+    assert!(
+        host.lineage_logs().is_empty(),
+        "context_id=diary-ctx-1 leaked logs"
+    );
+
+    // 6. p.context_id checked via host.chat_used_diary when chat_id/chat_key/title.chat_id absent
+    let mut p = base_prepared(tools.clone());
+    p.chat_id = None;
+    p.chat_key = None;
+    p.title.chat_id = String::new();
+    p.context_id = Some("ctx-tainted-99".to_string());
+    let host =
+        TelemetryHost::new(true, vec![sse_answer("ok")]).with_diary_chat_id("ctx-tainted-99");
+    assert_eq!(
+        block_on(native::run(&host, &Process::default(), &helpers(), &p)),
+        Ended::Done
+    );
+    assert!(
+        host.lineage_logs().is_empty(),
+        "chat_used_diary(context_id)=true leaked logs"
+    );
+
+    // 7. Alternate Diary tool shapes in pre-compaction p.messages (function_call, tool_use)
+    for extra_msg in [
+        js::obj([
+            ("role", js::s("assistant")),
+            (
+                "function_call",
+                js::obj([
+                    ("name", js::s("diary_read_today")),
+                    ("arguments", js::s("{}")),
+                ]),
+            ),
+        ]),
+        js::obj([
+            ("role", js::s("assistant")),
+            (
+                "content",
+                JValue::Arr(vec![js::obj([
+                    ("type", js::s("tool_use")),
+                    ("id", js::s("tu1")),
+                    ("name", js::s("diary_read_month")),
+                    ("input", JValue::Obj(Vec::new())),
+                ])]),
+            ),
+        ]),
+    ] {
+        let mut p = base_prepared(tools.clone());
+        p.messages.push(extra_msg);
+        let host = TelemetryHost::new(true, vec![sse_answer("ok")]);
+        assert_eq!(
+            block_on(native::run(&host, &Process::default(), &helpers(), &p)),
+            Ended::Done
+        );
+        assert!(
+            host.lineage_logs().is_empty(),
+            "alternate diary tool shape leaked logs"
+        );
+    }
+}
+
+#[test]
+fn f2_effort_hint_and_real_to_hint_refusal_retry_observe_actual_wire_requests() {
+    let tools = vec![tool_schema("web_search", "Search")];
+
+    // 1. Mode::Hint prepends HINT_HIGH as messages[0]; telemetry must hash actual wire messages (3).
+    let mut p_hint = base_prepared(tools.clone());
+    p_hint.effort = "high".to_string();
+    let host_hint = TelemetryHost::new(true, vec![sse_answer("High effort answer.")]);
+    assert_eq!(
+        block_on(native::run(
+            &host_hint,
+            &Process::default(),
+            &helpers(),
+            &p_hint
+        )),
+        Ended::Done
+    );
+    let hint_reqs = host_hint.requests();
+    assert_eq!(hint_reqs.len(), 1);
+    let wire_msgs = match hint_reqs[0].get("messages") {
+        JValue::Arr(m) => m.as_slice(),
+        _ => panic!("expected messages array"),
+    };
+    assert_eq!(wire_msgs.len(), 3, "Mode::Hint must prepend HINT_HIGH");
+    let wire_tools = match hint_reqs[0].get("tools") {
+        JValue::Arr(t) => t.as_slice(),
+        _ => &[],
+    };
+    let expected_report = chat_turn::prefix_lineage::PrefixLineageTracker::new()
+        .observe_request(wire_msgs, wire_tools);
+    let hint_logs = host_hint.lineage_logs();
+    assert_eq!(hint_logs, vec![expected_report.format_log_line()]);
+    assert!(hint_logs[0].contains("msgs=3 "), "{}", hint_logs[0]);
+
+    // 2. Mode::Real -> Mode::Hint refusal retry: HTTP 400 refusing reasoning_effort switches to
+    //    Mode::Hint and prepends HINT_HIGH at messages[0] -> must emit round=1 bust=system!
+    let mut p_real = base_prepared(tools);
+    p_real.effort = "high".to_string();
+    p_real.provider.capabilities = js::obj([("reasoningEffortParam", JValue::Bool(true))]);
+
+    let make_replies = || {
+        vec![
+            MockReply::status_text(
+                400,
+                r#"{"error":"unsupported parameter: reasoning_effort"}"#,
+            ),
+            MockReply::sse(sse_answer("Retried with hint.")),
+        ]
+    };
+
+    let host_off = TelemetryHost::with_replies(false, make_replies());
+    assert_eq!(
+        block_on(native::run(
+            &host_off,
+            &Process::default(),
+            &helpers(),
+            &p_real
+        )),
+        Ended::Done
+    );
+
+    let host_on = TelemetryHost::with_replies(true, make_replies());
+    assert_eq!(
+        block_on(native::run(
+            &host_on,
+            &Process::default(),
+            &helpers(),
+            &p_real
+        )),
+        Ended::Done
+    );
+
+    assert_eq!(host_off.requests(), host_on.requests());
+    assert_eq!(host_off.events(), host_on.events());
+    let logs = host_on.lineage_logs();
+    assert_eq!(
+        logs.len(),
+        2,
+        "must observe both Mode::Real and Mode::Hint retry: {logs:?}"
+    );
+    assert!(
+        logs[0].starts_with("[prefix-lineage] round=0 msgs=2 shared=0 prev_msgs=0 ")
+            && logs[0].ends_with(" bust=none"),
+        "{}",
+        logs[0]
+    );
+    assert!(
+        logs[1].starts_with("[prefix-lineage] round=1 msgs=3 shared=0 prev_msgs=2 ")
+            && logs[1].ends_with(" bust=system"),
+        "expected Mode::Real->Mode::Hint retry to report bust=system: {}",
+        logs[1]
+    );
+}
+
+#[test]
+fn f2_mid_stream_forced_answer_and_empty_stream_fallback_are_observed_without_mutation() {
+    let tools = vec![tool_schema("web_search", "Search")];
+
+    // 1. Mid-stream thinking-cap cut -> forced_answer_body strips tools and updates messages.
+    let mut p_cap = base_prepared(tools.clone());
+    p_cap.effort = "low".to_string();
+    let long_reasoning = "thinking step ".repeat(400);
+    let make_cap_replies = || {
+        vec![
+            MockReply::sse(sse_reasoning_only(&long_reasoning)),
+            MockReply::sse(sse_answer("Forced concise answer.")),
+        ]
+    };
+
+    let host_cap_off = TelemetryHost::with_replies(false, make_cap_replies());
+    assert_eq!(
+        block_on(native::run(
+            &host_cap_off,
+            &Process::default(),
+            &helpers(),
+            &p_cap
+        )),
+        Ended::Done
+    );
+    let host_cap_on = TelemetryHost::with_replies(true, make_cap_replies());
+    assert_eq!(
+        block_on(native::run(
+            &host_cap_on,
+            &Process::default(),
+            &helpers(),
+            &p_cap
+        )),
+        Ended::Done
+    );
+
+    assert_eq!(host_cap_off.requests(), host_cap_on.requests());
+    assert_eq!(host_cap_off.events(), host_cap_on.events());
+    assert_eq!(
+        host_cap_on.requests().len(),
+        2,
+        "expected round 0 + forced_answer_body wire requests"
+    );
+    let cap_logs = host_cap_on.lineage_logs();
+    assert_eq!(
+        cap_logs.len(),
+        2,
+        "must observe both round 0 and mid-stream forced_answer_body: {cap_logs:?}"
+    );
+    assert!(cap_logs[0].ends_with(" bust=none"), "{}", cap_logs[0]);
+    assert!(
+        cap_logs[1].ends_with(" bust=tools") || cap_logs[1].ends_with(" bust=multiple"),
+        "forced_answer_body strips tools and updates user prompt: {}",
+        cap_logs[1]
+    );
+
+    // 2. Empty stream triggers non-streaming fallback() -> both wire requests observed cleanly.
+    let p_fb = base_prepared(tools);
+    let fallback_json = js::stringify(&js::obj([(
+        "choices",
+        JValue::Arr(vec![js::obj([
+            (
+                "message",
+                js::obj([
+                    ("role", js::s("assistant")),
+                    ("content", js::s("Fallback non-streaming answer.")),
+                ]),
+            ),
+            ("finish_reason", js::s("stop")),
+        ])]),
+    )]));
+    let make_fb_replies = || {
+        vec![
+            MockReply::sse(vec!["data: [DONE]\n\n".to_string()]),
+            MockReply::status_text(200, fallback_json.clone()),
+        ]
+    };
+
+    let host_fb_off = TelemetryHost::with_replies(false, make_fb_replies());
+    assert_eq!(
+        block_on(native::run(
+            &host_fb_off,
+            &Process::default(),
+            &helpers(),
+            &p_fb
+        )),
+        Ended::Done
+    );
+    let host_fb_on = TelemetryHost::with_replies(true, make_fb_replies());
+    assert_eq!(
+        block_on(native::run(
+            &host_fb_on,
+            &Process::default(),
+            &helpers(),
+            &p_fb
+        )),
+        Ended::Done
+    );
+
+    assert_eq!(host_fb_off.requests(), host_fb_on.requests());
+    assert_eq!(host_fb_off.events(), host_fb_on.events());
+    assert_eq!(host_fb_on.requests().len(), 2);
+    let fb_logs = host_fb_on.lineage_logs();
+    assert_eq!(
+        fb_logs.len(),
+        2,
+        "must observe both empty round 0 and fallback() wire request: {fb_logs:?}"
+    );
+    assert!(fb_logs[0].contains("round=0 "), "{}", fb_logs[0]);
+    assert!(fb_logs[1].contains("round=1 "), "{}", fb_logs[1]);
 }

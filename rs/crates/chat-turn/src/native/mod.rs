@@ -167,6 +167,8 @@ pub(crate) struct Turn<'a, H: Host> {
     egress: Option<&'a Egress>,
     /// #948: the current round's answer text through the tool-call check (a round that offers no tools).
     markup: Option<Guard>,
+    /// Opt-in `NOEVIA_PREFIX_LINEAGE_LOG=1` observational tracker (`None` when OFF or on any Diary turn).
+    pub(crate) prefix_lineage: Option<crate::prefix_lineage::PrefixLineageTracker>,
 }
 
 /// What index.cjs writes when a turn's handler throws after the stream began (a state file that cannot
@@ -218,6 +220,7 @@ pub async fn run_gated<H: Host>(
         stages: Stages::default(),
         egress,
         markup: None,
+        prefix_lineage: None,
     };
     let ended = match t.prepare().await {
         // chat.cjs: a compaction-only turn ends after its meter, with no round and no title.
@@ -376,8 +379,6 @@ struct Rounds {
     tool_loop_breaker: Option<crate::tool_loop::ToolLoopBreaker>,
     /// Set once the tool-call loop breaker triggers in this turn.
     loop_broken: Option<crate::tool_loop::LoopBreak>,
-    /// Opt-in `NOEVIA_PREFIX_LINEAGE_LOG=1` observational tracker (`None` when OFF or on any Diary turn).
-    prefix_lineage: Option<crate::prefix_lineage::PrefixLineageTracker>,
     /// Search/extract tool names kept in the prompt prefix after prefetch when `stable_tool_schema` is ON.
     suppressed_search_tools: HashSet<String>,
     /// #740 chat.cjs `reasonerTrace`: the trace of a packet the reasoner handed on, and when (`handedAt`).
@@ -835,16 +836,18 @@ impl<H: Host> Turn<'_, H> {
             || crate::tool_loop::is_novie_turn_metadata(p.space_id.as_deref(), p.role.as_deref());
         let tool_loop_breaker = (host.tool_loop_breaker() && !novie_exempt)
             .then(crate::tool_loop::ToolLoopBreaker::new);
-        let prefix_lineage = if host.prefix_lineage_log()
+        self.prefix_lineage = if host.prefix_lineage_log()
             && !crate::prefix_lineage::is_diary_prepared(p)
+            && !crate::prefix_lineage::messages_contain_diary_tool(&p.messages)
             && !crate::prefix_lineage::messages_contain_diary_tool(&fit.messages)
         {
             let mut used_diary = false;
-            let mut checked: [&str; 3] = ["", "", ""];
+            let mut checked: [&str; 4] = ["", "", "", ""];
             let mut n_checked = 0usize;
             for candidate in [
                 p.chat_id.as_deref(),
                 p.chat_key.as_deref(),
+                p.context_id.as_deref(),
                 (!p.title.chat_id.is_empty()).then_some(p.title.chat_id.as_str()),
             ]
             .into_iter()
@@ -894,7 +897,6 @@ impl<H: Host> Turn<'_, H> {
             stable_tool_schema,
             tool_loop_breaker,
             loop_broken: None,
-            prefix_lineage,
             suppressed_search_tools: HashSet::new(),
             reasoner_trace: None,
             next_routes: None,
@@ -1102,7 +1104,6 @@ impl<H: Host> Turn<'_, H> {
                     append_time_note(&mut body, &note);
                 }
             }
-            self.observe_prefix_lineage(&mut s, &body);
             // #3570: this round's share of the reply's thinking budget.
             let cap = remaining_cap(reply_cap, s.spent_chars);
             // chat.cjs takes the round's start before its request (the prefill sample's clock).
@@ -1118,7 +1119,7 @@ impl<H: Host> Turn<'_, H> {
                 )
             };
             let mut answer = match self
-                .request(&body, &p.effort, cap, true, None, self.first_byte_ms())
+                .request_round(&body, &p.effort, cap, true, None, self.first_byte_ms())
                 .await
             {
                 Ok(a) => a,
@@ -1154,9 +1155,8 @@ impl<H: Host> Turn<'_, H> {
                 s.messages = with_system_note(&stripped_route, TOOLS_OFF_MODEL_NOTE);
                 s.changed = true;
                 body = self.body(&s, &fit);
-                self.observe_prefix_lineage(&mut s, &body);
                 answer = match self
-                    .request(&body, &p.effort, cap, true, None, self.first_byte_ms())
+                    .request_round(&body, &p.effort, cap, true, None, self.first_byte_ms())
                     .await
                 {
                     Ok(a) => a,
@@ -1199,9 +1199,8 @@ impl<H: Host> Turn<'_, H> {
                     js::remove(&mut legacy_body, "tools");
                     js::remove(&mut legacy_body, "tool_choice");
                     crate::identity::sync_capability_in_body(&mut legacy_body);
-                    self.observe_prefix_lineage(&mut s, &legacy_body);
                     let retry = match self
-                        .request(
+                        .request_round(
                             &legacy_body,
                             &p.effort,
                             cap,
@@ -2033,34 +2032,10 @@ impl<H: Host> Turn<'_, H> {
         ]));
     }
 
-    /// Observe an outgoing round request for opt-in prefix-stability telemetry (`NOEVIA_PREFIX_LINEAGE_LOG=1`).
-    /// Purely observational and fail-closed on Diary turns: if the host disables telemetry mid-turn
-    /// (e.g. `FrontHost::diary_turn` flipped on a Diary tool) or any Diary tool appears in `messages`,
-    /// the tracker is permanently disarmed for the rest of the turn and emits nothing.
-    fn observe_prefix_lineage(&self, s: &mut Rounds, body: &JValue) {
-        if s.prefix_lineage.is_none() {
-            return;
-        }
-        if !self.host.prefix_lineage_log() {
-            s.prefix_lineage = None;
-            return;
-        }
-        let messages = match body.get("messages") {
-            JValue::Arr(msgs) => msgs.as_slice(),
-            _ => &[],
-        };
-        if crate::prefix_lineage::messages_contain_diary_tool(messages) {
-            s.prefix_lineage = None;
-            return;
-        }
-        let tools = match body.get("tools") {
-            JValue::Arr(tools) => tools.as_slice(),
-            _ => &[],
-        };
-        if let Some(tracker) = s.prefix_lineage.as_mut() {
-            let report = tracker.observe_request(messages, tools);
-            self.host.stage_log(&report.format_log_line());
-        }
+    /// Observe an outgoing wire round request for opt-in prefix-stability telemetry
+    /// (`NOEVIA_PREFIX_LINEAGE_LOG=1`). Purely observational and fail-closed on Diary turns.
+    pub(crate) fn observe_prefix_lineage(&mut self, wire_body: &JValue) {
+        observe_prefix_lineage_slot(self.host, &mut self.prefix_lineage, wire_body);
     }
 
     /// Record one completed tool call in the per-turn loop breaker (when active and not already broken).
@@ -2322,8 +2297,8 @@ impl<H: Host> Turn<'_, H> {
                 s.gathered.push(link);
             }
         }
-        if s.prefix_lineage.is_some() && crate::prefix_lineage::is_diary_tool_name(call_name) {
-            s.prefix_lineage = None;
+        if self.prefix_lineage.is_some() && crate::prefix_lineage::is_diary_tool_name(call_name) {
+            self.prefix_lineage = None;
         }
         if s.tool_loop_breaker.is_some()
             && !self.skills.is_revoked()
@@ -2369,6 +2344,9 @@ impl<H: Host> Turn<'_, H> {
         tool: &str,
         args: &JValue,
     ) -> bool {
+        if self.prefix_lineage.is_some() && crate::prefix_lineage::is_diary_tool_name(tool) {
+            self.prefix_lineage = None;
+        }
         let host = self.host;
         if self.skills.revoked(host).await
             || gate.once_tools.contains(tool)
@@ -2494,9 +2472,6 @@ impl<H: Host> Turn<'_, H> {
             ("tool_call_id", call.id),
             ("content", js::s(handed)),
         ]));
-        if s.prefix_lineage.is_some() && crate::prefix_lineage::is_diary_tool_name(&call.name) {
-            s.prefix_lineage = None;
-        }
         if s.tool_loop_breaker.is_some() {
             let outcome_kind = crate::tool_loop::classify_outcome(&result, false);
             let mutating =
@@ -3031,6 +3006,39 @@ fn fold_tool_exchanges(messages: &mut Vec<JValue>) {
             }
         }
         messages.push(msg);
+    }
+}
+
+/// Shared fail-closed prefix-lineage observation helper called on the exact post-`effort::build`
+/// wire request right before sending to the engine. Purely observational; permanently disarms on
+/// any dynamic Diary flag or Diary tool entry in `wire_body["messages"]`.
+pub(super) fn observe_prefix_lineage_slot<H: Host>(
+    host: &H,
+    slot: &mut Option<crate::prefix_lineage::PrefixLineageTracker>,
+    wire_body: &JValue,
+) {
+    if slot.is_none() {
+        return;
+    }
+    if !host.prefix_lineage_log() {
+        *slot = None;
+        return;
+    }
+    let messages = match wire_body.get("messages") {
+        JValue::Arr(msgs) => msgs.as_slice(),
+        _ => &[],
+    };
+    if crate::prefix_lineage::messages_contain_diary_tool(messages) {
+        *slot = None;
+        return;
+    }
+    let tools = match wire_body.get("tools") {
+        JValue::Arr(tools) => tools.as_slice(),
+        _ => &[],
+    };
+    if let Some(tracker) = slot.as_mut() {
+        let report = tracker.observe_request(messages, tools);
+        host.stage_log(&report.format_log_line());
     }
 }
 

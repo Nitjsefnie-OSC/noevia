@@ -155,13 +155,14 @@ impl PrefixLineageReport {
     #[must_use]
     pub fn format_log_line(&self) -> String {
         format!(
-            "[prefix-lineage] round={} msgs={} shared={} prev_msgs={} sys={:016x} tools={:016x} bust={}",
+            "[prefix-lineage] round={} msgs={} shared={} prev_msgs={} sys={:016x} tools={:016x} prefix_hash={:016x} bust={}",
             self.round,
             self.msg_count,
             self.shared_prefix_msgs,
             self.prev_msg_count,
             self.system_hash,
             self.tools_hash,
+            self.prefix_hash,
             self.bust_kind.as_str(),
         )
     }
@@ -420,39 +421,100 @@ pub fn is_diary_tool_name(name: &str) -> bool {
 }
 
 /// Defense-in-depth fail-closed Diary check over a [`Prepared`] turn frame:
-/// returns `true` if `diary_journal`, `space_id`, `project_id`, `chat_id`, `chat_key`, or
-/// `title.chat_id` identifies a Diary turn.
+/// returns `true` if `diary_journal`, `space_id`, `project_id`, `title.list_id`, `chat_id`,
+/// `chat_key`, `context_id`, `title.chat_id`, or `gate_tool` identifies a Diary turn.
 #[must_use]
 pub fn is_diary_prepared(p: &Prepared) -> bool {
     p.diary_journal.is_some()
         || p.space_id.as_deref().is_some_and(is_diary_space)
         || p.project_id.as_deref().is_some_and(is_diary_project_id)
+        || p.title.list_id.as_deref().is_some_and(is_diary_project_id)
         || p.chat_id.as_deref().is_some_and(is_diary_chat_id)
         || p.chat_key.as_deref().is_some_and(is_diary_chat_id)
+        || p.context_id
+            .as_deref()
+            .is_some_and(|id| is_diary_chat_id(id) || is_diary_space(id) || is_diary_project_id(id))
         || (!p.title.chat_id.is_empty() && is_diary_chat_id(&p.title.chat_id))
+        || p.gate_tool.as_deref().is_some_and(is_diary_tool_name)
 }
 
-/// Returns `true` if any message in `messages` records a Diary tool call or Diary tool result.
+/// Extract a tool/function name from a tool-call or tool-use entry across OpenAI, Anthropic,
+/// and legacy/camelCase shapes (`name`, `toolName`, `tool_name`, `function.name`).
+fn entry_tool_name(entry: &JValue) -> Option<&str> {
+    entry
+        .get("name")
+        .as_str()
+        .or_else(|| entry.get("toolName").as_str())
+        .or_else(|| entry.get("tool_name").as_str())
+        .or_else(|| entry.get("function").get("name").as_str())
+}
+
+/// Fail-closed check matching `chat_graph::diary_tool_in`: returns `true` if any message in
+/// `messages` records a Diary tool call, tool invocation, function call, `tool_use` block, or
+/// tool result (including legacy `function_call`, camelCase `toolCalls`/`toolInvocations`, and
+/// structured `content` arrays). Fails closed (`true`) if nesting exceeds [`MAX_HASH_DEPTH`].
 #[must_use]
 pub fn messages_contain_diary_tool(messages: &[JValue]) -> bool {
+    let mut stack: Vec<(&JValue, usize)> = Vec::with_capacity(messages.len().min(64));
     for msg in messages {
-        let role = msg.get("role").as_str();
-        if matches!(role, Some("tool" | "function"))
-            && msg.get("name").as_str().is_some_and(is_diary_tool_name)
-        {
+        stack.push((msg, 0));
+    }
+    while let Some((val, depth)) = stack.pop() {
+        if depth > MAX_HASH_DEPTH {
             return true;
         }
-        if let JValue::Arr(calls) = msg.get("tool_calls") {
-            for call in calls {
-                let name = call
-                    .get("function")
-                    .get("name")
-                    .as_str()
-                    .or_else(|| call.get("name").as_str());
-                if name.is_some_and(is_diary_tool_name) {
-                    return true;
+        match val {
+            JValue::Arr(items) => {
+                for item in items {
+                    stack.push((item, depth + 1));
                 }
             }
+            JValue::Obj(fields) => {
+                let role = val.get("role").as_str();
+                if matches!(role, Some("tool" | "function"))
+                    && entry_tool_name(val).is_some_and(is_diary_tool_name)
+                {
+                    return true;
+                }
+                if matches!(
+                    val.get("type").as_str(),
+                    Some(
+                        "tool_use"
+                            | "tool-use"
+                            | "tool_call"
+                            | "tool-call"
+                            | "function_call"
+                            | "tool_result"
+                    )
+                ) && entry_tool_name(val).is_some_and(is_diary_tool_name)
+                {
+                    return true;
+                }
+                for (k, v) in fields {
+                    match k.as_str() {
+                        "function_call" | "functionCall" => {
+                            if entry_tool_name(v).is_some_and(is_diary_tool_name) {
+                                return true;
+                            }
+                        }
+                        "tool_calls" | "toolCalls" | "toolInvocations" | "content" => {
+                            if let JValue::Arr(items) = v {
+                                if items
+                                    .iter()
+                                    .any(|c| entry_tool_name(c).is_some_and(is_diary_tool_name))
+                                {
+                                    return true;
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                    if matches!(v, JValue::Arr(_) | JValue::Obj(_)) {
+                        stack.push((v, depth + 1));
+                    }
+                }
+            }
+            _ => {}
         }
     }
     false
@@ -502,7 +564,9 @@ fn hash_chain_step(prev_prefix: u64, idx: usize, msg_hash: u64) -> u64 {
 }
 
 enum WalkItem<'a> {
-    Val(&'a JValue, usize),
+    /// `(value, depth, in_array)`: `Undefined` inside an array hashes identically to `Null`
+    /// to match `js-json` wire `"null"` serialization.
+    Val(&'a JValue, usize, bool),
     Key(&'a str),
     EndArr(usize),
     EndObj(usize),
@@ -510,7 +574,8 @@ enum WalkItem<'a> {
 }
 
 /// Iteratively hash a `JValue` preserving exact array order and object key order (omitting
-/// `Undefined` object entries to match wire JSON), strictly bounded in depth, nodes, and bytes.
+/// `Undefined` object entries and hashing array `Undefined` as `Null` to match wire JSON),
+/// strictly bounded in depth, nodes, auxiliary stack size (`O(node_budget)`), and bytes.
 fn hash_jvalue(
     h: &mut SipHash24,
     root: &JValue,
@@ -518,8 +583,14 @@ fn hash_jvalue(
     node_budget: &mut usize,
     byte_budget: &mut usize,
 ) {
+    if *node_budget == 0 {
+        h.write(&[TAG_NODE_CAP]);
+        return;
+    }
+    *node_budget -= 1;
+
     let mut stack = Vec::with_capacity(32);
-    stack.push(WalkItem::Val(root, 0));
+    stack.push(WalkItem::Val(root, 0, false));
 
     while let Some(item) = stack.pop() {
         match item {
@@ -538,83 +609,79 @@ fn hash_jvalue(
             WalkItem::Truncated => {
                 h.write(&[TAG_TRUNCATED]);
             }
-            WalkItem::Val(val, depth) => {
-                if *node_budget == 0 {
-                    h.write(&[TAG_NODE_CAP]);
-                    break;
+            WalkItem::Val(val, depth, in_array) => match val {
+                JValue::Undefined => {
+                    h.write(&[if in_array { TAG_NULL } else { TAG_UNDEFINED }]);
                 }
-                *node_budget -= 1;
-
-                match val {
-                    JValue::Undefined => h.write(&[TAG_UNDEFINED]),
-                    JValue::Null => h.write(&[TAG_NULL]),
-                    JValue::Bool(b) => {
-                        h.write(&[TAG_BOOL, u8::from(*b)]);
+                JValue::Null => h.write(&[TAG_NULL]),
+                JValue::Bool(b) => {
+                    h.write(&[TAG_BOOL, u8::from(*b)]);
+                }
+                JValue::Num(n) => {
+                    if !n.is_finite() {
+                        h.write(&[TAG_NULL]);
+                    } else {
+                        let canon = if *n == 0.0 { 0.0_f64 } else { *n };
+                        h.write(&[TAG_NUM]);
+                        h.write(&canon.to_bits().to_le_bytes());
                     }
-                    JValue::Num(n) => {
-                        if !n.is_finite() {
-                            h.write(&[TAG_NULL]);
-                        } else {
-                            let canon = if *n == 0.0 { 0.0_f64 } else { *n };
-                            h.write(&[TAG_NUM]);
-                            h.write(&canon.to_bits().to_le_bytes());
+                }
+                JValue::Str(s) => {
+                    h.write(&[TAG_STR]);
+                    write_bounded_bytes(h, s.as_bytes(), byte_budget);
+                }
+                JValue::Arr(items) => {
+                    h.write(&[TAG_ARR]);
+                    h.write_u64(items.len() as u64);
+                    if depth >= depth_limit {
+                        h.write(&[TAG_DEPTH_CAP]);
+                    } else {
+                        stack.push(WalkItem::EndArr(items.len()));
+                        let take = items.len().min(*node_budget);
+                        *node_budget -= take;
+                        if take < items.len() {
+                            stack.push(WalkItem::Truncated);
                         }
-                    }
-                    JValue::Str(s) => {
-                        h.write(&[TAG_STR]);
-                        write_bounded_bytes(h, s.as_bytes(), byte_budget);
-                    }
-                    JValue::Arr(items) => {
-                        h.write(&[TAG_ARR]);
-                        h.write_u64(items.len() as u64);
-                        if depth >= depth_limit {
-                            h.write(&[TAG_DEPTH_CAP]);
-                        } else {
-                            stack.push(WalkItem::EndArr(items.len()));
-                            let take = items.len().min(*node_budget);
-                            if take < items.len() {
-                                stack.push(WalkItem::Truncated);
-                            }
-                            if let Some(slice) = items.get(..take) {
-                                for child in slice.iter().rev() {
-                                    stack.push(WalkItem::Val(child, depth + 1));
-                                }
-                            }
-                        }
-                    }
-                    JValue::Obj(entries) => {
-                        let defined_count = entries
-                            .iter()
-                            .filter(|(_, v)| !matches!(v, JValue::Undefined))
-                            .count();
-                        h.write(&[TAG_OBJ]);
-                        h.write_u64(defined_count as u64);
-                        if depth >= depth_limit {
-                            h.write(&[TAG_DEPTH_CAP]);
-                        } else {
-                            stack.push(WalkItem::EndObj(defined_count));
-                            let take = defined_count.min(*node_budget);
-                            if take < defined_count {
-                                stack.push(WalkItem::Truncated);
-                            }
-                            let mut kept: Vec<(&str, &JValue)> = Vec::with_capacity(take);
-                            for (k, v) in entries {
-                                if matches!(v, JValue::Undefined) {
-                                    continue;
-                                }
-                                if kept.len() >= take {
-                                    break;
-                                }
-                                kept.push((k.as_str(), v));
-                            }
-                            for (k, v) in kept.into_iter().rev() {
-                                stack.push(WalkItem::Val(v, depth + 1));
-                                stack.push(WalkItem::Key(k));
+                        if let Some(slice) = items.get(..take) {
+                            for child in slice.iter().rev() {
+                                stack.push(WalkItem::Val(child, depth + 1, true));
                             }
                         }
                     }
                 }
-            }
+                JValue::Obj(entries) => {
+                    let defined_count = entries
+                        .iter()
+                        .filter(|(_, v)| !matches!(v, JValue::Undefined))
+                        .count();
+                    h.write(&[TAG_OBJ]);
+                    h.write_u64(defined_count as u64);
+                    if depth >= depth_limit {
+                        h.write(&[TAG_DEPTH_CAP]);
+                    } else {
+                        stack.push(WalkItem::EndObj(defined_count));
+                        let take = defined_count.min(*node_budget);
+                        *node_budget -= take;
+                        if take < defined_count {
+                            stack.push(WalkItem::Truncated);
+                        }
+                        let mut kept: Vec<(&str, &JValue)> = Vec::with_capacity(take);
+                        for (k, v) in entries {
+                            if matches!(v, JValue::Undefined) {
+                                continue;
+                            }
+                            if kept.len() >= take {
+                                break;
+                            }
+                            kept.push((k.as_str(), v));
+                        }
+                        for (k, v) in kept.into_iter().rev() {
+                            stack.push(WalkItem::Val(v, depth + 1, false));
+                            stack.push(WalkItem::Key(k));
+                        }
+                    }
+                }
+            },
         }
     }
 }
@@ -1099,6 +1166,10 @@ mod tests {
         let line0 = r0.format_log_line();
         assert!(line0.starts_with("[prefix-lineage] round=0 "));
         assert!(line0.contains("msgs=3 shared=0 prev_msgs=0"));
+        assert!(
+            line0.contains(&format!("prefix_hash={:016x}", r0.prefix_hash)),
+            "expected prefix_hash in {line0}"
+        );
         assert!(line0.ends_with("bust=none"));
         for canary in canaries {
             assert!(!line0.contains(canary), "leaked canary {canary} in {line0}");
@@ -1113,6 +1184,10 @@ mod tests {
         );
         let line1 = r1.format_log_line();
         assert!(line1.starts_with("[prefix-lineage] round=1 "));
+        assert!(
+            line1.contains(&format!("prefix_hash={:016x}", r1.prefix_hash)),
+            "expected prefix_hash in {line1}"
+        );
         assert!(line1.ends_with("bust=multiple"));
         for canary in canaries {
             assert!(!line1.contains(canary), "leaked canary {canary} in {line1}");
@@ -1174,10 +1249,111 @@ mod tests {
             ("name", js::s("mcp__noevia_diary__read")),
             ("content", js::s("redacted")),
         ])]));
+        // Legacy function_call shape
+        assert!(messages_contain_diary_tool(&[js::obj([
+            ("role", js::s("assistant")),
+            (
+                "function_call",
+                js::obj([
+                    ("name", js::s("diary_read_today")),
+                    ("arguments", js::s("{}")),
+                ]),
+            ),
+        ])]));
+        // camelCase toolCalls and toolInvocations shapes
+        assert!(messages_contain_diary_tool(&[js::obj([
+            ("role", js::s("assistant")),
+            (
+                "toolCalls",
+                JValue::Arr(vec![js::obj([("toolName", js::s("diary_read_month"))])]),
+            ),
+        ])]));
+        assert!(messages_contain_diary_tool(&[js::obj([
+            ("role", js::s("assistant")),
+            (
+                "toolInvocations",
+                JValue::Arr(vec![js::obj([("toolName", js::s("noevia-diary:list"))])]),
+            ),
+        ])]));
+        // Structured content array tool_use block
+        assert!(messages_contain_diary_tool(&[js::obj([
+            ("role", js::s("assistant")),
+            (
+                "content",
+                JValue::Arr(vec![js::obj([
+                    ("type", js::s("tool_use")),
+                    ("id", js::s("tu_1")),
+                    ("name", js::s("diary_read_today")),
+                    ("input", JValue::Obj(Vec::new())),
+                ])]),
+            ),
+        ])]));
+        // Deep nesting (> MAX_HASH_DEPTH) fails closed as Diary
+        let mut deep = js::s("ok");
+        for _ in 0..(MAX_HASH_DEPTH + 4) {
+            deep = JValue::Arr(vec![deep]);
+        }
+        assert!(messages_contain_diary_tool(std::slice::from_ref(&deep)));
+        prompt_prefix::drop_jvalue(deep);
+
+        // Plain user text mentioning "diary" must NOT false-positive
         assert!(!messages_contain_diary_tool(&[
             sys_msg("System"),
-            user_msg("Tell me about my day"),
+            user_msg("Tell me about my day and diary apps"),
+            js::obj([
+                ("role", js::s("user")),
+                (
+                    "content",
+                    JValue::Arr(vec![js::obj([
+                        ("type", js::s("text")),
+                        ("text", js::s("I like writing in a diary")),
+                    ])]),
+                ),
+            ]),
             asst_tool_msg("c1", "web_search", r#"{"q":"weather"}"#),
         ]));
+    }
+
+    #[test]
+    fn array_undefined_matches_null_wire_serialization_and_wide_deep_stays_bounded() {
+        // L3: JValue::Undefined inside JValue::Arr serializes as "null" in js-json.
+        let msg_undef = js::obj([
+            ("role", js::s("user")),
+            (
+                "content",
+                JValue::Arr(vec![js::s("a"), JValue::Undefined, js::n(1.0)]),
+            ),
+            ("omitted", JValue::Undefined),
+        ]);
+        let msg_null = js::obj([
+            ("role", js::s("user")),
+            (
+                "content",
+                JValue::Arr(vec![js::s("a"), JValue::Null, js::n(1.0)]),
+            ),
+        ]);
+        let mut t1 = PrefixLineageTracker::new();
+        let mut t2 = PrefixLineageTracker::new();
+        let r1 = t1.observe_request(&[msg_undef], &[]);
+        let r2 = t2.observe_request(&[msg_null], &[]);
+        assert_eq!(r1.prefix_hash, r2.prefix_hash);
+
+        // L1: wide+deep nested array tree stays bounded without excessive stack growth.
+        let mut wide_deep = JValue::Arr((0..256).map(|i| js::n(f64::from(i))).collect());
+        for _ in 0..32 {
+            let mut row = Vec::with_capacity(64);
+            row.push(wide_deep);
+            for j in 0..63 {
+                row.push(js::n(f64::from(j)));
+            }
+            wide_deep = JValue::Arr(row);
+        }
+        let mut t = PrefixLineageTracker::new();
+        let rw0 = t.observe_request(&[sys_msg("Sys"), wide_deep.clone()], &[]);
+        let rw1 = t.observe_request(&[sys_msg("Sys"), wide_deep.clone(), user_msg("ok")], &[]);
+        assert_eq!(rw0.bust_kind, BustKind::None);
+        assert_eq!(rw1.bust_kind, BustKind::None);
+        assert_eq!(rw1.shared_prefix_msgs, 2);
+        prompt_prefix::drop_jvalue(wide_deep);
     }
 }
