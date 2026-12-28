@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // The Code page while an answer keeps growing: a move up by his hand always wins, also one of 2 px, by wheel, finger and key; without one the page follows. And the way down to
-// what goes on below covers no line. A real browser over the stub server, made-up task. Phone 320 and 393, computer 1280.
+// what goes on below covers no line. What the browser moves by itself (a taller window, a shorter talk) is no move of his, and a push down at the end takes the following up
+// again. A real browser over the stub server, made-up task. Phone 320 and 393, computer 1280.
 //   npm run build && node qa/v2-code-scroll.cjs
 'use strict';
 const path = require('node:path'), fs = require('node:fs'), { spawn } = require('node:child_process');
@@ -49,6 +50,17 @@ async function leaves(o, name, move, [least, most]) {
   check(went >= least && went <= most + 8 + came * 60, `${name}: and the move itself was as small as meant (${went.toFixed(1)} px)`);
 }
 
+/** `move`, and then the next lines: does it still follow In between the window gets taller or the talk three lines shorter. */
+const shrinks = { 'a taller window': async (o, v) => { await o.p.setViewportSize({ width: v.w, height: v.h + 90 }); }, 'a shorter talk': async (o) => { o.s.lines -= 3; } };
+async function byItself(o, v, name, before, shrink, after, stays = true) {
+  await o.p.setViewportSize({ width: v.w, height: v.h }); await o.end(); const f = await o.follows(); o.s.grows = false; await o.p.waitForTimeout(200);
+  if (!check(f.gap < 1.5, `${name}: it follows before`)) return;
+  await before(); const his = await o.at(); await shrinks[shrink](o, v); await o.p.waitForTimeout(300); const a = await o.at(); check(a.gap < 1.5, `${name}: the browser put it at the end (${a.gap.toFixed(1)} px)`);
+  // As the talk grows again the browser brings him back to where he had gone, and no further.
+  await after(); o.s.grows = true; await o.comes(9); const b = stays ? await o.follows() : await o.at();
+  check(stays ? b.gap < 1.5 : b.gap >= 40 && b.top <= his.top + 1, `${name}: ${stays ? 'the next lines are followed' : `he had gone up, the next lines leave him where he went (${(b.top - his.top).toFixed(1)} px from there)`} (${b.gap.toFixed(1)} px from the end)`);
+}
+
 (async () => {
   const server = spawn(process.execPath, [path.join(__dirname, 'v2-stub-server.cjs'), String(PORT)], { env: { ...process.env, QA_DIST: DIST, QA_CODE: '1' }, stdio: 'ignore' });
   const browser = await chromium.launch(process.env.QA_CHROME_PATH ? { executablePath: process.env.QA_CHROME_PATH } : {});
@@ -73,6 +85,30 @@ async function leaves(o, name, move, [least, most]) {
           // The browser takes the first 15 px of a finger for a press.
           for (const n of [2, 4, 7, 60]) await leaves(o, `${v.w}, finger ${n} px`, async () => { await touch('touchStart', mid.y); await touch('touchMove', mid.y + 15.5); await touch('touchMove', mid.y + 15.5 + n); await p.waitForTimeout(80); await touch('touchEnd'); }, [0.5, n + 16]);
         }
+        // The browser moves the talk up when it gets shorter or the window taller. He stood at the end, and that is no move of his, whatever his hand did a moment ago.
+        const none = async () => {}, still = () => p.waitForTimeout(120);
+        const focus = () => p.evaluate(() => document.querySelector('.code-scroll').focus()), key = (k) => async () => { await focus(); await p.keyboard.press(k); };
+        // It stands still before it lifts: a busy machine would otherwise see a throw.
+        const cdp2 = v.phone ? await o.ctx.newCDPSession(p) : null, drag = async (...ys) => { const [y, ...rest] = ys; const send = (type, at) => cdp2.send('Input.dispatchTouchEvent', { type, touchPoints: at === null ? [] : [{ x: mid.x, y: at }] }); await send('touchStart', y); for (const r of rest) await send('touchMove', r); await p.waitForTimeout(100); await send('touchMove', rest.at(-1)); await p.waitForTimeout(60); await send('touchEnd', null); };
+        // Chromium keeps the first 15 px of a finger to itself, other browsers tell the page: here it is told.
+        const trembles = (by) => p.evaluate(([y, by]) => { const at = document.querySelector('.code-column'); for (const [type, dy] of [['touchstart', 0], ['touchmove', by / 2], ['touchmove', by]]) at.dispatchEvent(new TouchEvent(type, { bubbles: true, touches: [new Touch({ identifier: 1, target: at, clientX: 50, clientY: y + dy })] })); }, [mid.y, by]);
+        const push = v.phone ? { finger: () => drag(mid.y + 60, mid.y + 30, mid.y) } : { wheel: () => p.mouse.wheel(0, 40), End: key('End'), ArrowDown: key('ArrowDown'), PageDown: key('PageDown'), Space: key(' ') };
+        const upBit = v.phone ? () => drag(mid.y, mid.y + 15.5, mid.y + 19.5) : () => p.mouse.wheel(0, -4);
+        for (const shrink of Object.keys(shrinks)) {
+          const at = `${v.w}, ${shrink}`;
+          await byItself(o, v, `${at}, his hand away`, none, shrink, none);
+          await byItself(o, v, `${at}, right after a bit up and down again`, async () => { await upBit(); await still(); await (v.phone ? push.finger() : p.mouse.wheel(0, 40)); await still(); }, shrink, none);
+          if (v.phone) {
+            await byItself(o, v, `${at}, a finger that only presses`, () => trembles(1.2), shrink, still);
+            await byItself(o, v, `${at}, a finger that slips 6 px and moves nothing`, () => trembles(6), shrink, still);
+          }
+          if (!v.phone) await byItself(o, v, `${at}, the mouse button down`, () => p.mouse.down(), shrink, async () => { await p.mouse.up(); await p.waitForTimeout(1000); }); // for a second after a press nothing moves, on purpose
+          // Gone up a little, and then the end came to him: it doesn't follow by itself, and one push down takes it up again though nothing is left to scroll.
+          await byItself(o, v, `${at}, after he went up a bit`, async () => { await upBit(); await still(); }, shrink, none, false);
+          for (const [by, go] of Object.entries(push)) await byItself(o, v, `${at}, he went up a bit, then ${by} down at the end`, async () => { await upBit(); await still(); }, shrink, async () => { await p.waitForTimeout(900); await go(); await p.waitForTimeout(1200); }); // in life the next line comes seconds later
+        }
+        if (!v.phone) await p.evaluate(() => document.activeElement?.blur());
+        await p.setViewportSize({ width: v.w, height: v.h });
         // What the browser does by itself is no move of his: the talk gets shorter and longer again.
         await o.end(); o.s.grows = false; o.s.lines -= 12; await p.waitForTimeout(500); o.s.grows = true; await o.comes(8); const k = await o.follows(); check(k.gap < 1.5, `${v.w}: shorter and longer again by itself: it still follows (${k.gap.toFixed(1)} px)`);
         const covers = () => p.evaluate(() => {
