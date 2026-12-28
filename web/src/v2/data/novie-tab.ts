@@ -1268,6 +1268,7 @@ export class NovieTab {
         // The history can have been quicker.
         const last = this.state.lines.at(-1);
         const seen = last?.kind === 'said' && last.who === 'novie' && !last.result && last.text.trim() === line.text.trim() ? this.state.lines.slice(0, -1) : this.state.lines;
+        if (this.now?.files.length) this.gap = true;
         this.set({ mood: line.why === 'kept' || line.why === 'away' ? 'away' : 'awake', awayUntil: null, ...(line.why === 'kept' || line.why === 'away' ? { wakes: null } : {}), live: null, card: null, lines: this.marked([...seen, ...read.filter((h) => !h.next).map((h) => h.line), line, ...read.filter((h) => h.next).map((h) => h.line)]) });
         return;
       }

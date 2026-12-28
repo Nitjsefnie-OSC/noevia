@@ -144,7 +144,7 @@ async function one(browser, { name, w, h, locale, phone = false, light = false }
       form.dispatchEvent(new DragEvent('dragenter', { dataTransfer: dt, bubbles: true, cancelable: true }));
       form.dispatchEvent(new DragEvent('dragover', { dataTransfer: dt, bubbles: true, cancelable: true }));
     });
-    check(await page.locator('form.composer[data-novie-dropping]').count() === 1, `${name}: drag highlight shown`);
+    check(await page.locator('form.composer[data-novie-dropping]').waitFor({ timeout: 2000 }).then(() => true, () => false), `${name}: drag highlight shown`);
     await page.evaluate(() => {
       const form = document.querySelector('[data-novie-composer], form.composer');
       const dt = new DataTransfer();
@@ -161,13 +161,15 @@ async function one(browser, { name, w, h, locale, phone = false, light = false }
     await page.locator('[data-novie-file="empty"] [data-novie-file-remove]').click();
     await page.locator('[data-novie-file="empty"]').waitFor({ state: 'detached', timeout: 5000 });
 
-    // 6. Send with no words (files only), verify picture + file names appear in talk, and survive reload.
+    // 6. Send with no words (files only), verify picture preview + file names appear immediately, and real picture survives reload.
     await page.locator('[data-novie-send]').click();
     await page.waitForFunction(() => document.querySelectorAll('[data-novie-went]').length >= 1, null, { timeout: 15000 });
+    const sentText = await page.locator('[data-novie-tab]').innerText();
+    check(sentText.includes('shopping-list-very-long-name-for-narrow-phone.txt') && sentText.includes('dropped.md'), `${name}: sent file names visible`);
     await page.waitForFunction(() => {
-      const imgs = [...document.querySelectorAll('[data-novie-picture] img')];
+      const imgs = [...document.querySelectorAll('[data-novie-went] img, [data-novie-picture] img')];
       for (const x of imgs) x.loading = 'eager';
-      return imgs.length >= 1 && imgs.every((x) => x.naturalWidth === 48);
+      return imgs.length >= 1 && imgs.every((x) => x.naturalWidth > 0);
     }, null, { timeout: 20000 });
     await fits('sent');
     await shot('2-sent');
