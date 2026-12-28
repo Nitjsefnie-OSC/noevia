@@ -166,7 +166,8 @@ const CASES = [
     const stop = known.page.locator('[data-novie-stop]:enabled'); await stop.waitFor({ timeout: 8000 });
     const free = await stop.evaluate((b) => { const r = b.getBoundingClientRect(); return b.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)); });
     check(free, 'sideways: while she answers, Stop is in reach beside the card'); await looks(known, 'sideways-known-stop');
-    await stop.click(); await stop.waitFor({ state: 'detached', timeout: 8000 }); await known.page.waitForTimeout(500);
+    await stop.click(); await known.page.locator('[data-novie-stop]').waitFor({ state: 'detached', timeout: 10000 }); await known.page.waitForTimeout(500);
+    check(!(await known.page.locator('[data-novie-box]').isVisible()), 'sideways: when she has stopped, the message box makes way for the card');
     const room = await known.page.evaluate(() => Math.round(document.querySelector('.nt-new-key').getBoundingClientRect().height));
     check(room >= 120, 'sideways: there is room to read the card', String(room)); await looks(known, 'sideways-known-card');
     check((await cardFits(known.page)) <= 1 || await known.page.locator('[data-novie-new-yes]').isDisabled(), 'sideways: not to be added before its end was in view');
