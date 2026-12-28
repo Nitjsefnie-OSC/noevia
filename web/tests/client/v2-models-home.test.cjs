@@ -152,6 +152,10 @@ test('as the live server answers: speed helpers without saying whose, the engine
   const counted = (n) => ({ ...DEVICES, activity: [{ machineId: 'engine', model: BRAIN, state: 'idle', tokensPerSecond: null, slots: [{ id: 0, working: false, contextUsed: 0, contextSize: 262144, draftAccepted: n && 981, draftGenerated: n, draftReplies: 10 }] }] });
   const draft = async (x) => { let said; await page(x, async (t) => { await t.home(); await t.click(t.row('talks')); said = t.say(t.role('draft')); }); return said; };
   assert.match(await draft({ installed: listed, devices: counted(1640) }), /Speeds up the loaded model\s?Ready$/); // it works; which of them, nobody says
+  const as = (x, rows = listed) => rows.map((r) => (r.name === BRAIN ? { ...r, ...x } : r));
+  assert.match(await draft({ installed: as({ status: 'sleeping' }), devices: counted(1640) }), /Starts when needed$/, 'it rests with its model');
+  assert.match(await draft({ installed: as({ status: 'loading' }), devices: counted(1640) }), /can.t say yet$/, 'a count from before says nothing about a model that is being loaded');
+  assert.match(await draft({ installed: INSTALLED.map((r) => (r.kind === 'drafter' ? { ...r, failed: true } : r)), devices: counted(1640) }), /DFlash2 tap1\s?Could not be loaded$/, 'a fault is never painted over');
   assert.match(await draft({ installed: listed, devices: counted(0) }), /can.t say yet$/, 'there are some: never "Find one"');
   assert.match(await draft({ installed: listed.filter((r) => r.kind !== 'drafter'), devices: counted(0) }), /Find one$/);
   let asked = 0; const answer = net({ helpers: HELPERS });

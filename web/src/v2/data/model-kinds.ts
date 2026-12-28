@@ -71,7 +71,9 @@ export function modelKinds(installed: readonly InstalledModel[], services: reado
   const named = here.filter((m) => m.kind === 'drafter' && m.targetModel && upNames.includes(m.targetModel))
     .map((m): KindModel => { const state = chatState(m); return { name: helperName(m.name, m.targetModel!), full: m.name, state: state === 'idle' ? 'unknown' : state }; });
   // Many servers list their speed helpers without saying whose they are. That one works, the engine's own count says; which one, nobody does.
-  const drafts: KindModel[] = named.some((m) => m.state === 'ready') || !upNames.some((n) => helped.includes(n)) ? named : [{ name: '', full: '', state: 'ready' }];
+  // It is awake or asleep with its model. A helper that has a name, and perhaps a fault, is never put aside for this.
+  const beside = named.length ? undefined : ['ready', 'waiting'].map((s) => up.find((x) => x.state === s && helped.includes(x.m.name))).find(Boolean);
+  const drafts: KindModel[] = beside ? [{ name: '', full: '', state: beside.state }] : named;
   // A check that shares the decision service uses that one's model. One that works without a name has an empty one, and the page calls it built in.
   const modelOf = (s: ServiceAssignment): string => s.model ?? (s.shared ? services.find((x) => x.id === 'decision')?.model ?? '' : '');
   const service = (id: ServiceId): KindModel[] => services.filter((s) => s.id === id && (modelOf(s) || s.state !== 'off')).map((s) => ({ name: modelOf(s) && shortName(modelOf(s)), full: modelOf(s), state: SERVICE[s.state] ?? 'unknown' }));
