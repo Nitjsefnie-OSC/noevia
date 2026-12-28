@@ -204,7 +204,7 @@ test('the device that opens her asks for the number and never has it itself', ()
     await d.click(d.q('[data-novie-new-yes]'));
     await d.waitFor(() => says.test(card.querySelector('[role="alert"]').textContent), { what: `${left} left` });
     assert.equal(box().value, '', 'typed anew');
-    assert.equal(d.w.document.activeElement, box(), 'and the box is ready for it');
+    assert.equal(d.w.document.activeElement === box(), true, 'and the box is ready for it');
   }
   assert.equal(m.touches.length, 0, 'no touch for a wrong number');
   delete m.says['/key begin'];
@@ -427,7 +427,7 @@ test('what he has typed moves with the card, onto the list and back, also past a
   m.she.approval = { run: 'r_1', request: 'a_1', generation: 1, command: 'ls', reason: 'looks', choices: ['once', 'deny'], expires: soon() };
   m.says['/approval answer'] = () => { m.she.approval = null; m.she.runs = []; return new Response('{"choice":"deny"}'); };
   await d.act(() => tab.open());
-  assert.equal(box(), null);
+  assert.equal(!!box(), false);
   await d.click(d.q('[data-novie-thing-pane] [data-novie-deny]'));
   await d.waitFor(box, { what: 'the card again' });
   assert.equal(box().value, '482 9');
