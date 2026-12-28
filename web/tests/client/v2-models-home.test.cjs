@@ -111,7 +111,7 @@ test('a check that shares another service is called by its model; one that is of
 test('the four actions lead to where it is done; Novie\'s only with what is hers', async () => {
   await page({ helpers: HELPERS }, async (t) => {
     await t.home(); assert.deepEqual(t.qa('[data-home-act]').map((b) => b.dataset.homeAct), ['add', 'room', 'free', 'novie']);
-    await t.click(t.q('[data-home-act=novie]')); assert.deepEqual(t.qa('[data-home-novie] li').map(t.say), ['SpeakerprocessorStarts when needed', 'PainterStarts when needed']);
+    await t.click(t.q('[data-home-act=novie]')); assert.deepEqual(t.qa('[data-home-novie] li').map(t.say), ['SpeakerProcessorStarts when needed', 'PainterStarts when needed']);
     await t.click(t.q('[data-home-act=room]')); assert.ok(!t.q('[data-home-novie]')); assert.match(t.say(t.q('.mh-when')), /^Read at .*Read again$/);
     const n = t.requests.filter((r) => r.url === '/api/engine/devices').length; await t.click(t.q('[data-home-again]')); await t.waitFor(() => t.requests.filter((r) => r.url === '/api/engine/devices').length === n + 1);
     await t.click(t.q('[data-home-act=free]')); assert.equal(t.w.location.hash, '#/settings/engine#free');
@@ -225,4 +225,66 @@ test('everything else stays: an address with a part, a member, and a server that
   await page({}, async (t) => { await t.waitFor(() => t.q('[data-engine-unified]')); assert.ok(!t.requests.some((r) => r.url === '/api/models/helpers')); }, 'member');
   for (const services of [404, 403, 500]) await page({ services }, async (t) => { await t.waitFor(() => t.q('[data-engine-unified]')); });
   await page({ installed: 502 }, async (t) => { await t.waitFor(() => t.q('[data-engine-unified]')); });
+});
+
+test('PR #4926 helper where: translates processor, cards and AI chip; unknown value shows nothing', async () => {
+  await withDom(server, {}, async (d) => {
+    const { parseHelperWhere, parseHelpers } = await d.ssr('/src/v2/data/model-kinds.ts');
+    assert.equal(parseHelperWhere('processor'), 'processor');
+    assert.equal(parseHelperWhere('Processor'), 'processor');
+    assert.equal(parseHelperWhere('cards'), 'cards');
+    assert.equal(parseHelperWhere('AI chip'), 'aiChip');
+    assert.equal(parseHelperWhere('  ai chip '), 'aiChip');
+    for (const bad of ['cards (swap)', 'gpu0', 'secret-rack', '', null, undefined, 42]) {
+      assert.equal(parseHelperWhere(bad), null, `rejects unknown where: ${String(bad)}`);
+    }
+    const parsed = parseHelpers({ helpers: [{ name: 'A', roles: ['draws'], state: 'ready', where: 'cards (swap)', usedBy: ['novie'] }] });
+    assert.equal(parsed[0].where, null);
+  });
+
+  const whereHelpers = {
+    helpers: [
+      { name: 'Voice', roles: ['voiceOut'], state: 'waiting', where: 'processor', usedBy: ['novie'] },
+      { name: 'Painter', roles: ['draws'], state: 'waiting', where: 'cards', usedBy: ['novie'] },
+      { name: 'Router', roles: ['router'], state: 'ready', where: 'AI chip', usedBy: ['novie'] },
+      // Planted fault: unknown `where` -> show nothing, never the raw word.
+      { name: 'Mystery', roles: ['music'], state: 'waiting', where: 'quantum-box', usedBy: ['novie'] },
+    ],
+  };
+
+  // English
+  await page({ helpers: whereHelpers }, async (t) => {
+    await t.home();
+    await t.click(t.q('[data-home-act=novie]'));
+    assert.deepEqual(t.qa('[data-home-novie] li').map(t.say), [
+      'VoiceProcessorStarts when needed',
+      'PainterGraphics cardsStarts when needed',
+      'RouterAI chipReady',
+      'MysteryStarts when needed',
+    ]);
+    assert.doesNotMatch(t.text(), /quantum-box/, 'unknown where must never appear');
+    assert.equal(t.qa('[data-home-novie] [data-helper-where]').length, 3);
+  });
+
+  // German
+  const prefs = await server.ssrLoadModule('/src/shared/user-preferences.ts');
+  const reg = await server.ssrLoadModule('/src/v2/i18n/registry.ts');
+  await server.ssrLoadModule('/src/v2/i18n/engine/index.ts');
+  prefs.applyPreferencesLocally({ locale: 'de-DE' });
+  await reg.whenReady('de-DE', 8000);
+  try {
+    await page({ helpers: whereHelpers }, async (t) => {
+      await t.home();
+      await t.click(t.q('[data-home-act=novie]'));
+      assert.deepEqual(t.qa('[data-home-novie] li').map(t.say), [
+        'VoiceProzessorStartet bei Bedarf',
+        'PainterGrafikkartenStartet bei Bedarf',
+        'RouterKI-ChipBereit',
+        'MysteryStartet bei Bedarf',
+      ]);
+      assert.doesNotMatch(t.text(), /quantum-box|processor|AI chip|cards/);
+    });
+  } finally {
+    prefs.applyPreferencesLocally({ locale: 'en-GB' });
+  }
 });

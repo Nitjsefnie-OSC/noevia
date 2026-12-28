@@ -25,7 +25,10 @@ const LARGE = { w: 1280, h: 800, locale: 'en-GB' }, SMALL = { w: 320, h: 568, lo
 async function device(browser, base, { w, h, locale, phone = false, light = false }, key) {
   const ctx = await browser.newContext({ viewport: { width: w, height: h }, isMobile: phone, hasTouch: phone, colorScheme: light ? 'light' : 'dark', locale, reducedMotion: 'reduce', deviceScaleFactor: 2 });
   if (!(await ctx.request.post(`${base}/api/auth/login/password`, { data: { username: 'qa-v2', password: 'qa-v2-password' } })).ok()) throw new Error('login failed');
-  await ctx.addInitScript((l) => { try { localStorage.setItem('noevia.v2.theme', JSON.stringify(l ? 'light' : 'dark')); } catch { /* no storage */ } }, light);
+  await ctx.addInitScript((l) => {
+    try { localStorage.setItem('noevia.v2.theme', JSON.stringify(l ? 'light' : 'dark')); } catch { /* no storage */ }
+    if (window.PublicKeyCredential) window.PublicKeyCredential.getClientCapabilities = async () => ({ hybridTransport: true }); // a test machine has no radio for a phone, and says so
+  }, light);
   const page = await ctx.newPage(), errors = [], heard = [];
   page.on('pageerror', (e) => errors.push(e.message));
   page.on('response', async (r) => { if (r.url().includes('/api/novie-tab/')) heard.push(await r.text().catch(() => '')); });
@@ -69,6 +72,12 @@ async function withDoor(browser, name, run) {
 }
 /** The whole card can be seen without scrolling, "No" too. */
 const cardFits = (page) => page.evaluate(() => { const c = document.querySelector('.nt-new-key'); return c.scrollHeight - c.clientHeight; });
+/** Every pixel of "No" can be pressed: nothing cuts it off or lies over it. */
+const wholeNo = (page) => page.evaluate(() => {
+  const b = document.querySelector('[data-novie-new-no]'), r = b.getBoundingClientRect(), c = document.querySelector('.nt-new-key').getBoundingClientRect();
+  const there = (x, y) => b.contains(document.elementFromPoint(x, y)), mid = (r.left + r.right) / 2;
+  return r.top >= c.top && r.bottom <= c.bottom + 0.5 && there(mid, r.top + 2) && there(mid, r.bottom - 2) && there(r.left + r.height / 2, r.top + r.height / 2) && there(r.right - r.height / 2, r.top + r.height / 2);
+});
 /** The new device up to its number. */
 async function ask(fresh, base) {
   await open(fresh.page, base);
@@ -106,6 +115,7 @@ const whole = (name, newHow, knownHow) => async (browser) => withDoor(browser, n
   await box.fill(wrongOf(number)); await known.page.waitForTimeout(700); await known.page.locator('[data-novie-new-yes]').click(); // a press counts only on a button that could be pressed for half a second
   await known.page.waitForFunction(() => /2/.test(document.querySelector('[data-novie-new-device] [role="alert"]')?.textContent ?? ''), null, { timeout: 8000 });
   check((await door()).touches === 1, `${name}: a wrong number gets no touch`);
+  { const [over, no] = [await cardFits(known.page), await wholeNo(known.page)]; check(over <= 1 && no, `${name}: after a wrong number "No" is wholly in view, without scrolling`, String(over)); }
   await looks(known, `${name}-known-wrong`);
   // By keyboard: the box has the focus again, the number with a space in it, Enter.
   check(await box.evaluate((e) => e === document.activeElement), `${name}: the box is ready for the next try`);
@@ -175,7 +185,25 @@ const CASES = [
 const LANGUAGES = ['en-GB', 'de-DE', 'es-ES', 'fr-FR', 'it-IT', 'nb-NO', 'nl-NL', 'pt-BR', 'sv-SE'];
 CASES.push((browser) => withDoor(browser, 'languages', async ({ base, door, make }) => {
   const known = await make(SMALL, true), fresh = await make(SMALL), seen = new Set();
-  await open(known.page, base); await unlock(known.page); await ask(fresh, base);
+  await open(known.page, base); await unlock(known.page);
+  // The lock screen of the new device first: the phone stands above "Add this device", so that it is tried first.
+  for (const locale of LANGUAGES) {
+    await fresh.ctx.request.put(`${base}/api/account/preferences`, { data: { locale } });
+    await fresh.page.goto('about:blank'); await open(fresh.page, base);
+    const phone = fresh.page.locator('[data-novie-phone]'), add = fresh.page.locator('[data-novie-add]');
+    await fresh.page.waitForTimeout(400);
+    if (!(await add.count())) await fresh.page.locator('[data-novie-unlock]').click().catch(() => {});
+    await phone.waitFor({ timeout: 15000 }); await add.waitFor({ timeout: 15000 });
+    await add.scrollIntoViewIfNeeded();
+    const [p, a, l] = [await phone.boundingBox(), await add.boundingBox(), await layout(fresh.page)], words = [await phone.innerText(), await add.innerText()];
+    const inOrder = await fresh.page.evaluate(() => !!(document.querySelector('[data-novie-phone]').compareDocumentPosition(document.querySelector('[data-novie-add]')) & 4));
+    check(p.y + p.height <= a.y && inOrder && !seen.has(words[1]), `languages: ${locale}, "${words[0]}" stands above "${words[1]}"`, `${Math.round(p.y)} < ${Math.round(a.y)}`);
+    check(l.side <= 0 && !l.out.length && !l.low.length, `languages: ${locale}, the lock screen fits`, JSON.stringify(l));
+    seen.add(words[1]);
+    await fresh.page.screenshot({ path: path.join(OUT, `lock-${locale}.png`) });
+  }
+  // Wrong numbers count for no time at all here, so each language can show the line for one.
+  seen.clear(); await door({ lockMs: 1 }); const number = await ask(fresh, base);
   for (const locale of LANGUAGES) {
     await known.ctx.request.put(`${base}/api/account/preferences`, { data: { locale } });
     await known.page.reload();
@@ -186,6 +214,10 @@ CASES.push((browser) => withDoor(browser, 'languages', async ({ base, door, make
     check(!!bdi && key.includes(bdi) && only.includes(no) && !seen.has(only), `languages: ${locale} says both, and names the button that is there`, only.slice(0, 50));
     check(l.side <= 0 && !l.out.length && !l.low.length, `languages: ${locale}, nothing sideways or too small`, JSON.stringify(l));
     check(cut <= 1, `languages: ${locale}, the whole card is in view, "No" too`, String(cut));
+    await card.locator('[data-novie-new-number]').fill(wrongOf(number)); await known.page.waitForTimeout(700); await card.locator('[data-novie-new-yes]').click();
+    await known.page.waitForFunction(() => document.querySelector('[data-novie-new-device] [role="alert"]').textContent, null, { timeout: 5000 });
+    const over = await cardFits(known.page);
+    check(over <= 1 && await wholeNo(known.page), `languages: ${locale}, "No" is wholly in view beside what was wrong`, String(over));
     seen.add(only);
     await known.page.screenshot({ path: path.join(OUT, `card-${locale}.png`) });
   }
