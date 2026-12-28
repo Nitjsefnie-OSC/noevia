@@ -1693,7 +1693,11 @@ async fn her_pictures_come_back_as_pictures_and_as_nothing_else() {
     assert!(header("cache-control").starts_with("no-store"));
 
     // What isn't a picture never leaves as one, whatever the door says of it; pieces out of order are none either.
-    for not_one in ["<svg onload=alert(1)>", "<html><script>1</script>", "%PDF-1.7 hello"] {
+    for not_one in [
+        "<svg onload=alert(1)>",
+        "<html><script>1</script>",
+        "%PDF-1.7 hello",
+    ] {
         let bytes = base64::engine::general_purpose::STANDARD.encode(not_one);
         door.set(json!({"picture": bytes}));
         let named = {
