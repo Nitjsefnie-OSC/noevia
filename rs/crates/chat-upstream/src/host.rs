@@ -353,6 +353,12 @@ impl<H: Host, R: Rows> Host for ProviderHost<'_, H, R> {
     fn web_dedup_guard(&self) -> bool {
         self.inner.web_dedup_guard()
     }
+    fn tool_loop_breaker(&self) -> bool {
+        self.inner.tool_loop_breaker()
+    }
+    fn novie_exempt(&self) -> bool {
+        self.inner.novie_exempt()
+    }
     fn stage_log(&self, line: &str) {
         self.inner.stage_log(line);
     }

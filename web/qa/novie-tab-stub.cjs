@@ -20,7 +20,7 @@ function pageHeaders(open) {
 // no (any of its codes, `lost`, or `ok` again), {"set":{"closed":true}} serves the next page without leave for the microphone.
 module.exports = (on, port, hears = false) => {
   if (!on) return { flag: {}, serve: () => false, hear: () => false, page: () => ({}) };
-  const { makeDoor, signed } = require(path.join(__dirname, '..', '..', 'rs', 'contracts', 'novie-door', 'made-up-door.cjs'));
+  const { makeDoor, signed, PIECE } = require(path.join(__dirname, '..', '..', 'rs', 'contracts', 'novie-door', 'made-up-door.cjs'));
   const door = makeDoor({ rpId: 'localhost', origins: [`http://localhost:${port}`] });
   const ears = require(path.join(__dirname, '..', '..', 'rs', 'contracts', 'novie-hear', 'made-up-ear.cjs'));
   let gone = false, ear = 'ok', closed = false;
@@ -56,6 +56,19 @@ module.exports = (on, port, hears = false) => {
     }
     if (route === 'POST /unlock') { await one({ do: 'unlock', ...b, ...(b.step === 'lock' ? { pass } : {}) }, (x) => (x.pass ? said(200, { until: x.until }, { 'set-cookie': cookies(x.pass, 43200) }) : said(200, x.options ? toSign('unlock', x) : x))); return; }
     if (route === 'POST /stop') { await one({ do: 'stop', ...b }, () => said(200, { stopping: true })); return; }
+    if (route === 'POST /drop') { if (!pass) { locked(); return; } await one({ do: 'drop', pass, ...b }, () => said(200, { dropped: true })); return; }
+    if (route === 'POST /file') {
+      if (!pass) { locked(); return; }
+      const f = new URLSearchParams(String(req.headers['x-novie-file'])), bytes = Buffer.concat(req.qaBytes ?? []);
+      const lines = [];
+      await new Promise((r) => {
+        const line = door.handle(JSON.stringify({ v: 1, id: crypto.randomUUID(), do: 'file', pass, name: f.get('name'), size: Number(f.get('size')), sha256: f.get('sha256') }), (x) => lines.push(JSON.parse(x)), r);
+        for (let at = lines[0]?.have ?? 0; line?.more && at < bytes.length; at += PIECE) line.more(JSON.stringify({ data: bytes.subarray(at, at + PIECE).toString('base64') }));
+      });
+      const end = lines.at(-1);
+      if (end.event === 'error') refuse({ event: 'error', code: end.code, retry_after: end.retry_after }); else said(200, { file: lines[0].file });
+      return;
+    }
     if (route === 'GET /picture') {
       if (!pass) { locked(); return; }
       const lines = await all({ do: 'picture', pass, picture: query.get('picture') });
@@ -106,7 +119,7 @@ module.exports = (on, port, hears = false) => {
       if (p === '/api/qa-novie-tab') {
         if (b.set) { door.set(b.set); if ('gone' in b.set) gone = b.set.gone; if ('ear' in b.set) ear = b.set.ear; if ('closed' in b.set) closed = b.set.closed; }
         res.writeHead(200, { 'content-type': 'application/json' });
-        res.end(JSON.stringify({ sounds, key: { id: door.key.id, privateKey: door.key.privateKey }, heard: door.heard.map((h) => ({ ...h, pass: h.pass ? 'yes' : undefined })), touches: door.touches, history: door.history }));
+        res.end(JSON.stringify({ sounds, key: { id: door.key.id, privateKey: door.key.privateKey }, heard: door.heard.map((h) => ({ ...h, pass: h.pass ? 'yes' : undefined })), touches: door.touches, history: door.history, dropped: door.dropped }));
         return true;
       }
       if (!p.startsWith(`${PREFIX}/`)) return false;

@@ -161,6 +161,10 @@ struct Fake {
     no_prefetch_answer: Mutex<bool>,
     /// What `web_dedup_guard` answers (default false).
     web_dedup_guard: Mutex<bool>,
+    /// What `tool_loop_breaker` answers.
+    loop_breaker: Mutex<bool>,
+    /// What `novie_exempt` answers.
+    novie_exempt_flag: Mutex<bool>,
     /// The `[stages]` lines `stage_log` was given.
     stages: Mutex<Vec<String>>,
     /// A tool call that never answers: the client leaves as it starts.
@@ -356,6 +360,12 @@ impl Host for Fake {
     }
     fn web_dedup_guard(&self) -> bool {
         *self.web_dedup_guard.lock().unwrap()
+    }
+    fn tool_loop_breaker(&self) -> bool {
+        *self.loop_breaker.lock().unwrap()
+    }
+    fn novie_exempt(&self) -> bool {
+        *self.novie_exempt_flag.lock().unwrap()
     }
     fn stage_log(&self, line: &str) {
         self.stages.lock().unwrap().push(line.to_owned());
@@ -1188,6 +1198,18 @@ fn answer_from_prefetch_and_stage_log_are_the_inner_hosts() {
     assert!(
         host.web_dedup_guard(),
         "ProviderHost must forward web_dedup_guard() == true from the inner host"
+    );
+    assert!(!host.tool_loop_breaker());
+    assert!(!host.novie_exempt());
+    *inner.loop_breaker.lock().unwrap() = true;
+    *inner.novie_exempt_flag.lock().unwrap() = true;
+    assert!(
+        host.tool_loop_breaker(),
+        "tool_loop_breaker must forward from inner host"
+    );
+    assert!(
+        host.novie_exempt(),
+        "novie_exempt must forward from inner host so Novie stays exempt on provider rows"
     );
     // A whole turn through the wrapper writes its one timing line to the inner host.
     let inner = Fake::new(vec![stream(reply_stream(), Tail::End)]);

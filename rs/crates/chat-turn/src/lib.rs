@@ -54,6 +54,7 @@ pub mod sse;
 pub mod stages;
 pub mod taint;
 pub mod title;
+pub mod tool_loop;
 pub mod web_dedup;
 
 pub use event::{Event, Phase, TimeToFirstToken};

@@ -334,12 +334,12 @@ pub fn can_request(model: &str, message: &str, reply: &str) -> bool {
     !model.is_empty() && !trim_js(message).is_empty() && !trim_js(reply).is_empty()
 }
 
-/// `trim`, then the first `n` code units and an ellipsis when it is longer.
+/// `trim`, then the first `n` code units, without half of a pair, and an ellipsis when it is longer.
 fn clip(s: &str, n: usize) -> String {
     let trimmed = trim_js(s);
     let all = units(trimmed);
     if all.len() > n {
-        let mut out = text(head(&all, n));
+        let mut out = text(drop_split_half(head(&all, n)));
         out.push('…');
         out
     } else {

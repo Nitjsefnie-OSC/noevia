@@ -139,7 +139,22 @@ function useBeside(): [React.RefObject<HTMLDivElement | null>, boolean] {
   return [ref, room && !isMobile];
 }
 
-const nearEnd = (el: HTMLElement): boolean => el.scrollHeight - el.scrollTop - el.clientHeight < 8;
+const toEnd = (el: HTMLElement): number => el.scrollHeight - el.scrollTop - el.clientHeight;
+const nearEnd = (el: HTMLElement): boolean => toEnd(el) < 8;
+/** Keys that move the talk up, and down. */
+const movesUp = (e: React.KeyboardEvent): boolean => ['ArrowUp', 'PageUp', 'Home'].includes(e.key) || (e.key === ' ' && e.shiftKey);
+const movesDown = (e: React.KeyboardEvent): boolean => ['ArrowDown', 'PageDown', 'End'].includes(e.key) || (e.key === ' ' && !e.shiftKey);
+/** The keys are for what the focus stands on: a space presses a button, an arrow moves in a field. */
+const ownKeys = (at: EventTarget): boolean => at instanceof Element && !!at.closest('a, button, summary, input, textarea, select, [contenteditable], [role="menu"], [role="listbox"]');
+/** Something inside the talk that scrolls by itself still has a way down: the move is for that. */
+function innerGoesDown(at: EventTarget, el: HTMLElement): boolean {
+  for (let n = at instanceof Element ? at : null; n && n !== el; n = n.parentElement) if (n.scrollHeight - n.clientHeight - n.scrollTop >= 1 && /auto|scroll/.test(getComputedStyle(n).overflowY)) return true;
+  return false;
+}
+/** A finger that only presses is never quite still: less than this, in px, is no move. */
+const STILL = 2;
+/** So long after his last sign (wheel, finger, key) a move up counts as his. A flick rolls on, but its first step comes at once. */
+const HIS_MS = 1000;
 /** He is at something in the talk without having moved it: the focus stands on it, or text is marked (by hand, or by a search). */
 function readsIn(el: HTMLElement): boolean {
   const at = document.activeElement; const marked = document.getSelection();
@@ -178,17 +193,26 @@ function CodePage({ head, project, projects, code, canAct, taskId, found, task, 
   const put = useRef<number | null>(null);
   const touched = useRef(-Infinity);
   const met = useRef('');
+  // When he last asked to go up, and whether his finger or the mouse is down on the talk (the scroll bar, marking text). A move up by his hand always counts, however small:
+  // a page that merely stands a few px from its end is another matter, the browser does that by itself.
+  const up = useRef(-Infinity);
+  const pushed = useRef(-Infinity); // and when to go down
+  const held = useRef(false);
+  const finger = useRef(0);
+  const was = useRef({ top: 0, gap: 0 }); // where it stood, and how far from its end
   const follow = (el: HTMLElement, on: boolean) => {
     follows.current = on;
     put.current = on ? el.scrollTop : null;
     // While it follows, the browser moves nothing by itself; while he reads, it holds his place when something above him grows.
     el.style.overflowAnchor = on ? 'none' : '';
   };
+  // At the very end it is never his move up: when the talk gets shorter or the page taller (a keyboard closes, letters load), the browser moves it there by itself.
+  const hisUp = (el: HTMLElement) => put.current !== null && el.scrollTop < put.current - 0.5 && toEnd(el) >= 1 && (held.current || performance.now() - up.current < HIS_MS);
   const place = useRef(() => undefined as void);
   place.current = () => {
     const el = scroller.current;
     if (!el || !task || !follows.current) return;
-    if (put.current !== null && Math.abs(el.scrollTop - put.current) > 1 && !nearEnd(el)) { follow(el, false); return; }
+    if (put.current !== null && (hisUp(el) || (Math.abs(el.scrollTop - put.current) > 1 && !nearEnd(el)))) { follow(el, false); return; }
     if (put.current !== null && readsIn(el)) return;
     const from = start.current && el.contains(start.current) ? start.current.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop : null;
     if (from === null || el.scrollHeight - from <= el.clientHeight) { el.scrollTop = el.scrollHeight; follow(el, true); return; }
@@ -198,22 +222,49 @@ function CodePage({ head, project, projects, code, canAct, taskId, found, task, 
     el.scrollTop = from - 12;
     follow(el, true);
   };
-  // Right before anything is drawn the page looks where it stands: still at the end is still its own place, also when the browser moved it (just-before.ts).
-  const look = () => { const el = scroller.current; if (el && follows.current && put.current !== null && nearEnd(el)) put.current = el.scrollTop; };
+  // Right before anything is drawn the page looks where it stands: still at the end is still its own place, also when the browser moved it (just-before.ts). Not when he did.
+  const look = () => { const el = scroller.current; if (el && follows.current && put.current !== null && nearEnd(el) && !hisUp(el)) put.current = el.scrollTop; };
   useEffect(() => { place.current(); }, [task, read]);
   const foot = useRunFoot(() => place.current()); // the box below grew: the same rule
   useEffect(() => {
     const el = scroller.current;
     if (!el?.firstElementChild || typeof ResizeObserver === 'undefined') return undefined;
     // What he opens or folds himself moves nothing.
-    const ro = new ResizeObserver(() => { if (performance.now() - touched.current < 1000) { if (!nearEnd(el)) follow(el, false); } else place.current(); });
+    const ro = new ResizeObserver(() => {
+      if (!follows.current && !held.current) was.current = { top: el.scrollTop, gap: toEnd(el) };
+      if (performance.now() - touched.current < 1000) { if (!nearEnd(el) || hisUp(el)) follow(el, false); } else place.current();
+    });
     ro.observe(el); ro.observe(el.firstElementChild);
     return () => ro.disconnect();
   }, []);
   const touch = () => { touched.current = performance.now(); };
+  const pullsUp = () => { up.current = performance.now(); pushed.current = -Infinity; };
+  // He pushes down. What he did before no longer counts as a move up; and at the end nothing is left to scroll, so no scroll event comes: the push itself takes the following up again.
+  const pushesDown = (at: EventTarget) => {
+    const el = scroller.current;
+    up.current = -Infinity;
+    if (!el || innerGoesDown(at, el)) return;
+    pushed.current = performance.now();
+    if (nearEnd(el)) back(el);
+  };
+  // Back at the end by his own way: it follows from now on, also when the next line comes at once.
+  const back = (el: HTMLElement) => { up.current = -Infinity; touched.current = -Infinity; follow(el, true); };
+  useEffect(() => {
+    const free = () => { held.current = false; };
+    // Letting go of a scroll bar is told by nobody; the next move of the mouse without a button says it.
+    const moved = (e: PointerEvent) => { if (!e.buttons) free(); };
+    window.addEventListener('pointerup', free); window.addEventListener('pointercancel', free); window.addEventListener('blur', free); window.addEventListener('pointermove', moved);
+    return () => { window.removeEventListener('pointerup', free); window.removeEventListener('pointercancel', free); window.removeEventListener('blur', free); window.removeEventListener('pointermove', moved); };
+  }, []);
   const scrolled = (e: React.UIEvent<HTMLElement>) => {
-    const el = e.currentTarget;
-    if (nearEnd(el)) follow(el, true);
+    // While he reads, the browser holds his place as the talk grows; at the very end it goes down with it. That is no way back of his: he comes nearer to the end by it.
+    const el = e.currentTarget, gap = toEnd(el), sign = held.current || performance.now() - pushed.current < HIS_MS;
+    const down = sign || (el.scrollTop > was.current.top && gap < was.current.gap - 0.5);
+    was.current = { top: el.scrollTop, gap };
+    if (hisUp(el)) follow(el, false);
+    // Once he has gone up, only his own way back down to the end takes it up again.
+    else if (nearEnd(el) && !follows.current && down) back(el);
+    else if (nearEnd(el) && follows.current) follow(el, true);
     // Where the page put itself, with more below it by now: that was not him.
     else if (put.current === null || Math.abs(el.scrollTop - put.current) > 1) follow(el, false);
   };
@@ -222,7 +273,17 @@ function CodePage({ head, project, projects, code, canAct, taskId, found, task, 
       <div className="code-side">
         {head}
         <JustBefore look={look} what={[task, read]} />
-        <div ref={scroller} tabIndex={-1} className="code-scroll run-scroll" onPointerDownCapture={touch} onKeyDownCapture={touch} onScroll={scrolled}>
+        <div ref={scroller} tabIndex={-1} className="code-scroll run-scroll" onScroll={scrolled}
+          onPointerDownCapture={(e) => { touch(); if (e.pointerType === 'mouse') held.current = true; }}
+          onKeyDownCapture={(e) => { touch(); if (movesUp(e)) pullsUp(); else if (movesDown(e) && !ownKeys(e.target)) pushesDown(e.target); }}
+          onWheelCapture={(e) => { if (e.ctrlKey) return; if (e.deltaY < 0) pullsUp(); else if (e.deltaY > 0) pushesDown(e.target); }}
+          onTouchStartCapture={(e) => { finger.current = e.touches[0]?.clientY ?? 0; }}
+          onTouchMoveCapture={(e) => {
+            const y = e.touches[0]?.clientY ?? 0, by = y - finger.current;
+            if (e.touches.length !== 1 || Math.abs(by) < STILL) return;
+            finger.current = y;
+            if (by > 0) pullsUp(); else pushesDown(e.target);
+          }}>
           <div className="code-column" data-task-id={found?.id} data-status={task?.status}>
             {!state && !missing && <p className="code-quiet">{t('common.loading')}</p>}
             {missing === 'paused' && <PausedNotice />}

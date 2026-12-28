@@ -127,9 +127,10 @@ pub fn classify_raw_header(raw: &Raw) -> Option<ModelKind> {
         let gt_lower = gt.trim().to_ascii_lowercase();
         match gt_lower.as_str() {
             "mmproj" | "projector" => return Some(ModelKind::Projector),
-            "controlvector" | "control_vector" | "control-vector" => {
+            "controlvector" | "control_vector" | "control-vector" | "adapter" | "lora" => {
                 return Some(ModelKind::Control)
             }
+            "imatrix" | "vocab" => return Some(ModelKind::System),
             "drafter" | "draft" | "dflash" | "dspark" | "eagle" | "mtp" => {
                 return Some(ModelKind::Drafter)
             }
@@ -146,7 +147,7 @@ pub fn classify_raw_header(raw: &Raw) -> Option<ModelKind> {
         }
         if matches!(
             lower.as_str(),
-            "controlvector" | "control_vector" | "control-vector"
+            "controlvector" | "control_vector" | "control-vector" | "adapter" | "lora"
         ) {
             return Some(ModelKind::Control);
         }
@@ -169,7 +170,10 @@ pub fn classify_raw_header(raw: &Raw) -> Option<ModelKind> {
         }
     }
 
-    if raw.contains_key("controlvector.layer_count") || raw.contains_key("controlvector.model_hint")
+    if raw.contains_key("controlvector.layer_count")
+        || raw.contains_key("controlvector.model_hint")
+        || raw.contains_key("adapter.type")
+        || raw.contains_key("adapter.lora.alpha")
     {
         return Some(ModelKind::Control);
     }
@@ -239,7 +243,7 @@ pub fn classify_arch_hint(arch: &str) -> Option<ModelKind> {
     }
     if matches!(
         lower.as_str(),
-        "controlvector" | "control_vector" | "control-vector"
+        "controlvector" | "control_vector" | "control-vector" | "adapter" | "lora"
     ) {
         return Some(ModelKind::Control);
     }
@@ -759,6 +763,55 @@ mod tests {
             ),
             Some(ModelKind::Projector)
         );
+
+        // 6b. LoRA adapter (general.type = adapter, standalone adapter.type, and FLOAT32 adapter.lora.alpha)
+        assert_eq!(
+            read_fixture_kind(
+                &[
+                    ("general.architecture", "llama"),
+                    ("general.type", "adapter"),
+                ],
+                &[],
+                &[],
+            ),
+            Some(ModelKind::Control)
+        );
+        assert_eq!(
+            read_fixture_kind(
+                &[("general.architecture", "llama"), ("adapter.type", "lora")],
+                &[],
+                &[],
+            ),
+            Some(ModelKind::Control)
+        );
+        // Real GGUF FLOAT32 (type 6) adapter.lora.alpha without general.type or adapter.type.
+        {
+            let mut buf = b"GGUF".to_vec();
+            buf.extend(3u32.to_le_bytes());
+            buf.extend(0u64.to_le_bytes());
+            buf.extend(2u64.to_le_bytes());
+            let push_str = |b: &mut Vec<u8>, st: &str| {
+                b.extend((st.len() as u64).to_le_bytes());
+                b.extend(st.as_bytes());
+            };
+            push_str(&mut buf, "general.architecture");
+            buf.extend(8u32.to_le_bytes());
+            push_str(&mut buf, "llama");
+            push_str(&mut buf, "adapter.lora.alpha");
+            buf.extend(6u32.to_le_bytes()); // GGUF_TYPE_FLOAT32
+            buf.extend(16.0f32.to_le_bytes());
+            let dir = tempfile::tempdir().unwrap();
+            let p = dir.path().join("lora-float.gguf");
+            std::fs::write(&p, &buf).unwrap();
+            let got = inspect_header(&p).unwrap();
+            assert_eq!(got.kind, Some(ModelKind::Control));
+        }
+        assert_eq!(
+            read_fixture_kind(&[("general.type", "imatrix")], &[], &[]),
+            Some(ModelKind::System)
+        );
+        assert_eq!(classify_arch_hint("adapter"), Some(ModelKind::Control));
+        assert_eq!(classify_arch_hint("lora"), Some(ModelKind::Control));
 
         // 7. Control vector (real MODELHOST layout: controlvector)
         assert_eq!(

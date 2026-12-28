@@ -14,17 +14,19 @@ use sha2::{Digest, Sha256};
 use std::process::Stdio;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{Child, ChildStdout, Command};
+use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::time::timeout;
 
 /// The door says something at least every 15 s; after this long without a word the line counts as broken.
 pub const SILENCE: Duration = Duration::from_secs(45);
 /// A short request is over by then or not at all.
-const SHORT: Duration = Duration::from_secs(30);
+pub const SHORT: Duration = Duration::from_secs(30);
 /// The longest line: 512 KiB of her text with every byte escaped.
 const LONGEST_LINE: usize = 4 * 1024 * 1024;
 /// The most one short answer may hold (a page of history ends at 4 MiB of text by itself).
 const LONGEST_ANSWER: usize = 32 * 1024 * 1024;
+/// How much of a file goes in one line.
+pub const PIECE: usize = 256 * 1024;
 /// The name the pinned host key is filed under, so it does not depend on the address.
 pub const HOST_ALIAS: &str = "novie-door";
 
@@ -250,7 +252,7 @@ impl<const MOST: usize> From<String> for Words<MOST> {
 }
 
 /// Signs that show nothing and can turn or hide what stands beside them.
-fn is_invisible(c: char) -> bool {
+pub(super) fn is_invisible(c: char) -> bool {
     matches!(c, '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
         | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e007f}')
 }
@@ -439,6 +441,14 @@ pub enum NotYet {
     Behind,
 }
 
+/// A file of his that is with her: its id, good for the next message, and what it is called.
+#[derive(Serialize, Deserialize)]
+pub struct Kept {
+    file: Id,
+    name: Words<120>,
+    size: u64,
+}
+
 /// A message of his that she has and hasn't read, with his own words.
 #[derive(Serialize, Deserialize)]
 pub struct Waits {
@@ -448,6 +458,13 @@ pub struct Waits {
     why: NotYet,
     text: String,
     cut: bool,
+    /// Not with an older door.
+    #[serde(
+        default,
+        deserialize_with = "if_good",
+        skip_serializing_if = "Option::is_none"
+    )]
+    files: Option<Vec<Kept>>,
 }
 
 /// When she can read a hint: after the step she is at, or, in the middle of one long thought, at the next one or the end.
@@ -543,6 +560,13 @@ pub enum Code {
     AlreadySent,
     TooMany,
     Away,
+    /// A file isn't all there.
+    Unfinished,
+    /// All of it came, and it is another one than was said.
+    FileBroken,
+    NoRoom,
+    /// Only pictures work: there is no place for other files.
+    NoFolder,
     /// She was stopped before she read a hint: it went nowhere.
     NotRead,
     /// Also every code this version does not know.
@@ -563,6 +587,10 @@ impl Code {
             Code::AlreadySent => "already_sent",
             Code::TooMany => "too_many",
             Code::Away => "away",
+            Code::Unfinished => "unfinished",
+            Code::FileBroken => "file_broken",
+            Code::NoRoom => "no_room",
+            Code::NoFolder => "no_folder",
             Code::NotRead => "not_read",
             Code::DoorFailed => "door_failed",
         }
@@ -647,6 +675,8 @@ pub enum Event {
     Stopping {
         run: Id,
     },
+    /// Files he took out of the box again.
+    Dropped,
     Answered {
         request: Id,
         choice: Choice,
@@ -658,11 +688,19 @@ pub enum Event {
         text: String,
         cut: bool,
         pictures: u32,
+        /// The names of the files he sent with it, pictures left out.
+        #[serde(default, deserialize_with = "if_good")]
+        files: Option<Vec<Words<120>>>,
         #[serde(default, deserialize_with = "if_good")]
         shown: Option<Vec<Shown>>,
         /// She began it herself. No other message has the field.
         #[serde(default, deserialize_with = "if_good")]
         began: Option<bool>,
+    },
+    /// A file on its way to her: how much of it has arrived.
+    File {
+        file: Id,
+        have: u64,
     },
     /// A part of a picture.
     Piece {
@@ -695,6 +733,9 @@ pub enum Event {
         /// The open chat, for `seen`. Not there with an older door.
         #[serde(default, deserialize_with = "if_good")]
         chat: Option<Id>,
+        /// Whether files keep their ids when a message is taken back. Without it the page offers none.
+        #[serde(default, deserialize_with = "if_good")]
+        files: Option<bool>,
         approval: Option<Card>,
     },
     /// He has seen what she began, up to here. It only goes forward, so it can be more than was asked for.
@@ -776,8 +817,10 @@ impl Event {
             | Event::Unlocked { .. }
             | Event::Locked
             | Event::Stopping { .. }
+            | Event::Dropped
             | Event::Answered { .. }
             | Event::Message { .. }
+            | Event::File { .. }
             | Event::Piece { .. }
             | Event::Page { .. }
             | Event::State { .. }
@@ -977,24 +1020,36 @@ impl Answer {
     }
 }
 
-/// Starts the line and says the request.
+/// Starts the line, says the request and has nothing more to say.
 pub async fn open(settings: &Settings, ask: Ask) -> Result<Answer, Refusal> {
+    let (answer, mut say) = open_to_say_more(settings, ask).await?;
+    let _ = timeout(SHORT, say.shutdown()).await;
+    Ok(answer)
+}
+
+/// The pieces of a file go on the line after the request.
+pub async fn say_piece(to: &mut ChildStdin, piece: &[u8]) -> Result<(), Refusal> {
+    let line = format!("{{\"data\":\"{}\"}}\n", STANDARD.encode(piece));
+    match timeout(SHORT, to.write_all(line.as_bytes())).await {
+        Ok(Ok(())) => Ok(()),
+        _ => Err(Refusal::Lost),
+    }
+}
+
+/// Starts the line and says the request; more can be said on it.
+pub async fn open_to_say_more(
+    settings: &Settings,
+    ask: Ask,
+) -> Result<(Answer, ChildStdin), Refusal> {
     let mut ssh = settings.line.start(HOST_ALIAS).map_err(|_| Refusal::Lost)?;
     let (Some(mut say), Some(hear)) = (ssh.stdin.take(), ssh.stdout.take()) else {
         return Err(Refusal::Lost);
     };
     let Ask { id, line } = ask;
-    let said = timeout(SHORT, async {
-        say.write_all(&line).await?;
-        say.shutdown().await
-    });
     // An `ssh` that is already gone shows as an answer that never begins.
-    let _ = said.await;
-    drop(say);
-    Ok(Answer {
-        _ssh: ssh,
-        lines: Lines::new(BufReader::new(hear), id),
-    })
+    let _ = timeout(SHORT, say.write_all(&line)).await;
+    let lines = Lines::new(BufReader::new(hear), id);
+    Ok((Answer { _ssh: ssh, lines }, say))
 }
 
 /// The bytes in a line of the door: ordinary base64.

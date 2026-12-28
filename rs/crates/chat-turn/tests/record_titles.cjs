@@ -15,7 +15,7 @@
 // recording fake fetch and a real Response, so the request it builds and the way it reads the reply are both
 // captured). Nothing touches the network. The source file's sha256 is recorded.
 //
-// Values are recorded as Node has them: the request's clip and the bare 80-unit cut made below can split an astral
+// Values are recorded as Node has them: the bare 80-unit cut made below can split an astral
 // character and leave a lone surrogate, which JSON.stringify writes as an escape (\ud83d). The Rust side reads the
 // fixture with js_json::wtf16::parse and holds such text as private-use characters (src/title.rs, "Text and units").
 
@@ -154,7 +154,7 @@ const requestInputs = [
   { message: repeat('m', 601), reply: repeat('r', 1201) }, { message: repeat('m', 900), reply: repeat('r', 3000) },
   { message: `${repeat('m', 598)}  ${repeat('n', 50)}`, reply: `${repeat('r', 1198)}   ${repeat('s', 50)}` },
   { message: words(700), reply: words(1500) },
-  // Astral characters at the cut (units 599..600 and 1199..1200 are a pair): Node sends a lone surrogate here.
+  // Astral characters at the cut (units 599..600 and 1199..1200 are a pair): the half that the cut leaves is dropped.
   { message: `${repeat('m', 599)}${E}${repeat('n', 20)}`, reply: `${repeat('r', 1199)}${E}${repeat('s', 20)}` },
   { message: `${repeat('m', 598)}${E}${repeat('n', 20)}`, reply: `${repeat('r', 1198)}${E}${repeat('s', 20)}` },
   { message: repeat(E, 300), reply: repeat(E, 600) }, { message: repeat(E, 301), reply: repeat(E, 601) },

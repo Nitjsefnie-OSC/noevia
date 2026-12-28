@@ -465,10 +465,11 @@ impl Maint {
             router,
             gate,
             ini,
-            guard: reload::Guard::with(
+            guard: reload::Guard::with_overlays(
                 state("native-preset-reload"),
                 &get("NOEVIA_START_ID").unwrap_or_default(),
                 reload::Timing::default(),
+                reload::parse_router_cli_overlays(get(reload::ROUTER_CLI_OVERLAYS_ENV).as_deref())?,
             ),
             sizing,
             evidence,
