@@ -96,6 +96,11 @@ test('the new device shows its number, looks every two seconds, and one touch un
   assert.equal(d.q('[data-novie-number]'), null);
   assert.match(d.q('[data-novie-adding="added"]').textContent, /was added/);
   assert.equal(m.waits.filter((w) => !w.off && w.ms === 2000).length, 0, 'nobody looks any more');
+  // The touch after it can come to nothing too, and that is said.
+  assert.equal(d.q('.nt-why').textContent, '', 'the reason from before is gone');
+  await d.click(d.q('[data-novie-unlock]'));
+  await d.waitFor(() => /Still locked/.test(d.q('.nt-why').textContent), { what: 'why it stays locked' });
+  assert.ok(d.q('[data-novie-adding="added"]'));
   m.she.noTouch = null;
   await d.click(d.q('[data-novie-unlock]'));
   await d.waitFor(() => d.q('[data-novie-tab="open"]'), { what: 'her talk' });

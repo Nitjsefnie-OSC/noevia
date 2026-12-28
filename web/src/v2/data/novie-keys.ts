@@ -45,6 +45,8 @@ export interface KeyDeps {
   /** The unlock is over. */
   locked: () => void;
   changed: () => void;
+  /** This device begins to ask: why unlocking came to nothing before is no news any more. */
+  begins: () => void;
 }
 
 const LOOK_MS = 2000;
@@ -118,6 +120,7 @@ export class NovieKeys {
     if (how === 'making' || how === 'waiting' || this.closed) return;
     this.end();
     const turn = this.turn, late = () => this.closed || this.turn !== turn;
+    this.deps.begins();
     this.set({ mine: { how: 'making' }, mineWhy: null });
     try {
       const { options, token } = await this.deps.ask<{ options: unknown; token: string }>({ step: 'make' });

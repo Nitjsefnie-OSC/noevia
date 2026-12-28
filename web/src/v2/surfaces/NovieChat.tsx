@@ -141,7 +141,7 @@ function Locked({ state, tab }: { state: NovieState; tab: NovieTab }) {
             <KeyRound aria-hidden /> {t(state.unlocking ? 'novie.lock.waiting' : 'novie.lock.button')}
           </Button>
         )}
-        <p role="alert" className="nt-why">{why && !told ? t(WHY[why]) : ''}</p>
+        <p role="alert" className="nt-why">{why ? t(WHY[why]) : ''}</p>
         {/* How adding this device went is the newest thing here: it comes before the older reason. */}
         {told && <AddThisDevice keys={tab.keys} offered={stuck} />}
         {stuck && !adding && (
