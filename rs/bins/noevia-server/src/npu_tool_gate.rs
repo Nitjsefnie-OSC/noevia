@@ -936,6 +936,7 @@ mod tests {
             route_note: String::new(),
             template_gate: false,
             stable_prefix_gated_off: false,
+            novie_exempt: false,
             manager_enabled: false,
             model_lease: false,
             runtime_limit: None,

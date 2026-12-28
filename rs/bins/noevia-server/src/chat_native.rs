@@ -1119,6 +1119,7 @@ async fn drive_prepared(
         crate::egress::spawn_in_context(crate::engine_line::keep_time(Arc::downgrade(&line)));
         line
     });
+    let novie_exempt = is_novie_exempt_turn(&identity, &p);
     let host = Arc::new(FrontHost {
         app: Arc::clone(&app),
         user,
@@ -1149,6 +1150,7 @@ async fn drive_prepared(
         egress,
         local_turn: chat_graph::turn_may_read_brain(no_provider, egress, p.provider.local_engine),
         diary_turn: AtomicBool::new(diary_space(p.space_id.as_deref())),
+        novie_exempt,
         time_zone: p.time_zone.clone(),
         uses_local_engine: no_provider && (p.provider.local_engine || p.model_lease),
         detach: detach.clone(),
@@ -1778,6 +1780,9 @@ pub(crate) struct FrontHost {
     local_turn: bool,
     /// noevia#4159: the turn is in a `diary…` space, or a Diary tool has been asked for in it already.
     diary_turn: AtomicBool,
+    /// Hard exemption for Novie's turns (owner rule: Novie is never restricted).
+    /// When `true`, `Host::novie_exempt` returns `true` and the tool-call loop breaker is bypassed.
+    novie_exempt: bool,
     /// #3601: the person's turn time zone (same zone as `Today is …`), forwarded to Diary tools.
     time_zone: Option<String>,
     /// noevia-rs#918: the turn outlives its client (chat_detach.rs).
@@ -2648,6 +2653,35 @@ pub(crate) fn stable_tool_schema_cached() -> bool {
     *ON.get_or_init(chat_turn::prompt_prefix::stable_tool_schema_enabled)
 }
 
+/// Process-cached read of `NOEVIA_TOOL_LOOP_BREAKER` (strict `== "1"`, default OFF).
+pub(crate) fn tool_loop_breaker_cached() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(chat_turn::tool_loop::tool_loop_breaker_enabled)
+}
+
+/// Hard exemption check for Novie / Hermes turns (owner rule: Novie is never restricted).
+/// Returns `true` when the prepared frame, turn metadata (`space_id`, `role`), account identity
+/// (`id`, `username`, `display_name`), or device/service credential identifies Novie or Hermes.
+pub(crate) fn is_novie_exempt_turn(identity: &server_auth::Identity, p: &Prepared) -> bool {
+    if p.novie_exempt
+        || chat_turn::tool_loop::is_novie_turn_metadata(p.space_id.as_deref(), p.role.as_deref())
+    {
+        return true;
+    }
+    if chat_turn::tool_loop::is_novie_identifier(&identity.user.id)
+        || chat_turn::tool_loop::is_novie_identifier(&identity.user.username)
+        || chat_turn::tool_loop::is_novie_identifier(&identity.user.display_name)
+    {
+        return true;
+    }
+    match &identity.credential {
+        server_auth::Credential::Device { client_name, .. } => {
+            chat_turn::tool_loop::is_novie_identifier(client_name)
+        }
+        _ => false,
+    }
+}
+
 impl Host for FrontHost {
     type Body = EngineBody;
 
@@ -2719,6 +2753,14 @@ impl Host for FrontHost {
 
     fn stable_tool_schema(&self) -> bool {
         stable_tool_schema_cached()
+    }
+
+    fn tool_loop_breaker(&self) -> bool {
+        tool_loop_breaker_cached()
+    }
+
+    fn novie_exempt(&self) -> bool {
+        self.novie_exempt
     }
 
     fn left(&self) -> bool {
@@ -5192,6 +5234,7 @@ mod tests {
             egress: false,
             local_turn: false,
             diary_turn: AtomicBool::new(false),
+            novie_exempt: false,
             time_zone: None,
             uses_local_engine: false,
             detach: None,
@@ -6153,6 +6196,7 @@ mod tests {
             egress,
             local_turn: false,
             diary_turn: AtomicBool::new(false),
+            novie_exempt: false,
             time_zone: None,
             uses_local_engine: false,
             detach: None,
@@ -6687,6 +6731,7 @@ mod tests {
                 egress: false,
                 local_turn: true,
                 diary_turn: AtomicBool::new(false),
+                novie_exempt: false,
                 time_zone: None,
                 uses_local_engine: true,
                 detach: None,
@@ -7149,6 +7194,7 @@ mod tests {
             egress: false,
             local_turn: true,
             diary_turn: AtomicBool::new(false),
+            novie_exempt: false,
             time_zone: None,
             uses_local_engine: true,
             detach: None,
@@ -7330,6 +7376,7 @@ mod tests {
                 egress: false,
                 local_turn: true,
                 diary_turn: AtomicBool::new(false),
+                novie_exempt: false,
                 time_zone: None,
                 uses_local_engine: true,
                 detach: None,
@@ -7612,6 +7659,7 @@ mod engine_metrics_captured_fixture_tests {
             egress: false,
             local_turn: true,
             diary_turn: AtomicBool::new(false),
+            novie_exempt: false,
             time_zone: None,
             uses_local_engine: true,
             detach: None,
@@ -8044,5 +8092,119 @@ mod engine_metrics_captured_fixture_tests {
         let wire = drain_task.await.unwrap();
         assert!(wire.contains("Kept reply survives title stall."), "{wire}");
         srv.abort();
+    }
+
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn is_novie_exempt_turn_covers_all_novie_and_hermes_identities_and_metadata() {
+        let make_identity = |id: &str, username: &str, display: &str, client: Option<&str>| {
+            let credential = match client {
+                Some(name) => server_auth::Credential::Device {
+                    grant_id: "g1".into(),
+                    client_name: name.into(),
+                    expires_at: 9_999_999_999,
+                },
+                None => server_auth::Credential::Session {
+                    id_hash: "h".into(),
+                    csrf_hash: "c".into(),
+                    credential_epoch: None,
+                },
+            };
+            server_auth::Identity {
+                account_role: server_auth::Role::Member,
+                user: server_auth::PublicUser {
+                    id: id.into(),
+                    username: username.into(),
+                    display_name: display.into(),
+                    role: server_auth::Role::Member,
+                    disabled: false,
+                    diary_enabled: false,
+                    onboarded: true,
+                },
+                credential,
+            }
+        };
+        let make_prepared = |extra_top: &str, extra_turn: &str| {
+            let raw = format!(
+                r#"{{"type":"prepared","v":1,"startedAt":1,"model":"qa-model","effort":"default"{extra_top},
+"provider":{{"id":"qa-provider","label":"QA","localEngine":true,"capabilities":null}},
+"upstreamUrl":"http://127.0.0.1:9/v1/chat/completions","limitScope":"qa","messages":[],"tools":[],"routes":[],
+"writes":[],"public":[],"automaticOnlyWrites":[],"managerEnabled":false,"modelLease":false,
+"chat":{{"id":"qa-chat","grantScope":"chat","grantHolder":null,"recentWrites":[],
+"title":{{"chatId":"qa-chat","firstMessage":"QA","enabled":false}}}},
+"turn":{{"message":"QA","streamIdleMs":0{extra_turn}}}}}"#
+            );
+            Prepared::read(&wtf16::parse(&raw).unwrap()).unwrap()
+        };
+
+        let ordinary_id = make_identity("user-1", "qa-user", "QA Person", None);
+        let ordinary_p = make_prepared("", r#","spaceId":"general""#);
+        assert!(
+            !is_novie_exempt_turn(&ordinary_id, &ordinary_p),
+            "ordinary interactive user turn must not be marked novie_exempt"
+        );
+
+        // 1. Prepared frame novieExempt=true
+        let p_flag = make_prepared(r#","novieExempt":true"#, "");
+        assert!(is_novie_exempt_turn(&ordinary_id, &p_flag));
+
+        // 2. Turn space_id / role metadata
+        let p_space = make_prepared("", r#","spaceId":"novie""#);
+        assert!(is_novie_exempt_turn(&ordinary_id, &p_space));
+        let p_role = make_prepared(r#","role":"hermes-loop""#, "");
+        assert!(is_novie_exempt_turn(&ordinary_id, &p_role));
+
+        // 3. Account identity fields (id / username / display_name)
+        assert!(is_novie_exempt_turn(
+            &make_identity("novie", "u1", "User", None),
+            &ordinary_p
+        ));
+        assert!(is_novie_exempt_turn(
+            &make_identity("u1", "novie-agent", "User", None),
+            &ordinary_p
+        ));
+        assert!(is_novie_exempt_turn(
+            &make_identity("u1", "u1", "Novie", None),
+            &ordinary_p
+        ));
+
+        // 4. Device / service token client_name (including space, +, /, . separators and suffixes)
+        assert!(is_novie_exempt_turn(
+            &make_identity("u1", "u1", "User", Some("service:novie:chat")),
+            &ordinary_p
+        ));
+        assert!(is_novie_exempt_turn(
+            &make_identity("u1", "u1", "User", Some("service:mix:chat+novie")),
+            &ordinary_p
+        ));
+        assert!(is_novie_exempt_turn(
+            &make_identity("u1", "u1", "User", Some("service:mix:chat+hermes")),
+            &ordinary_p
+        ));
+        assert!(is_novie_exempt_turn(
+            &make_identity("u1", "u1", "Novie AI", None),
+            &ordinary_p
+        ));
+        assert!(is_novie_exempt_turn(
+            &make_identity("u1", "u1", "Hermes Agent", None),
+            &ordinary_p
+        ));
+        assert!(is_novie_exempt_turn(
+            &ordinary_id,
+            &make_prepared("", r#","spaceId":"novies-place""#)
+        ));
+        assert!(is_novie_exempt_turn(
+            &make_identity("u1", "u1", "User", Some("hermes-door")),
+            &ordinary_p
+        ));
+        // Negative non-Novie lookalikes must NOT be falsely exempted.
+        assert!(!is_novie_exempt_turn(
+            &make_identity("u1", "novice", "Movie Fan", Some("service:n8n:chat")),
+            &ordinary_p
+        ));
+        assert!(!is_novie_exempt_turn(
+            &make_identity("u1", "renovie", "Normal User", None),
+            &ordinary_p
+        ));
     }
 }
