@@ -172,6 +172,13 @@ header.nt-bar { flex: none; padding: var(--sp-4) var(--sp-5) 0 }
 :root[data-short-viewport] .nt-box .composer:has(> .nt-waits):has(> .nt-plus) > .nt-plus { grid-row: 2; grid-column: 1 }
 :root[data-short-viewport] .nt-box .composer:has(> .nt-waits):has(> .nt-plus) > .comp-row { grid-row: 2; grid-column: 2 / 4; display: flex; align-items: center; min-width: 0; margin: 0 }
 :root[data-short-viewport] .nt-box .composer:has(> .nt-waits):has(> .nt-plus) > .comp-row .nt-acts { width: 100%; justify-content: flex-end }
+/* A phone on its side: the plus beside the words, so that the buttons have their whole row. In German and French they need it, and a third row would leave one line of the talk. */
+@media (min-width: 480px) {
+  :root[data-short-viewport] .nt-box .composer:has(> .nt-waits):has(> .nt-plus) > .nt-plus { grid-row: 1 }
+  :root[data-short-viewport] .nt-box .composer:has(> .nt-waits):has(> .nt-plus) > textarea { grid-column: 2 }
+  :root[data-short-viewport] .nt-box .composer:has(> .nt-waits):has(> .nt-plus) > .comp-row { grid-column: 1 / 4 }
+}
+@media (min-width: 480px) and (max-width: 639px) { :root[data-short-viewport] .nt-box .composer:has(> .nt-waits) :is(.nt-send-now, .nt-send-later) { padding-inline: var(--sp-2); font-size: 14px } :root[data-short-viewport] .nt-box .composer:has(> .nt-waits) .nt-acts { gap: var(--sp-1) } }
 :root[data-short-viewport] .nt-box .composer[data-novie-composer="waits"]:has(> .nt-waits) > textarea { flex: 1 1 100px }
 .nt-waits-brief { display: none }
 @media (max-width: 380px) { .nt-waits-brief { display: inline } .nt-waits-full { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) } }
