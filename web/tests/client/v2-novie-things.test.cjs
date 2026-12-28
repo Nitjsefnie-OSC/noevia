@@ -1264,7 +1264,10 @@ test('REVIEW-2 #7: randomized interleaving (300 runs) — every change is saved,
         const curDoor = () => versions[versions.length - 1];
         const everSavedAdds = new Set();
         const hisAdds = new Set();
+        /** Every tick and untick he has asked for, as "text:state". */
+        const hisTicks = new Set();
         const dismissedAdds = new Set();
+        const untouched = [];
         const network = []; // queued { deliver(), mode }
 
         const doorHerEdit = () => {
@@ -1342,6 +1345,12 @@ test('REVIEW-2 #7: randomized interleaving (300 runs) — every change is saved,
                   response = jsonRes({ changed: true, ...clone(cur) }, 409);
                 } else {
                   const nextItems = clone(rawBody.set.items);
+                  // What he saves may change only what he asked for: nothing of hers is rewritten, moved, or ticked back without a word.
+                  cur.values.items.forEach((it, i) => {
+                    if (nextItems[i]?.text !== it.text) untouched.push(`"${it.text}" was rewritten or moved in rev ${cur.rev}`);
+                    else if (nextItems[i].done !== it.done && !hisTicks.has(`${it.text}:${nextItems[i].done}`)) untouched.push(`"${it.text}" was set to ${nextItems[i].done} in rev ${cur.rev}, which he never asked for`);
+                  });
+                  for (const it of nextItems.slice(cur.values.items.length)) if (!hisAdds.has(it.text)) untouched.push(`"${it.text}" came back, and he didn't add it`);
                   for (const it of nextItems) if (hisAdds.has(it.text)) everSavedAdds.add(it.text);
                   const same = JSON.stringify(nextItems) === JSON.stringify(cur.values.items);
                   if (same) {
@@ -1363,6 +1372,7 @@ test('REVIEW-2 #7: randomized interleaving (300 runs) — every change is saved,
         let addSeq = 0;
         let maxSeenRev = 0;
         const assertStepInvariants = () => {
+          assert.deepEqual(untouched, [], 'his change touched something of hers');
           const st = store.snapshot();
           const item = st.items.h_q7m2x9k4ta;
           if (item) {
@@ -1386,7 +1396,7 @@ test('REVIEW-2 #7: randomized interleaving (300 runs) — every change is saved,
           const action = pick(10);
           if (action === 0 || action === 1) {
             const list = store.valuesFor('h_q7m2x9k4ta').items || [];
-            if (list.length > 0) store.toggle('h_q7m2x9k4ta', 'items', pick(list.length));
+            if (list.length > 0) { const i = pick(list.length); hisTicks.add(`${list[i].text}:${!list[i].done}`); store.toggle('h_q7m2x9k4ta', 'items', i); }
           } else if (action === 2) {
             addSeq += 1;
             const text = addSeq % 5 === 0 ? `His_${runIdx}_${addSeq} 🍋‍🟩` : `His_${runIdx}_${addSeq}`;
