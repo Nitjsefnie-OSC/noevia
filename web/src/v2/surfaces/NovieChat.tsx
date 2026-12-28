@@ -491,7 +491,7 @@ function Went({ files, previews, line }: { files: string[]; previews: string[]; 
   return (
     <div className="nt-went" data-novie-went="" data-line={line}>
       {previews.map((src, i) => <img key={i} src={src} alt={t('novie.picture.his')} />)}
-      {files.map((name, i) => <span key={i} className="nt-file"><FileText aria-hidden className="size-4" /><bdi>{showDirectionControls(name)}</bdi></span>)}
+      {files.map((name, i) => <span key={i} className="nt-file"><FileText aria-hidden className="size-4 shrink-0" /><bdi>{showDirectionControls(name)}</bdi></span>)}
     </div>
   );
 }
@@ -711,7 +711,7 @@ function OneFile({ file, tab }: { file: Attached; tab: NovieTab }) {
   const percent = Math.round(file.part * 100);
   return (
     <li className="nt-file" data-novie-file={file.why ?? (file.id ? 'there' : 'going')}>
-      {file.preview ? <img src={file.preview} alt="" /> : <FileText aria-hidden className="size-5" />}
+      {file.preview ? <img src={file.preview} alt="" /> : <FileText aria-hidden className="size-5 shrink-0" />}
       <span className="nt-file-name"><bdi>{showDirectionControls(file.name)}</bdi>
         <small role={file.why ? 'alert' : undefined}>{file.why ? t(FILE_WHY[file.why]) : file.id ? t('novie.file.there') : t('novie.file.going', { percent })}</small>
         {!file.id && !file.why && <progress max={100} value={percent} aria-label={file.name} />}
