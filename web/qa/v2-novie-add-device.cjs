@@ -185,9 +185,7 @@ CASES.push((browser) => withDoor(browser, 'languages', async ({ base, door, make
     const cut = await cardFits(known.page), l = await layout(known.page);
     check(!!bdi && key.includes(bdi) && only.includes(no) && !seen.has(only), `languages: ${locale} says both, and names the button that is there`, only.slice(0, 50));
     check(l.side <= 0 && !l.out.length && !l.low.length, `languages: ${locale}, nothing sideways or too small`, JSON.stringify(l));
-    // Where the longest words don't fit a phone of 320, "No" is still there with one move of the thumb.
-    await card.locator('[data-novie-new-no]').scrollIntoViewIfNeeded();
-    check(await card.locator('[data-novie-new-no]').isVisible() && cut < 120, `languages: ${locale}, the card is in reach`, String(cut));
+    check(cut <= 1, `languages: ${locale}, the whole card is in view, "No" too`, String(cut));
     seen.add(only);
     await known.page.screenshot({ path: path.join(OUT, `card-${locale}.png`) });
   }

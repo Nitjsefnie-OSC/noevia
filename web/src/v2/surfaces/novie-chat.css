@@ -22,6 +22,7 @@
 .nt-name { color: var(--text); font-weight: 600; overflow-wrap: anywhere }
 .nt-type { display: flex; flex-direction: column; gap: var(--sp-2) }
 .nt-type .nt-digits { max-width: 12ch; min-height: 44px; font-size: 20px; letter-spacing: .08em; font-variant-numeric: tabular-nums }
+@media (max-height: 700px) { .nt-type { flex-flow: row wrap; align-items: center } .nt-type > label { flex: 1 1 0; min-width: 0 } .nt-type > .nt-digits { flex: none; width: 10ch } .nt-type > :is(.nt-why, .nt-acts) { flex: 0 0 100% } }
 .nt-told { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--sp-2) var(--sp-3); padding: var(--sp-3) var(--sp-4); border-radius: var(--radius-lg); background: var(--surface); color: var(--text); font-size: 14px; line-height: 1.45 }
 .nt-told > :first-child { flex: 1 1 24ch; min-width: 0 }
 .nt-keys { display: flex; flex-direction: column; gap: var(--sp-3) }
