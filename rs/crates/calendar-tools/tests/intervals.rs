@@ -15,7 +15,9 @@ use calendar_tools::intervals::{
     INTERVAL_ANALYSIS_ENV, MAX_CONFLICTS, MAX_FREE_SLOTS,
 };
 use calendar_tools::objects::{EventView, When};
-use calendar_tools::summary::{events_answer, events_answer_for_flag, events_answer_with_analysis};
+use calendar_tools::summary::{
+    events_answer, events_answer_for_flag, events_answer_in_window, events_answer_with_analysis,
+};
 use calendar_tools::time::Utc;
 use calendar_tools::TimeRange;
 use js_json::JValue;
@@ -747,4 +749,482 @@ fn strict_opt_in_off_by_default_byte_for_byte_parity() {
         parsed_no_window.get("intervalAnalysis").get("freeSlots"),
         JValue::Undefined
     ));
+
+    // Direct call to `events_answer_in_window`: OFF-by-default exact parity with baseline when env unset.
+    if std::env::var_os(INTERVAL_ANALYSIS_ENV).is_none() {
+        assert_eq!(
+            events_answer_in_window(&resources, true, Some(&window)),
+            baseline
+        );
+        assert_eq!(events_answer_in_window(&resources, true, None), baseline);
+    }
+    // And direct `events_answer_with_analysis` with window populates `freeSlots` with RFC 3339 strings.
+    let direct_on = events_answer_with_analysis(&resources, true, Some(&window), true);
+    assert_eq!(direct_on, enabled);
+}
+
+#[test]
+fn cancelled_events_are_skipped_and_never_conflict_or_block_free_slots() {
+    let window = TimeRange {
+        start: Utc::parse_rfc3339("2026-11-16T08:00:00Z").unwrap(),
+        end: Utc::parse_rfc3339("2026-11-16T12:00:00Z").unwrap(),
+    };
+
+    // Unit-level check across case & whitespace variants of STATUS:CANCELLED.
+    let active = timed_view("2026-11-16T09:00:00Z", "2026-11-16T10:00:00Z");
+    let mut cancelled_upper = timed_view("2026-11-16T09:00:00Z", "2026-11-16T10:00:00Z");
+    cancelled_upper.status = Some("CANCELLED".to_owned());
+    let mut cancelled_lower_ws = timed_view("2026-11-16T10:00:00Z", "2026-11-16T11:00:00Z");
+    cancelled_lower_ws.status = Some("  cancelled \t".to_owned());
+    let mut confirmed = timed_view("2026-11-16T11:00:00Z", "2026-11-16T11:30:00Z");
+    confirmed.status = Some("CONFIRMED".to_owned());
+
+    let analysis = analyze_events(
+        [
+            ("personal/active.ics", &active),
+            ("personal/cancelled-1.ics", &cancelled_upper),
+            ("personal/cancelled-2.ics", &cancelled_lower_ws),
+            ("personal/confirmed.ics", &confirmed),
+        ],
+        Some((window.start.unix(), window.end.unix())),
+        1,
+    );
+    assert_eq!(analysis.stats.analyzed_count, 2);
+    assert_eq!(analysis.stats.skipped_cancelled, 2);
+    assert_eq!(analysis.stats.skipped_count(), 2);
+    assert!(analysis.conflicts.is_empty());
+
+    // Free slots must include 10:00..11:00 (not blocked by cancelled_lower_ws!).
+    let slots = analysis.free_slots.unwrap();
+    assert_eq!(slots.len(), 3);
+    assert_eq!(
+        slots[0].start_secs,
+        Utc::parse_rfc3339("2026-11-16T08:00:00Z").unwrap().unix()
+    );
+    assert_eq!(
+        slots[0].end_secs,
+        Utc::parse_rfc3339("2026-11-16T09:00:00Z").unwrap().unix()
+    );
+    assert_eq!(
+        slots[1].start_secs,
+        Utc::parse_rfc3339("2026-11-16T10:00:00Z").unwrap().unix()
+    );
+    assert_eq!(
+        slots[1].end_secs,
+        Utc::parse_rfc3339("2026-11-16T11:00:00Z").unwrap().unix()
+    );
+    assert_eq!(
+        slots[2].start_secs,
+        Utc::parse_rfc3339("2026-11-16T11:30:00Z").unwrap().unix()
+    );
+    assert_eq!(
+        slots[2].end_secs,
+        Utc::parse_rfc3339("2026-11-16T12:00:00Z").unwrap().unix()
+    );
+
+    // End-to-end iCalendar -> summary JSON check.
+    let resources = vec![
+        ical_resource(
+            "personal/live.ics",
+            &[
+                "BEGIN:VCALENDAR",
+                "VERSION:2.0",
+                "BEGIN:VEVENT",
+                "UID:qa-live",
+                "DTSTART:20261116T090000Z",
+                "DTEND:20261116T100000Z",
+                "STATUS:CONFIRMED",
+                "SUMMARY:QA Live",
+                "END:VEVENT",
+                "END:VCALENDAR",
+            ],
+        ),
+        ical_resource(
+            "personal/cancelled.ics",
+            &[
+                "BEGIN:VCALENDAR",
+                "VERSION:2.0",
+                "BEGIN:VEVENT",
+                "UID:qa-cancelled",
+                "DTSTART:20261116T090000Z",
+                "DTEND:20261116T110000Z",
+                "STATUS:CANCELLED",
+                "SUMMARY:QA Cancelled",
+                "END:VEVENT",
+                "END:VCALENDAR",
+            ],
+        ),
+    ];
+    let raw = events_answer_with_analysis(&resources, true, Some(&window), true);
+    let parsed = js_json::parse(&raw).unwrap();
+    let ia = parsed.get("intervalAnalysis");
+    assert_eq!(ia.get("analyzedCount").as_num(), Some(1.0));
+    assert_eq!(ia.get("skippedCount").as_num(), Some(1.0));
+    let JValue::Arr(conflicts) = ia.get("conflicts") else {
+        panic!("expected conflicts array");
+    };
+    assert!(conflicts.is_empty());
+    let JValue::Arr(free_slots) = ia.get("freeSlots") else {
+        panic!("expected freeSlots array");
+    };
+    assert_eq!(free_slots.len(), 2);
+    assert_eq!(
+        free_slots[1].get("start").as_str(),
+        Some("2026-11-16T10:00:00Z")
+    );
+    assert_eq!(
+        free_slots[1].get("end").as_str(),
+        Some("2026-11-16T12:00:00Z")
+    );
+}
+
+#[test]
+fn repeating_rrule_and_rdate_master_events_are_skipped() {
+    let window = TimeRange {
+        start: Utc::parse_rfc3339("2026-11-16T08:00:00Z").unwrap(),
+        end: Utc::parse_rfc3339("2026-11-16T12:00:00Z").unwrap(),
+    };
+
+    let resources = vec![
+        ical_resource(
+            "personal/one-off.ics",
+            &[
+                "BEGIN:VCALENDAR",
+                "VERSION:2.0",
+                "BEGIN:VEVENT",
+                "UID:qa-one-off",
+                "DTSTART:20261116T090000Z",
+                "DTEND:20261116T100000Z",
+                "SUMMARY:QA One-off",
+                "END:VEVENT",
+                "END:VCALENDAR",
+            ],
+        ),
+        ical_resource(
+            "personal/weekly-rrule.ics",
+            &[
+                "BEGIN:VCALENDAR",
+                "VERSION:2.0",
+                "BEGIN:VEVENT",
+                "UID:qa-rrule",
+                "DTSTART:20261116T090000Z",
+                "DTEND:20261116T103000Z",
+                "RRULE:FREQ=WEEKLY;BYDAY=MO",
+                "SUMMARY:QA Weekly RRULE",
+                "END:VEVENT",
+                "END:VCALENDAR",
+            ],
+        ),
+        ical_resource(
+            "personal/series-rdate.ics",
+            &[
+                "BEGIN:VCALENDAR",
+                "VERSION:2.0",
+                "BEGIN:VEVENT",
+                "UID:qa-rdate",
+                "DTSTART:20261116T103000Z",
+                "DTEND:20261116T113000Z",
+                "RDATE:20261123T103000Z",
+                "SUMMARY:QA Series RDATE",
+                "END:VEVENT",
+                "END:VCALENDAR",
+            ],
+        ),
+    ];
+
+    // Direct EventView extraction confirms exact `skipped_repeating` count.
+    let mut views = Vec::new();
+    for res in &resources {
+        let parsed_views =
+            calendar_tools::objects::events_of(res.calendar_data.as_deref().unwrap()).unwrap();
+        for v in parsed_views {
+            views.push((res.href.clone(), v));
+        }
+    }
+    let (intervals, stats) = extract_event_intervals(views.iter().map(|(h, v)| (h.as_str(), v)));
+    assert_eq!(intervals.len(), 1);
+    assert_eq!(intervals[0].id, "personal/one-off.ics");
+    assert_eq!(stats.analyzed_count, 1);
+    assert_eq!(stats.skipped_repeating, 2);
+    assert_eq!(stats.skipped_count(), 2);
+
+    // End-to-end summary JSON: no false conflict from RRULE master, and 10:00..12:00 is free.
+    let raw = events_answer_with_analysis(&resources, true, Some(&window), true);
+    let parsed = js_json::parse(&raw).unwrap();
+    let ia = parsed.get("intervalAnalysis");
+    assert_eq!(ia.get("analyzedCount").as_num(), Some(1.0));
+    assert_eq!(ia.get("skippedCount").as_num(), Some(2.0));
+    let JValue::Arr(conflicts) = ia.get("conflicts") else {
+        panic!("expected conflicts array");
+    };
+    assert!(conflicts.is_empty());
+    let JValue::Arr(free_slots) = ia.get("freeSlots") else {
+        panic!("expected freeSlots array");
+    };
+    assert_eq!(free_slots.len(), 2);
+    assert_eq!(
+        free_slots[0].get("start").as_str(),
+        Some("2026-11-16T08:00:00Z")
+    );
+    assert_eq!(
+        free_slots[0].get("end").as_str(),
+        Some("2026-11-16T09:00:00Z")
+    );
+    assert_eq!(
+        free_slots[1].get("start").as_str(),
+        Some("2026-11-16T10:00:00Z")
+    );
+    assert_eq!(
+        free_slots[1].get("end").as_str(),
+        Some("2026-11-16T12:00:00Z")
+    );
+}
+
+#[test]
+fn duration_grammar_and_rfc3339_upper_bound_enforcement() {
+    let make_dur_view = |start: &str, dur: &str| EventView {
+        uid: None,
+        summary: Some("QA Duration".to_owned()),
+        start: Some(When {
+            shown: start.to_owned(),
+            tz: None,
+            date_only: false,
+        }),
+        end: None,
+        duration: Some(dur.to_owned()),
+        location: None,
+        description: None,
+        status: None,
+        repeats: false,
+    };
+
+    // Valid RFC 5545 positive durations within year 0001..=9999.
+    let valid_cases = [
+        ("2026-11-16T09:00:00Z", "+PT30M", 1_800_i64),
+        ("2026-11-16T09:00:00Z", "PT45M", 2_700_i64),
+        (
+            "2026-11-16T09:00:00Z",
+            "P1DT2H3M4S",
+            86_400 + 7_200 + 180 + 4,
+        ),
+        ("2026-11-16T09:00:00Z", "P2W", 14 * 86_400),
+    ];
+    for (idx, (start, dur, expected_secs)) in valid_cases.iter().enumerate() {
+        let view = make_dur_view(start, dur);
+        let (ivs, stats) = extract_event_intervals([("personal/dur.ics", &view)]);
+        assert_eq!(
+            stats.analyzed_count, 1,
+            "valid duration case {idx} ({dur}) should be analyzed"
+        );
+        assert_eq!(stats.skipped_count(), 0);
+        assert_eq!(ivs[0].duration_secs(), *expected_secs);
+    }
+
+    // Invalid (non-positive or exceeding year 9999 RFC 3339 bound) -> `skipped_invalid`.
+    let invalid_cases = [
+        ("2026-11-16T09:00:00Z", "PT0S"),
+        ("2026-11-16T09:00:00Z", "P0D"),
+        ("2026-11-16T09:00:00Z", "-PT30M"),
+        ("2026-11-16T09:00:00Z", "P999999999999W"),
+        ("9999-12-31T23:00:00Z", "PT2H"),
+    ];
+    for (start, dur) in invalid_cases {
+        let view = make_dur_view(start, dur);
+        let (ivs, stats) = extract_event_intervals([("personal/dur-invalid.ics", &view)]);
+        assert!(
+            ivs.is_empty(),
+            "duration {dur} from {start} must be rejected"
+        );
+        assert_eq!(
+            stats.skipped_invalid, 1,
+            "duration {dur} from {start} must count as skipped_invalid"
+        );
+        assert_eq!(stats.skipped_count(), 1);
+    }
+
+    // Malformed RFC 5545 duration syntax -> `skipped_unparsed`.
+    let malformed_cases = [
+        "P",
+        "PT",
+        "P1DT",
+        "P1H",
+        "P1W2D",
+        "P1WT1H",
+        "P1D1W",
+        "PT1M2H",
+        "PT1H1H",
+        "P999999999999999999D",
+        "PT\u{0661}H",
+    ];
+    for dur in malformed_cases {
+        let view = make_dur_view("2026-11-16T09:00:00Z", dur);
+        let (ivs, stats) = extract_event_intervals([("personal/dur-bad.ics", &view)]);
+        assert!(
+            ivs.is_empty(),
+            "malformed duration {dur:?} must be rejected"
+        );
+        assert_eq!(
+            stats.skipped_unparsed, 1,
+            "malformed duration {dur:?} must count as skipped_unparsed"
+        );
+        assert_eq!(stats.skipped_count(), 1);
+    }
+
+    // End-to-end summary JSON check: two overlapping `P999999999999W` events are skipped and
+    // never emit numeric `overlapEnd` in JSON.
+    let resources = vec![
+        ical_resource(
+            "personal/giant-1.ics",
+            &[
+                "BEGIN:VCALENDAR",
+                "VERSION:2.0",
+                "BEGIN:VEVENT",
+                "UID:qa-giant-1",
+                "DTSTART:20261116T090000Z",
+                "DURATION:P999999999999W",
+                "SUMMARY:QA Giant 1",
+                "END:VEVENT",
+                "END:VCALENDAR",
+            ],
+        ),
+        ical_resource(
+            "personal/giant-2.ics",
+            &[
+                "BEGIN:VCALENDAR",
+                "VERSION:2.0",
+                "BEGIN:VEVENT",
+                "UID:qa-giant-2",
+                "DTSTART:20261116T100000Z",
+                "DURATION:P999999999999W",
+                "SUMMARY:QA Giant 2",
+                "END:VEVENT",
+                "END:VCALENDAR",
+            ],
+        ),
+    ];
+    let raw = events_answer_with_analysis(&resources, true, None, true);
+    let parsed = js_json::parse(&raw).unwrap();
+    let ia = parsed.get("intervalAnalysis");
+    assert_eq!(ia.get("analyzedCount").as_num(), Some(0.0));
+    assert_eq!(ia.get("skippedCount").as_num(), Some(2.0));
+    let JValue::Arr(conflicts) = ia.get("conflicts") else {
+        panic!("expected conflicts array");
+    };
+    assert!(conflicts.is_empty());
+
+    // Out-of-range window bounds passed to `analyze_events` fail safely without emitting freeSlots.
+    let out_of_range = analyze_events([], Some((0, i64::MAX)), 1);
+    assert!(out_of_range.free_slots.is_none());
+}
+
+#[test]
+fn timestamp_parser_calendar_and_offset_edge_cases() {
+    // Leap years and valid fractional RFC 3339 timestamps.
+    assert!(parse_unambiguous_timestamp_secs("2000-02-29T12:00:00Z").is_some());
+    assert!(parse_unambiguous_timestamp_secs("2024-02-29T12:00:00Z").is_some());
+    assert_eq!(
+        parse_unambiguous_timestamp_secs("2026-11-16T12:00:00.123456Z"),
+        parse_unambiguous_timestamp_secs("2026-11-16T12:00:00Z")
+    );
+    // Per `time::Utc::parse_rfc3339` contract, leap second `:60` clamps to `:59`; `:61` is rejected.
+    assert_eq!(
+        parse_unambiguous_timestamp_secs("2026-11-16T23:59:60Z"),
+        parse_unambiguous_timestamp_secs("2026-11-16T23:59:59Z")
+    );
+    assert!(parse_unambiguous_timestamp_secs("2026-11-16T23:59:61Z").is_none());
+
+    // Malformed dates, times, offsets, and non-ASCII digits must all return None cleanly.
+    let rejected = [
+        "1900-02-29T12:00:00Z",
+        "2026-04-31T12:00:00Z",
+        "2026-00-01T12:00:00Z",
+        "2026-01-00T12:00:00Z",
+        "0000-01-01T00:00:00Z",
+        "2026-11-16T24:00:00Z",
+        "2026-11-16T12:60:00Z",
+        "2026-11-16T12:00:00+24:00",
+        "2026-11-16T12:00:00+25:00",
+        "2026-11-16T12:00:00+05:60",
+        "2026-11-16T12:00:00-05:60",
+        "2026-11-16T12:00:00+0500",
+        "2026-11-16T\u{0661}\u{0662}:00:00Z",
+        "2026-11-16T12:00:00+\u{0660}\u{0665}:00",
+    ];
+    for raw in rejected {
+        assert!(
+            parse_unambiguous_timestamp_secs(raw).is_none(),
+            "timestamp {raw:?} must be rejected"
+        );
+    }
+}
+
+#[test]
+fn exact_cap_boundaries_for_conflicts_and_free_slots() {
+    let base = Utc::parse_rfc3339("2026-11-16T00:00:00Z").unwrap().unix();
+
+    // Helper: 1 long container + `k` disjoint short intervals inside it -> exact `k` conflicts.
+    let make_star_conflicts = |k: usize| -> Vec<EventInterval> {
+        let span = ((k as i64) + 2) * 120;
+        let mut ivs = Vec::with_capacity(k + 1);
+        ivs.push(EventInterval::new("personal/container.ics", 0, base, base + span).unwrap());
+        for i in 0..k {
+            let s = base + ((i as i64) + 1) * 120;
+            ivs.push(
+                EventInterval::new(format!("personal/item-{i:03}.ics"), i + 1, s, s + 60).unwrap(),
+            );
+        }
+        ivs
+    };
+
+    // cap == 0: 0 conflicts -> truncated=false; 1 conflict -> truncated=true.
+    let zero_c = find_conflicts_capped(&make_star_conflicts(0), 0);
+    assert_eq!(zero_c.conflicts.len(), 0);
+    assert!(!zero_c.truncated);
+
+    let one_c_cap0 = find_conflicts_capped(&make_star_conflicts(1), 0);
+    assert_eq!(one_c_cap0.conflicts.len(), 0);
+    assert!(one_c_cap0.truncated);
+
+    // Exact MAX_CONFLICTS (64) -> truncated=false; MAX_CONFLICTS + 1 (65) -> truncated=true.
+    let exact_64_c = find_conflicts(&make_star_conflicts(MAX_CONFLICTS));
+    assert_eq!(exact_64_c.conflicts.len(), MAX_CONFLICTS);
+    assert!(!exact_64_c.truncated);
+
+    let exact_65_c = find_conflicts(&make_star_conflicts(MAX_CONFLICTS + 1));
+    assert_eq!(exact_65_c.conflicts.len(), MAX_CONFLICTS);
+    assert!(exact_65_c.truncated);
+
+    // Helper: `m` disjoint 60s busy intervals strictly inside [base, end) -> exact `m + 1` free slots.
+    let make_gaps = |m: usize| -> (Vec<EventInterval>, i64) {
+        let mut ivs = Vec::with_capacity(m);
+        for i in 0..m {
+            let s = base + ((i as i64) + 1) * 120;
+            ivs.push(
+                EventInterval::new(format!("personal/busy-{i:03}.ics"), i, s, s + 60).unwrap(),
+            );
+        }
+        let end = base + ((m as i64) + 2) * 120;
+        (ivs, end)
+    };
+
+    // cap == 0: fully covered window (0 free slots) -> truncated=false; 1 free slot -> truncated=true.
+    let full_cover = vec![EventInterval::new("personal/full.ics", 0, base, base + 3600).unwrap()];
+    let zero_fs = find_free_slots_capped(&full_cover, base, base + 3600, 1, 0);
+    assert_eq!(zero_fs.slots.len(), 0);
+    assert!(!zero_fs.truncated);
+
+    let one_fs_cap0 = find_free_slots_capped(&[], base, base + 3600, 1, 0);
+    assert_eq!(one_fs_cap0.slots.len(), 0);
+    assert!(one_fs_cap0.truncated);
+
+    // Exact MAX_FREE_SLOTS (64 = 63 busy intervals) -> truncated=false; 65 (64 busy) -> truncated=true.
+    let (busy_63, end_64) = make_gaps(MAX_FREE_SLOTS - 1);
+    let exact_64_fs = find_free_slots(&busy_63, base, end_64, 60);
+    assert_eq!(exact_64_fs.slots.len(), MAX_FREE_SLOTS);
+    assert!(!exact_64_fs.truncated);
+
+    let (busy_64, end_65) = make_gaps(MAX_FREE_SLOTS);
+    let exact_65_fs = find_free_slots(&busy_64, base, end_65, 60);
+    assert_eq!(exact_65_fs.slots.len(), MAX_FREE_SLOTS);
+    assert!(exact_65_fs.truncated);
 }

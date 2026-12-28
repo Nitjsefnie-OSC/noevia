@@ -3,11 +3,14 @@
 //! interval math).
 //!
 //! Pure, bounded, and strictly opt-in:
-//! - Only timed intervals with unambiguous UTC (`Z`) or fixed numeric offset (`±HH:MM`)
-//!   timestamps and `end > start` are analyzed.
-//! - All-day dates (`YYYY-MM-DD`), floating local times without an offset, named `TZID`s without
-//!   a fixed offset, and malformed/zero-duration/inverted intervals are explicitly skipped and
-//!   counted — never guessing DST or inventing timezones.
+//! - Only active, non-repeating timed intervals with unambiguous UTC (`Z`) or fixed numeric
+//!   offset (`±HH:MM`) timestamps and `end > start` within the RFC 3339 / `Utc` range
+//!   (`0001..=9999`) are analyzed.
+//! - `STATUS:CANCELLED` events, unexpanded repeating master events (`RRULE`/`RDATE`, since
+//!   `calendar-tools` does not expand recurrences), all-day dates (`YYYY-MM-DD`), floating local
+//!   times without an offset, named `TZID`s without a fixed offset, and
+//!   malformed/zero-duration/inverted/out-of-range intervals are explicitly skipped and counted —
+//!   never guessing DST, inventing timezones, or fabricating unexpanded occurrences.
 //! - All arithmetic is overflow-safe and outputs are bounded by [`MAX_CONFLICTS`] and
 //!   [`MAX_FREE_SLOTS`].
 
@@ -241,6 +244,8 @@ pub struct FreeSlotsResult {
 pub struct ExtractionStats {
     pub analyzed_count: usize,
     pub skipped_all_day: usize,
+    pub skipped_cancelled: usize,
+    pub skipped_repeating: usize,
     pub skipped_unparsed: usize,
     pub skipped_invalid: usize,
 }
@@ -249,6 +254,8 @@ impl ExtractionStats {
     /// Total skipped events across all reasons.
     pub fn skipped_count(&self) -> usize {
         self.skipped_all_day
+            .saturating_add(self.skipped_cancelled)
+            .saturating_add(self.skipped_repeating)
             .saturating_add(self.skipped_unparsed)
             .saturating_add(self.skipped_invalid)
     }
@@ -307,7 +314,7 @@ fn parse_when_utc_secs(when: &When) -> Option<i64> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum DurationParse {
     Positive(i64),
-    NonPositive,
+    Invalid,
     Malformed,
 }
 
@@ -378,10 +385,10 @@ fn parse_ical_duration_secs(raw: &str) -> DurationParse {
         saw_component = true;
 
         let Some(part) = num.checked_mul(factor) else {
-            return DurationParse::NonPositive;
+            return DurationParse::Invalid;
         };
         let Some(next_total) = total.checked_add(part) else {
-            return DurationParse::NonPositive;
+            return DurationParse::Invalid;
         };
         total = next_total;
     }
@@ -390,14 +397,20 @@ fn parse_ical_duration_secs(raw: &str) -> DurationParse {
         return DurationParse::Malformed;
     }
     if negative || total <= 0 {
-        DurationParse::NonPositive
+        DurationParse::Invalid
     } else {
         DurationParse::Positive(total)
     }
 }
 
+fn is_cancelled_status(status: Option<&str>) -> bool {
+    status.is_some_and(|s| s.trim().eq_ignore_ascii_case("CANCELLED"))
+}
+
 /// Extracts normalized UTC half-open intervals from `(id, &EventView)` pairs, counting every
-/// skipped event by reason.
+/// skipped event by reason (`STATUS:CANCELLED`, unexpanded repeating masters with `RRULE`/`RDATE`,
+/// all-day dates, floating/named-TZID/malformed timestamps, and non-positive/inverted/out-of-range
+/// intervals).
 pub fn extract_event_intervals<'a, I>(events: I) -> (Vec<EventInterval>, ExtractionStats)
 where
     I: IntoIterator<Item = (&'a str, &'a EventView)>,
@@ -406,6 +419,14 @@ where
     let mut stats = ExtractionStats::default();
 
     for (index, (id, view)) in events.into_iter().enumerate() {
+        if is_cancelled_status(view.status.as_deref()) {
+            stats.skipped_cancelled += 1;
+            continue;
+        }
+        if view.repeats {
+            stats.skipped_repeating += 1;
+            continue;
+        }
         let Some(start_when) = view.start.as_ref() else {
             stats.skipped_unparsed += 1;
             continue;
@@ -434,14 +455,17 @@ where
             end_secs
         } else if let Some(dur) = view.duration.as_deref() {
             match parse_ical_duration_secs(dur) {
-                DurationParse::Positive(delta) => match start_secs.checked_add(delta) {
+                DurationParse::Positive(delta) => match start_secs
+                    .checked_add(delta)
+                    .filter(|&end_secs| Utc::from_unix(end_secs).is_some())
+                {
                     Some(end_secs) => end_secs,
                     None => {
                         stats.skipped_invalid += 1;
                         continue;
                     }
                 },
-                DurationParse::NonPositive => {
+                DurationParse::Invalid => {
                     stats.skipped_invalid += 1;
                     continue;
                 }
@@ -669,6 +693,9 @@ pub fn find_free_slots(
 }
 
 /// Runs full conflict and optional free-slot analysis on `(id, &EventView)` pairs.
+///
+/// Only windows with `end > start` and valid RFC 3339 / `Utc` bounds (`0001..=9999`) emit
+/// `free_slots`.
 pub fn analyze_events<'a, I>(
     events: I,
     window: Option<(i64, i64)>,
@@ -680,7 +707,9 @@ where
     let (intervals, stats) = extract_event_intervals(events);
     let conflicts = find_conflicts(&intervals);
     let (free_slots, free_slots_truncated) = match window {
-        Some((start, end)) if end > start => {
+        Some((start, end))
+            if end > start && Utc::from_unix(start).is_some() && Utc::from_unix(end).is_some() =>
+        {
             let res = find_free_slots(&intervals, start, end, min_free_slot_secs);
             (Some(res.slots), res.truncated)
         }

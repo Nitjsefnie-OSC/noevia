@@ -195,7 +195,7 @@ fn list_answer(key: &str, items: Vec<JValue>, complete: bool, unreadable: usize)
 fn format_timestamp(secs: i64) -> JValue {
     match Utc::from_unix(secs) {
         Some(utc) => JValue::from(utc.iso()),
-        None => JValue::from(secs),
+        None => JValue::from(secs.to_string()),
     }
 }
 
