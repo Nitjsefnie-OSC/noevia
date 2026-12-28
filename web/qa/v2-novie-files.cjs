@@ -195,7 +195,7 @@ async function one(browser, { name, w, h, locale, phone = false, light = false }
     check(!!largeImg && largeImg.width > hisPicBox.width * 1.5, `${name}: his sent picture opens large`, largeImg ? `${Math.round(largeImg.width)} x ${Math.round(largeImg.height)}` : 'missing');
     await page.keyboard.press('Escape');
     await large.waitFor({ state: 'detached', timeout: 5000 });
-    check(await page.evaluate(() => document.activeElement?.hasAttribute('data-novie-picture')), `${name}: his sent picture returns focus on close`);
+    check(await page.waitForFunction(() => document.activeElement?.hasAttribute('data-novie-picture'), null, { timeout: 3000 }).then(() => true, () => false), `${name}: his sent picture returns focus on close`);
     await fits('reloaded');
     await shot('3-reloaded');
 
