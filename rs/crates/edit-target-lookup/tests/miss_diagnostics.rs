@@ -7,9 +7,10 @@
     clippy::indexing_slicing
 )]
 
-use edit_target_lookup::inapp::{prepare, prepare_with_hints, Prepared};
+use edit_target_lookup::inapp::{error_result, prepare, prepare_with_hints, Prepared};
 use edit_target_lookup::miss_diag::{
     diagnose_miss, format_not_found, parse_env_flag, MissHint, MAX_DIAG_BYTES, MAX_DIAG_LINES,
+    MAX_ERROR_UTF16_UNITS,
 };
 use edit_target_lookup::target_digest;
 use js_json::JValue;
@@ -481,5 +482,148 @@ fn exact_match_and_multi_match_parity_untouched_regardless_of_flag() {
     assert_eq!(
         answer_text(&on_dup),
         "ERROR: expected 1 match but found 2 in \"dup.txt\", so nothing was changed"
+    );
+}
+
+#[test]
+fn whitespace_mismatch_preserves_blank_lines_and_exact_starting_line() {
+    // Extra blank line inside `find` must NOT falsely claim whitespace-only mismatch.
+    assert_eq!(diagnose_miss("a\nb\n", "a\n\nb", 1), None);
+
+    // Separating blank lines in `current` absent from `find` must NOT falsely claim
+    // indentation/whitespace-only mismatch.
+    assert_eq!(
+        diagnose_miss("fn a() {}\n\n\n\nfn b() {}\n", "fn a() {}\nfn b() {}", 1),
+        None
+    );
+
+    // Extra trailing blank line in `find` must NOT falsely claim whitespace-only mismatch.
+    assert_eq!(diagnose_miss("a\nb\n", "a\nb\n\n", 1), None);
+
+    // Leading blank lines in `find` and `current` preserve exact 1-based start line (1, not 3).
+    assert_eq!(
+        diagnose_miss("\n\n    a\n    b\n", "\n\n  a\n  b", 1),
+        Some(MissHint::WhitespaceNearLine(1))
+    );
+
+    // A whitespace-only blank line differing only in horizontal spaces still matches accurately.
+    assert_eq!(
+        diagnose_miss("line 1\n   \n    a\n", "line 1\n\n    a", 1),
+        Some(MissHint::WhitespaceNearLine(1))
+    );
+
+    // All-blank `find` never emits a whitespace hint.
+    assert_eq!(diagnose_miss("a\n   \n\t\nb\n", "   \n\t\n", 1), None);
+}
+
+#[test]
+fn whitespace_mismatch_respects_expected_count_and_requires_real_horizontal_diff() {
+    // expected == 2 on a single whitespace-shifted occurrence must NOT emit WhitespaceNearLine.
+    assert_ne!(
+        diagnose_miss("    alpha\n    beta\n", "  alpha\n  beta", 2),
+        Some(MissHint::WhitespaceNearLine(1))
+    );
+    assert_eq!(
+        diagnose_miss("    alpha\n    beta\n", "  alpha\n  beta", 2),
+        None
+    );
+
+    // expected == 2 on a single CRLF occurrence must NOT fall through to WhitespaceNearLine.
+    let crlf_expected_2 = diagnose_miss(
+        "dup_line_one\r\ndup_line_two\r\n",
+        "dup_line_one\ndup_line_two",
+        2,
+    );
+    assert_ne!(crlf_expected_2, Some(MissHint::CrlfMismatch));
+    assert_ne!(crlf_expected_2, Some(MissHint::WhitespaceNearLine(1)));
+
+    // Trailing EOF newline difference with identical horizontal whitespace must NOT emit
+    // WhitespaceNearLine.
+    assert_eq!(diagnose_miss("alpha\nbeta", "alpha\nbeta\n", 1), None);
+}
+
+#[test]
+fn mixed_crlf_lf_within_target_span_never_emits_false_crlf_or_whitespace_hint() {
+    // Mixed CRLF/LF inside target span with LF `find`: converting to CRLF still matches 0 times,
+    // so neither CrlfMismatch nor WhitespaceNearLine may be emitted.
+    assert_eq!(
+        diagnose_miss("alpha\r\nbeta\ngamma\n", "alpha\nbeta\ngamma", 1),
+        None
+    );
+
+    // Mixed CRLF/LF inside target span with CRLF `find`: converting to LF still matches 0 times
+    // and zero horizontal whitespace differs, so neither LfMismatch nor WhitespaceNearLine.
+    assert_eq!(
+        diagnose_miss("alpha\r\nbeta\ngamma\n", "alpha\r\nbeta\r\ngamma", 1),
+        None
+    );
+
+    // Direct call where LF `find` already matches verbatim despite unrelated CRLF header.
+    assert_eq!(
+        diagnose_miss("header\r\nalpha\nbeta\n", "alpha\nbeta", 1),
+        None
+    );
+}
+
+#[test]
+fn long_filename_omits_hint_instead_of_clipping_at_300_utf16_units() {
+    let long_fname = format!("{}.txt", "a".repeat(246));
+    assert_eq!(long_fname.len(), 250);
+
+    let current = "alpha\r\nbeta\r\n";
+    let find = "alpha\nbeta";
+    let base = format!("that exact text is not in \"{long_fname}\", so nothing was changed");
+
+    // Hints enabled: base + suffix exceeds 300 UTF-16 units, so hint is cleanly omitted.
+    let msg_on = format_not_found(&long_fname, current, find, 1, true);
+    assert_eq!(msg_on, base);
+
+    // Off-by-default path remains 100% untouched.
+    let msg_off = format_not_found(&long_fname, current, find, 1, false);
+    assert_eq!(msg_off, base);
+
+    // Boundary check at exact 300 UTF-16 units:
+    let overhead = format_not_found("", "", "", 1, false)
+        .encode_utf16()
+        .count()
+        + MissHint::CrlfMismatch.suffix().encode_utf16().count();
+    let fit_len = MAX_ERROR_UTF16_UNITS - overhead;
+    let fit_fname = format!("{}.txt", "b".repeat(fit_len - 4));
+    let msg_fit = format_not_found(&fit_fname, current, find, 1, true);
+    assert_eq!(msg_fit.encode_utf16().count(), MAX_ERROR_UTF16_UNITS);
+    assert!(msg_fit.ends_with(" (matches if line endings use CRLF '\\r\\n')"));
+    let err_fit = error_result(&msg_fit);
+    let JValue::Arr(fit_items) = err_fit.get("content") else {
+        panic!("expected content array");
+    };
+    assert_eq!(
+        fit_items[0].get("text").as_str().unwrap(),
+        format!("ERROR: {msg_fit}")
+    );
+
+    // One UTF-16 unit over 300 would clip mid-sentence, so hint is omitted.
+    let over_fname = format!("{}.txt", "b".repeat(fit_len - 3));
+    let msg_over = format_not_found(&over_fname, current, find, 1, true);
+    assert_eq!(
+        msg_over,
+        format!("that exact text is not in \"{over_fname}\", so nothing was changed")
+    );
+}
+
+#[test]
+fn double_cr_before_lf_preserves_extra_cr_without_normalization_artifact() {
+    // Extra `\r` in `\r\r\n` must NOT be silently stripped to match plain `"foo"`.
+    assert_eq!(diagnose_miss("foo\r\r\nbar\r\n", "foo\nbar", 1), None);
+    assert_eq!(diagnose_miss("foo\r\nbar\r\n", "foo\r\r\nbar", 1), None);
+    assert_eq!(
+        diagnose_miss("    foo\r\r\n    bar\r\n", "  foo\r\n  bar\r\n", 1),
+        None
+    );
+
+    // When both sides preserve the literal `\r` and only horizontal indentation differs,
+    // WhitespaceNearLine still identifies the line cleanly.
+    assert_eq!(
+        diagnose_miss("    foo\r\r\n    bar\r\n", "  foo\r\r\n  bar\r\n", 1),
+        Some(MissHint::WhitespaceNearLine(1))
     );
 }

@@ -4,7 +4,6 @@
 //! Never alters matching or write semantics, and never echoes raw file contents or text snippets
 //! into error messages — only structural diagnostics (line-ending style or 1-based line numbers).
 
-use std::borrow::Cow;
 use std::collections::HashMap;
 
 /// Environment switch enabling read-only miss hints. Strictly `"1"` enables; all other values
@@ -21,17 +20,22 @@ pub const MAX_DIAG_LINES: usize = 10_000;
 /// common short boilerplate (`}`, `return;`, `else {`) never produces misleading anchors.
 pub const MIN_ANCHOR_NON_WS_CHARS: usize = 8;
 
+/// Maximum UTF-16 code units preserved by `inapp::error_result`. Hints that would exceed this cap
+/// are omitted so error messages are never clipped mid-sentence.
+pub const MAX_ERROR_UTF16_UNITS: usize = 300;
+
 /// Safe structural diagnostic explaining why an exact-match `project_replace_text` missed.
 ///
 /// Contains zero file text or snippets — only line-ending style or a 1-based line number.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MissHint {
-    /// Normalized `\r\n` -> `\n` matches `expected` times and the target uses CRLF (`\r\n`).
+    /// Converting bare `\n` in `find` to `\r\n` matches `current` `expected` times.
     CrlfMismatch,
-    /// Normalized `\r\n` -> `\n` matches `expected` times and the target uses LF (`\n`).
+    /// Converting `\r\n` in `find` to `\n` matches `current` `expected` times.
     LfMismatch,
-    /// Trimming leading/trailing horizontal whitespace (`' '`, `'\t'`) produces a unique match
-    /// starting at 1-based line `L`.
+    /// Trimming leading/trailing horizontal whitespace (`' '`, `'\t'`) on every line (preserving
+    /// blank lines) produces a unique match starting at 1-based line `L` with a real horizontal
+    /// whitespace difference (`expected == 1`).
     WhitespaceNearLine(usize),
     /// The longest trimmed line in `find` with at least [`MIN_ANCHOR_NON_WS_CHARS`] non-whitespace
     /// characters that occurs exactly once in `current` is at 1-based line `L`.
@@ -69,6 +73,8 @@ pub fn env_enabled() -> bool {
 /// Formats the `found == 0` refusal message for `project_replace_text`.
 ///
 /// When `hints_enabled` is `false`, returns the exact verbatim legacy message with zero extra work.
+/// When `hints_enabled` is `true`, appends a hint suffix only if it fits within
+/// [`MAX_ERROR_UTF16_UNITS`] so `inapp::error_result` never clips a hint mid-sentence.
 pub fn format_not_found(
     fname: &str,
     current: &str,
@@ -81,7 +87,15 @@ pub fn format_not_found(
         return base;
     }
     match diagnose_miss(current, find, expected) {
-        Some(hint) => format!("{base}{}", hint.suffix()),
+        Some(hint) => {
+            let suffix = hint.suffix();
+            if base.encode_utf16().count() + suffix.encode_utf16().count() <= MAX_ERROR_UTF16_UNITS
+            {
+                format!("{base}{suffix}")
+            } else {
+                base
+            }
+        }
         None => base,
     }
 }
@@ -100,35 +114,29 @@ pub fn diagnose_miss(current: &str, find: &str, expected: usize) -> Option<MissH
         return None;
     }
 
-    let norm_current = normalize_crlf(current);
-    let norm_find = normalize_crlf(find);
-    if norm_find.is_empty() {
-        return None;
-    }
-
     // Enforce line cap before any further scanning so pathological single-char lines stay bounded.
-    if norm_current.lines().nth(MAX_DIAG_LINES).is_some()
-        || norm_find.lines().nth(MAX_DIAG_LINES).is_some()
+    if split_lines(current).nth(MAX_DIAG_LINES).is_some()
+        || split_lines(find).nth(MAX_DIAG_LINES).is_some()
     {
         return None;
     }
 
-    // 1. Line-ending mismatch (CRLF vs LF).
-    if let Some(hint) =
-        check_line_ending_mismatch(current, find, &norm_current, &norm_find, expected)
-    {
+    // 1. Exact line-ending mismatch (CRLF vs LF).
+    if let Some(hint) = check_line_ending_mismatch(current, find, expected) {
         return Some(hint);
     }
 
-    let current_lines: Vec<(usize, &str)> = norm_current
-        .lines()
+    let current_lines: Vec<(usize, &str, &str)> = split_lines(current)
         .enumerate()
-        .map(|(i, line)| (i + 1, trim_horizontal(line)))
+        .map(|(i, raw)| (i + 1, raw, trim_horizontal(raw)))
         .collect();
-    let find_lines: Vec<&str> = norm_find.lines().map(trim_horizontal).collect();
+    let find_lines: Vec<(&str, &str)> = split_lines(find)
+        .map(|raw| (raw, trim_horizontal(raw)))
+        .collect();
 
-    // 2. Line-trimmed horizontal whitespace mismatch.
-    if let Some(line) = check_whitespace_mismatch(&current_lines, &find_lines) {
+    // 2. Line-trimmed horizontal whitespace mismatch (preserving blank lines, `expected == 1`
+    //    only, and verifying a genuine horizontal whitespace difference on the matched lines).
+    if let Some(line) = check_whitespace_mismatch(&current_lines, &find_lines, expected) {
         return Some(MissHint::WhitespaceNearLine(line));
     }
 
@@ -140,84 +148,86 @@ pub fn diagnose_miss(current: &str, find: &str, expected: usize) -> Option<MissH
     None
 }
 
-fn normalize_crlf(s: &str) -> Cow<'_, str> {
-    if s.contains("\r\n") {
-        Cow::Owned(s.replace("\r\n", "\n"))
-    } else {
-        Cow::Borrowed(s)
-    }
+/// Splits `s` on `'\n'`, stripping at most one trailing `'\r'` from segments that ended with
+/// `'\n'`. Unlike `s.replace("\r\n", "\n").lines()`, this preserves an extra `'\r'` in `"\r\r\n"`
+/// (`"foo\r\r\n"` -> `"foo\r"`) and ignores a final trailing newline while keeping extra blank
+/// lines (`"a\nb\n"` -> `["a", "b"]`, `"a\nb\n\n"` -> `["a", "b", ""]`).
+fn split_lines(s: &str) -> impl Iterator<Item = &str> {
+    s.split_inclusive('\n')
+        .map(|seg| match seg.strip_suffix('\n') {
+            Some(without_lf) => without_lf.strip_suffix('\r').unwrap_or(without_lf),
+            None => seg,
+        })
 }
 
 fn trim_horizontal(line: &str) -> &str {
     line.trim_matches(|c| c == ' ' || c == '\t')
 }
 
-fn check_line_ending_mismatch(
-    current: &str,
-    find: &str,
-    norm_current: &str,
-    norm_find: &str,
-    expected: usize,
-) -> Option<MissHint> {
-    if !norm_find.contains('\n') {
+fn bare_lf_to_crlf(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut prev_cr = false;
+    for ch in s.chars() {
+        if ch == '\n' && !prev_cr {
+            out.push('\r');
+        }
+        out.push(ch);
+        prev_cr = ch == '\r';
+    }
+    out
+}
+
+fn check_line_ending_mismatch(current: &str, find: &str, expected: usize) -> Option<MissHint> {
+    if !find.contains('\n') {
         return None;
     }
-    if norm_current.matches(norm_find).count() != expected {
+    // If `find` already matches `expected` times verbatim, there is no line-ending mismatch.
+    if current.matches(find).count() == expected {
         return None;
     }
-    // Check whether converting `find` to pure CRLF or pure LF yields the exact expected count in
-    // `current` (handles both uniform and mixed-line-ending files accurately).
-    let find_crlf = norm_find.replace('\n', "\r\n");
-    if find != find_crlf && current.matches(&find_crlf).count() == expected {
+    // Verify converting bare `\n` in `find` to `\r\n` yields exactly `expected` matches.
+    let crlf_find = bare_lf_to_crlf(find);
+    if crlf_find != find && current.matches(&crlf_find).count() == expected {
         return Some(MissHint::CrlfMismatch);
     }
-    if find != norm_find && current.matches(norm_find).count() == expected {
-        return Some(MissHint::LfMismatch);
-    }
-    // Fallback when the matched span inside `current` itself mixes CRLF and LF.
-    let current_has_crlf = current.contains("\r\n");
-    let find_has_crlf = find.contains("\r\n");
-    if current_has_crlf && !find_has_crlf {
-        return Some(MissHint::CrlfMismatch);
-    }
-    if !current_has_crlf && find_has_crlf {
-        return Some(MissHint::LfMismatch);
+    // Verify converting `\r\n` in `find` to `\n` yields exactly `expected` matches (rejecting
+    // `\r\r\n` artifacts where a synthetic `\r\n` would remain after replacement).
+    if find.contains("\r\n") {
+        let lf_find = find.replace("\r\n", "\n");
+        if !lf_find.contains("\r\n") && current.matches(&lf_find).count() == expected {
+            return Some(MissHint::LfMismatch);
+        }
     }
     None
 }
 
-/// Linear-time (KMP) search for the exact sequence of trimmed non-empty lines of `find` inside the
-/// trimmed non-empty lines of `current`. Returns `Some(1-based line)` only when there is a single
-/// unique match (rejects ambiguous or overlapping multiple matches).
+/// Linear-time (KMP) search for the exact sequence of trimmed lines of `find` (preserving blank
+/// lines in place) inside the trimmed lines of `current`. Returns `Some(1-based line)` only when:
+/// - `expected == 1` (single-location hint),
+/// - `find_lines` contains at least one non-empty trimmed line,
+/// - there is a single unique (non-overlapping and non-repeated) match, and
+/// - at least one matched line genuinely differs in raw horizontal whitespace.
 fn check_whitespace_mismatch(
-    current_lines: &[(usize, &str)],
-    find_lines: &[&str],
+    current_lines: &[(usize, &str, &str)],
+    find_lines: &[(&str, &str)],
+    expected: usize,
 ) -> Option<usize> {
-    let needle: Vec<&str> = find_lines
-        .iter()
-        .copied()
-        .filter(|l| !l.is_empty())
-        .collect();
-    if needle.is_empty() {
-        return None;
-    }
-    let haystack: Vec<(usize, &str)> = current_lines
-        .iter()
-        .copied()
-        .filter(|(_, l)| !l.is_empty())
-        .collect();
-    if haystack.len() < needle.len() {
+    if expected != 1
+        || find_lines.is_empty()
+        || find_lines.iter().all(|(_, trimmed)| trimmed.is_empty())
+        || current_lines.len() < find_lines.len()
+    {
         return None;
     }
 
-    // Build KMP failure table over `needle`.
-    let mut fail = vec![0usize; needle.len()];
+    // Build KMP failure table over `find_lines` trimmed values.
+    let mut fail = vec![0usize; find_lines.len()];
     let mut k = 0usize;
-    for q in 1..needle.len() {
-        while k > 0 && needle.get(q) != needle.get(k) {
+    for q in 1..find_lines.len() {
+        while k > 0 && find_lines.get(q).map(|(_, t)| *t) != find_lines.get(k).map(|(_, t)| *t) {
             k = fail.get(k - 1).copied().unwrap_or(0);
         }
-        if needle.get(q) == needle.get(k) {
+        if find_lines.get(q).map(|(_, t)| *t) == find_lines.get(k).map(|(_, t)| *t) {
             k += 1;
         }
         if let Some(slot) = fail.get_mut(q) {
@@ -226,28 +236,40 @@ fn check_whitespace_mismatch(
     }
 
     let mut matched = 0usize;
-    let mut unique_start_line: Option<usize> = None;
-    for (idx, &(_, line)) in haystack.iter().enumerate() {
-        while matched > 0 && needle.get(matched) != Some(&line) {
+    let mut unique_start_idx: Option<usize> = None;
+    for (idx, &(_, _, trimmed)) in current_lines.iter().enumerate() {
+        while matched > 0 && find_lines.get(matched).map(|(_, t)| *t) != Some(trimmed) {
             matched = fail.get(matched - 1).copied().unwrap_or(0);
         }
-        if needle.get(matched) == Some(&line) {
+        if find_lines.get(matched).map(|(_, t)| *t) == Some(trimmed) {
             matched += 1;
         }
-        if matched == needle.len() {
-            let start_idx = idx + 1 - needle.len();
-            let start_line = haystack.get(start_idx).map(|(ln, _)| *ln)?;
-            if unique_start_line.is_some() {
+        if matched == find_lines.len() {
+            let start_idx = idx + 1 - find_lines.len();
+            if unique_start_idx.is_some() {
                 // Ambiguous: more than one match.
                 return None;
             }
-            unique_start_line = Some(start_line);
+            unique_start_idx = Some(start_idx);
             // Allow overlapping match detection so ambiguous repeated lines return `None`.
             matched = fail.get(matched - 1).copied().unwrap_or(0);
         }
     }
 
-    unique_start_line
+    let start_idx = unique_start_idx?;
+    let matched_slice = current_lines.get(start_idx..start_idx + find_lines.len())?;
+
+    // Only emit `WhitespaceNearLine` when at least one matched line actually differs in raw
+    // horizontal whitespace (not merely line endings or EOF trailing newline).
+    let has_horizontal_diff = matched_slice
+        .iter()
+        .zip(find_lines.iter())
+        .any(|(&(_, cur_raw, _), &(find_raw, _))| cur_raw != find_raw);
+    if !has_horizontal_diff {
+        return None;
+    }
+
+    matched_slice.first().map(|&(line_no, _, _)| line_no)
 }
 
 #[derive(Clone, Copy)]
@@ -258,9 +280,12 @@ enum LineOccurrence {
 
 /// Bram Cohen's Patience anchor rule: find the longest trimmed line in `find` (with at least
 /// [`MIN_ANCHOR_NON_WS_CHARS`] non-whitespace characters) that occurs exactly once in `current`.
-fn check_patience_anchor(current_lines: &[(usize, &str)], find_lines: &[&str]) -> Option<usize> {
+fn check_patience_anchor(
+    current_lines: &[(usize, &str, &str)],
+    find_lines: &[(&str, &str)],
+) -> Option<usize> {
     let mut counts: HashMap<&str, LineOccurrence> = HashMap::with_capacity(current_lines.len());
-    for &(line_no, trimmed) in current_lines {
+    for &(line_no, _, trimmed) in current_lines {
         if trimmed.is_empty() {
             continue;
         }
@@ -271,7 +296,7 @@ fn check_patience_anchor(current_lines: &[(usize, &str)], find_lines: &[&str]) -
     }
 
     let mut best: Option<(usize, usize)> = None; // (char_len, 1-based line_no)
-    for &trimmed in find_lines {
+    for &(_, trimmed) in find_lines {
         let non_ws = trimmed.chars().filter(|c| !c.is_whitespace()).count();
         if non_ws < MIN_ANCHOR_NON_WS_CHARS {
             continue;
