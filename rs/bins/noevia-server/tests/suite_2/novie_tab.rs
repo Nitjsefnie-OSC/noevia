@@ -1378,6 +1378,7 @@ async fn a_hint_is_read_goes_on_as_the_next_message_or_comes_back() {
         json!({"message_id": uuid(), "text": "x", "run": run}),
         json!({"message_id": uuid(), "text": "x", "while": "redirect", "run": run}),
         json!({"message_id": uuid(), "text": "x", "while": "steer", "run": "../x"}),
+        json!({"message_id": uuid(), "text": "x", "while": "steer", "run": run, "files": ["f_1"]}),
     ] {
         assert_eq!(
             code(&him.post("/send", bad.clone()).await),
@@ -1400,6 +1401,219 @@ async fn a_hint_is_read_goes_on_as_the_next_message_or_comes_back() {
         );
         assert_eq!(names(&him.say("hi").await).last(), Some(&"end"));
     }
+}
+
+fn sha256(text: &str) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(text.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+impl Him {
+    /// Sends a file the way the page does: what it is in a header, the bytes as they are.
+    async fn file(&self, name: &str, size: usize, sha: &str, bytes: &str) -> Said {
+        let said = format!("name={name}&size={size}&sha256={sha}");
+        let mut headers = self.headers();
+        headers.retain(|(k, _)| !k.eq_ignore_ascii_case("content-type"));
+        headers.push(("content-type", "application/octet-stream"));
+        headers.push(("x-novie-file", &said));
+        call(self.at, "POST", "/api/novie-tab/file", &headers, bytes).await
+    }
+    async fn whole_file(&self, name: &str, bytes: &str) -> Value {
+        let said = self.file(name, bytes.len(), &sha256(bytes), bytes).await;
+        assert_eq!(said.status, 200, "{}", said.text);
+        said.json()["file"].clone()
+    }
+}
+
+/// Files go straight through in pieces, on where they broke off, and are there when he sends them. Her pictures come back
+/// as pictures and as nothing else.
+#[tokio::test]
+async fn files_go_to_her_and_pictures_come_back() {
+    let (data, door, him) = tab().await;
+    let long = format!("{MARKER}{}", "0123456789".repeat(60_000));
+    door.set(json!({"breakFile": 2}));
+    let broke = him
+        .file("list%20one.txt", long.len(), &sha256(&long), &long)
+        .await;
+    assert_eq!(code(&broke), (503, "lost".into()));
+    let list = him.whole_file("list%20one.txt", &long).await;
+    assert_eq!(
+        him.whole_file("list%20one.txt", &long).await,
+        list,
+        "it is all there already"
+    );
+    let dot = him.whole_file("dot.gif", "GIF89a made up").await;
+    let body = json!({"message_id": uuid(), "text": "", "files": [list, dot]});
+    let said = events(&him.post("/send", body).await.text);
+    assert_eq!(said.last().unwrap()["event"], "end");
+    let kept = him.get("/history").await.json();
+    let mine = &kept["messages"][0];
+    assert_eq!(
+        (&mine["files"], &mine["pictures"]),
+        (&json!(["list one.txt"]), &json!(1))
+    );
+    assert_eq!(
+        (&mine["shown"][0]["type"], &mine["shown"][0]["size"]),
+        (&json!("image/gif"), &json!(14))
+    );
+    let id = mine["shown"][0]["picture"].as_str().unwrap().to_owned();
+    let picture = him.get(&format!("/picture?picture={id}")).await;
+    let header = |name: &str| {
+        picture
+            .headers
+            .iter()
+            .find(|(k, _)| k == name)
+            .unwrap()
+            .1
+            .clone()
+    };
+    assert_eq!(
+        (picture.status, picture.text.as_str()),
+        (200, "GIF89a made up")
+    );
+    assert_eq!(header("content-type"), "image/gif");
+    assert_eq!(header("x-content-type-options"), "nosniff");
+    assert_eq!(
+        header("content-security-policy"),
+        "default-src 'none'; sandbox"
+    );
+    assert!(header("cache-control").starts_with("no-store"));
+    let hers = him.say("#draw me something").await;
+    let reply = hers.iter().find(|e| e["event"] == "reply").unwrap();
+    assert_eq!(
+        (&reply["pictures"], reply["shown"].as_array().unwrap().len()),
+        (&json!(1), 1)
+    );
+
+    // Used up; another content than was said; too much, too little, too large; a door without room or folder.
+    let again = json!({"message_id": uuid(), "text": "x", "files": [dot]});
+    assert_eq!(
+        events(&him.post("/send", again).await.text)[0]["code"],
+        "not_found"
+    );
+    let wrong = him.file("a", 2, &sha256("ho"), "hi").await;
+    assert_eq!(code(&wrong), (409, "file_broken".into()));
+    assert_eq!(
+        code(&him.file("a", 2, &sha256("hi"), "hi!").await),
+        (400, "bad_request".into())
+    );
+    assert_eq!(
+        code(&him.file("a", 3, &sha256("hi!"), "hi").await),
+        (409, "unfinished".into())
+    );
+    let large = him.file("a", 26 * 1024 * 1024, &sha256("hi"), "hi").await;
+    assert_eq!(code(&large), (413, "too_large".into()));
+    door.set(json!({"fileFail": "no_room"}));
+    assert_eq!(
+        code(&him.file("a", 2, &sha256("hi"), "hi").await),
+        (503, "no_room".into())
+    );
+    door.set(json!({"fileFail": "no_folder"}));
+    assert_eq!(
+        code(&him.file("a", 2, &sha256("hi"), "hi").await),
+        (503, "no_folder".into())
+    );
+    door.set(json!({"fileFail": null}));
+
+    let heard = door.heard().len();
+    let id_twice = json!({"message_id": uuid(), "text": "x", "files": ["f_1", "f_1"]});
+    assert_eq!(
+        code(&him.post("/send", id_twice).await),
+        (400, "bad_request".into())
+    );
+    let eleven: Vec<String> = (0..11).map(|i| format!("f_{i}")).collect();
+    let eleven = json!({"message_id": uuid(), "text": "x", "files": eleven});
+    assert_eq!(
+        code(&him.post("/send", eleven).await),
+        (400, "bad_request".into())
+    );
+    for bad in [
+        json!({"files": []}),
+        json!({"files": ["../x"]}),
+        json!({"files": vec!["f_1"; 11]}),
+        json!({"files": ["f_1"], "all": true}),
+    ] {
+        assert_eq!(code(&him.post("/drop", bad).await).0, 400);
+    }
+    assert_eq!(door.heard().len(), heard, "none of it reached the door");
+
+    // Nobody else, and not without an unlock.
+    let locked = Him::new(him.at);
+    assert_eq!(
+        code(&locked.file("a", 2, &sha256("hi"), "hi").await),
+        (423, "locked".into())
+    );
+    assert_eq!(
+        code(&locked.post("/drop", json!({"files": ["f_1"]})).await),
+        (423, "locked".into())
+    );
+    assert_eq!(
+        files_with(data.path().to_path_buf(), MARKER),
+        Vec::<PathBuf>::new()
+    );
+
+    // Doors before files: no files accepted, history reports an empty list, and the talk goes on.
+    for older in [json!({"older": "days"}), json!({"older": "steer"}), json!({"older": true}), json!({"older": null, "noFiles": true})] {
+        door.set(older.clone());
+        let state = him.get("/status").await.json();
+        assert_eq!(state["files"], json!(false), "{older}");
+        assert_eq!(
+            code(&him.file("a", 2, &sha256("hi"), "hi").await),
+            (400, "bad_request".into()),
+            "{older}"
+        );
+        assert_eq!(
+            code(&him.post("/drop", json!({"files": ["f_1"]})).await),
+            (400, "bad_request".into()),
+            "{older}"
+        );
+        let old = him.get("/history").await.json();
+        assert_eq!(old["messages"][0]["files"], json!([]), "{older}");
+        assert_eq!(names(&him.say("hi").await).last(), Some(&"end"));
+    }
+}
+
+/// What waits names its files. Stopped before she read it, its files keep their ids; dropped ones are forgotten.
+#[tokio::test]
+async fn a_waiting_message_names_its_files_and_drop_forgets_them() {
+    let (_data, door, him) = tab().await;
+    let (_, _answer) = him.say_until("#slow", "accepted").await;
+    let file = him.whole_file("list.txt", "made up").await;
+    let waits = json!({"message_id": uuid(), "text": "waiting with a file", "files": [file]});
+    let _line = start_hint(&him, &waits).await;
+    let mut state = him.get("/status").await.json();
+    for _ in 0..200 {
+        if state["waiting"][0].is_object() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        state = him.get("/status").await.json();
+    }
+    assert_eq!(state["files"], true);
+    let one = &state["waiting"][0];
+    assert_eq!(
+        one["files"],
+        json!([{"file": file, "name": "list.txt", "size": 7}])
+    );
+    let run = one["run"].clone();
+    assert_eq!(
+        him.post("/stop", json!({"run": run})).await.json(),
+        json!({"stopping": true})
+    );
+    // The same id goes with the next message; one that is dropped is unknown afterwards.
+    let again = json!({"message_id": uuid(), "text": "x", "files": [file]});
+    let _line = start_hint(&him, &again).await;
+    let other = him.whole_file("b.txt", "made up too").await;
+    let dropped = him.post("/drop", json!({"files": [other]})).await;
+    assert_eq!(dropped.json(), json!({"dropped": true}));
+    let gone = json!({"message_id": uuid(), "text": "x", "files": [other]});
+    let gone = events(&him.post("/send", gone).await.text);
+    assert_eq!(gone[0]["code"], "not_found");
+    door.set(json!({"noFiles": true}));
+    assert_eq!(him.get("/status").await.json()["files"], json!(false));
 }
 
 async fn start_hint(him: &Him, body: &Value) -> Incoming {
@@ -1644,7 +1858,7 @@ async fn an_older_door_and_a_newer_one_both_work() {
     // What she does is only in the answer itself.
     let status = him.get("/status").await.json();
     let keys: Vec<&String> = status.as_object().unwrap().keys().collect();
-    assert_eq!(keys.len(), 12, "{keys:?}");
+    assert_eq!(keys.len(), 13, "{keys:?}");
 
     door.set(json!({"older": true}));
     let older = him.say("#tool What's my lemon tree called?").await;

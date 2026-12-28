@@ -255,6 +255,8 @@ async fn the_examples_of_the_format_are_understood() {
             "approval" => "approval",
             "history" => "history",
             "seen" => "seen",
+            "drop" => "drop",
+            "file" => "file",
             "picture" => "picture",
             other => {
                 assert_eq!(other, "status");
@@ -341,7 +343,7 @@ async fn the_examples_of_the_format_are_understood() {
         assert_eq!(events[0].for_page().unwrap()["run"], line["run"]);
         words.push(code.word());
     }
-    assert_eq!(words.len(), 12);
+    assert_eq!(words.len(), 16);
 }
 
 /// The worked values of the format, and nothing but the five known fields.
@@ -774,5 +776,30 @@ fn a_picture_is_what_its_first_bytes_say() {
         b"%PDF-1.7",
     ] {
         assert_eq!(of(none), None);
+    }
+}
+
+#[test]
+fn a_file_is_named_once_and_whole() {
+    let sha = "a".repeat(64);
+    let said = |name: &str, size: &str, sha: &str| format!("name={name}&size={size}&sha256={sha}");
+    let good = Named::of(&said("a%20b.pdf", "7", &sha)).unwrap();
+    assert_eq!((good.name.as_str(), good.size), ("a b.pdf", 7));
+    let long = "a".repeat(256);
+    for bad in [
+        String::new(),
+        said("", "7", &sha),
+        said(&long, "7", &sha),
+        said("a%00", "7", &sha),
+        said("a%0A", "7", &sha),
+        said("a", "0", &sha),
+        said("a", "-1", &sha),
+        said("a", "x", &sha),
+        said("a", "7", "abc"),
+        said("a", "7", &"A".repeat(64)),
+        format!("{}&name=b", said("a", "7", &sha)),
+        format!("{}&other=1", said("a", "7", &sha)),
+    ] {
+        assert!(Named::of(&bad).is_none(), "{bad}");
     }
 }

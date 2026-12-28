@@ -3158,7 +3158,7 @@ test('the shell shows her page only behind the switch, and asks her routes nothi
   const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(dir, e.name)) : [path.join(dir, e.name)]));
   const root = path.join(__dirname, '..', '..', 'src');
   const users = walk(root).filter((f) => /\.tsx?$/.test(f) && /api\/novie-tab|data\/novie-tab/.test(fs.readFileSync(f, 'utf8'))).map((f) => path.relative(root, f)).sort();
-  assert.deepEqual(users, ['v2/data/novie-tab.ts', 'v2/surfaces/NovieChat.tsx', 'v2/surfaces/NoviePictures.tsx']);
+  assert.deepEqual(users, ['v2/data/novie-files.ts', 'v2/data/novie-tab.ts', 'v2/surfaces/NovieChat.tsx', 'v2/surfaces/NoviePictures.tsx']);
 });
 
 /** She writes first: the words stand in the history, and the status names the newest. */
@@ -3413,5 +3413,183 @@ test('pictures: small in the talk, large at a press, to save under a plain name;
     await d.act(async () => { tab.type('Draw'); void tab.send(); await tick(); });
     await d.act(async () => { m.say({ event: 'accepted', run: 'r_1' }, { event: 'reply', run: 'r_1', result: 'completed', code: null, text: 'Here.', cut: false, pictures: 1, shown: [pic(9)] }, { event: 'end' }); m.cut(); await tick(20); });
     assert.equal(d.q('[data-novie-picture] img').getAttribute('src'), '/api/novie-tab/picture?picture=p_9');
+  });
+});
+
+function fakeFiles(over = {}) {
+  const calls = { uploads: [], dropped: [], jpegs: 0 };
+  let n = 0;
+  const deps = {
+    upload: async (blob, said, progress) => { calls.uploads.push({ size: blob.size, said }); progress(0.5); return `f_${n += 1}`; },
+    toJpeg: async (blob) => { calls.jpegs += 1; return new Blob([blob], { type: 'image/jpeg' }); },
+    preview: async () => 'data:image/jpeg;base64,AAAA',
+    sha256: async () => 'a'.repeat(64),
+    drop: async (ids) => { calls.dropped.push(...ids); },
+    uuid: () => `fk-${n += 1}`,
+    rest: async () => {},
+    ...over,
+  };
+  return { deps, calls };
+}
+
+test('files: without files:true in status there is no plus, no file input, and paste/drop do nothing', async () => {
+  await withDom(server, {}, async (d) => {
+    const m = madeUp(), ff = fakeFiles();
+    m.deps.files = ff.deps;
+    const { tab } = await page(d, m);
+    assert.equal(tab.snapshot().takesFiles, false);
+    assert.equal(d.q('[data-novie-plus]'), null);
+    assert.equal(d.q('[data-novie-files]'), null);
+    // Switching from a door with files to one without clears pending files and hides `+`.
+    m.she.files = true;
+    const prevFetch = m.deps.fetch;
+    m.deps.fetch = async (url, init) => {
+      if (url.endsWith('/status')) return new Response(JSON.stringify({ unlocked: true, until: soon(), novie: 'awake', wakes: null, runs: [], approval: null, files: true }), { status: 200 });
+      return prevFetch(url, init);
+    };
+    await d.act(async () => { await tab.look(); });
+    assert.ok(d.q('[data-novie-plus]'));
+    await d.act(async () => { tab.files.add([new File(['abc'], 'note.txt', { type: 'text/plain' })]); await tick(); });
+    assert.equal(tab.snapshot().files.length, 1);
+    m.deps.fetch = prevFetch;
+    await d.act(async () => { await tab.look(); });
+    assert.equal(tab.snapshot().takesFiles, false);
+    assert.equal(tab.snapshot().files.length, 0);
+    assert.equal(d.q('[data-novie-plus]'), null);
+    tab.close();
+  });
+});
+
+test('files: limits, HEIC conversion/failure, retry, drop, reload persistence, and send without words', async () => {
+  await withDom(server, {}, async (d) => {
+    const { keptFiles, claimNovieHints, clearNovieHints } = await d.ssr('/src/shared/novie-hints.ts');
+    clearNovieHints();
+    let failNext = null;
+    const ff = fakeFiles({
+      upload: async (blob, said, progress) => {
+        ff.calls.uploads.push({ size: blob.size, said });
+        progress(0.5);
+        if (failNext) { const err = Object.assign(new Error(failNext), { code: failNext }); failNext = null; throw err; }
+        return `f_${ff.calls.uploads.length}`;
+      },
+    });
+    const m = madeUp();
+    m.deps.files = ff.deps;
+    const prevFetch = m.deps.fetch;
+    m.deps.fetch = async (url, init) => {
+      if (url.endsWith('/status')) return new Response(JSON.stringify({ unlocked: true, until: soon(), novie: 'awake', wakes: null, runs: [], approval: null, files: true }), { status: 200 });
+      return prevFetch(url, init);
+    };
+    const NovieTab = await load(d);
+    const tab = new NovieTab('u1', m.deps);
+    await tab.open();
+    assert.equal(tab.snapshot().takesFiles, true);
+
+    // Empty file and >25 MB file are refused locally without uploading.
+    const huge = new File(['x'], 'huge.bin');
+    Object.defineProperty(huge, 'size', { value: 26 * 1024 * 1024 });
+    tab.files.add([new File([], 'empty.txt', { type: 'text/plain' })]);
+    tab.files.add([huge]);
+    await tick();
+    assert.equal(tab.snapshot().files.find((f) => f.name === 'empty.txt').why, 'empty');
+    assert.equal(tab.snapshot().files.find((f) => f.name === 'huge.bin').why, 'too_large');
+    assert.equal(ff.calls.uploads.length, 0);
+    for (const f of [...tab.snapshot().files]) tab.files.remove(f.key);
+
+    // HEIC converts to JPEG where browser can.
+    tab.files.add([new File(['heicbytes'], 'photo.HEIC', { type: 'image/heic' })]);
+    await tick();
+    assert.equal(ff.calls.jpegs, 1);
+    assert.equal(tab.snapshot().files[0].name, 'photo.jpg');
+    assert.ok(tab.snapshot().files[0].id);
+
+    // Retry once on file_broken succeeds automatically; remove calls drop.
+    failNext = 'file_broken';
+    tab.files.add([new File(['data'], 'doc.pdf', { type: 'application/pdf' })]);
+    await tick();
+    assert.equal(tab.snapshot().files.length, 2);
+    assert.ok(tab.snapshot().files[1].id);
+    assert.equal(keptFiles('u1', Date.now()).length, 2);
+
+    // Another account wipes kept files; same account keeps them across reload.
+    claimNovieHints('u1');
+    assert.equal(keptFiles('u1', Date.now()).length, 2);
+    tab.files.remove(tab.snapshot().files[1].key);
+    await tick();
+    assert.deepEqual(ff.calls.dropped, ['f_3']);
+    assert.equal(keptFiles('u1', Date.now()).length, 1);
+
+    // Send with no words (picture only).
+    const sending = tab.send();
+    await tick();
+    assert.deepEqual(sent(m), [{ message_id: 'id-1', text: '', files: ['f_1'] }]);
+    assert.equal(keptFiles('u1', Date.now()).length, 0);
+    m.say({ event: 'accepted', run: 'r_1' }, { event: 'reply', run: 'r_1', result: 'completed', text: 'Got it.', cut: false, pictures: 0, shown: [] }, { event: 'end' });
+    m.cut();
+    await sending;
+
+    // HEIC conversion failure reports `heic`.
+    const badHeic = fakeFiles({ toJpeg: async () => { throw new Error('unsupported'); } });
+    const m2 = madeUp();
+    m2.deps.files = badHeic.deps;
+    const t2 = new NovieTab('u2', m2.deps);
+    t2.files.add([new File(['heic'], 'pic.heic', { type: 'image/heic' })]);
+    await tick();
+    assert.equal(t2.snapshot().files[0].why, 'heic');
+    assert.equal(badHeic.calls.uploads.length, 0);
+
+    // 10-file cap.
+    const t3 = new NovieTab('u3', m.deps);
+    assert.equal(t3.files.add(Array.from({ length: 12 }, (_, i) => new File(['x'], `f${i}.txt`))), false);
+    assert.equal(t3.snapshot().files.length, 10);
+    t3.close();
+    t2.close();
+    tab.close();
+    claimNovieHints('someone-else');
+    assert.equal(keptFiles('u1', Date.now()).length, 0);
+  });
+});
+
+test('files: door restart (not_found) keeps his words and names files to choose again, and tellNow is ignored with files', async () => {
+  await withDom(server, {}, async (d) => {
+    const { clearNovieHints } = await d.ssr('/src/shared/novie-hints.ts');
+    clearNovieHints();
+    const m = madeUp(), ff = fakeFiles();
+    m.deps.files = ff.deps;
+    const prevFetch = m.deps.fetch;
+    m.deps.fetch = async (url, init) => {
+      if (url.endsWith('/status')) return new Response(JSON.stringify({ unlocked: true, until: soon(), novie: 'awake', wakes: null, runs: [], approval: null, files: true, steer: true }), { status: 200 });
+      return prevFetch(url, init);
+    };
+    const NovieTab = await load(d);
+    const tab = new NovieTab('u1', m.deps);
+    await tab.open();
+    // Simulate a file restored from before a reload (no local blob).
+    tab.files.restore([{ file: 'f_old', name: 'tax.pdf', size: 100 }]);
+    tab.type('Here is my form');
+    m.she.send = () => refuse('not_found', 409);
+    await tab.send();
+    assert.equal(tab.snapshot().draft, 'Here is my form', 'box keeps his words');
+    assert.deepEqual(tab.snapshot().note.names, ['tax.pdf'], 'names the file he must pick again');
+    assert.equal(tab.snapshot().files[0].why, 'gone');
+    tab.files.remove(tab.snapshot().files[0].key);
+
+    // While she answers, tellNow does nothing when files are attached.
+    m.she.send = null;
+    tab.type('first');
+    const first = tab.send();
+    await tick();
+    m.say({ event: 'accepted', run: 'r_1' });
+    await tick();
+    tab.files.add([new File(['abc'], 'extra.txt', { type: 'text/plain' })]);
+    await tick();
+    tab.type('hint with file');
+    const before = m.asked.filter((a) => a.p === '/send').length;
+    await tab.tellNow();
+    assert.equal(m.asked.filter((a) => a.p === '/send').length, before, 'never sent as steer hint');
+    m.say({ event: 'reply', run: 'r_1', result: 'completed', text: 'Done.', cut: false, pictures: 0, shown: [] }, { event: 'end' });
+    m.cut();
+    await first;
+    tab.close();
   });
 });

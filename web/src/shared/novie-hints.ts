@@ -3,6 +3,8 @@
 // it, it has become a message of its own, or it is back in his box; for his account only, and gone with a sign-out.
 // Second, his draft: what stands in her box, and a message of which nobody knows yet whether it has arrived. What he typed is never lost with a reload. It goes
 // once it is sent, a day after he last wrote, with a sign-out and with another account. A locked page says nothing about it.
+// Third, the files that stand in his box: what they are called, how large they are and the ids her door has given them, so that they are still there after a
+// reload. Never what is in them. They go once they are sent or taken out, after a day, and with a sign-out.
 import { safeLocal, safeSession } from './safe-storage';
 
 const KEY = 'noevia.v2.novieTab.hints';
@@ -45,8 +47,28 @@ export function claimNovieHints(user: string): void {
   const kept = safeLocal.get(KEY);
   if (kept !== null && read()?.user !== user) safeLocal.remove(KEY);
   for (const key of drafts()) if (readDraft(key)?.user !== user) safeLocal.remove(key);
+  if (safeLocal.get(FILES) !== null && readFiles()?.user !== user) safeLocal.remove(FILES);
 }
-export function clearNovieHints(): void { safeLocal.remove(KEY); for (const key of drafts()) safeLocal.remove(key); }
+export function clearNovieHints(): void { safeLocal.remove(KEY); for (const key of drafts()) safeLocal.remove(key); safeLocal.remove(FILES); }
+
+const FILES = 'noevia.v2.novieTab.files';
+export interface KeptFile { id: string; name: string; size: number; at: number }
+function readFiles(): { user: string; files: KeptFile[] } | null {
+  try {
+    const kept = JSON.parse(safeLocal.get(FILES) ?? 'null') as { user?: unknown; files?: unknown } | null;
+    if (typeof kept?.user !== 'string' || !Array.isArray(kept.files)) return null;
+    const good = (f: KeptFile | null) => typeof f?.id === 'string' && typeof f.name === 'string' && typeof f.size === 'number' && typeof f.at === 'number';
+    return { user: kept.user, files: (kept.files as KeptFile[]).filter(good) };
+  } catch { return null; }
+}
+/** Her door keeps them for a day. */
+export const keptFiles = (user: string, now: number): KeptFile[] => { const kept = readFiles(); return kept?.user === user ? kept.files.filter((f) => Math.abs(now - f.at) < OLDEST_MS) : []; };
+/** What has come into this page's box and what has left it; another tab's files stay. */
+export function keepFiles(user: string, come: readonly KeptFile[], gone: readonly string[]): void {
+  if (blocked() || (!come.length && !gone.length)) return;
+  const names = new Set([...gone, ...come.map((f) => f.id)]), files = [...keptFiles(user, Date.now()).filter((f) => !names.has(f.id)), ...come].slice(-MOST);
+  if (files.length) store(FILES, JSON.stringify({ user, files })); else safeLocal.remove(FILES);
+}
 
 /** One for each of his tabs, under the tab's name: none ever writes into another's box or takes anything away there. */
 const DRAFT = 'noevia.v2.novieTab.draft:';
