@@ -615,7 +615,8 @@ export class NovieThingsStore {
       core = { server: snap, knownValues: new Map(), mine: [], debounceCancel: null, senderPromise: null };
       this.cores.set(snap.thing, core);
     } else if (snap.rev < core.server.rev) {
-      // Never go back to a lower rev than what the page already has.
+      // Never go back to a lower rev than what the page already has. Its values are kept: a change that waits may still build on them.
+      this.rememberValues(core, snap);
       return;
     } else {
       core.server = snap;
@@ -1007,7 +1008,8 @@ export class NovieThingsStore {
               this.acceptServerSnapshot(body, true);
               // Advance builtAtRev of any changes queued while stepBack was in flight so they apply cleanly to the rewound rev.
               for (const rem of core.mine) {
-                if (rem.status === 'queued') {
+                // Never back to an older version: he may have seen a newer one before this answer came.
+                if (rem.status === 'queued' && rem.builtAtRev < body.rev) {
                   rem.builtAtRev = body.rev;
                   if (rem.kind === 'back') rem.expectedBackValues = core.knownValues.get(body.rev - 1);
                 }
@@ -1154,7 +1156,8 @@ export class NovieThingsStore {
 
             if (matched) {
               for (const rem of core.mine) {
-                if (rem.status === 'queued') {
+                // Never back to an older version: he may have seen a newer one before this answer came.
+                if (rem.status === 'queued' && rem.builtAtRev < body.rev) {
                   rem.builtAtRev = body.rev;
                   if (rem.kind === 'back') rem.expectedBackValues = core.knownValues.get(body.rev - 1);
                 }

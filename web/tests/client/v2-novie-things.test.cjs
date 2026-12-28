@@ -1641,6 +1641,29 @@ test('REVIEW-2 #7: randomized interleaving (300 runs) — every change is saved,
 
 // ── REVIEW-3 exact probes (R2_PROBE1, R2_PROBE2A/2B, R2_PROBE3) + Note 1 ──────────────────
 
+test('R3_PROBE1: the answer to his first change comes after the page has seen newer versions; his tick on her new item goes out on the version he saw', async () => {
+  await withDom(server, { role: 'admin' }, async (d) => {
+    const { NovieThingsStore } = await d.ssr('/src/v2/data/novie-things.ts');
+    const clock = fakeClock(), it = (text, done = false) => ({ text, done }), last = { added: [], removed: [], ticked: [], unticked: [] }, id = 'h_q7m2x9k4ta';
+    const v1 = makeSnap({ rev: 1, values: { items: [it('A'), it('B')] } });
+    const v2 = makeSnap({ rev: 2, by: 'him', back: true, values: { items: [it('A', true), it('B')] }, last: { ...last, ticked: ['A'] } });
+    const v3 = makeSnap({ rev: 3, by: 'her', back: true, values: { items: [it('A', true), it('B'), it('X')] }, last: { ...last, added: ['X'] } });
+    const seen = [v1, v2, v3], posts = []; let answer; const late = new Promise((r) => { answer = r; });
+    const store = new NovieThingsStore({ ...clock, debounceMs: 250, pollMs: 60_000, fetch: async (url, init) => {
+      if (init?.method !== 'POST') return jsonRes(seen.length > 1 ? seen.shift() : seen[0]);
+      const b = JSON.parse(init.body); posts.push(b);
+      if (posts.length === 1) { await late; return jsonRes(v2); }
+      return b.base === 3 ? jsonRes({ ...v3, rev: 4, by: 'him', values: b.set, last: { ...last, ticked: ['X'] } }) : jsonRes({ changed: true, ...v3 }, 409);
+    } });
+    store.openThing(id); await d.settle(20); store.toggle(id, 'items', 0); clock.fireDebounce(); await d.settle(20); assert.equal(posts.length, 1);
+    await store.fetchOne(id); await store.fetchOne(id); assert.equal(store.snapshot().items[id].rev, 3);
+    store.toggle(id, 'items', 2); clock.fireDebounce(); await d.settle(20); assert.equal(posts.length, 1, 'one after the other');
+    answer(); await d.settle(40);
+    assert.equal(store.snapshot().conflicts[id], undefined, 'nothing is called gone or refused'); assert.deepEqual(posts.map((b) => b.base), [1, 3]);
+    assert.deepEqual(store.valuesFor(id).items, [it('A', true), it('B'), it('X', true)]); store.dispose();
+  });
+});
+
 test('REVIEW-3 #1 (R2_PROBE1): changes built on different revs split at builtAtRev (never falsely mark Novie new item missing)', async () => {
   await withDom(server, { role: 'admin' }, async (d) => {
     const { NovieThingsStore } = await d.ssr('/src/v2/data/novie-things.ts');
