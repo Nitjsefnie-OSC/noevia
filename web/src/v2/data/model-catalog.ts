@@ -10,8 +10,25 @@ import type { Placement } from './model-fit';
 export const DOWNLOADS_CHANGED = 'noevia:downloads-changed';
 export const notifyDownloadsChanged = () => window.dispatchEvent(new Event(DOWNLOADS_CHANGED));
 
+/** PR #4925 three-verdict GPU fit from the server's real cards (`unknown` when server sent `null`). */
+export type SearchFitVerdict = 'beside' | 'instead' | 'does_not_fit' | 'unknown';
+/** `absent`: older server omitted the field. `invalid`: unknown value (show nothing). `known`: one of the four verdicts. */
+export type ParsedVerdict =
+  | { state: 'absent' }
+  | { state: 'invalid' }
+  | { state: 'known'; verdict: SearchFitVerdict };
+
+/** One option of a search result, with its server `fitVerdict` when present. */
+export interface HubOption {
+  path: string;
+  quant: string | null;
+  bytes: number;
+  fitVerdict: ParsedVerdict;
+}
+
 /** One repository the search found: its id, publisher, how often it was downloaded, the files of it already in the models folder, its smallest file's size,
- *  and whether its publisher is on the server's trusted list (null when the server did not say). Fit is NEVER taken from the search's fixed 6 GB budget. */
+ *  whether its publisher is on the server's trusted list (null when the server did not say), the server-marked suggested option (`best`, or null when the server
+ *  marked none), all search options, and the result-level `smallestFitVerdict`. Fit is NEVER taken from the search's fixed 6 GB `fits` boolean. */
 export interface HubResult {
   repo: string;
   owner: string;
@@ -19,6 +36,9 @@ export interface HubResult {
   have: string[];
   smallest: number | null;
   trusted: boolean | null;
+  suggested: HubOption | null;
+  options: HubOption[];
+  smallestFitVerdict: ParsedVerdict;
 }
 
 /** Search answer from GET /api/model-manager/search, keeping counts and trusted publishers so nothing is hidden without a word. */
@@ -37,6 +57,68 @@ const ownerOf = (repo: string, raw: unknown): string => {
   return slash > 0 ? repo.slice(0, slash) : '';
 };
 
+/** Parse PR #4925's `fitVerdict` / `smallestFitVerdict` field strictly: `beside` / `instead` / `does_not_fit` / `null` (not checked yet).
+ *  Omitted key -> `absent` (older server: show nothing). Any unrecognized value -> `invalid` (show nothing, never guess). */
+export function parseFitVerdict(obj: Record<string, unknown>, key: string): ParsedVerdict {
+  if (!Object.prototype.hasOwnProperty.call(obj, key)) return { state: 'absent' };
+  const raw = obj[key];
+  if (raw === null) return { state: 'known', verdict: 'unknown' };
+  if (raw === 'beside' || raw === 'instead' || raw === 'does_not_fit') return { state: 'known', verdict: raw };
+  return { state: 'invalid' };
+}
+
+function parseOption(raw: unknown): HubOption | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const o = raw as Record<string, unknown>;
+  const path = typeof o.path === 'string' ? o.path.trim() : '';
+  if (!path) return null;
+  return {
+    path,
+    quant: typeof o.quant === 'string' && o.quant.trim() ? o.quant.trim() : null,
+    bytes: num(o.bytes),
+    fitVerdict: parseFitVerdict(o, 'fitVerdict'),
+  };
+}
+
+/** Server's fit verdict for a search result row: `best.fitVerdict` when `best` exists, else `smallestFitVerdict`.
+ *  Null when the field is absent (older server) or carries an unknown value: never guesses and never uses `fits`. */
+export function resultFitVerdict(r: Pick<HubResult, 'suggested' | 'smallestFitVerdict'>): SearchFitVerdict | null {
+  if (r.suggested) {
+    if (r.suggested.fitVerdict.state === 'known') return r.suggested.fitVerdict.verdict;
+    if (r.suggested.fitVerdict.state === 'invalid') return null;
+  }
+  return r.smallestFitVerdict.state === 'known' ? r.smallestFitVerdict.verdict : null;
+}
+
+const stripShardSuffix = (p: string) => p.replace(/-\d{5}-of-\d{5}(?=\.gguf$)/i, '');
+const optionBase = (p: string) => (stripShardSuffix(p).split('/').pop() ?? p).toLowerCase();
+
+/** Match a `search/repo` file choice to a `search` option (exact normalized path or shardBase first, then basename). */
+export function findMatchingOption<T extends { path: string }>(choice: { path: string; shardBase?: string }, opts: readonly T[]): T | null {
+  const choiceNorm = stripShardSuffix(choice.path).toLowerCase();
+  const shardNorm = choice.shardBase ? `${choice.shardBase}.gguf`.toLowerCase() : '';
+  const exact = opts.find((o) => {
+    const on = stripShardSuffix(o.path).toLowerCase();
+    return on === choiceNorm || (!!shardNorm && on === shardNorm);
+  });
+  if (exact) return exact;
+  const cb = optionBase(choice.path);
+  return opts.find((o) => optionBase(o.path) === cb) ?? null;
+}
+
+/** Match a `search` option (`r.best`) to one of the repo's file choices (exact normalized path first, then basename). */
+export function findMatchingChoice<T extends { path: string; shardBase?: string }>(opt: { path: string }, choices: readonly T[]): T | null {
+  const optNorm = stripShardSuffix(opt.path).toLowerCase();
+  const exact = choices.find((c) => {
+    const cn = stripShardSuffix(c.path).toLowerCase();
+    const sn = c.shardBase ? `${c.shardBase}.gguf`.toLowerCase() : '';
+    return cn === optNorm || (!!sn && sn === optNorm);
+  });
+  if (exact) return exact;
+  const ob = optionBase(opt.path);
+  return choices.find((c) => optionBase(c.path) === ob) ?? null;
+}
+
 /** The hub's own search page for these words (GGUF repositories only): the way out when the person would rather look there and paste a link back. */
 export const hubSearchUrl = (q: string): string => {
   const words = q.trim();
@@ -48,7 +130,7 @@ export const hubSearchUrl = (q: string): string => {
 export async function searchHub(q: string, signal?: AbortSignal, options?: { trustedOnly?: boolean }): Promise<HubSearchResult> {
   const trustedOnly = options?.trustedOnly === true;
   let v: { results?: unknown; counts?: unknown; trusted?: unknown; error?: unknown };
-  // showUnsuitable + trustedOnly=false: every result comes back, fit is judged here from real hardware/plan (never search's 6 GB),
+  // showUnsuitable + trustedOnly=false: every result comes back, fit is never taken from search's 6 GB `fits` boolean,
   // and untrusted publishers are clearly marked with an extra confirmation before downloading.
   try {
     v = await mm(`search?q=${encodeURIComponent(q)}&limit=20&showUnsuitable=true&trustedOnly=${trustedOnly ? 'true' : 'false'}`, { signal });
@@ -68,9 +150,12 @@ export async function searchHub(q: string, signal?: AbortSignal, options?: { tru
     .map((r) => {
       const repo = r.id as string;
       const owner = ownerOf(repo, r.owner);
-      const optionsList = (Array.isArray(r.options) ? r.options : []) as { bytes?: unknown }[];
-      const sized = optionsList.filter((o) => num(o.bytes) > 0).sort((a, b) => num(a.bytes) - num(b.bytes));
+      const rawOptions = Array.isArray(r.options) ? r.options : [];
+      const parsedOptions = rawOptions.map(parseOption).filter((o): o is HubOption => o !== null);
+      const sized = parsedOptions.filter((o) => o.bytes > 0).sort((a, b) => a.bytes - b.bytes);
       const smallest = sized[0];
+      const suggested = parseOption(r.best);
+      const smallestFitVerdict = parseFitVerdict(r, 'smallestFitVerdict');
       const trusted: boolean | null = typeof r.trusted === 'boolean'
         ? r.trusted
         : trustedSet.size > 0 && owner
@@ -81,8 +166,11 @@ export async function searchHub(q: string, signal?: AbortSignal, options?: { tru
         owner,
         downloads: num(r.downloads),
         have: Array.isArray(r.downloaded) ? r.downloaded.filter((f): f is string => typeof f === 'string') : [],
-        smallest: smallest ? num(smallest.bytes) : null,
+        smallest: smallest ? smallest.bytes : null,
         trusted,
+        suggested,
+        options: parsedOptions,
+        smallestFitVerdict,
       };
     });
   const counts = (v.counts && typeof v.counts === 'object' ? v.counts : null) as Record<string, unknown> | null;

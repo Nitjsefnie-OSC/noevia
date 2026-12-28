@@ -57,4 +57,23 @@
   .mh-roles { padding-inline-start: calc(34px + var(--sp-4) + var(--sp-3)) }
   .mh-role { grid-template-columns: minmax(0, 1fr) minmax(0, 110px) } .mh-role > .mh-main { grid-column: 1; grid-row: 2; color: var(--text-muted); font-size: 13px } .mh-role > details { grid-column: 1 } .mh-role > :last-child { grid-column: 2; grid-row: 1 / 3 }
 }
+/* Narrow screens or 200% text: put the state under the name so long words (e.g. German "Bildschirm") never break mid-word. */
+@container (max-width: 21rem) {
+  .mh-row { grid-template-columns: 34px minmax(0, 1fr) 16px; row-gap: 2px }
+  .mh-row > .mh-ic { grid-row: 1 / 4; align-self: start; margin-top: 2px }
+  .mh-row > .mh-name { grid-column: 2; grid-row: 1; align-self: start }
+  .mh-row > .mh-main { grid-column: 2; grid-row: 2 }
+  .mh-row > .mh-main:empty { display: none }
+  .mh-row > .mh-state { grid-column: 2; grid-row: 3; max-width: none }
+  .mh-row > .mh-chev { grid-column: 3; grid-row: 1 / 4 }
+  .mh-roles { padding-inline: var(--sp-4) }
+  .mh-role { grid-template-columns: minmax(0, 1fr); row-gap: 2px }
+  .mh-role > details { grid-column: 1; grid-row: 1 }
+  .mh-role > .mh-main { grid-column: 1; grid-row: 2 }
+  .mh-role > .mh-main:empty { display: none }
+  .mh-role > :last-child { grid-column: 1; grid-row: 3; justify-self: start }
+}
+@container (max-width: 14rem) {
+  .mh-acts, .mh-acts:has(> :nth-child(4)) { grid-template-columns: minmax(0, 1fr) }
+}
 @media (pointer: coarse) { :is(.mh-role summary, .mh-role .mh-find, .mh-find) { min-height: var(--tap); align-content: center } .mh-role { align-items: center } .mh-role > :is(details[open], .mh-state) { align-self: center } }

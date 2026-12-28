@@ -17,8 +17,11 @@ export interface KindModel { name: string; full: string; state: RoleState }
 export interface KindRole { id: RoleId; models: KindModel[]; state: RoleState }
 export interface KindGroup { id: GroupId; roles: KindRole[]; main: string[]; state: RoleState }
 
+/** Known helper locations from PR #4926 (`processor`, `cards`, `AI chip`). Any other value is dropped so raw text is never shown. */
+export type HelperWhere = 'processor' | 'cards' | 'aiChip';
+
 /** A helper outside the model folder, as GET /api/models/helpers lists it (hearing, speaking, drawing …). */
-export interface Helper { name: string; roles: string[]; state: RoleState; where: string | null; sizeBytes: number | null; usedBy: string[] }
+export interface Helper { name: string; roles: string[]; state: RoleState; where: HelperWhere | null; sizeBytes: number | null; usedBy: string[] }
 
 const NOISE = /^(v\d+(\.\d+)*[a-z]*|unbound|uncensored|abliterated|preview|instruct|chat|it|gguf|gsq|rco|ud|base|hf|i?q\d.*|bf16|f16|fp16|int\d+|mxfp.*|a\d+(\.\d+)?b)$/i;
 const SIZE = /^e?\d+(\.\d+)?b$/i;
@@ -105,14 +108,22 @@ export function modelKinds(installed: readonly InstalledModel[], services: reado
 }
 
 const STATES: readonly RoleState[] = ['ready', 'waiting', 'idle', 'switching', 'loading', 'missing', 'failed', 'off'];
+const WHERE_MAP: Record<string, HelperWhere> = { processor: 'processor', cards: 'cards', 'ai chip': 'aiChip' };
 const str = (v: unknown): string => (typeof v === 'string' ? v : '');
 const words = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
+
+/** Only the three known locations from GET /api/models/helpers; any unknown value returns null so nothing is shown. */
+export function parseHelperWhere(raw: unknown): HelperWhere | null {
+  if (typeof raw !== 'string') return null;
+  return WHERE_MAP[raw.trim().toLowerCase()] ?? null;
+}
+
 /** The server's list of helpers; anything that isn't one is null, so that nothing is taken for "there is none". */
 export function parseHelpers(raw: unknown): Helper[] | null {
   const rows = (raw as { helpers?: unknown } | null)?.helpers;
   if (!Array.isArray(rows)) return null;
   return rows.filter((r): r is Record<string, unknown> => !!r && typeof r === 'object' && !!str((r as { name?: unknown }).name)).map((r) => ({
-    name: str(r.name), roles: words(r.roles), state: STATES.includes(r.state as RoleState) ? r.state as RoleState : 'unknown', where: str(r.where) || null,
+    name: str(r.name), roles: words(r.roles), state: STATES.includes(r.state as RoleState) ? r.state as RoleState : 'unknown', where: parseHelperWhere(r.where),
     sizeBytes: typeof r.sizeBytes === 'number' && r.sizeBytes > 0 ? r.sizeBytes : null, usedBy: words(r.usedBy),
   }));
 }
