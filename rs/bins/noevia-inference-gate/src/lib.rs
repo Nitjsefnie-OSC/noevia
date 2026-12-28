@@ -1391,6 +1391,27 @@ impl Gate {
         self.lock().sched.knows(model)
     }
 
+    /// [`Self::known`] for a request that waits at most `limit`; `None` when the listing takes longer
+    /// (sbstndalton/noevia#4510). The read goes on without the request, so the next one has its answer.
+    pub(crate) async fn known_within(
+        self: &Arc<Self>,
+        model: &str,
+        limit: Duration,
+    ) -> Option<bool> {
+        if self.lock().sched.knows(model) {
+            return Some(true);
+        }
+        let (gate, name) = (Arc::clone(self), model.to_owned());
+        let mut read = Box::pin(async move { gate.known(&name).await });
+        match tokio::time::timeout(limit, &mut read).await {
+            Ok(known) => Some(known),
+            Err(_) => {
+                tokio::spawn(read);
+                None
+            }
+        }
+    }
+
     /// Reads the listing again when it does not list `name`, or when none was read yet.
     pub(crate) async fn read_listing_for(self: &Arc<Self>, name: &str) {
         if self.lock().sched.listing_ticket() == 0 {
@@ -2311,12 +2332,16 @@ pub(crate) async fn admit_request(
     following: Option<bool>,
     turn: Option<&live::Turn>,
 ) -> Result<Option<InflightGuard>, Refusal> {
-    if following.is_none() && !gate.known(model).await {
-        return Err(Refusal::ModelNotFound);
-    }
-    let queued_cap = gate.buffer_permits / 2;
     let wait = Duration::from_millis(max_wait_ms.min(gate.cfg.admission.max_wait_ms));
     let started = tokio::time::Instant::now();
+    if following.is_none() {
+        match gate.known_within(model, wait).await {
+            Some(true) => {}
+            Some(false) => return Err(Refusal::ModelNotFound),
+            None => return Err(Refusal::EngineUnavailable),
+        }
+    }
+    let queued_cap = gate.buffer_permits / 2;
     let (arrival, rx, queued_bytes, claimed_ticket) = loop {
         if gate.cfg.policy.reserve_user_slot || gate.cfg.lane_slot_affinity {
             let runs_on = match following {
@@ -2327,9 +2352,9 @@ pub(crate) async fn admit_request(
                 let _ = gate.ensure_runtime_props(&runs_on).await;
             }
         }
-        // Time spent waiting out a maintenance hold counts against the request's wait limit.
-        let waited = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-        let left = max_wait_ms.saturating_sub(waited).max(1);
+        // Time spent reading the listing or waiting out a maintenance hold counts against the
+        // request's wait limit.
+        let left = wait_left(max_wait_ms, started);
         let attempt = gate.with(|inner, now| {
             let claimed_ticket = meta
                 .ticket
@@ -2599,6 +2624,12 @@ pub(crate) fn valid_token(token: &str) -> bool {
         && token
             .bytes()
             .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// What is left of a wait limit that began at `since`, at least 1 ms.
+pub(crate) fn wait_left(max_wait_ms: u64, since: tokio::time::Instant) -> u64 {
+    let waited = u64::try_from(since.elapsed().as_millis()).unwrap_or(u64::MAX);
+    max_wait_ms.saturating_sub(waited).max(1)
 }
 
 /// `X-Noevia-Max-Wait-Ms`: absent (the configured maximum) or 1 to 86 400 000.

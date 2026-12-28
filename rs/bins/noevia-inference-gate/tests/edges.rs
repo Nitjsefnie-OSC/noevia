@@ -545,6 +545,119 @@ async fn a_client_that_leaves_during_its_listing_read_leaves_the_next_request_it
     assert_eq!(unknown.await.unwrap().0, 404);
 }
 
+/// sbstndalton/noevia#4510: the time the gate reads the listing for a model it does not know counts
+/// toward the wait limit, for a request and for a lease, also where a check before admission reads
+/// it. The read goes on without the caller, so the next request has its answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 6)]
+async fn a_slow_listing_read_ends_with_the_wait_limit_of_its_request() {
+    type Tweak = fn(&mut noevia_inference_gate::GateConfig);
+    let cases: [(&str, &str, Tweak); 4] = [
+        ("request", "/v1/chat/completions", |_| {}),
+        ("lease", "/gate/v1/leases", |_| {}),
+        ("pinned", "/v1/chat/completions", |cfg| {
+            cfg.admission.pinned_model = Some(CODE.into());
+        }),
+        ("automated", "/v1/chat/completions", |cfg| {
+            cfg.automated_no_load = true;
+        }),
+    ];
+    for (case, path, tweak) in cases {
+        let (router, gate) = setup(&[(CODE, St::Loaded, false)], FakeConfig::default(), |cfg| {
+            // No background listing reads during the test.
+            cfg.listing_idle_interval = Duration::from_secs(60);
+            cfg.listing_busy_interval = Duration::from_secs(60);
+            tweak(cfg);
+        })
+        .await;
+        router.configure(|c| c.listing_ms = 1_500);
+        let before = router.listings();
+        let started = std::time::Instant::now();
+        let mut body: serde_json::Value = serde_json::from_str(&chat_body(SMART, 1, 1)).unwrap();
+        body["max_wait_ms"] = 200.into();
+        let r = client()
+            .post(gate.url(path))
+            .header("x-noevia-max-wait-ms", "200")
+            .body(body.to_string())
+            .send()
+            .await
+            .unwrap();
+        let s = r.status().as_u16();
+        let answer = json_of(r).await;
+        assert!(
+            started.elapsed() < Duration::from_millis(1_200),
+            "{case}: waited for the whole read: {:?}",
+            started.elapsed()
+        );
+        assert_eq!(s, 502, "{case}: {answer}");
+        assert_eq!(answer["error"]["code"], "engine_unavailable", "{case}");
+        // The listing that is being read has the model, loaded in place of the other one.
+        {
+            let mut state = router.state.lock().unwrap();
+            let added = state.models[CODE].clone();
+            state.models.insert(SMART.to_owned(), added);
+        }
+        router.set_status(CODE, St::Unloaded);
+        tokio::time::sleep(Duration::from_millis(1_700)).await;
+        assert_eq!(router.listings(), before + 1, "{case}");
+        if case == "request" {
+            let r = client()
+                .post(gate.url(path))
+                .header("x-noevia-max-wait-ms", "200")
+                .body(chat_body(SMART, 1, 1))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(r.status().as_u16(), 200, "the read that went on listed it");
+            assert_eq!(
+                router.listings(),
+                before + 1,
+                "and no other read was needed"
+            );
+        }
+    }
+}
+
+/// sbstndalton/noevia#4510: what the listing read took is gone from the time in the queue.
+#[tokio::test(flavor = "multi_thread", worker_threads = 6)]
+async fn a_request_queues_only_for_what_its_listing_read_left() {
+    let (router, gate) = setup(
+        &[(CODE, St::Loaded, false), (SMART, St::Unloaded, false)],
+        FakeConfig::default(),
+        |cfg| {
+            cfg.listing_idle_interval = Duration::from_secs(60);
+            cfg.listing_busy_interval = Duration::from_secs(60);
+        },
+    )
+    .await;
+    // Holds the slot past the limit.
+    let busy = {
+        let gate = Arc::clone(&gate);
+        tokio::spawn(async move { chat(&gate, CODE, 80, 50, None).await })
+    };
+    assert!(eventually(2_000, || router.peak_chat_running() == 1).await);
+    {
+        let mut state = router.state.lock().unwrap();
+        let added = state.models[SMART].clone();
+        state.models.insert("route-new".to_owned(), added);
+    }
+    router.configure(|c| c.listing_ms = 1_200);
+    let started = std::time::Instant::now();
+    let r = client()
+        .post(gate.url("/v1/chat/completions"))
+        .header("x-noevia-max-wait-ms", "1500")
+        .body(chat_body("route-new", 1, 1))
+        .send()
+        .await
+        .unwrap();
+    let s = r.status().as_u16();
+    let answer = json_of(r).await;
+    let took = started.elapsed();
+    assert_eq!(s, 503, "{answer}");
+    assert_eq!(answer["error"]["code"], "inference_queue_timeout");
+    assert!(took < Duration::from_millis(2_300), "waited {took:?}");
+    assert_eq!(busy.await.unwrap().0, 200);
+}
+
 /// sbstndalton/noevia#2133 item 4: an admin force unload (the memory watchdog's last resort)
 /// passes during a preset reload, and the reload still holds new admissions until it answers.
 #[tokio::test(flavor = "multi_thread", worker_threads = 6)]

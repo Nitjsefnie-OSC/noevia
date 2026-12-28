@@ -2,8 +2,8 @@
 
 use crate::respond;
 use crate::{
-    forget_lease, hold_from_headers, log, token_hash, valid_token, wait_for_hold_end, Gate,
-    HoldWaiter, Outcome, WaitGuard,
+    forget_lease, hold_from_headers, log, token_hash, valid_token, wait_for_hold_end, wait_left,
+    Gate, HoldWaiter, Outcome, WaitGuard,
 };
 use axum::body::Body;
 use axum::extract::Request;
@@ -177,9 +177,6 @@ async fn acquire(gate: Arc<Gate>, request: Request) -> Response {
     else {
         return respond::refusal(Refusal::InvalidModel);
     };
-    if !gate.known(&model).await {
-        return respond::refusal(Refusal::ModelNotFound);
-    }
     let holder = value
         .get("holder")
         .and_then(|h| h.as_str())
@@ -198,6 +195,17 @@ async fn acquire(gate: Arc<Gate>, request: Request) -> Response {
             None => return respond::refusal(Refusal::InvalidWait),
         },
     };
+    // The time the listing takes counts toward the wait limit.
+    let asked = tokio::time::Instant::now();
+    match gate
+        .known_within(&model, Duration::from_millis(max_wait))
+        .await
+    {
+        Some(true) => {}
+        Some(false) => return respond::refusal(Refusal::ModelNotFound),
+        None => return respond::refusal(Refusal::EngineUnavailable),
+    }
+    let max_wait = wait_left(max_wait, asked);
     let by_hold = match hold_from_headers(&gate, &headers) {
         Ok(by_hold) => by_hold,
         Err(refusal) => return respond::refusal(refusal),
