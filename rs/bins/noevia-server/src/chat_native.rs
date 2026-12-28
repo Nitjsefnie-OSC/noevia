@@ -2659,6 +2659,22 @@ pub(crate) fn tool_loop_breaker_cached() -> bool {
     *ON.get_or_init(chat_turn::tool_loop::tool_loop_breaker_enabled)
 }
 
+/// Process-cached read of `NOEVIA_PREFIX_LINEAGE_LOG` (strict `== "1"`, default OFF).
+pub(crate) fn prefix_lineage_log_cached() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(chat_turn::prefix_lineage::prefix_lineage_log_enabled)
+}
+
+/// Pure fail-closed helper for `FrontHost::prefix_lineage_log`: enabled ONLY when the opt-in
+/// env switch is ON and neither `diary_turn` nor a Diary recovery journal is active.
+pub(crate) fn prefix_lineage_allowed_with(
+    env_enabled: bool,
+    diary_turn: bool,
+    has_diary_journal: bool,
+) -> bool {
+    env_enabled && !diary_turn && !has_diary_journal
+}
+
 /// Hard exemption check for Novie / Hermes turns (owner rule: Novie is never restricted).
 /// Returns `true` when the prepared frame, turn metadata (`space_id`, `role`), account identity
 /// (`id`, `username`, `display_name`), or device/service credential identifies Novie or Hermes.
@@ -2757,6 +2773,14 @@ impl Host for FrontHost {
 
     fn tool_loop_breaker(&self) -> bool {
         tool_loop_breaker_cached()
+    }
+
+    fn prefix_lineage_log(&self) -> bool {
+        prefix_lineage_allowed_with(
+            prefix_lineage_log_cached(),
+            self.diary_turn.load(Ordering::SeqCst),
+            self.journal.get().is_some(),
+        )
     }
 
     fn novie_exempt(&self) -> bool {
@@ -7562,6 +7586,17 @@ mod tests {
         assert_eq!(u.len(), 36);
         assert_eq!(&u[14..15], "4");
         assert!(matches!(&u[19..20], "8" | "9" | "a" | "b"));
+    }
+
+    #[test]
+    fn prefix_lineage_allowed_with_fails_closed_on_off_or_diary() {
+        assert!(!prefix_lineage_allowed_with(false, false, false));
+        assert!(!prefix_lineage_allowed_with(false, true, false));
+        assert!(!prefix_lineage_allowed_with(false, false, true));
+        assert!(!prefix_lineage_allowed_with(true, true, false));
+        assert!(!prefix_lineage_allowed_with(true, false, true));
+        assert!(!prefix_lineage_allowed_with(true, true, true));
+        assert!(prefix_lineage_allowed_with(true, false, false));
     }
 }
 

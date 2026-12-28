@@ -376,6 +376,8 @@ struct Rounds {
     tool_loop_breaker: Option<crate::tool_loop::ToolLoopBreaker>,
     /// Set once the tool-call loop breaker triggers in this turn.
     loop_broken: Option<crate::tool_loop::LoopBreak>,
+    /// Opt-in `NOEVIA_PREFIX_LINEAGE_LOG=1` observational tracker (`None` when OFF or on any Diary turn).
+    prefix_lineage: Option<crate::prefix_lineage::PrefixLineageTracker>,
     /// Search/extract tool names kept in the prompt prefix after prefetch when `stable_tool_schema` is ON.
     suppressed_search_tools: HashSet<String>,
     /// #740 chat.cjs `reasonerTrace`: the trace of a packet the reasoner handed on, and when (`handedAt`).
@@ -833,6 +835,41 @@ impl<H: Host> Turn<'_, H> {
             || crate::tool_loop::is_novie_turn_metadata(p.space_id.as_deref(), p.role.as_deref());
         let tool_loop_breaker = (host.tool_loop_breaker() && !novie_exempt)
             .then(crate::tool_loop::ToolLoopBreaker::new);
+        let prefix_lineage = if host.prefix_lineage_log()
+            && !crate::prefix_lineage::is_diary_prepared(p)
+            && !crate::prefix_lineage::messages_contain_diary_tool(&fit.messages)
+        {
+            let mut used_diary = false;
+            let mut checked: [&str; 3] = ["", "", ""];
+            let mut n_checked = 0usize;
+            for candidate in [
+                p.chat_id.as_deref(),
+                p.chat_key.as_deref(),
+                (!p.title.chat_id.is_empty()).then_some(p.title.chat_id.as_str()),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                if candidate.is_empty()
+                    || checked
+                        .get(..n_checked)
+                        .is_some_and(|seen| seen.contains(&candidate))
+                {
+                    continue;
+                }
+                if let Some(slot) = checked.get_mut(n_checked) {
+                    *slot = candidate;
+                    n_checked += 1;
+                }
+                if host.chat_used_diary(candidate).await {
+                    used_diary = true;
+                    break;
+                }
+            }
+            (!used_diary).then(crate::prefix_lineage::PrefixLineageTracker::new)
+        } else {
+            None
+        };
         let initial_tools = if stable_tool_schema {
             crate::prompt_prefix::stabilize_tools(&p.tools)
         } else {
@@ -857,6 +894,7 @@ impl<H: Host> Turn<'_, H> {
             stable_tool_schema,
             tool_loop_breaker,
             loop_broken: None,
+            prefix_lineage,
             suppressed_search_tools: HashSet::new(),
             reasoner_trace: None,
             next_routes: None,
@@ -1064,6 +1102,7 @@ impl<H: Host> Turn<'_, H> {
                     append_time_note(&mut body, &note);
                 }
             }
+            self.observe_prefix_lineage(&mut s, &body);
             // #3570: this round's share of the reply's thinking budget.
             let cap = remaining_cap(reply_cap, s.spent_chars);
             // chat.cjs takes the round's start before its request (the prefill sample's clock).
@@ -1115,6 +1154,7 @@ impl<H: Host> Turn<'_, H> {
                 s.messages = with_system_note(&stripped_route, TOOLS_OFF_MODEL_NOTE);
                 s.changed = true;
                 body = self.body(&s, &fit);
+                self.observe_prefix_lineage(&mut s, &body);
                 answer = match self
                     .request(&body, &p.effort, cap, true, None, self.first_byte_ms())
                     .await
@@ -1159,6 +1199,7 @@ impl<H: Host> Turn<'_, H> {
                     js::remove(&mut legacy_body, "tools");
                     js::remove(&mut legacy_body, "tool_choice");
                     crate::identity::sync_capability_in_body(&mut legacy_body);
+                    self.observe_prefix_lineage(&mut s, &legacy_body);
                     let retry = match self
                         .request(
                             &legacy_body,
@@ -1992,6 +2033,36 @@ impl<H: Host> Turn<'_, H> {
         ]));
     }
 
+    /// Observe an outgoing round request for opt-in prefix-stability telemetry (`NOEVIA_PREFIX_LINEAGE_LOG=1`).
+    /// Purely observational and fail-closed on Diary turns: if the host disables telemetry mid-turn
+    /// (e.g. `FrontHost::diary_turn` flipped on a Diary tool) or any Diary tool appears in `messages`,
+    /// the tracker is permanently disarmed for the rest of the turn and emits nothing.
+    fn observe_prefix_lineage(&self, s: &mut Rounds, body: &JValue) {
+        if s.prefix_lineage.is_none() {
+            return;
+        }
+        if !self.host.prefix_lineage_log() {
+            s.prefix_lineage = None;
+            return;
+        }
+        let messages = match body.get("messages") {
+            JValue::Arr(msgs) => msgs.as_slice(),
+            _ => &[],
+        };
+        if crate::prefix_lineage::messages_contain_diary_tool(messages) {
+            s.prefix_lineage = None;
+            return;
+        }
+        let tools = match body.get("tools") {
+            JValue::Arr(tools) => tools.as_slice(),
+            _ => &[],
+        };
+        if let Some(tracker) = s.prefix_lineage.as_mut() {
+            let report = tracker.observe_request(messages, tools);
+            self.host.stage_log(&report.format_log_line());
+        }
+    }
+
     /// Record one completed tool call in the per-turn loop breaker (when active and not already broken).
     fn observe_tool_loop(
         &self,
@@ -2251,6 +2322,9 @@ impl<H: Host> Turn<'_, H> {
                 s.gathered.push(link);
             }
         }
+        if s.prefix_lineage.is_some() && crate::prefix_lineage::is_diary_tool_name(call_name) {
+            s.prefix_lineage = None;
+        }
         if s.tool_loop_breaker.is_some()
             && !self.skills.is_revoked()
             && gate.declined.is_empty()
@@ -2420,6 +2494,9 @@ impl<H: Host> Turn<'_, H> {
             ("tool_call_id", call.id),
             ("content", js::s(handed)),
         ]));
+        if s.prefix_lineage.is_some() && crate::prefix_lineage::is_diary_tool_name(&call.name) {
+            s.prefix_lineage = None;
+        }
         if s.tool_loop_breaker.is_some() {
             let outcome_kind = crate::tool_loop::classify_outcome(&result, false);
             let mutating =
