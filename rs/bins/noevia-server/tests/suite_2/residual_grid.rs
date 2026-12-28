@@ -645,6 +645,8 @@ fn expected_ids(policy: &Value) -> (BTreeSet<String>, usize) {
                     | "/api/models/autotune/queue/{id}/start"
                     | "/api/models/autotune/restore"
                     | "/api/models/autotune/snapshots"
+                    // Rust-only: tests/suite_support_0/model_helpers.rs covers auth, manifest, SSRF, and probes.
+                    | "/api/models/helpers"
             )
     }) {
         routes += 1;

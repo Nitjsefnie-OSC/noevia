@@ -1725,6 +1725,7 @@ mod tests {
                 (crate::model_routes::CAPABILITIES, &["GET"][..]),
                 (crate::model_maint::DELETE, &["POST"][..]),
                 (crate::model_downloads_read::PATH, &["GET"][..]),
+                (crate::model_helpers_routes::PATH, &["GET"][..]),
                 (crate::model_sizing::ESTIMATE, &["GET"][..]),
                 (crate::model_maint::EVIDENCE, &["GET"][..]),
                 (crate::model_maint::EVIDENCE_IMPORT, &["POST"][..]),
