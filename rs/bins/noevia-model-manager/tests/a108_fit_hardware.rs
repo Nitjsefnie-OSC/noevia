@@ -84,10 +84,10 @@ fn hardware_and_three_verdict_fit_with_live_xe_snapshot() {
     // Full card budget above floor: 2 * (16304 - 1536) = 29536 MiB (~28.84 GiB)
     assert!((fb.instead_gb - 29536.0 / 1024.0).abs() < 1e-6);
 
-    assert_eq!(fb.verdict(0.45), "beside");
-    assert_eq!(fb.verdict(4.5), "instead");
-    assert_eq!(fb.verdict(28.0), "instead");
-    assert_eq!(fb.verdict(35.0), "does_not_fit");
+    assert_eq!(fb.verdict(0.45), Some("beside"));
+    assert_eq!(fb.verdict(4.5), Some("instead"));
+    assert_eq!(fb.verdict(28.0), Some("instead"));
+    assert_eq!(fb.verdict(35.0), Some("does_not_fit"));
     assert_eq!(fb.smallest_verdict([18.0, 0.45, 40.0]), Some("beside"));
     assert_eq!(fb.smallest_verdict([18.0, 8.0, 40.0]), Some("instead"));
     assert_eq!(fb.smallest_verdict([40.0, 70.0]), Some("does_not_fit"));
@@ -126,9 +126,12 @@ fn hardware_and_fit_stay_honest_when_live_vram_is_missing_or_stale() {
     assert!(fb.free_vram_gb.is_none());
     // Still knows real 2x16 GiB cards (~29.0 GiB instead_gb), never falls back to 6 GB!
     assert!((fb.instead_gb - 29.0).abs() < 0.05);
-    assert_eq!(fb.verdict(0.45), "instead");
-    assert_eq!(fb.verdict(28.0), "instead");
-    assert_eq!(fb.verdict(35.0), "does_not_fit");
+    // Used VRAM is unknown: never claim "instead" for anything <= instead_gb; only "does_not_fit" is certain.
+    assert_eq!(fb.verdict(0.45), None);
+    assert_eq!(fb.verdict(28.0), None);
+    assert_eq!(fb.verdict(35.0), Some("does_not_fit"));
+    assert_eq!(fb.smallest_verdict([0.64, 40.0]), None);
+    assert_eq!(fb.smallest_verdict([40.0, 70.0]), Some("does_not_fit"));
 }
 
 #[test]
@@ -145,8 +148,8 @@ fn modular_single_96gb_card_budget() {
     let fb = machine.search_fit_budgets().unwrap();
     assert!((fb.total_vram_gb - 96.0).abs() < 1e-6);
     assert!((fb.instead_gb - 94.5).abs() < 1e-6);
-    assert_eq!(fb.verdict(70.0), "instead");
-    assert_eq!(fb.verdict(100.0), "does_not_fit");
+    assert_eq!(fb.verdict(70.0), None);
+    assert_eq!(fb.verdict(100.0), Some("does_not_fit"));
 }
 
 #[test]
@@ -177,6 +180,6 @@ fn tiny_card_never_inflates_budget_and_bar2_overflow_live_card_fails_closed() {
     let fb = machine.search_fit_budgets().unwrap();
     // 512 MiB - 128 MiB floor = 384 MiB = 0.375 GiB (never inflated to 1.0 GiB!).
     assert!((fb.instead_gb - 0.375).abs() < 1e-6);
-    assert_eq!(fb.verdict(0.9), "does_not_fit");
-    assert_eq!(fb.verdict(0.3), "instead");
+    assert_eq!(fb.verdict(0.9), Some("does_not_fit"));
+    assert_eq!(fb.verdict(0.3), None);
 }
