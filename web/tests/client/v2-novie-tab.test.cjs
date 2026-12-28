@@ -3518,21 +3518,21 @@ test('files: limits, HEIC conversion/failure, retry, drop, reload persistence, a
     await tick();
     assert.equal(tab.snapshot().files.length, 2);
     assert.ok(tab.snapshot().files[1].id);
-    assert.equal(keptFiles('u1', Date.now()).length, 2);
+    assert.equal(keptFiles('u1', 't1', Date.now()).length, 2);
 
     // Another account wipes kept files; same account keeps them across reload.
     claimNovieHints('u1');
-    assert.equal(keptFiles('u1', Date.now()).length, 2);
+    assert.equal(keptFiles('u1', 't1', Date.now()).length, 2);
     tab.files.remove(tab.snapshot().files[1].key);
     await tick();
     assert.deepEqual(ff.calls.dropped, ['f_3']);
-    assert.equal(keptFiles('u1', Date.now()).length, 1);
+    assert.equal(keptFiles('u1', 't1', Date.now()).length, 1);
 
     // Send with no words (picture only).
     const sending = tab.send();
     await tick();
     assert.deepEqual(sent(m), [{ message_id: 'id-1', text: '', files: ['f_1'] }]);
-    assert.equal(keptFiles('u1', Date.now()).length, 0);
+    assert.equal(keptFiles('u1', 't1', Date.now()).length, 0);
     m.say({ event: 'accepted', run: 'r_1' }, { event: 'reply', run: 'r_1', result: 'completed', text: 'Got it.', cut: false, pictures: 0, shown: [] }, { event: 'end' });
     m.cut();
     await sending;
@@ -3555,7 +3555,140 @@ test('files: limits, HEIC conversion/failure, retry, drop, reload persistence, a
     t2.close();
     tab.close();
     claimNovieHints('someone-else');
-    assert.equal(keptFiles('u1', Date.now()).length, 0);
+    assert.equal(keptFiles('u1', 't1', Date.now()).length, 0);
+  });
+});
+
+test('files: two tabs keep separate file lists; closing or sending in one never drops or sends the other’s files', async () => {
+  await withTabs(async ({ d, open, at }) => {
+    const { keptFiles, clearNovieHints } = await d.ssr('/src/shared/novie-hints.ts');
+    clearNovieHints();
+    const makeFiles = () => {
+      let n = 0;
+      return fakeFiles({ upload: async () => `f_${++n}` });
+    };
+    const fa = makeFiles(), fb = makeFiles();
+    const a = await at('t1');
+    // Re-open with per-tab file deps.
+    a.tab.close();
+    const NovieTab = await load(d);
+    const ma = madeUp(true), mb = madeUp(true), mc = madeUp(true);
+    ma.deps.tab = () => 't1'; ma.deps.files = fa.deps;
+    mb.deps.tab = () => 't2'; mb.deps.files = fb.deps;
+    mc.deps.tab = () => 't3'; mc.deps.files = makeFiles().deps;
+    for (const mm of [ma, mb, mc]) {
+      const prev = mm.deps.fetch;
+      mm.deps.fetch = async (url, init) => (url.endsWith('/status')
+        ? new Response(JSON.stringify({ unlocked: true, until: soon(), novie: 'awake', wakes: null, runs: [], approval: null, files: true }), { status: 200 })
+        : prev(url, init));
+    }
+    const tabA = new NovieTab('u1', ma.deps); await tabA.open();
+    tabA.files.add([new File(['secret'], 'secret.pdf', { type: 'application/pdf' })]);
+    await tick();
+    assert.deepEqual(tabA.snapshot().files.map((f) => f.id), ['f_1']);
+
+    // Tab B opens while Tab A is open: must NOT see, steal, drop, or send Tab A's file.
+    const tabB = new NovieTab('u1', mb.deps); await tabB.open(); await tick();
+    assert.deepEqual(tabB.snapshot().files, [], 'Tab B must not steal Tab A’s uploaded file');
+    tabB.files.add([new File(['other'], 'other.pdf', { type: 'application/pdf' })]);
+    await tick();
+    assert.deepEqual(tabB.snapshot().files.map((f) => f.name), ['other.pdf']);
+    tabB.files.remove(tabB.snapshot().files[0].key);
+    await tick();
+    assert.deepEqual(fb.calls.dropped, ['f_1'], 'Tab B only drops its own file');
+    assert.deepEqual(tabA.snapshot().files.map((f) => f.id), ['f_1'], 'Tab A keeps its file ready');
+    tabB.type('Hello from B');
+    const sendingB = tabB.send(); await tick();
+    assert.deepEqual(sent(mb), [{ message_id: 'id-1', text: 'Hello from B' }], 'Tab B sends no file from Tab A');
+    mb.say({ event: 'accepted', run: 'r_1' }, { event: 'reply', run: 'r_1', result: 'completed', text: 'Hi.', cut: false, pictures: 0, shown: [] }, { event: 'end' });
+    mb.cut();
+    await sendingB;
+
+    // Tab A reloads with the same tab name: restores its own file.
+    const tabA2 = new NovieTab('u1', ma.deps); await tabA2.open();
+    assert.deepEqual(tabA2.snapshot().files.map((f) => f.id), ['f_1'], 'Tab A keeps its file across reload');
+    assert.equal(keptFiles('u1', 't1', Date.now()).length, 1);
+    assert.equal(keptFiles('u1', 't2', Date.now()).length, 0);
+
+    // Tab A closes (lock released); a new Tab C picks up Tab A’s left file.
+    open.delete('t1');
+    const tabC = new NovieTab('u1', mc.deps); await tabC.open(); await tick(10);
+    assert.deepEqual(tabC.snapshot().files.map((f) => f.id), ['f_1'], 'closed tab leaves its file to the next empty tab');
+    assert.equal(keptFiles('u1', 't1', Date.now()).length, 0);
+    assert.equal(keptFiles('u1', 't3', Date.now()).length, 1);
+
+    // Without Web Locks, a second tab never steals another tab’s files.
+    const savedLocks = globalThis.navigator.locks;
+    delete globalThis.navigator.locks;
+    try {
+      const md = madeUp(true); md.deps.tab = () => 't4'; md.deps.files = makeFiles().deps;
+      const tabD = new NovieTab('u1', md.deps); await tabD.open(); await tick(10);
+      assert.deepEqual(tabD.snapshot().files, [], 'without Web Locks, never steal another tab’s files');
+      assert.equal(keptFiles('u1', 't3', Date.now()).length, 1);
+      tabD.close();
+    } finally {
+      Object.defineProperty(globalThis.navigator, 'locks', { configurable: true, value: savedLocks });
+    }
+
+    tabC.close(); tabA2.close(); tabB.close();
+  });
+});
+
+test('files: filenames are cleaned and shortened (including HEIC -> .jpg)', async () => {
+  await withDom(server, {}, async (d) => {
+    const { clearNovieHints } = await d.ssr('/src/shared/novie-hints.ts');
+    clearNovieHints();
+    const sentNames = [];
+    const ff = fakeFiles({
+      toJpeg: async () => new Blob(['jpeg'], { type: 'image/jpeg' }),
+      upload: async (_blob, said) => {
+        const params = new URLSearchParams(said);
+        sentNames.push(params.get('name'));
+        return `f_${sentNames.length}`;
+      },
+    });
+    const m = madeUp();
+    m.deps.files = ff.deps;
+    const prevFetch = m.deps.fetch;
+    m.deps.fetch = async (url, init) => (url.endsWith('/status')
+      ? new Response(JSON.stringify({ unlocked: true, until: soon(), novie: 'awake', wakes: null, runs: [], approval: null, files: true }), { status: 200 })
+      : prevFetch(url, init));
+    const NovieTab = await load(d);
+    const tab = new NovieTab('u1', m.deps); await tab.open();
+
+    // 252-char extensionless HEIC becomes <= 255 chars ending in .jpg.
+    const longHeic = new File(['heic'], 'a'.repeat(252), { type: 'image/heic' });
+    // Hostile path separators, .., bidi override, invisible char, line separator.
+    const hostile = new File(['x'], '../../dir\\sub/re..port\u{202e}\u{200b}\u{2028}.pdf', { type: 'application/pdf' });
+    // 300-char .pdf preserves extension within 255 chars.
+    const longPdf = new File(['x'], `${'b'.repeat(300)}.pdf`, { type: 'application/pdf' });
+    tab.files.add([longHeic, hostile, longPdf]);
+    await tick();
+
+    assert.equal(sentNames.length, 3);
+    assert.ok(Array.from(sentNames[0]).length <= 255 && sentNames[0].endsWith('.jpg'), `heic name len=${Array.from(sentNames[0]).length} name=${sentNames[0]}`);
+    assert.equal(sentNames[1], 're.port.pdf');
+    assert.ok(!/[\\/]|\.\.|[\u{202e}\u{200b}\u{2028}]/u.test(sentNames[1]));
+    assert.ok(Array.from(sentNames[2]).length <= 255 && sentNames[2].endsWith('.pdf'), `pdf name len=${Array.from(sentNames[2]).length}`);
+    tab.close();
+  });
+});
+
+test('files: bad_request is wrong, not too_old', async () => {
+  await withDom(server, {}, async (d) => {
+    const { clearNovieHints } = await d.ssr('/src/shared/novie-hints.ts');
+    clearNovieHints();
+    const bad = fakeFiles({
+      upload: async () => { throw Object.assign(new Error('bad'), { code: 'bad_request' }); },
+    });
+    const m2 = madeUp();
+    m2.deps.files = bad.deps;
+    const NovieTab = await load(d);
+    const t2 = new NovieTab('u1', m2.deps);
+    t2.files.add([new File(['x'], 'note.txt', { type: 'text/plain' })]);
+    await tick();
+    assert.equal(t2.snapshot().files[0].why, 'wrong');
+    t2.close();
   });
 });
 

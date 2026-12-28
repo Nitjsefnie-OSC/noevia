@@ -47,27 +47,61 @@ export function claimNovieHints(user: string): void {
   const kept = safeLocal.get(KEY);
   if (kept !== null && read()?.user !== user) safeLocal.remove(KEY);
   for (const key of drafts()) if (readDraft(key)?.user !== user) safeLocal.remove(key);
-  if (safeLocal.get(FILES) !== null && readFiles()?.user !== user) safeLocal.remove(FILES);
+  for (const key of fileKeys()) if (readFiles(key)?.user !== user) safeLocal.remove(key);
+  if (safeLocal.get(LEGACY_FILES) !== null) safeLocal.remove(LEGACY_FILES);
 }
-export function clearNovieHints(): void { safeLocal.remove(KEY); for (const key of drafts()) safeLocal.remove(key); safeLocal.remove(FILES); }
+export function clearNovieHints(): void {
+  safeLocal.remove(KEY);
+  for (const key of drafts()) safeLocal.remove(key);
+  for (const key of fileKeys()) safeLocal.remove(key);
+  safeLocal.remove(LEGACY_FILES);
+}
 
-const FILES = 'noevia.v2.novieTab.files';
+/** One list per tab, under the tab's name, matching drafts: no open tab ever drops or sends another's files. */
+const FILES = 'noevia.v2.novieTab.files:';
+const LEGACY_FILES = 'noevia.v2.novieTab.files';
+const fileKeys = (): string[] => safeLocal.keys().filter((k) => k.startsWith(FILES));
 export interface KeptFile { id: string; name: string; size: number; at: number }
-function readFiles(): { user: string; files: KeptFile[] } | null {
+function readFiles(key: string): { user: string; files: KeptFile[] } | null {
   try {
-    const kept = JSON.parse(safeLocal.get(FILES) ?? 'null') as { user?: unknown; files?: unknown } | null;
+    const kept = JSON.parse(safeLocal.get(key) ?? 'null') as { user?: unknown; files?: unknown } | null;
     if (typeof kept?.user !== 'string' || !Array.isArray(kept.files)) return null;
     const good = (f: KeptFile | null) => typeof f?.id === 'string' && typeof f.name === 'string' && typeof f.size === 'number' && typeof f.at === 'number';
     return { user: kept.user, files: (kept.files as KeptFile[]).filter(good) };
   } catch { return null; }
 }
-/** Her door keeps them for a day. */
-export const keptFiles = (user: string, now: number): KeptFile[] => { const kept = readFiles(); return kept?.user === user ? kept.files.filter((f) => Math.abs(now - f.at) < OLDEST_MS) : []; };
-/** What has come into this page's box and what has left it; another tab's files stay. */
-export function keepFiles(user: string, come: readonly KeptFile[], gone: readonly string[]): void {
+/** This tab's uploaded files, after a reload. Her door keeps them for a day. */
+export function keptFiles(user: string, tab: string, now: number): KeptFile[] {
+  const kept = readFiles(FILES + tab);
+  if (kept?.user !== user) return [];
+  const fresh = kept.files.filter((f) => Math.abs(now - f.at) < OLDEST_MS);
+  if (!fresh.length) safeLocal.remove(FILES + tab);
+  return fresh;
+}
+/** What has come into this tab's box and what has left it; other tabs have keys of their own. */
+export function keepFiles(user: string, tab: string, come: readonly KeptFile[], gone: readonly string[]): void {
   if (blocked() || (!come.length && !gone.length)) return;
-  const names = new Set([...gone, ...come.map((f) => f.id)]), files = [...keptFiles(user, Date.now()).filter((f) => !names.has(f.id)), ...come].slice(-MOST);
-  if (files.length) store(FILES, JSON.stringify({ user, files })); else safeLocal.remove(FILES);
+  const names = new Set([...gone, ...come.map((f) => f.id)]), files = [...keptFiles(user, tab, Date.now()).filter((f) => !names.has(f.id)), ...come].slice(-MOST);
+  if (files.length) store(FILES + tab, JSON.stringify({ user, files })); else safeLocal.remove(FILES + tab);
+}
+/** The newest file list of a tab that is gone becomes this tab's, if its box is still `free`. Never takes files from an open tab, and requires Web Locks so open tabs can be distinguished. */
+export async function leftFiles(user: string, tab: string, now: number, free: () => boolean): Promise<KeptFile[]> {
+  if (!fileKeys().length || !globalThis.navigator.locks?.query) return [];
+  let open: (string | undefined)[] = [];
+  try { open = (await globalThis.navigator.locks.query())?.held?.map((l) => l.name) ?? []; } catch { return []; }
+  if (blocked() || !free()) return [];
+  const mine = FILES + tab;
+  const [left] = fileKeys()
+    .filter((k) => k !== mine && !open.includes(DRAFT + k.slice(FILES.length)))
+    .map((k) => ({ k, kept: readFiles(k) }))
+    .map(({ k, kept }) => ({ k, user: kept?.user, files: (kept?.files ?? []).filter((f) => Math.abs(now - f.at) < OLDEST_MS) }))
+    .map((x) => ({ ...x, newest: x.files.reduce((m, f) => Math.max(m, f.at), -Infinity) }))
+    .filter((x) => { const good = x.user === user && x.files.length > 0; if (!good) safeLocal.remove(x.k); return good; })
+    .sort((a, b) => b.newest - a.newest);
+  if (!left) return [];
+  safeLocal.remove(left.k);
+  store(mine, JSON.stringify({ user, files: left.files }));
+  return left.files;
 }
 
 /** One for each of his tabs, under the tab's name: none ever writes into another's box or takes anything away there. */

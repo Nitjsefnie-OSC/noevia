@@ -64,8 +64,27 @@ export const realFileDeps: FileDeps = {
 };
 
 const HEIC = /\.(heic|heif)$/i;
+const MOST_NAME = 255;
+// Matches rs/bins/noevia-server/src/novie_tab/door.rs `is_invisible`, plus control chars and U+2028/U+2029.
+const BAD_NAME_CHARS = /[\p{Cc}\u00ad\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff\ufff9-\ufffb\u{e0000}-\u{e007f}]/gu;
+/** Keeps a clean basename with no slashes, `..`, bidi/invisible controls, at most 255 code points (preserving an extension). */
+export function cleanFileName(raw: string, extOverride?: string): string {
+  const base = raw.split(/[\\/]/).pop() ?? '';
+  const plain = base.replace(BAD_NAME_CHARS, '').replace(/\.{2,}/g, '.').trim();
+  const safe = !plain || plain === '.' ? 'file' : plain;
+  const dot = extOverride ? -1 : safe.lastIndexOf('.');
+  const hasExt = extOverride !== undefined || (dot > 0 && safe.length - dot <= 16);
+  const ext = extOverride ?? (hasExt ? safe.slice(dot) : '');
+  const stemBase = extOverride !== undefined ? safe : (hasExt ? safe.slice(0, dot) : safe);
+  const stem = (ext.startsWith('.') ? stemBase.replace(/\.+$/, '') : stemBase) || 'file';
+  const maxStem = Math.max(1, MOST_NAME - Array.from(ext).length);
+  const stemChars = Array.from(stem);
+  const shortStem = stemChars.length > maxStem ? stemChars.slice(0, maxStem).join('').trimEnd().replace(/\.+$/, '') || 'file' : stem;
+  const final = Array.from((shortStem + ext).trim()).slice(0, MOST_NAME).join('');
+  return !final || final === '.' || final.includes('..') ? `file${ext}` : final;
+}
 export const isHeic = (f: { name: string; type?: string }): boolean => HEIC.test(f.name) || /^image\/hei[cf]/i.test(f.type ?? '');
-const CODES: Record<string, FileWhy> = { too_large: 'too_large', no_room: 'no_room', no_folder: 'no_folder', file_broken: 'file_broken', locked: 'locked', lost: 'lost', unfinished: 'lost', away: 'lost', bad_request: 'too_old' };
+const CODES: Record<string, FileWhy> = { too_large: 'too_large', no_room: 'no_room', no_folder: 'no_folder', file_broken: 'file_broken', locked: 'locked', lost: 'lost', unfinished: 'lost', away: 'lost', bad_request: 'wrong' };
 
 /** One that is with her already. */
 export const withHer = (f: { file: string; name: string; size: number }): Held => ({ key: f.file, name: f.name, size: f.size, part: 1, id: f.file, why: null, preview: null, blob: null, stop: null });
@@ -102,7 +121,7 @@ export class NovieFiles {
     this.held = this.held.filter((h) => h.why !== 'gone' || !again.has(h.name));
     const room = files.slice(0, Math.max(0, MOST_FILES - this.held.length));
     for (const file of room) {
-      const h: Held = { key: this.deps.uuid(), name: file.name || 'file', size: file.size, part: 0, id: null, why: null, preview: null, blob: file, stop: null };
+      const h: Held = { key: this.deps.uuid(), name: cleanFileName(file.name || 'file'), size: file.size, part: 0, id: null, why: null, preview: null, blob: file, stop: null };
       this.held.push(h);
       this.start(h, isHeic(file));
     }
@@ -117,7 +136,7 @@ export class NovieFiles {
     let { blob } = h;
     if (heic) {
       // Her eyes don't read HEIC, and her door would take it for an ordinary file.
-      try { blob = await this.deps.toJpeg(blob); this.change(h, { blob, size: blob.size, name: h.name.replace(HEIC, '') + '.jpg' }); } catch { this.change(h, { why: 'heic' }); return; }
+      try { blob = await this.deps.toJpeg(blob); this.change(h, { blob, size: blob.size, name: cleanFileName(h.name.replace(HEIC, ''), '.jpg') }); } catch { this.change(h, { why: 'heic' }); return; }
     }
     if (h.size === 0) { this.change(h, { why: 'empty' }); return; }
     if (h.size > LARGEST) { this.change(h, { why: 'too_large' }); return; }

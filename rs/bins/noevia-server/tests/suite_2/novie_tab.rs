@@ -1581,6 +1581,45 @@ async fn files_go_to_her_and_pictures_come_back() {
     }
 }
 
+/// A stalled file upload ends as `unfinished` after one silence window, not two,
+/// and never drains for a second 25 s afterwards.
+#[tokio::test]
+async fn stalled_file_upload_ends_without_a_second_drain() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let (_data, _door, him) = tab().await;
+    let body_size = 1024usize;
+    let body_sha = sha256(&"a".repeat(body_size));
+    let said_header = format!("name=stall.bin&size={body_size}&sha256={body_sha}");
+    let mut socket = TcpStream::connect(him.at).await.unwrap();
+    let mut head = format!(
+        "POST /api/novie-tab/file HTTP/1.1\r\nhost: front.test\r\ncontent-type: application/octet-stream\r\ncontent-length: {body_size}\r\nx-novie-file: {said_header}\r\n"
+    );
+    for (k, v) in him.headers() {
+        if !k.eq_ignore_ascii_case("content-type") {
+            head.push_str(&format!("{k}: {v}\r\n"));
+        }
+    }
+    head.push_str("\r\n");
+    let started = std::time::Instant::now();
+    socket.write_all(head.as_bytes()).await.unwrap();
+    socket.write_all(b"a").await.unwrap();
+    socket.flush().await.unwrap();
+    let mut buf = vec![0u8; 4096];
+    let n = tokio::time::timeout(std::time::Duration::from_secs(60), socket.read(&mut buf))
+        .await
+        .expect("server must answer stalled upload")
+        .unwrap();
+    let elapsed = started.elapsed();
+    let reply = String::from_utf8_lossy(&buf[..n]).into_owned();
+    assert!(reply.starts_with("HTTP/1.1 409"), "{reply}");
+    assert!(reply.contains("unfinished"), "{reply}");
+    assert!(
+        elapsed < std::time::Duration::from_secs(35),
+        "expected no second 25 s drain after stall, took {elapsed:?}"
+    );
+    drop(socket);
+}
+
 /// What waits names its files. Stopped before she read it, its files keep their ids; dropped ones are forgotten.
 #[tokio::test]
 async fn a_waiting_message_names_its_files_and_drop_forgets_them() {

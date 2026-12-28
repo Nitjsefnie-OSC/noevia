@@ -82,6 +82,8 @@ const FILES: usize = 10;
 const CARRIES: usize = 3;
 /// How long the browser may be silent in the middle of a file; her door waits no longer either.
 const BETWEEN: Duration = Duration::from_secs(25);
+/// The longest one file may take to arrive over a single connection (matches the door's 10 minute limit).
+const LONGEST_FILE: Duration = Duration::from_secs(10 * 60);
 /// Events held for a page that is slow. A page further behind than this has gone (a phone asleep in a pocket).
 const PAGE_BEHIND: usize = 1024;
 
@@ -331,6 +333,7 @@ pub fn turned_down(req: &mut Request<Body>) {
     let headers = req.headers_mut();
     headers.remove(header::CONTENT_LENGTH);
     headers.remove(header::TRANSFER_ENCODING);
+    headers.remove(FILE_HEADER);
     let ours = |part: &&str| part.split('=').next().map(str::trim) == Some(COOKIE);
     let kept: Vec<HeaderValue> = headers
         .get_all(header::COOKIE)
@@ -775,8 +778,17 @@ impl Named {
         }
         let (name, size, sha256) = (name?, size?, sha256?);
         let hex = |b: u8| b.is_ascii_digit() || (b'a'..=b'f').contains(&b);
+        let bad_char = |c: char| {
+            c.is_control()
+                || door::is_invisible(c)
+                || matches!(c, '/' | '\\' | '\u{2028}' | '\u{2029}')
+        };
+        let trimmed = name.trim();
         let good = (1..=255).contains(&name.chars().count())
-            && !name.chars().any(char::is_control)
+            && !trimmed.is_empty()
+            && trimmed != "."
+            && !trimmed.contains("..")
+            && !name.chars().any(bad_char)
             && size > 0
             && sha256.len() == 64
             && sha256.bytes().all(hex);
@@ -794,17 +806,57 @@ async fn file(settings: &Settings, pass: Option<Pass>, said: &str, mut body: Bod
         Ok(named) => carry(settings, pass, named, &mut body, &mut read).await,
         Err(why) => Err(why),
     };
-    // A browser that is still sending would take an early answer for a broken line. So the rest is read and dropped.
-    let rest = async {
-        while read < left {
-            let Some(Ok(frame)) = body.frame().await else {
-                return;
-            };
-            read += frame.data_ref().map_or(0, |d| d.len() as u64);
-        }
-    };
-    let _ = tokio::time::timeout(BETWEEN, rest).await;
+    // A browser that is still sending would take an early answer for a broken line. So the rest is read and dropped,
+    // unless the upload itself already stalled or the line broke.
+    if should_drain(&done) {
+        let rest = async {
+            while read < left {
+                let Some(Ok(frame)) = body.frame().await else {
+                    return;
+                };
+                read += frame.data_ref().map_or(0, |d| d.len() as u64);
+            }
+        };
+        let _ = tokio::time::timeout(BETWEEN, rest).await;
+    }
     ok(json!({"file": done?}))
+}
+
+fn should_drain(done: &Result<Id, Refusal>) -> bool {
+    !matches!(
+        done,
+        Err(Refusal::Door {
+            code: Code::Unfinished,
+            ..
+        }) | Err(Refusal::Lost)
+    )
+}
+
+/// Reads the next non-empty DATA frame within `between` and before `deadline`.
+/// Empty DATA frames and non-DATA frames (such as trailers) never reset the wait.
+async fn next_data(
+    body: &mut Body,
+    between: Duration,
+    deadline: Instant,
+) -> Result<Bytes, Refusal> {
+    let cap = (Instant::now() + between).min(deadline);
+    loop {
+        let now = Instant::now();
+        if now >= cap {
+            return Err(Refusal::code(Code::Unfinished));
+        }
+        let next = tokio::time::timeout(cap - now, body.frame()).await;
+        let Ok(Some(Ok(frame))) = next else {
+            return Err(Refusal::code(Code::Unfinished));
+        };
+        let Ok(data) = frame.into_data() else {
+            continue;
+        };
+        if data.is_empty() {
+            continue;
+        }
+        return Ok(data);
+    }
 }
 
 async fn carry(
@@ -816,6 +868,7 @@ async fn carry(
 ) -> Result<Id, Refusal> {
     let pass = need(pass)?;
     let _place = place(&settings.carries).await?;
+    let deadline = Instant::now() + LONGEST_FILE;
     let Named { name, size, sha256 } = named;
     let ask = Ask::new(
         "file",
@@ -840,13 +893,10 @@ async fn carry(
     };
     let mut held: Vec<u8> = Vec::with_capacity(door::PIECE);
     while have < size {
-        let next = tokio::time::timeout(BETWEEN, body.frame()).await;
-        let Ok(Some(Ok(frame))) = next else {
+        if Instant::now() >= deadline {
             return Err(Refusal::code(Code::Unfinished));
-        };
-        let Ok(data) = frame.into_data() else {
-            continue;
-        };
+        }
+        let data = next_data(body, BETWEEN, deadline).await?;
         let from = *read;
         *read += data.len() as u64;
         if *read > size {

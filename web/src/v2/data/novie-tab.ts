@@ -18,7 +18,7 @@
 // words are somewhere he sees them: in the talk, among what waits, or in the box again.
 import { useEffect, useMemo, useSyncExternalStore } from 'react';
 import { apiFetch } from '../../shared/api';
-import { dropHint, keepDraft, keepFiles, keepHint, keptDraft, keptFiles, keptHints, leftDraft, thisTab, type KeptDraft } from '../../shared/novie-hints';
+import { dropHint, keepDraft, keepFiles, keepHint, keptDraft, keptFiles, keptHints, leftDraft, leftFiles, thisTab, type KeptDraft } from '../../shared/novie-hints';
 import { safeLocal } from '../../shared/safe-storage';
 import type { Heard, HearWhy } from './hearing';
 import { NovieFiles, realFileDeps, withHer, type Attached, type FileDeps, type Held } from './novie-files';
@@ -284,14 +284,16 @@ export class NovieTab {
   private onlyLocked = false;
 
   constructor(readonly userId: string, private readonly deps: Deps = realDeps, unsent: Unsent | null = null, readonly asks: Asks = UNLOCK_ASKS) {
-    this.files = new NovieFiles((files) => this.set({ files }), deps.files ?? realFileDeps, (come, gone) => keepFiles(userId, come.map(({ id, name, size }) => ({ id: id!, name, size, at: deps.now() })), gone));
+    this.files = new NovieFiles((files) => this.set({ files }), deps.files ?? realFileDeps, (come, gone) => keepFiles(userId, deps.tab(), come.map(({ id, name, size }) => ({ id: id!, name, size, at: deps.now() })), gone));
     // Told before a reload, or before the tab was closed: where it is, her door and the history say.
-    const now = deps.now();
+    const now = deps.now(), tab = deps.tab();
     this.told = keptHints(userId, now).map(({ id, text, since, run }) => ({ id, text, line: aTalk(id, text, since, since).line, since, run, nth: (written += 1), how: 'asking', stream: null, missed: 0, kept: true }));
-    this.files.restore(keptFiles(userId, now).map((f) => ({ file: f.id, name: f.name, size: f.size })));
+    const files = keptFiles(userId, tab, now);
+    this.files.restore(files.map((f) => ({ file: f.id, name: f.name, size: f.size })));
     if (unsent) { this.kept = unsent.kept; this.state = { ...START, draft: unsent.draft, files: this.state.files }; this.keepWords(); return; }
-    const draft = keptDraft(userId, deps.tab(), now);
+    const draft = keptDraft(userId, tab, now);
     if (draft) this.takeDraft(draft); else void this.takeLeft();
+    if (!files.length) void this.takeLeftFiles();
   }
 
   private takeDraft(draft: KeptDraft): void {
@@ -307,6 +309,12 @@ export class NovieTab {
     this.set({});
     // The page is open already: does she have it?
     if (draft.sent && this.state.at === 'open' && !this.asking) void this.refresh(true);
+  }
+  /** Files left in a tab that is gone. Never over files already in this box, and never from an open tab. */
+  private async takeLeftFiles(): Promise<void> {
+    const files = await leftFiles(this.userId, this.deps.tab(), this.deps.now(), () => !this.closed && this.files.count === 0);
+    if (!files.length) return;
+    this.files.restore(files.map((f) => ({ file: f.id, name: f.name, size: f.size })));
   }
 
   /** What he wrote and she does not have: the box, and a message that was on its way. */
