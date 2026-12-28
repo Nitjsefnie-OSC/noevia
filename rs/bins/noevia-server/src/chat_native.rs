@@ -2729,7 +2729,7 @@ impl Host for FrontHost {
     }
 
     fn web_dedup_guard(&self) -> bool {
-        web_dedup_guard_cached()
+        web_dedup_guard_cached() && !self.diary_turn.load(Ordering::SeqCst)
     }
 
     fn left(&self) -> bool {

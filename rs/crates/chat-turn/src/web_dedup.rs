@@ -1,28 +1,36 @@
 //! Turn-local 3-stage near-duplicate guard for web search and web fetch results.
 //!
 //! Port of `Arm3b_Cascade_EntityGuard` (`dedup_guard_bench_v2.c`):
-//! - **Stage 1:** Exact normalized token hash (Unicode-aware, CJK bigram support, 0-token safe).
+//! - **Stage 1:** Exact normalized token hash (Unicode-aware, CJK bigram support, 0-token safe,
+//!   streaming O(1) across the full bounded `DOC_MAX_BYTES` slice so trailing differences past
+//!   `DOC_MAX_TOKENS` never collide).
 //! - **Stage 2:** Adaptive MinHash-64 (`splitmix64` seed `0x243f6a8885a308d3`) + 16×4 LSH:
 //!   - Short documents (`< 40` tokens): 2-shingles, threshold `42/64` + inline `short_ent_fp[4]`
 //!     `>= 50%` overlap check when both documents carry entities.
-//!   - Long documents (`>= 40` tokens): 5-shingles, threshold `32/64`.
+//!   - Long documents (`>= 40` tokens): 5-shingles (bounded to `DOC_MAX_TOKENS = 5000`), threshold
+//!     `32/64`, plus a compact bounded 16-perm tail MinHash check when documents extend past
+//!     `DOC_MAX_TOKENS` so shared-prefix/divergent-tail documents never false-flag.
 //! - **Stage 3:** Rule-based per-turn entity-novelty inverted posting index for paraphrased
 //!   rewrites (bounded per-doc entity cap `24`, per-turn doc cap `256`).
-//! - **Stage 4:** Numeric-delta + polarity/negation guard (including English negative contractions
-//!   with ASCII `'` and Unicode curly `’` U+2019, whole-token boundary semantics, and hyphenated
-//!   compound immunity).
+//! - **Stage 4:** Numeric-delta + polarity/negation guard across the full bounded `DOC_MAX_BYTES`
+//!   slice (including English negative contractions with ASCII `'` and Unicode curly `’` U+2019,
+//!   whole-token boundary semantics, and hyphenated compound immunity).
 //!
 //! # Non-Negotiable Safety Properties
 //! - **Strictly OFF by default:** gated behind `NOEVIA_WEB_DEDUP_GUARD` matching strictly `"1"`.
 //! - **Flags ONLY — never drops or alters text:** 100% of the original tool result text is
-//!   preserved verbatim; near-copies receive only a concise appended `[Note: ...]` flag naming the
-//!   earlier turn-local result (`#N`).
+//!   preserved verbatim; server-generated `[Note: ...]` flags are appended strictly **after**
+//!   `</untrusted>` (unforgeable by untrusted web payloads) and bounded to
+//!   [`MAX_APPENDED_NOTE_BYTES`].
 //! - **Strictly turn-local & web-tools-only:** instantiated fresh per turn, dropped when the turn
-//!   ends (zero cross-turn / cross-chat / cross-account state), and strictly allowlisted to web
-//!   search / web fetch tools (never Diary, memory, stored projects, Drive, or Nextcloud).
+//!   ends (zero cross-turn / cross-chat / cross-account state), disabled on EVERY Diary signal
+//!   (Diary space, Diary project, Diary chat id, Diary journal, prior-Diary chat, or mid-turn
+//!   Diary tool), and strictly allowlisted to web search / web fetch tools.
 
 use std::collections::HashMap;
 use std::sync::OnceLock;
+
+use crate::prepared::Prepared;
 
 /// Environment switch enabling the turn-local web results near-duplicate guard.
 /// Strictly `"1"` enables it; unset, `""`, `"0"`, `"false"`, `"true"`, etc. are all OFF.
@@ -46,11 +54,20 @@ pub const LONG_MH_THRESH: usize = 32;
 /// Inline entity fingerprint count stored for short-doc Stage 2 verification.
 pub const SHORT_ENT_FP_K: usize = 4;
 
+/// Compact tail MinHash permutation count used ONLY when a document extends past `DOC_MAX_TOKENS`.
+const TAIL_MH_PERMS: usize = 16;
+/// Minimum tail MinHash matches (`8/16 = 0.50`) required when both documents have substantial tails.
+const TAIL_MH_THRESH: usize = 8;
+/// Maximum tail tokens shingled past `DOC_MAX_TOKENS` (bounds tail work strictly O(5,000)).
+const TAIL_MAX_TOKENS: usize = 5_000;
+/// Tail length (in tokens past `DOC_MAX_TOKENS`) considered substantial for one-sided tail checks.
+const SUBSTANTIAL_TAIL_TOKENS: usize = 500;
+
 /// Maximum unique entities indexed per document (Stage 3).
 pub const ENT_MAX_PER_DOC: usize = 24;
 /// Maximum stored numeric/polarity signature tokens before overflow accumulators take over.
 const MAX_SIG_TOKENS: usize = 64;
-/// Hard token cap per document (`DOC_MAX_TOKENS = 5000`) keeping RAM and latency O(bounded).
+/// Hard token cap per document for Stage 2 MinHash shingling (`DOC_MAX_TOKENS = 5000`).
 pub const DOC_MAX_TOKENS: usize = 5_000;
 /// Hard input byte cap per document (256 KiB, truncated safely on a UTF-8 char boundary).
 pub const DOC_MAX_BYTES: usize = 256 * 1024;
@@ -58,8 +75,17 @@ pub const DOC_MAX_BYTES: usize = 256 * 1024;
 pub const TURN_MAX_DOCS: usize = 256;
 /// Maximum document frequency for an entity posting bucket in Stage 3.
 const ENT_MAX_DF: usize = 800;
-/// Maximum JSON payload bytes inspected when parsing structured multi-item search results.
-const MAX_JSON_PARSE_BYTES: usize = 2 * 1024 * 1024;
+
+/// Maximum raw payload bytes inspected when extracting multi-item JSON or numbered results.
+pub const MAX_EXTRACT_BYTES: usize = 256 * 1024;
+/// Hard cap on items extracted and checked from any single tool call.
+pub const MAX_ITEMS_PER_CALL: usize = 32;
+/// Hard cap on individual `[Note: ...]` lines emitted for any single tool call.
+pub const MAX_NOTES_PER_CALL: usize = 16;
+/// Hard byte cap on the entire appended note block per tool call (including leading newlines and
+/// any `(+N more near-copies)` summary line) so untrusted payloads can never blow past
+/// `tool_result_cap`.
+pub const MAX_APPENDED_NOTE_BYTES: usize = 1_024;
 
 /// Explicit allowlist of web search and web fetch tool names eligible for turn-local dedup
 /// flagging. Any tool not in this list (including `diary_*`, `project_search`, `drive_*`,
@@ -114,6 +140,122 @@ fn is_multi_item_search_tool(name: &str) -> bool {
     MULTI_ITEM_SEARCH_TOOLS
         .iter()
         .any(|allowed| allowed.eq_ignore_ascii_case(name))
+}
+
+/* ============================================================================
+ * Fail-Closed Diary Scope Detection (mirrors policy-leaves::diary_scope)
+ * ============================================================================ */
+
+fn is_diary_ws(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x0009..=0x000D
+            | 0x0020
+            | 0x0085
+            | 0x00A0
+            | 0x1680
+            | 0x2000..=0x200A
+            | 0x2028
+            | 0x2029
+            | 0x202F
+            | 0x205F
+            | 0x3000
+    )
+}
+
+fn is_diary_invisible(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x00AD
+            | 0x034F
+            | 0x061C
+            | 0x115F..=0x1160
+            | 0x17B4..=0x17B5
+            | 0x180B..=0x180F
+            | 0x200B..=0x200F
+            | 0x202A..=0x202E
+            | 0x2060..=0x206F
+            | 0x3164
+            | 0xFE00..=0xFE0F
+            | 0xFEFF
+            | 0xFFA0
+            | 0xFFF0..=0xFFF8
+            | 0x1BCA0..=0x1BCA3
+            | 0x1D173..=0x1D17A
+            | 0xE0000..=0xE0FFF
+    )
+}
+
+fn normalise_diary_id(s: &str) -> String {
+    let cleaned: String = s.chars().filter(|&c| !is_diary_invisible(c)).collect();
+    let trimmed = cleaned.trim_matches(is_diary_ws);
+    let mut out = String::with_capacity(trimmed.len());
+    for c in trimmed.chars() {
+        let folded = match c as u32 {
+            u @ 0xFF01..=0xFF5E => char::from_u32(u - 0xFEE0).unwrap_or(c),
+            _ => c,
+        };
+        if folded == '\u{0130}' {
+            out.push('i');
+        } else {
+            for lc in folded.to_lowercase() {
+                out.push(lc);
+            }
+        }
+    }
+    out
+}
+
+/// Fail-closed check for a Diary space identifier (`diary`, `diary-extras`, fullwidth/invisible
+/// look-alikes, etc.).
+#[must_use]
+pub fn is_diary_space(s: &str) -> bool {
+    normalise_diary_id(s).starts_with("diary")
+}
+
+/// Fail-closed check for a Diary chat identifier (`diary-...` or `diary_...`).
+#[must_use]
+pub fn is_diary_chat_id(s: &str) -> bool {
+    let n = normalise_diary_id(s);
+    n.starts_with("diary-") || n.starts_with("diary_")
+}
+
+/// Fail-closed check for a Diary project or journal marker (`cowork-diary-extras`, `diary*`,
+/// `journal*`).
+#[must_use]
+pub fn is_diary_project(s: &str) -> bool {
+    let n = normalise_diary_id(s);
+    n.starts_with("diary") || n.starts_with("journal") || n == "cowork-diary-extras"
+}
+
+/// Fail-closed check for a Diary tool name (`diary`, `diary_*`, `diary-*`, `noevia_diary*`,
+/// `noevia-diary*` in any `__`, `.`, `/`, or `:` segment).
+#[must_use]
+pub fn is_diary_tool(name: &str) -> bool {
+    let norm = normalise_diary_id(name);
+    norm.split("__")
+        .flat_map(|part| part.split(['.', '/', ':']))
+        .any(|seg| {
+            let seg = seg.trim_matches(is_diary_ws);
+            seg == "diary"
+                || seg.starts_with("diary_")
+                || seg.starts_with("diary-")
+                || seg.starts_with("noevia_diary")
+                || seg.starts_with("noevia-diary")
+        })
+}
+
+/// True whenever `Prepared` carries ANY static Diary signal (recovery journal, Diary space,
+/// Diary project, Diary chat id/key, or Diary title chat/list id).
+#[must_use]
+pub fn is_diary_prepared(p: &Prepared) -> bool {
+    p.diary_journal.is_some()
+        || p.space_id.as_deref().is_some_and(is_diary_space)
+        || p.project_id.as_deref().is_some_and(is_diary_project)
+        || p.chat_id.as_deref().is_some_and(is_diary_chat_id)
+        || p.chat_key.as_deref().is_some_and(is_diary_chat_id)
+        || is_diary_chat_id(&p.title.chat_id)
+        || p.title.list_id.as_deref().is_some_and(is_diary_project)
 }
 
 /// Which cascade stage detected a near-duplicate.
@@ -218,7 +360,6 @@ const POL_NOT: u8 = 1;
 /// Exact Stage 4 polarity lexicon from `dedup_guard_bench_v2.c` plus English negative contractions
 /// (matching both ASCII `'` and Unicode curly `’` U+2019 after normalization).
 fn lookup_polarity_word(raw: &str) -> u8 {
-    // Reject overly long tokens quickly before normalizing.
     if raw.len() < 2 || raw.len() > 24 {
         return 0;
     }
@@ -316,8 +457,6 @@ fn cap_utf8_bytes(text: &str, max_bytes: usize) -> &str {
 }
 
 /// Scripts written without inter-word spaces (Chinese, Japanese, Thai, Lao, Khmer, Myanmar).
-/// Contiguous runs of these characters are segmented into overlapping character bigrams so
-/// Stage 1 & Stage 2 produce meaningful tokens and shingles rather than one giant token.
 #[inline]
 fn is_unspaced_script(ch: char) -> bool {
     matches!(
@@ -347,15 +486,72 @@ fn is_combining_mark(ch: char) -> bool {
     )
 }
 
+/// Compact O(1)-RAM tail MinHash sketch updated incrementally for tokens past `DOC_MAX_TOKENS`.
+struct TailSketch {
+    sig: [u32; TAIL_MH_PERMS],
+    ring: [u32; 5],
+    count: usize,
+}
+
+impl TailSketch {
+    fn new() -> Self {
+        Self {
+            sig: [u32::MAX; TAIL_MH_PERMS],
+            ring: [0u32; 5],
+            count: 0,
+        }
+    }
+
+    fn push(&mut self, tok_hash: u32) {
+        if self.count >= TAIL_MAX_TOKENS {
+            return;
+        }
+        let pos = self.count % 5;
+        if let Some(slot) = self.ring.get_mut(pos) {
+            *slot = tok_hash;
+        }
+        self.count += 1;
+        if self.count >= 5 {
+            let start = self.count % 5;
+            let mut sh: u64 = 0xcbf2_9ce4_8422_2325;
+            for offset in 0..5 {
+                let t = self.ring.get((start + offset) % 5).copied().unwrap_or(0);
+                sh ^= u64::from(t);
+                sh = sh.wrapping_mul(0x0000_0100_0000_01b3);
+            }
+            let perms = minhash_perms();
+            for (slot, (&a, &b)) in self
+                .sig
+                .iter_mut()
+                .zip(perms.a.iter().zip(perms.b.iter()).take(TAIL_MH_PERMS))
+            {
+                let hv = (a.wrapping_mul(sh).wrapping_add(b) >> 32) as u32;
+                if hv < *slot {
+                    *slot = hv;
+                }
+            }
+        }
+    }
+
+    fn finish(&self) -> Option<[u32; TAIL_MH_PERMS]> {
+        (self.count >= 5).then_some(self.sig)
+    }
+}
+
 struct NormTokens {
     exact_hash: u64,
     tok_hashes: Vec<u32>,
+    total_tokens: usize,
+    truncated_by_bytes: bool,
+    tail_mh: Option<[u32; TAIL_MH_PERMS]>,
 }
 
 struct TokenAcc {
     eh: u64,
     tok_hashes: Vec<u32>,
+    total_tokens: usize,
     first: bool,
+    tail: Option<TailSketch>,
 }
 
 impl TokenAcc {
@@ -363,16 +559,14 @@ impl TokenAcc {
         Self {
             eh: 0xcbf2_9ce4_8422_2325,
             tok_hashes: Vec::with_capacity(64),
+            total_tokens: 0,
             first: true,
+            tail: None,
         }
     }
 
-    fn is_full(&self) -> bool {
-        self.tok_hashes.len() >= DOC_MAX_TOKENS
-    }
-
     fn push_token(&mut self, chars: &[char]) {
-        if self.is_full() || chars.is_empty() {
+        if chars.is_empty() {
             return;
         }
         if !self.first {
@@ -389,7 +583,12 @@ impl TokenAcc {
                 }
             }
         }
-        self.tok_hashes.push(th);
+        self.total_tokens = self.total_tokens.saturating_add(1);
+        if self.tok_hashes.len() < DOC_MAX_TOKENS {
+            self.tok_hashes.push(th);
+        } else {
+            self.tail.get_or_insert_with(TailSketch::new).push(th);
+        }
     }
 
     fn flush_word(&mut self, word_buf: &mut Vec<char>) {
@@ -407,9 +606,6 @@ impl TokenAcc {
             self.push_token(cjk_buf);
         } else {
             for pair in cjk_buf.windows(2) {
-                if self.is_full() {
-                    break;
-                }
                 self.push_token(pair);
             }
         }
@@ -417,46 +613,54 @@ impl TokenAcc {
     }
 }
 
-/// Extract normalized Unicode tokens strictly bounded to `DOC_MAX_TOKENS` tokens and
-/// `DOC_MAX_BYTES` bytes.
+/// Extract normalized Unicode tokens across the full `DOC_MAX_BYTES`-bounded slice:
+/// - `tok_hashes` (for Stage 2 MinHash-64) is strictly capped at `DOC_MAX_TOKENS` (`5,000`).
+/// - `exact_hash` and `total_tokens` continue streaming in O(1) RAM across the entire bounded
+///   slice (matching `dedup_guard_bench_v2.c`) so trailing differences past token 5,000 never
+///   collide on Stage 1.
+/// - `tail_mh` summarizes tail 5-shingles past token `5,000` (bounded to `TAIL_MAX_TOKENS`) in
+///   O(1) RAM so shared-prefix/divergent-tail long docs do not false-flag on Stage 2.
 fn extract_norm_tokens(text: &str) -> NormTokens {
+    let truncated_by_bytes = text.len() > DOC_MAX_BYTES;
     let bounded = cap_utf8_bytes(text, DOC_MAX_BYTES);
     let mut acc = TokenAcc::new();
     let mut word_buf: Vec<char> = Vec::with_capacity(32);
     let mut cjk_buf: Vec<char> = Vec::with_capacity(32);
 
     for ch in bounded.chars() {
-        if acc.is_full() {
-            break;
-        }
         if is_unspaced_script(ch) {
             acc.flush_word(&mut word_buf);
             cjk_buf.push(ch);
-            // Flush incremental CJK runs if huge so we never exceed DOC_MAX_TOKENS.
-            if cjk_buf.len() > DOC_MAX_TOKENS {
+            if cjk_buf.len() >= 1024 {
+                // Keep the trailing char so the next bigram stays seamless across chunk flushes.
+                let last = cjk_buf.last().copied();
                 acc.flush_cjk(&mut cjk_buf);
+                if let Some(c) = last {
+                    cjk_buf.push(c);
+                }
             }
         } else if ch.is_alphanumeric() {
             acc.flush_cjk(&mut cjk_buf);
             word_buf.push(ch);
         } else if is_combining_mark(ch) && !word_buf.is_empty() {
-            // Keep combining marks inside the active word without splitting it.
             word_buf.push(ch);
         } else {
             acc.flush_word(&mut word_buf);
             acc.flush_cjk(&mut cjk_buf);
         }
     }
-    if !acc.is_full() {
-        acc.flush_word(&mut word_buf);
-        acc.flush_cjk(&mut cjk_buf);
-    }
+    acc.flush_word(&mut word_buf);
+    acc.flush_cjk(&mut cjk_buf);
 
-    let nt = acc.tok_hashes.len() as u64;
+    let nt = acc.total_tokens as u64;
     let exact_hash = mix64(acc.eh ^ nt.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+    let tail_mh = acc.tail.as_ref().and_then(TailSketch::finish);
     NormTokens {
         exact_hash,
         tok_hashes: acc.tok_hashes,
+        total_tokens: acc.total_tokens,
+        truncated_by_bytes,
+        tail_mh,
     }
 }
 
@@ -517,6 +721,27 @@ fn minhash_matches(a: &[u32; MH_PERMS], b: &[u32; MH_PERMS]) -> usize {
     a.iter().zip(b.iter()).filter(|(x, y)| x == y).count()
 }
 
+#[inline]
+fn tail_mh_ok(
+    cand_total: usize,
+    cand_tail: Option<&[u32; TAIL_MH_PERMS]>,
+    q_total: usize,
+    q_tail: Option<&[u32; TAIL_MH_PERMS]>,
+) -> bool {
+    match (cand_tail, q_tail) {
+        (None, None) => true,
+        (Some(ct), Some(qt)) => {
+            let eq = ct.iter().zip(qt.iter()).filter(|(x, y)| x == y).count();
+            eq >= TAIL_MH_THRESH
+        }
+        // One document ends <= DOC_MAX_TOKENS while the other continues past it: reject only when
+        // the overhang is substantial (>= SUBSTANTIAL_TAIL_TOKENS), allowing minor header/footer
+        // spillover near the 5,000-token boundary.
+        (Some(_), None) => cand_total.saturating_sub(DOC_MAX_TOKENS) < SUBSTANTIAL_TAIL_TOKENS,
+        (None, Some(_)) => q_total.saturating_sub(DOC_MAX_TOKENS) < SUBSTANTIAL_TAIL_TOKENS,
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 struct DocMeta {
     ents: Vec<u32>,
@@ -541,8 +766,10 @@ fn is_digit_char(ch: char) -> bool {
     ch.is_ascii_digit() || ch.is_numeric()
 }
 
-/// Extract Stage 3 entities and Stage 4 numeric + polarity signatures, strictly bounded by
-/// `DOC_MAX_BYTES` and `DOC_MAX_TOKENS` spans.
+/// Extract Stage 3 entities and Stage 4 numeric + polarity signatures across the full
+/// `DOC_MAX_BYTES`-bounded slice (no early break at `DOC_MAX_TOKENS`, matching
+/// `dedup_guard_bench_v2.c` so Stage 4 never misses tail contradictions; `ents` is capped at 24
+/// and `nums`/`pols` are capped at 64 + O(1) overflow accumulators).
 fn extract_doc_meta(text: &str) -> DocMeta {
     let bounded = cap_utf8_bytes(text, DOC_MAX_BYTES);
     let mut meta = DocMeta {
@@ -560,13 +787,9 @@ fn extract_doc_meta(text: &str) -> DocMeta {
     let mut total_pol: u32 = 0;
 
     let mut sent_start = true;
-    let mut spans_seen: usize = 0;
 
     let mut iter = bounded.char_indices().peekable();
     while let Some((idx, ch)) = iter.next() {
-        if spans_seen >= DOC_MAX_TOKENS {
-            break;
-        }
         if !is_span_char(ch) {
             if matches!(ch, '.' | '!' | '?' | '\n' | '\r' | '。' | '！' | '？') {
                 sent_start = true;
@@ -584,7 +807,6 @@ fn extract_doc_meta(text: &str) -> DocMeta {
                 end = next_idx + next_ch.len_utf8();
                 prev_ch = next_ch;
             } else if (next_ch == '.' || next_ch == ',') && is_digit_char(prev_ch) {
-                // Allow decimal point or thousands separator between digits (e.g. 12.5, $1,200).
                 let after_byte = next_idx + next_ch.len_utf8();
                 let next_after = bounded.get(after_byte..).and_then(|s| s.chars().next());
                 if next_after.is_some_and(is_digit_char) {
@@ -595,7 +817,6 @@ fn extract_doc_meta(text: &str) -> DocMeta {
                     break;
                 }
             } else if is_apostrophe(next_ch) && prev_ch.is_alphabetic() {
-                // Allow internal ASCII ' or Unicode curly ’ inside contractions (can't, don’t).
                 let after_byte = next_idx + next_ch.len_utf8();
                 let next_after = bounded.get(after_byte..).and_then(|s| s.chars().next());
                 if next_after.is_some_and(char::is_alphabetic) {
@@ -615,7 +836,6 @@ fn extract_doc_meta(text: &str) -> DocMeta {
         if tok.is_empty() {
             continue;
         }
-        spans_seen += 1;
 
         let mut has_upper_first = false;
         let mut has_upper_inner = false;
@@ -674,7 +894,6 @@ fn extract_doc_meta(text: &str) -> DocMeta {
                     }
                 }
             } else {
-                // Normalize embedded digits (e.g., Alpha-7 vs Alpha-8, 24GB vs 16GB).
                 let mut tc_iter = tok.chars().peekable();
                 while let Some(tc) = tc_iter.next() {
                     if tc == '$' || tc == '%' || tc == '.' || is_digit_char(tc) {
@@ -792,8 +1011,11 @@ struct IndexedDoc {
     /// 1-based turn-local source number (`#N`).
     source_index: usize,
     exact_hash: u64,
+    total_tokens: usize,
+    truncated_by_bytes: bool,
     is_short: bool,
     minhash: [u32; MH_PERMS],
+    tail_mh: Option<[u32; TAIL_MH_PERMS]>,
     short_ent_fp: [u16; SHORT_ENT_FP_K],
     ent_count: usize,
     num_hash: u64,
@@ -804,9 +1026,11 @@ struct IndexedDoc {
 
 struct PreparedDoc {
     exact_hash: u64,
-    n_tokens: usize,
+    total_tokens: usize,
+    truncated_by_bytes: bool,
     is_short: bool,
     sig: [u32; MH_PERMS],
+    tail_mh: Option<[u32; TAIL_MH_PERMS]>,
     short_ent_fp: [u16; SHORT_ENT_FP_K],
     meta: DocMeta,
 }
@@ -814,8 +1038,8 @@ struct PreparedDoc {
 impl PreparedDoc {
     fn from_text(text: &str) -> Self {
         let norm = extract_norm_tokens(text);
-        let n_tokens = norm.tok_hashes.len();
-        let is_short = n_tokens < SHORT_DOC_TOK;
+        let total_tokens = norm.total_tokens;
+        let is_short = total_tokens < SHORT_DOC_TOK;
         let w = if is_short { 2 } else { 5 };
         let sig = compute_minhash_from_tokens(&norm.tok_hashes, w, norm.exact_hash);
         let meta = extract_doc_meta(text);
@@ -826,9 +1050,11 @@ impl PreparedDoc {
         };
         Self {
             exact_hash: norm.exact_hash,
-            n_tokens,
+            total_tokens,
+            truncated_by_bytes: norm.truncated_by_bytes,
             is_short,
             sig,
+            tail_mh: norm.tail_mh,
             short_ent_fp,
             meta,
         }
@@ -837,8 +1063,8 @@ impl PreparedDoc {
 
 /// Strictly turn-local 3-stage near-duplicate guard for web search & web fetch results.
 ///
-/// Created fresh at the start of a turn when `NOEVIA_WEB_DEDUP_GUARD=1` (and not a Diary turn),
-/// and dropped when the turn finishes.
+/// Created fresh at the start of a turn when `NOEVIA_WEB_DEDUP_GUARD=1` (and no Diary signal is
+/// active), and dropped when the turn finishes (or immediately if a Diary tool is invoked mid-turn).
 pub struct WebDedupGuard {
     docs: Vec<IndexedDoc>,
     /// Stage 1: exact normalized hash -> doc slot indices in `docs`.
@@ -878,16 +1104,15 @@ impl WebDedupGuard {
 
     /// Check `text` against earlier web results in this turn and record it if novel.
     ///
-    /// - Empty / 0-token documents NEVER match and are never indexed.
+    /// - Empty / 0-token documents NEVER match and are never indexed (but still advance the
+    ///   turn-local item number so 1-based result numbering stays aligned with payload slots).
     /// - Returns `(turn_item_num, Option<DuplicateMatch>)`.
-    /// - If novel (and under [`TURN_MAX_DOCS`]), inserts into the turn-local index under
-    ///   `turn_item_num` so later near-copies flag `"same source as #<turn_item_num>"`.
     pub fn check_and_record(&mut self, text: &str) -> (usize, Option<DuplicateMatch>) {
         let item_num = self.next_item_num;
         self.next_item_num = self.next_item_num.saturating_add(1);
 
         let prep = PreparedDoc::from_text(text);
-        if prep.n_tokens == 0 {
+        if prep.total_tokens == 0 {
             return (item_num, None);
         }
 
@@ -908,29 +1133,37 @@ impl WebDedupGuard {
     }
 
     fn query_prepared(&self, p: &PreparedDoc) -> Option<DuplicateMatch> {
-        if p.n_tokens == 0 || self.docs.is_empty() {
+        if p.total_tokens == 0 || self.docs.is_empty() {
             return None;
         }
 
         // Stage 1: Exact normalized hash.
-        if let Some(slots) = self.exact_index.get(&p.exact_hash) {
-            let mut best: Option<usize> = None;
-            for &did in slots {
-                if let Some(cand) = self.docs.get(did) {
-                    if cand.exact_hash == p.exact_hash && Self::guard_ok(cand, &p.meta) {
-                        best = Some(best.map_or(cand.source_index, |b| b.min(cand.source_index)));
+        // Never claim `ExactHash` if either document was truncated at `DOC_MAX_BYTES`.
+        if !p.truncated_by_bytes {
+            if let Some(slots) = self.exact_index.get(&p.exact_hash) {
+                let mut best: Option<usize> = None;
+                for &did in slots {
+                    if let Some(cand) = self.docs.get(did) {
+                        if !cand.truncated_by_bytes
+                            && cand.exact_hash == p.exact_hash
+                            && Self::guard_ok(cand, &p.meta)
+                        {
+                            best = Some(
+                                best.map_or(cand.source_index, |b| b.min(cand.source_index)),
+                            );
+                        }
                     }
                 }
-            }
-            if let Some(source_index) = best {
-                return Some(DuplicateMatch {
-                    source_index,
-                    stage: MatchStage::ExactHash,
-                });
+                if let Some(source_index) = best {
+                    return Some(DuplicateMatch {
+                        source_index,
+                        stage: MatchStage::ExactHash,
+                    });
+                }
             }
         }
 
-        // Stage 2: Adaptive MinHash-64 + 16×4 LSH.
+        // Stage 2: Adaptive MinHash-64 + 16×4 LSH (with bounded tail check when > DOC_MAX_TOKENS).
         let mh_thresh = if p.is_short {
             SHORT_MH_THRESH
         } else {
@@ -953,6 +1186,12 @@ impl WebDedupGuard {
                             && minhash_matches(&p.sig, &cand.minhash) >= mh_thresh
                             && (!p.is_short
                                 || short_ent_fp_ok(&cand.short_ent_fp, &p.short_ent_fp))
+                            && tail_mh_ok(
+                                cand.total_tokens,
+                                cand.tail_mh.as_ref(),
+                                p.total_tokens,
+                                p.tail_mh.as_ref(),
+                            )
                             && Self::guard_ok(cand, &p.meta)
                         {
                             best_lsh = Some(
@@ -1005,6 +1244,12 @@ impl WebDedupGuard {
                     // shared / n_q_ent >= 0.70 AND shared / n_c_ent >= 0.65
                     if shared.saturating_mul(100) >= 70usize.saturating_mul(n_q_ent)
                         && shared.saturating_mul(100) >= 65usize.saturating_mul(n_c_ent)
+                        && tail_mh_ok(
+                            cand.total_tokens,
+                            cand.tail_mh.as_ref(),
+                            p.total_tokens,
+                            p.tail_mh.as_ref(),
+                        )
                         && Self::guard_ok(cand, &p.meta)
                     {
                         best_ent =
@@ -1031,8 +1276,11 @@ impl WebDedupGuard {
         self.docs.push(IndexedDoc {
             source_index,
             exact_hash: p.exact_hash,
+            total_tokens: p.total_tokens,
+            truncated_by_bytes: p.truncated_by_bytes,
             is_short: p.is_short,
             minhash: p.sig,
+            tail_mh: p.tail_mh,
             short_ent_fp: p.short_ent_fp,
             ent_count: p.meta.ents.len(),
             num_hash: p.meta.num_hash,
@@ -1051,26 +1299,39 @@ impl WebDedupGuard {
         }
     }
 
-    /// Inspect a successful web tool result and append concise, injection-safe near-copy flags
-    /// WITHOUT dropping, replacing, or altering a single byte of `for_model`.
+    /// Inspect a successful web tool result and append a bounded, injection-safe `[Note: ...]`
+    /// block to `target` (which in native turns is the already-framed `<untrusted>...</untrusted>`
+    /// string, placing server notes strictly AFTER `</untrusted>`).
     ///
-    /// - Non-web tools return `for_model` untouched immediately.
-    /// - Multi-item search results inspect each item sequentially within the turn.
-    /// - Subsequent fetch/extract calls in the same turn are checked against earlier results.
-    /// - If nothing is flagged as a near-copy, `for_model` is returned completely unchanged.
+    /// - 100% of `target` is preserved verbatim (append-only).
+    /// - Non-web tools return `target` untouched immediately.
+    /// - When `for_model_view` carries a `reduce_tool_result` tabulated record limit
+    ///   (`[showing K of N records; ...]`), only the `<= K` visible items are checked/annotated.
+    /// - Extracted items are capped at [`MAX_ITEMS_PER_CALL`], emitted lines at
+    ///   [`MAX_NOTES_PER_CALL`], and total appended bytes strictly at [`MAX_APPENDED_NOTE_BYTES`].
     #[must_use]
-    pub fn annotate_tool_result(
+    pub fn annotate_tool_result_with_view(
         &mut self,
         tool_name: &str,
         raw_result: &str,
-        for_model: String,
+        for_model_view: &str,
+        target: String,
     ) -> String {
         if !is_web_dedup_tool(tool_name) {
-            return for_model;
+            return target;
         }
-        let items = extract_result_items(tool_name, raw_result);
+        let mut items = extract_result_items(tool_name, raw_result);
         if items.is_empty() {
-            return for_model;
+            return target;
+        }
+        // If `reduce_tool_result` tabulated a large JSON array and omitted trailing records,
+        // avoid emitting notes referencing omitted items not visible in `for_model_view`.
+        if let Some(visible_limit) = parse_reduced_record_limit(for_model_view) {
+            items.truncate(visible_limit);
+        }
+        items.truncate(MAX_ITEMS_PER_CALL);
+        if items.is_empty() {
+            return target;
         }
 
         let is_multi = items.len() > 1;
@@ -1099,22 +1360,99 @@ impl WebDedupGuard {
         }
 
         if notes.is_empty() {
-            return for_model;
+            return target;
         }
 
-        let mut out = for_model;
-        if !out.ends_with('\n') {
-            out.push('\n');
+        let suffix = format_bounded_notes(&notes, target.ends_with('\n'));
+        if suffix.is_empty() {
+            return target;
         }
-        out.push('\n');
-        for (i, note) in notes.iter().enumerate() {
-            if i > 0 {
-                out.push('\n');
-            }
-            out.push_str(note);
-        }
+        let mut out = target;
+        out.push_str(&suffix);
         out
     }
+
+    /// Convenience wrapper when `for_model` is also the target buffer (for unit tests and direct
+    /// callers).
+    #[must_use]
+    pub fn annotate_tool_result(
+        &mut self,
+        tool_name: &str,
+        raw_result: &str,
+        for_model: String,
+    ) -> String {
+        let view = for_model.clone();
+        self.annotate_tool_result_with_view(tool_name, raw_result, &view, for_model)
+    }
+}
+
+/// Format up to [`MAX_NOTES_PER_CALL`] note lines into a suffix strictly bounded by
+/// [`MAX_APPENDED_NOTE_BYTES`], appending `[Note: (+N more near-copies)]` when any notes are
+/// omitted.
+fn format_bounded_notes(notes: &[String], target_ends_with_nl: bool) -> String {
+    if notes.is_empty() {
+        return String::new();
+    }
+    let total = notes.len();
+    let mut block = String::with_capacity(MAX_APPENDED_NOTE_BYTES.min(256));
+    if target_ends_with_nl {
+        block.push('\n');
+    } else {
+        block.push_str("\n\n");
+    }
+
+    let mut emitted = 0usize;
+    for note in notes {
+        if emitted >= MAX_NOTES_PER_CALL {
+            break;
+        }
+        let sep_len = usize::from(emitted > 0);
+        let remaining_after = total.saturating_sub(emitted + 1);
+        let summary_reserve = if remaining_after > 0 {
+            format!("\n[Note: (+{remaining_after} more near-copies)]").len()
+        } else {
+            0
+        };
+        if block.len() + sep_len + note.len() + summary_reserve > MAX_APPENDED_NOTE_BYTES {
+            break;
+        }
+        if emitted > 0 {
+            block.push('\n');
+        }
+        block.push_str(note);
+        emitted += 1;
+    }
+
+    let omitted = total.saturating_sub(emitted);
+    if omitted > 0 {
+        let summary = format!("[Note: (+{omitted} more near-copies)]");
+        let sep_len = usize::from(emitted > 0);
+        if block.len() + sep_len + summary.len() <= MAX_APPENDED_NOTE_BYTES {
+            if emitted > 0 {
+                block.push('\n');
+            }
+            block.push_str(&summary);
+        }
+    }
+
+    if emitted == 0 && omitted == 0 {
+        String::new()
+    } else {
+        block
+    }
+}
+
+/// Parse `K` from `reduce_tool_result`'s tabulated header
+/// `"[showing K of N records; ... omitted to fit...]"`.
+fn parse_reduced_record_limit(for_model: &str) -> Option<usize> {
+    let rest = for_model.strip_prefix("[showing ")?;
+    let space = rest.find(' ')?;
+    let count_str = rest.get(..space)?;
+    let after = rest.get(space..)?;
+    if !after.contains(" records;") {
+        return None;
+    }
+    count_str.parse::<usize>().ok()
 }
 
 /* ============================================================================
@@ -1161,7 +1499,7 @@ fn extract_json_item_text(obj: &serde_json::Map<String, serde_json::Value>) -> O
 }
 
 fn try_extract_json_items(body: &str) -> Option<Vec<String>> {
-    if body.len() > MAX_JSON_PARSE_BYTES {
+    if body.len() > MAX_EXTRACT_BYTES {
         return None;
     }
     let first = body.as_bytes().first().copied()?;
@@ -1172,22 +1510,21 @@ fn try_extract_json_items(body: &str) -> Option<Vec<String>> {
     match value {
         serde_json::Value::Object(map) => {
             if let Some(serde_json::Value::Array(arr)) = map.get("results") {
-                let mut items = Vec::with_capacity(arr.len());
-                for elem in arr {
-                    if let serde_json::Value::Object(obj) = elem {
-                        if let Some(txt) = extract_json_item_text(obj) {
-                            items.push(txt);
+                // Preserve exact 1-based slot alignment even for empty/metadata-only elements,
+                // capped at `MAX_ITEMS_PER_CALL`.
+                let cap = arr.len().min(MAX_ITEMS_PER_CALL);
+                let mut items = Vec::with_capacity(cap);
+                for elem in arr.iter().take(cap) {
+                    let txt = match elem {
+                        serde_json::Value::Object(obj) => {
+                            extract_json_item_text(obj).unwrap_or_default()
                         }
-                    } else if let Some(s) = elem.as_str() {
-                        if !s.trim().is_empty() {
-                            items.push(s.to_owned());
-                        }
-                    }
+                        serde_json::Value::String(s) => s.trim().to_owned(),
+                        _ => String::new(),
+                    };
+                    items.push(txt);
                 }
-                if !items.is_empty() {
-                    return Some(items);
-                }
-                return Some(Vec::new());
+                return Some(items);
             }
             if let Some(single) = extract_json_item_text(&map) {
                 return Some(vec![single]);
@@ -1195,15 +1532,22 @@ fn try_extract_json_items(body: &str) -> Option<Vec<String>> {
             None
         }
         serde_json::Value::Array(arr) => {
-            let mut items = Vec::with_capacity(arr.len());
-            for elem in arr {
-                if let serde_json::Value::Object(obj) = elem {
-                    if let Some(txt) = extract_json_item_text(&obj) {
-                        items.push(txt);
+            let cap = arr.len().min(MAX_ITEMS_PER_CALL);
+            let mut items = Vec::with_capacity(cap);
+            let mut any_non_empty = false;
+            for elem in arr.iter().take(cap) {
+                let txt = match elem {
+                    serde_json::Value::Object(obj) => {
+                        extract_json_item_text(obj).unwrap_or_default()
                     }
+                    _ => String::new(),
+                };
+                if !txt.is_empty() {
+                    any_non_empty = true;
                 }
+                items.push(txt);
             }
-            if !items.is_empty() {
+            if any_non_empty {
                 Some(items)
             } else {
                 None
@@ -1229,24 +1573,26 @@ fn matches_numbered_item_start(line: &str, expected_num: usize) -> Option<&str> 
 }
 
 /// Split plain-text numbered search results (`1. ...\n2. ...` or `[1] ...\n[2] ...`) into
-/// individual items. Only invoked for multi-item search tools and only when `>= 2` consecutive
-/// numbered entries starting at 1 are found.
+/// individual items, strictly bounded to `MAX_EXTRACT_BYTES` input bytes and `MAX_ITEMS_PER_CALL`
+/// items.
 fn try_extract_numbered_items(body: &str) -> Option<Vec<String>> {
+    let bounded = cap_utf8_bytes(body, MAX_EXTRACT_BYTES);
     let mut items: Vec<String> = Vec::new();
     let mut current: Option<String> = None;
     let mut expected_num: usize = 1;
 
-    for line in body.lines() {
+    for line in bounded.lines() {
         if let Some(rest) = matches_numbered_item_start(line, expected_num) {
             if let Some(prev) = current.take() {
                 items.push(prev);
+                if items.len() >= MAX_ITEMS_PER_CALL {
+                    break;
+                }
             }
             current = Some(rest.to_owned());
             expected_num += 1;
         } else if let Some(ref mut cur) = current {
             let trimmed_line = line.trim();
-            // Skip pure metadata lines like "path: /content/..." or "url: https://..." so
-            // URLs/paths do not distort content similarity or inject spurious numbers.
             let lower_trim = trimmed_line.to_ascii_lowercase();
             if lower_trim.starts_with("path:") || lower_trim.starts_with("url:") {
                 continue;
@@ -1259,8 +1605,10 @@ fn try_extract_numbered_items(body: &str) -> Option<Vec<String>> {
             }
         }
     }
-    if let Some(last) = current {
-        items.push(last);
+    if items.len() < MAX_ITEMS_PER_CALL {
+        if let Some(last) = current {
+            items.push(last);
+        }
     }
     if items.len() >= 2 {
         Some(items)
@@ -1283,7 +1631,7 @@ fn extract_result_items(tool_name: &str, raw_result: &str) -> Vec<String> {
             return numbered;
         }
     }
-    vec![body.to_owned()]
+    vec![cap_utf8_bytes(body, MAX_EXTRACT_BYTES).to_owned()]
 }
 
 #[cfg(test)]
@@ -1350,8 +1698,55 @@ mod tests {
     #[test]
     fn flag_is_strictly_one() {
         assert!(flag_is_one(Some("1")));
-        for off in [None, Some(""), Some("0"), Some("false"), Some("true"), Some(" 1"), Some("1 "), Some("yes")] {
+        for off in [
+            None,
+            Some(""),
+            Some("0"),
+            Some("false"),
+            Some("true"),
+            Some(" 1"),
+            Some("1 "),
+            Some("yes"),
+        ] {
             assert!(!flag_is_one(off), "{off:?} must be OFF");
         }
+    }
+
+    #[test]
+    fn diary_scope_helpers_catch_spaces_projects_chats_and_obfuscated_tools() {
+        assert!(is_diary_space("diary"));
+        assert!(is_diary_space("diary-extras"));
+        assert!(is_diary_space("\u{200B}Diary"));
+        assert!(is_diary_space("ＤＩＡＲＹ"));
+        assert!(!is_diary_space("work-space"));
+
+        assert!(is_diary_project("cowork-diary-extras"));
+        assert!(is_diary_project("diary-project"));
+        assert!(is_diary_project("journal-2026"));
+        assert!(!is_diary_project("research-project"));
+
+        assert!(is_diary_chat_id("diary-extra-qa-session-1"));
+        assert!(is_diary_chat_id("diary_today"));
+        assert!(!is_diary_chat_id("chat-123"));
+
+        assert!(is_diary_tool("diary_read_today"));
+        assert!(is_diary_tool("Diary_Search"));
+        assert!(is_diary_tool("mcp__noevia_diary__read"));
+        assert!(!is_diary_tool("web_search"));
+        assert!(!is_diary_tool("web_fetch"));
+    }
+
+    #[test]
+    fn reduced_record_limit_parser_extracts_visible_count() {
+        assert_eq!(
+            parse_reduced_record_limit(
+                "[showing 4 of 15 records; 11 omitted to fit. Narrow the query if you need them.]\ntitle\tcontent"
+            ),
+            Some(4)
+        );
+        assert_eq!(
+            parse_reduced_record_limit("[truncated: showing the first 8000 of 12000 characters.]"),
+            None
+        );
     }
 }
