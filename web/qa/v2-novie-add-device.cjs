@@ -153,6 +153,23 @@ const whole = (name, newHow, knownHow) => async (browser) => withDoor(browser, n
 
 const CASES = [
   whole('phone-de', SMALL, GERMAN), whole('computer', GERMAN, SMALL), whole('light', LIGHT, LIGHT),
+  // A phone held sideways: the card is higher than the view, so it scrolls in itself. "Add" waits until its end was in view, "No" is one move away, and all of it works.
+  (browser) => withDoor(browser, 'sideways', async ({ base, door, make }) => {
+    const known = await make({ w: 568, h: 320, locale: 'de-DE', phone: true }, true), fresh = await make({ w: 568, h: 320, locale: 'de-DE', phone: true });
+    await open(known.page, base); await unlock(known.page);
+    const number = await ask(fresh, base);
+    const seen = await fresh.page.evaluate(() => { const n = document.querySelector('[data-novie-number]').getBoundingClientRect(); return n.top >= 0 && n.bottom <= innerHeight && document.elementFromPoint(n.left + n.width / 2, n.top + n.height / 2)?.closest('.nt-adding') !== null; });
+    check(seen, 'sideways: the number is in view'); await looks(fresh, 'sideways-new-number');
+    await back(known.page); const card = known.page.locator('[data-novie-new-device]'); await card.waitFor({ timeout: 10000 }); await known.page.waitForTimeout(500);
+    const room = await known.page.evaluate(() => Math.round(document.querySelector('.nt-new-key').getBoundingClientRect().height));
+    check(room >= 120, 'sideways: there is room to read the card', String(room)); await looks(known, 'sideways-known-card');
+    check((await cardFits(known.page)) <= 1 || await known.page.locator('[data-novie-new-yes]').isDisabled(), 'sideways: not to be added before its end was in view');
+    await known.page.locator('[data-novie-new-no]').scrollIntoViewIfNeeded(); check(await wholeNo(known.page), 'sideways: "No" is one move away');
+    await looks(known, 'sideways-known-end');
+    await typeNumber(known.page, number); await looks(known, 'sideways-known-typed'); await known.page.locator('[data-novie-new-yes]').click();
+    await fresh.page.locator('[data-novie-adding="added"]').waitFor({ timeout: 10000 }); await unlock(fresh.page);
+    check((await door()).heard.filter((x) => x.do === 'add_key' && x.step === 'answer').length === 1, 'sideways: added, and it opens her');
+  }),
   (browser) => withDoor(browser, 'no', async ({ base, make }) => {
     const known = await make(LARGE, true), fresh = await make(SMALL);
     await open(known.page, base); await unlock(known.page);
