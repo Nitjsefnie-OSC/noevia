@@ -71,7 +71,8 @@ device the only way is her machine.
    names is refused. The answer holds six digits; no other answer does. The page shows them with the time left, and asks `wait`
    every two seconds while it is in view.
 2. **A device that opens her** finds the request in `status` (`keys.asking`: what the device calls itself, since when, until when) and
-   shows a card above the talk. He types the number; the page never has it, so nothing can fill it in. `begin` with the number gives
+   shows a card above the talk: which key he is adding, only with that device in his hand, and that unlocking her never asks for a
+   number, so whoever only wants to unlock presses "No, that isn't me". He types the number; the page never has it, so nothing can fill it in. `begin` with the number gives
    the challenge for one touch with a label of its own (`noevia/agents-door/add-key/v1`), `answer` brings the touch. Her door binds
    it to this one request and its key, counts wrong numbers (`wrong_number` with `left`) and locks adding after three (`too_many`
    with `retry_after`). "No, that isn't me" is one press.

@@ -185,6 +185,9 @@ test('the device that opens her asks for the number and never has it itself', ()
   const card = await d.waitFor(() => d.q('[data-novie-new-device]'), { what: 'the card' }), box = () => d.q('[data-novie-new-number]');
   assert.match(card.textContent, /A new device wants to open Novie\./);
   assert.match(card.textContent, /only if that device is in your hand right now/);
+  assert.match(card.querySelector('[data-novie-new-key]').textContent, /^You are adding a new key “PC<U\+202E> <b>x<\/b>”\./);
+  assert.match(card.textContent, /Unlocking Novie never asks for a number\. If you only want to unlock her, press “No, that isn’t me”\./);
+  assert.equal(d.q('[data-novie-new-no]').textContent, 'No, that isn’t me', 'the button it names');
   assert.equal(card.querySelector('bdi').textContent, 'PC<U+202E> <b>x</b>', 'foreign words, as plain text, apart from the page’s own');
   assert.equal(card.querySelector('b'), null);
   assert.deepEqual([box().value, box().getAttribute('autocomplete'), box().getAttribute('inputmode')], ['', 'off', 'numeric']);

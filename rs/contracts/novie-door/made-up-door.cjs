@@ -311,10 +311,10 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
         notShut();
         const publicKey = keyOf(Buffer.from(body.key.public, 'base64url'));
         if (!publicKey) throw new Problem('bad_request');
+        if (request()) throw new Problem('busy', { retry_after: Math.ceil((asking.until - Date.now()) / 1000) });
         const same = (k) => k.id === body.key.id || k.publicKey.export({ type: 'spki', format: 'der' }).equals(publicKey.export({ type: 'spki', format: 'der' }));
         if (allKeys().some(same)) throw new Problem('key_known');
         if (allKeys().length >= MOST) throw new Problem('keys_full');
-        if (request()) throw new Problem('busy', { retry_after: Math.ceil((asking.until - Date.now()) / 1000) });
         const now = Date.now();
         asking = { ask: id('k'), id: body.key.id, publicKey, public: body.key.public, name: plainName(body.name), since: now, until: now + askingMs, number: String(crypto.randomInt(1e6)).padStart(6, '0') };
         return [{ event: 'key_asked', ask: asking.ask, number: asking.number, until: stamp(asking.until), ...door.falsely?.key }];

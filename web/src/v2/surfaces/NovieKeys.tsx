@@ -117,14 +117,16 @@ function Card({ asking, keys }: { asking: Asking; keys: NovieKeys }) {
   const t = useT();
   const { busy, why } = useKeys(keys);
   const [typed, setTyped] = useState('');
+  // The device's own word for itself stands in the sentence as an element of its own, so it can't run on into it.
+  const [before, after] = t('novie.new.key', { name: '\n' }).split('\n');
   const box = useRef<HTMLInputElement>(null), id = useId(), says = useId();
   // A wrong number goes away, so that the next one is typed anew.
   useEffect(() => { if (why?.code === 'wrong_number' && why.left) { setTyped(''); box.current?.focus(); } }, [why]);
   const go = () => void keys.confirm(typed);
   return (
     <ApprovalCard as="section" which={asking.ask} data-novie-new-device="" aria-label={t('novie.new.title')} title={t('novie.new.title')}>
-      <p>{t('novie.new.hand')}</p>
-      <p>{t('novie.new.calls')} <Name name={asking.name} /></p>
+      <p data-novie-new-key="">{before}<Name name={asking.name} />{after} {t('novie.new.hand')}</p>
+      <p data-novie-new-only="">{t('novie.new.only')}</p>
       <form className="nt-type" onSubmit={(e) => { e.preventDefault(); go(); }}>
         <label htmlFor={id}>{t('novie.new.number')}</label>
         <Input id={id} ref={box} value={typed} inputMode="numeric" autoComplete="off" autoCorrect="off" spellCheck={false} maxLength={9} data-novie-new-number="" className="nt-digits" aria-describedby={why ? says : undefined} aria-invalid={why?.code === 'wrong_number' || undefined}

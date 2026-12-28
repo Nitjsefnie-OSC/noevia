@@ -98,6 +98,9 @@ const whole = (name, newHow, knownHow) => async (browser) => withDoor(browser, n
   const card = known.page.locator('[data-novie-new-device]'), box = known.page.locator('[data-novie-new-number]');
   await card.waitFor({ timeout: 10000 });
   check(await box.inputValue() === '' && !(await known.page.content()).includes(number) && !known.heard.join('').includes(number), `${name}: the other one never gets the number, and nothing is filled in`);
+  const says = await card.innerText(), de = knownHow.locale === 'de-DE', name5 = (await card.locator('bdi').innerText());
+  check(says.includes(de ? `Du fügst einen neuen Schlüssel „${name5}“ hinzu.` : `You are adding a new key “${name5}”.`), `${name}: it says that a key is added, and which`);
+  check((de ? /fragt Novie nie nach einer Zahl\..*„Nein, das bin ich nicht“/ : /never asks for a number\..*“No, that isn’t me”/).test(says) && says.includes(await known.page.locator('[data-novie-new-no]').innerText()), `${name}: and that unlocking never asks for a number`);
   const cut = await cardFits(known.page); check(cut <= 1, `${name}: the whole card is in view, "No" too`, String(cut));
   await looks(known, `${name}-known-card`);
   await box.fill(wrongOf(number)); await known.page.waitForTimeout(700); await known.page.locator('[data-novie-new-yes]').click(); // a press counts only on a button that could be pressed for half a second
@@ -167,6 +170,29 @@ const CASES = [
     check(await known.page.locator('.nav-i', { hasText: 'What opens her' }).count() === 0, 'older: and nothing in her menu');
   }),
 ];
+
+/** The two sentences in every language, from a card of its own each: said, whole, and with the name in them. */
+const LANGUAGES = ['en-GB', 'de-DE', 'es-ES', 'fr-FR', 'it-IT', 'nb-NO', 'nl-NL', 'pt-BR', 'sv-SE'];
+CASES.push((browser) => withDoor(browser, 'languages', async ({ base, door, make }) => {
+  const known = await make(SMALL, true), fresh = await make(SMALL), seen = new Set();
+  await open(known.page, base); await unlock(known.page); await ask(fresh, base);
+  for (const locale of LANGUAGES) {
+    await known.ctx.request.put(`${base}/api/account/preferences`, { data: { locale } });
+    await known.page.reload();
+    const card = known.page.locator('[data-novie-new-device]'); await card.waitFor({ timeout: 15000 });
+    await known.page.waitForFunction((l) => document.documentElement.lang === l, locale, { timeout: 8000 }).catch(() => {}); await known.page.waitForTimeout(400);
+    const [key, only, no, bdi] = [await card.locator('[data-novie-new-key]').innerText(), await card.locator('[data-novie-new-only]').innerText(), await card.locator('[data-novie-new-no]').innerText(), await card.locator('bdi').innerText()];
+    const cut = await cardFits(known.page), l = await layout(known.page);
+    check(!!bdi && key.includes(bdi) && only.includes(no) && !seen.has(only), `languages: ${locale} says both, and names the button that is there`, only.slice(0, 50));
+    check(l.side <= 0 && !l.out.length && !l.low.length, `languages: ${locale}, nothing sideways or too small`, JSON.stringify(l));
+    // Where the longest words don't fit a phone of 320, "No" is still there with one move of the thumb.
+    await card.locator('[data-novie-new-no]').scrollIntoViewIfNeeded();
+    check(await card.locator('[data-novie-new-no]').isVisible() && cut < 120, `languages: ${locale}, the card is in reach`, String(cut));
+    seen.add(only);
+    await known.page.screenshot({ path: path.join(OUT, `card-${locale}.png`) });
+  }
+  check(seen.size === LANGUAGES.length && (await door()).touches === 1, 'languages: nine of them, and nothing was touched');
+}));
 
 (async () => {
   if (!fs.existsSync(path.join(DIST, 'ui-v2.html'))) { console.error(`no build at ${DIST}`); process.exit(1); }
