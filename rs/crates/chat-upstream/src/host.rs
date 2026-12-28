@@ -353,6 +353,9 @@ impl<H: Host, R: Rows> Host for ProviderHost<'_, H, R> {
     fn tool_loop_breaker(&self) -> bool {
         self.inner.tool_loop_breaker()
     }
+    fn prefix_lineage_log(&self) -> bool {
+        self.inner.prefix_lineage_log()
+    }
     fn novie_exempt(&self) -> bool {
         self.inner.novie_exempt()
     }

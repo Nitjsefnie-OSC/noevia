@@ -41,6 +41,7 @@ pub mod identity;
 pub mod js;
 pub mod native;
 pub mod parallel;
+pub mod prefix_lineage;
 pub mod prepared;
 pub mod prompt_prefix;
 pub mod record;
