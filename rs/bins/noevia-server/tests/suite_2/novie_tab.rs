@@ -1737,6 +1737,42 @@ async fn her_pictures_come_back_as_pictures_and_as_nothing_else() {
     assert_eq!(names(&him.say("hi").await).last(), Some(&"end"));
 }
 
+/// The page for previews with scripts is the same for everything, is walled wherever it is opened, and never asks her door.
+#[tokio::test]
+async fn the_stage_for_previews_is_walled_and_holds_nothing() {
+    let (_data, door, him) = tab().await;
+    let heard = door.heard().len();
+    let stage = him.get("/stage").await;
+    let header = |name: &str| {
+        let found = stage.headers.iter().find(|(k, _)| k == name);
+        found.unwrap().1.clone()
+    };
+    assert_eq!(stage.status, 200);
+    assert_eq!(header("content-type"), "text/html; charset=utf-8");
+    assert_eq!(header("x-frame-options"), "SAMEORIGIN");
+    assert_eq!(header("referrer-policy"), "no-referrer");
+    let policy = header("content-security-policy");
+    let rules: Vec<&str> = policy.split("; ").collect();
+    assert_eq!(rules[0], "sandbox allow-scripts", "{policy}");
+    assert_eq!(rules[1], "default-src 'none'", "{policy}");
+    assert!(rules.contains(&"frame-ancestors 'self'"));
+    for never in [
+        "allow-same-origin",
+        "allow-top",
+        "allow-popups",
+        "allow-forms",
+        "allow-modals",
+        "allow-downloads",
+        "connect-src",
+        "http",
+        "*",
+    ] {
+        assert!(!policy.contains(never), "{never}: {policy}");
+    }
+    assert_eq!(stage.text, him.get("/stage?x=<script>").await.text);
+    assert_eq!(door.heard().len(), heard);
+}
+
 /// noevia#4689: tab A asked with the unlock from before her door started again, tab B unlocked meanwhile, and A's answer
 /// comes last. Both share one cookie, so A's answer must leave it alone.
 #[tokio::test]

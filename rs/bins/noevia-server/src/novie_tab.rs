@@ -485,6 +485,7 @@ pub async fn serve(app: &Arc<App>, him: Him, creds: Creds, req: Request<Body>) -
             "history",
             history(&settings, pass, parts.uri.query().unwrap_or_default()).await,
         ),
+        ("GET", "/stage") => ("stage", Ok(stage())),
         ("GET", "/picture") => (
             "picture",
             picture(&settings, pass, parts.uri.query().unwrap_or_default()).await,
@@ -718,6 +719,37 @@ async fn history(settings: &Settings, pass: Option<Pass>, query: &str) -> Reply 
     }
     let older = end.ok_or(Refusal::Odd)?;
     ok(json!({"messages": messages, "older": older}))
+}
+
+/// The walled page in which a preview of what she wrote may run its scripts, after he has pressed for it. It is always
+/// the same and holds nothing: the words come from our page by `postMessage`, once. `sandbox` in the header gives it an
+/// origin of its own wherever it is opened, so it has no cookies, no storage and no way to this app; the policy lets it
+/// load and send nothing. Only our own page may frame it.
+const STAGE: &str = "<!doctype html><meta charset=\"utf-8\"><title>Preview</title><script>addEventListener('message',function(e){var d=e.data;if(e.source!==parent||!d||typeof d.html!=='string')return;document.open();document.write(d.html);document.close()},{once:true});parent.postMessage('stage','*')</script>";
+const STAGE_CSP: &str = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; frame-ancestors 'self'; base-uri 'none'; form-action 'none'";
+
+fn stage() -> Response<Body> {
+    let mut res = Response::new(Body::from(STAGE));
+    let h = res.headers_mut();
+    reply::security_headers(h, true);
+    h.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/html; charset=utf-8"),
+    );
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    h.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(STAGE_CSP),
+    );
+    h.insert(
+        header::X_FRAME_OPTIONS,
+        HeaderValue::from_static("SAMEORIGIN"),
+    );
+    h.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+    res
 }
 
 /// A picture of this chat, by the id her door gave it. What it is, its own first bytes say; anything else is no picture.
