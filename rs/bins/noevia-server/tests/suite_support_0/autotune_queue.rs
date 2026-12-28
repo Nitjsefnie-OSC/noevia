@@ -592,7 +592,10 @@ async fn queue_diag_records_tuner_queue_502_branch_without_message_text() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn queue_diag_records_403_on_diary_tainted_egress_refusal() {
-    use noevia_server::autotune_queue_routes::{QueueDiagBranch, QueueDiagErrorKind};
+    use axum::body::Body;
+    use axum::http::Request;
+    use noevia_server::autotune_queue_routes::{self, QueueDiagBranch, QueueDiagErrorKind};
+    use noevia_server::egress::{self, EgressContext};
 
     let rig = rig_with_loader_url("http://1.1.1.1:18080".into()).await;
     let now = std::time::SystemTime::now()
@@ -609,9 +612,30 @@ async fn queue_diag_records_403_on_diary_tainted_egress_refusal() {
             now + noevia_server::hermes_diary_bridge::MIN_TAINT_CLEAR_WAIT_MS,
         );
 
+    // 1. Full front HTTP stack refuses tainted external queue request with 403.
     let (status, body) = get(rig.front.addr, QUEUE, ADMIN).await;
     assert_eq!(status, 403, "{body}");
     assert_eq!(body["code"], "diary_tainted_external_refused");
+
+    // 2. When taint activates by the time `autotune_queue_routes::serve` calls `timed_get_capped`,
+    //    `egress` marks `was_taint_refused()` (causing `lib.rs` to serve 403) and `QueueDiag`
+    //    records & logs `status: 403` with `error_kind: "egress_refused"` and zero leaks.
+    let ctx = EgressContext::for_tenant(&rig.front.app, A);
+    let req = Request::builder()
+        .method("GET")
+        .uri(QUEUE)
+        .header("cookie", ADMIN)
+        .body(Body::empty())
+        .unwrap();
+    let _resp = egress::scope_context(
+        ctx.clone(),
+        autotune_queue_routes::serve(&rig.front.app, req, QUEUE.to_owned()),
+    )
+    .await;
+    assert!(
+        ctx.was_taint_refused(),
+        "expected timed_get_capped to mark ctx.was_taint_refused() for lib.rs 403 override"
+    );
 
     let diag = last_diag(&rig);
     assert_eq!(diag.status, 403);
