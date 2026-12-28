@@ -239,6 +239,7 @@ export class NovieTab {
   private kept: Mine | null = null;
   /** Pictures the history was already asked for once more. */
   private readonly refetched = new Set<string>();
+  private refetching: Promise<void> | null = null;
   private now: Talk | null = null;
   private talks: Talk[] = [];
   private told: Hint[] = [];
@@ -797,7 +798,8 @@ export class NovieTab {
   async pictureGone(picture: string): Promise<void> {
     if (this.refetched.has(picture) || this.now?.stream || this.closed) return;
     this.refetched.add(picture);
-    await this.refresh(true).catch(() => undefined);
+    // Nine of them missing are one look at the history, and all nine wait for it.
+    await (this.refetching ??= this.refresh(true).catch(() => undefined).finally(() => { this.refetching = null; }));
   }
 
   // ── The passkey ───────────────────────────────────────────────────────────────────────────

@@ -100,7 +100,7 @@ const whole = (name, newHow, knownHow) => async (browser) => withDoor(browser, n
   check(await box.inputValue() === '' && !(await known.page.content()).includes(number) && !known.heard.join('').includes(number), `${name}: the other one never gets the number, and nothing is filled in`);
   const cut = await cardFits(known.page); check(cut <= 1, `${name}: the whole card is in view, "No" too`, String(cut));
   await looks(known, `${name}-known-card`);
-  await known.page.waitForTimeout(600); await box.fill(wrongOf(number)); await known.page.locator('[data-novie-new-yes]').click(); // a press counts only once the button stood still for half a second
+  await box.fill(wrongOf(number)); await known.page.waitForTimeout(700); await known.page.locator('[data-novie-new-yes]').click(); // a press counts only on a button that could be pressed for half a second
   await known.page.waitForFunction(() => /2/.test(document.querySelector('[data-novie-new-device] [role="alert"]')?.textContent ?? ''), null, { timeout: 8000 });
   check((await door()).touches === 1, `${name}: a wrong number gets no touch`);
   await looks(known, `${name}-known-wrong`);

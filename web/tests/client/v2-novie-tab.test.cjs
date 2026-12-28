@@ -3407,6 +3407,15 @@ test('pictures: small in the talk, large at a press, to save under a plain name;
     await broken(); assert.equal(d.qa('[data-novie-picture] img').length, 4, 'once more'); const after = reads(); assert.ok(after > before, 'the history was looked at');
     await broken(); assert.match(d.q('[data-novie-picture=gone]').textContent, /There was a picture here/); await d.settle(60); assert.equal(reads(), after);
   });
+  // Nine at once are one look at the history, and none is asked for again before it is there.
+  await withDom(server, {}, async (d) => {
+    const m = madeUp(); m.she.messages = [{ ...line('m_1', 'him', ''), pictures: 1, shown: [pic(0)] }, { ...line('m_2', 'novie', 'Nine.'), pictures: 9, shown: Array.from({ length: 9 }, (_, i) => pic(i + 1)) }];
+    await page(d, m); assert.equal(d.q('[data-line=m_1]').hasAttribute('data-novie-pictures'), true, 'his picture without a word keeps the place of its message');
+    const n = m.asked.length, keys = () => d.qa('[data-novie-picture] img'), first = keys(); const wait = held(() => status()); m.she.answer['/status'] = wait.answer;
+    await d.act(async () => { for (const i of first) i.dispatchEvent(new d.w.Event('error')); await tick(20); });
+    assert.equal(m.asked.slice(n).filter((x) => x.p === '/status').length, 1); assert.ok(keys().every((i, k) => i === first[k]), 'they wait');
+    delete m.she.answer['/status']; await d.act(async () => { wait.go(); await tick(30); }); assert.ok(keys().length === 10 && keys().every((i, k) => i !== first[k]), 'then each is asked for once more');
+  });
   // An answer that has just come, and one of an older server that only counts.
   await withDom(server, {}, async (d) => {
     const m = madeUp(); const { tab } = await page(d, m);
@@ -3434,5 +3443,6 @@ test('a device without her passkey: why it stays locked, and the way over his ph
     await d.click(d.q('[data-novie-phone]')); await d.settle(20); const { hints, ...rest } = asks.at(-1); assert.deepEqual([hints, rest], [['hybrid'], plain], 'the browser begins with its code; everything else is the same');
   });
   await locked('NotAllowedError', { hybridTransport: false }, async ({ d }) => { await d.click(d.q('[data-novie-unlock]')); await d.waitFor(() => d.q('[data-novie-key]')); await d.settle(20); assert.equal(d.q('[data-novie-phone]'), null); assert.match(d.q('[data-novie-key]').textContent, /open her on one that does/); });
+  await locked('SecurityError', false, async ({ d }) => { await d.click(d.q('[data-novie-unlock]')); await d.waitFor(() => d.q('[data-novie-key]')); assert.equal(d.q('[data-novie-phone]'), null, 'not under the sentence that passkeys do not work here'); });
   await locked('Error', null, async ({ d }) => { await d.click(d.q('[data-novie-unlock]')); await d.waitFor(() => d.q('[data-novie-key]')); assert.equal(d.q('[data-novie-phone]'), null); assert.match(d.q('[data-novie-key]').textContent, /don.t work in this browser or app/); });
 });
