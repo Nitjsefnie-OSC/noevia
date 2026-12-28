@@ -141,6 +141,10 @@ header.nt-bar { flex: none; padding: var(--sp-4) var(--sp-5) 0 }
 @media (pointer: coarse) { .nt-more, .nt-below button, .nt-queue button, .nt-stop .nav-i { min-height: 44px } .nt-file button { width: 44px; height: 44px } }
 /* The keyboard is open and she asks something: its beginning and the row with "Deny" need the height of the quiet place. */
 :root[data-short-viewport] .nt[data-asks] .nt-sky { display: none }
+:root[data-short-viewport] .nt[data-asks] .nt-plus { display: none }
+:root[data-short-viewport] .nt[data-asks] .nt-box .composer:has(> .nt-waits):has(> .nt-plus) { display: flex }
+:root[data-short-viewport] .nt[data-asks] .nt-box .composer:has(> .nt-waits):has(> .nt-plus) > textarea { flex: 1 1 100px; width: auto }
+:root[data-short-viewport] .nt[data-asks] .nt-box .composer:has(> .nt-waits):has(> .nt-plus) > .comp-row { flex: none }
 :root[data-short-viewport] .nt[data-asks] .nt-foot { gap: var(--sp-1); padding-block: var(--sp-2) }
 :root[data-short-viewport] .nt[data-asks] .nt-acts { row-gap: var(--sp-1) }
 /* A phone on its side: the words need the height. */
