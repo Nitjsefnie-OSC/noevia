@@ -41,6 +41,7 @@ pub mod identity;
 pub mod js;
 pub mod native;
 pub mod parallel;
+pub mod prefix_lineage;
 pub mod prepared;
 pub mod prompt_prefix;
 pub mod record;
@@ -55,6 +56,7 @@ pub mod stages;
 pub mod taint;
 pub mod title;
 pub mod tool_loop;
+pub mod web_dedup;
 
 pub use event::{Event, Phase, TimeToFirstToken};
 pub use guard::{ArgGuard, Failure};

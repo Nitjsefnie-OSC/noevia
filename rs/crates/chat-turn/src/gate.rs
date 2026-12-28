@@ -375,6 +375,9 @@ pub struct Tools<'a> {
     pub egress: Option<&'a Egress>,
     /// #844: chat.cjs `cloudHold`.
     hold: chat_egress::CloudHold,
+    /// Opt-in turn-local 3-stage near-duplicate guard for web search/fetch results (`None` when
+    /// `NOEVIA_WEB_DEDUP_GUARD` is OFF or on Diary turns). Dropped when the turn ends.
+    pub web_dedup: Option<crate::web_dedup::WebDedupGuard>,
 }
 
 fn audit_denied<H: Host>(host: &H, name: &str, reason: &str) {
@@ -508,6 +511,41 @@ impl<'a> Tools<'a> {
             client: ClientResults::default(),
             egress: None,
             hold: chat_egress::CloudHold::default(),
+            web_dedup: None,
+        }
+    }
+
+    /// Permanently disable the turn-local web dedup guard for the rest of this turn (e.g. if a
+    /// Diary tool is invoked mid-turn).
+    pub(crate) fn disable_web_dedup(&mut self) {
+        self.web_dedup = None;
+    }
+
+    /// Annotate a successful web search / web fetch result strictly AFTER `frame_untrusted` closes
+    /// `</untrusted>` (flags-only: 100% of `framed_content` is preserved verbatim and the appended
+    /// `[Note: ...]` block sits outside the untrusted boundary so web content cannot spoof flags).
+    /// No-op when `web_dedup` is `None`, `host.web_dedup_guard()` is false, or `tool_name` is not
+    /// an allowlisted web tool.
+    pub(crate) fn annotate_web_result<H: Host>(
+        &mut self,
+        host: &H,
+        tool_name: &str,
+        raw_result: &str,
+        for_model_view: &str,
+        framed_content: String,
+    ) -> String {
+        if crate::web_dedup::is_diary_tool(tool_name) || !host.web_dedup_guard() {
+            self.web_dedup = None;
+            return framed_content;
+        }
+        match self.web_dedup.as_mut() {
+            Some(guard) => guard.annotate_tool_result_with_view(
+                tool_name,
+                raw_result,
+                for_model_view,
+                framed_content,
+            ),
+            None => framed_content,
         }
     }
 
@@ -763,17 +801,30 @@ impl<'a> Tools<'a> {
                 }
             },
         };
+        if crate::web_dedup::is_diary_tool(&call.name) {
+            self.disable_web_dedup();
+        }
+        let is_error = result.starts_with("ERROR")
+            && !result.get(5..).is_some_and(|rest| {
+                rest.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+            });
+        let applied = ran_ok && write_print.is_some() && !failed && !is_error;
+        let ok = !failed && !is_error;
+        let result_succeeded = ok
+            && !self.not_approved.contains(&result)
+            && !self.not_run.contains(&result);
         let for_model = (self.reduce)(&result, self.tool_result_cap);
         let framed = prompt_framing::framing::frame_untrusted(
             &js::to_units("tool result"),
             &name_units,
             &js::to_units(&for_model),
         );
-        let is_error = result.starts_with("ERROR")
-            && !result.get(5..).is_some_and(|rest| {
-                rest.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
-            });
-        let applied = ran_ok && write_print.is_some() && !failed && !is_error;
+        let framed_text = js::from_units(&framed);
+        let model_content = if result_succeeded {
+            self.annotate_web_result(host, &call.name, &result, &for_model, framed_text)
+        } else {
+            framed_text
+        };
         let user = host.user_id();
         if applied {
             if let Some(fp) = &write_print {
@@ -802,7 +853,6 @@ impl<'a> Tools<'a> {
         if self.is_public(&call.name, applied) {
             event.push(("public", JValue::Bool(true)));
         }
-        let ok = !failed && !is_error;
         let links = if ok {
             (self.source_links)(&result)
         } else {
@@ -813,7 +863,7 @@ impl<'a> Tools<'a> {
             message: js::obj([
                 ("role", js::s("tool")),
                 ("tool_call_id", call.id.clone()),
-                ("content", js::s(js::from_units(&framed))),
+                ("content", js::s(model_content)),
             ]),
             applied: applied.then(|| (call.name.clone(), card_target.clone())),
             wrote,
@@ -1013,23 +1063,36 @@ impl<'a> Tools<'a> {
 
     fn finalize_read_outcome<H: Host>(
         &mut self,
-        _host: &H,
+        host: &H,
         call: &Call,
         name_units: &[u16],
         offset: f64,
         result: String,
         failed: bool,
     ) -> Outcome {
+        if crate::web_dedup::is_diary_tool(&call.name) {
+            self.disable_web_dedup();
+        }
+        let is_error = result.starts_with("ERROR")
+            && !result.get(5..).is_some_and(|rest| {
+                rest.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+            });
+        let ok = !failed && !is_error;
+        let result_succeeded = ok
+            && !self.not_approved.contains(&result)
+            && !self.not_run.contains(&result);
         let for_model = (self.reduce)(&result, self.tool_result_cap);
         let framed = prompt_framing::framing::frame_untrusted(
             &js::to_units("tool result"),
             name_units,
             &js::to_units(&for_model),
         );
-        let is_error = result.starts_with("ERROR")
-            && !result.get(5..).is_some_and(|rest| {
-                rest.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
-            });
+        let framed_text = js::from_units(&framed);
+        let model_content = if result_succeeded {
+            self.annotate_web_result(host, &call.name, &result, &for_model, framed_text)
+        } else {
+            framed_text
+        };
         let mut event = vec![
             ("type", js::s("tool_result")),
             ("index", js::n(offset + call.index)),
@@ -1045,7 +1108,6 @@ impl<'a> Tools<'a> {
         if self.is_public(&call.name, false) {
             event.push(("public", JValue::Bool(true)));
         }
-        let ok = !failed && !is_error;
         let links = if ok {
             (self.source_links)(&result)
         } else {
@@ -1056,7 +1118,7 @@ impl<'a> Tools<'a> {
             message: js::obj([
                 ("role", js::s("tool")),
                 ("tool_call_id", call.id.clone()),
-                ("content", js::s(js::from_units(&framed))),
+                ("content", js::s(model_content)),
             ]),
             applied: None,
             wrote: false,

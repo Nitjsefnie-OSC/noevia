@@ -12,6 +12,7 @@
 pub mod dav;
 pub mod href;
 pub mod ical;
+pub mod intervals;
 pub mod objects;
 pub mod summary;
 pub mod time;

@@ -3418,13 +3418,8 @@ async fn native_downloads(
                         } else {
                             Vec::new()
                         };
-                        let response = download_plan_response(table, plan);
+                        let response = download_plan_response_with_setups(table, plan, records);
                         if response.status() == StatusCode::OK {
-                            if let Some(cards) = table.cards() {
-                                for record in &records {
-                                    cards.setups().save(record);
-                                }
-                            }
                             #[cfg(feature = "native-section-writes")]
                             if is_main_download && !dl_paths.is_empty() {
                                 if let Some(writes) = state.section_writes.clone() {
@@ -3506,10 +3501,34 @@ async fn native_downloads(
     }
 }
 
-#[cfg(all(
-    feature = "native-downloads",
-    any(test, feature = "native-download-plan")
-))]
+#[cfg(all(feature = "native-downloads", feature = "native-download-plan"))]
+fn download_plan_response_with_setups(
+    table: &Arc<downloads::Downloads>,
+    plan: downloads::Plan,
+    records: Vec<setup::Setup>,
+) -> Response {
+    let Ok(code) = StatusCode::from_u16(plan.status) else {
+        return internal_error();
+    };
+    if code == StatusCode::OK {
+        match table.queue_with_setups(plan.jobs, records) {
+            downloads::Queued::Done => {}
+            downloads::Queued::Raised => return internal_error(),
+            downloads::Queued::Deleting => {
+                return detail(StatusCode::CONFLICT, downloads::DELETE_IN_PROGRESS)
+            }
+            downloads::Queued::Full => {
+                return detail(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "too many downloads are held; clear the finished ones",
+                )
+            }
+        }
+    }
+    json_bytes(code, plan.body)
+}
+
+#[cfg(all(feature = "native-downloads", test))]
 fn download_plan_response(table: &Arc<downloads::Downloads>, plan: downloads::Plan) -> Response {
     let Ok(code) = StatusCode::from_u16(plan.status) else {
         return internal_error();

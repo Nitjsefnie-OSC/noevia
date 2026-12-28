@@ -484,11 +484,15 @@ impl Downloads {
         let now = self.now();
         match outcome {
             Ok(()) => {
+                #[cfg(feature = "native-download-plan")]
+                self.finish_pending_setup(&job, true, now).await;
                 let mut s = job.state();
                 s.status = "done";
                 s.completed_at = Some(now);
             }
             Err(Stop::Cancelled) => {
+                #[cfg(feature = "native-download-plan")]
+                self.finish_pending_setup(&job, false, now).await;
                 {
                     let mut s = job.state();
                     s.status = "canceled";
@@ -506,6 +510,8 @@ impl Downloads {
                 }
             }
             Err(Stop::Failed(e) | Stop::Fatal(e)) => {
+                #[cfg(feature = "native-download-plan")]
+                self.finish_pending_setup(&job, false, now).await;
                 let mut s = job.state();
                 s.status = "error";
                 s.error = Some(e);
@@ -539,6 +545,37 @@ impl Downloads {
             )
         })
         .await;
+    }
+
+    /// Persist the deferred placement setup record once every shard in the section completes;
+    /// any cancelled or failed shard aborts the record so nothing stale lands on disk.
+    #[cfg(feature = "native-download-plan")]
+    async fn finish_pending_setup(&self, job: &Job, succeeded: bool, now: f64) {
+        let Some(pending) = job.pending_setup.as_ref() else {
+            return;
+        };
+        let should_save = {
+            let mut st = super::lock(&pending.state);
+            if !succeeded {
+                st.aborted = true;
+                false
+            } else {
+                st.remaining = st.remaining.saturating_sub(1);
+                st.remaining == 0 && !st.aborted
+            }
+        };
+        if should_save {
+            if let Some(cards) = self.cards() {
+                let mut record = pending.setup.clone();
+                if now.is_finite() && now > 0.0 {
+                    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                    {
+                        record.created_at = now as u64;
+                    }
+                }
+                let _ = crate::work::spawn_blocking(move || cards.setups().save(&record)).await;
+            }
+        }
     }
 
     /// noevia#1959: `safe_dest` again (the folders may have changed while the job waited),

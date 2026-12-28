@@ -327,7 +327,7 @@ impl<H: Host> Turn<'_, H> {
             ),
         ]);
         let answer = self
-            .request(&body, "low", None, false, Some(180_000), None)
+            .request_unobserved(&body, "low", None, false, Some(180_000), None)
             .await
             .map_err(|e| refuse(&e))?;
         let Some(reply) = answer.body.filter(|_| (200..300).contains(&answer.status)) else {

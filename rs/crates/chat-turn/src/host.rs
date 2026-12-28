@@ -343,8 +343,19 @@ pub trait Host: Sync {
     fn stable_tool_schema(&self) -> bool {
         false
     }
+    /// Opt-in `NOEVIA_WEB_DEDUP_GUARD=1` (strictly `"1"`, default OFF).
+    /// When enabled, flags near-duplicate web search / web fetch results within a single turn
+    /// without dropping or modifying original text (never applied to Diary, memory, or projects).
+    fn web_dedup_guard(&self) -> bool {
+        false
+    }
     /// Opt-in `NOEVIA_TOOL_LOOP_BREAKER=1` (strictly `"1"`, default OFF).
     fn tool_loop_breaker(&self) -> bool {
+        false
+    }
+    /// Opt-in `NOEVIA_PREFIX_LINEAGE_LOG=1` (strictly `"1"`, default OFF).
+    /// Pure observational metadata-only prefix-stability telemetry; never runs on Diary turns.
+    fn prefix_lineage_log(&self) -> bool {
         false
     }
     /// Hard exemption for Novie's turns (owner rule: Novie is never restricted).

@@ -92,6 +92,31 @@ pub fn section_for(path: &str) -> Option<String> {
     plain(stem).then(|| stem.to_owned())
 }
 
+/// Like [`section_for`], but matches every shard (`00001-of-N` .. `NNNNN-of-N`) of a split
+/// model as well as a single GGUF file, returning their shared section stem.
+pub fn section_group_for(path: &str) -> Option<String> {
+    let name = path.rsplit('/').next()?;
+    if !name.to_ascii_lowercase().ends_with(".gguf")
+        || name.to_ascii_lowercase().contains("mmproj")
+        || model_autoconfig::files::looks_like_draft(name)
+    {
+        return None;
+    }
+    let mut stem = name.get(..name.len().checked_sub(5)?)?;
+    if let Some((head, total)) = stem.rsplit_once("-of-") {
+        if let Some((head, part)) = head.rsplit_once('-') {
+            let digits = |s: &str| s.len() == 5 && s.bytes().all(|b| b.is_ascii_digit());
+            if digits(part) && digits(total) {
+                if part == "00000" || total == "00000" || part > total {
+                    return None;
+                }
+                stem = head;
+            }
+        }
+    }
+    plain(stem).then(|| stem.to_owned())
+}
+
 /// The records a repository download with a placement leaves: one per model file it queued.
 pub fn records(jobs: &[Planned], mode: &str, now: u64) -> Vec<Setup> {
     jobs.iter()
@@ -323,6 +348,19 @@ mod tests {
             ("m/.hidden.gguf", None),
         ] {
             assert_eq!(section_for(path).as_deref(), want, "{path}");
+        }
+        for (path, want) in [
+            ("main/Model-A-Q4_K_M.gguf", Some("Model-A-Q4_K_M")),
+            ("m/B-Q8-00001-of-00003.gguf", Some("B-Q8")),
+            ("m/B-Q8-00002-of-00003.gguf", Some("B-Q8")),
+            ("m/B-Q8-00003-of-00003.gguf", Some("B-Q8")),
+            ("m/B-Q8-00000-of-00003.gguf", None),
+            ("m/B-Q8-00004-of-00003.gguf", None),
+            ("m/mmproj-B-f16.gguf", None),
+            ("m/README.md", None),
+            ("m/.hidden.gguf", None),
+        ] {
+            assert_eq!(section_group_for(path).as_deref(), want, "{path}");
         }
     }
 
