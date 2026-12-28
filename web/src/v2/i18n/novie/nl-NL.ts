@@ -5,6 +5,8 @@ export const NL_NL_NOVIE: Record<NovieKey, string> = {
   "novie.checking": "Een ogenblik…",
   "novie.locked": "Vergrendeld",
   "novie.away": "Antwoordt nu niet",
+  "novie.awayShort": "Weg tot ongeveer {time}",
+  "novie.awayKept": "Novie probeert iets uit en is weg tot ongeveer {time}. Wat je schrijft wordt bewaard, en ze antwoordt zodra ze terug is.",
   "novie.answering": "Antwoordt",
   "novie.doing.elsewhere": "Bezig in een andere chat",
   "novie.doing.own": "Doet iets voor zichzelf",

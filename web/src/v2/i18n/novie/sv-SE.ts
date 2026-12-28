@@ -5,6 +5,8 @@ export const SV_SE_NOVIE: Record<NovieKey, string> = {
   "novie.checking": "Ett ögonblick…",
   "novie.locked": "Låst",
   "novie.away": "Svarar inte just nu",
+  "novie.awayShort": "Borta till ungefär {time}",
+  "novie.awayKept": "Novie provar något och är borta till ungefär {time}. Det du skriver sparas, och hon svarar när hon är tillbaka.",
   "novie.answering": "Svarar",
   "novie.doing.elsewhere": "Upptagen i en annan chatt",
   "novie.doing.own": "Gör något eget",

@@ -21,7 +21,7 @@ import { MarkdownPreview } from '../../shared/markdown-preview';
 import { composerKeyAction, useAccountPreferences } from '../../shared/user-preferences';
 import { showDirectionControls } from '../../shared/visible-controls';
 import { activeLocale, useT } from '../i18n';
-import { formatDay, formatLongDay, formatTime } from '../i18n/format';
+import { formatDay, formatLongDay, formatMonthDay, formatTime } from '../i18n/format';
 import '../i18n/common';
 import '../i18n/novie';
 import './novie-chat.css';
@@ -39,16 +39,33 @@ const HEAR_WHY = {
 const TOLD = { going: 'novie.sending', step: 'novie.told.step', thought: 'novie.told.thought', read: 'novie.told.read', next: 'novie.told.next', asking: 'novie.told.asking' } as const;
 const OUTCOME = { once: 'novie.over.once', deny: 'novie.over.deny', expired: 'novie.over.expired', stopped: 'novie.over.stopped' } as const;
 
+function awayTime(iso: string, nowMs: number): string {
+  const at = new Date(iso), now = new Date(nowMs);
+  const sameDay = at.getFullYear() === now.getFullYear() && at.getMonth() === now.getMonth() && at.getDate() === now.getDate();
+  return sameDay ? formatTime(at) : `${formatMonthDay(at)}, ${formatTime(at)}`;
+}
+
+/** The same in the narrow bar under her name: within twelve hours the time alone can't be misread, also past midnight; later, the day alone. The note on the page says both. */
+function awayInBar(iso: string, nowMs: number): string {
+  const at = new Date(iso), both = awayTime(iso, nowMs);
+  return at.getTime() - nowMs < 12 * 3600_000 ? formatTime(at) : both === formatTime(at) ? both : formatMonthDay(at);
+}
+
 export function NovieChat({ tab: given }: { tab?: NovieTab }) {
   const t = useT();
   const user = useContext(SessionContext)?.user;
   const [state, tab] = useNovieTab(user?.id ?? '', given);
   const isMobile = useIsMobile();
   const { at } = state;
+  const away = tab.awayUntil();
+  const awayAt = away ? awayTime(away, tab.clock()) : '';
   const up = at === 'open' && state.mood === 'awake' && !state.live && !state.card ? upTo(tab.doing(), t) : null;
   const line = at === 'locked' ? t('novie.locked') : at === 'checking' ? t('novie.checking')
-    : at === 'unreachable' || state.mood === 'away' ? t('novie.away')
-    : state.live?.lost ? t('novie.noLine') : state.card ? t('novie.waitsForYou')
+    : at === 'unreachable' ? t('novie.away')
+    : state.live?.lost ? t('novie.noLine')
+    : state.mood === 'away' && away ? t('novie.awayShort', { time: awayInBar(away, tab.clock()) })
+    : state.mood === 'away' ? t('novie.away')
+    : state.card ? t('novie.waitsForYou')
     : state.live && !state.live.run && !state.live.asleepUntil ? t('novie.sending')
     : state.live && !state.live.asleepUntil ? t('novie.answering')
     : !tab.sure() ? t('novie.checking')
@@ -66,7 +83,7 @@ export function NovieChat({ tab: given }: { tab?: NovieTab }) {
         {at === 'checking' ? null
           : at === 'locked' ? <Locked state={state} tab={tab} />
           : at === 'unreachable' ? <Unreachable why={state.why ?? 'lost'} tab={tab} />
-          : <Talk state={state} tab={tab} name={user?.displayName || user?.username || ''} />}
+          : <Talk state={state} tab={tab} name={user?.displayName || user?.username || ''} awayAt={awayAt} />}
       </section>
     </SurfaceLayout>
   );
@@ -128,7 +145,7 @@ function Unreachable({ why, tab }: { why: Code; tab: NovieTab }) {
 /** How much of the page is still below. */
 const stillBelow = (el: HTMLElement) => el.scrollHeight - el.scrollTop - el.clientHeight;
 
-function Talk({ state, tab, name }: { state: NovieState; tab: NovieTab; name: string }) {
+function Talk({ state, tab, name, awayAt }: { state: NovieState; tab: NovieTab; name: string; awayAt: string }) {
   // What waits for her: on a low view one line in the box stands for the list, and he opens it from there. While she asks something, her question needs the room: the list folds.
   const listId = useId(), [opened, setListOpen] = useState(false), waitingFor = state.waiting.length + state.more, asking = !!state.card, listOpen = opened && waitingFor > 0 && !asking;
   useEffect(() => { if (!waitingFor || asking) setListOpen(false); }, [waitingFor, asking]);
@@ -334,6 +351,7 @@ function Talk({ state, tab, name }: { state: NovieState; tab: NovieTab; name: st
             </Fragment>
           ))}
           <p role="status" className="sr-only" data-novie-wrote-said="">{unread.length > 0 && t('novie.began.said')}</p>
+          {awayAt && <p className="nt-away" data-novie-away="">{t('novie.awayKept', { time: awayAt })}</p>}
           {card && <Ask key={card.request} card={card} state={state} tab={tab} />}
         </div>
       </div>

@@ -1169,6 +1169,291 @@ test('asleep, and found again: the page says until when, and stops saying it whe
   });
 });
 
+test('away with future wakes: says away until about time, keeps message note once, asks again at wakes, never reads until, ignores past wakes', async () => {
+  // 1. Same-day future wakes: header + single quiet note + single status announcement + asks again at wakes + clears when back
+  await withDom(server, {}, async (d) => {
+    const m = madeUp();
+    const backAt = new Date(Date.now() + 600_000).toISOString();
+    Object.assign(m.she, { novie: 'away', wakes: backAt });
+    const { tab } = await page(d, m);
+    const bar = d.q('.nt-bar small').textContent;
+    assert.match(bar, /^Away until about \d+:\d\d/);
+    assert.equal(d.qa('[data-novie-away]').length, 1, 'quiet line appears once in open chat');
+    assert.match(d.q('[data-novie-away]').textContent, /^Novie is trying something out and is away until about (?:[^,]+, )?\d+:\d\d.*\. What you write is kept, and she answers when she’s back\.$/);
+    assert.equal(d.qa('[role="status"]').filter((el) => /Away until about/.test(el.textContent || '')).length, 1, 'screen reader hears the change once');
+    assert.equal(d.q('[data-novie-kept]'), null, 'must never use asleep wording for away');
+    assert.equal(tab.awayUntil(), backAt);
+    const [ms] = m.waiting();
+    assert.ok(m.waiting().length === 1 && ms > 590_000 && ms < 603_000, `must ask again at wakes, got ${JSON.stringify(m.waiting())}`);
+
+    // Still away after wakes passes: falls back to AWAY_MS (30 s) and ordinary away wording
+    m.she.wakes = new Date(Date.now() - 1000).toISOString();
+    await d.act(async () => { await m.next(ms); });
+    assert.deepEqual(m.waiting(), [30_000]);
+    assert.match(d.q('.nt-bar small').textContent, /Not answering right now/);
+    assert.equal(d.q('[data-novie-away]'), null);
+
+    // Back awake: line goes, no idle polling
+    Object.assign(m.she, { novie: 'awake', wakes: null });
+    await d.act(async () => { await m.next(30_000); });
+    assert.match(d.q('.nt-bar small').textContent, /Awake/);
+    assert.equal(d.q('[data-novie-away]'), null);
+    assert.deepEqual(m.waiting(), []);
+  });
+
+  // 2. Another-day future wakes includes the day
+  await withDom(server, {}, async (d) => {
+    const m = madeUp();
+    const later = new Date(Date.now() + 2 * 86_400_000);
+    Object.assign(m.she, { novie: 'away', wakes: later.toISOString() });
+    await page(d, m);
+    const bar = d.q('.nt-bar small').textContent;
+    const dayNum = String(later.getDate());
+    assert.ok(bar.startsWith('Away until about ') && bar.includes(dayNum) && !/\d:\d\d/.test(bar), `days away, the narrow bar says the day alone: ${bar}`);
+    const note = d.q('[data-novie-away]').textContent; assert.ok(note.includes(dayNum) && /, \d+:\d\d/.test(note), `the note says day and time: ${note}`);
+  });
+
+  // 2b. A few hours ahead the time alone is enough, also when it falls after midnight (in an evening run it does)
+  for (const hours of [1, 4, 8, 11.9]) await withDom(server, {}, async (d) => {
+    const m = madeUp(); Object.assign(m.she, { novie: 'away', wakes: new Date(Date.now() + hours * 3600_000).toISOString() }); await page(d, m);
+    assert.match(d.q('.nt-bar small').textContent, /^Away until about \d+:\d\d(?:\s?[ap]m)?$/i, `${hours} h`);
+  });
+
+  // 3. `until` (unlock expiry) is NEVER read when `wakes` is absent
+  await withDom(server, {}, async (d) => {
+    const m = madeUp();
+    Object.assign(m.she, { novie: 'away', wakes: null });
+    const { tab } = await page(d, m);
+    assert.equal(tab.awayUntil(), null);
+    assert.match(d.q('.nt-bar small').textContent, /Not answering right now/);
+    assert.equal(d.q('[data-novie-away]'), null);
+    assert.deepEqual(m.waiting(), [30_000]);
+  });
+
+  // 4. Past `wakes` behaves identically to ordinary away (even with future `until`)
+  await withDom(server, {}, async (d) => {
+    const m = madeUp();
+    Object.assign(m.she, { novie: 'away', wakes: new Date(Date.now() - 60_000).toISOString() });
+    const { tab } = await page(d, m);
+    assert.equal(tab.awayUntil(), null);
+    assert.match(d.q('.nt-bar small').textContent, /Not answering right now/);
+    assert.equal(d.q('[data-novie-away]'), null);
+    assert.deepEqual(m.waiting(), [30_000]);
+  });
+
+  // 5. Connection loss after asleep clears wakes so it never shows "Away until about..."
+  await withDom(server, {}, async (d) => {
+    const m = madeUp();
+    Object.assign(m.she, { novie: 'asleep', wakes: new Date(Date.now() + 600_000).toISOString() });
+    const { tab } = await page(d, m);
+    assert.match(d.q('.nt-bar small').textContent, /Asleep until/);
+    m.she.down = true;
+    await d.act(async () => { await tab.look(); });
+    assert.equal(tab.awayUntil(), null);
+    assert.match(d.q('.nt-bar small').textContent, /Not answering right now/);
+    assert.equal(d.q('[data-novie-away]'), null);
+  });
+});
+
+test('review #4921 probes: awayUntil is set only by fresh status; cleared on refused send, failed reply, live loss, and stale clock', async () => {
+  // Probe 7a: asleep + future wakes, POST /send returns 503 away -> never leaks asleep wakes
+  await withDom(server, {}, async (d) => {
+    const m = madeUp();
+    Object.assign(m.she, { novie: 'asleep', wakes: new Date(Date.now() + 3600_000).toISOString() });
+    const { tab } = await page(d, m);
+    assert.match(d.q('.nt-bar small').textContent, /Asleep until/);
+    m.she.send = () => refuse('away', 503);
+    tab.type('Hello');
+    await d.act(async () => { await tab.send(); });
+    assert.equal(tab.awayUntil(), null, '7a: send refused must clear awayUntil');
+    assert.match(d.q('.nt-bar small').textContent, /Not answering right now/);
+    assert.equal(d.q('[data-novie-away]'), null);
+    assert.match(d.q('[data-novie-note="away"]').textContent, /Your message is back in the box/);
+  });
+
+  // Probe 7b2: already away + future wakes, POST /send returns 503 away -> clears awayUntil immediately
+  await withDom(server, {}, async (d) => {
+    const m = madeUp();
+    Object.assign(m.she, { novie: 'away', wakes: new Date(Date.now() + 3600_000).toISOString() });
+    const { tab } = await page(d, m);
+    assert.ok(d.q('[data-novie-away]'));
+    m.she.send = () => refuse('away', 503);
+    tab.type('Ping');
+    await d.act(async () => { await tab.send(); });
+    assert.equal(tab.awayUntil(), null, '7b2: refused send must drop kept-message claim');
+    assert.match(d.q('.nt-bar small').textContent, /Not answering right now/);
+    assert.equal(d.q('[data-novie-away]'), null);
+  });
+
+  // Probe 7b: asleep + future wakes, SSE reply failed (kept / away) -> never leaks asleep wakes
+  for (const code of ['kept', 'away']) {
+    await withDom(server, {}, async (d) => {
+      const m = madeUp();
+      const wake = new Date(Date.now() + 3600_000).toISOString();
+      Object.assign(m.she, { novie: 'asleep', wakes: wake });
+      const { tab } = await page(d, m);
+      tab.type('Night msg');
+      await d.act(async () => {
+        void tab.send();
+        await tick();
+        m.say({ event: 'accepted', run: 'r_1' }, { event: 'asleep', until: wake }, { event: 'reply', run: 'r_1', result: 'failed', code, text: '' }, { event: 'end' });
+        await tick();
+      });
+      assert.equal(tab.awayUntil(), null, `7b (${code}): failed reply must not show awayUntil from asleep`);
+      assert.equal(d.q('[data-novie-away]'), null);
+      assert.doesNotMatch(d.q('.nt-bar small').textContent, /Away until about/);
+    });
+  }
+
+  // Probe 7b-from-away: starting from away + future wakes, SSE reply failed (away) clears awayUntil immediately
+  await withDom(server, {}, async (d) => {
+    const m = madeUp();
+    Object.assign(m.she, { novie: 'away', wakes: new Date(Date.now() + 3600_000).toISOString() });
+    const { tab } = await page(d, m);
+    assert.ok(d.q('[data-novie-away]'));
+    tab.type('Check');
+    await d.act(async () => {
+      void tab.send();
+      await tick();
+      m.say({ event: 'accepted', run: 'r_a1' }, { event: 'reply', run: 'r_a1', result: 'failed', code: 'away', text: '' }, { event: 'end' });
+      await tick();
+    });
+    // Check right after `reply` failed, before `m.cut()` triggers the immediate `0 ms` refresh(true) against /status.
+    assert.equal(tab.awayUntil(), null, '7b-from-away: failed reply must clear awayUntil');
+    assert.equal(d.q('[data-novie-away]'), null);
+    m.cut();
+  });
+
+  // Probe 7c: away + future wakes + active live, connection drop -> shows No connection, drops [data-novie-away]
+  await withDom(server, {}, async (d) => {
+    const m = madeUp();
+    Object.assign(m.she, { novie: 'away', wakes: new Date(Date.now() + 3600_000).toISOString(), runs: ['r_1'], messages: [line('m_1', 'him', 'Working?')] });
+    const { tab } = await page(d, m);
+    assert.ok(tab.snapshot().live);
+    assert.ok(d.q('[data-novie-away]'));
+    m.she.down = true;
+    await d.act(async () => { await tab.look(); });
+    assert.equal(tab.awayUntil(), null, '7c: live loss must clear awayUntil');
+    assert.equal(d.q('[data-novie-away]'), null);
+    assert.match(d.q('.nt-bar small').textContent, /No connection/);
+  });
+
+  // Probe 7d: state older than KNOWN_MS (3 min) with no server answer -> clears awayUntil
+  await withDom(server, {}, async (d) => {
+    const m = madeUp();
+    let clock = Date.now();
+    m.deps.now = () => clock;
+    Object.assign(m.she, { novie: 'away', wakes: new Date(clock + 3600_000).toISOString() });
+    const { tab } = await page(d, m);
+    assert.ok(d.q('[data-novie-away]'));
+    clock += 181_000;
+    assert.equal(tab.sure(), false);
+    assert.equal(tab.awayUntil(), null, '7d: stale state past KNOWN_MS must return null from awayUntil()');
+    await d.act(async () => { await tab.glance(); });
+    // Now verify with visible=false so no refresh answers: age() via glance drops the stale banner
+    m.deps.visible = () => false;
+    Object.assign(m.she, { novie: 'away', wakes: new Date(clock + 3600_000).toISOString() });
+    await d.act(async () => { await tab.look(); });
+    m.deps.visible = () => true;
+    clock += 181_000;
+    assert.equal(tab.sure(), false);
+    assert.equal(tab.awayUntil(), null, '7d: stale state stays null while server is silent');
+  });
+
+  // Probe 1b: non-string numeric wakes (2030) must be ignored
+  await withDom(server, {}, async (d) => {
+    const m = madeUp();
+    Object.assign(m.she, { novie: 'away', wakes: 2030 });
+    const { tab } = await page(d, m);
+    assert.equal(tab.awayUntil(), null, '1b: non-string wakes must be ignored');
+    assert.match(d.q('.nt-bar small').textContent, /Not answering right now/);
+    assert.equal(d.q('[data-novie-away]'), null);
+    assert.deepEqual(m.waiting(), [30_000]);
+  });
+
+  // Probe 1c: far-future wakes (2099) must cap timer wait at AN_HOUR (no 32-bit overflow)
+  await withDom(server, {}, async (d) => {
+    const m = madeUp();
+    Object.assign(m.she, { novie: 'away', wakes: '2099-01-01T00:00:00Z' });
+    await page(d, m);
+    assert.deepEqual(m.waiting(), [3_600_000], '1c: far-future wakes must cap wait at 1 hour');
+  });
+});
+
+test('review #4921 probe 5a: kept message during >1h away and >1h asleep never burns looks or turns silent before return', async () => {
+  // Away for 2 hours with kept message
+  await withDom(server, {}, async (d) => {
+    const m = madeUp();
+    let clock = Date.now();
+    m.deps.now = () => clock;
+    const wakeAt = clock + 2 * 3_600_000;
+    Object.assign(m.she, { novie: 'away', wakes: new Date(wakeAt).toISOString() });
+    const { tab } = await page(d, m);
+    tab.type('Check my notes when you are back');
+    await d.act(async () => {
+      void tab.send();
+      await tick();
+      m.say({ event: 'accepted', run: 'r_1' }, { event: 'reply', run: 'r_1', result: 'failed', code: 'kept', text: '' }, { event: 'end' });
+      m.cut();
+      await tick();
+    });
+    // First 30 s poll re-confirms planned away (restores awayUntil, keeps looks at 120)
+    clock += 30_000;
+    await d.act(async () => { await m.next(30_000); });
+    assert.ok(tab.awayUntil(), 'status restores awayUntil');
+    assert.deepEqual(m.waiting(), [3_600_000], 'must wait 1h cap instead of polling every 30s during away');
+    assert.equal(d.q('[data-novie-failed="silent"]'), null);
+
+    // 1 hour passes (still away): looks must NOT burn down, must NOT turn silent
+    clock += 3_600_000;
+    await d.act(async () => { await m.next(3_600_000); });
+    assert.equal(d.q('[data-novie-failed="silent"]'), null, 'must never turn silent before return');
+    const [nextMs] = m.waiting();
+    assert.ok(nextMs > 3_500_000 && nextMs <= 3_600_000, `second leg waits until wakes, got ${nextMs}`);
+
+    // Now she returns with her answer in history
+    clock += nextMs;
+    Object.assign(m.she, { novie: 'awake', wakes: null, messages: [line('m_1', 'him', 'Check my notes when you are back'), line('m_2', 'novie', 'All checked!')] });
+    await d.act(async () => { await m.next(nextMs); });
+    assert.match(d.q('.nt-bar small').textContent, /Awake/);
+    assert.match(d.text(), /All checked!/, 'history MUST be fetched when she returns');
+    assert.equal(d.q('[data-novie-failed]'), null);
+  });
+
+  // Asleep for 5 hours with kept message (same invariant holds!)
+  await withDom(server, {}, async (d) => {
+    const m = madeUp();
+    let clock = Date.now();
+    m.deps.now = () => clock;
+    const wakeAt = clock + 5 * 3_600_000;
+    Object.assign(m.she, { novie: 'asleep', wakes: new Date(wakeAt).toISOString() });
+    const { tab } = await page(d, m);
+    tab.type('For the morning');
+    await d.act(async () => {
+      void tab.send();
+      await tick();
+      m.say({ event: 'accepted', run: 'r_s1' }, { event: 'reply', run: 'r_s1', result: 'failed', code: 'kept', text: '' }, { event: 'end' });
+      m.cut();
+      await tick();
+    });
+    // First 30 s poll re-confirms asleep (keeps looks untouched, waits 1h cap)
+    clock += 30_000;
+    await d.act(async () => { await m.next(30_000); });
+    assert.deepEqual(m.waiting(), [3_600_000], 'asleep waits 1h cap instead of 30s');
+    for (let h = 0; h < 4; h += 1) {
+      clock += 3_600_000;
+      await d.act(async () => { await m.next(3_600_000); });
+      assert.equal(d.q('[data-novie-failed="silent"]'), null, `must not turn silent at hour ${h + 1} of sleep`);
+    }
+    const [lastMs] = m.waiting();
+    clock += lastMs;
+    Object.assign(m.she, { novie: 'awake', wakes: null, messages: [line('m_1', 'him', 'For the morning'), line('m_2', 'novie', 'Good morning!')] });
+    await d.act(async () => { await m.next(lastMs); });
+    assert.match(d.text(), /Good morning!/, 'history MUST be fetched when she wakes');
+    assert.equal(d.q('[data-novie-failed]'), null);
+  });
+});
+
 /** He says "Hello" and her answer fails, for this reason. */
 async function ends(m, tab, code, text = 'Half', words = 'Hello') {
   tab.type(words);
@@ -3080,5 +3365,21 @@ test('on the page: a dot beside it and a word for a screen reader, its time abov
     await d.act(async () => { tab.saw('m_b2'); await tick(); });
     assert.equal(d.q('[data-novie-wrote]'), null); assert.equal(d.text(), ', awake');
     tab.close();
+  });
+});
+
+test('review #4921: only the line broke, and she is away until later: looked for a few times with growing gaps, never without a pause, then said to be gone', async () => {
+  // (Asleep she is asked once when she wakes, as before.)
+  for (const mood of ['away']) await withDom(server, {}, async (d) => {
+    const m = madeUp(); let clock = Date.now(); m.deps.now = () => clock;
+    const { tab } = await page(d, m);
+    tab.type('Are you there?');
+    Object.assign(m.she, { novie: mood, wakes: new Date(clock + 2 * 3_600_000).toISOString() });
+    await d.act(async () => { void tab.send(); await tick(); m.say({ event: 'accepted', run: 'r_b1' }, { event: 'reply', run: 'r_b1', result: 'failed', code: 'away', text: '' }, { event: 'end' }); m.cut(); await tick(); });
+    const gaps = [];
+    for (let n = 0; n < 30 && !d.q('[data-novie-failed="gone"]'); n += 1) { const [ms] = m.waiting(); assert.ok(ms !== undefined, `${mood}: something is waited for`); gaps.push(ms); clock += ms; await d.act(async () => { await m.next(ms); }); }
+    assert.ok(d.q('[data-novie-failed="gone"]'), `${mood}: it ends (${gaps})`);
+    assert.ok(gaps.length <= 13 && gaps.filter((ms) => ms < 1000).length <= 1, `${mood}: with pauses (${gaps})`);
+    assert.ok(m.waiting().every((ms) => ms > 60_000), `${mood}: then only her return is waited for (${m.waiting()})`);
   });
 });
