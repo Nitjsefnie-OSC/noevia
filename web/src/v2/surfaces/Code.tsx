@@ -140,6 +140,10 @@ function useBeside(): [React.RefObject<HTMLDivElement | null>, boolean] {
 }
 
 const nearEnd = (el: HTMLElement): boolean => el.scrollHeight - el.scrollTop - el.clientHeight < 8;
+/** Keys that move the talk up. */
+const movesUp = (e: React.KeyboardEvent): boolean => ['ArrowUp', 'PageUp', 'Home'].includes(e.key) || (e.key === ' ' && e.shiftKey);
+/** So long after his last sign (wheel, finger, key) a move up counts as his. A flick rolls on, but its first step comes at once. */
+const HIS_MS = 1000;
 /** He is at something in the talk without having moved it: the focus stands on it, or text is marked (by hand, or by a search). */
 function readsIn(el: HTMLElement): boolean {
   const at = document.activeElement; const marked = document.getSelection();
@@ -178,17 +182,24 @@ function CodePage({ head, project, projects, code, canAct, taskId, found, task, 
   const put = useRef<number | null>(null);
   const touched = useRef(-Infinity);
   const met = useRef('');
+  // When he last asked to go up, and whether his finger or the mouse is down on the talk (the scroll bar, marking text). A move up by his hand always counts, however small:
+  // a page that merely stands a few px from its end is another matter, the browser does that by itself.
+  const up = useRef(-Infinity);
+  const held = useRef(false);
+  const finger = useRef(0);
+  const was = useRef(0);
   const follow = (el: HTMLElement, on: boolean) => {
     follows.current = on;
     put.current = on ? el.scrollTop : null;
     // While it follows, the browser moves nothing by itself; while he reads, it holds his place when something above him grows.
     el.style.overflowAnchor = on ? 'none' : '';
   };
+  const hisUp = (el: HTMLElement) => put.current !== null && el.scrollTop < put.current - 0.5 && (held.current || performance.now() - up.current < HIS_MS);
   const place = useRef(() => undefined as void);
   place.current = () => {
     const el = scroller.current;
     if (!el || !task || !follows.current) return;
-    if (put.current !== null && Math.abs(el.scrollTop - put.current) > 1 && !nearEnd(el)) { follow(el, false); return; }
+    if (put.current !== null && (hisUp(el) || (Math.abs(el.scrollTop - put.current) > 1 && !nearEnd(el)))) { follow(el, false); return; }
     if (put.current !== null && readsIn(el)) return;
     const from = start.current && el.contains(start.current) ? start.current.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop : null;
     if (from === null || el.scrollHeight - from <= el.clientHeight) { el.scrollTop = el.scrollHeight; follow(el, true); return; }
@@ -198,22 +209,32 @@ function CodePage({ head, project, projects, code, canAct, taskId, found, task, 
     el.scrollTop = from - 12;
     follow(el, true);
   };
-  // Right before anything is drawn the page looks where it stands: still at the end is still its own place, also when the browser moved it (just-before.ts).
-  const look = () => { const el = scroller.current; if (el && follows.current && put.current !== null && nearEnd(el)) put.current = el.scrollTop; };
+  // Right before anything is drawn the page looks where it stands: still at the end is still its own place, also when the browser moved it (just-before.ts). Not when he did.
+  const look = () => { const el = scroller.current; if (el && follows.current && put.current !== null && nearEnd(el) && !hisUp(el)) put.current = el.scrollTop; };
   useEffect(() => { place.current(); }, [task, read]);
   const foot = useRunFoot(() => place.current()); // the box below grew: the same rule
   useEffect(() => {
     const el = scroller.current;
     if (!el?.firstElementChild || typeof ResizeObserver === 'undefined') return undefined;
     // What he opens or folds himself moves nothing.
-    const ro = new ResizeObserver(() => { if (performance.now() - touched.current < 1000) { if (!nearEnd(el)) follow(el, false); } else place.current(); });
+    const ro = new ResizeObserver(() => { if (performance.now() - touched.current < 1000) { if (!nearEnd(el) || hisUp(el)) follow(el, false); } else place.current(); });
     ro.observe(el); ro.observe(el.firstElementChild);
     return () => ro.disconnect();
   }, []);
   const touch = () => { touched.current = performance.now(); };
+  useEffect(() => {
+    const free = () => { held.current = false; };
+    // Letting go of a scroll bar is told by nobody; the next move of the mouse without a button says it.
+    const moved = (e: PointerEvent) => { if (!e.buttons) free(); };
+    window.addEventListener('pointerup', free); window.addEventListener('pointercancel', free); window.addEventListener('blur', free); window.addEventListener('pointermove', moved);
+    return () => { window.removeEventListener('pointerup', free); window.removeEventListener('pointercancel', free); window.removeEventListener('blur', free); window.removeEventListener('pointermove', moved); };
+  }, []);
   const scrolled = (e: React.UIEvent<HTMLElement>) => {
-    const el = e.currentTarget;
-    if (nearEnd(el)) follow(el, true);
+    const el = e.currentTarget, down = el.scrollTop > was.current;
+    was.current = el.scrollTop;
+    if (hisUp(el)) follow(el, false);
+    // Once he has gone up, only his own way back down to the end takes it up again.
+    else if (nearEnd(el) && (follows.current || down)) follow(el, true);
     // Where the page put itself, with more below it by now: that was not him.
     else if (put.current === null || Math.abs(el.scrollTop - put.current) > 1) follow(el, false);
   };
@@ -222,7 +243,12 @@ function CodePage({ head, project, projects, code, canAct, taskId, found, task, 
       <div className="code-side">
         {head}
         <JustBefore look={look} what={[task, read]} />
-        <div ref={scroller} tabIndex={-1} className="code-scroll run-scroll" onPointerDownCapture={touch} onKeyDownCapture={touch} onScroll={scrolled}>
+        <div ref={scroller} tabIndex={-1} className="code-scroll run-scroll" onScroll={scrolled}
+          onPointerDownCapture={(e) => { touch(); if (e.pointerType === 'mouse') held.current = true; }}
+          onKeyDownCapture={(e) => { touch(); if (movesUp(e)) up.current = performance.now(); }}
+          onWheelCapture={(e) => { if (e.deltaY < 0) up.current = performance.now(); }}
+          onTouchStartCapture={(e) => { finger.current = e.touches[0]?.clientY ?? 0; }}
+          onTouchMoveCapture={(e) => { const y = e.touches[0]?.clientY ?? 0; if (y > finger.current) up.current = performance.now(); finger.current = y; }}>
           <div className="code-column" data-task-id={found?.id} data-status={task?.status}>
             {!state && !missing && <p className="code-quiet">{t('common.loading')}</p>}
             {missing === 'paused' && <PausedNotice />}
