@@ -2712,7 +2712,7 @@ test('her words go through the safe renderer: no script, no picture from elsewhe
     assert.equal(hers.querySelectorAll('script, img, [onerror], a[href^="javascript"]').length, 0, hers.innerHTML);
     assert.equal(hers.querySelector('strong').textContent, 'Bold');
     assert.equal(d.q('[data-novie-him]').textContent, '**mine** <b>x</b>');
-    assert.match(d.text(), /longer than shown here\. 2 pictures aren’t shown/);
+    assert.match(d.text(), /longer than shown here\. 2 pictures can’t be shown here/);
   });
 });
 
@@ -3158,7 +3158,7 @@ test('the shell shows her page only behind the switch, and asks her routes nothi
   const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(dir, e.name)) : [path.join(dir, e.name)]));
   const root = path.join(__dirname, '..', '..', 'src');
   const users = walk(root).filter((f) => /\.tsx?$/.test(f) && /api\/novie-tab|data\/novie-tab/.test(fs.readFileSync(f, 'utf8'))).map((f) => path.relative(root, f)).sort();
-  assert.deepEqual(users, ['v2/data/novie-tab.ts', 'v2/surfaces/NovieChat.tsx']);
+  assert.deepEqual(users, ['v2/data/novie-tab.ts', 'v2/surfaces/NovieChat.tsx', 'v2/surfaces/NoviePictures.tsx']);
 });
 
 /** She writes first: the words stand in the history, and the status names the newest. */
@@ -3382,5 +3382,36 @@ test('review #4921: only the line broke, and she is away until later: looked for
     assert.ok(d.q('[data-novie-failed="gone"]'), `${mood}: it ends (${gaps})`);
     assert.ok(gaps.length <= 13 && gaps.filter((ms) => ms < 1000).length <= 1, `${mood}: with pauses (${gaps})`);
     assert.ok(m.waiting().every((ms) => ms > 60_000), `${mood}: then only her return is waited for (${m.waiting()})`);
+  });
+});
+
+test('pictures: small in the talk, large at a press, to save under a plain name; what can\'t be fetched is asked for once more and then said', async () => {
+  const pic = (n, type = 'image/png') => ({ picture: `p_${n}`, type, size: 100 });
+  await withDom(server, {}, async (d) => {
+    const m = madeUp();
+    m.she.messages = [
+      { ...line('m_1', 'him', 'Look'), at: '2026-12-24T10:00:00Z', pictures: 1, shown: [pic(1, 'image/jpeg')] },
+      { ...line('m_2', 'novie', 'Two lemons.'), at: '2026-12-24T10:01:00Z', pictures: 3, shown: [pic(2), pic(3, 'image/webp'), { picture: 'p_bad', type: 'image/svg+xml', size: 1 }, 'x', null] },
+      { ...line('m_3', 'novie', ''), pictures: 1, shown: [pic(4, 'image/gif')] }];
+    await page(d, m);
+    const all = d.qa('[data-novie-picture] img').map((i) => i.getAttribute('src'));
+    assert.deepEqual(all, [1, 2, 3, 4].map((n) => `/api/novie-tab/picture?picture=p_${n}`), 'only the four kinds, only from this app');
+    assert.match(d.text(), /1 picture can’t be shown here/, 'the third of hers is told');
+    assert.deepEqual(d.qa('button[data-novie-picture]').map((b) => b.getAttribute('aria-label')), ['Open large: Your picture', 'Open large: A picture from Novie, 1 of 2', 'Open large: A picture from Novie, 2 of 2', 'Open large: A picture from Novie']);
+    await d.click(d.qa('button[data-novie-picture]')[2]);
+    const large = await d.waitFor(() => d.q('[data-novie-large]')), save = large.querySelector('a[download]');
+    assert.deepEqual([large.querySelector('img').getAttribute('src'), save.getAttribute('download'), save.getAttribute('href')], ['/api/novie-tab/picture?picture=p_3', 'novie-2026-12-24-2.webp', '/api/novie-tab/picture?picture=p_3']);
+    await d.act(async () => { d.w.document.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); }); await d.waitFor(() => !d.q('[data-novie-large]'));
+    // Gone: the history is read again once, the picture asked for once more, and then it is said. Nothing goes on asking.
+    const reads = () => m.asked.filter((x) => /^\/history/.test(x.p)).length, before = reads(), broken = async () => { const i = d.qa('[data-novie-picture] img').at(-1); await d.act(async () => { i.dispatchEvent(new d.w.Event('error')); await tick(20); }); };
+    await broken(); assert.equal(d.qa('[data-novie-picture] img').length, 4, 'once more'); const after = reads(); assert.ok(after > before, 'the history was looked at');
+    await broken(); assert.match(d.q('[data-novie-picture=gone]').textContent, /There was a picture here/); await d.settle(60); assert.equal(reads(), after);
+  });
+  // An answer that has just come, and one of an older server that only counts.
+  await withDom(server, {}, async (d) => {
+    const m = madeUp(); const { tab } = await page(d, m);
+    await d.act(async () => { tab.type('Draw'); void tab.send(); await tick(); });
+    await d.act(async () => { m.say({ event: 'accepted', run: 'r_1' }, { event: 'reply', run: 'r_1', result: 'completed', code: null, text: 'Here.', cut: false, pictures: 1, shown: [pic(9)] }, { event: 'end' }); m.cut(); await tick(20); });
+    assert.equal(d.q('[data-novie-picture] img').getAttribute('src'), '/api/novie-tab/picture?picture=p_9');
   });
 });

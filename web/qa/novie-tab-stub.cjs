@@ -56,6 +56,15 @@ module.exports = (on, port, hears = false) => {
     }
     if (route === 'POST /unlock') { await one({ do: 'unlock', ...b, ...(b.step === 'lock' ? { pass } : {}) }, (x) => (x.pass ? said(200, { until: x.until }, { 'set-cookie': cookies(x.pass, 43200) }) : said(200, x.options ? toSign('unlock', x) : x))); return; }
     if (route === 'POST /stop') { await one({ do: 'stop', ...b }, () => said(200, { stopping: true })); return; }
+    if (route === 'GET /picture') {
+      if (!pass) { locked(); return; }
+      const lines = await all({ do: 'picture', pass, picture: query.get('picture') });
+      if (lines[0].event === 'error') { refuse(lines[0]); return; }
+      const bytes = Buffer.concat(lines.filter((l) => l.event === 'piece').map((l) => Buffer.from(l.data, 'base64')));
+      res.writeHead(200, { 'content-type': bytes[0] === 0x47 ? 'image/gif' : bytes[0] === 0x89 ? 'image/png' : 'image/jpeg', 'cache-control': 'no-store', 'content-security-policy': "default-src 'none'; sandbox" });
+      res.end(bytes);
+      return;
+    }
     if (route === 'POST /seen') { if (!pass) { locked(); return; } await one({ do: 'seen', pass, ...b }, (x) => said(200, x)); return; }
     if (route === 'POST /approval') {
       if (b.choice === 'once' && !pass) { locked(); return; }

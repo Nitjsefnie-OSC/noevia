@@ -255,6 +255,7 @@ async fn the_examples_of_the_format_are_understood() {
             "approval" => "approval",
             "history" => "history",
             "seen" => "seen",
+            "picture" => "picture",
             other => {
                 assert_eq!(other, "status");
                 "status"
@@ -323,6 +324,7 @@ async fn the_examples_of_the_format_are_understood() {
         want["code"] = code;
         want["steps"] = Value::Null;
         want["seconds"] = Value::Null;
+        want["shown"] = json!([]);
         assert_eq!(page(line).await, want);
     }
     let mut words = Vec::new();
@@ -753,5 +755,24 @@ fn what_she_is_doing_says_only_what_belongs_to_it() {
     );
     for none in [json!(null), json!({"kind": "own_time"}), json!("own")] {
         assert_eq!(doing(none.clone()), Value::Null, "{none}");
+    }
+}
+
+#[test]
+fn a_picture_is_what_its_first_bytes_say() {
+    let of = |b: &[u8]| Picture::of(b).map(Picture::word);
+    assert_eq!(of(b"\x89PNG\r\n\x1a\n...."), Some("image/png"));
+    assert_eq!(of(b"\xff\xd8\xff\xe0"), Some("image/jpeg"));
+    assert_eq!(of(b"GIF89a"), Some("image/gif"));
+    assert_eq!(of(b"RIFF\x01\x02\x03\x04WEBPVP8 "), Some("image/webp"));
+    for none in [
+        b"".as_slice(),
+        b"<svg onload=x>",
+        b"RIFF\x01\x02\x03\x04WAVE",
+        b"<html>GIF89a",
+        b"\0\0\0\x18ftypheic",
+        b"%PDF-1.7",
+    ] {
+        assert_eq!(of(none), None);
     }
 }

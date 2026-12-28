@@ -22,7 +22,7 @@ use crate::{egress, identity, reply, web_address_routes, App};
 use axum::body::Body;
 use axum::http::{header, HeaderMap, HeaderValue, Method, Request, Response, StatusCode};
 use bytes::Bytes;
-use door::{Ask, Choice, Code, Event, Id, Mark, Pass, Purpose, Refusal};
+use door::{Ask, Choice, Code, Event, Id, Mark, Pass, Picture, Purpose, Refusal};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use server_auth::{Credential, Creds, Role};
@@ -61,6 +61,11 @@ const HINTS: usize = 6;
 /// Stop, Deny and the lock have places of their own, so that nothing else can be in their way.
 const URGENT: usize = 8;
 const PLACE: Duration = Duration::from_secs(5);
+/// Pictures have places of their own: a page full of them is in nobody's way, and each waits its turn.
+const PICTURES: usize = 4;
+const PICTURE_PLACE: Duration = Duration::from_secs(30);
+/// The largest picture she shows is 5 MB; this is that with some room.
+const PICTURE: usize = 6 * 1024 * 1024;
 /// The door ends every answer after three hours.
 const LONGEST_TALK: Duration = Duration::from_secs(3 * 3600 + 600);
 const LONGEST_PASS_S: i64 = 12 * 3600;
@@ -82,6 +87,7 @@ pub struct Settings {
     shorts: Arc<Semaphore>,
     urgent: Arc<Semaphore>,
     hints: Arc<Semaphore>,
+    pictures: Arc<Semaphore>,
 }
 
 impl std::fmt::Debug for Settings {
@@ -128,6 +134,7 @@ impl Settings {
             shorts: Arc::new(Semaphore::new(SHORTS)),
             urgent: Arc::new(Semaphore::new(URGENT)),
             hints: Arc::new(Semaphore::new(HINTS)),
+            pictures: Arc::new(Semaphore::new(PICTURES)),
         }))
     }
 
@@ -478,6 +485,10 @@ pub async fn serve(app: &Arc<App>, him: Him, creds: Creds, req: Request<Body>) -
             "history",
             history(&settings, pass, parts.uri.query().unwrap_or_default()).await,
         ),
+        ("GET", "/picture") => (
+            "picture",
+            picture(&settings, pass, parts.uri.query().unwrap_or_default()).await,
+        ),
         ("POST", "/unlock") => ("unlock", unlock(app, &settings, &him, pass, body).await),
         ("POST", "/stop") => ("stop", stop(&settings, body).await),
         ("POST", "/seen") => ("seen", seen(&settings, pass, body).await),
@@ -562,7 +573,14 @@ async fn body_of<T: serde::de::DeserializeOwned>(body: Body) -> Result<T, Refusa
 }
 
 async fn place(lane: &Arc<Semaphore>) -> Result<OwnedSemaphorePermit, Refusal> {
-    match tokio::time::timeout(PLACE, Arc::clone(lane).acquire_owned()).await {
+    place_within(lane, PLACE).await
+}
+
+async fn place_within(
+    lane: &Arc<Semaphore>,
+    wait: Duration,
+) -> Result<OwnedSemaphorePermit, Refusal> {
+    match tokio::time::timeout(wait, Arc::clone(lane).acquire_owned()).await {
         Ok(Ok(permit)) => Ok(permit),
         _ => Err(too_many()),
     }
@@ -684,9 +702,11 @@ async fn history(settings: &Settings, pass: Option<Pass>, query: &str) -> Reply 
                 text,
                 cut,
                 pictures,
+                shown,
                 began,
             } if end.is_none() => {
-                let mut m = json!({"message": message, "at": at, "who": who, "text": text, "cut": cut, "pictures": pictures});
+                let mut m = json!({"message": message, "at": at, "who": who, "text": text, "cut": cut, "pictures": pictures,
+                    "shown": shown.unwrap_or_default()});
                 if let (Some(true), Some(m)) = (began, m.as_object_mut()) {
                     m.insert("began".into(), json!(true));
                 }
@@ -698,6 +718,44 @@ async fn history(settings: &Settings, pass: Option<Pass>, query: &str) -> Reply 
     }
     let older = end.ok_or(Refusal::Odd)?;
     ok(json!({"messages": messages, "older": older}))
+}
+
+/// A picture of this chat, by the id her door gave it. What it is, its own first bytes say; anything else is no picture.
+async fn picture(settings: &Settings, pass: Option<Pass>, query: &str) -> Reply {
+    let pass = need(pass)?;
+    let mut asked = url::form_urlencoded::parse(query.as_bytes());
+    let id = match (asked.next(), asked.next()) {
+        (Some((name, id)), None) if name == "picture" => {
+            Id::try_from(id.into_owned()).map_err(|_| bad_request())?
+        }
+        _ => return Err(bad_request()),
+    };
+    let _place = place_within(&settings.pictures, PICTURE_PLACE).await?;
+    let ask = Ask::new("picture", json!({"pass": pass.secret(), "picture": id}));
+    let mut bytes: Vec<u8> = Vec::new();
+    for event in door::once(settings, ask).await? {
+        match event {
+            Event::Piece { at, data } if at == bytes.len() as u64 => {
+                bytes.extend(door::bytes_of(&data).ok_or(Refusal::Odd)?);
+                if bytes.len() > PICTURE {
+                    return Err(Refusal::Odd);
+                }
+            }
+            _ => return Err(Refusal::Odd),
+        }
+    }
+    let kind = Picture::of(&bytes).ok_or(Refusal::Odd)?;
+    let mut res = Response::new(Body::from(bytes));
+    let h = res.headers_mut();
+    reply::security_headers(h, true);
+    h.insert(header::CONTENT_TYPE, HeaderValue::from_static(kind.word()));
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    // Opened by itself it is still only a picture: nothing in it may run or load.
+    h.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static("default-src 'none'; sandbox"),
+    );
+    Ok(res)
 }
 
 async fn unlock(
