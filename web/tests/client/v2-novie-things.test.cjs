@@ -1245,8 +1245,19 @@ test('REVIEW-2 #7: randomized interleaving (300 runs) — every change is saved,
       };
     };
     const clone = (x) => JSON.parse(JSON.stringify(x));
+    const fastJson = (body, status = 200) => ({
+      ok: status >= 200 && status < 300,
+      status,
+      json: async () => clone(body),
+    });
+    const fastBadJson = (status = 200) => ({
+      ok: status >= 200 && status < 300,
+      status,
+      json: async () => { throw new SyntaxError('truncated'); },
+    });
     const singleSeed = process.env.NOVIE_THINGS_SEED ? Number(process.env.NOVIE_THINGS_SEED) : null;
-    const seeds = singleSeed !== null ? [singleSeed] : Array.from({ length: 300 }, (_, i) => 0x51a70001 + i * 7919);
+    const totalRuns = process.env.NOVIE_THINGS_RUNS ? Number(process.env.NOVIE_THINGS_RUNS) : 300;
+    const seeds = singleSeed !== null ? [singleSeed] : Array.from({ length: totalRuns }, (_, i) => 0x51a70001 + i * 7919);
 
     for (let runIdx = 0; runIdx < seeds.length; runIdx += 1) {
       const seed = seeds[runIdx];
@@ -1264,18 +1275,52 @@ test('REVIEW-2 #7: randomized interleaving (300 runs) — every change is saved,
         const curDoor = () => versions[versions.length - 1];
         const everSavedAdds = new Set();
         const hisAdds = new Set();
-        /** Every tick and untick he has asked for, as "text:state". */
+        const uncertainAdds = new Map();
+        /** Every tick and untick he has asked for, as "text:state" (for the "touch only what he asked for" check). */
         const hisTicks = new Set();
+        /** Last tick/untick state HE asked for per item text. */
+        const lastWantedTick = new Map();
         const dismissedAdds = new Set();
         const untouched = [];
-        const network = []; // queued { deliver(), mode }
+        const network = []; // queued callbacks
 
-        const doorHerEdit = () => {
+        const flushMicrotasks = async () => {
+          for (let m = 0; m < 8; m += 1) await Promise.resolve();
+        };
+
+        const recordToggle = (idx) => {
+          const list = store.valuesFor('h_q7m2x9k4ta').items || [];
+          if (idx < 0 || idx >= list.length) return;
+          const text = list[idx].text;
+          const want = !list[idx].done;
+          hisTicks.add(`${text}:${want}`);
+          const doorItem = curDoor().values.items.find((it) => it.text === text);
+          const prevWanted = lastWantedTick.get(text);
+          // If he toggled back to the state already standing on the door after an unsaved opposite toggle, he undid himself.
+          const undidSelf = !!prevWanted && prevWanted.want === !want && !!doorItem && doorItem.done === want;
+          lastWantedTick.set(text, {
+            want,
+            askedAtRev: curDoor().rev,
+            savedAfter: false,
+            dismissed: false,
+            undidSelf,
+            undoneByBack: false,
+            uncertainAtRev: null,
+          });
+          store.toggle('h_q7m2x9k4ta', 'items', idx);
+        };
+
+        const doorHerEdit = (forceAdd = false) => {
           const prev = curDoor();
           const items = clone(prev.values.items);
-          const action = pick(3);
+          const action = forceAdd ? 0 : pick(4);
           let last = { added: [], removed: [], ticked: [], unticked: [] };
-          if (action === 0 && items.length < 25) {
+          // Occasionally Novie adds the same text as an unsaved add of his (unticked), testing R2_PROBE2A.
+          const unsavedAdd = [...hisAdds].find((t) => !everSavedAdds.has(t) && !items.some((it) => it.text === t));
+          if (!forceAdd && action === 3 && unsavedAdd && items.length < 25) {
+            items.push({ text: unsavedAdd, done: false });
+            last.added.push(unsavedAdd);
+          } else if (action === 0 && items.length < 25) {
             const text = `Her_${prev.rev + 1}`;
             items.push({ text, done: false });
             last.added.push(text);
@@ -1320,50 +1365,72 @@ test('REVIEW-2 #7: randomized interleaving (300 runs) — every change is saved,
               const snapAtRequest = clone(curDoor());
               network.push(() => {
                 if (dropResponses && roll < 0.12) { reject(new Error('get dropped')); return; }
-                resolve(url === '/api/novie-tab/things' ? jsonRes({ things: [snapAtRequest] }) : jsonRes(snapAtRequest));
+                resolve(url === '/api/novie-tab/things' ? fastJson({ things: [snapAtRequest] }) : fastJson(snapAtRequest));
               });
               return;
             }
             // POST /thing
             network.push(() => {
-              if (dropResponses && roll < 0.12) { reject(new Error('line broke before door')); return; }
+              const markDroppedUncertain = () => {
+                const activeItems = [...(rawBody?.set?.items || []), ...(store.valuesFor('h_q7m2x9k4ta').items || [])];
+                for (const it of activeItems) {
+                  if (hisAdds.has(it.text) && !uncertainAdds.has(it.text)) uncertainAdds.set(it.text, rawBody.base);
+                  const entry = lastWantedTick.get(it.text);
+                  if (entry && entry.want === it.done && entry.uncertainAtRev === null) {
+                    entry.uncertainAtRev = rawBody.base;
+                  }
+                }
+              };
+              if (dropResponses && roll < 0.12) { markDroppedUncertain(); reject(new Error('line broke before door')); return; }
               const cur = curDoor();
               let response;
               if (rawBody.back === true) {
                 if (rawBody.base !== cur.rev) {
-                  response = jsonRes({ changed: true, ...clone(cur) }, 409);
+                  response = fastJson({ changed: true, ...clone(cur) }, 409);
                 } else if (versions.length < 2) {
-                  response = jsonRes({ event: 'error', code: 'bad_thing' }, 422);
+                  response = fastJson({ event: 'error', code: 'bad_thing' }, 422);
                 } else {
                   const prev = versions[versions.length - 2];
                   const next = { ...clone(prev), rev: cur.rev + 1, by: 'him', back: true };
                   versions.push(next);
-                  response = jsonRes(clone(next));
+                  // A saved stepBack undoes previously accepted states (not unsaved conflicts).
+                  for (const entry of lastWantedTick.values()) if (entry.savedAfter) entry.undoneByBack = true;
+                  response = fastJson(clone(next));
                 }
               } else {
                 if (rawBody.base !== cur.rev) {
-                  response = jsonRes({ changed: true, ...clone(cur) }, 409);
+                  response = fastJson({ changed: true, ...clone(cur) }, 409);
                 } else {
                   const nextItems = clone(rawBody.set.items);
+                  // Simulate a door occasionally refusing an add with bad_thing (e.g. list full / 64 KB limit).
+                  const isAdding = nextItems.length > cur.values.items.length;
+                  if (dropResponses && isAdding && roll >= 0.72) {
+                    resolve(fastJson({ event: 'error', code: 'bad_thing' }, 422));
+                    return;
+                  }
                   // What he saves may change only what he asked for: nothing of hers is rewritten, moved, or ticked back without a word.
                   cur.values.items.forEach((it, i) => {
                     if (nextItems[i]?.text !== it.text) untouched.push(`"${it.text}" was rewritten or moved in rev ${cur.rev}`);
                     else if (nextItems[i].done !== it.done && !hisTicks.has(`${it.text}:${nextItems[i].done}`)) untouched.push(`"${it.text}" was set to ${nextItems[i].done} in rev ${cur.rev}, which he never asked for`);
                   });
                   for (const it of nextItems.slice(cur.values.items.length)) if (!hisAdds.has(it.text)) untouched.push(`"${it.text}" came back, and he didn't add it`);
-                  for (const it of nextItems) if (hisAdds.has(it.text)) everSavedAdds.add(it.text);
+                  for (const it of nextItems) {
+                    if (hisAdds.has(it.text)) everSavedAdds.add(it.text);
+                    const wanted = lastWantedTick.get(it.text);
+                    if (wanted && wanted.want === it.done) wanted.savedAfter = true;
+                  }
                   const same = JSON.stringify(nextItems) === JSON.stringify(cur.values.items);
                   if (same) {
-                    response = jsonRes(clone(cur));
+                    response = fastJson(clone(cur));
                   } else {
                     const next = { ...clone(cur), rev: cur.rev + 1, by: 'him', back: true, values: { items: nextItems } };
                     versions.push(next);
-                    response = jsonRes(clone(next));
+                    response = fastJson(clone(next));
                   }
                 }
               }
-              if (dropResponses && roll < 0.22) { reject(new Error('line broke after door')); return; }
-              if (dropResponses && roll < 0.28) { resolve(new Response('{bad-json', { status: 200 })); return; }
+              if (dropResponses && roll < 0.22) { markDroppedUncertain(); reject(new Error('line broke after door')); return; }
+              if (dropResponses && roll < 0.28) { markDroppedUncertain(); resolve(fastBadJson(200)); return; }
               resolve(response);
             });
           }),
@@ -1383,24 +1450,46 @@ test('REVIEW-2 #7: randomized interleaving (300 runs) — every change is saved,
           if (c && c.ops.every((o) => o.kind === 'back')) {
             assert.equal(c.canRepeat, false, 'back-only conflict must never allow repeat');
           }
+          if (c?.kind === 'uncertain') {
+            for (const op of c.ops) {
+              if (op.kind === 'tick' || op.kind === 'untick') {
+                const entry = lastWantedTick.get(op.text);
+                if (entry && entry.uncertainAtRev === null) entry.uncertainAtRev = c.baseRev;
+              }
+            }
+          }
+          if (c?.missing && item) {
+            const serverTexts = new Set((item.values.items || []).map((x) => x.text));
+            for (const m of c.missing) {
+              assert.ok(!serverTexts.has(m), `item "${m}" is on server rev ${item.rev} yet falsely marked missing`);
+            }
+          }
         };
 
         store.openThing('h_q7m2x9k4ta');
         // Deliver initial GET so list is loaded.
-        while (network.length) { network.shift()(); await Promise.resolve(); }
-        await Promise.resolve();
+        while (network.length) { network.shift()(); await flushMicrotasks(); }
         assertStepInvariants();
 
         const steps = 25 + pick(15);
         for (stepIdx = 1; stepIdx <= steps; stepIdx += 1) {
-          const action = pick(10);
+          const action = pick(13);
           if (action === 0 || action === 1) {
             const list = store.valuesFor('h_q7m2x9k4ta').items || [];
-            if (list.length > 0) { const i = pick(list.length); hisTicks.add(`${list[i].text}:${!list[i].done}`); store.toggle('h_q7m2x9k4ta', 'items', i); }
+            if (list.length > 0) recordToggle(pick(list.length));
           } else if (action === 2) {
-            addSeq += 1;
-            const text = addSeq % 5 === 0 ? `His_${runIdx}_${addSeq} 🍋‍🟩` : `His_${runIdx}_${addSeq}`;
-            if (store.addItem('h_q7m2x9k4ta', 'items', text)) hisAdds.add(text);
+            const boxed = (store.snapshot().inputs.h_q7m2x9k4ta?.items || '').trim();
+            const text = boxed || (() => { addSeq += 1; return addSeq % 5 === 0 ? `His_${runIdx}_${addSeq} 🍋‍🟩` : `His_${runIdx}_${addSeq}`; })();
+            if (boxed) for (const k of [...lastWantedTick.keys()]) if (hisAdds.has(k) && boxed.includes(k)) lastWantedTick.delete(k);
+            if (store.addItem('h_q7m2x9k4ta', 'items', text)) {
+              hisAdds.add(text);
+              // Sometimes tick the newly added item immediately inside the same moment (tests [add X, tick X]).
+              if (rng() < 0.45) {
+                const list = store.valuesFor('h_q7m2x9k4ta').items || [];
+                const idx = list.findIndex((it) => it.text === text);
+                if (idx >= 0) recordToggle(idx);
+              }
+            }
           } else if (action === 3) {
             void store.stepBack('h_q7m2x9k4ta');
           } else if (action === 4) {
@@ -1409,16 +1498,70 @@ test('REVIEW-2 #7: randomized interleaving (300 runs) — every change is saved,
             doorOtherDeviceEdit();
           } else if (action === 6) {
             const c = store.snapshot().conflicts.h_q7m2x9k4ta;
-            if (c?.canRepeat) store.repeatConflict('h_q7m2x9k4ta');
+            if (c?.canRepeat) {
+              const prevOps = c.ops;
+              store.repeatConflict('h_q7m2x9k4ta');
+              const afterC = store.snapshot().conflicts.h_q7m2x9k4ta;
+              const nowMissing = new Set(afterC?.missing || []);
+              if (!afterC?.ambiguous) {
+                for (const op of prevOps) {
+                  if ((op.kind === 'tick' || op.kind === 'untick') && !nowMissing.has(op.text)) {
+                    const want = op.kind === 'tick';
+                    hisTicks.add(`${op.text}:${want}`);
+                    lastWantedTick.set(op.text, {
+                      want,
+                      askedAtRev: curDoor().rev,
+                      savedAfter: false,
+                      dismissed: false,
+                      undidSelf: false,
+                      undoneByBack: false,
+                      uncertainAtRev: null,
+                    });
+                  }
+                }
+              }
+            }
           } else if (action === 7) {
             const c = store.snapshot().conflicts.h_q7m2x9k4ta;
             if (c && rng() < 0.35) {
-              for (const op of c.ops) if (op.kind === 'add') dismissedAdds.add(op.text);
+              for (const op of c.ops) {
+                if (op.kind === 'add') dismissedAdds.add(op.text);
+                if (op.kind === 'tick' || op.kind === 'untick') {
+                  const entry = lastWantedTick.get(op.text);
+                  if (entry) entry.dismissed = true;
+                }
+              }
+              for (const m of c.missing || []) {
+                const entry = lastWantedTick.get(m);
+                if (entry) entry.dismissed = true;
+              }
               store.dismissConflict('h_q7m2x9k4ta');
             }
           } else if (action === 8) {
             if (rng() < 0.4) store.syncStatus(undefined);
             else store.syncStatus([{ thing: 'h_q7m2x9k4ta', rev: curDoor().rev }]);
+          } else if (action === 9) {
+            // Tick + immediate add inside 250 ms debounce (mixed batch; exercises bad_thing on mixed batch).
+            const list = store.valuesFor('h_q7m2x9k4ta').items || [];
+            if (list.length > 0) recordToggle(pick(list.length));
+            const boxed = (store.snapshot().inputs.h_q7m2x9k4ta?.items || '').trim();
+            const text = boxed || `His_${runIdx}_${++addSeq}`;
+            if (boxed) for (const k of [...lastWantedTick.keys()]) if (hisAdds.has(k) && boxed.includes(k)) lastWantedTick.delete(k);
+            if (store.addItem('h_q7m2x9k4ta', 'items', text)) hisAdds.add(text);
+          } else if (action === 10) {
+            // Tick inside 250 ms debounce, background fetch brings Novie's new item, then tick her new item!
+            const listBefore = store.valuesFor('h_q7m2x9k4ta').items || [];
+            if (listBefore.length > 0) recordToggle(pick(listBefore.length));
+            doorHerEdit(true);
+            const beforeLen = network.length;
+            void store.fetchOne('h_q7m2x9k4ta');
+            if (network.length > beforeLen) {
+              const fn = network.pop();
+              fn();
+              await flushMicrotasks();
+            }
+            const listAfter = store.valuesFor('h_q7m2x9k4ta').items || [];
+            if (listAfter.length > 0) recordToggle(listAfter.length - 1);
           } else {
             clock.fireAll();
           }
@@ -1428,8 +1571,7 @@ test('REVIEW-2 #7: randomized interleaving (300 runs) — every change is saved,
             const idx = pick(network.length);
             const [fn] = network.splice(idx, 1);
             fn();
-            await Promise.resolve();
-            await Promise.resolve();
+            await flushMicrotasks();
           }
           assertStepInvariants();
         }
@@ -1440,26 +1582,48 @@ test('REVIEW-2 #7: randomized interleaving (300 runs) — every change is saved,
           clock.fireDebounce();
           while (network.length > 0) {
             network.shift()();
+            await flushMicrotasks();
           }
-          await new Promise((r) => setTimeout(r, 0));
+          await flushMicrotasks();
           if (network.length === 0 && !store.snapshot().saving.h_q7m2x9k4ta) {
             clock.fireDebounce();
-            await new Promise((r) => setTimeout(r, 0));
+            await flushMicrotasks();
             if (network.length === 0 && !store.snapshot().saving.h_q7m2x9k4ta) break;
           }
         }
-        await d.settle(10);
         assert.equal(network.length, 0, 'all queued network responses delivered');
         assertStepInvariants();
 
-        // Final invariant: EVERY item he added is either saved on the door, shown as unsaved in conflict, restored in input, or dismissed by him!
+        // Final invariant 1: EVERY item he added is either saved on the door, shown as unsaved in conflict, restored in input, or dismissed by him!
         const finalState = store.snapshot();
         assert.equal(finalState.saving.h_q7m2x9k4ta, undefined, 'no stuck saving flag after settle');
-        const conflictAdds = new Set((finalState.conflicts.h_q7m2x9k4ta?.ops || []).filter((o) => o.kind === 'add').map((o) => o.text));
+        const finalConflict = finalState.conflicts.h_q7m2x9k4ta;
+        const conflictAdds = new Set((finalConflict?.ops || []).filter((o) => o.kind === 'add').map((o) => o.text));
+        const conflictTicks = new Set((finalConflict?.ops || []).filter((o) => o.kind === 'tick' || o.kind === 'untick').map((o) => o.text));
+        const conflictMissing = new Set(finalConflict?.missing || []);
         const inputVal = finalState.inputs.h_q7m2x9k4ta?.items || '';
+        const hasWord = (set, text) => set.has(text) || [...set].some((s) => s.includes(text));
         for (const text of hisAdds) {
-          const accounted = everSavedAdds.has(text) || conflictAdds.has(text) || dismissedAdds.has(text) || inputVal.includes(text);
+          const uncBase = uncertainAdds.get(text);
+          const confirmedUncertainAdd = uncBase !== undefined && versions.some((v) => v.rev > uncBase && v.values.items.some((it) => it.text === text));
+          const accounted = hasWord(everSavedAdds, text) || confirmedUncertainAdd || hasWord(conflictAdds, text) || hasWord(dismissedAdds, text) || inputVal.includes(text);
           assert.ok(accounted, `his added item "${text}" was silently lost!`);
+        }
+        // Final invariant 2: EVERY tick/untick he asked for ends in one of: saved in an accepted door save (or confirmed uncertain on a strictly newer rev),
+        // shown as not saved / gone from the list, dismissed by him, or undone by himself (including a saved step back)!
+        for (const [text, entry] of lastWantedTick) {
+          const confirmedUncertainOnDoor = entry.uncertainAtRev !== null
+            && versions.some((v) => v.rev > entry.uncertainAtRev && v.values.items.some((it) => it.text === text && it.done === entry.want));
+          const returnedNewAddToBox = hisAdds.has(text) && inputVal.includes(text);
+          const accounted = entry.savedAfter
+            || confirmedUncertainOnDoor
+            || conflictTicks.has(text)
+            || conflictMissing.has(text)
+            || entry.dismissed
+            || entry.undoneByBack
+            || entry.undidSelf
+            || returnedNewAddToBox;
+          assert.ok(accounted, `his tick "${text}" -> ${entry.want} was silently lost!`);
         }
         // Final displayed list equals door's current items (no stale optimistic ghost left behind after settle).
         const shown = (store.valuesFor('h_q7m2x9k4ta').items || []).map((x) => `${x.text}:${x.done}`);
@@ -1472,6 +1636,230 @@ test('REVIEW-2 #7: randomized interleaving (300 runs) — every change is saved,
         throw new Error(msg);
       }
     }
+  });
+});
+
+// ── REVIEW-3 exact probes (R2_PROBE1, R2_PROBE2A/2B, R2_PROBE3) + Note 1 ──────────────────
+
+test('REVIEW-3 #1 (R2_PROBE1): changes built on different revs split at builtAtRev (never falsely mark Novie new item missing)', async () => {
+  await withDom(server, { role: 'admin' }, async (d) => {
+    const { NovieThingsStore } = await d.ssr('/src/v2/data/novie-things.ts');
+    const clock = fakeClock();
+    const v1 = makeSnap({ rev: 1, values: { items: [{ text: 'A', done: false }, { text: 'B', done: false }] } });
+    const v2Her = makeSnap({
+      rev: 2,
+      by: 'her',
+      back: true,
+      values: { items: [{ text: 'A', done: false }, { text: 'B', done: false }, { text: 'X', done: false }] },
+      last: { added: ['X'], removed: [], ticked: [], unticked: [] },
+    });
+    let getCalls = 0;
+    const posts = [];
+    const store = new NovieThingsStore({
+      ...clock,
+      debounceMs: 250,
+      pollMs: 60_000,
+      fetch: async (url, init) => {
+        if (url.startsWith('/api/novie-tab/thing?')) {
+          getCalls += 1;
+          return jsonRes(getCalls === 1 ? v1 : v2Her);
+        }
+        if (url === '/api/novie-tab/thing' && init?.method === 'POST') {
+          const b = JSON.parse(init.body);
+          posts.push(b);
+          if (b.base !== 2) return jsonRes({ changed: true, ...v2Her }, 409);
+          return jsonRes({ ...v2Her, rev: 3, by: 'him', back: true, values: b.set });
+        }
+        return jsonRes({}, 404);
+      },
+    });
+    store.openThing('h_q7m2x9k4ta');
+    await d.settle(20);
+    // He ticks A on rev 1 (inside 250ms debounce).
+    store.toggle('h_q7m2x9k4ta', 'items', 0);
+    // Background fetch brings Novie's rev 2 with new item X.
+    await store.fetchOne('h_q7m2x9k4ta');
+    assert.equal(store.snapshot().items.h_q7m2x9k4ta.rev, 2);
+    // He ticks X (index 2 on rev 2).
+    store.toggle('h_q7m2x9k4ta', 'items', 2);
+    // Debounce fires: tick A (base 1) sends by itself, hits 409 changed, and tick X MUST NOT be marked missing!
+    clock.fireDebounce();
+    await d.settle(30);
+    const c = store.snapshot().conflicts.h_q7m2x9k4ta;
+    assert.ok(c, 'conflict shown');
+    assert.equal(c.missing, undefined, 'X is on rev 2 and must NEVER be falsely marked missing');
+    assert.deepEqual(c.ops.map((o) => o.text), ['A', 'X']);
+    // Make it again saves BOTH A and X cleanly!
+    store.repeatConflict('h_q7m2x9k4ta');
+    await d.settle(30);
+    assert.equal(store.snapshot().conflicts.h_q7m2x9k4ta, undefined, 'no remaining conflict after repeat');
+    assert.deepEqual(store.snapshot().items.h_q7m2x9k4ta.values.items, [
+      { text: 'A', done: true },
+      { text: 'B', done: false },
+      { text: 'X', done: true },
+    ]);
+    store.dispose();
+  });
+});
+
+test('REVIEW-3 #2 (R2_PROBE2A & R2_PROBE2B): uncertain confirmation checks added item done state and last desired state for [tick, untick]', async () => {
+  // R2_PROBE2A: [add "Soil", tick "Soil"] drops on the wire; Novie adds "Soil" (done: false) + another edit -> MUST NOT clear as saved!
+  await withDom(server, { role: 'admin' }, async (d) => {
+    const { NovieThingsStore } = await d.ssr('/src/v2/data/novie-things.ts');
+    const clock = fakeClock();
+    const v1 = makeSnap({ rev: 1, values: { items: [{ text: 'Water', done: false }] } });
+    const v3Her = makeSnap({
+      rev: 3,
+      by: 'her',
+      back: true,
+      values: { items: [{ text: 'Water', done: false }, { text: 'Soil', done: false }, { text: 'Pot', done: false }] },
+    });
+    let getCalls = 0;
+    let resolvePost;
+    const store = new NovieThingsStore({
+      ...clock,
+      debounceMs: 10,
+      pollMs: 60_000,
+      fetch: async (url, init) => {
+        if (url.startsWith('/api/novie-tab/thing?')) {
+          getCalls += 1;
+          return jsonRes(getCalls === 1 ? v1 : v3Her);
+        }
+        if (url === '/api/novie-tab/thing' && init?.method === 'POST') {
+          return new Promise((_, reject) => { resolvePost = () => reject(new Error('line broke')); });
+        }
+        return jsonRes({}, 404);
+      },
+    });
+    store.openThing('h_q7m2x9k4ta');
+    await d.settle(20);
+    store.addItem('h_q7m2x9k4ta', 'items', 'Soil');
+    store.toggle('h_q7m2x9k4ta', 'items', 1); // tick "Soil" while POST is in flight
+    resolvePost();
+    await d.settle(30);
+    const c = store.snapshot().conflicts.h_q7m2x9k4ta;
+    assert.ok(c, 'must NOT clear uncertain [add Soil, tick Soil] when server only has unticked Soil');
+    assert.equal(c.kind, 'uncertain');
+    assert.ok(c.ops.some((o) => o.kind === 'tick' && o.text === 'Soil'));
+    store.dispose();
+  });
+
+  // R2_PROBE2B: [tick Water, untick Water] drops on the wire; rev 3 has Water: false -> clears cleanly (not stuck uncertain forever)!
+  await withDom(server, { role: 'admin' }, async (d) => {
+    const { NovieThingsStore } = await d.ssr('/src/v2/data/novie-things.ts');
+    const clock = fakeClock();
+    const v1 = makeSnap({ rev: 1, values: { items: [{ text: 'Water', done: false }] } });
+    const v3 = makeSnap({ rev: 3, by: 'her', back: true, values: { items: [{ text: 'Water', done: false }, { text: 'Pot', done: false }] } });
+    let getCalls = 0;
+    const store = new NovieThingsStore({
+      ...clock,
+      debounceMs: 250,
+      pollMs: 60_000,
+      fetch: async (url, init) => {
+        if (url.startsWith('/api/novie-tab/thing?')) {
+          getCalls += 1;
+          return jsonRes(getCalls === 1 ? v1 : v3);
+        }
+        if (url === '/api/novie-tab/thing' && init?.method === 'POST') throw new Error('line broke');
+        return jsonRes({}, 404);
+      },
+    });
+    store.openThing('h_q7m2x9k4ta');
+    await d.settle(20);
+    store.toggle('h_q7m2x9k4ta', 'items', 0); // tick Water
+    store.toggle('h_q7m2x9k4ta', 'items', 0); // untick Water
+    clock.fireDebounce();
+    await d.settle(30);
+    assert.equal(store.snapshot().conflicts.h_q7m2x9k4ta, undefined, '[tick, untick] must not stay stuck uncertain when server already has Water: false');
+    store.dispose();
+  });
+});
+
+test('REVIEW-3 #3 (R2_PROBE3): mixed [tick, add] refused with bad_thing puts add back in box and keeps tick unsaved & repeatable', async () => {
+  await withDom(server, { role: 'admin' }, async (d) => {
+    const { NovieThingsStore } = await d.ssr('/src/v2/data/novie-things.ts');
+    const clock = fakeClock();
+    const v1 = makeSnap({ rev: 1, values: { items: [{ text: 'Water', done: false }] } });
+    let postCalls = 0;
+    const store = new NovieThingsStore({
+      ...clock,
+      debounceMs: 250,
+      pollMs: 60_000,
+      fetch: async (url, init) => {
+        if (url.startsWith('/api/novie-tab/thing?')) return jsonRes(v1);
+        if (url === '/api/novie-tab/thing' && init?.method === 'POST') {
+          postCalls += 1;
+          const b = JSON.parse(init.body);
+          if (postCalls === 1) return jsonRes({ event: 'error', code: 'bad_thing' }, 422);
+          return jsonRes({ ...v1, rev: 2, by: 'him', back: true, values: b.set });
+        }
+        return jsonRes({}, 404);
+      },
+    });
+    store.openThing('h_q7m2x9k4ta');
+    await d.settle(20);
+    store.toggle('h_q7m2x9k4ta', 'items', 0); // tick Water (inside 250ms debounce)
+    store.addItem('h_q7m2x9k4ta', 'items', 'Extra item'); // flushes mixed batch [tick Water, add Extra item]
+    await d.settle(30);
+    assert.equal(store.snapshot().inputs.h_q7m2x9k4ta?.items, 'Extra item', 'refused add restored to input box');
+    const c = store.snapshot().conflicts.h_q7m2x9k4ta;
+    assert.ok(c, 'his tick MUST stay visible as unsaved conflict instead of vanishing');
+    assert.deepEqual(c.ops.map((o) => `${o.kind}:${o.text}`), ['tick:Water']);
+    assert.equal(c.canRepeat, true, 'his tick is repeatable');
+    // Make it again saves Water cleanly!
+    store.repeatConflict('h_q7m2x9k4ta');
+    await d.settle(30);
+    assert.equal(store.snapshot().conflicts.h_q7m2x9k4ta, undefined);
+    assert.equal(store.snapshot().items.h_q7m2x9k4ta.values.items[0].done, true);
+    store.dispose();
+  });
+});
+
+test('REVIEW-3 Note 1: mixed ambiguous tick + repeatable add shows BOTH the repeatable op and the ambiguous explanation', async () => {
+  await withDom(server, { role: 'admin' }, async (d) => {
+    const { NovieThingsStore } = await d.ssr('/src/v2/data/novie-things.ts');
+    const { NovieThingHost } = await d.ssr('/src/v2/surfaces/NovieThings.tsx');
+    const clock = fakeClock();
+    const v1 = makeSnap({
+      rev: 1,
+      values: { items: [{ text: 'Buy milk', done: false }, { text: 'Bread', done: false }, { text: 'Buy milk', done: false }] },
+    });
+    const v2Her = makeSnap({
+      rev: 2,
+      by: 'her',
+      back: true,
+      values: { items: [{ text: 'Bread', done: false }, { text: 'Buy milk', done: false }] },
+    });
+    let posts = 0;
+    const store = new NovieThingsStore({
+      ...clock,
+      debounceMs: 250,
+      pollMs: 60_000,
+      fetch: async (url, init) => {
+        if (url.startsWith('/api/novie-tab/thing?')) return jsonRes(v1);
+        if (url === '/api/novie-tab/thing' && init?.method === 'POST') {
+          posts += 1;
+          return jsonRes({ changed: true, ...v2Her }, 409);
+        }
+        return jsonRes({}, 404);
+      },
+    });
+    store.openThing('h_q7m2x9k4ta');
+    await d.settle(20);
+    const E = d.React.createElement;
+    await d.mount(E(NovieThingHost, { store, side: true }));
+    store.toggle('h_q7m2x9k4ta', 'items', 2); // second "Buy milk"
+    store.addItem('h_q7m2x9k4ta', 'items', 'Eggs');
+    await d.settle(30);
+    // First repeat fails again with 409 (after Eggs is re-queued while "Buy milk" stays blocked ambiguous):
+    store.repeatConflict('h_q7m2x9k4ta');
+    await d.settle(30);
+    const banner = d.q('[data-novie-thing-conflict]');
+    assert.ok(banner, 'conflict banner shown');
+    assert.ok(d.q('[data-novie-thing-repeat]'), 'Make it again shown for repeatable Eggs');
+    assert.match(banner.textContent, /Eggs/, 'repeatable add op is still named in banner');
+    assert.match(banner.textContent, /More than one item/i, 'ambiguous explanation also shown');
+    store.dispose();
   });
 });
 

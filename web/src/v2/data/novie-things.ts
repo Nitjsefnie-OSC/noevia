@@ -288,23 +288,34 @@ function uncertainBatchConfirmed(
     if (c.kind === 'add') addedDoneById.set(c.id, { part: c.part, text: c.text, done: false });
     else if ((c.kind === 'tick' || c.kind === 'untick') && c.addedChangeId !== undefined) {
       const entry = addedDoneById.get(c.addedChangeId);
-      if (entry) entry.done = c.kind === 'tick';
+      if (!entry) return false;
+      entry.done = c.kind === 'tick';
     }
   }
   const needAdds = new Map<string, number>();
   for (const entry of addedDoneById.values()) {
-    const key = `${entry.part}\0${entry.text}`;
+    const key = `${entry.part}\0${entry.done ? '1' : '0'}\0${entry.text}`;
     needAdds.set(key, (needAdds.get(key) ?? 0) + 1);
   }
   for (const [key, need] of needAdds) {
-    const [part, text] = key.split('\0') as [string, string];
-    const before = (baseValues?.[part] ?? []).filter((it) => it.text === text).length;
-    const now = (snap.values[part] ?? []).filter((it) => it.text === text).length;
+    const sep1 = key.indexOf('\0');
+    const sep2 = key.indexOf('\0', sep1 + 1);
+    const part = key.slice(0, sep1);
+    const wantDone = key.slice(sep1 + 1, sep2) === '1';
+    const text = key.slice(sep2 + 1);
+    const before = (baseValues?.[part] ?? []).filter((it) => it.text === text && it.done === wantDone).length;
+    const now = (snap.values[part] ?? []).filter((it) => it.text === text && it.done === wantDone).length;
     if (now < before + need) return false;
   }
-  // Check last desired state for each base tick/untick.
+  // Check the LAST desired state for each base item tick/untick (so [tick, untick] does not stay stuck uncertain).
+  const lastBaseTick = new Map<string, MyChange>();
   for (const c of batch) {
     if ((c.kind !== 'tick' && c.kind !== 'untick') || c.addedChangeId !== undefined) continue;
+    const key = `${c.part}\0${c.origIndex ?? ''}\0${c.text}`;
+    lastBaseTick.set(key, c);
+  }
+  if (addedDoneById.size === 0 && lastBaseTick.size === 0) return false;
+  for (const c of lastBaseTick.values()) {
     const curList = snap.values[c.part];
     if (!curList) return false;
     const idx = resolveTickIndex(c.text, c.origIndex, c.origBaseTexts ?? [], curList.map((it) => it.text));
@@ -587,8 +598,13 @@ export class NovieThingsStore {
   private rememberValues(core: ListCore, snap: ThingSnapshot): void {
     core.knownValues.set(snap.rev, cloneValues(snap.values));
     if (core.knownValues.size > MAX_KNOWN_REVS) {
-      const oldest = Math.min(...core.knownValues.keys());
-      core.knownValues.delete(oldest);
+      const pinned = new Set<number>([core.server.rev]);
+      for (const c of core.mine) {
+        pinned.add(c.builtAtRev);
+        if (c.sentBaseRev !== undefined) pinned.add(c.sentBaseRev);
+      }
+      const evictable = [...core.knownValues.keys()].filter((r) => !pinned.has(r)).sort((a, b) => a - b);
+      if (evictable.length > 0) core.knownValues.delete(evictable[0]!);
     }
   }
 
@@ -606,6 +622,14 @@ export class NovieThingsStore {
     }
     this.rememberValues(core, snap);
     this.reconcileUncertain(core, snap);
+    // Re-evaluate previously blocked unsaved items whenever a newer rev arrives (e.g. step-forward restores a removed item).
+    if (snap.rev > prevRev) {
+      const blockedUnsaved = core.mine.filter((c) => c.status === 'unsaved' && c.blocked !== undefined);
+      if (blockedUnsaved.length > 0) {
+        const recheck = applyChanges(blockedUnsaved, snap.values, snap.rev);
+        for (const c of blockedUnsaved) c.blocked = recheck.blocked.get(c.id);
+      }
+    }
 
     const openIds = this.state.openIds.includes(snap.thing) ? this.state.openIds : [...this.state.openIds, snap.thing];
     const ownBackRev = { ...this.state.ownBackRev };
@@ -750,13 +774,20 @@ export class NovieThingsStore {
     this.emit({ inputs: { ...this.state.inputs, [thingId]: { ...forThing, [partName]: value } } });
   }
 
-  /** Restores rejected `add` text back into the input box so his typed words are never lost. */
+  /** Restores rejected `add` text back into the input box in chronological order so his typed words are never lost. */
   private restoreInputs(thingId: string, added: MyChange[]): void {
     if (added.length === 0) return;
-    const forThing = { ...(this.state.inputs[thingId] ?? {}) };
+    const byPart = new Map<string, string[]>();
     for (const c of added) {
-      const cur = (forThing[c.part] ?? '').trim();
-      forThing[c.part] = cur ? `${c.text} ${cur}` : c.text;
+      const arr = byPart.get(c.part) ?? [];
+      arr.push(c.text);
+      byPart.set(c.part, arr);
+    }
+    const forThing = { ...(this.state.inputs[thingId] ?? {}) };
+    for (const [part, texts] of byPart) {
+      const cur = (forThing[part] ?? '').trim();
+      const joined = texts.join(' ');
+      forThing[part] = cur ? `${joined} ${cur}` : joined;
     }
     this.emit({ inputs: { ...this.state.inputs, [thingId]: forThing } });
   }
@@ -912,12 +943,15 @@ export class NovieThingsStore {
     core.debounceCancel?.();
     core.debounceCancel = null;
     if (core.senderPromise) return core.senderPromise;
+    if (!this.hasQueued(thingId)) return Promise.resolve();
 
     const myRound = this.round;
     const stale = () => this.disposed || this.round !== myRound || this.cores.get(thingId) !== core;
+    let running = true;
 
     const loop = (async () => {
-      while (!stale()) {
+      try {
+        while (!stale()) {
         const firstIdx = core.mine.findIndex((c) => c.status === 'queued');
         if (firstIdx < 0) break;
         const first = core.mine[firstIdx]!;
@@ -954,7 +988,7 @@ export class NovieThingsStore {
               if (code === 'not_found') { this.markClosed(thingId); return; }
               if (code === 'bad_thing' || code === 'bad_request') {
                 core.mine = core.mine.filter((c) => c.id !== first.id);
-                this.markWaitingUnsaved(core, 'uncertain', baseRev);
+                this.markWaitingUnsaved(core, 'changed', baseRev, core.server.by);
                 this.setNotice(thingId, 'bad_thing');
                 this.syncDerived();
                 void this.fetchOne(thingId);
@@ -996,14 +1030,14 @@ export class NovieThingsStore {
           continue;
         }
 
-        // Collect contiguous queued non-back changes (never overtake a queued stepBack).
+        // Collect contiguous queued non-back changes built at the SAME rev (never mix builtAtRev or overtake stepBack).
+        const baseRev = first.builtAtRev;
         const batch: MyChange[] = [];
         for (let i = firstIdx; i < core.mine.length; i += 1) {
           const c = core.mine[i]!;
-          if (c.status !== 'queued' || c.kind === 'back') break;
+          if (c.status !== 'queued' || c.kind === 'back' || c.builtAtRev !== baseRev) break;
           batch.push(c);
         }
-        const baseRev = batch[0]!.builtAtRev;
         const baseValues = core.knownValues.get(baseRev) ?? core.server.values;
         const applied = applyChanges(batch, baseValues, baseRev);
 
@@ -1061,10 +1095,28 @@ export class NovieThingsStore {
             if (res.status === 423 || code === 'locked') { this.deps.onLocked?.(); return; }
             if (code === 'not_found') { this.markClosed(thingId); return; }
             if (code === 'bad_thing' || code === 'bad_request') {
-              const sentIds = new Set(sendable.map((c) => c.id));
-              this.restoreInputs(thingId, sendable.filter((c) => c.kind === 'add'));
-              core.mine = core.mine.filter((c) => !sentIds.has(c.id));
-              this.markWaitingUnsaved(core, 'uncertain', baseRev);
+              const adds = sendable.filter((c) => c.kind === 'add');
+              const addIds = new Set(adds.map((c) => c.id));
+              this.restoreInputs(thingId, adds);
+              // Keep ticks on existing items as unsaved (named and repeatable); only drop rejected adds (and ticks on those dropped adds) back to the box.
+              const dropIds = new Set<number>();
+              for (const c of sendable) {
+                if (c.kind === 'add' || (c.addedChangeId !== undefined && addIds.has(c.addedChangeId))) {
+                  dropIds.add(c.id);
+                } else {
+                  c.status = 'unsaved';
+                  c.reason = 'changed';
+                  c.conflictBy = core.server.by;
+                  c.sentBaseRev = baseRev;
+                }
+              }
+              for (const c of core.mine) {
+                if (c.status === 'queued' && c.addedChangeId !== undefined && addIds.has(c.addedChangeId)) {
+                  dropIds.add(c.id);
+                }
+              }
+              core.mine = core.mine.filter((c) => !dropIds.has(c.id));
+              this.markWaitingUnsaved(core, 'changed', baseRev, core.server.by);
               this.setNotice(thingId, 'bad_thing');
               this.syncDerived();
               void this.fetchOne(thingId);
@@ -1127,17 +1179,23 @@ export class NovieThingsStore {
           void this.fetchOne(thingId);
           stop = true;
         }
-        if (stop) break;
+          if (stop) break;
+        }
+      } finally {
+        running = false;
+        if (!stale()) {
+          core.senderPromise = null;
+          this.syncDerived();
+          // If a brand-new edit was queued right as this sender exited, drain it immediately.
+          if (this.hasQueued(thingId)) void this.runSender(thingId);
+        }
       }
-    })().finally(() => {
-      if (!stale()) {
-        core.senderPromise = null;
-        this.syncDerived();
-      }
-    });
+    })();
 
-    core.senderPromise = loop;
-    this.syncDerived();
+    if (running && !stale()) {
+      core.senderPromise = loop;
+      this.syncDerived();
+    }
     return loop;
   }
 

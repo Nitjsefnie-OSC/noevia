@@ -329,7 +329,7 @@ function ThingBody({ thingId, store, inSheet }: { thingId: string; store: NovieT
         <div className="nt-thing-status">
           {conflict && (
             <div role="status" className="nt-thing-banner" data-novie-thing-conflict={conflict.kind}>
-              {conflict.ambiguous ? (
+              {conflict.ambiguous && !conflict.canRepeat ? (
                 <p>{t('novie.thing.ambiguous')}</p>
               ) : conflict.missing?.length && !conflict.canRepeat ? (
                 <p>{withBdi(t('novie.thing.itemGone', { items: BDI_MARK }), joinBdi(conflict.missing))}</p>
@@ -350,9 +350,11 @@ function ThingBody({ thingId, store, inSheet }: { thingId: string; store: NovieT
                       describeOps(conflict.ops, t),
                     )}
                   </p>
+                  {conflict.ambiguous && <p>{t('novie.thing.ambiguous')}</p>}
                   {conflict.missing && conflict.missing.length > 0 && (
                     <p>{withBdi(t('novie.thing.itemGone', { items: BDI_MARK }), joinBdi(conflict.missing))}</p>
                   )}
+                  {conflict.full && <p>{t('novie.thing.listFull')}</p>}
                 </>
               )}
               <div className="nt-thing-banner-acts">
