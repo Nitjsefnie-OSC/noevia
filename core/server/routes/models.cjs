@@ -464,7 +464,10 @@ function createModelRoutes({ json, readBody, readJson, fetchJson, env, modelMana
         modelScanCache.clear();
         return json(res,result.status,{...detail,unloaded,rolesCleared:[...rolesCleared]});
       }
-      return json(res,result.status,result.ok?detail:{error:detail.detail||detail.error||'Model management request failed.'});
+      if(result.ok)return json(res,result.status,detail);
+      const errBody={error:detail.detail||detail.error||'Model management request failed.'};
+      if(typeof detail.code==='string'&&detail.code)errBody.code=detail.code;
+      return json(res,result.status,errBody);
     }
 
     // POST /api/models/presets/reload is the Rust front's (#2210, noevia-rs model_maint/reload.rs;
