@@ -48,7 +48,7 @@ jobs:
         workspaces: rs
     - name: Build
       run: |
-        sudo apt-get install -y -q gdb > /dev/null
+        sudo apt-get update -q && sudo apt-get install -y -q gdb > /dev/null
         cargo test --locked -p chat-prepare --test suite --no-run
     - name: Frames at the overflow
       run: |
