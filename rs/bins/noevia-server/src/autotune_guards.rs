@@ -17,6 +17,13 @@
 //!      `mtp`, `eagle`, `general.type = drafter/draft`, etc.).
 //!   4. Model name or filename carries an unambiguous draft-only marker (`dspark`, `dflash`,
 //!      `dflash2`, `drafter`, `draft`, `eagle3`, or standalone/leading `mtp` helper token).
+//! - [`Protection::NonChatHelper`] (`"Not a chat model"`):
+//!   1. GGUF header metadata identifies a non-chat structural kind (`controlvector`, `adapter`,
+//!      `lora`, `mmproj`/`clip` projector, embedding, reranker, decision, or system).
+//!   2. Referenced as another section's `mmproj`, `control-vector`, or `lora` helper in
+//!      `models.ini`.
+//!   3. Marked with a non-chat role in `models.roles.json` or configured with `embedding`/`rerank`
+//!      flags in `models.ini`.
 //! - [`Protection::NonFirstShard`] (`"Not the first shard of a split model"`):
 //!   1. Resolved GGUF path (`model =` or `router_path`) or section/model name contains a
 //!      split-shard suffix `-\d{5}-of-\d{5}` (case-insensitive) whose shard number is `!= 1`
@@ -40,6 +47,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 pub const DRAFT_HELPER_REASON: &str = "Draft helper model";
+pub const NON_CHAT_HELPER_REASON: &str = "Not a chat model";
 pub const NON_FIRST_SHARD_REASON: &str = "Not the first shard of a split model";
 pub const HAND_TUNED_REASON: &str = "Set up by hand";
 const TUNED_REASON: &str = "Current tune already applied";
@@ -48,6 +56,7 @@ const TUNED_REASON: &str = "Current tune already applied";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Protection {
     DraftHelper,
+    NonChatHelper,
     NonFirstShard,
     HandTuned,
 }
@@ -56,6 +65,7 @@ impl Protection {
     pub const fn reason(self) -> &'static str {
         match self {
             Protection::DraftHelper => DRAFT_HELPER_REASON,
+            Protection::NonChatHelper => NON_CHAT_HELPER_REASON,
             Protection::NonFirstShard => NON_FIRST_SHARD_REASON,
             Protection::HandTuned => HAND_TUNED_REASON,
         }
@@ -474,6 +484,182 @@ fn is_draft_role(roles: &HashMap<String, String>, model_id: &str) -> bool {
     })
 }
 
+fn split_comma_respecting_quotes(raw: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut start = 0usize;
+    let mut quote: Option<char> = None;
+    for (idx, ch) in raw.char_indices() {
+        match quote {
+            Some(q) if ch == q => quote = None,
+            None if ch == '"' || ch == '\'' => quote = Some(ch),
+            None if ch == ',' => {
+                if let Some(piece) = raw.get(start..idx) {
+                    out.push(piece);
+                }
+                start = idx + 1;
+            }
+            _ => {}
+        }
+    }
+    if let Some(tail) = raw.get(start..) {
+        out.push(tail);
+    }
+    out
+}
+
+fn strip_optional_scale(entry: &str) -> &str {
+    let trimmed = entry.trim();
+    if trimmed.is_empty() {
+        return "";
+    }
+    let unquoted_if_full = trimmed
+        .strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))
+        .or_else(|| {
+            trimmed
+                .strip_prefix('\'')
+                .and_then(|s| s.strip_suffix('\''))
+        });
+    if let Some(inner) = unquoted_if_full {
+        return inner.trim();
+    }
+    if let Some((head, tail)) = trimmed.rsplit_once(char::is_whitespace) {
+        if tail.parse::<f64>().is_ok_and(f64::is_finite) {
+            let head = head.trim();
+            if !head.is_empty() {
+                return head
+                    .strip_prefix('"')
+                    .and_then(|s| s.strip_suffix('"'))
+                    .or_else(|| head.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')))
+                    .unwrap_or(head)
+                    .trim();
+            }
+        }
+    }
+    if let Some((head, tail)) = trimmed.rsplit_once(':') {
+        if !head.is_empty() && tail.parse::<f64>().is_ok_and(f64::is_finite) {
+            return head
+                .strip_prefix('"')
+                .and_then(|s| s.strip_suffix('"'))
+                .or_else(|| head.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')))
+                .unwrap_or(head)
+                .trim();
+        }
+    }
+    trimmed
+}
+
+fn extract_helper_target_paths<'a>(key: &str, raw: &'a str) -> Vec<&'a str> {
+    let multi_or_scaled = !matches!(key, "mmproj" | "mm" | "llama_arg_mmproj");
+    let parts = if multi_or_scaled {
+        split_comma_respecting_quotes(raw)
+    } else {
+        vec![raw]
+    };
+    parts
+        .into_iter()
+        .map(|part| {
+            if multi_or_scaled {
+                strip_optional_scale(part)
+            } else {
+                part.trim()
+            }
+        })
+        .filter(|p| !p.is_empty())
+        .collect()
+}
+
+fn is_referenced_non_chat_helper(
+    sections: &[IniSection],
+    model_id: &str,
+    model_path: Option<&str>,
+) -> bool {
+    for section in sections {
+        if section_matches_id(section, model_id) {
+            continue;
+        }
+        for (k, v) in &section.entries {
+            let key = normalized_key(k);
+            let is_helper_target_key = matches!(
+                key.as_str(),
+                "mmproj"
+                    | "mm"
+                    | "llama_arg_mmproj"
+                    | "control-vector"
+                    | "control_vector"
+                    | "control-vector-scaled"
+                    | "control_vector_scaled"
+                    | "llama_arg_control_vector"
+                    | "llama_arg_control_vector_scaled"
+                    | "lora"
+                    | "lora-scaled"
+                    | "lora_scaled"
+                    | "llama_arg_lora"
+                    | "llama_arg_lora_scaled"
+            );
+            if is_helper_target_key
+                && extract_helper_target_paths(&key, v)
+                    .into_iter()
+                    .any(|candidate| path_matches_target(candidate, model_id, model_path))
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn is_non_chat_role(roles: &HashMap<String, String>, model_id: &str) -> bool {
+    roles.get(model_id.trim()).is_some_and(|role| {
+        matches!(
+            role.trim().to_ascii_lowercase().as_str(),
+            "control"
+                | "controlvector"
+                | "control-vector"
+                | "control_vector"
+                | "adapter"
+                | "lora"
+                | "projector"
+                | "mmproj"
+                | "clip"
+                | "embedding"
+                | "embeddings"
+                | "embed"
+                | "rerank"
+                | "reranker"
+                | "reranking"
+                | "decision"
+                | "system"
+        )
+    })
+}
+
+fn is_truthy_ini_value(raw: &str) -> bool {
+    let v = raw
+        .trim()
+        .trim_matches('"')
+        .trim_matches('\'')
+        .trim()
+        .to_ascii_lowercase();
+    matches!(v.as_str(), "1" | "true" | "yes" | "on")
+}
+
+fn section_has_non_chat_flag(section: &IniSection) -> bool {
+    section.entries.iter().any(|(k, v)| {
+        matches!(
+            normalized_key(k).as_str(),
+            "embedding"
+                | "embeddings"
+                | "llama_arg_embedding"
+                | "llama_arg_embeddings"
+                | "rerank"
+                | "reranking"
+                | "llama_arg_rerank"
+                | "llama_arg_reranking"
+        ) && is_truthy_ini_value(v)
+    })
+}
+
 fn tokens_of(s: &str) -> Vec<String> {
     let stem = s
         .trim()
@@ -685,6 +871,23 @@ pub fn classify_parsed(
         || name_marks_draft
     {
         return Some(Protection::DraftHelper);
+    }
+
+    // 1b. Non-chat helpers (controlvector, adapter/lora, mmproj/clip projector, embedding,
+    //     reranker, decision, or system models): never tunable as chat models.
+    let any_alias_non_chat_role = matching_own.iter().any(|s| {
+        is_non_chat_role(roles, &s.name)
+            || section_aliases(s)
+                .iter()
+                .any(|a| is_non_chat_role(roles, a))
+    });
+    if gguf_kind.is_some_and(|k| !k.is_chat_capable())
+        || is_referenced_non_chat_helper(sections, model_id, effective_path)
+        || is_non_chat_role(roles, model_id)
+        || any_alias_non_chat_role
+        || matching_own.iter().copied().any(section_has_non_chat_flag)
+    {
+        return Some(Protection::NonChatHelper);
     }
 
     // 2. Non-first shard of a split GGUF model (`-00002-of-00002`, etc., or GGUF `split.no > 0`).
@@ -1448,6 +1651,145 @@ model = /models/MiniCPM5-Q4_K_M.gguf
         assert_eq!(
             classify_parsed(&sections, &roles, "single-file", None, None),
             None
+        );
+    }
+
+    #[test]
+    fn non_chat_helpers_blocked_by_header_reference_role_or_flag() {
+        let ini = r#"
+[main-chat]
+model = /models/Main.gguf
+mmproj = /models/mmproj-BF16.gguf
+control-vector = /models/Qwen3.8-Flash-Next-experimental-speed-projection/Qwen3.8-Flash-Next-experimental-speed-projection.gguf
+control-vector-scaled = /models/cv-scaled.gguf 0.5
+lora-scaled = /models/lora-a.gguf:0.5, "/models/my lora b.gguf" 0.8
+
+[Qwen3.8-Flash-Next-experimental-speed-projection]
+model = /models/Qwen3.8-Flash-Next-experimental-speed-projection/Qwen3.8-Flash-Next-experimental-speed-projection.gguf
+cache-ram = 1024
+
+[cv-scaled]
+model = /models/cv-scaled.gguf
+
+[lora-a]
+model = /models/lora-a.gguf
+
+[my-lora-b]
+model = /models/my lora b.gguf
+
+[mmproj-alone]
+model = /models/mmproj-BF16.gguf
+
+[embed-model]
+model = /models/embed.gguf
+embedding = true
+
+[chat-with-falsy-flags]
+model = /models/chat-falsy.gguf
+embedding = false
+rerank = 0
+
+[plain-chat]
+model = /models/plain-chat.gguf
+"#;
+        let sections = parse_ini_sections(ini);
+        let mut roles = HashMap::new();
+        roles.insert("role-control".to_string(), "control_vector".to_string());
+
+        // Consumer referencing mmproj, control-vector, and lora MUST remain tunable!
+        assert_eq!(
+            classify_parsed(&sections, &roles, "main-chat", None, None),
+            None
+        );
+        // Falsy embedding/rerank flags MUST NOT false-positive a chat model.
+        assert_eq!(
+            classify_parsed(&sections, &roles, "chat-with-falsy-flags", None, None),
+            None
+        );
+        // Referenced control-vector, scaled control-vector, and comma-separated/quoted LoRAs are blocked.
+        assert_eq!(
+            classify_parsed(
+                &sections,
+                &roles,
+                "Qwen3.8-Flash-Next-experimental-speed-projection",
+                None,
+                None
+            ),
+            Some(Protection::NonChatHelper)
+        );
+        assert_eq!(
+            classify_parsed(&sections, &roles, "cv-scaled", None, None),
+            Some(Protection::NonChatHelper)
+        );
+        assert_eq!(
+            classify_parsed(&sections, &roles, "lora-a", None, None),
+            Some(Protection::NonChatHelper)
+        );
+        assert_eq!(
+            classify_parsed(&sections, &roles, "my-lora-b", None, None),
+            Some(Protection::NonChatHelper)
+        );
+
+        for kind in [
+            ModelKind::Control,
+            ModelKind::Projector,
+            ModelKind::Embedding,
+            ModelKind::Reranker,
+            ModelKind::Decision,
+            ModelKind::System,
+        ] {
+            assert_eq!(
+                classify_parsed(
+                    &sections,
+                    &roles,
+                    "plain-chat",
+                    None,
+                    Some(HeaderInspection {
+                        kind: Some(kind),
+                        split_no: None,
+                    })
+                ),
+                Some(Protection::NonChatHelper),
+                "{kind:?}"
+            );
+        }
+        assert_eq!(
+            classify_parsed(
+                &sections,
+                &roles,
+                "plain-chat",
+                None,
+                Some(HeaderInspection {
+                    kind: Some(ModelKind::Chat),
+                    split_no: None,
+                })
+            ),
+            None
+        );
+        assert_eq!(
+            classify_parsed(
+                &sections,
+                &roles,
+                "plain-chat",
+                None,
+                Some(HeaderInspection {
+                    kind: Some(ModelKind::Vision),
+                    split_no: None,
+                })
+            ),
+            None
+        );
+        assert_eq!(
+            classify_parsed(&sections, &roles, "mmproj-alone", None, None),
+            Some(Protection::NonChatHelper)
+        );
+        assert_eq!(
+            classify_parsed(&sections, &roles, "embed-model", None, None),
+            Some(Protection::NonChatHelper)
+        );
+        assert_eq!(
+            classify_parsed(&sections, &roles, "role-control", None, None),
+            Some(Protection::NonChatHelper)
         );
     }
 }

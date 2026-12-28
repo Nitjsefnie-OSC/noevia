@@ -2161,3 +2161,146 @@ async fn reg_zero_byte_models_ini_saves_snapshot_and_restores_to_empty() {
         "restore after trial runner 0-byte tune must remove newly created section"
     );
 }
+
+fn synthetic_non_chat_gguf(kvs: &[(&str, &str)], u32_kvs: &[(&str, u32)]) -> Vec<u8> {
+    let mut out = b"GGUF".to_vec();
+    out.extend(3u32.to_le_bytes());
+    out.extend(0u64.to_le_bytes());
+    out.extend(((kvs.len() + u32_kvs.len()) as u64).to_le_bytes());
+    let push_str = |buf: &mut Vec<u8>, s: &str| {
+        buf.extend((s.len() as u64).to_le_bytes());
+        buf.extend(s.as_bytes());
+    };
+    for (k, v) in kvs {
+        push_str(&mut out, k);
+        out.extend(8u32.to_le_bytes());
+        push_str(&mut out, v);
+    }
+    for (k, v) in u32_kvs {
+        push_str(&mut out, k);
+        out.extend(4u32.to_le_bytes());
+        out.extend(v.to_le_bytes());
+    }
+    out
+}
+
+/// Regression (Non-chat helpers): `controlvector` (matching live
+/// `Qwen3.8-Flash-Next-experimental-speed-projection`), `adapter`/`lora`, and `clip` projector
+/// GGUF files are skipped in `/untuned` with `"Not a chat model"` and refused `409` on start and
+/// queue start, while regular chat models remain tunable.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reg_non_chat_helpers_controlvector_lora_projector_skipped_and_refused_409() {
+    let ini = "\
+[*]\n\
+n-gpu-layers = 99\n\
+\n\
+[Qwen3.8-Flash-Next-experimental-speed-projection]\n\
+model = /models/Qwen3.8-Flash-Next-experimental-speed-projection.gguf\n\
+cache-ram = 1024\n\
+\n\
+[custom-lora-helper]\n\
+model = /models/custom-lora-helper.gguf\n\
+\n\
+[clip-projector-helper]\n\
+model = /models/clip-projector-helper.gguf\n\
+\n\
+[tunable-chat]\n\
+model = /models/tunable-chat.gguf\n\
+\n\
+[vision-chat]\n\
+model = /models/vision-chat.gguf\n\
+mmproj = /models/clip-projector-helper.gguf\n";
+
+    let controlvector_gguf = synthetic_non_chat_gguf(
+        &[
+            ("general.architecture", "controlvector"),
+            ("controlvector.model_hint", "qwen4exp"),
+        ],
+        &[("controlvector.layer_count", 47)],
+    );
+    let lora_gguf = synthetic_non_chat_gguf(
+        &[
+            ("general.architecture", "llama"),
+            ("general.type", "adapter"),
+            ("adapter.type", "lora"),
+        ],
+        &[],
+    );
+    let clip_gguf = synthetic_non_chat_gguf(&[("general.architecture", "clip")], &[]);
+
+    let rig = rig_with(
+        ini,
+        None,
+        &[
+            (
+                "Qwen3.8-Flash-Next-experimental-speed-projection.gguf",
+                controlvector_gguf,
+            ),
+            ("custom-lora-helper.gguf", lora_gguf),
+            ("clip-projector-helper.gguf", clip_gguf),
+            ("tunable-chat.gguf", synthetic_gguf_with_split_no(0)),
+            ("vision-chat.gguf", synthetic_gguf_with_split_no(0)),
+        ],
+        "cat ",
+        &[
+            "Qwen3.8-Flash-Next-experimental-speed-projection",
+            "custom-lora-helper",
+            "clip-projector-helper",
+            "tunable-chat",
+            "vision-chat",
+        ],
+        &[],
+        None,
+    )
+    .await;
+
+    let reason = "Not a chat model";
+    let (s, u) = get(rig.front.addr, UNTUNED, ADMIN).await;
+    assert_eq!(s, 200, "{u}");
+    assert_eq!(u["skipsHandTuned"], json!(true), "{u}");
+    assert_eq!(u["models"], json!(["tunable-chat", "vision-chat"]), "{u}");
+    assert_eq!(
+        u["skipped"],
+        json!([
+            {
+                "model": "Qwen3.8-Flash-Next-experimental-speed-projection",
+                "reason": reason
+            },
+            {
+                "model": "custom-lora-helper",
+                "reason": reason
+            },
+            {
+                "model": "clip-projector-helper",
+                "reason": reason
+            }
+        ]),
+        "{u}"
+    );
+
+    for helper in [
+        "Qwen3.8-Flash-Next-experimental-speed-projection",
+        "custom-lora-helper",
+        "clip-projector-helper",
+    ] {
+        let (s, v) = write(
+            rig.front.addr,
+            "POST",
+            TUNE,
+            ADMIN,
+            &format!(r#"{{"model":"{helper}","confirmPause":true}}"#),
+        )
+        .await;
+        assert_eq!((s, v), (409, json!({"error": reason})), "{helper}");
+
+        let (s, v) = write(
+            rig.front.addr,
+            "POST",
+            &format!("{QUEUE}/{helper}/start"),
+            ADMIN,
+            r#"{"confirmPause":true}"#,
+        )
+        .await;
+        assert_eq!((s, v), (409, json!({"error": reason})), "{helper}");
+    }
+}
