@@ -122,20 +122,22 @@ function Card({ asking, keys }: { asking: Asking; keys: NovieKeys }) {
   const box = useRef<HTMLInputElement>(null), id = useId(), says = useId();
   // A wrong number goes away, so that the next one is typed anew.
   useEffect(() => { if (why?.code === 'wrong_number' && why.left) { setTyped(''); box.current?.focus(); } }, [why]);
-  const go = () => void keys.confirm(typed);
   return (
-    <ApprovalCard as="section" which={asking.ask} data-novie-new-device="" aria-label={t('novie.new.title')} title={t('novie.new.title')}>
+    <ApprovalCard as="section" asks={asking.ask} data-novie-new-device="" aria-label={t('novie.new.title')} title={t('novie.new.title')}
+      actions={(
+        <>
+          <ApproveButton data-novie-new-yes="" disabled={busy || !typed.trim()} onClick={() => void keys.confirm(typed)}><KeyRound aria-hidden /> {t('novie.add.button')}</ApproveButton>
+          <DenyButton data-novie-new-no="" disabled={busy} onClick={() => void keys.refuse()}>{t('novie.new.no')}</DenyButton>
+        </>
+      )}>
       <p data-novie-new-key="">{before}<Name name={asking.name} />{after} {t('novie.new.hand')}</p>
       <p data-novie-new-only="">{t('novie.new.only')}</p>
-      <form className="nt-type" onSubmit={(e) => { e.preventDefault(); go(); }}>
+      {/* Enter presses the button itself, so its rules hold for it too: the end of the card was in view, and it stood still. */}
+      <form className="nt-type" onSubmit={(e) => { e.preventDefault(); e.currentTarget.closest('[data-novie-new-device]')?.querySelector<HTMLButtonElement>('[data-novie-new-yes]')?.click(); }}>
         <label htmlFor={id}>{t('novie.new.number')}</label>
         <Input id={id} ref={box} value={typed} inputMode="numeric" autoComplete="off" autoCorrect="off" spellCheck={false} maxLength={9} data-novie-new-number="" className="nt-digits" aria-describedby={why ? says : undefined} aria-invalid={why?.code === 'wrong_number' || undefined}
           disabled={busy} onChange={(e) => setTyped(e.target.value.replace(/[^0-9 ]/g, ''))} />
         <p id={says} role="alert" className="nt-why">{why ? whyCard(why, t) : ''}</p>
-        <div className="nt-acts">
-          <ApproveButton data-novie-new-yes="" disabled={busy || !typed.trim()} onClick={go}><KeyRound aria-hidden /> {t('novie.add.button')}</ApproveButton>
-          <DenyButton data-novie-new-no="" disabled={busy} onClick={() => void keys.refuse()}>{t('novie.new.no')}</DenyButton>
-        </div>
       </form>
     </ApprovalCard>
   );

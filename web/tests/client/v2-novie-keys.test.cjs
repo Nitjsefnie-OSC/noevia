@@ -220,6 +220,31 @@ test('the device that opens her asks for the number and never has it itself', ()
   assert.equal(!!d.q('[data-novie-new-device]'), false);
 }));
 
+test('nothing is added before the end of the card was in view, not with Enter either; "No" always works', () => withDom(server, {}, async (d) => {
+  const m = madeUp({ keys: { most: 8, asking: PC, list: [HAND] } });
+  d.w.endAt = 5000; // far below what he sees
+  global.IntersectionObserver = class { constructor(cb) { this.cb = cb; } observe(el) { this.cb([{ target: el, isIntersecting: el.hasAttribute('data-request-start') }]); } unobserve() {} disconnect() {} };
+  await page(d, m);
+  const card = await d.waitFor(() => d.q('[data-novie-new-device]'), { what: 'the card' });
+  await d.setValue(d.q('[data-novie-new-number]'), '482913');
+  assert.equal(d.q('[data-novie-new-yes]').disabled, true);
+  await d.act(async () => { card.querySelector('form').dispatchEvent(new d.w.Event('submit', { bubbles: true, cancelable: true })); });
+  await d.settle(50);
+  assert.equal(m.steps('begin').length, 0, 'nobody was asked');
+  await d.click(d.q('[data-novie-new-no]'));
+  assert.deepEqual(m.steps('refuse'), [{ step: 'refuse', ask: 'k_1' }]);
+}));
+
+test('Enter in the box adds the device as the button does', () => withDom(server, {}, async (d) => {
+  const m = madeUp({ keys: { most: 8, asking: PC, list: [HAND] } });
+  await page(d, m);
+  const card = await d.waitFor(() => d.q('[data-novie-new-device]'), { what: 'the card' });
+  await d.setValue(d.q('[data-novie-new-number]'), '482913');
+  await d.act(async () => { card.querySelector('form').dispatchEvent(new d.w.Event('submit', { bubbles: true, cancelable: true })); });
+  await d.waitFor(() => d.q('[data-novie-key-added]'), { what: 'the notice' });
+  assert.equal(m.steps('answer').length, 1);
+}));
+
 test('three wrong numbers end the card and say for how long; "No" is one press without a touch', () => withDom(server, {}, async (d) => {
   const m = madeUp({ keys: { most: 8, asking: PC, list: [HAND] } });
   const tab = await page(d, m);
