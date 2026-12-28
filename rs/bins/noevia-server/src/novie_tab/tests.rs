@@ -258,6 +258,10 @@ async fn the_examples_of_the_format_are_understood() {
             "drop" => "drop",
             "file" => "file",
             "picture" => "picture",
+            "things" => "things",
+            "thing" => "thing",
+            "thing-set" => "thing-set",
+            "thing-back" => "thing-back",
             other => {
                 assert_eq!(other, "status");
                 "status"
@@ -343,7 +347,7 @@ async fn the_examples_of_the_format_are_understood() {
         assert_eq!(events[0].for_page().unwrap()["run"], line["run"]);
         words.push(code.word());
     }
-    assert_eq!(words.len(), 16);
+    assert_eq!(words.len(), 17);
 }
 
 /// The worked values of the format, and nothing but the five known fields.

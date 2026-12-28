@@ -20,6 +20,8 @@ import { AgentStopSection } from '../shell/Rail';
 import { SurfaceLayout } from '../shell/SurfaceLayout';
 import { MarkdownPreview } from '../../shared/markdown-preview';
 import { NoviePictures } from './NoviePictures';
+import { NovieThingCards, NovieThingClosedNotice, NovieThingHost, useThingSideLayout } from './NovieThings';
+import type { NovieThingsStore } from '../data/novie-things';
 import { previewTool } from './NoviePreview';
 import { composerKeyAction, useAccountPreferences } from '../../shared/user-preferences';
 import { showDirectionControls } from '../../shared/visible-controls';
@@ -63,6 +65,8 @@ export function NovieChat({ tab: given }: { tab?: NovieTab }) {
   const user = useContext(SessionContext)?.user;
   const [state, tab] = useNovieTab(user?.id ?? '', given);
   const isMobile = useIsMobile();
+  const splitRef = useRef<HTMLDivElement>(null);
+  const side = useThingSideLayout(splitRef);
   const { at } = state;
   const away = tab.awayUntil();
   const awayAt = away ? awayTime(away, tab.clock()) : '';
@@ -82,16 +86,19 @@ export function NovieChat({ tab: given }: { tab?: NovieTab }) {
   const how = at === 'locked' ? null : <small>{line}</small>;
   return (
     <SurfaceLayout bare runs ownHeading calm title={isMobile ? <span className="nt-bar"><b>Novie</b>{how}</span> : 'Novie'}>
-      <section className="nt" data-novie-tab={at} data-asks={state.card ? '' : undefined} aria-label="Novie">
-        {isMobile ? <h1 className="sr-only">Novie</h1> : <header className="nt-bar"><h1>Novie</h1>{how}</header>}
-        {/* The quiet place under her name. What she is doing stands in it, so nothing moves when that comes and goes. */}
-        <div className="nt-sky">{up?.more && <p className="nt-up" data-novie-doing={state.doing?.kind}>{up.more}</p>}</div>
-        <p role="status" className="sr-only">{line}</p>
-        {at === 'checking' ? null
-          : at === 'locked' ? <Locked state={state} tab={tab} />
-          : at === 'unreachable' ? <Unreachable why={state.why ?? 'lost'} tab={tab} />
-          : <Talk state={state} tab={tab} name={user?.displayName || user?.username || ''} awayAt={awayAt} />}
-      </section>
+      <div ref={splitRef} className="nt-split">
+        <section className="nt" data-novie-tab={at} data-asks={state.card ? '' : undefined} aria-label="Novie">
+          {isMobile ? <h1 className="sr-only">Novie</h1> : <header className="nt-bar"><h1>Novie</h1>{how}</header>}
+          {/* The quiet place under her name. What she is doing stands in it, so nothing moves when that comes and goes. */}
+          <div className="nt-sky">{up?.more && <p className="nt-up" data-novie-doing={state.doing?.kind}>{up.more}</p>}</div>
+          <p role="status" className="sr-only">{line}</p>
+          {at === 'checking' ? null
+            : at === 'locked' ? <Locked state={state} tab={tab} />
+            : at === 'unreachable' ? <Unreachable why={state.why ?? 'lost'} tab={tab} />
+            : <Talk state={state} tab={tab} name={user?.displayName || user?.username || ''} awayAt={awayAt} side={side} />}
+        </section>
+        {at === 'open' && <NovieThingHost store={tab.things} side={side} />}
+      </div>
     </SurfaceLayout>
   );
 }
@@ -172,7 +179,7 @@ function Unreachable({ why, tab }: { why: Code; tab: NovieTab }) {
 /** How much of the page is still below. */
 const stillBelow = (el: HTMLElement) => el.scrollHeight - el.scrollTop - el.clientHeight;
 
-function Talk({ state, tab, name, awayAt }: { state: NovieState; tab: NovieTab; name: string; awayAt: string }) {
+function Talk({ state, tab, name, awayAt, side }: { state: NovieState; tab: NovieTab; name: string; awayAt: string; side: boolean }) {
   // What waits for her: on a low view one line in the box stands for the list, and he opens it from there. While she asks something, her question needs the room: the list folds.
   const listId = useId(), [opened, setListOpen] = useState(false), waitingFor = state.waiting.length + state.more, asking = !!state.card, listOpen = opened && waitingFor > 0 && !asking;
   useEffect(() => { if (!waitingFor || asking) setListOpen(false); }, [waitingFor, asking]);
@@ -362,7 +369,7 @@ function Talk({ state, tab, name, awayAt }: { state: NovieState; tab: NovieTab; 
           {state.older && <Button type="button" variant="ghost" size="sm" className="nt-older pointer-coarse:min-h-touch" disabled={state.loadingOlder} onClick={() => void older()}>{t('novie.older')}</Button>}
           {state.begins && <p className="nt-under nt-begins" data-novie-begins="">{t('novie.begins')}</p>}
           {!lines.length && !live && <Hello name={name} />}
-          {lines.map((l, i) => <Said key={l.id} line={l} when={days[i] ?? null} next={isNext(l) && lines.slice(i + 1).every(isNext)} saw={unread.includes(l.id) ? saw : undefined} gone={gone} />)}
+          {lines.map((l, i) => <Said key={l.id} line={l} when={days[i] ?? null} next={isNext(l) && lines.slice(i + 1).every(isNext)} saw={unread.includes(l.id) ? saw : undefined} gone={gone} things={tab.things} side={side} />)}
           {asleep && last?.kind === 'said' && last.who === 'him' && <p className="nt-under" data-novie-kept="">{t('novie.keptUntil', { time: formatTime(new Date(asleep)) })}</p>}
           {live?.began && last?.kind === 'said' && last.who === 'him' && <p className="nt-under" data-novie-seen="">{t('novie.seen')}</p>}
           {live && !asleep && (
@@ -390,6 +397,7 @@ function Talk({ state, tab, name, awayAt }: { state: NovieState; tab: NovieTab; 
       <div ref={way} className="nt-below">
         {below && <button type="button" data-novie-below={below} onClick={goBelow}><ArrowDown aria-hidden className="size-4" /> {t(below === 'question' ? 'novie.newQuestion' : 'novie.new')}</button>}
       </div>
+      <NovieThingClosedNotice store={tab.things} />
       <Queue state={state} tab={tab} id={listId} open={listOpen} />
       <Box state={state} tab={tab} waits={waitingFor > 0 ? { count: waitingFor, list: listId, open: listOpen, toggle: asking ? null : () => setListOpen(!listOpen) } : undefined} />
       </div>
@@ -517,12 +525,13 @@ function Went({ files, previews, line }: { files: string[]; previews: string[]; 
   );
 }
 
-const Said = memo(function Said({ line, when, next, saw, gone }: { line: Line; when: string | null; /** Nothing has been said since, so she still has it for his next message. */ next: boolean; /** Only while it is unread. */ saw?: (id: string) => void; /** A picture that can't be fetched. */ gone: (picture: string) => Promise<void> }) {
+const Said = memo(function Said({ line, when, next, saw, gone, things: thingsStore, side }: { line: Line; when: string | null; /** Nothing has been said since, so she still has it for his next message. */ next: boolean; /** Only while it is unread. */ saw?: (id: string) => void; /** A picture that can't be fetched. */ gone: (picture: string) => Promise<void>; things: NovieThingsStore; side: boolean }) {
   const t = useT();
   if (line.kind === 'answered') return <p className="nt-over" data-novie-answered={line.outcome}>{t(OUTCOME[line.outcome])}</p>;
   const words = line.text && <div dir="auto" className="break-words text-prose text-fg"><MarkdownPreview text={line.text} autolink codeTools={line.who === 'novie' ? previewTool : undefined} /></div>;
   const went = line.who === 'him' && <Went files={line.files ?? []} previews={line.previews ?? []} line={line.text || line.shown?.length ? undefined : line.id} />;
   const unseen = line.pictures - (line.shown?.length ?? 0), pictures = line.shown && <NoviePictures shown={line.shown} his={line.who === 'him'} line={line.who === 'him' && !line.text && !line.files?.length && !line.previews?.length ? line.id : undefined} at={line.at} gone={gone} />;
+  const cards = line.who === 'novie' && line.things && <NovieThingCards things={line.things} store={thingsStore} side={side} />;
   const more = [line.cut && t('novie.cut'), unseen > 0 && t.plural('novie.pictures', unseen)].filter(Boolean).join(' '), over = more && <p className="nt-over">{more}</p>;
   return (
     <>
@@ -531,7 +540,7 @@ const Said = memo(function Said({ line, when, next, saw, gone }: { line: Line; w
         ? <>{(line.text || (!line.shown?.length && !line.files?.length && !line.previews?.length)) && <div dir="auto" data-novie-him="" data-line={line.id} className="msg-u forced-outline whitespace-pre-wrap break-words">{line.text}</div>}{went}{pictures}</>
         : (
           <article aria-label="Novie" className="nt-her" data-line={line.id} data-novie-said={line.result ?? 'completed'} data-novie-began={line.began ? '' : undefined}>
-            {line.began ? <Began id={line.id} saw={saw}>{words}{pictures}{over}</Began> : <>{words}{pictures}</>}
+            {line.began ? <Began id={line.id} saw={saw}>{words}{pictures}{cards}{over}</Began> : <>{words}{pictures}{cards}</>}
             {line.result === 'stopped' && <p className="nt-over">{t('novie.stopped')}</p>}
             {line.result === 'failed' && <p className="nt-over" role="alert" data-novie-failed={line.why}>{t(FAILED[line.why ?? 'failed'])}</p>}
           </article>

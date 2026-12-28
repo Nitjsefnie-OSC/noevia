@@ -7,7 +7,37 @@ const path = require('node:path');
 
 const PREFIX = '/api/novie-tab';
 const COOKIE = 'noevia_novie_pass';
-const STATUS = { bad_request: 400, too_large: 413, locked: 423, touch_refused: 403, challenge_over: 409, not_found: 409, approval_over: 409, already_sent: 409, too_many: 429 };
+const STATUS = { bad_request: 400, too_large: 413, locked: 423, touch_refused: 403, challenge_over: 409, not_found: 409, approval_over: 409, already_sent: 409, too_many: 429, bad_thing: 422 };
+
+/** Mirrors rs/bins/noevia-server/src/novie_tab/things.rs so QA planted-fault checks match the real front. */
+function validThingSnapshot(t) {
+  const plain = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
+  const disallowed = /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b\u200c\u200e\u200f\u2028-\u202e\u2060-\u206f\ufeff\ufff9-\ufffb\u{e0000}-\u{e007f}]/u;
+  const line = (v, most) => typeof v === 'string' && !/^[\s\u200d\ufe0f]*$/.test(v) && [...v].length <= most && !disallowed.test(v);
+  const varName = (k) => /^[a-z][a-z0-9_]{0,31}$/.test(k);
+  if (!plain(t) || !Number.isInteger(t.rev) || t.rev < 1 || !plain(t.look) || !plain(t.values)) return false;
+  if (Buffer.byteLength(JSON.stringify(t.look)) + Buffer.byteLength(JSON.stringify(t.values)) > 65536) return false;
+  if (!line(t.look.title, 120) || !Array.isArray(t.look.parts) || t.look.parts.length < 1 || t.look.parts.length > 40) return false;
+  if (Object.keys(t.look).some((k) => k !== 'title' && k !== 'parts')) return false;
+  const names = new Set();
+  for (const p of t.look.parts) {
+    if (!plain(p) || p.kind !== 'list' || !varName(p.name) || names.has(p.name)) return false;
+    if ('label' in p && p.label !== undefined && !line(p.label, 120)) return false;
+    if (Object.keys(p).some((k) => k !== 'kind' && k !== 'name' && k !== 'label')) return false;
+    names.add(p.name);
+  }
+  const vKeys = Object.keys(t.values);
+  if (vKeys.length !== names.size || vKeys.some((k) => !names.has(k))) return false;
+  for (const k of vKeys) {
+    const arr = t.values[k];
+    if (!Array.isArray(arr) || arr.length > 200) return false;
+    for (const item of arr) {
+      if (!plain(item) || !line(item.text, 200) || typeof item.done !== 'boolean' || Object.keys(item).length !== 2) return false;
+    }
+  }
+  if (!plain(t.last) || ['added', 'removed', 'ticked', 'unticked'].some((k) => !Array.isArray(t.last[k]) || t.last[k].some((x) => !line(x, 200)))) return false;
+  return (t.by === 'him' || t.by === 'her') && typeof t.at === 'string' && typeof t.back === 'boolean';
+}
 
 /** The front's own headers for its page, so that a check runs under the real rules; `open` as for the one account that may speak. */
 function pageHeaders(open) {
@@ -79,6 +109,36 @@ module.exports = (on, port, hears = false) => {
       return;
     }
     if (route === 'POST /seen') { if (!pass) { locked(); return; } await one({ do: 'seen', pass, ...b }, (x) => said(200, x)); return; }
+    if (route === 'GET /things') {
+      if (!pass) { locked(); return; }
+      const lines = await all({ do: 'things', pass });
+      if (lines[0]?.event === 'error') { refuse(lines[0]); return; }
+      const list = lines.filter((l) => l.event === 'thing').map(({ event, ...t }) => t);
+      if (list.some((t) => !validThingSnapshot(t))) { refuse({ event: 'error', code: 'bad_thing', retry_after: null }); return; }
+      said(200, { things: list });
+      return;
+    }
+    if (route === 'GET /thing') {
+      if (!pass) { locked(); return; }
+      const id = query.get('thing');
+      if (!id) { refuse({ event: 'error', code: 'bad_request', retry_after: null }); return; }
+      await one({ do: 'thing', pass, thing: id }, (x) => {
+        if (!validThingSnapshot(x)) { refuse({ event: 'error', code: 'bad_thing', retry_after: null }); return; }
+        said(200, x);
+      });
+      return;
+    }
+    if (route === 'POST /thing') {
+      if (!pass) { locked(); return; }
+      const reqFields = b?.back === true ? { do: 'thing-back', pass, thing: b.thing, base: b.base } : { do: 'thing-set', pass, thing: b?.thing, base: b?.base, set: b?.set };
+      const [first] = await all(reqFields);
+      if (first.event === 'error') { refuse(first); return; }
+      const { event, ...rest } = first;
+      if (!validThingSnapshot(rest)) { refuse({ event: 'error', code: 'bad_thing', retry_after: null }); return; }
+      if (event === 'changed') { said(409, { changed: true, ...rest }); return; }
+      said(200, rest);
+      return;
+    }
     if (route === 'POST /approval') {
       if (b.choice === 'once' && !pass) { locked(); return; }
       await one({ do: 'approval', ...b, ...(b.choice === 'once' ? { pass } : {}) }, (x) => said(200, x.choice ? { choice: x.choice } : toSign('once', x)));
@@ -119,7 +179,7 @@ module.exports = (on, port, hears = false) => {
       if (p === '/api/qa-novie-tab') {
         if (b.set) { door.set(b.set); if ('gone' in b.set) gone = b.set.gone; if ('ear' in b.set) ear = b.set.ear; if ('closed' in b.set) closed = b.set.closed; }
         res.writeHead(200, { 'content-type': 'application/json' });
-        res.end(JSON.stringify({ sounds, key: { id: door.key.id, privateKey: door.key.privateKey }, heard: door.heard.map((h) => ({ ...h, pass: h.pass ? 'yes' : undefined })), touches: door.touches, history: door.history, dropped: door.dropped }));
+        res.end(JSON.stringify({ sounds, key: { id: door.key.id, privateKey: door.key.privateKey }, heard: door.heard.map((h) => ({ ...h, pass: h.pass ? 'yes' : undefined })), touches: door.touches, history: door.history, dropped: door.dropped, things: [...door.things.values()].map((e) => e.versions[e.versions.length - 1]) }));
         return true;
       }
       if (!p.startsWith(`${PREFIX}/`)) return false;

@@ -700,6 +700,9 @@ async fn for_everybody_else_the_address_does_not_exist() {
         for (method, path) in [
             ("GET", "/status"),
             ("GET", "/history"),
+            ("GET", "/things"),
+            ("GET", "/thing?thing=h_q7m2x9k4ta"),
+            ("POST", "/thing"),
             ("POST", "/unlock"),
             ("POST", "/send"),
             ("POST", "/stop"),
@@ -2592,4 +2595,260 @@ async fn nothing_of_his_voice_is_left_in_the_app() {
         let found = files_with(data.path().to_owned(), word);
         assert!(found.is_empty(), "{word}: {found:?}");
     }
+}
+
+/// Live things (Section 15): tick list, open list, one step back, concurrent edits, planted faults, older door, and no storage.
+#[tokio::test]
+async fn live_things_follow_section_15_and_refuse_planted_faults() {
+    let (data, door, him) = tab().await;
+
+    // Before any thing exists, status omits `things` and `GET /things` is empty.
+    let before = him.get("/status").await.json();
+    assert!(!before.as_object().unwrap().contains_key("things"));
+    assert_eq!(him.get("/things").await.json(), json!({"things": []}));
+
+    // She creates a checklist in her answer; reply, history, status and GET /things all see it.
+    let said = him.say("#list Garden shed").await;
+    let reply = said.iter().find(|e| e["event"] == "reply").unwrap();
+    assert_eq!(reply["things"][0]["title"], "Garden shed");
+    let tid = reply["things"][0]["thing"].as_str().unwrap().to_owned();
+    assert!(tid.starts_with("h_"), "{tid}");
+
+    let kept = him.get("/history").await.json();
+    assert_eq!(kept["messages"][1]["things"], reply["things"]);
+    let st = him.get("/status").await.json();
+    assert_eq!(st["things"], json!([{"thing": tid, "rev": 1}]));
+
+    // A second thing she opened elsewhere (under no message) still appears in GET /things and status.
+    door.set(json!({
+        "openThing": {
+            "id": "h_elsewhere01",
+            "title": "Weekend errands",
+            "values": {"items": [{"text": "Pick up seed packets", "done": false}]}
+        }
+    }));
+    let all = him.get("/things").await;
+    assert_eq!(all.status, 200);
+    assert_eq!(all.json()["things"].as_array().unwrap().len(), 2);
+
+    // Fetch one thing: security + no-store headers, exact Section 15 fields.
+    let fetched = him.get(&format!("/thing?thing={tid}")).await;
+    assert_eq!(fetched.status, 200);
+    let cache = fetched
+        .headers
+        .iter()
+        .find(|(k, _)| k == "cache-control")
+        .unwrap()
+        .1
+        .clone();
+    assert!(cache.starts_with("no-store"), "{cache}");
+    let snap = fetched.json();
+    assert_eq!((&snap["rev"], &snap["by"], &snap["back"]), (&json!(1), &json!("her"), &json!(false)));
+
+    // Step back at rev 1 has nothing before it -> bad_thing (422).
+    assert_eq!(
+        code(&him.post("/thing", json!({"thing": tid, "base": 1, "back": true})).await),
+        (422, "bad_thing".into())
+    );
+
+    // Tick item 1 and add an item at the end -> rev 2, by him, back true, exact `last`.
+    let mut items = snap["values"]["items"].as_array().unwrap().clone();
+    items[1]["done"] = json!(true);
+    items.push(json!({"text": "Wood glue", "done": false}));
+    let saved = him
+        .post(
+            "/thing",
+            json!({"thing": tid, "base": 1, "set": {"items": items}}),
+        )
+        .await;
+    assert_eq!(saved.status, 200, "{}", saved.text);
+    let v2 = saved.json();
+    assert_eq!(v2["rev"], 2);
+    assert_eq!(v2["by"], "him");
+    assert_eq!(v2["back"], true);
+    assert_eq!(v2["last"]["ticked"], json!(["Screws, 5 x 60 mm"]));
+    assert_eq!(v2["last"]["added"], json!(["Wood glue"]));
+
+    // A no-op set returns the same rev.
+    let noop = him
+        .post(
+            "/thing",
+            json!({"thing": tid, "base": 2, "set": {"items": v2["values"]["items"]}}),
+        )
+        .await;
+    assert_eq!(noop.status, 200);
+    assert_eq!(noop.json()["rev"], 2);
+
+    // Rewriting or removing an existing item is refused with 422 bad_thing.
+    let mut rewritten = v2["values"]["items"].as_array().unwrap().clone();
+    rewritten[0]["text"] = json!("Rewritten");
+    assert_eq!(
+        code(
+            &him.post(
+                "/thing",
+                json!({"thing": tid, "base": 2, "set": {"items": rewritten}})
+            )
+            .await
+        ),
+        (422, "bad_thing".into())
+    );
+    let shorter = v2["values"]["items"].as_array().unwrap()[..2].to_vec();
+    assert_eq!(
+        code(
+            &him.post(
+                "/thing",
+                json!({"thing": tid, "base": 2, "set": {"items": shorter}})
+            )
+            .await
+        ),
+        (422, "bad_thing".into())
+    );
+
+    // One step back saves rev 1 as rev 3; a second step back restores rev 2 as rev 4.
+    let back1 = him
+        .post("/thing", json!({"thing": tid, "base": 2, "back": true}))
+        .await;
+    assert_eq!(back1.status, 200, "{}", back1.text);
+    let v3 = back1.json();
+    assert_eq!(v3["rev"], 3);
+    assert_eq!(v3["values"], snap["values"]);
+    let back2 = him
+        .post("/thing", json!({"thing": tid, "base": 3, "back": true}))
+        .await;
+    assert_eq!(back2.status, 200, "{}", back2.text);
+    let v4 = back2.json();
+    assert_eq!(v4["rev"], 4);
+    assert_eq!(v4["values"], v2["values"]);
+
+    // Concurrent edit: Novie updates to rev 5 while he sends base 4 -> 409 changed with full newest thing.
+    let mut hers = v4["values"]["items"].as_array().unwrap().clone();
+    hers.push(json!({"text": "Roof felt, 5 m", "done": false}));
+    door.set(json!({"herThingEdit": {"thing": tid, "values": {"items": hers}}}));
+    let mut his_late = v4["values"]["items"].as_array().unwrap().clone();
+    his_late[2]["done"] = json!(true);
+    let conflict = him
+        .post(
+            "/thing",
+            json!({"thing": tid, "base": 4, "set": {"items": his_late}}),
+        )
+        .await;
+    assert_eq!(conflict.status, 409, "{}", conflict.text);
+    let cj = conflict.json();
+    assert_eq!((&cj["changed"], &cj["rev"], &cj["by"]), (&json!(true), &json!(5), &json!("her")));
+    assert_eq!(cj["look"]["title"], "Garden shed");
+    assert_eq!(cj["last"]["added"], json!(["Roof felt, 5 m"]));
+
+    // Planted faults from door: unknown kind, extra field, > 64 KB -> 422 bad_thing.
+    for (bad_id, bad_look, bad_values) in [
+        (
+            "h_badkind01",
+            json!({"title": "Bad", "parts": [{"kind": "slider", "name": "s"}]}),
+            json!({"s": []}),
+        ),
+        (
+            "h_badbutton",
+            json!({"title": "Bad", "parts": [{"kind": "button", "label": "Go", "say": "Hi"}]}),
+            json!({}),
+        ),
+        (
+            "h_badfield1",
+            json!({"title": "Bad", "parts": [{"kind": "list", "name": "items", "css": "x"}]}),
+            json!({"items": []}),
+        ),
+        (
+            "h_toobig001",
+            json!({"title": "Big", "parts": [{"kind": "list", "name": "a"}, {"kind": "list", "name": "b"}]}),
+            json!({
+                "a": (0..200).map(|i| json!({"text": format!("{i:03}{}", "x".repeat(197)), "done": false})).collect::<Vec<_>>(),
+                "b": (0..200).map(|i| json!({"text": format!("{i:03}{}", "y".repeat(197)), "done": false})).collect::<Vec<_>>()
+            }),
+        ),
+    ] {
+        door.set(json!({
+            "rawThing": {
+                "thing": bad_id,
+                "rev": 1,
+                "look": bad_look,
+                "values": bad_values,
+                "by": "her",
+                "at": "2026-12-28T14:00:00Z",
+                "back": false,
+                "last": {"added": [], "removed": [], "ticked": [], "unticked": []}
+            }
+        }));
+        assert_eq!(
+            code(&him.get(&format!("/thing?thing={bad_id}")).await),
+            (422, "bad_thing".into()),
+            "{bad_id}"
+        );
+    }
+    door.set(json!({"clearRawThings": true}));
+
+    // Oversized POST body -> 413 too_large; bad query / bad post -> 400 bad_request; locked -> 423 locked.
+    let huge = format!(
+        "{{\"thing\":\"{tid}\",\"base\":5,\"set\":{{\"items\":[{{\"text\":\"{}\",\"done\":false}}]}}}}",
+        "a".repeat(70_000)
+    );
+    assert_eq!(
+        code(&him.post_text("/thing", &huge).await),
+        (413, "too_large".into())
+    );
+    let heard = door.heard().len();
+    for bad_q in ["/thing", "/thing?thing=../x", "/thing?thing=h_1&x=1", "/things?x=1"] {
+        assert_eq!(code(&him.get(bad_q).await), (400, "bad_request".into()), "{bad_q}");
+    }
+    let locked = Him::new(him.at);
+    assert_eq!(code(&locked.get("/things").await), (423, "locked".into()));
+    assert_eq!(
+        code(&locked.get(&format!("/thing?thing={tid}")).await),
+        (423, "locked".into())
+    );
+    assert_eq!(
+        code(&locked.post("/thing", json!({"thing": tid, "base": 5, "back": true})).await),
+        (423, "locked".into())
+    );
+    assert_eq!(door.heard().len(), heard, "bad/locked requests must not reach door");
+
+    // HTML/URL/script strings in title/label/item stay plain text and nothing of them is stored on disk.
+    let hostile_said = him.say("#list-hostile").await;
+    let h_reply = hostile_said.iter().find(|e| e["event"] == "reply").unwrap();
+    let h_id = h_reply["things"][0]["thing"].as_str().unwrap().to_owned();
+    let h_got = him.get(&format!("/thing?thing={h_id}")).await;
+    assert_eq!(h_got.status, 200);
+    assert!(h_got.json()["look"]["title"].as_str().unwrap().contains("<script>"));
+    assert!(files_with(data.path().to_owned(), "Garden shed").is_empty());
+    assert!(files_with(data.path().to_owned(), "Roof felt").is_empty());
+
+    // Mismatched answers from the door (wrong thing id, rev < base on set, rev == base on back or changed) are rejected.
+    door.set(json!({"falsely": "thing-id"}));
+    assert_eq!(code(&him.get(&format!("/thing?thing={tid}")).await), (503, "door_failed".into()));
+    door.set(json!({"falsely": "thing-old-rev"}));
+    assert_eq!(
+        code(&him.post("/thing", json!({"thing": tid, "base": 5, "set": {"items": cj["values"]["items"]}})).await),
+        (503, "door_failed".into())
+    );
+    door.set(json!({"falsely": "thing-same-changed"}));
+    assert_eq!(
+        code(&him.post("/thing", json!({"thing": tid, "base": 5, "set": {"items": cj["values"]["items"]}})).await),
+        (503, "door_failed".into())
+    );
+    door.set(json!({"falsely": "thing-back-same"}));
+    assert_eq!(
+        code(&him.post("/thing", json!({"thing": tid, "base": 5, "back": true})).await),
+        (503, "door_failed".into())
+    );
+    door.set(json!({"falsely": null}));
+
+    // Closing a thing -> 409 not_found and gone from status/things.
+    door.set(json!({"closeThing": tid}));
+    assert_eq!(
+        code(&him.get(&format!("/thing?thing={tid}")).await),
+        (409, "not_found".into())
+    );
+
+    // Older door (no things): status omits `things`, routes return 400 bad_request, normal chat works.
+    door.set(json!({"older": true}));
+    assert!(!him.get("/status").await.json().as_object().unwrap().contains_key("things"));
+    assert_eq!(code(&him.get("/things").await), (400, "bad_request".into()));
+    assert_eq!(names(&him.say("hi").await).last(), Some(&"end"));
 }

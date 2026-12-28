@@ -5,6 +5,7 @@
 //! an event that is not named here goes nowhere, whatever the door sends. Her words are never in a log, an error or
 //! a `Debug` output: nothing here that can hold them implements `Debug`.
 
+use super::things::{By, ThingRefs, ThingRevs};
 use super::Settings;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
@@ -285,7 +286,7 @@ pub struct Began {
     seen: bool,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Who {
     Him,
@@ -569,6 +570,8 @@ pub enum Code {
     NoFolder,
     /// She was stopped before she read a hint: it went nowhere.
     NotRead,
+    /// A thing description or value failed format checks.
+    BadThing,
     /// Also every code this version does not know.
     #[serde(other)]
     DoorFailed,
@@ -592,6 +595,7 @@ impl Code {
             Code::NoRoom => "no_room",
             Code::NoFolder => "no_folder",
             Code::NotRead => "not_read",
+            Code::BadThing => "bad_thing",
             Code::DoorFailed => "door_failed",
         }
     }
@@ -664,6 +668,9 @@ pub enum Event {
         /// The pictures that can be fetched. Not with an older door.
         #[serde(default, deserialize_with = "if_good")]
         shown: Option<Vec<Shown>>,
+        /// Live things attached to this message (at most 4). Not with an older door.
+        #[serde(default, deserialize_with = "if_good")]
+        things: Option<ThingRefs>,
         #[serde(default, deserialize_with = "if_good")]
         code: Option<Why>,
         #[serde(default, deserialize_with = "if_good")]
@@ -693,9 +700,33 @@ pub enum Event {
         files: Option<Vec<Words<120>>>,
         #[serde(default, deserialize_with = "if_good")]
         shown: Option<Vec<Shown>>,
+        #[serde(default, deserialize_with = "if_good")]
+        things: Option<ThingRefs>,
         /// She began it herself. No other message has the field.
         #[serde(default, deserialize_with = "if_good")]
         began: Option<bool>,
+    },
+    /// A live thing fetched, listed, or updated at her door; checked in `things.rs` (Section 15).
+    Thing {
+        thing: Id,
+        rev: u64,
+        look: Value,
+        values: Value,
+        by: By,
+        at: Time,
+        back: bool,
+        last: Value,
+    },
+    /// A concurrent edit changed the thing before his `base` rev (Section 15).
+    Changed {
+        thing: Id,
+        rev: u64,
+        look: Value,
+        values: Value,
+        by: By,
+        at: Time,
+        back: bool,
+        last: Value,
     },
     /// A file on its way to her: how much of it has arrived.
     File {
@@ -733,6 +764,9 @@ pub enum Event {
         /// The open chat, for `seen`. Not there with an older door.
         #[serde(default, deserialize_with = "if_good")]
         chat: Option<Id>,
+        /// Revisions of active things in this chat. Not there with an older door.
+        #[serde(default, deserialize_with = "if_good")]
+        things: Option<ThingRevs>,
         /// Whether files keep their ids when a message is taken back. Without it the page offers none.
         #[serde(default, deserialize_with = "if_good")]
         files: Option<bool>,
@@ -792,14 +826,22 @@ impl Event {
                 cut,
                 pictures,
                 shown,
+                things,
                 code,
                 steps,
                 seconds,
             } => {
                 let failed = matches!(result, Ending::Failed);
                 let code = failed.then(|| code.unwrap_or(Why::Failed));
-                json!({"event": "reply", "run": run, "result": result, "code": code, "text": text, "cut": cut, "pictures": pictures,
-                    "shown": shown.as_deref().unwrap_or_default(), "steps": steps, "seconds": seconds})
+                let mut v = json!({"event": "reply", "run": run, "result": result, "code": code, "text": text, "cut": cut, "pictures": pictures,
+                    "shown": shown.as_deref().unwrap_or_default(), "steps": steps, "seconds": seconds});
+                if let (Some(things), Some(o)) = (
+                    things.as_ref().filter(|t| !t.is_empty()),
+                    v.as_object_mut(),
+                ) {
+                    o.insert("things".into(), json!(things));
+                }
+                v
             }
             Event::Alive => json!({"event": "alive"}),
             Event::End => json!({"event": "end"}),
@@ -820,6 +862,8 @@ impl Event {
             | Event::Dropped
             | Event::Answered { .. }
             | Event::Message { .. }
+            | Event::Thing { .. }
+            | Event::Changed { .. }
             | Event::File { .. }
             | Event::Piece { .. }
             | Event::Page { .. }
