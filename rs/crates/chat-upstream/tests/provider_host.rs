@@ -159,6 +159,8 @@ struct Fake {
     stale: Mutex<bool>,
     /// What `answer_from_prefetch` answers, negated: true = this host wants the earlier tool rounds back.
     no_prefetch_answer: Mutex<bool>,
+    /// What `web_dedup_guard` answers (default false).
+    web_dedup_guard: Mutex<bool>,
     /// What `tool_loop_breaker` answers.
     loop_breaker: Mutex<bool>,
     /// What `prefix_lineage_log` answers.
@@ -357,6 +359,9 @@ impl Host for Fake {
     }
     fn answer_from_prefetch(&self) -> bool {
         !*self.no_prefetch_answer.lock().unwrap()
+    }
+    fn web_dedup_guard(&self) -> bool {
+        *self.web_dedup_guard.lock().unwrap()
     }
     fn tool_loop_breaker(&self) -> bool {
         *self.loop_breaker.lock().unwrap()
@@ -1187,6 +1192,17 @@ fn answer_from_prefetch_and_stage_log_are_the_inner_hosts() {
     assert_eq!(
         *inner.stages.lock().unwrap(),
         vec!["[stages] qa-prefetch=3ms".to_string()]
+    );
+    // `web_dedup_guard` must also forward to the inner host rather than falling back to the
+    // trait default `false` on provider/cloud turns.
+    assert!(
+        !host.web_dedup_guard(),
+        "web_dedup_guard defaults OFF through ProviderHost"
+    );
+    *inner.web_dedup_guard.lock().unwrap() = true;
+    assert!(
+        host.web_dedup_guard(),
+        "ProviderHost must forward web_dedup_guard() == true from the inner host"
     );
     assert!(!host.tool_loop_breaker());
     assert!(!host.prefix_lineage_log());

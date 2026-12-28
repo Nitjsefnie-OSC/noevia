@@ -2653,6 +2653,13 @@ pub(crate) fn stable_tool_schema_cached() -> bool {
     *ON.get_or_init(chat_turn::prompt_prefix::stable_tool_schema_enabled)
 }
 
+/// Process-cached read of `NOEVIA_WEB_DEDUP_GUARD` (strict `== "1"`, restart required).
+/// OFF by default; when enabled, flags near-duplicate web search/fetch results within one turn.
+pub(crate) fn web_dedup_guard_cached() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(chat_turn::web_dedup::web_dedup_guard_enabled)
+}
+
 /// Process-cached read of `NOEVIA_TOOL_LOOP_BREAKER` (strict `== "1"`, default OFF).
 pub(crate) fn tool_loop_breaker_cached() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
@@ -2769,6 +2776,10 @@ impl Host for FrontHost {
 
     fn stable_tool_schema(&self) -> bool {
         stable_tool_schema_cached()
+    }
+
+    fn web_dedup_guard(&self) -> bool {
+        web_dedup_guard_cached() && !self.diary_turn.load(Ordering::SeqCst)
     }
 
     fn tool_loop_breaker(&self) -> bool {

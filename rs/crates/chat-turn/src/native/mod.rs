@@ -993,6 +993,37 @@ impl<H: Host> Turn<'_, H> {
         gate.provenance = p.provenance.then(Taint::new);
         gate.skills = Some(self.skills);
         gate.egress = self.egress;
+        // Opt-in NOEVIA_WEB_DEDUP_GUARD=1: fresh turn-local web-results-only guard, dropped when
+        // this turn finishes. Fail closed on EVERY Diary signal: recovery journal, Diary space,
+        // Diary project, Diary chat id, or prior Diary usage on this chat (`host.chat_used_diary`).
+        // Short-circuits before calling `host.chat_used_diary` when the flag is OFF so flags-OFF
+        // turns make zero extra host calls.
+        let enable_web_dedup = if host.web_dedup_guard() && !crate::web_dedup::is_diary_prepared(p)
+        {
+            let mut diary_used = false;
+            let mut checked: Vec<&str> = Vec::with_capacity(3);
+            for cid in [
+                p.chat_id.as_deref(),
+                p.chat_key.as_deref(),
+                Some(p.title.chat_id.as_str()),
+            ]
+            .into_iter()
+            .flatten()
+            .filter(|s| !s.is_empty())
+            {
+                if !checked.contains(&cid) {
+                    checked.push(cid);
+                    if host.chat_used_diary(cid).await {
+                        diary_used = true;
+                        break;
+                    }
+                }
+            }
+            !diary_used
+        } else {
+            false
+        };
+        gate.web_dedup = enable_web_dedup.then(crate::web_dedup::WebDedupGuard::new);
         // The tool gate's prefetch: the decided read runs before the model; when it cannot, the tool is required instead.
         if let (Some(tool), Some(args)) = (p.gate_tool.as_deref(), p.gate_prefetch.as_ref()) {
             if self.prefetch(&mut s, &mut gate, tool, args).await {
@@ -1975,6 +2006,12 @@ impl<H: Host> Turn<'_, H> {
                 too_large: c.too_large,
             })
             .collect();
+        if round_calls
+            .iter()
+            .any(|c| crate::web_dedup::is_diary_tool(&c.name))
+        {
+            gate.disable_web_dedup();
+        }
         if round_calls.len() <= 1 {
             if let Some(call) = round_calls.first() {
                 self.run_single_call(gate, s, call, None).await;
@@ -2401,12 +2438,10 @@ impl<H: Host> Turn<'_, H> {
         }
         host.emit(&event("tool_result", result_event));
         self.exchange.tool_offset = index + 1.0;
+        if crate::web_dedup::is_diary_tool(&call.name) {
+            gate.disable_web_dedup();
+        }
         let reduced = (self.helpers.reduce_tool_result)(&result, self.helpers.tool_result_cap);
-        let framed = prompt_framing::framing::frame_untrusted(
-            &js::to_units("tool result"),
-            &js::to_units(tool),
-            &js::to_units(&reduced),
-        );
         let is_error = result.starts_with("ERROR")
             && !result.get(5..).is_some_and(|rest| {
                 rest.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
@@ -2418,10 +2453,21 @@ impl<H: Host> Turn<'_, H> {
         if gate.hold(host, &call.name, &result) {
             return false;
         }
+        let framed = prompt_framing::framing::frame_untrusted(
+            &js::to_units("tool result"),
+            &js::to_units(tool),
+            &js::to_units(&reduced),
+        );
         self.skills.note_read(host, &call.args, &result).await;
         // #740 (framingReasoner): a confirmed search/action frame may hand the answer model the reasoner's task packet
         // instead of the raw result (core's condense op); any skip keeps the framed result exactly as before.
-        let mut handed = js::from_units(&framed);
+        let mut handed = gate.annotate_web_result(
+            host,
+            &call.name,
+            &result,
+            &reduced,
+            js::from_units(&framed),
+        );
         if let Some(kind) = self.p.reasoner.as_deref() {
             if let Some((rendered, trace)) = host
                 .condense(kind, &self.p.message, tool, &reduced, &self.p.model)

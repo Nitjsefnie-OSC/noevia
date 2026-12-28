@@ -350,6 +350,9 @@ impl<H: Host, R: Rows> Host for ProviderHost<'_, H, R> {
     fn answer_from_prefetch(&self) -> bool {
         self.inner.answer_from_prefetch()
     }
+    fn web_dedup_guard(&self) -> bool {
+        self.inner.web_dedup_guard()
+    }
     fn tool_loop_breaker(&self) -> bool {
         self.inner.tool_loop_breaker()
     }
