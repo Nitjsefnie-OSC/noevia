@@ -2898,7 +2898,7 @@ test('a tab that is gone leaves its draft to the next new one, the newest first;
     assert.equal((await at('t7')).box(), 'Pay the bill', 'the older one after it');
     // The browser is slow to say which tabs are open, and the page is there by then.
     d.w.localStorage.setItem('noevia.v2.novieTab.draft:t2', JSON.stringify({ user: 'u1', text: 'Call him', at: Date.now(), sent: { id: 'id-7', text: 'Call him', since: Date.now() } }));
-    const locks = globalThis.navigator.locks, slow = held(() => ({ held: [] })); locks.query = slow.answer;
+    const locks = globalThis.navigator.locks, slow = held(() => ({ held: [...open].map((t) => ({ name: `noevia.v2.novieTab.draft:${t}` })) })); locks.query = slow.answer; // t4 is still open: two drafts of the same millisecond would have no newest
     const late = await at('t9', { messages: [line('m_1', 'him', 'Call him'), line('m_2', 'novie', 'I will.')] });
     assert.deepEqual([late.tab.snapshot().at, late.box()], ['open', '']);
     slow.go(); await tick(10); assert.deepEqual([late.box(), kept('t9'), kept('t2')], ['', null, null], 'she has it, so it leaves the box at once');
@@ -3445,4 +3445,37 @@ test('a device without her passkey: why it stays locked, and the way over his ph
   await locked('NotAllowedError', { hybridTransport: false }, async ({ d }) => { await d.click(d.q('[data-novie-unlock]')); await d.waitFor(() => d.q('[data-novie-key]')); await d.settle(20); assert.equal(d.q('[data-novie-phone]'), null); assert.match(d.q('[data-novie-key]').textContent, /open her on one that does/); });
   await locked('SecurityError', false, async ({ d }) => { await d.click(d.q('[data-novie-unlock]')); await d.waitFor(() => d.q('[data-novie-key]')); assert.equal(d.q('[data-novie-phone]'), null, 'not under the sentence that passkeys do not work here'); });
   await locked('Error', null, async ({ d }) => { await d.click(d.q('[data-novie-unlock]')); await d.waitFor(() => d.q('[data-novie-key]')); assert.equal(d.q('[data-novie-phone]'), null); assert.match(d.q('[data-novie-key]').textContent, /don.t work in this browser or app/); });
+});
+
+test('a page or a drawing in her answer can be looked at behind the wall: nothing of it stands in this page, its scripts never run, and only those two kinds', async () => {
+  const evil = '<h1 style="color:red">Lemons</h1><img src=x onerror="window.__bad=1"><script>window.__bad=1</script><meta http-equiv="Content-Security-Policy" content="default-src *">';
+  const svg = '<svg viewBox="0 0 9 9" onload="window.__bad=1"><script>window.__bad=1</script><circle r="4"/></svg>';
+  const fence = (l, c) => '```' + l + '\n' + c + '\n```';
+  await withDom(server, {}, async (d) => {
+    globalThis.DOMParser = d.w.DOMParser;
+    const { drawable, walled, asPicture, POLICY, MOST } = await d.ssr('/src/v2/lib/wall.ts');
+    assert.deepEqual([['<h1>x</h1>', 'html'], ['<!DOCTYPE html><p>', ''], [svg, 'svg'], [svg, ''], ['<?xml version="1.0"?>\n' + svg, 'xml'], [svg, 'html'], ['<b>', ''], ['x=1', 'js'], ['<a/>', 'xml'], ['', 'html'], ['x'.repeat(MOST + 1), 'html']].map(([c, l]) => drawable(c, l)), ['page', 'page', 'drawing', 'drawing', 'drawing', 'drawing', null, null, null, null, null]);
+    assert.ok(walled(evil).startsWith(`<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="${POLICY}">`), 'ours is first'); assert.ok(!/script-src|https?:|\*|connect/.test(POLICY)); assert.ok(!/<script|default-src \*/.test(walled(evil).slice(20 + POLICY.length)) && /<h1 style="color:red">Lemons/.test(walled(evil)), 'hers comes after it, without what the policy has no say over');
+    const left = walled('<html lang="nl"><head><link rel="preconnect" href="//x.y"><meta http-equiv="refresh" content="0;url=//x.y"><base href="//x.y"><style>p{color:red}</style></head><body class="b"><a href="#in" ping="//x.y">in</a><a href="//x.y">out</a><svg><a xlink:href="//x.y"><text>t</text></a></svg><iframe srcdoc="<link rel=preconnect href=//x.y>"></iframe><template shadowrootmode="open"><link rel="preconnect" href="//x.y"></template><p>stays</p></body></html>');
+    assert.ok(!/x\.y|<iframe|<template|<base|refresh/.test(left), left); assert.ok(left.includes('<style>p{color:red}</style>') && left.includes('<body class="b"><a href="#in">in</a><a>out</a>') && left.includes('<p>stays</p>'), left);
+    // Ways a link came through before (reviewer, Dec 28): hidden until the page is read a second time, on MathML, written by an animation, on a picture that is none. What is harmless stays.
+    for (const c of ['<form><math><mtext></form><form><mglyph><style></math><a href="http://x.y/m">Click</a></style></mglyph></form></mtext></math></form>', '<math href="//x.y"><mrow xlink:href="//x.y"><mtext href="//x.y">t</mtext></mrow></math>', '<math><image href="data:text/html,<meta http-equiv=refresh content=0;url=//x.y>">t</image><feImage href="data:image/png,//x.y">t</feImage></math>', '<svg><image href="data:text/html,//x.y"/></svg>', '<svg><a><set attributeName="href" to="//x.y"/><animate attributeName="xlink:href" values="//x.y"/><set to="//x.y"/><text>t</text></a></svg>']) assert.ok(!/x\.y/.test(walled(c)), walled(c));
+    for (const c of ['<svg><circle r="4"><animate attributeName="r" to="9"></animate></circle><image href="data:image/png;base64,AA=="></image><use href=" #i"></use></svg>', '<p data-href="x">p</p>']) assert.ok(walled(c).includes(c), walled(c));
+    assert.equal(drawable('<!DOCTYPE  svg PUBLIC "a" "b"><svg/>', 'xml'), 'drawing');
+    assert.match(decodeURIComponent(asPicture(svg)), /^data:image\/svg\+xml;charset=utf-8,<svg xmlns=/);
+    // Comments before the drawing, a part inside with a namespace of its own, one that has it already: the drawing itself carries it, once.
+    const NS = 'xmlns="http://www.w3.org/2000/svg"', drawn = (c) => decodeURIComponent(asPicture(c)).split('utf-8,')[1];
+    assert.equal(drawn('<!-- <svg> icon -->\n<!-- two --><svg viewBox="0 0 1 1"/>'), `<!-- <svg> icon -->\n<!-- two --><svg ${NS} viewBox="0 0 1 1"/>`);
+    assert.equal(drawn('<svg aria-label="a > b"><foreignObject><div xmlns="http://www.w3.org/1999/xhtml"/></foreignObject></svg>'), `<svg ${NS} aria-label="a > b"><foreignObject><div xmlns="http://www.w3.org/1999/xhtml"/></foreignObject></svg>`);
+    assert.equal(drawn(`<svg ${NS}/>`), `<svg ${NS}/>`);
+    assert.deepEqual([['<!-- lemon --><!-- b --><svg/>', 'html'], ['<!-- lemon --><p>x</p>', 'html'], ['<!-- never closed <svg>', 'xml'], ['<!--a-->'.repeat(20000) + '<b>', 'xml']].map(([c, l]) => drawable(c, l)), ['drawing', 'page', null, null]);
+    const m = madeUp(); m.she.messages = [line('m_1', 'him', fence('html', '<p>mine</p>')), line('m_2', 'novie', `Here:\n\n${fence('html', evil)}\n\n${fence('svg', svg)}\n\n${fence('js', 'let a')}`)];
+    await page(d, m); const buttons = () => d.qa('[data-novie-preview]'); assert.deepEqual(buttons().map((b) => b.dataset.noviePreview), ['page', 'drawing']);
+    assert.equal(d.qa('.nt h1[style], .nt svg[viewBox="0 0 9 9"], .nt iframe').length, 0); assert.match(d.text(), /<h1 style="color:red">Lemons/, 'the code stays to be read');
+    await d.click(buttons()[0]); await d.waitFor(() => d.q('[data-novie-previewed=page]')); const frame = () => d.q('[data-novie-previewed] iframe');
+    assert.deepEqual([frame().getAttribute('sandbox'), frame().getAttribute('srcdoc') === walled(evil), frame().getAttribute('src'), frame().getAttribute('referrerpolicy')], ['', true, null, 'no-referrer']);
+    assert.match(d.q('[data-novie-still]').textContent, /scripts don’t run here/); assert.equal(d.q('[data-novie-previewed] button[data-novie-run]'), null);
+    const shut = async () => { await d.act(async () => { d.w.document.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); }); await d.waitFor(() => !d.q('[data-novie-previewed]')); }; await shut();
+    await d.click(buttons()[1]); const pic = await d.waitFor(() => d.q('[data-novie-previewed=drawing] img')); assert.ok(pic.getAttribute('src').startsWith('data:image/svg+xml')); assert.ok(!frame()); assert.equal(d.w.__bad, undefined);
+  });
 });
