@@ -49,7 +49,20 @@ jobs:
     - name: Build
       run: |
         sudo apt-get update -q && sudo apt-get install -y -q gdb > /dev/null
-        cargo test --locked -p chat-prepare --test suite --no-run
+        cargo test --locked -p policy-leaves -p chat-egress -p chat-prepare -p provider-egress -p autorouter -p borrowed-intelligence -p chat-graph-writer -p backend-runtime -p prompt-framing -p ssrf-policy -p stream-guard -p tool-gate -p toolboxes-permitted -p code-net-guard -p storage-path -p secret-envelope --no-run --message-format=json > "$RUNNER_TEMP/build.json"
+        jq -r 'select(.executable != null and .target.name == "suite" and (.manifest_path | endswith("chat-prepare/Cargo.toml"))) | .executable' "$RUNNER_TEMP/build.json" | tail -1 > "$RUNNER_TEMP/bin"
+        cat "$RUNNER_TEMP/bin"
+    - name: How often it overflows
+      run: |
+        bin=$(cat "$RUNNER_TEMP/bin")
+        cd crates/chat-prepare
+        for mode in all alone; do
+          for i in 1 2 3 4 5 6; do
+            filter=; [ $mode = alone ] && filter=exhaustive_jvalue_crash_enumerator
+            code=0; "$bin" $filter > "$RUNNER_TEMP/out" 2>&1 || code=$?
+            echo "RUN $mode $i exit=$code $(grep -a 'overflowed\|test result' "$RUNNER_TEMP/out" | tr '\n' ' ')"
+          done
+        done
     - name: Frames at the overflow
       run: |
         cat > "$RUNNER_TEMP/frames.py" <<'PY'
@@ -60,14 +73,20 @@ jobs:
         gdb.execute("run")
         thread = gdb.selected_thread()
         print("THREAD", thread.name if thread else None)
-        frame, rows = gdb.newest_frame(), []
-        while frame is not None:
-            sal = frame.find_sal()
-            rows.append((int(frame.read_register("rsp")), frame.name(), sal.symtab.filename if sal.symtab else "", sal.line))
-            frame = frame.older()
-        print("FRAMES", len(rows), "BYTES", rows[-1][0] - rows[0][0])
-        for low, high in zip(rows, rows[1:]):
-            print("FRAME", high[0] - low[0], low[1], low[2].split("/rs/")[-1], low[3])
+        if thread:
+            frame, rows = gdb.newest_frame(), []
+            while frame is not None:
+                sal = frame.find_sal()
+                rows.append((int(frame.read_register("rsp")), frame.name(), sal.symtab.filename if sal.symtab else "", sal.line))
+                frame = frame.older()
+            print("FRAMES", len(rows), "BYTES", rows[-1][0] - rows[0][0])
+            for low, high in zip(rows, rows[1:]):
+                print("FRAME", high[0] - low[0], low[1], low[2].split("/rs/")[-1], low[3])
         PY
-        bin=$(find target/debug/deps -maxdepth 1 -name 'suite-*' -type f -executable -print0 | xargs -0 -n1 sh -c '"$0" --list 2>/dev/null | grep -q exhaustive_jvalue_crash && echo "$0"' | head -1)
-        timeout 600 gdb -batch -x "$RUNNER_TEMP/frames.py" --args "$bin" exhaustive_jvalue_crash_enumerator --nocapture --test-threads=1 2>&1 | grep -v "New Thread\|Thread.*exited" | tail -150
+        bin=$(cat "$RUNNER_TEMP/bin")
+        cd crates/chat-prepare
+        for i in 1 2 3 4 5; do
+          timeout 600 gdb -batch -x "$RUNNER_TEMP/frames.py" --args "$bin" > "$RUNNER_TEMP/gdb" 2>&1 || true
+          grep -a "^THREAD\|^FRAME" "$RUNNER_TEMP/gdb" | head -150
+          grep -aq "^FRAMES" "$RUNNER_TEMP/gdb" && break
+        done
