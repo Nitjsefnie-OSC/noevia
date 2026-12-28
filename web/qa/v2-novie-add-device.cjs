@@ -42,7 +42,7 @@ async function device(browser, base, { w, h, locale, phone = false, light = fals
   return { ctx, page, errors, heard, put, keys, phone };
 }
 const open = async (page, base) => { await page.goto(`${base}/#/agents`); await page.locator('[data-novie-tab="open"], [data-novie-unlock]').first().waitFor({ timeout: 15000 }); };
-const unlock = async (page) => { const b = page.locator('[data-novie-unlock]'); if (await b.count() && await b.isEnabled()) await b.click().catch(() => {}); await page.locator('[data-novie-tab="open"]').waitFor({ timeout: 10000 }); };
+const unlock = async (page) => { const b = page.locator('[data-novie-unlock]'); if (await b.count()) await b.click({ timeout: 3000 }).catch(() => {}); /* it may have gone by itself: the page asks once when it opens */ await page.locator('[data-novie-tab="open"]').waitFor({ timeout: 10000 }); };
 /** He comes back to the page: it looks at once. */
 const back = (page) => page.evaluate(() => window.dispatchEvent(new Event('online')));
 const layout = (page) => page.evaluate(() => {
@@ -117,9 +117,9 @@ const whole = (name, newHow, knownHow) => async (browser) => withDoor(browser, n
   check((await door()).touches === 1, `${name}: a wrong number gets no touch`);
   { const [over, no] = [await cardFits(known.page), await wholeNo(known.page)]; check(over <= 1 && no, `${name}: after a wrong number "No" is wholly in view, without scrolling`, String(over)); }
   await looks(known, `${name}-known-wrong`);
-  // By keyboard: the box has the focus again, the number with a space in it, Enter.
+  // By keyboard, and quick: the box has the focus again, the number with a space in it, Enter at once.
   check(await box.evaluate((e) => e === document.activeElement), `${name}: the box is ready for the next try`);
-  await known.page.keyboard.type(`${number.slice(0, 3)} ${number.slice(3)}`); await known.page.waitForTimeout(600); await known.page.keyboard.press('Enter');
+  await known.page.keyboard.type(`${number.slice(0, 3)} ${number.slice(3)}`); await known.page.keyboard.press('Enter');
   await known.page.locator('[data-novie-key-added]').waitFor({ timeout: 10000 });
   await looks(known, `${name}-known-added`);
 

@@ -126,13 +126,14 @@ function Card({ asking, keys }: { asking: Asking; keys: NovieKeys }) {
     <ApprovalCard as="section" asks={asking.ask} data-novie-new-device="" aria-label={t('novie.new.title')} title={t('novie.new.title')}
       actions={(
         <>
-          <ApproveButton data-novie-new-yes="" disabled={busy || !typed.trim()} onClick={() => void keys.confirm(typed)}><KeyRound aria-hidden /> {t('novie.add.button')}</ApproveButton>
+          <ApproveButton data-novie-new-yes="" disabled={busy} onClick={() => void keys.confirm(typed)}><KeyRound aria-hidden /> {t('novie.add.button')}</ApproveButton>
           <DenyButton data-novie-new-no="" disabled={busy} onClick={() => void keys.refuse()}>{t('novie.new.no')}</DenyButton>
         </>
       )}>
       <p data-novie-new-key="">{before}<Name name={asking.name} />{after} {t('novie.new.hand')}</p>
       <p data-novie-new-only="">{t('novie.new.only')}</p>
-      {/* Enter presses the button itself, so its rules hold for it too: the end of the card was in view, and it stood still. */}
+      {/* The button is there before a number is: one that came to life with the first digit would let a quick Enter after the last one go by, without a word (use-armed.ts).
+          Enter presses the button itself, so its rules hold for it too: the end of the card was in view, and it stood still. */}
       <form className="nt-type" onSubmit={(e) => { e.preventDefault(); e.currentTarget.closest('[data-novie-new-device]')?.querySelector<HTMLButtonElement>('[data-novie-new-yes]')?.click(); }}>
         <label htmlFor={id}>{t('novie.new.number')}</label>
         <Input id={id} ref={box} value={typed} inputMode="numeric" autoComplete="off" autoCorrect="off" spellCheck={false} maxLength={9} data-novie-new-number="" className="nt-digits" aria-describedby={why ? says : undefined} aria-invalid={why?.code === 'wrong_number' || undefined}

@@ -191,7 +191,8 @@ test('the device that opens her asks for the number and never has it itself', ()
   assert.equal(card.querySelector('bdi').textContent, 'PC<U+202E> <b>x</b>', 'foreign words, as plain text, apart from the page’s own');
   assert.equal(!!card.querySelector('b'), false);
   assert.deepEqual([box().value, box().getAttribute('autocomplete'), box().getAttribute('inputmode')], ['', 'off', 'numeric']);
-  assert.equal(d.q('[data-novie-new-yes]').disabled, true, 'not without a number');
+  await d.click(d.q('[data-novie-new-yes]'));
+  assert.match(card.querySelector('[role="alert"]').textContent, /six digits/, 'without a number it says so');
   // Not six digits: said here, and nobody is asked.
   await d.setValue(box(), '4829');
   await d.click(d.q('[data-novie-new-yes]'));
