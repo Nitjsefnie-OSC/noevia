@@ -3,8 +3,10 @@
 //! relative to the home.
 
 use crate::dav::Resource;
+use crate::intervals::{self, FreeSlot, IntervalAnalysis, IntervalConflict};
 use crate::objects::{self, ContactView, EventView, TodoView, When};
-use crate::ToolError;
+use crate::time::Utc;
+use crate::{TimeRange, ToolError};
 use js_json::JValue;
 
 /// The most events one answer lists.
@@ -190,38 +192,178 @@ fn list_answer(key: &str, items: Vec<JValue>, complete: bool, unreadable: usize)
     stringify(&f.done())
 }
 
+fn format_timestamp(secs: i64) -> JValue {
+    match Utc::from_unix(secs) {
+        Some(utc) => JValue::from(utc.iso()),
+        None => JValue::from(secs.to_string()),
+    }
+}
+
+fn conflict_json(conflict: &IntervalConflict) -> JValue {
+    let mut f = Fields::new();
+    f.put("firstHref", JValue::from(conflict.first_id.as_str()));
+    f.put("secondHref", JValue::from(conflict.second_id.as_str()));
+    f.put("firstIndex", count(conflict.first_index));
+    f.put("secondIndex", count(conflict.second_index));
+    f.put("relation", JValue::from(conflict.relation.as_str()));
+    f.put(
+        "overlapStart",
+        format_timestamp(conflict.overlap_start_secs),
+    );
+    f.put("overlapEnd", format_timestamp(conflict.overlap_end_secs));
+    f.put("overlapSecs", JValue::from(conflict.overlap_secs));
+    f.put("overlapMinutes", JValue::from(conflict.overlap_minutes));
+    f.done()
+}
+
+fn free_slot_json(slot: &FreeSlot) -> JValue {
+    let mut f = Fields::new();
+    f.put("start", format_timestamp(slot.start_secs));
+    f.put("end", format_timestamp(slot.end_secs));
+    f.put("durationSecs", JValue::from(slot.duration_secs));
+    f.put("durationMinutes", JValue::from(slot.duration_minutes));
+    f.done()
+}
+
+/// Compact model-facing JSON for an [`IntervalAnalysis`]: `conflicts`, optional `freeSlots`,
+/// `analyzedCount`, `skippedCount`, `truncated`. Contains only home-relative hrefs and UTC times
+/// (zero server names, credentials, or secrets).
+pub fn interval_analysis_json(analysis: &IntervalAnalysis) -> JValue {
+    let mut f = Fields::new();
+    f.put(
+        "conflicts",
+        JValue::Arr(analysis.conflicts.iter().map(conflict_json).collect()),
+    );
+    if let Some(slots) = &analysis.free_slots {
+        f.put(
+            "freeSlots",
+            JValue::Arr(slots.iter().map(free_slot_json).collect()),
+        );
+    }
+    f.put("analyzedCount", count(analysis.stats.analyzed_count));
+    f.put("skippedCount", count(analysis.stats.skipped_count()));
+    f.put("truncated", JValue::from(analysis.truncated()));
+    f.done()
+}
+
 /// `calendar_events`' answer from calendar-query responses (one or more calendars' resources
 /// put together; `complete` false when any was cut): at most [`MAX_EVENTS`] events, sorted by
 /// start as shown. An object that cannot be read is counted as `unreadable`.
+///
+/// Strictly off by default: attaches `intervalAnalysis` only when
+/// `NOEVIA_CALENDAR_INTERVAL_ANALYSIS` is strictly `"1"`.
 pub fn events_answer(resources: &[Resource], complete: bool) -> String {
+    events_answer_with_analysis(
+        resources,
+        complete,
+        None,
+        intervals::interval_analysis_enabled_from_env(),
+    )
+}
+
+/// Like [`events_answer`], with an optional query `window` for free-slot calculation when
+/// `NOEVIA_CALENDAR_INTERVAL_ANALYSIS` is strictly `"1"`.
+pub fn events_answer_in_window(
+    resources: &[Resource],
+    complete: bool,
+    window: Option<&TimeRange>,
+) -> String {
+    events_answer_with_analysis(
+        resources,
+        complete,
+        window,
+        intervals::interval_analysis_enabled_from_env(),
+    )
+}
+
+/// Pure flag-gated variant of [`events_answer_in_window`] for race-free testing of the strict
+/// `"1"` opt-in check.
+pub fn events_answer_for_flag(
+    resources: &[Resource],
+    complete: bool,
+    window: Option<&TimeRange>,
+    flag_value: Option<&str>,
+) -> String {
+    events_answer_with_analysis(
+        resources,
+        complete,
+        window,
+        intervals::is_interval_analysis_flag_enabled(flag_value),
+    )
+}
+
+/// Pure, deterministic variant of [`events_answer`].
+///
+/// When `with_analysis` is `false`, output is byte-for-byte identical to the baseline event list
+/// JSON (no `intervalAnalysis` field). When `with_analysis` is `true`, attaches a compact
+/// `intervalAnalysis` object computed over the kept events.
+pub fn events_answer_with_analysis(
+    resources: &[Resource],
+    complete: bool,
+    window: Option<&TimeRange>,
+    with_analysis: bool,
+) -> String {
+    struct EventEntry {
+        start: String,
+        json: JValue,
+        kept: Option<(String, EventView)>,
+    }
+
     let mut unreadable = 0usize;
-    let mut events: Vec<(String, JValue)> = Vec::new();
+    let mut events: Vec<EventEntry> = Vec::new();
     for resource in resources {
         let Some(data) = &resource.calendar_data else {
             continue;
         };
         match objects::events_of(data) {
             Ok(views) => {
-                for view in &views {
+                for view in views {
                     let start = view
                         .start
                         .as_ref()
                         .map(|w| w.shown.clone())
                         .unwrap_or_default();
-                    events.push((start, event_json(&resource.href, view)));
+                    let json = event_json(&resource.href, &view);
+                    let kept = with_analysis.then(|| (resource.href.clone(), view));
+                    events.push(EventEntry { start, json, kept });
                 }
             }
             Err(_) => unreadable += 1,
         }
     }
-    events.sort_by(|(a, _), (b, _)| a.as_str().cmp(b.as_str()));
+    events.sort_by(|a, b| a.start.as_str().cmp(b.start.as_str()));
     let complete = complete && events.len() <= MAX_EVENTS;
-    let items = events
-        .into_iter()
-        .take(MAX_EVENTS)
-        .map(|(_, v)| v)
-        .collect();
-    list_answer("events", items, complete, unreadable)
+
+    let mut items = Vec::with_capacity(events.len().min(MAX_EVENTS));
+    let mut analyzed_views = Vec::new();
+    for entry in events.into_iter().take(MAX_EVENTS) {
+        items.push(entry.json);
+        if let Some(pair) = entry.kept {
+            analyzed_views.push(pair);
+        }
+    }
+
+    if !with_analysis {
+        return list_answer("events", items, complete, unreadable);
+    }
+
+    let window_secs = window.map(|r| (r.start.unix(), r.end.unix()));
+    let analysis = intervals::analyze_events(
+        analyzed_views
+            .iter()
+            .map(|(href, view)| (href.as_str(), view)),
+        window_secs,
+        1,
+    );
+
+    let mut f = Fields::new();
+    f.put("events", JValue::Arr(items));
+    f.put("complete", JValue::from(complete));
+    if unreadable > 0 {
+        f.put("unreadable", count(unreadable));
+    }
+    f.put("intervalAnalysis", interval_analysis_json(&analysis));
+    stringify(&f.done())
 }
 
 /// `calendar_todos`' answer: at most [`MAX_TODOS`] to-dos; done ones left out unless
