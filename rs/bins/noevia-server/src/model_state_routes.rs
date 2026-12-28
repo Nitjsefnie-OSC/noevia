@@ -420,6 +420,18 @@ impl RowKinds {
                 headers.insert(id, k);
             }
         }
+        if let Some(presets) = presets.as_ref() {
+            for sec in presets.section_names() {
+                if sec == "*" || sec == "default" || headers.contains_key(sec) {
+                    continue;
+                }
+                if let Some(path) = presets.files(sec).0 {
+                    if let Some(k) = crate::model_header_kind::cached_header_kind(sizing, &path) {
+                        headers.insert(sec.to_owned(), k);
+                    }
+                }
+            }
+        }
         RowKinds {
             roles: crate::model_kind::roles_beside(sizing.presets_path()),
             presets,
@@ -815,7 +827,12 @@ async fn installed_list_with(
     });
     let presetted = rows
         .iter()
-        .any(|r| string_at(r, "source").as_deref() == Some("preset"));
+        .any(|r| string_at(r, "source").as_deref() == Some("preset"))
+        || kinds.presets.as_ref().is_some_and(|p| {
+            p.section_names()
+                .iter()
+                .any(|s| *s != "*" && *s != "default")
+        });
     let ids: Vec<String> = rows.iter().filter_map(|r| id_of(r)).collect();
     let mut ask =
         json!({ "want": "installed", "ids": ids, "scan": presetted && fresh_scan.is_none() });
@@ -847,8 +864,55 @@ async fn installed_list_with(
         .filter(|(l, _)| router_loaded.contains(**l))
         .map(|(_, b)| *b)
         .collect();
+    let router_id_set: HashSet<&str> = ids.iter().map(String::as_str).collect();
+    let ini_long_ids: HashSet<String> = kinds
+        .presets
+        .as_ref()
+        .map(|presets| {
+            let all_ini_rows: Vec<long_profile::Row> = presets
+                .section_names()
+                .into_iter()
+                .filter(|s| *s != "*" && *s != "default" && !hash_id(s))
+                .take(MAX_PAIR_ROWS)
+                .map(|s| long_profile::Row {
+                    id: s.to_owned(),
+                    model: presets
+                        .files(s)
+                        .0
+                        .filter(|m| m.len() <= MAX_PAIR_PATH_BYTES),
+                })
+                .collect();
+            long_profile::pairs(&all_ini_rows)
+                .into_iter()
+                .map(|p| p.long)
+                .collect()
+        })
+        .unwrap_or_default();
     // Presets whose file the models-folder scan lacks but the model library (read-only) holds: present, not missing.
-    let library = library_presence(sizing, library_candidates(rows.iter().copied(), scan)).await;
+    let mut lib_cands = library_candidates(rows.iter().copied(), scan);
+    if let Some(presets) = kinds.presets.as_ref() {
+        let mut seen_lib: HashSet<&str> = HashSet::new();
+        for sec in presets.section_names() {
+            if sec == "*"
+                || sec == "default"
+                || hash_id(sec)
+                || router_id_set.contains(sec)
+                || ini_long_ids.contains(sec)
+                || !seen_lib.insert(sec)
+            {
+                continue;
+            }
+            if lib_cands.len() >= MAX_PAIR_ROWS {
+                break;
+            }
+            if let Some(path) = presets.files(sec).0 {
+                if path.starts_with(LIBRARY_PREFIX) && path.len() <= MAX_PAIR_PATH_BYTES {
+                    lib_cands.push((sec.to_owned(), path));
+                }
+            }
+        }
+    }
+    let library = library_presence(sizing, lib_cands).await;
     let mtp = JValue::obj([
         ("supported", JValue::Bool(false)),
         ("enabled", JValue::Bool(false)),
@@ -869,7 +933,7 @@ async fn installed_list_with(
     let verdicts = Arc::clone(&app.config.maint.architectures);
     app.config.maint.watch_architecture_build();
     let mut to_look_into: Vec<String> = Vec::new();
-    let list = rows
+    let mut list: Vec<JValue> = rows
         .iter()
         .filter(listed)
         .filter_map(|row| {
@@ -1003,6 +1067,105 @@ async fn installed_list_with(
             Some(JValue::Obj(out))
         })
         .collect();
+    // Append sections present in `models.ini` with a real file on disk that the router does not
+    // list yet (for example after a section write while a loaded model blocked reload), so the
+    // page can still display and delete them.
+    if let Some(presets) = kinds.presets.as_ref() {
+        let mut seen_pending: HashSet<&str> = HashSet::new();
+        for sec in presets.section_names() {
+            if sec == "*"
+                || sec == "default"
+                || hash_id(sec)
+                || router_id_set.contains(sec)
+                || ini_long_ids.contains(sec)
+                || !seen_pending.insert(sec)
+            {
+                continue;
+            }
+            let (model_file, mmproj_file) = presets.files(sec);
+            let expected_rel = model_file
+                .as_deref()
+                .and_then(|p| p.strip_prefix("/models/"))
+                .map(|r| r.trim_start_matches('/'));
+            let file = file_for(scan, sec).or_else(|| {
+                let rel = expected_rel?;
+                scan?.iter().find(|f| {
+                    f.get("file").as_str().map(|s| s.trim_start_matches('/')) == Some(rel)
+                        || f.get("key").as_str().map(|s| s.trim_start_matches('/')) == Some(rel)
+                })
+            });
+            let in_library = file.is_none().then(|| library.get(sec)).flatten().copied();
+            // Only surface pending-reload rows whose model file is confirmed present on disk.
+            if file.is_none() && in_library.is_none() {
+                continue;
+            }
+            let bytes = file
+                .and_then(|f| f.get("bytes").as_num())
+                .or_else(|| in_library.map(|b| b as f64))
+                .filter(|b| *b > 0.0);
+            let size = bytes.map_or(JValue::Null, |b| JValue::Num(round1(b / 1e9)));
+            let arch = file.and_then(|f| f.get("shape").get("arch").as_str().map(str::to_owned));
+            let shape = file
+                .map(|f| f.get("shape"))
+                .filter(|s| s.truthy())
+                .cloned()
+                .unwrap_or(JValue::Null);
+            let sidecar = sidecars.contains(sec.trim());
+            let system =
+                crate::model_kind::is_system_model_at(&kinds.roles, sec, model_file.as_deref());
+            let preset_flags = presets.kind_flags(sec);
+            let kind =
+                crate::model_header_kind::resolve_kind(&crate::model_header_kind::KindInputs {
+                    system,
+                    section_role: kinds.roles.get(sec.trim()).map(String::as_str),
+                    labels: &[],
+                    args: &[],
+                    preset_flags,
+                    header_kind: kinds.headers.get(sec).copied(),
+                    scan_arch: arch.as_deref(),
+                    sidecar_kind: kinds.sidecar.kind_of(sec),
+                });
+            crate::model_header_kind::remember_row_kind(sec, kind);
+            let mut labels: Vec<&'static str> = Vec::new();
+            match kind {
+                ModelKind::Embedding => labels.push("embeddings"),
+                ModelKind::Reranker => labels.push("reranking"),
+                _ => {}
+            }
+            if (preset_flags.mmproj || mmproj_file.is_some())
+                && !matches!(kind, ModelKind::Embedding | ModelKind::Reranker)
+            {
+                labels.push("vision");
+            }
+            let mut out: Vec<(String, JValue)> = Vec::with_capacity(21);
+            let mut put = |k: &str, v: JValue| out.push((k.to_owned(), v));
+            put("name", JValue::Str(sec.to_owned()));
+            put("sizeGB", size);
+            put("shape", shape);
+            put("loaded", JValue::Bool(false));
+            put("labels", labels_json(&labels));
+            put("system", JValue::Bool(system));
+            put("mtp", mtp.clone());
+            put("maxContext", JValue::Null);
+            put("suggested", JValue::Bool(false));
+            put("status", JValue::Str("pending-reload".to_owned()));
+            put("pendingReload", JValue::Bool(true));
+            put("failed", JValue::Bool(false));
+            put("missingFile", JValue::Bool(false));
+            put("servedElsewhere", JValue::Bool(false));
+            put("canDelete", JValue::Bool(false));
+            put("sidecarProtected", JValue::Bool(sidecar));
+            put("source", JValue::Str("preset".to_owned()));
+            put("kind", JValue::Str(kind.as_str().to_owned()));
+            put("chatCapable", JValue::Bool(kind.is_chat_capable()));
+            put("servable", JValue::Bool(false));
+            put("loadProblem", JValue::Null);
+            if in_library.is_some() {
+                put("library", JValue::Bool(true));
+            }
+            list.push(JValue::Obj(out));
+        }
+    }
     for arch in to_look_into {
         let verdicts = Arc::clone(&verdicts);
         crate::egress::spawn_in_context(async move { verdicts.observe_failure(&arch).await });

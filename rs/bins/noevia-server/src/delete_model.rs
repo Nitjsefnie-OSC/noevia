@@ -482,6 +482,131 @@ enum FileStage {
     Reply(Answer),
 }
 
+/// Strips a trailing `-NNNNN-of-MMMMM.gguf` split-shard suffix so shard 2 matches shard 1
+/// in the same directory when checking protected model paths.
+fn shard_family_key(rel: &str) -> String {
+    let Some(stem) = rel.strip_suffix(".gguf") else {
+        return rel.to_owned();
+    };
+    // Expect `-NNNNN-of-MMMMM` at the end (e.g. `-00002-of-00002`).
+    let Some((prefix, right)) = stem.rsplit_once("-of-") else {
+        return rel.to_owned();
+    };
+    if right.is_empty() || !right.bytes().all(|b| b.is_ascii_digit()) {
+        return rel.to_owned();
+    }
+    let Some((base, left)) = prefix.rsplit_once('-') else {
+        return rel.to_owned();
+    };
+    if base.is_empty() || left.is_empty() || !left.bytes().all(|b| b.is_ascii_digit()) {
+        return rel.to_owned();
+    }
+    format!("{base}.gguf")
+}
+
+/// Extracts `--model`, `--mmproj`, and `--model-draft` paths from a router row's `status.args`.
+fn router_row_file_paths(row: &Value) -> Vec<String> {
+    let Some(args) = row
+        .get("status")
+        .and_then(|s| s.get("args"))
+        .and_then(Value::as_array)
+    else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i + 1 < args.len() {
+        let flag = args.get(i).and_then(Value::as_str).unwrap_or("");
+        if matches!(
+            flag,
+            "--model" | "-m" | "--mmproj" | "-mm" | "--model-draft" | "-md"
+        ) {
+            if let Some(val) = args
+                .get(i + 1)
+                .and_then(Value::as_str)
+                .filter(|v| !v.is_empty())
+            {
+                out.push(val.to_owned());
+            }
+            i += 2;
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+/// Collects normalized relative paths, shard families, and canonical host paths for a set of
+/// container paths (e.g. `/models/...`).
+struct ProtectedPaths {
+    rels: std::collections::HashSet<String>,
+    families: std::collections::HashSet<String>,
+    canonical: std::collections::HashSet<std::path::PathBuf>,
+}
+
+impl ProtectedPaths {
+    fn new() -> Self {
+        Self {
+            rels: std::collections::HashSet::new(),
+            families: std::collections::HashSet::new(),
+            canonical: std::collections::HashSet::new(),
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.rels.is_empty() && self.canonical.is_empty()
+    }
+
+    fn insert(&mut self, sizing: &crate::model_sizing::Sizing, container_path: &str) {
+        if let Some(rel) = models_relative_path(container_path) {
+            self.families.insert(shard_family_key(&rel));
+            self.rels.insert(rel);
+        }
+        if let Some((host_path, _)) = sizing.local_file_path(container_path) {
+            if let Ok(canon) = std::fs::canonicalize(&host_path) {
+                self.canonical.insert(canon);
+            }
+        }
+    }
+
+    fn matches(&self, sizing: &crate::model_sizing::Sizing, container_path: &str) -> bool {
+        if let Some(rel) = models_relative_path(container_path) {
+            if self.rels.contains(&rel) || self.families.contains(&shard_family_key(&rel)) {
+                return true;
+            }
+        }
+        if let Some((host_path, _)) = sizing.local_file_path(container_path) {
+            if let Ok(canon) = std::fs::canonicalize(&host_path) {
+                if self.canonical.contains(&canon) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+}
+
+fn scan_entry_names(entry: &JValue) -> Vec<&str> {
+    let mut names = Vec::new();
+    if let Some(id) = entry
+        .get("modelId")
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        names.push(id);
+    }
+    if let JValue::Arr(sections) = entry.get("sections") {
+        for s in sections.iter().filter_map(JValue::as_str) {
+            let t = s.trim();
+            if !t.is_empty() {
+                names.push(t);
+            }
+        }
+    }
+    names
+}
+
 fn scan_entry_matches_pinned(
     maint: &crate::model_maint::Maint,
     pinned_aliases: &[String],
@@ -490,28 +615,27 @@ fn scan_entry_matches_pinned(
     if maint.pinned_brain_model.is_none() {
         return false;
     }
-    let matches = |s: &str| {
-        let t = s.trim();
-        !t.is_empty() && (maint.is_pinned_brain(t) || pinned_aliases.iter().any(|a| a == t))
-    };
-    if entry.get("modelId").as_str().is_some_and(matches) {
-        return true;
-    }
-    if let JValue::Arr(sections) = entry.get("sections") {
-        if sections.iter().filter_map(JValue::as_str).any(matches) {
-            return true;
-        }
-    }
-    false
+    scan_entry_names(entry)
+        .into_iter()
+        .any(|t| maint.is_pinned_brain(t) || pinned_aliases.iter().any(|a| a == t))
+}
+
+struct DeleteGuards<'a> {
+    pinned_aliases: &'a [String],
+    sidecars: &'a std::collections::HashSet<String>,
+    roles: &'a std::collections::HashMap<String, String>,
+    confirm_system: bool,
+    other_loaded: &'a std::collections::HashSet<String>,
 }
 
 async fn delete_preset_file(
+    app: &App,
     maint: &crate::model_maint::Maint,
     router: &crate::model_maint::router::Router,
     loader: &crate::model_manager_scan::Loader,
     name: &str,
     preset_path: PresetPath,
-    pinned_aliases: &[String],
+    guards: &DeleteGuards<'_>,
 ) -> FileStage {
     let expected_rel = match preset_path {
         PresetPath::Outside => {
@@ -566,8 +690,23 @@ async fn delete_preset_file(
             reason: REASON_FILE_NOT_FOUND,
         };
     };
-    if scan_entry_matches_pinned(maint, pinned_aliases, scan_entry) {
+    if scan_entry_matches_pinned(maint, guards.pinned_aliases, scan_entry) {
         return FileStage::Reply(pinned_refusal());
+    }
+    for entry_name in scan_entry_names(scan_entry) {
+        if guards.sidecars.contains(entry_name) {
+            return FileStage::Reply(sidecar_refusal(app, entry_name));
+        }
+        if !guards.confirm_system && crate::model_kind::is_system_model(guards.roles, entry_name) {
+            return FileStage::Reply(system_refusal());
+        }
+        if guards.other_loaded.contains(entry_name) {
+            return FileStage::Reply(file_not_deletable(
+                "A loaded model uses this file — unload it first.",
+                true,
+                false,
+            ));
+        }
     }
     let Some(key) = scan_entry
         .get("key")
@@ -743,28 +882,161 @@ pub async fn run(app: &Arc<App>, user: &str, raw: &str) -> Answer {
             }
         }
     }
+    // An unreadable installed list skips the existence check only when the router itself confirmed
+    // the row; when `row` is absent, fail closed rather than deleting without confirming protection.
+    let installed = crate::model_state_routes::installed_cached(app).await.ok();
+    if row.is_none() && installed.is_none() {
+        return refuse(409, NOT_CONFIRMED);
+    }
+    let entry = installed
+        .as_ref()
+        .and_then(|l| l.iter().find(|m| m.get("name").as_str() == Some(name)));
+    let pending_preset =
+        row.is_none() && entry.is_some_and(|e| e.get("pendingReload").as_bool() == Some(true));
+    let other_loaded: std::collections::HashSet<String> =
+        crate::model_maint::reload::live_ids(rows)
+            .into_iter()
+            .filter(|id| id != name)
+            .collect();
+    if pending_preset {
+        let ini_path = match ini_model_lookup(app, name).await {
+            IniPathLookup::Explicit(p) => p,
+            IniPathLookup::SectionDefault => format!("/models/{name}.gguf"),
+            IniPathLookup::SectionMissing | IniPathLookup::Unreadable => {
+                return file_not_deletable(
+                    "Could not confirm this model's file path inside the models folder; nothing was deleted.",
+                    true,
+                    false,
+                );
+            }
+        };
+        if !confirm_system
+            && crate::model_kind::is_system_model_at(&roles, name, Some(ini_path.as_str()))
+        {
+            return system_refusal();
+        }
+        let sizing = Arc::clone(&app.config.sizing);
+        let pinned_name = maint.pinned_brain_model.clone();
+        let presets_path = sizing.presets_path().map(std::path::Path::to_path_buf);
+        let rows_clone = rows.to_vec();
+        let sidecars_clone = sidecars.clone();
+        let other_loaded_clone = other_loaded.clone();
+        let target_path = ini_path.clone();
+        let maint_for_check = Arc::clone(&maint);
+        let protection = tokio::task::spawn_blocking(move || {
+            let presets = presets_path
+                .as_deref()
+                .and_then(|p| crate::model_sizing::read_presets(p).ok());
+            // 1. Pinned brain protection (router rows + models.ini + shards + mmproj + draft).
+            if let Some(pinned) = pinned_name.as_deref() {
+                let mut pinned_set = ProtectedPaths::new();
+                for r in &rows_clone {
+                    if maint_for_check.is_pinned_brain_row(r) {
+                        for p in router_row_file_paths(r) {
+                            pinned_set.insert(&sizing, &p);
+                        }
+                    }
+                }
+                if let Some(pr) = presets.as_ref() {
+                    let (m, mm) = pr.files(pinned);
+                    if let Some(p) = m {
+                        pinned_set.insert(&sizing, &p);
+                    }
+                    if let Some(p) = mm {
+                        pinned_set.insert(&sizing, &p);
+                    }
+                    if let Some(p) = pr.draft_file(pinned) {
+                        pinned_set.insert(&sizing, &p);
+                    }
+                }
+                // Fail closed if a pinned brain is configured but none of its paths could be resolved.
+                if pinned_set.is_empty() || pinned_set.matches(&sizing, &target_path) {
+                    return Some("pinned");
+                }
+            }
+            // 2. Sidecar model file protection.
+            let mut sidecar_set = ProtectedPaths::new();
+            for r in &rows_clone {
+                if r.get("id")
+                    .and_then(Value::as_str)
+                    .is_some_and(|id| sidecars_clone.contains(id.trim()))
+                {
+                    for p in router_row_file_paths(r) {
+                        sidecar_set.insert(&sizing, &p);
+                    }
+                }
+            }
+            if let Some(pr) = presets.as_ref() {
+                for sc in &sidecars_clone {
+                    let (m, mm) = pr.files(sc);
+                    if let Some(p) = m {
+                        sidecar_set.insert(&sizing, &p);
+                    }
+                    if let Some(p) = mm {
+                        sidecar_set.insert(&sizing, &p);
+                    }
+                }
+            }
+            if sidecar_set.matches(&sizing, &target_path) {
+                return Some("sidecar");
+            }
+            // 3. Loaded non-pinned model file protection.
+            let mut loaded_set = ProtectedPaths::new();
+            for r in &rows_clone {
+                if r.get("id")
+                    .and_then(Value::as_str)
+                    .is_some_and(|id| other_loaded_clone.contains(id))
+                {
+                    for p in router_row_file_paths(r) {
+                        loaded_set.insert(&sizing, &p);
+                    }
+                }
+            }
+            if loaded_set.matches(&sizing, &target_path) {
+                return Some("loaded");
+            }
+            None
+        })
+        .await
+        .unwrap_or(Some("unconfirmed"));
+        match protection {
+            Some("pinned") => return pinned_refusal(),
+            Some("sidecar") => return sidecar_refusal(app, name),
+            Some("loaded") => {
+                return file_not_deletable(
+                    "A loaded model uses this file — unload it first.",
+                    true,
+                    false,
+                );
+            }
+            Some(_) => return refuse(409, NOT_CONFIRMED),
+            None => {}
+        }
+    }
     if row.is_some()
         && !confirm_system
         && crate::model_kind::is_system_model_at(&roles, name, row_path.as_deref())
     {
         return system_refusal();
     }
-    // An unreadable installed list skips the existence check; the delete is attempted anyway.
-    let installed = crate::model_state_routes::installed_cached(app).await.ok();
-    let entry = installed
-        .as_ref()
-        .and_then(|l| l.iter().find(|m| m.get("name").as_str() == Some(name)));
     if installed.is_some() && entry.is_none() {
         return refuse(404, &format!("model not found: {name}"));
     }
     let missing_file = entry.is_some_and(|e| e.get("missingFile").as_bool() == Some(true));
     let source = row.and_then(|r| r.get("source").and_then(Value::as_str));
-    let is_preset = source == Some("preset");
+    let is_preset = source == Some("preset") || pending_preset;
     let is_cache = source == Some("cache");
 
+    let guards = DeleteGuards {
+        pinned_aliases: &pinned_aliases,
+        sidecars: &sidecars,
+        roles: &roles,
+        confirm_system,
+        other_loaded: &other_loaded,
+    };
     let stage = if is_preset {
         let preset_path = resolve_preset_path(app, name, row_path.as_deref()).await;
-        delete_preset_file(&maint, router, loader, name, preset_path, &pinned_aliases).await
+        delete_preset_file(app, &maint, router, loader, name, preset_path, &guards).await
     } else {
         let removed = remove_model(router, name).await;
         if removed.ok {
