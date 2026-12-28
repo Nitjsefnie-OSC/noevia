@@ -170,7 +170,8 @@ const CASES = [
     check(!(await known.page.locator('[data-novie-box]').isVisible()), 'sideways: when she has stopped, the message box makes way for the card');
     const room = await known.page.evaluate(() => Math.round(document.querySelector('.nt-new-key').getBoundingClientRect().height));
     check(room >= 120, 'sideways: there is room to read the card', String(room)); await looks(known, 'sideways-known-card');
-    check((await cardFits(known.page)) <= 1 || await known.page.locator('[data-novie-new-yes]').isDisabled(), 'sideways: not to be added before its end was in view');
+    const early = await known.page.evaluate(() => { const c = document.querySelector('.nt-new-key').getBoundingClientRect(), e = document.querySelector('[data-novie-new-device] [data-request-end]').getBoundingClientRect(); return e.bottom > c.bottom + 1 && !document.querySelector('[data-novie-new-yes]').disabled; });
+    check(!early, 'sideways: not to be added before the end of its words was in view');
     await known.page.locator('[data-novie-new-no]').scrollIntoViewIfNeeded(); check(await wholeNo(known.page), 'sideways: "No" is one move away');
     await looks(known, 'sideways-known-end');
     await typeNumber(known.page, number); await looks(known, 'sideways-known-typed'); await known.page.locator('[data-novie-new-yes]').click();
@@ -189,6 +190,7 @@ const CASES = [
     await back(page); const card = page.locator('[data-novie-new-device]'); await card.waitFor({ timeout: 10000 }); await page.waitForTimeout(500);
     const [inside, room] = await page.evaluate(() => { const k = document.querySelector('.nt-new-key'), r = k.getBoundingClientRect(), at = document.elementFromPoint(r.left + r.width / 2, r.top + 20); return [k.contains(at), Math.round(r.height)]; });
     check(await card.count() === 1 && inside && room >= 120, `${name}: the card lies over nothing and under nothing`, String(room));
+    if (how.h > 700) check(await pane.locator('[data-novie-thing-item]').first().isVisible(), `${name}: with room for it, the list is still to be seen`);
     await looks(known, `${name}-card`);
     if (how.h > 400) check((await cardFits(page)) <= 1 && await wholeNo(page), `${name}: all of it is in view, "No" too`, String(await cardFits(page)));
     else { await page.locator('[data-novie-new-no]').scrollIntoViewIfNeeded(); check(await wholeNo(page), `${name}: "No" is one move away`); }

@@ -22,8 +22,13 @@
 .nt-new-key > * { flex: none }
 .nt-new-key .nt-why { color: var(--danger); font-size: 14px }
 /* On an open list (a phone): the card comes first, and what is typed for the list waits, not lost, until it is answered. */
-.nt-thing-sheet > .nt-new-key { padding-top: var(--sp-2) }
-@media (max-height: 700px) { .nt-thing-sheet:has(.nt-digits) > .nt-thing-foot { display: none } }
+.nt-thing-sheet > .nt-new-key { flex-shrink: 0; padding-top: var(--sp-2) }
+@media (max-height: 700px) {
+  .nt-thing-sheet > .nt-new-key { flex-shrink: 1 }
+  .nt-thing-sheet:has(.nt-digits) > :is(.nt-thing-status, .nt-thing-scroll, .nt-thing-foot) { display: none }
+  .nt-thing-sheet:has(.nt-digits) > .nt-thing-head { border-bottom: 0 }
+}
+@media (max-height: 480px) { .nt-thing-sheet:has(.nt-digits) > .nt-thing-head { display: none } }
 /* A small phone: the card has the room of the quiet place, and all of it is in view. */
 @media (max-height: 700px) { .nt:has(.nt-digits) > .nt-sky { display: none } .nt-new-key > [data-novie-new-device] { gap: var(--sp-2); padding: var(--sp-3) } }
 .nt-name { color: var(--text); font-weight: 600; overflow-wrap: anywhere }
