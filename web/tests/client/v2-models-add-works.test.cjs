@@ -263,8 +263,9 @@ test('req 1 + req 2: fitOnly hiding all results says so instead of "Nothing foun
     await submitSearch(d, 'medium');
     await d.waitFor(() => d.q('[data-hub-result="bartowski/Medium-10G-GGUF"]'), { what: 'unchecked model stays visible under fitOnly' });
     const row = d.q('[data-hub-result="bartowski/Medium-10G-GGUF"]');
-    assert.equal(row.querySelector('[data-result-fit]').getAttribute('data-result-fit'), 'unknown');
-    assert.equal(textOf(row.querySelector('[data-fit-chip]')), 'Not checked yet');
+    // Older server without PR #4925 `fitVerdict`: nothing is shown on the search result row, and old `fits: false` is ignored.
+    assert.equal(row.querySelector('[data-result-fit]'), null);
+    assert.equal(row.querySelector('[data-fit-verdict]'), null);
 
     await d.click(row.querySelector('[data-result-button]'));
     await d.waitFor(() => row.querySelector('[data-quant-row="Q4_K_M"]'), { what: 'opened quant row' });
@@ -1097,5 +1098,250 @@ test('round 4: a good try nobody watched beats an older failed one; the list fai
   await reconciling(() => json({ error: 'x' }, 503), async (t) => {
     const late = t.m.createDownloadWatcher(), told = []; t.update([job('z', 'Zeta-Q4', 'downloading')]); const done = [job('z', 'Zeta-Q4', 'done')];
     for (let i = 0; i < 3; i += 1) { t.update(done); await t.d.settle(20); } t.m.reconcileDownloads(done, late, { onNotice: (n) => told.push(n.key), onChanged: () => {} }); await t.d.settle(20); assert.equal(told.length, 1, 'also one that only came after the second try');
+  });
+});
+
+// ---------- Models simpler (Items 1 & 2): one suggested version + counted fold, and PR #4925 fitVerdict ----------
+
+test('models-simpler (pure): parseFitVerdict, resultFitVerdict and sharded option matching handle all valid, missing and unknown cases', async () => {
+  const { parseFitVerdict, resultFitVerdict, findMatchingOption, findMatchingChoice } = await server.ssrLoadModule('/src/v2/data/model-catalog.ts');
+  assert.deepEqual(parseFitVerdict({ fitVerdict: 'beside' }, 'fitVerdict'), { state: 'known', verdict: 'beside' });
+  assert.deepEqual(parseFitVerdict({ fitVerdict: 'instead' }, 'fitVerdict'), { state: 'known', verdict: 'instead' });
+  assert.deepEqual(parseFitVerdict({ fitVerdict: 'does_not_fit' }, 'fitVerdict'), { state: 'known', verdict: 'does_not_fit' });
+  assert.deepEqual(parseFitVerdict({ fitVerdict: null }, 'fitVerdict'), { state: 'known', verdict: 'unknown' });
+  assert.deepEqual(parseFitVerdict({}, 'fitVerdict'), { state: 'absent' });
+  for (const bad of ['maybe', '', 'fits', 'tight', 123, true, undefined]) {
+    assert.deepEqual(parseFitVerdict({ fitVerdict: bad }, 'fitVerdict'), { state: 'invalid' }, `rejects ${String(bad)}`);
+  }
+  // Result-level verdict: best wins, invalid best blocks fallback to smallestFitVerdict, absent falls back to smallestFitVerdict only for "too big" and "not checked".
+  assert.equal(resultFitVerdict({ suggested: { path: 'a.gguf', quant: 'Q4', bytes: 1, fitVerdict: { state: 'known', verdict: 'beside' } }, smallestFitVerdict: { state: 'known', verdict: 'instead' } }), 'beside');
+  assert.equal(resultFitVerdict({ suggested: { path: 'a.gguf', quant: 'Q4', bytes: 1, fitVerdict: { state: 'invalid' } }, smallestFitVerdict: { state: 'known', verdict: 'beside' } }), null);
+  assert.equal(resultFitVerdict({ suggested: null, smallestFitVerdict: { state: 'known', verdict: 'does_not_fit' } }), 'does_not_fit');
+  assert.equal(resultFitVerdict({ suggested: null, smallestFitVerdict: { state: 'absent' } }), null);
+  // That the smallest one fits says nothing about the others: the row stays quiet, with and without a suggested version.
+  for (const verdict of ['beside', 'instead']) for (const suggested of [null, { path: 'a.gguf', quant: 'Q4', bytes: 1, fitVerdict: { state: 'absent' } }]) assert.equal(resultFitVerdict({ suggested, smallestFitVerdict: { state: 'known', verdict } }), null);
+  // Sharded path matching: discover.rs strips `-00001-of-00002` while search/repo keeps it.
+  const shardChoice = { path: 'Q4_K_M/Synth-70B-Q4_K_M-00001-of-00002.gguf', shardBase: 'Q4_K_M/Synth-70B-Q4_K_M' };
+  const opt = { path: 'Q4_K_M/Synth-70B-Q4_K_M.gguf' };
+  assert.equal(findMatchingOption(shardChoice, [opt]), opt);
+  assert.equal(findMatchingChoice(opt, [shardChoice]), shardChoice);
+});
+
+test('models-simpler (item 1): shows ONE server-suggested version + counted "18 other sizes" fold; handles no suggested version & only one version', async () => {
+  const quants19 = Array.from({ length: 19 }, (_, i) => {
+    const q = i === 4 ? 'Q4_K_M' : `Q${i + 1}`;
+    return { quant: q, path: `Synth-19-${q}.gguf`, bytes: (i + 2) * 1e9 };
+  });
+  const searchPayload = {
+    budgetGb: 28.8,
+    counts: { found: 3, shown: 3, hiddenUntrusted: 0, hiddenUnsuitable: 0 },
+    trusted: ['synth-org'],
+    results: [
+      {
+        id: 'synth-org/Many-19-GGUF', owner: 'synth-org', downloads: 900, trusted: true,
+        options: quants19.map((q) => ({ path: q.path, bytes: q.bytes, shards: 1, gb: q.bytes / 1e9, quant: q.quant, fits: false, fitVerdict: q.quant === 'Q4_K_M' ? 'beside' : 'instead', reasons: [] })),
+        best: { path: 'Synth-19-Q4_K_M.gguf', bytes: 6e9, shards: 1, gb: 6, quant: 'Q4_K_M', fits: false, fitVerdict: 'beside', reasons: [] },
+        smallestFitVerdict: 'beside',
+        downloaded: [],
+      },
+      // Planted fault: no suggested version (`best: null`) -> show all as today and claim nothing.
+      {
+        id: 'synth-org/NoBest-4-GGUF', owner: 'synth-org', downloads: 300, trusted: true,
+        options: [
+          { path: 'NoBest-Q2_K.gguf', bytes: 3e9, shards: 1, gb: 3, quant: 'Q2_K', fits: false, fitVerdict: 'instead', reasons: [] },
+          { path: 'NoBest-Q4_K_M.gguf', bytes: 5e9, shards: 1, gb: 5, quant: 'Q4_K_M', fits: false, fitVerdict: 'instead', reasons: [] },
+          { path: 'NoBest-Q8_0.gguf', bytes: 9e9, shards: 1, gb: 9, quant: 'Q8_0', fits: false, fitVerdict: 'instead', reasons: [] },
+          { path: 'NoBest-F16.gguf', bytes: 18e9, shards: 1, gb: 18, quant: 'F16', fits: false, fitVerdict: 'does_not_fit', reasons: [] },
+        ],
+        best: null,
+        smallestFitVerdict: 'instead',
+        downloaded: [],
+      },
+      // Planted fault: only one version -> show it, NO "other sizes" button.
+      {
+        id: 'synth-org/Solo-1-GGUF', owner: 'synth-org', downloads: 200, trusted: true,
+        options: [{ path: 'Solo-Q4_K_M.gguf', bytes: 0.4e9, shards: 1, gb: 0.4, quant: 'Q4_K_M', fits: true, fitVerdict: 'beside', reasons: [] }],
+        best: { path: 'Solo-Q4_K_M.gguf', bytes: 0.4e9, shards: 1, gb: 0.4, quant: 'Q4_K_M', fits: true, fitVerdict: 'beside', reasons: [] },
+        smallestFitVerdict: 'beside',
+        downloaded: [],
+      },
+    ],
+  };
+  const repoGroups = {
+    'synth-org/Many-19-GGUF': quants19.map((q) => group(q.quant, q.path, q.bytes)),
+    'synth-org/NoBest-4-GGUF': [
+      group('Q2_K', 'NoBest-Q2_K.gguf', 3e9),
+      group('Q4_K_M', 'NoBest-Q4_K_M.gguf', 5e9),
+      group('Q8_0', 'NoBest-Q8_0.gguf', 9e9),
+      group('F16', 'NoBest-F16.gguf', 18e9),
+    ],
+    'synth-org/Solo-1-GGUF': [group('Q4_K_M', 'Solo-Q4_K_M.gguf', 0.4e9)],
+  };
+
+  await withDom(server, {
+    role: 'admin',
+    hash: '#/engine/get',
+    handler: makeFixture({
+      searchHandler: () => searchPayload,
+      repoHandler: (repo) => ({ repo, gated: '', groups: repoGroups[repo] ?? [] }),
+    }),
+  }, async (d) => {
+    await mountSearch(d);
+    await submitSearch(d, 'synth');
+    await d.waitFor(() => d.q('[data-hub-result="synth-org/Many-19-GGUF"]'), { what: 'search results' });
+
+    // 1. 19 versions with server-suggested Q4_K_M: shows ONLY 1 row + "18 other sizes" button.
+    const many = d.q('[data-hub-result="synth-org/Many-19-GGUF"]');
+    await d.click(many.querySelector('[data-result-button]'));
+    await d.waitFor(() => many.querySelector('[data-quant-row="Q4_K_M"]'), { what: 'suggested row opened' });
+    assert.equal(many.querySelectorAll('[data-quant-row]').length, 1, 'only the one suggested version shown initially');
+    assert.ok(many.querySelector('[data-quant-row="Q4_K_M"] [data-suggested]'), 'server-suggested version carries Suggested badge');
+    const foldBtn = many.querySelector('[data-other-sizes="18"]');
+    assert.ok(foldBtn, 'fold button present with exact count');
+    assert.equal(textOf(foldBtn), '18 other sizes');
+    assert.equal(foldBtn.getAttribute('aria-expanded'), 'false');
+
+    // Expanding unfolds all 19 versions and lets the person select and download any other size.
+    await d.click(foldBtn);
+    assert.equal(many.querySelectorAll('[data-quant-row]').length, 19, 'all 19 versions shown after clicking other sizes');
+    assert.equal(foldBtn.getAttribute('aria-expanded'), 'true');
+    assert.equal(textOf(foldBtn), 'Hide other sizes');
+    const otherRow = many.querySelector('[data-quant-row="Q10"]');
+    await d.click(otherRow.querySelector('input[type="radio"]'));
+    assert.equal(otherRow.getAttribute('data-selected'), 'true', 'other size selectable');
+    await d.click(otherRow.querySelector('[data-quant-download]'));
+    await d.waitFor(() => d.q('[data-approve-download]'), { what: 'approve dialog for other size' });
+    await d.click(d.byText('[data-approve-download] button', 'Cancel'));
+    await d.settle(60);
+
+    // Folding back collapses to the 1 suggested version and resets selection to it.
+    await d.click(foldBtn);
+    assert.equal(many.querySelectorAll('[data-quant-row]').length, 1);
+    assert.equal(many.querySelector('[data-quant-row="Q4_K_M"]').getAttribute('data-selected'), 'true');
+
+    // 2. Planted fault: no suggested version -> shows all 4 as today, NO Suggested badge, NO fold button.
+    const noBest = d.q('[data-hub-result="synth-org/NoBest-4-GGUF"]');
+    await d.click(noBest.querySelector('[data-result-button]'));
+    await d.waitFor(() => noBest.querySelectorAll('[data-quant-row]').length === 4, { what: 'all 4 rows shown' });
+    assert.equal(noBest.querySelector('[data-suggested]'), null, 'must claim nothing when server marks no suggested version');
+    assert.equal(noBest.querySelector('[data-other-sizes]'), null, 'no fold button when server marks no suggested version');
+
+    // 3. Planted fault: only one version -> shows 1 row, NO fold button.
+    const solo = d.q('[data-hub-result="synth-org/Solo-1-GGUF"]');
+    await d.click(solo.querySelector('[data-result-button]'));
+    await d.waitFor(() => solo.querySelector('[data-quant-row="Q4_K_M"]'), { what: 'solo row shown' });
+    assert.equal(solo.querySelectorAll('[data-quant-row]').length, 1);
+    assert.equal(solo.querySelector('[data-other-sizes]'), null, 'no fold button when there is only one version');
+  });
+});
+
+test('models-simpler (review): a version the server did not judge is "not checked yet", and a model with a version that fits is never "too big" as a whole', async () => {
+  const o = (n, bytes, fitVerdict) => ({ path: `Many-Q${n}.gguf`, bytes, shards: 1, gb: bytes / 1e9, quant: `Q${n}`, fits: false, fitVerdict, reasons: [] });
+  const judged = Array.from({ length: 12 }, (_, i) => o(i + 1, (20 - i) * 1e9, 'instead'));
+  await withDom(server, {
+    role: 'admin', hash: '#/engine/get',
+    handler: makeFixture({
+      searchHandler: () => ({ budgetGb: 28.8, counts: { found: 2, shown: 2, hiddenUntrusted: 0, hiddenUnsuitable: 0 }, trusted: ['synth-org'], results: [
+        { id: 'synth-org/Many-GGUF', owner: 'synth-org', downloads: 9, trusted: true, options: judged, best: judged[0], smallestFitVerdict: 'instead', downloaded: [] },
+        { id: 'synth-org/Mixed-GGUF', owner: 'synth-org', downloads: 8, trusted: true, options: [o(1, 60e9, 'does_not_fit'), o(2, 1e9, 'beside')], best: o(1, 60e9, 'does_not_fit'), smallestFitVerdict: 'beside', downloaded: [] },
+      ] }),
+      repoHandler: (repo) => ({ repo, gated: '', groups: Array.from({ length: 14 }, (_, i) => group(`Q${i + 1}`, `Many-Q${i + 1}.gguf`, (20 - i) * 1e9)) }),
+    }),
+  }, async (d) => {
+    await mountSearch(d); await submitSearch(d, 'many');
+    await d.waitFor(() => d.q('[data-hub-result="synth-org/Mixed-GGUF"]'), { what: 'both rows' });
+    assert.deepEqual(d.qa('[data-hub-result="synth-org/Mixed-GGUF"] [data-fit-chip]').map(textOf), [], 'its smallest one fits');
+    await d.click(d.q('[data-hub-result="synth-org/Many-GGUF"] [data-result-button]'));
+    const more = await d.waitFor(() => d.qa('[data-hub-result="synth-org/Many-GGUF"] button').find((b) => /13 other sizes/.test(textOf(b))), { what: 'the fold' });
+    await d.click(more);
+    const chip = (q) => textOf(d.q(`[data-hub-result="synth-org/Many-GGUF"] [data-quant-row="${q}"] [data-fit-chip]`));
+    await d.waitFor(() => d.q('[data-hub-result="synth-org/Many-GGUF"] [data-quant-row="Q14"]'), { what: 'all versions' });
+    assert.equal(chip('Q12'), 'Fits only instead of the loaded model');
+    for (const q of ['Q13', 'Q14']) assert.equal(chip(q), 'Not checked yet', q);
+    assert.doesNotMatch(textOf(d.q('[data-hub-result="synth-org/Many-GGUF"]')), /Fits GPU/, 'no estimate of our own beside the server\'s word');
+  });
+});
+
+test('models-simpler (item 2): PR #4925 fitVerdict shows all 4 verdicts; older server & unknown verdict show nothing; old fits boolean ignored', async () => {
+  const searchPayload = {
+    budgetGb: 28.8,
+    fitBudgets: { besideGb: 0.5, insteadGb: 28.8, totalVramGb: 31.8, usedVramGb: 28.3, freeVramGb: 3.5, cardFloorGb: 1.5, readAt: '2026-12-27T21:35:00Z' },
+    counts: { found: 6, shown: 6, hiddenUntrusted: 0, hiddenUnsuitable: 0 },
+    trusted: ['synth-org'],
+    results: [
+      {
+        id: 'synth-org/Verdict-Beside', owner: 'synth-org', downloads: 500, trusted: true,
+        options: [{ path: 'Beside-Q4.gguf', bytes: 0.4e9, shards: 1, gb: 0.4, quant: 'Q4', fits: false, fitVerdict: 'beside', reasons: [] }],
+        best: { path: 'Beside-Q4.gguf', bytes: 0.4e9, shards: 1, gb: 0.4, quant: 'Q4', fits: false, fitVerdict: 'beside', reasons: [] },
+        smallestFitVerdict: 'beside', downloaded: [],
+      },
+      {
+        id: 'synth-org/Verdict-Instead', owner: 'synth-org', downloads: 400, trusted: true,
+        options: [{ path: 'Instead-Q4.gguf', bytes: 16e9, shards: 1, gb: 16, quant: 'Q4', fits: true, fitVerdict: 'instead', reasons: [] }],
+        best: { path: 'Instead-Q4.gguf', bytes: 16e9, shards: 1, gb: 16, quant: 'Q4', fits: true, fitVerdict: 'instead', reasons: [] },
+        smallestFitVerdict: 'instead', downloaded: [],
+      },
+      {
+        id: 'synth-org/Verdict-TooBig', owner: 'synth-org', downloads: 300, trusted: true,
+        options: [{ path: 'TooBig-Q4.gguf', bytes: 70e9, shards: 1, gb: 70, quant: 'Q4', fits: true, fitVerdict: 'does_not_fit', reasons: [] }],
+        best: { path: 'TooBig-Q4.gguf', bytes: 70e9, shards: 1, gb: 70, quant: 'Q4', fits: true, fitVerdict: 'does_not_fit', reasons: [] },
+        smallestFitVerdict: 'does_not_fit', downloaded: [],
+      },
+      {
+        id: 'synth-org/Verdict-Null', owner: 'synth-org', downloads: 200, trusted: true,
+        options: [{ path: 'Null-Q4.gguf', bytes: 0, shards: 1, gb: 0, quant: 'Q4', fits: false, fitVerdict: null, reasons: [] }],
+        best: { path: 'Null-Q4.gguf', bytes: 0, shards: 1, gb: 0, quant: 'Q4', fits: false, fitVerdict: null, reasons: [] },
+        smallestFitVerdict: null, downloaded: [],
+      },
+      // Planted fault: verdict missing (older server without fitVerdict / smallestFitVerdict, even with fits: true).
+      {
+        id: 'synth-org/Verdict-Missing', owner: 'synth-org', downloads: 150, trusted: true,
+        options: [{ path: 'Missing-Q4.gguf', bytes: 4e9, shards: 1, gb: 4, quant: 'Q4', fits: true, reasons: [] }],
+        best: { path: 'Missing-Q4.gguf', bytes: 4e9, shards: 1, gb: 4, quant: 'Q4', fits: true, reasons: [] },
+        downloaded: [],
+      },
+      // Planted fault: unknown verdict value -> must show nothing, never raw word.
+      {
+        id: 'synth-org/Verdict-Bogus', owner: 'synth-org', downloads: 100, trusted: true,
+        options: [{ path: 'Bogus-Q4.gguf', bytes: 4e9, shards: 1, gb: 4, quant: 'Q4', fits: true, fitVerdict: 'maybe_later', reasons: [] }],
+        best: { path: 'Bogus-Q4.gguf', bytes: 4e9, shards: 1, gb: 4, quant: 'Q4', fits: true, fitVerdict: 'maybe_later', reasons: [] },
+        smallestFitVerdict: 'turbo_fit', downloaded: [],
+      },
+    ],
+  };
+
+  await withDom(server, {
+    role: 'admin',
+    hash: '#/engine/get',
+    handler: makeFixture({
+      searchHandler: () => searchPayload,
+      repoHandler: (repo) => ({ repo, gated: '', groups: [group('Q4', `${repo.split('/')[1].split('-')[1]}-Q4.gguf`, 4e9)] }),
+    }),
+  }, async (d) => {
+    await mountSearch(d);
+    await submitSearch(d, 'verdict');
+    await d.waitFor(() => d.q('[data-hub-result="synth-org/Verdict-Bogus"]'), { what: 'all 6 verdict rows' });
+
+    const chip = (id) => textOf(d.q(`[data-hub-result="${id}"] [data-fit-chip]`));
+    assert.equal(chip('synth-org/Verdict-Beside'), 'Fits beside the loaded model');
+    assert.equal(chip('synth-org/Verdict-Instead'), 'Fits only instead of the loaded model');
+    assert.equal(chip('synth-org/Verdict-TooBig'), 'Too big for your cards');
+    assert.equal(chip('synth-org/Verdict-Null'), 'Not checked yet');
+    assert.equal(d.q('[data-hub-result="synth-org/Verdict-Missing"] [data-fit-chip]'), null, 'older server without fitVerdict shows nothing');
+    assert.equal(d.q('[data-hub-result="synth-org/Verdict-Bogus"] [data-fit-chip]'), null, 'unknown verdict shows nothing');
+    assert.doesNotMatch(d.text(), /maybe_later|turbo_fit/, 'raw unknown verdict never shown');
+
+    // Expanding Bogus also shows nothing for its fit verdict (and never raw string).
+    await d.click(d.q('[data-hub-result="synth-org/Verdict-Bogus"] [data-result-button]'));
+    await d.waitFor(() => d.q('[data-hub-result="synth-org/Verdict-Bogus"] [data-quant-row="Q4"]'), { what: 'bogus expanded' });
+    assert.equal(d.q('[data-hub-result="synth-org/Verdict-Bogus"] [data-quant-row="Q4"] [data-fit-chip]'), null);
+
+    // Expanding TooBig shows "Too big for your cards" on both row and approve dialog.
+    await d.click(d.q('[data-hub-result="synth-org/Verdict-TooBig"] [data-result-button]'));
+    await d.waitFor(() => d.q('[data-hub-result="synth-org/Verdict-TooBig"] [data-quant-row="Q4"]'), { what: 'tooBig expanded' });
+    assert.equal(textOf(d.q('[data-hub-result="synth-org/Verdict-TooBig"] [data-quant-row="Q4"] [data-fit-chip]')), 'Too big for your cards');
+    await d.click(d.q('[data-hub-result="synth-org/Verdict-TooBig"] [data-quant-download]'));
+    await d.waitFor(() => d.q('[data-approve-too-big]'), { what: 'approve dialog too-big warning' });
+    assert.equal(textOf(d.q('[data-approve-download] [data-fit-chip]')), 'Too big for your cards');
   });
 });
