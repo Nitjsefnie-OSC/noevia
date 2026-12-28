@@ -1454,6 +1454,598 @@ pub async fn tcp_connect_host_port_checked(
     tokio::net::TcpStream::connect(first).await
 }
 
+/// Separate phase timings (milliseconds) for a single outbound HTTP GET exchange.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PhaseTimings {
+    /// Name lookup duration in milliseconds (`0` for IP literals or before lookup starts).
+    pub dns_ms: u64,
+    /// TCP connect duration in milliseconds (`0` when connect was not reached).
+    pub connect_ms: u64,
+    /// HTTP handshake, request send, and response read duration in milliseconds.
+    pub request_ms: u64,
+}
+
+/// Strictly code/enum-only transport failure classification for [`timed_get_capped`].
+/// Never carries URLs, hostnames, IPs, credentials, or response body text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TimedGetErrorKind {
+    /// Invalid or unsupported URL or request headers.
+    InvalidRequest,
+    /// Blocked by Diary-taint egress policy before DNS or TCP connect.
+    EgressRefused,
+    /// DNS lookup failed or returned no addresses.
+    DnsFailed,
+    /// TCP connect failed (e.g., connection refused, unreachable).
+    ConnectFailed,
+    /// Overall deadline expired during DNS, TCP connect, or HTTP read.
+    Timeout,
+    /// HTTP/body transport error or response exceeded `max_bytes`.
+    Io,
+}
+
+/// Outcome of [`timed_get_capped`], carrying separate DNS/connect/request timings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TimedGetResult {
+    Response {
+        status: u16,
+        body: Vec<u8>,
+        timings: PhaseTimings,
+    },
+    Error {
+        kind: TimedGetErrorKind,
+        timings: PhaseTimings,
+    },
+}
+
+fn duration_to_ms(d: Duration) -> u64 {
+    u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
+}
+
+fn remaining_until(deadline_at: tokio::time::Instant) -> Option<Duration> {
+    deadline_at
+        .checked_duration_since(tokio::time::Instant::now())
+        .filter(|d| !d.is_zero())
+}
+
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+const HAPPY_EYEBALLS_STAGGER: Duration = Duration::from_millis(300);
+
+fn is_restricted_timed_get_header(name: &HeaderName) -> bool {
+    *name == reqwest::header::HOST
+        || *name == reqwest::header::CONNECTION
+        || *name == reqwest::header::CONTENT_LENGTH
+        || *name == reqwest::header::TRANSFER_ENCODING
+        || *name == reqwest::header::TE
+        || *name == reqwest::header::TRAILER
+        || *name == reqwest::header::UPGRADE
+}
+
+/// Interleaves IPv6 and IPv4 addresses (RFC 8305 §4), preserving the preferred first family
+/// and relative order within each family.
+fn interleave_address_families(addrs: &[SocketAddr]) -> Vec<SocketAddr> {
+    let Some(first) = addrs.first() else {
+        return Vec::new();
+    };
+    let prefer_v6 = first.is_ipv6();
+    let mut primary = std::collections::VecDeque::new();
+    let mut secondary = std::collections::VecDeque::new();
+    for &addr in addrs {
+        if addr.is_ipv6() == prefer_v6 {
+            primary.push_back(addr);
+        } else {
+            secondary.push_back(addr);
+        }
+    }
+    let mut ordered = Vec::with_capacity(addrs.len());
+    while !primary.is_empty() || !secondary.is_empty() {
+        if let Some(a) = primary.pop_front() {
+            ordered.push(a);
+        }
+        if let Some(b) = secondary.pop_front() {
+            ordered.push(b);
+        }
+    }
+    ordered
+}
+
+/// Races connections across `addrs` using RFC 8305-style address-family interleaving and stagger.
+/// Launches the next address immediately when all in-flight attempts fail, or after `stagger`
+/// while an earlier attempt is still pending (e.g. a SYN-dropping first address). Dropping the
+/// internal `FuturesUnordered` immediately cancels all losing connect futures once one wins or
+/// `deadline_at` expires. Returns `Err(true)` on timeout and `Err(false)` when all attempts fail.
+async fn connect_staggered<F, Fut, T, E>(
+    addrs: &[SocketAddr],
+    deadline_at: tokio::time::Instant,
+    stagger: Duration,
+    mut dial: F,
+) -> Result<T, bool>
+where
+    F: FnMut(SocketAddr) -> Fut,
+    Fut: Future<Output = Result<T, E>>,
+{
+    let ordered = interleave_address_families(addrs);
+    if ordered.is_empty() {
+        return Err(false);
+    }
+    if ordered.len() == 1 {
+        let Some(&only) = ordered.first() else {
+            return Err(false);
+        };
+        let Some(rem) = remaining_until(deadline_at) else {
+            return Err(true);
+        };
+        return match tokio::time::timeout(rem, dial(only)).await {
+            Ok(Ok(stream)) => Ok(stream),
+            Ok(Err(_)) => Err(false),
+            Err(_) => Err(true),
+        };
+    }
+
+    let mut pending = futures_util::stream::FuturesUnordered::new();
+    let mut next_idx = 0usize;
+    let mut stagger_at: Option<tokio::time::Instant> = None;
+
+    loop {
+        if pending.is_empty() {
+            let Some(&addr) = ordered.get(next_idx) else {
+                return Err(false);
+            };
+            if remaining_until(deadline_at).is_none() {
+                return Err(true);
+            }
+            pending.push(dial(addr));
+            next_idx += 1;
+            stagger_at = (next_idx < ordered.len())
+                .then(|| (tokio::time::Instant::now() + stagger).min(deadline_at));
+        }
+
+        let wait_until = match stagger_at {
+            Some(at) if at < deadline_at => at,
+            _ => deadline_at,
+        };
+        match tokio::time::timeout_at(wait_until, futures_util::StreamExt::next(&mut pending)).await
+        {
+            Ok(Some(Ok(stream))) => return Ok(stream),
+            Ok(Some(Err(_))) | Ok(None) => {}
+            Err(_) => {
+                if tokio::time::Instant::now() >= deadline_at {
+                    return Err(true);
+                }
+                if let Some(&addr) = ordered.get(next_idx) {
+                    pending.push(dial(addr));
+                    next_idx += 1;
+                    stagger_at = (next_idx < ordered.len())
+                        .then(|| (tokio::time::Instant::now() + stagger).min(deadline_at));
+                } else {
+                    stagger_at = None;
+                }
+            }
+        }
+    }
+}
+
+/// Destination-checked, no-redirect, no-proxy HTTP(S) GET with separate DNS lookup, TCP connect,
+/// and HTTP request/read timing.
+///
+/// Enforces the exact same pre-DNS and post-DNS Diary-taint egress checks as [`Client`] and
+/// [`lookup_host`], never follows redirects, never uses proxies, rejects restricted hop-by-hop
+/// or framing headers and URL userinfo, and caps the response body at `max_bytes`. For `http://`,
+/// reuses the single measured TCP connection for the HTTP/1.1 request (zero extra round-trips on
+/// healthy requests).
+pub async fn timed_get_capped(
+    url: &str,
+    headers: &[(HeaderName, HeaderValue)],
+    deadline: Duration,
+    max_bytes: usize,
+) -> TimedGetResult {
+    let deadline_at = tokio::time::Instant::now() + deadline;
+    let mut timings = PhaseTimings::default();
+
+    if headers
+        .iter()
+        .any(|(name, _)| is_restricted_timed_get_header(name))
+    {
+        return TimedGetResult::Error {
+            kind: TimedGetErrorKind::InvalidRequest,
+            timings,
+        };
+    }
+
+    let Ok(parsed) = reqwest::Url::parse(url) else {
+        return TimedGetResult::Error {
+            kind: TimedGetErrorKind::InvalidRequest,
+            timings,
+        };
+    };
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return TimedGetResult::Error {
+            kind: TimedGetErrorKind::InvalidRequest,
+            timings,
+        };
+    }
+    let scheme = parsed.scheme();
+    if scheme != "http" && scheme != "https" {
+        return TimedGetResult::Error {
+            kind: TimedGetErrorKind::InvalidRequest,
+            timings,
+        };
+    }
+    let Some(port) = parsed.port_or_known_default() else {
+        return TimedGetResult::Error {
+            kind: TimedGetErrorKind::InvalidRequest,
+            timings,
+        };
+    };
+    let Some(host) = parsed.host() else {
+        return TimedGetResult::Error {
+            kind: TimedGetErrorKind::InvalidRequest,
+            timings,
+        };
+    };
+
+    // Pre-DNS egress check: zero outbound packets if Diary-tainted external destination.
+    if check_outbound_url_async(url, &[]).await.is_err() {
+        return TimedGetResult::Error {
+            kind: TimedGetErrorKind::EgressRefused,
+            timings,
+        };
+    }
+
+    // Phase 1: DNS lookup (0 ms for IP literals; timed egress::lookup_host for hostnames).
+    let (domain_for_pin, addrs): (Option<String>, Vec<SocketAddr>) = match host {
+        url::Host::Ipv4(v4) => {
+            let addr = SocketAddr::new(IpAddr::V4(v4), port);
+            if check_resolved_addrs_async(&[addr]).await.is_err() {
+                return TimedGetResult::Error {
+                    kind: TimedGetErrorKind::EgressRefused,
+                    timings,
+                };
+            }
+            (None, vec![addr])
+        }
+        url::Host::Ipv6(v6) => {
+            let addr = SocketAddr::new(IpAddr::V6(v6), port);
+            if check_resolved_addrs_async(&[addr]).await.is_err() {
+                return TimedGetResult::Error {
+                    kind: TimedGetErrorKind::EgressRefused,
+                    timings,
+                };
+            }
+            (None, vec![addr])
+        }
+        url::Host::Domain(domain) => {
+            let Some(rem) = remaining_until(deadline_at) else {
+                return TimedGetResult::Error {
+                    kind: TimedGetErrorKind::Timeout,
+                    timings,
+                };
+            };
+            let dns_start = std::time::Instant::now();
+            let resolved = tokio::time::timeout(rem, lookup_host(domain, port)).await;
+            timings.dns_ms = duration_to_ms(dns_start.elapsed());
+            match resolved {
+                Err(_) => {
+                    return TimedGetResult::Error {
+                        kind: TimedGetErrorKind::Timeout,
+                        timings,
+                    };
+                }
+                Ok(Err(e)) if is_diary_tainted_error(&e) => {
+                    return TimedGetResult::Error {
+                        kind: TimedGetErrorKind::EgressRefused,
+                        timings,
+                    };
+                }
+                Ok(Err(_)) => {
+                    return TimedGetResult::Error {
+                        kind: TimedGetErrorKind::DnsFailed,
+                        timings,
+                    };
+                }
+                Ok(Ok(addrs)) if addrs.is_empty() => {
+                    return TimedGetResult::Error {
+                        kind: TimedGetErrorKind::DnsFailed,
+                        timings,
+                    };
+                }
+                Ok(Ok(addrs)) => (Some(domain.to_owned()), addrs),
+            }
+        }
+    };
+
+    if scheme == "https" {
+        let ordered = interleave_address_families(&addrs);
+        return timed_https_get_pinned(
+            url,
+            domain_for_pin.as_deref(),
+            &ordered,
+            headers,
+            deadline_at,
+            max_bytes,
+            timings,
+        )
+        .await;
+    }
+
+    // Phase 2 (http://): RFC 8305-style staggered TCP connect over validated resolved addresses.
+    let connect_start = std::time::Instant::now();
+    let stream = match connect_staggered(
+        &addrs,
+        deadline_at,
+        HAPPY_EYEBALLS_STAGGER,
+        |addr| async move {
+            let s = tokio::net::TcpStream::connect(addr).await?;
+            let _ = s.set_nodelay(true);
+            Ok::<_, std::io::Error>(s)
+        },
+    )
+    .await
+    {
+        Ok(stream) => {
+            timings.connect_ms = duration_to_ms(connect_start.elapsed());
+            stream
+        }
+        Err(timed_out) => {
+            timings.connect_ms = duration_to_ms(connect_start.elapsed());
+            return TimedGetResult::Error {
+                kind: if timed_out {
+                    TimedGetErrorKind::Timeout
+                } else {
+                    TimedGetErrorKind::ConnectFailed
+                },
+                timings,
+            };
+        }
+    };
+
+    // Phase 3 (http://): HTTP/1.1 handshake, request send, and capped response read.
+    let req_start = std::time::Instant::now();
+    let Some(rem) = remaining_until(deadline_at) else {
+        timings.request_ms = duration_to_ms(req_start.elapsed());
+        return TimedGetResult::Error {
+            kind: TimedGetErrorKind::Timeout,
+            timings,
+        };
+    };
+    let (mut sender, conn) = match tokio::time::timeout(
+        rem,
+        hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(stream)),
+    )
+    .await
+    {
+        Err(_) => {
+            timings.request_ms = duration_to_ms(req_start.elapsed());
+            return TimedGetResult::Error {
+                kind: TimedGetErrorKind::Timeout,
+                timings,
+            };
+        }
+        Ok(Err(_)) => {
+            timings.request_ms = duration_to_ms(req_start.elapsed());
+            return TimedGetResult::Error {
+                kind: TimedGetErrorKind::Io,
+                timings,
+            };
+        }
+        Ok(Ok(pair)) => pair,
+    };
+    let _conn_guard = AbortOnDrop(spawn_in_context(async move {
+        let _ = conn.await;
+    }));
+
+    let target = match parsed.query() {
+        Some(q) => format!("{}?{q}", parsed.path()),
+        None => parsed.path().to_owned(),
+    };
+    let Ok(uri) = hyper::Uri::builder().path_and_query(target).build() else {
+        timings.request_ms = duration_to_ms(req_start.elapsed());
+        return TimedGetResult::Error {
+            kind: TimedGetErrorKind::InvalidRequest,
+            timings,
+        };
+    };
+    let host_header = match (parsed.host_str(), parsed.port()) {
+        (Some(h), Some(p)) => format!("{h}:{p}"),
+        (Some(h), None) => h.to_owned(),
+        (None, _) => {
+            timings.request_ms = duration_to_ms(req_start.elapsed());
+            return TimedGetResult::Error {
+                kind: TimedGetErrorKind::InvalidRequest,
+                timings,
+            };
+        }
+    };
+    let mut builder = hyper::Request::builder()
+        .method(hyper::Method::GET)
+        .uri(uri)
+        .header(hyper::header::HOST, host_header)
+        .header(hyper::header::CONNECTION, "close");
+    for (k, v) in headers {
+        builder = builder.header(k, v);
+    }
+    let Ok(req) = builder.body(http_body_util::Empty::<bytes::Bytes>::new()) else {
+        timings.request_ms = duration_to_ms(req_start.elapsed());
+        return TimedGetResult::Error {
+            kind: TimedGetErrorKind::InvalidRequest,
+            timings,
+        };
+    };
+
+    let Some(rem) = remaining_until(deadline_at) else {
+        timings.request_ms = duration_to_ms(req_start.elapsed());
+        return TimedGetResult::Error {
+            kind: TimedGetErrorKind::Timeout,
+            timings,
+        };
+    };
+    let resp = match tokio::time::timeout(rem, sender.send_request(req)).await {
+        Err(_) => {
+            timings.request_ms = duration_to_ms(req_start.elapsed());
+            return TimedGetResult::Error {
+                kind: TimedGetErrorKind::Timeout,
+                timings,
+            };
+        }
+        Ok(Err(_)) => {
+            timings.request_ms = duration_to_ms(req_start.elapsed());
+            return TimedGetResult::Error {
+                kind: TimedGetErrorKind::Io,
+                timings,
+            };
+        }
+        Ok(Ok(r)) => r,
+    };
+    let status = resp.status().as_u16();
+    let mut body = resp.into_body();
+    let mut bytes = Vec::new();
+    loop {
+        let Some(rem) = remaining_until(deadline_at) else {
+            timings.request_ms = duration_to_ms(req_start.elapsed());
+            return TimedGetResult::Error {
+                kind: TimedGetErrorKind::Timeout,
+                timings,
+            };
+        };
+        match tokio::time::timeout(rem, http_body_util::BodyExt::frame(&mut body)).await {
+            Err(_) => {
+                timings.request_ms = duration_to_ms(req_start.elapsed());
+                return TimedGetResult::Error {
+                    kind: TimedGetErrorKind::Timeout,
+                    timings,
+                };
+            }
+            Ok(None) => break,
+            Ok(Some(Err(_))) => {
+                timings.request_ms = duration_to_ms(req_start.elapsed());
+                return TimedGetResult::Error {
+                    kind: TimedGetErrorKind::Io,
+                    timings,
+                };
+            }
+            Ok(Some(Ok(frame))) => {
+                if let Some(chunk) = frame.data_ref() {
+                    if bytes.len().saturating_add(chunk.len()) > max_bytes {
+                        timings.request_ms = duration_to_ms(req_start.elapsed());
+                        return TimedGetResult::Error {
+                            kind: TimedGetErrorKind::Io,
+                            timings,
+                        };
+                    }
+                    bytes.extend_from_slice(chunk);
+                }
+            }
+        }
+    }
+    timings.request_ms = duration_to_ms(req_start.elapsed());
+    TimedGetResult::Response {
+        status,
+        body: bytes,
+        timings,
+    }
+}
+
+async fn timed_https_get_pinned(
+    url: &str,
+    domain_for_pin: Option<&str>,
+    addrs: &[SocketAddr],
+    headers: &[(HeaderName, HeaderValue)],
+    deadline_at: tokio::time::Instant,
+    max_bytes: usize,
+    mut timings: PhaseTimings,
+) -> TimedGetResult {
+    let Some(rem) = remaining_until(deadline_at) else {
+        return TimedGetResult::Error {
+            kind: TimedGetErrorKind::Timeout,
+            timings,
+        };
+    };
+    let mut builder = Client::builder().no_redirects().no_proxy().timeout(rem);
+    if let Some(domain) = domain_for_pin {
+        builder = builder.resolve_to_addrs(domain, addrs);
+    }
+    let Ok(client) = builder.build() else {
+        return TimedGetResult::Error {
+            kind: TimedGetErrorKind::InvalidRequest,
+            timings,
+        };
+    };
+    let mut req = client.request(Method::GET, url);
+    for (k, v) in headers {
+        req = req.header(k.clone(), v.clone());
+    }
+    let req_start = std::time::Instant::now();
+    let mut resp = match req.send().await {
+        Ok(r) => r,
+        Err(e) => {
+            let elapsed = duration_to_ms(req_start.elapsed());
+            let kind = if is_diary_tainted_error(&e) {
+                TimedGetErrorKind::EgressRefused
+            } else if e.is_timeout() {
+                timings.request_ms = elapsed;
+                TimedGetErrorKind::Timeout
+            } else if e.is_connect() {
+                timings.connect_ms = elapsed;
+                TimedGetErrorKind::ConnectFailed
+            } else {
+                timings.request_ms = elapsed;
+                TimedGetErrorKind::Io
+            };
+            return TimedGetResult::Error { kind, timings };
+        }
+    };
+    let status = resp.status().as_u16();
+    let mut bytes = Vec::new();
+    loop {
+        let Some(rem) = remaining_until(deadline_at) else {
+            timings.request_ms = duration_to_ms(req_start.elapsed());
+            return TimedGetResult::Error {
+                kind: TimedGetErrorKind::Timeout,
+                timings,
+            };
+        };
+        match tokio::time::timeout(rem, resp.chunk()).await {
+            Err(_) => {
+                timings.request_ms = duration_to_ms(req_start.elapsed());
+                return TimedGetResult::Error {
+                    kind: TimedGetErrorKind::Timeout,
+                    timings,
+                };
+            }
+            Ok(Ok(None)) => break,
+            Ok(Ok(Some(chunk))) => {
+                if bytes.len().saturating_add(chunk.len()) > max_bytes {
+                    timings.request_ms = duration_to_ms(req_start.elapsed());
+                    return TimedGetResult::Error {
+                        kind: TimedGetErrorKind::Io,
+                        timings,
+                    };
+                }
+                bytes.extend_from_slice(&chunk);
+            }
+            Ok(Err(_)) => {
+                timings.request_ms = duration_to_ms(req_start.elapsed());
+                return TimedGetResult::Error {
+                    kind: TimedGetErrorKind::Io,
+                    timings,
+                };
+            }
+        }
+    }
+    timings.request_ms = duration_to_ms(req_start.elapsed());
+    TimedGetResult::Response {
+        status,
+        body: bytes,
+        timings,
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
@@ -1630,5 +2222,321 @@ mod tests {
         })
         .await;
         assert!(!ctx_a_local.was_taint_refused());
+    }
+
+    #[tokio::test]
+    async fn timed_get_capped_rejects_restricted_headers_and_userinfo_for_both_schemes() {
+        let restricted = [
+            (reqwest::header::HOST, "override.invalid"),
+            (reqwest::header::CONNECTION, "keep-alive"),
+            (reqwest::header::CONTENT_LENGTH, "10"),
+            (reqwest::header::TRANSFER_ENCODING, "chunked"),
+            (reqwest::header::TE, "trailers"),
+            (reqwest::header::TRAILER, "x-trailer"),
+            (reqwest::header::UPGRADE, "h2c"),
+        ];
+        for base in ["http://127.0.0.1:1/probe", "https://127.0.0.1:1/probe"] {
+            for (name, val) in &restricted {
+                let hdrs = [(name.clone(), HeaderValue::from_static(val))];
+                let res = timed_get_capped(base, &hdrs, Duration::from_secs(2), 1024).await;
+                assert_eq!(
+                    res,
+                    TimedGetResult::Error {
+                        kind: TimedGetErrorKind::InvalidRequest,
+                        timings: PhaseTimings::default(),
+                    },
+                    "expected InvalidRequest for header {name} on {base}"
+                );
+            }
+        }
+
+        for url_with_userinfo in [
+            "http://user@127.0.0.1:1/probe",
+            "http://user:pass@127.0.0.1:1/probe",
+            "http://:pass@127.0.0.1:1/probe",
+            "https://user@127.0.0.1:1/probe",
+            "https://user:pass@127.0.0.1:1/probe",
+        ] {
+            let res = timed_get_capped(url_with_userinfo, &[], Duration::from_secs(2), 1024).await;
+            assert_eq!(
+                res,
+                TimedGetResult::Error {
+                    kind: TimedGetErrorKind::InvalidRequest,
+                    timings: PhaseTimings::default(),
+                },
+                "expected InvalidRequest for userinfo URL {url_with_userinfo}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn timed_get_capped_enforces_diary_taint_refusal() {
+        let tmp = tempfile::tempdir().unwrap();
+        let bridge = Arc::new(BridgeState::new());
+        let uid = "00000000-0000-4000-8000-0000000000c3";
+        let now = 1_700_000_000_000i64;
+        bridge.test_set_tenant_taint_times_for_verification(
+            tmp.path(),
+            uid,
+            now,
+            now + hermes_diary_bridge::MIN_TAINT_CLEAR_WAIT_MS,
+        );
+        let src = TaintSource::from_bridge(
+            Arc::clone(&bridge),
+            Some(tmp.path().to_path_buf()),
+            "default".into(),
+            None,
+            Vec::new(),
+        );
+
+        let targets = [
+            "https://api.openai.com/v1/models",
+            "http://api.openai.com/v1/models",
+            "http://1.1.1.1/exfil",
+            "http://169.254.169.254/latest/meta-data", // host-hygiene: allow link-local-ula -- IMDS SSRF test vector
+            "http://[fd00:ec2::254]/latest/meta-data", // host-hygiene: allow link-local-ula -- AWS IPv6 IMDS test vector
+            "http://100.64.0.5:8080/v1", // host-hygiene: allow cgnat-tailnet -- CGNAT refusal test vector
+            "http://secret.local:8080/exfil", // host-hygiene: allow local-hostname -- strict pre-DNS refusal test vector
+            "http://[::ffff:1.1.1.1]:8080/exfil",
+        ];
+        for target in targets {
+            let ctx = EgressContext::for_source(Arc::clone(&src), Some(uid.into()));
+            let res = scope_context(
+                ctx.clone(),
+                timed_get_capped(target, &[], Duration::from_secs(2), 1024),
+            )
+            .await;
+            assert_eq!(
+                res,
+                TimedGetResult::Error {
+                    kind: TimedGetErrorKind::EgressRefused,
+                    timings: PhaseTimings::default(),
+                },
+                "expected EgressRefused for {target}"
+            );
+            assert!(
+                ctx.was_taint_refused(),
+                "expected ctx.was_taint_refused() for {target}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn interleave_address_families_and_staggered_connect_fallback() {
+        let v6_a: SocketAddr = "[::1]:8080".parse().unwrap();
+        let v6_b: SocketAddr = "[::1]:8081".parse().unwrap();
+        let v4_a: SocketAddr = "127.0.0.1:8080".parse().unwrap();
+        let v4_b: SocketAddr = "127.0.0.1:8081".parse().unwrap();
+        assert_eq!(
+            interleave_address_families(&[v6_a, v6_b, v4_a, v4_b]),
+            vec![v6_a, v4_a, v6_b, v4_b]
+        );
+        assert_eq!(
+            interleave_address_families(&[v4_a, v4_b, v6_a]),
+            vec![v4_a, v6_a, v4_b]
+        );
+        assert_eq!(interleave_address_families(&[v4_a, v4_b]), vec![v4_a, v4_b]);
+
+        // 1. Blackholed first address (pends forever) falls back to live second address after
+        //    stagger, well before the 5 s deadline, and drops the losing future immediately.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let live_addr = listener.local_addr().unwrap();
+        let blackhole_addr: SocketAddr = "[::1]:1".parse().unwrap();
+        let losing_dropped = Arc::new(AtomicBool::new(false));
+        struct DropFlag(Arc<AtomicBool>);
+        impl Drop for DropFlag {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+
+        let start = std::time::Instant::now();
+        let deadline_at = tokio::time::Instant::now() + Duration::from_secs(5);
+        let flag = Arc::clone(&losing_dropped);
+        let connected = connect_staggered(
+            &[blackhole_addr, live_addr],
+            deadline_at,
+            Duration::from_millis(50),
+            move |addr| {
+                let flag = Arc::clone(&flag);
+                async move {
+                    if addr == blackhole_addr {
+                        let _guard = DropFlag(flag);
+                        std::future::pending::<std::io::Result<tokio::net::TcpStream>>().await
+                    } else {
+                        tokio::net::TcpStream::connect(addr).await
+                    }
+                }
+            },
+        )
+        .await;
+        let elapsed = start.elapsed();
+        assert!(
+            connected.is_ok(),
+            "expected fallback connect to live_addr to succeed"
+        );
+        assert!(
+            elapsed < Duration::from_secs(1),
+            "fallback should finish right after stagger, took {elapsed:?}"
+        );
+        assert!(
+            losing_dropped.load(Ordering::SeqCst),
+            "losing pending connect future must be dropped once winner connects"
+        );
+
+        // 2. Fast failure on first address launches second address immediately without stagger wait.
+        let fast_start = std::time::Instant::now();
+        let fast_deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let fast_res = connect_staggered(
+            &[blackhole_addr, live_addr],
+            fast_deadline,
+            Duration::from_secs(3),
+            move |addr| async move {
+                if addr == blackhole_addr {
+                    Err(std::io::Error::new(
+                        std::io::ErrorKind::ConnectionRefused,
+                        "refused",
+                    ))
+                } else {
+                    tokio::net::TcpStream::connect(addr).await
+                }
+            },
+        )
+        .await;
+        assert!(fast_res.is_ok());
+        assert!(
+            fast_start.elapsed() < Duration::from_millis(500),
+            "immediate refusal should not wait for stagger"
+        );
+
+        // 3. All addresses blackholed -> returns Err(true) (Timeout) at deadline.
+        let tmo_deadline = tokio::time::Instant::now() + Duration::from_millis(120);
+        let tmo_res = connect_staggered(
+            &[blackhole_addr, live_addr],
+            tmo_deadline,
+            Duration::from_millis(40),
+            |_addr| std::future::pending::<Result<(), ()>>(),
+        )
+        .await;
+        assert_eq!(tmo_res, Err(true));
+    }
+
+    #[tokio::test]
+    async fn timed_get_capped_handles_chunked_keepalive_max_bytes_and_double_slash_path() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        // 1. Chunked response with Connection: keep-alive completes without socket EOF.
+        let chunked_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let chunked_addr = chunked_listener.local_addr().unwrap();
+        let chunked_srv = tokio::spawn(async move {
+            let (mut sock, _) = chunked_listener.accept().await.unwrap();
+            let mut req_buf = [0u8; 1024];
+            let _ = sock.read(&mut req_buf).await;
+            let resp = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: keep-alive\r\n\r\n5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n";
+            let _ = sock.write_all(resp).await;
+            // Hold socket open without EOF to prove chunked termination does not block on EOF.
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        });
+        let t0 = std::time::Instant::now();
+        let chunked_res = timed_get_capped(
+            &format!("http://{chunked_addr}/chunked"),
+            &[],
+            Duration::from_secs(3),
+            1024,
+        )
+        .await;
+        chunked_srv.abort();
+        assert!(
+            t0.elapsed() < Duration::from_secs(1),
+            "chunked keep-alive response should complete without waiting for EOF"
+        );
+        assert!(
+            matches!(
+                &chunked_res,
+                TimedGetResult::Response { status: 200, body, .. } if body == b"hello world"
+            ),
+            "unexpected chunked response: {chunked_res:?}"
+        );
+
+        // 2. Response exceeding max_bytes returns TimedGetErrorKind::Io.
+        let big_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let big_addr = big_listener.local_addr().unwrap();
+        let big_srv = tokio::spawn(async move {
+            let (mut sock, _) = big_listener.accept().await.unwrap();
+            let mut req_buf = [0u8; 1024];
+            let _ = sock.read(&mut req_buf).await;
+            let payload = "x".repeat(64);
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                payload.len(),
+                payload
+            );
+            let _ = sock.write_all(resp.as_bytes()).await;
+        });
+        let big_res = timed_get_capped(
+            &format!("http://{big_addr}/big"),
+            &[],
+            Duration::from_secs(2),
+            16,
+        )
+        .await;
+        big_srv.abort();
+        assert!(
+            matches!(
+                big_res,
+                TimedGetResult::Error {
+                    kind: TimedGetErrorKind::Io,
+                    ..
+                }
+            ),
+            "expected Io on max_bytes overflow, got {big_res:?}"
+        );
+
+        // 3. Leading `//` path (L2) succeeds and sends exact wire path + single Host header.
+        let slash_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let slash_addr = slash_listener.local_addr().unwrap();
+        let captured_req = Arc::new(Mutex::new(String::new()));
+        let captured_clone = Arc::clone(&captured_req);
+        let slash_srv = tokio::spawn(async move {
+            let (mut sock, _) = slash_listener.accept().await.unwrap();
+            let mut req_buf = [0u8; 2048];
+            let n = sock.read(&mut req_buf).await.unwrap_or(0);
+            let text = String::from_utf8_lossy(req_buf.get(..n).unwrap_or_default()).into_owned();
+            if let Ok(mut guard) = captured_clone.lock() {
+                *guard = text;
+            }
+            let _ = sock
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"ok\":true}")
+                .await;
+        });
+        let custom_hdr = [(
+            HeaderName::from_static("x-model-loader-token"),
+            HeaderValue::from_static("tok"),
+        )];
+        let slash_res = timed_get_capped(
+            &format!("http://{slash_addr}//api/v1/setups?a=1"),
+            &custom_hdr,
+            Duration::from_secs(2),
+            1024,
+        )
+        .await;
+        let _ = slash_srv.await;
+        assert!(
+            matches!(
+                &slash_res,
+                TimedGetResult::Response { status: 200, body, .. } if body == br#"{"ok":true}"#
+            ),
+            "expected 200 on leading `//` path, got {slash_res:?}"
+        );
+        let wire = captured_req.lock().unwrap().clone();
+        assert!(
+            wire.starts_with("GET //api/v1/setups?a=1 HTTP/1.1\r\n"),
+            "unexpected wire request line: {wire:?}"
+        );
+        let host_count = wire
+            .lines()
+            .filter(|l| l.to_ascii_lowercase().starts_with("host:"))
+            .count();
+        assert_eq!(host_count, 1, "expected exactly one Host header: {wire:?}");
     }
 }
