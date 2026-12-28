@@ -292,7 +292,7 @@ function Answer({ turn, mine, busy, token, unknown, onGrow, onAgain }: { turn: T
   const [open, setOpen] = useState(false);
   const id = useId();
   useLayoutEffect(() => { if (open) onGrow(); }, [open, onGrow]);
-  const again = token ? <><p>{t(token === 'signIn' ? 'diary.talk.why.answerSignIn' : 'diary.talk.why.answerReload')}</p><NewToken token={token} /></> : <Button size="sm" variant="outline" disabled={busy} onClick={onAgain}><RotateCcw /> {t('common.tryAgain')}</Button>;
+  const again = token ? <><p>{t(token === 'signIn' ? 'diary.talk.why.answerSignIn' : 'diary.talk.why.answerReload')}</p><NewToken token={token} /></> : <Button size="sm" variant="outline" disabled={busy && !mine} onClick={onAgain}><RotateCcw /> {t('common.tryAgain')}</Button>;
   const { answerState: s } = turn;
   const running = s === 'running';
   const whole = !!turn.answer.trim() && s !== 'none' && s !== 'failed' && !(s === 'partial' && turn.summary.trim());
