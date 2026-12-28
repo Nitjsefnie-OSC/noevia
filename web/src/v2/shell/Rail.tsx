@@ -42,6 +42,7 @@ import { useAgentStop } from './AgentStop';
 import { useAgentLabel } from './ModeSwitch';
 import { useNovieHome } from './novie-home';
 import { useHer } from '../data/novie-mood';
+import { NovieThingsRailRows } from '../surfaces/NovieThings';
 import { RECENT_RUNS, useRecentRuns } from './agent-recent';
 import {
   createAgentChannel,
@@ -1118,6 +1119,7 @@ function HerList({ surface, nav, place, computer, extra }: { surface: Surface | 
   const { keys, showKeys } = useHer();
   return (
     <>
+      <NovieThingsRailRows onNavigate={() => nav('agents')} />
       {computer && <RailRow icon={Monitor} label={computer.name} collapsed={false} active={computer.open} onClick={computer.go} />}
       {place && <RailRow icon={Waves} label={place.name} collapsed={false} active={place.open} onClick={place.go} />}
       {keys && showKeys && (

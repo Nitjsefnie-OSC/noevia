@@ -177,6 +177,28 @@ const CASES = [
     await fresh.page.locator('[data-novie-adding="added"]').waitFor({ timeout: 10000 }); await unlock(fresh.page);
     check((await door()).heard.filter((x) => x.do === 'add_key' && x.step === 'answer').length === 1, 'sideways: added, and it opens her');
   }),
+  // He has a list of theirs open, which lies over the whole page on a phone: the card stands on it, and the list is as he left it afterwards.
+  ...[['list-320', SMALL], ['list-393', LIGHT], ['list-sideways', { w: 568, h: 320, locale: 'de-DE', phone: true }], ['list-computer', LARGE]].map(([name, how]) => (browser) => withDoor(browser, name, async ({ base, door, make }) => {
+    const known = await make(how, true), fresh = await make(how), page = known.page;
+    await open(page, base); await unlock(page);
+    await page.locator('[data-novie-box]').fill('#list Garden shed'); await page.locator('[data-novie-send]').click();
+    const tile = page.locator('[data-novie-thing-card]').first(); await tile.waitFor({ timeout: 15000 }); await page.locator('[data-novie-stop]').waitFor({ state: 'detached', timeout: 15000 }); await tile.click();
+    const pane = page.locator('[data-novie-thing-pane]'); await pane.waitFor({ timeout: 8000 });
+    await pane.locator('[data-novie-thing-add]').first().fill('Half a thought');
+    const number = await ask(fresh, base);
+    await back(page); const card = page.locator('[data-novie-new-device]'); await card.waitFor({ timeout: 10000 }); await page.waitForTimeout(500);
+    const [inside, room] = await page.evaluate(() => { const k = document.querySelector('.nt-new-key'), r = k.getBoundingClientRect(), at = document.elementFromPoint(r.left + r.width / 2, r.top + 20); return [k.contains(at), Math.round(r.height)]; });
+    check(await card.count() === 1 && inside && room >= 120, `${name}: the card lies over nothing and under nothing`, String(room));
+    await looks(known, `${name}-card`);
+    if (how.h > 400) check((await cardFits(page)) <= 1 && await wholeNo(page), `${name}: all of it is in view, "No" too`, String(await cardFits(page)));
+    else { await page.locator('[data-novie-new-no]').scrollIntoViewIfNeeded(); check(await wholeNo(page), `${name}: "No" is one move away`); }
+    await typeNumber(page, number); await page.locator('[data-novie-new-yes]').click();
+    const told = page.locator('[data-novie-key-added]'); await told.waitFor({ timeout: 10000 }); await looks(known, `${name}-added`);
+    await page.locator('[data-novie-key-read]').click(); await told.waitFor({ state: 'detached', timeout: 8000 });
+    check(await pane.isVisible() && await pane.locator('[data-novie-thing-add]').first().inputValue() === 'Half a thought', `${name}: the list is still open, with what he was typing`);
+    await fresh.page.locator('[data-novie-adding="added"]').waitFor({ timeout: 10000 });
+    check((await door()).heard.filter((x) => x.do === 'add_key' && x.step === 'answer').length === 1, `${name}: and the device was added`);
+  })),
   (browser) => withDoor(browser, 'no', async ({ base, make }) => {
     const known = await make(LARGE, true), fresh = await make(SMALL);
     await open(known.page, base); await unlock(known.page);

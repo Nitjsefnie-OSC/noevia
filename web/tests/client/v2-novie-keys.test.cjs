@@ -361,3 +361,21 @@ test('her question comes first: the card of a new device waits behind it', () =>
   await d.waitFor(() => d.q('[data-novie-ask]'), { what: 'her question' });
   assert.equal(!!d.q('[data-novie-new-device]'), false);
 }));
+
+test('on a phone the card stands on an open list, never behind it, and goes back to the page with it', () => withDom(server, {}, async (d) => {
+  d.w.innerWidth = 390;
+  const m = madeUp(), list = { thing: 'h_shed000001', rev: 1, look: { title: 'Garden shed', parts: [{ kind: 'list', name: 'items' }] }, values: { items: [{ text: 'Four posts', done: false }] }, by: 'her', at: soon(0), back: false, last: { added: ['Four posts'], removed: [], ticked: [], unticked: [] } };
+  m.says['/things'] = () => new Response(JSON.stringify({ things: [list] }));
+  m.says['/thing?thing=h_shed000001'] = () => new Response(JSON.stringify(list));
+  const tab = await page(d, m);
+  await d.act(async () => { tab.things.openThing('h_shed000001'); });
+  const sheet = await d.waitFor(() => d.q('[data-novie-thing-pane="sheet"]'), { what: 'the list' });
+  m.she.keys = { most: 8, asking: PC, list: [HAND] };
+  await d.act(() => tab.open());
+  await d.waitFor(() => d.q('[data-novie-new-device]'), { what: 'the card' });
+  assert.equal(d.qa('[data-novie-new-device]').length, 1);
+  assert.equal(sheet.contains(d.q('[data-novie-new-device]')), true);
+  await d.act(async () => { tab.things.closeThing(); });
+  await d.waitFor(() => !d.q('[data-novie-thing-pane]') && d.q('.nt [data-novie-new-device]'), { what: 'the card on the page' });
+  assert.equal(d.qa('[data-novie-new-device]').length, 1);
+}));

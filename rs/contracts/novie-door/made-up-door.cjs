@@ -49,6 +49,10 @@ const SHAPES = {
     [{ step: is('wait', 'drop'), ask: anId }], [{ step: is('begin'), ask: anId, number: (v) => typeof v === 'string' && /^[0-9]{6}$/.test(v) }, pass],
     [{ step: is('answer'), ask: anId, challenge_id: anId, credential }, pass], [{ step: is('refuse', 'noted'), ask: anId }, pass]],
   seen: [[{ mark: (v) => typeof v === 'string' && /^\d{13}$/.test(v) }, { chat: anId, ...pass }]],
+  things: [[{}, pass]],
+  thing: [[{ thing: anId }, pass]],
+  'thing-set': [[{ thing: anId, base: whole(1, 2 ** 53), set: plain }, pass]],
+  'thing-back': [[{ thing: anId, base: whole(1, 2 ** 53) }, pass]],
 };
 
 /** The little of CBOR that a passkey needs: numbers, bytes, text, lists and maps. */
@@ -129,13 +133,66 @@ const COMMAND = 'rm -rf /tmp/made-up-folder';
 /** Looks finished at the top; what matters is at its end. */
 const LONG = `echo "tidy up"${'\n'.repeat(160)}rm -rf /tmp/made-up-folder/photos`;
 const FOREIGN = '<img src=x onerror="window.__bad=1"><script>window.__bad=1</script>\n\n![away](https://elsewhere.invalid/p.png?q=secret) and [a link](javascript:window.__bad=1)\n\n**Bold** and `code`.';
+const HOSTILE_THING_LINE = '<script>window.__bad=1</script> https://elsewhere.invalid [x](https://elsewhere.invalid) <img src=x onerror="window.__bad=1">';
+const thingId = () => `h_${crypto.randomBytes(8).toString('base64url').slice(0, 10)}`;
+const DISALLOWED_THING_CHAR = /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b\u200c\u200e\u200f\u2028-\u202e\u2060-\u206f\ufeff\ufff9-\ufffb\u{e0000}-\u{e007f}]/u;
+const oneLine = (v, most) => typeof v === 'string' && !/^[\s\u200d\ufe0f]*$/.test(v) && [...v].length <= most && !DISALLOWED_THING_CHAR.test(v);
+const diffLists = (prevValues, nextValues) => {
+  const added = [], removed = [], ticked = [], unticked = [];
+  for (const name of new Set([...Object.keys(prevValues || {}), ...Object.keys(nextValues || {})])) {
+    const a = Array.isArray(prevValues?.[name]) ? prevValues[name] : [];
+    const b = Array.isArray(nextValues?.[name]) ? nextValues[name] : [];
+    // Prefix match first so in-place tick/untick is always exact even with duplicate texts.
+    const usedA = new Set(), usedB = new Set();
+    const common = Math.min(a.length, b.length);
+    for (let i = 0; i < common; i += 1) {
+      if (a[i].text === b[i].text) {
+        usedA.add(i); usedB.add(i);
+        if (!a[i].done && b[i].done) ticked.push(b[i].text);
+        else if (a[i].done && !b[i].done) unticked.push(b[i].text);
+      }
+    }
+    for (let i = 0; i < a.length; i += 1) {
+      if (usedA.has(i)) continue;
+      const match = b.findIndex((x, j) => !usedB.has(j) && x.text === a[i].text);
+      if (match >= 0) {
+        usedA.add(i); usedB.add(match);
+        if (!a[i].done && b[match].done) ticked.push(b[match].text);
+        else if (a[i].done && !b[match].done) unticked.push(b[match].text);
+      } else { removed.push(a[i].text); }
+    }
+    for (let j = 0; j < b.length; j += 1) if (!usedB.has(j)) added.push(b[j].text);
+  }
+  return { added, removed, ticked, unticked };
+};
 
 function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], challengeMs = 120000, approvalMs = 300000, askingMs = 300000, lockMs = 900000, stepMs = 40, aliveMs = 15000 } = {}) {
   const key = makePasskey();
   const door = { key, rpId, origins, novie: 'awake', wakes: null, heard: [], history: [], kept: [], passes: new Map(), away: false, touches: 0, left: 0, chat: id('t'), begun: null, seenTo: '0000000000000', dropped: [], added: [] };
   const challenges = new Map(), runs = new Map(), messages = new Map(), pages = new Map();
-  const files = new Map(), pictures = new Map();
+  const files = new Map(), pictures = new Map(), things = new Map(), rawThings = new Map();
+  let hadThings = false;
+  const clone = (x) => JSON.parse(JSON.stringify(x));
   const show = (bytes) => { const picture = `p_${sha(bytes).toString('base64url').slice(0, 22)}`; pictures.set(picture, bytes); return { picture, type: kindOf(bytes), size: bytes.length }; };
+  const createThing = ({ id: givenId, title, parts, values, by = 'her', at = stamp(Date.now()) }) => {
+    const tid = givenId || thingId();
+    const look = { title, parts: parts ?? [{ kind: 'list', name: 'items' }] };
+    const snap = { thing: tid, rev: 1, look: clone(look), values: clone(values), by, at, back: false, last: diffLists({}, values) };
+    things.set(tid, { id: tid, versions: [snap] });
+    hadThings = true;
+    return snap;
+  };
+  const updateThing = (tid, { look, values, by = 'her', at = stamp(Date.now()) }) => {
+    const entry = things.get(tid);
+    if (!entry) return null;
+    const prev = entry.versions[entry.versions.length - 1];
+    const nextLook = clone(look ?? prev.look), nextValues = clone(values ?? prev.values);
+    const snap = { thing: tid, rev: prev.rev + 1, look: nextLook, values: nextValues, by, at, back: true, last: diffLists(prev.values, nextValues) };
+    entry.versions.push(snap);
+    if (entry.versions.length > 500) entry.versions.splice(0, entry.versions.length - 500);
+    return snap;
+  };
+  const openRefs = (refs) => (refs || []).filter((r) => things.has(r.thing) || rawThings.has(r.thing)).slice(0, 4);
   let refused = 0;
   let news = 0;
   /** Adding a key: the one request that waits, how it ended for those that asked, the wrong numbers and until when adding is locked. */
@@ -256,11 +313,45 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
       const said = await ask(has('long') ? LONG : has('unreadable') ? '' : COMMAND, 'deletes a folder with everything in it', has('unreadable') ? ['deny'] : undefined);
       answer = said === 'once' ? 'Done. The folder is gone.' : 'Fine, I left it alone.';
     }
+    if (has('list-hostile')) answer = 'Here is a list with unusual words.';
+    else if (has('list-update')) answer = 'Ticked on your side, I see it. I added the roof felt, 5 m is enough for 2 x 2 m.';
+    else if (has('list')) answer = 'Here it is. I put in what we need first. Change whatever you like.';
     if (!(await words(answer)) || run.stopped) result = 'stopped';
     const all = run.said.trim();
     const drawn = has('draw') && result === 'completed' ? (has('many') ? Array.from({ length: 9 }, (_, i) => show(Buffer.concat([LEMON, Buffer.from([i])]))) : [show(LEMON)]) : [];
+    const madeThings = [];
+    if (result === 'completed' && !lacks('things')) {
+      if (has('list-hostile')) {
+        const snap = createThing({
+          title: HOSTILE_THING_LINE.slice(0, 120),
+          parts: [{ kind: 'list', name: 'items', label: HOSTILE_THING_LINE.slice(0, 120) }],
+          values: { items: [{ text: HOSTILE_THING_LINE, done: false }] },
+        });
+        madeThings.push({ thing: snap.thing, title: snap.look.title });
+      } else if (has('list-update') && things.size > 0) {
+        const entry = [...things.values()].at(-1);
+        const prev = entry.versions[entry.versions.length - 1];
+        const nextItems = [...(prev.values.items || []), { text: 'Roof felt, 5 m', done: false }];
+        const snap = updateThing(entry.id, { values: { ...prev.values, items: nextItems }, by: 'her' });
+        madeThings.push({ thing: snap.thing, title: snap.look.title });
+      } else if (has('list')) {
+        const snap = createThing({
+          title: 'Garden shed',
+          values: {
+            items: [
+              { text: 'Measure the floor', done: true },
+              { text: 'Screws, 5 x 60 mm', done: false },
+              { text: 'Four posts', done: false },
+              { text: 'Ask the neighbor for the long ladder', done: false },
+              { text: 'Paint the door', done: false },
+            ],
+          },
+        });
+        madeThings.push({ thing: snap.thing, title: snap.look.title });
+      }
+    }
     const missed = has('missing') ? 1 : 0;
-    const hers = (t) => door.history.push({ message: id('m'), at: stamp(Date.now()), who: 'novie', text: t, cut: false, pictures: drawn.length + missed, files: [], shown: drawn });
+    const hers = (t) => door.history.push({ message: id('m'), at: stamp(Date.now()), who: 'novie', text: t, cut: false, pictures: drawn.length + missed, files: [], shown: drawn, ...(madeThings.length ? { things: madeThings } : {}) });
     if (result !== 'failed') code = null;
     if ((all || !run.read.length) && (!code || code === 'limit')) hers(all);
     // What she keeps is not in the history until she gets to it; what the broken line hid may be there a little later.
@@ -269,7 +360,7 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
     runs.delete(run.id);
     // Not read before the end: her next message now, once. After a Stop it went nowhere, and he is told.
     for (const h of run.hints.splice(0)) { if (run.stopped) { messages.delete(h.message_id); h.out(new Problem('not_read').line); h.done(); } else h.next(); }
-    say('reply', { run: run.id, result, code, text: all, cut: false, pictures: drawn.length + missed, ...(lacks('picture') ? {} : { shown: drawn }), steps, seconds: Math.round((Date.now() - began) / 1000), ...(has('extra') ? { messages: [MARKER], usage: { model: MARKER } } : {}) });
+    say('reply', { run: run.id, result, code, text: all, cut: false, pictures: drawn.length + missed, ...(lacks('picture') ? {} : { shown: drawn }), ...(madeThings.length ? { things: madeThings } : {}), steps, seconds: Math.round((Date.now() - began) / 1000), ...(has('extra') ? { messages: [MARKER], usage: { model: MARKER } } : {}) });
     run.end();
     next();
   }
@@ -302,7 +393,10 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
       const end = body.before ? pages.get(body.before) : door.history.length, start = Math.max(0, end - body.limit);
       let older = null;
       if (start > 0) { older = id('m'); pages.set(older, start); }
-      return [...door.history.slice(start, end).map(({ began, shown, files: keptFiles, ...m }) => ({ event: 'message', ...m, ...(lacks('files') ? {} : { files: keptFiles ?? [] }), ...(lacks('picture') ? {} : { shown: shown ?? [] }), ...(began && !lacks('began') ? { began } : {}) })), { event: 'page', older }];
+      return [...door.history.slice(start, end).map(({ began, shown, files: keptFiles, things: msgThings, ...m }) => {
+        const live = !lacks('things') && m.who === 'novie' ? openRefs(msgThings) : [];
+        return { event: 'message', ...m, ...(lacks('files') ? {} : { files: keptFiles ?? [] }), ...(lacks('picture') ? {} : { shown: shown ?? [] }), ...(live.length ? { things: live } : {}), ...(began && !lacks('began') ? { began } : {}) };
+      }), { event: 'page', older }];
     },
     picture(body) {
       needPass(body);
@@ -369,11 +463,62 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
       if (upTo > door.seenTo) door.seenTo = upTo;
       return [{ event: 'seen', mark: door.seenTo }];
     },
+    things(body) {
+      needPass(body);
+      return [...things.values()].map((e) => ({ event: 'thing', ...clone(e.versions[e.versions.length - 1]) }));
+    },
+    thing(body) {
+      needPass(body);
+      if (rawThings.has(body.thing)) return [{ event: 'thing', ...clone(rawThings.get(body.thing)) }];
+      const entry = things.get(body.thing);
+      if (!entry) throw new Problem('not_found');
+      const snap = clone(entry.versions[entry.versions.length - 1]);
+      if (door.falsely === 'thing-id') snap.thing = 'h_wrong00001';
+      return [{ event: 'thing', ...snap }];
+    },
+    'thing-set'(body) {
+      needPass(body);
+      const entry = things.get(body.thing);
+      if (!entry) throw new Problem('not_found');
+      const cur = entry.versions[entry.versions.length - 1];
+      if (door.falsely === 'thing-old-rev') return [{ event: 'thing', ...clone(cur), rev: Math.max(1, body.base - 1) }];
+      if (door.falsely === 'thing-same-changed') return [{ event: 'changed', ...clone(cur), rev: body.base }];
+      if (body.base !== cur.rev) return [{ event: 'changed', ...clone(cur) }];
+      const names = new Set(cur.look.parts.map((p) => p.name));
+      const setKeys = Object.keys(body.set);
+      if (!setKeys.length || setKeys.some((k) => !names.has(k))) throw new Problem('bad_thing');
+      const nextValues = clone(cur.values);
+      for (const name of setKeys) {
+        const next = body.set[name], prev = cur.values[name] || [];
+        if (!Array.isArray(next) || next.length > 200 || next.length < prev.length) throw new Problem('bad_thing');
+        for (let i = 0; i < next.length; i += 1) {
+          const item = next[i];
+          if (!plain(item) || !fits(item, { text: (x) => oneLine(x, 200), done: (x) => typeof x === 'boolean' })) throw new Problem('bad_thing');
+          if (i < prev.length && item.text !== prev[i].text) throw new Problem('bad_thing');
+        }
+        nextValues[name] = next.map(({ text: t, done: d }) => ({ text: t, done: d }));
+      }
+      if (Buffer.byteLength(JSON.stringify(cur.look)) + Buffer.byteLength(JSON.stringify(nextValues)) > 65536) throw new Problem('bad_thing');
+      if (JSON.stringify(nextValues) === JSON.stringify(cur.values)) return [{ event: 'thing', ...clone(cur) }];
+      return [{ event: 'thing', ...clone(updateThing(entry.id, { values: nextValues, by: 'him' })) }];
+    },
+    'thing-back'(body) {
+      needPass(body);
+      const entry = things.get(body.thing);
+      if (!entry) throw new Problem('not_found');
+      const cur = entry.versions[entry.versions.length - 1];
+      if (door.falsely === 'thing-back-same') return [{ event: 'thing', ...clone(cur), rev: body.base }];
+      if (body.base !== cur.rev) return [{ event: 'changed', ...clone(cur) }];
+      if (entry.versions.length < 2) throw new Problem('bad_thing');
+      const prev = entry.versions[entry.versions.length - 2];
+      return [{ event: 'thing', ...clone(updateThing(entry.id, { look: prev.look, values: prev.values, by: 'him' })) }];
+    },
     status(body) {
       const at = until(body);
       if (!at) return [{ event: 'state', unlocked: false }];
       const open = [...runs.values()];
-      return [{ event: 'state', unlocked: true, until: stamp(at), novie: door.away ? 'away' : open.length && door.novie === 'awake' ? 'answering' : door.novie, wakes: door.novie === 'asleep' ? stamp(door.wakes ?? Date.now() + 3600000) : null, runs: open.map((r) => r.id), ...(lacks('files') ? {} : { files: true }), ...(lacks('steer') ? {} : { steer: true, added: open.flatMap((r) => r.hints.map((h) => ({ run: r.id, message_id: h.message_id, since: h.since, at: r.at, text: h.text.slice(0, 4096), cut: h.text.length > 4096 }))) }), ...(lacks('doing') ? {} : { doing: door.doing ?? (open.length ? { kind: 'here', words: null, done: null, of: null, since: open[0].since } : null) }), ...(lacks('waiting') ? {} : { waiting: [...door.kept, ...open.filter((r) => !r.begun).map((r) => waits(r, door.novie === 'asleep' ? 'asleep' : 'behind'))] }), ...(lacks('began') ? {} : { chat: door.chat, ...(door.mute ? {} : { began: door.begun && { ...door.begun, seen: door.begun.mark <= door.seenTo } }) }), approval: open.map(card).find(Boolean) ?? null, ...(lacks('keys') ? {} : { keys: { most: MOST, asking: request() && { ask: asking.ask, name: asking.name, since: stamp(asking.since), until: stamp(asking.until) },
+      const thingRevs = !lacks('things') && hadThings ? { things: [...things.values()].map((e) => ({ thing: e.id, rev: e.versions[e.versions.length - 1].rev })) } : {};
+      return [{ event: 'state', unlocked: true, until: stamp(at), novie: door.away ? 'away' : open.length && door.novie === 'awake' ? 'answering' : door.novie, wakes: door.novie === 'asleep' ? stamp(door.wakes ?? Date.now() + 3600000) : null, runs: open.map((r) => r.id), ...(lacks('files') ? {} : { files: true }), ...(lacks('steer') ? {} : { steer: true, added: open.flatMap((r) => r.hints.map((h) => ({ run: r.id, message_id: h.message_id, since: h.since, at: r.at, text: h.text.slice(0, 4096), cut: h.text.length > 4096 }))) }), ...(lacks('doing') ? {} : { doing: door.doing ?? (open.length ? { kind: 'here', words: null, done: null, of: null, since: open[0].since } : null) }), ...(lacks('waiting') ? {} : { waiting: [...door.kept, ...open.filter((r) => !r.begun).map((r) => waits(r, door.novie === 'asleep' ? 'asleep' : 'behind'))] }), ...(lacks('began') ? {} : { chat: door.chat, ...(door.mute ? {} : { began: door.begun && { ...door.begun, seen: door.begun.mark <= door.seenTo } }) }), ...thingRevs, approval: open.map(card).find(Boolean) ?? null, ...(lacks('keys') ? {} : { keys: { most: MOST, asking: request() && { ask: asking.ask, name: asking.name, since: stamp(asking.since), until: stamp(asking.until) },
         list: [...door.added.map(({ ask, name, at: when, noted }) => ({ ask, name, at: when, noted })), { ask: null, name: null, at: null, noted: true }] }, ...door.falsely?.state }) }];
     },
   };
@@ -430,7 +575,7 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
       name = body.id;
       door.heard.push(body);
       const { v, id: _, do: what, ...rest } = body;
-      if (v !== 1 || (what === 'seen' && lacks('began')) || (what === 'picture' && lacks('picture')) || (what === 'add_key' && lacks('keys')) || ((what === 'file' || what === 'drop' || (what === 'send' && 'files' in rest)) && lacks('files')) || !(SHAPES[what] || []).some(([must, may]) => fits(rest, must, may))) throw new Problem('bad_request');
+      if (v !== 1 || (what === 'seen' && lacks('began')) || (what === 'picture' && lacks('picture')) || (what === 'add_key' && lacks('keys')) || (['things', 'thing', 'thing-set', 'thing-back'].includes(what) && lacks('things')) || ((what === 'file' || what === 'drop' || (what === 'send' && 'files' in rest)) && lacks('files')) || !(SHAPES[what] || []).some(([must, may]) => fits(rest, must, may))) throw new Problem('bad_request');
       if (what === 'send' && ('while' in rest || 'run' in rest) && (lacks('steer') || 'files' in rest || !('while' in rest && 'run' in rest))) throw new Problem('bad_request');
       if (door.fail) throw new Problem(door.fail);
       if (what === 'file') return takeFile(rest, out, done, fail);
@@ -480,7 +625,28 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
     door.history.push(m);
     door.begun = { message: m.message, at: m.at, mark: String(news) };
   };
-  door.set = (what) => { if (what.begins) for (const said of [what.begins].flat()) door.begin(said); if (what.seenTo) door.seenTo = what.seenTo; for (const k of ['novie', 'wakes', 'away', 'fail', 'version', 'history', 'falsely', 'older', 'doing', 'mute', 'chat', 'begun', 'fileFail', 'breakFile', 'noFiles']) if (k in what) door[k] = what[k]; if (what.forget) door.passes.clear(); if (what.forgetPages) pages.clear(); if (what.forgetFiles) files.clear(); if (what.forgetPictures) pictures.clear(); if (what.picture) door.pictureId = show(Buffer.from(what.picture, 'base64')).picture; if (what.forgetHints) for (const r of runs.values()) for (const h of r.hints.splice(0)) h.done(); if (what.approvalMs) approvalMs = what.approvalMs; if (what.askingMs) askingMs = what.askingMs; if (what.lockMs) lockMs = what.lockMs; if (what.restart) { asking = null; wrong = []; shut = 0; challenges.clear(); } if (what.challengeMs) challengeMs = what.challengeMs; };
+  door.set = (what) => {
+    if (what.begins) for (const said of [what.begins].flat()) door.begin(said);
+    if (what.seenTo) door.seenTo = what.seenTo;
+    for (const k of ['novie', 'wakes', 'away', 'fail', 'version', 'history', 'falsely', 'older', 'doing', 'mute', 'chat', 'begun', 'fileFail', 'breakFile', 'noFiles']) if (k in what) door[k] = what[k];
+    if (what.forget) door.passes.clear();
+    if (what.forgetPages) pages.clear();
+    if (what.forgetFiles) files.clear();
+    if (what.forgetPictures) pictures.clear();
+    if (what.picture) door.pictureId = show(Buffer.from(what.picture, 'base64')).picture;
+    if (what.openThing) createThing(what.openThing);
+    if (what.herThingEdit) updateThing(what.herThingEdit.thing, { ...what.herThingEdit, by: 'her' });
+    if (what.closeThing) things.delete(what.closeThing);
+    if (what.rawThing) { rawThings.set(what.rawThing.thing, what.rawThing); hadThings = true; }
+    if (what.clearRawThings) rawThings.clear();
+    if (what.forgetHints) for (const r of runs.values()) for (const h of r.hints.splice(0)) h.done();
+    if (what.approvalMs) approvalMs = what.approvalMs;
+    if (what.askingMs) askingMs = what.askingMs;
+    if (what.lockMs) lockMs = what.lockMs;
+    if (what.restart) { asking = null; wrong = []; shut = 0; challenges.clear(); }
+    if (what.challengeMs) challengeMs = what.challengeMs;
+  };
+  door.things = things;
   return door;
 }
 
@@ -530,4 +696,4 @@ if (require.main === module) {
     s.pipe(process.stdout);
   } else { process.stderr.write('usage: made-up-door.cjs --serve|--ask <socket>\n'); process.exit(2); }
 }
-module.exports = { makeDoor, makePasskey, cbor, signed, COMMAND, LONG, MARKER, LEMON, PIECE };
+module.exports = { makeDoor, makePasskey, cbor, signed, COMMAND, LONG, MARKER, LEMON, PIECE, HOSTILE_THING_LINE };

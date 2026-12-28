@@ -129,7 +129,7 @@ export const hubSearchUrl = (q: string): string => {
  *  Asks for all publishers by default (`trustedOnly=false`) so nothing is hidden silently; untrusted publishers are marked in the list. */
 export async function searchHub(q: string, signal?: AbortSignal, options?: { trustedOnly?: boolean }): Promise<HubSearchResult> {
   const trustedOnly = options?.trustedOnly === true;
-  let v: { results?: unknown; counts?: unknown; trusted?: unknown; error?: unknown };
+  let v: { results?: unknown; counts?: unknown; trusted?: unknown; error?: unknown; fitBudgets?: unknown };
   // showUnsuitable + trustedOnly=false: every result comes back, fit is never taken from search's 6 GB `fits` boolean,
   // and untrusted publishers are clearly marked with an extra confirmation before downloading.
   try {
@@ -145,17 +145,21 @@ export async function searchHub(q: string, signal?: AbortSignal, options?: { tru
     : [];
   const trustedSet = new Set(trustedList);
   const rows = Array.isArray(v.results) ? v.results : [];
+  // The server says "instead" also when it can't read how much of the cards is in use. Then nobody knows whether a model fits beside the loaded one.
+  const blind = !!v.fitBudgets && typeof v.fitBudgets === 'object' && (v.fitBudgets as { besideGb?: unknown }).besideGb === null;
+  const known = (x: ParsedVerdict): ParsedVerdict => blind && x.state === 'known' && x.verdict === 'instead' ? { state: 'known', verdict: 'unknown' } : x;
+  const option = (raw: unknown): HubOption | null => { const o = parseOption(raw); return o && { ...o, fitVerdict: known(o.fitVerdict) }; };
   const results: HubResult[] = rows
     .filter((r): r is Record<string, unknown> => !!r && typeof r === 'object' && typeof (r as { id?: unknown }).id === 'string')
     .map((r) => {
       const repo = r.id as string;
       const owner = ownerOf(repo, r.owner);
       const rawOptions = Array.isArray(r.options) ? r.options : [];
-      const parsedOptions = rawOptions.map(parseOption).filter((o): o is HubOption => o !== null);
+      const parsedOptions = rawOptions.map(option).filter((o): o is HubOption => o !== null);
       const sized = parsedOptions.filter((o) => o.bytes > 0).sort((a, b) => a.bytes - b.bytes);
       const smallest = sized[0];
-      const suggested = parseOption(r.best);
-      const smallestFitVerdict = parseFitVerdict(r, 'smallestFitVerdict');
+      const suggested = option(r.best);
+      const smallestFitVerdict = known(parseFitVerdict(r, 'smallestFitVerdict'));
       const trusted: boolean | null = typeof r.trusted === 'boolean'
         ? r.trusted
         : trustedSet.size > 0 && owner

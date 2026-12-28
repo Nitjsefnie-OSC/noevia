@@ -1,0 +1,151 @@
+/* Live things on Novie's page (surfaces/NovieThings.tsx). Tokens only; true black stays black. */
+
+/* Split container: chat on the left, open thing beside it on wide screens. */
+.nt-split { display: flex; flex: 1; flex-direction: row; min-height: 0; min-width: 0 }
+
+/* Small cards under her message. */
+.nt-things { display: flex; flex-direction: column; gap: var(--sp-2); margin-top: var(--sp-2); max-width: 360px }
+.nt-thing-card {
+  display: flex; align-items: center; gap: var(--sp-3); width: 100%; min-height: var(--tap);
+  padding: var(--sp-2) var(--sp-3); border: 1px solid var(--border); border-radius: var(--radius-lg);
+  background: var(--surface); color: var(--text); text-align: start;
+  transition: background-color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out);
+}
+.nt-thing-card[data-open] { border-color: var(--accent); background: var(--accent-soft) }
+@media (hover: hover) and (pointer: fine) {
+  .nt-thing-card:hover { background: var(--hover); border-color: var(--border-strong) }
+  .nt-thing-card[data-open]:hover { background: var(--accent-soft); border-color: var(--accent) }
+}
+.nt-thing-card:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px }
+.nt-thing-card-icon { flex: none; color: var(--text-muted) }
+.nt-thing-card[data-open] .nt-thing-card-icon { color: var(--accent) }
+.nt-thing-card-text { display: flex; flex: 1; flex-direction: column; min-width: 0; gap: var(--sp-half) }
+.nt-thing-card-title { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; font-size: 15px; font-weight: 600; line-height: 1.3; overflow-wrap: anywhere }
+.nt-thing-card-meta { color: var(--text-muted); font-size: 13px; line-height: 1.3; overflow-wrap: anywhere }
+
+/* Wide-screen side pane beside the chat. Uses --bg so true black stays true black. */
+.nt-thing-side {
+  display: flex; flex: 0 0 clamp(340px, 40%, 460px); flex-direction: column; min-height: 0; min-width: 0;
+  border-inline-start: 1px solid var(--border); background: var(--bg); color: var(--text);
+}
+
+/* Shared interior of both the side pane and the phone bottom sheet. */
+.nt-thing-head {
+  display: flex; flex: none; align-items: flex-start; gap: var(--sp-2);
+  padding: var(--sp-4) var(--sp-4) var(--sp-3); border-bottom: 1px solid var(--border);
+}
+.nt-thing-head-text { flex: 1; min-width: 0 }
+.nt-thing-title { margin: 0; font-size: 17px; font-weight: 600; line-height: 1.25; overflow-wrap: anywhere }
+.nt-thing-sub { margin: var(--sp-1) 0 0; color: var(--text-muted); font-size: 13px; line-height: 1.4; overflow-wrap: anywhere }
+.nt-thing-close {
+  display: inline-flex; flex: none; align-items: center; justify-content: center;
+  min-width: var(--tap); min-height: var(--tap); margin: calc(var(--sp-2) * -1) calc(var(--sp-2) * -1) 0 0;
+  border-radius: var(--radius-md); color: var(--text-muted);
+  transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
+}
+@media (hover: hover) and (pointer: fine) { .nt-thing-close:hover { background: var(--hover); color: var(--text) } }
+.nt-thing-close:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px }
+
+.nt-thing-scroll {
+  display: flex; flex: 1; flex-direction: column; gap: var(--sp-3); min-height: 0;
+  overflow-y: auto; overscroll-behavior: contain; padding: var(--sp-3) var(--sp-4) var(--sp-5);
+}
+
+/* Conflict and error banners, pinned above the scrollable list so they never scroll out of view. */
+.nt-thing-status { display: flex; flex: none; flex-direction: column; gap: var(--sp-2); padding: var(--sp-3) var(--sp-4) 0 }
+.nt-thing-banner {
+  display: flex; flex-direction: column; gap: var(--sp-2);
+  padding: var(--sp-3); border-radius: var(--radius-lg); background: var(--warn-soft); color: var(--text); font-size: 14px; line-height: 1.45;
+}
+.nt-thing-banner p { margin: 0; overflow-wrap: anywhere }
+.nt-thing-banner-acts { display: flex; flex-wrap: wrap; gap: var(--sp-2) }
+.nt-thing-banner-acts button { min-height: var(--tap) }
+.nt-thing-alert {
+  margin: 0; padding: var(--sp-3); border-radius: var(--radius-lg); background: var(--surface);
+  color: var(--danger); font-size: 14px; line-height: 1.45; overflow-wrap: anywhere;
+}
+.nt-thing-closed-bar {
+  display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2);
+  max-width: var(--prose-max); width: 100%; margin: 0 auto var(--sp-2); padding: var(--sp-2) var(--sp-3);
+  border-radius: var(--radius-lg); background: var(--surface); color: var(--text-muted); font-size: 14px;
+}
+.nt-thing-closed-bar span { min-width: 0; overflow-wrap: anywhere }
+
+/* Checklist parts. */
+.nt-thing-part { display: flex; flex-direction: column; gap: var(--sp-2); min-width: 0 }
+.nt-thing-part-label { margin: 0; color: var(--text-muted); font-size: 13px; font-weight: 600; overflow-wrap: anywhere }
+.nt-thing-empty { margin: 0; padding: var(--sp-2) 0; color: var(--text-muted); font-size: 14px }
+.nt-thing-unknown { margin: 0; padding: var(--sp-2) var(--sp-3); border-radius: var(--radius-md); background: var(--surface); color: var(--text-muted); font-size: 14px }
+.nt-thing-list { display: flex; flex-direction: column; gap: var(--sp-1); list-style: none; margin: 0; padding: 0 }
+.nt-thing-row {
+  display: flex; align-items: flex-start; gap: var(--sp-3); width: 100%; min-height: var(--tap);
+  padding: var(--sp-2) var(--sp-3); border-radius: var(--radius-lg); background: transparent; color: var(--text); text-align: start;
+  scroll-margin-bottom: var(--sp-4);
+  transition: background-color var(--dur-fast) var(--ease-out);
+}
+.nt-thing-row[data-fresh="her"] { background: var(--accent-soft) }
+@media (hover: hover) and (pointer: fine) {
+  .nt-thing-row:hover { background: var(--hover) }
+  .nt-thing-row[data-fresh="her"]:hover { background: var(--accent-soft) }
+}
+.nt-thing-row:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px }
+.nt-thing-box {
+  display: inline-flex; flex: none; align-items: center; justify-content: center;
+  width: 22px; height: 22px; margin-top: 1px; border: 1px solid var(--border-strong); border-radius: var(--radius-sm);
+  background: transparent; color: var(--accent-fg);
+  transition: background-color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out);
+}
+.nt-thing-row[aria-checked="true"] .nt-thing-box { border-color: var(--accent); background: var(--accent) }
+.nt-thing-item-body { display: flex; flex: 1; flex-direction: column; min-width: 0; gap: var(--sp-half) }
+.nt-thing-item-text { font-size: 15px; line-height: 1.4; overflow-wrap: anywhere }
+.nt-thing-row[aria-checked="true"] .nt-thing-item-text { color: var(--text-muted); text-decoration: line-through }
+.nt-thing-item-meta { color: var(--text-muted); font-size: 13px; line-height: 1.35; overflow-wrap: anywhere }
+.nt-thing-removed { margin: var(--sp-1) 0 0; color: var(--text-muted); font-size: 13px; line-height: 1.4; overflow-wrap: anywhere }
+
+/* Add-item row & footer. */
+.nt-thing-add-wrap { display: flex; flex-direction: column; gap: var(--sp-1); min-width: 0 }
+.nt-thing-add { display: flex; align-items: center; gap: var(--sp-2); min-width: 0 }
+.nt-thing-add input {
+  flex: 1; min-width: 0; min-height: var(--tap); padding: 0 var(--sp-3);
+  border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--field); color: var(--text); font-size: 15px;
+}
+.nt-thing-add input::placeholder { color: var(--text-subtle) }
+.nt-thing-add input:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px }
+.nt-thing-add button { flex: none; min-height: var(--tap) }
+.nt-thing-input-err { margin: 0; color: var(--danger); font-size: 13px; line-height: 1.35; overflow-wrap: anywhere }
+
+.nt-thing-foot {
+  display: flex; flex: none; flex-direction: column; gap: var(--sp-3);
+  padding: var(--sp-3) var(--sp-4) var(--sp-4); border-top: 1px solid var(--border);
+}
+.nt-thing-foot-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--sp-2) var(--sp-3) }
+.nt-thing-note { flex: 1 1 160px; margin: 0; color: var(--text-muted); font-size: 13px; line-height: 1.4; overflow-wrap: anywhere }
+.nt-thing-back { flex: none; min-height: var(--tap); border-radius: var(--radius-full) }
+
+/* Phone bottom sheet tweaks: keep true black dark and maximize list space on 320px phones. */
+.nt-thing-sheet { max-height: 88dvh; padding: 0 }
+.nt-thing-sheet .nt-thing-head { padding: var(--sp-2) var(--sp-3) var(--sp-2) }
+.nt-thing-sheet .nt-thing-status { padding: var(--sp-2) var(--sp-3) 0 }
+.nt-thing-sheet .nt-thing-scroll { padding: var(--sp-2) var(--sp-3) var(--sp-4); gap: var(--sp-2) }
+.nt-thing-sheet .nt-thing-row { padding: var(--sp-2) var(--sp-2) }
+.nt-thing-sheet .nt-thing-foot { padding: var(--sp-2) var(--sp-3) var(--sp-3); gap: var(--sp-2) }
+.nt-thing-sheet .nt-thing-banner { padding: var(--sp-2) var(--sp-3); gap: var(--sp-2) }
+
+/* Rail / phone menu rows under "Our talk". Open list uses soft accent matching its card, distinct from the active page pill. */
+.nt-thing-rail-row {
+  display: flex; align-items: center; gap: var(--sp-2); width: 100%; min-height: var(--tap);
+  padding: var(--sp-2) var(--sp-3); border: 1px solid transparent; border-radius: var(--radius-md); color: var(--text); text-align: start;
+  transition: background-color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out);
+}
+@media (hover: hover) and (pointer: fine) { .nt-thing-rail-row:hover { background: var(--hover) } }
+.nt-thing-rail-row[data-active] { border-color: var(--border); background: var(--accent-soft) }
+.nt-thing-rail-icon { color: var(--text-muted) }
+.nt-thing-rail-row[data-active] .nt-thing-rail-icon { color: var(--accent) }
+.nt-thing-rail-row:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px }
+.nt-thing-rail-text { display: flex; flex: 1; flex-direction: column; min-width: 0 }
+.nt-thing-rail-title { font-size: 14px; font-weight: 500; line-height: 1.3; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.nt-thing-rail-meta { color: var(--text-muted); font-size: 12px; line-height: 1.3; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+
+@media (prefers-reduced-motion: reduce) {
+  .nt-thing-card, .nt-thing-close, .nt-thing-row, .nt-thing-box, .nt-thing-rail-row { transition: none }
+}
