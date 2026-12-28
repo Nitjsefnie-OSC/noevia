@@ -2898,7 +2898,7 @@ test('a tab that is gone leaves its draft to the next new one, the newest first;
     assert.equal((await at('t7')).box(), 'Pay the bill', 'the older one after it');
     // The browser is slow to say which tabs are open, and the page is there by then.
     d.w.localStorage.setItem('noevia.v2.novieTab.draft:t2', JSON.stringify({ user: 'u1', text: 'Call him', at: Date.now(), sent: { id: 'id-7', text: 'Call him', since: Date.now() } }));
-    const locks = globalThis.navigator.locks, slow = held(() => ({ held: [] })); locks.query = slow.answer;
+    const locks = globalThis.navigator.locks, slow = held(() => ({ held: [...open].map((t) => ({ name: `noevia.v2.novieTab.draft:${t}` })) })); locks.query = slow.answer; // t4 is still open: two drafts of the same millisecond would have no newest
     const late = await at('t9', { messages: [line('m_1', 'him', 'Call him'), line('m_2', 'novie', 'I will.')] });
     assert.deepEqual([late.tab.snapshot().at, late.box()], ['open', '']);
     slow.go(); await tick(10); assert.deepEqual([late.box(), kept('t9'), kept('t2')], ['', null, null], 'she has it, so it leaves the box at once');
