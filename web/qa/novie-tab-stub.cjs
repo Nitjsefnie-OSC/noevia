@@ -56,13 +56,6 @@ module.exports = (on, port, hears = false) => {
     }
     if (route === 'POST /unlock') { await one({ do: 'unlock', ...b, ...(b.step === 'lock' ? { pass } : {}) }, (x) => (x.pass ? said(200, { until: x.until }, { 'set-cookie': cookies(x.pass, 43200) }) : said(200, x.options ? toSign('unlock', x) : x))); return; }
     if (route === 'POST /stop') { await one({ do: 'stop', ...b }, () => said(200, { stopping: true })); return; }
-    if (route === 'GET /stage') { // the very page and policy of the server, read from its source
-      const rs = require('node:fs').readFileSync(path.join(__dirname, '..', '..', 'rs', 'bins', 'noevia-server', 'src', 'novie_tab.rs'), 'utf8');
-      const of = (name) => JSON.parse(new RegExp(`const ${name}: &str = ("(?:[^"\\\\]|\\\\.)*");`).exec(rs)[1]);
-      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'content-security-policy': of('STAGE_CSP'), 'x-frame-options': 'SAMEORIGIN', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer' });
-      res.end(of('STAGE'));
-      return;
-    }
     if (route === 'GET /picture') {
       if (!pass) { locked(); return; }
       const lines = await all({ do: 'picture', pass, picture: query.get('picture') });

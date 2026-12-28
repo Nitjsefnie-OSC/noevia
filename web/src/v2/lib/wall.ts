@@ -26,8 +26,21 @@ export function drawable(code: string, lang: string): Drawable | null {
 
 /** Nothing from anywhere, no scripts, no forms. Several policies only ever add up to a stricter one, so nothing in her page can loosen it. */
 export const POLICY = "default-src 'none'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; base-uri 'none'; form-action 'none'";
-/** The page is begun by us, with the policy first; hers comes after it, whole. */
-export const walled = (code: string): string => `<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="${POLICY}"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"></head><body>${code}`;
+/** What the policy has no say over: a <link> can open a connection without asking for anything, and frames, templates and rules of her own could bring one back in. They go,
+    and links lead nowhere but inside the page. Nothing that could be seen behind the wall is lost. */
+const NEVER = 'link, meta, base, script, iframe, frame, object, embed, template, portal, fencedframe';
+const read = (code: string) => new DOMParser().parseFromString(code, 'text/html');
+/** Written out and read again, a crooked page can hold what it didn't before: again until nothing is left, and after five rounds it isn't shown. */
+function still(code: string, rounds = 5): string {
+  const doc = read(code);
+  for (const e of doc.querySelectorAll(NEVER)) e.remove();
+  for (const a of doc.querySelectorAll('a, area')) for (const n of [...a.attributes]) if ((/href$/i.test(n.name) && !n.value.startsWith('#')) || n.name === 'ping') a.removeAttribute(n.name);
+  const out = doc.documentElement.outerHTML;
+  if (!read(out).querySelector(NEVER)) return out;
+  return rounds > 1 ? still(out, rounds - 1) : '<html><body></body></html>';
+}
+/** The page is begun by us, with the policy first; hers comes after it. */
+export const walled = (code: string): string => `<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="${POLICY}"><meta http-equiv="x-dns-prefetch-control" content="off"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"></head>${still(code)}`;
 
 /** A drawing is only ever a picture: in an <img> nothing in it can run or load. */
 export function asPicture(code: string): string {
