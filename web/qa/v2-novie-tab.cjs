@@ -253,7 +253,7 @@ async function walk(browser, size, scheme) {
     await answered(11);
     await say('#fail-kept #quiet');
     await page.locator('[data-novie-failed="kept"]').waitFor({ timeout: 8000 });
-    check(/She has your message/.test(await page.locator('[data-novie-failed="kept"]').innerText()) && await box.inputValue() === '', `${at}: kept: she has it, and the box is empty`);
+    check(/^Novie has your message and answers it as soon as she is back\.$/.test((await page.locator('[data-novie-failed="kept"]').innerText()).trim()) && await box.inputValue() === '', `${at}: kept: she has it, and the box is empty`);
     await fits('kept');
     await shot('17-kept');
     await page.waitForTimeout(4500);
