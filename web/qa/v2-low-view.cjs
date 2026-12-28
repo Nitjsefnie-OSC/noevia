@@ -169,7 +169,7 @@ async function notch(browser, servers, side) {
       }
       await ctx.close();
     })));
-    await Promise.all([[[568, 320], 'en-GB', 'dark'], [[568, 320], 'de-DE', 'dark'], [[568, 320], 'de-DE', 'light'], [[844, 390], 'de-DE', 'dark']].map((x) => waitsWithHer(browser, servers, ...x)).concat(['right', 'left'].map((side) => notch(browser, servers, side))));
+    await Promise.all([[[568, 320], 'en-GB', 'dark'], [[568, 320], 'de-DE', 'dark'], [[568, 320], 'de-DE', 'light'], [[568, 320], 'fr-FR', 'dark'], [[844, 390], 'de-DE', 'dark']].map((x) => waitsWithHer(browser, servers, ...x)).concat(['right', 'left'].map((side) => notch(browser, servers, side))));
   } catch (e) { check(false, `stopped: ${e.message}`); } finally { await browser.close(); for (const s of servers) s.kill(); }
   console.log(failed ? `${failed} failed` : 'all passed');
   process.exit(failed ? 1 : 0);
