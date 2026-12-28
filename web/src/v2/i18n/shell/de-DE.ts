@@ -340,4 +340,6 @@ export const DE_DE_SHELL: Record<ShellKey, string> = {
   "rail.hers.onlyHers": "Ihre Antwort wurde gestoppt, die früheren Aufgaben nicht. Versuche es noch einmal.",
   "shell.notLoaded": "Diese Seite konnte nicht geladen werden. Noevia versucht es von selbst noch einmal.",
   "settingsPage.mail": "E-Mail",
+  "rail.hers.keys": "Was sie öffnet",
+  "rail.hers.newKey": "Neuer Schlüssel",
 };

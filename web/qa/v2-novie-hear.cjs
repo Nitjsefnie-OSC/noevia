@@ -284,6 +284,45 @@ async function shutting(browser) {
   } catch (e) { check(false, `every way out: ${String(e).split('\n')[0]}`); } finally { child.kill(); }
 }
 
+/** Something comes over the message box while he speaks, on a phone: a new device's card, which has the box make way on a low view, or a list he opens. The microphone is never open
+ *  without a way to shut it on the screen. */
+async function covered(browser) {
+  const SIDEWAYS = { width: 568, height: 320, phone: true }, UPRIGHT = { width: 393, height: 852, phone: true };
+  const soon = (ms) => new Date(Date.now() + ms).toISOString().replace(/\.\d+/, '');
+  const asking = { keys: { most: 8, asking: { ask: 'k_3Fq9sT2vXa7LmC4pRw8JdN', name: 'Windows', since: soon(0), until: soon(300000) }, list: [{ ask: null, name: null, at: null, noted: true }] } };
+  /** A button that is whole on the screen, with nothing over it. */
+  const reach = (page, sel) => page.evaluate((x) => { const b = document.querySelector(x); if (!b?.getClientRects().length) return false; const q = b.getBoundingClientRect(); return q.top >= 0 && q.bottom <= innerHeight + 0.5 && b.contains(document.elementFromPoint(q.left + q.width / 2, q.top + q.height / 2)); }, sel);
+  for (const [name, size] of [['sideways', SIDEWAYS], ['upright', UPRIGHT]]) {
+    const { child, base } = await stub(true);
+    try {
+      const { ctx, page, wrong } = await openChat(browser, base, size, 'dark', name === 'sideways' ? 'de-DE' : 'en-GB');
+      await page.locator(speak).tap(); await page.locator('[data-novie-hears="listening"]').waitFor();
+      await door(base, { falsely: { state: asking } }); await page.evaluate(() => window.dispatchEvent(new Event('online')));
+      await page.locator('[data-novie-new-device]').waitFor({ timeout: 10000 }); await page.waitForTimeout(500);
+      check(await live(page) === 1 && await reach(page, '[data-novie-hear-cancel]') && await reach(page, speak), `covered, ${name}: a new device asks while he speaks, and both ways to shut the microphone are in reach`, await live(page));
+      await page.screenshot({ path: path.join(OUT, `covered-${name}-card.png`) });
+      await page.locator('[data-novie-hear-cancel]').tap(); await page.waitForTimeout(400);
+      check(await live(page) === 0, `covered, ${name}: one press shuts it`);
+      if (name === 'sideways') check(!(await page.locator('[data-novie-box]').isVisible()), 'covered, sideways: then the message box makes way for the card');
+      await door(base, { falsely: null }); await page.evaluate(() => window.dispatchEvent(new Event('online'))); await page.locator('[data-novie-new-device]').waitFor({ state: 'detached', timeout: 10000 });
+      check(!wrong.length, `covered, ${name}: no error`, wrong); await ctx.close();
+    } catch (e) { check(false, `covered, ${name}: ${String(e).split('\n')[0]}`); } finally { child.kill(); }
+  }
+  const { child, base } = await stub(true);
+  try {
+    const { ctx, page } = await openChat(browser, base, UPRIGHT, 'dark');
+    await page.locator('[data-novie-box]').fill('#list Garden shed'); await page.locator('[data-novie-send]').tap();
+    const tile = page.locator('[data-novie-thing-card]').first(); await tile.waitFor({ timeout: 15000 }); await page.locator('[data-novie-stop]').waitFor({ state: 'detached', timeout: 15000 });
+    await page.locator(speak).tap(); await page.locator('[data-novie-hears="listening"]').waitFor(); await page.waitForTimeout(1200);
+    await tile.tap(); await page.locator('[data-novie-thing-pane="sheet"]').waitFor({ timeout: 8000 }); await page.waitForTimeout(400);
+    check(await live(page) === 0, 'covered, a list: he opens one while he speaks, and the microphone is shut', await live(page));
+    await page.keyboard.press('Escape'); await page.locator('[data-novie-thing-pane]').waitFor({ state: 'detached', timeout: 6000 });
+    for (let i = 0; i < 80 && await page.locator('[data-novie-box]').inputValue() !== WORDS; i += 1) await page.waitForTimeout(100);
+    check(await page.locator('[data-novie-box]').inputValue() === WORDS, 'covered, a list: what he had said is in the box');
+    await ctx.close();
+  } catch (e) { check(false, `covered, a list: ${String(e).split('\n')[0]}`); } finally { child.kill(); }
+}
+
 async function off(browser) {
   const { child, base } = await stub(false);
   try {
@@ -300,7 +339,7 @@ async function off(browser) {
   const browser = await chromium.launch({ executablePath: process.env.QA_CHROME_PATH || undefined, args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'] });
   try {
     const wanted = SIZES.filter((s) => !process.env.QA_SIZE || process.env.QA_SIZE.split(',').includes(s.name));
-    await Promise.all([off(browser), shutting(browser), themed(browser), languages(browser), ...wanted.map(async (size) => { for (const scheme of ['dark', 'light']) await walk(browser, size, scheme); })]);
+    await Promise.all([off(browser), covered(browser), shutting(browser), themed(browser), languages(browser), ...wanted.map(async (size) => { for (const scheme of ['dark', 'light']) await walk(browser, size, scheme); })]);
   } finally { await browser.close(); }
   console.log(`${passed} passed, ${failed} failed`);
   process.exit(failed ? 1 : 0);

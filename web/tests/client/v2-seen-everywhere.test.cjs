@@ -80,7 +80,7 @@ test('every card that asks has the rule: it says which question it is, or is one
     for (const m of fs.readFileSync(f, 'utf8').matchAll(/<ApprovalCard\b[^\n]*/g)) (/ asks=\{/.test(m[0]) ? asks : own).push(path.basename(f));
   }
   assert.deepEqual(own.sort(), ['NovieChat.tsx', 'TaskApproval.tsx']);
-  assert.deepEqual(asks.sort(), ['AgentHome.tsx', 'Chat.tsx', 'EverythingFeed.tsx', 'PageSaveCard.tsx', 'ProjectBrowser.tsx', 'RunDetail.tsx']);
+  assert.deepEqual(asks.sort(), ['AgentHome.tsx', 'Chat.tsx', 'EverythingFeed.tsx', 'NovieKeys.tsx', 'PageSaveCard.tsx', 'ProjectBrowser.tsx', 'RunDetail.tsx']);
   assert.match(fs.readFileSync(path.join(V2, 'components/TaskApproval.tsx'), 'utf8'), /useSeen\([^\n]*, end, false, start\)/);
   assert.match(fs.readFileSync(path.join(V2, 'surfaces/NovieChat.tsx'), 'utf8'), /disabled=\{says !== 'seen' \|\|/);
 });

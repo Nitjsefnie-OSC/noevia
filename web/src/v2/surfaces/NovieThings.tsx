@@ -181,7 +181,7 @@ export function NovieThingClosedNotice({ store }: { store: NovieThingsStore }) {
 }
 
 /** Renders the open thing beside the chat on wide screens or as a bottom sheet on phones / narrow screens. */
-export function NovieThingHost({ store, side }: { store: NovieThingsStore; side: boolean }) {
+export function NovieThingHost({ store, side, top }: { store: NovieThingsStore; side: boolean; /** What must not wait behind the sheet: it covers the whole page. */ top?: ReactNode }) {
   const t = useT();
   const state = useNovieThings(store);
   const openId = state.openId;
@@ -200,6 +200,16 @@ export function NovieThingHost({ store, side }: { store: NovieThingsStore; side:
       if (!document.activeElement || document.activeElement === document.body) prev.focus({ preventScroll: true });
     }
   }, [openId, side]);
+
+  const sheet = openId !== null && !side;
+  useEffect(() => {
+    const seen = window.visualViewport;
+    if (!sheet || !seen) return undefined;
+    // When the keyboard has gone, the drawer (vaul) nails the sheet to the height it had before. What has come onto it meanwhile would be cramped: it takes its own height again.
+    const free = () => { if (window.innerHeight - (window.visualViewport ?? seen).height < 60) document.querySelector<HTMLElement>('[data-novie-thing-pane="sheet"]')?.style.removeProperty('height'); };
+    seen.addEventListener('resize', free);
+    return () => seen.removeEventListener('resize', free);
+  }, [sheet]);
 
   if (!openId) return null;
   const snap = state.items[openId] ?? null;
@@ -232,6 +242,7 @@ export function NovieThingHost({ store, side }: { store: NovieThingsStore; side:
       <DrawerContent className="nt-thing-sheet" data-novie-thing-pane="sheet" data-thing-id={openId}>
         <DrawerTitle className="sr-only">{title}</DrawerTitle>
         <DrawerDescription>{title}</DrawerDescription>
+        {top}
         <ThingBody thingId={openId} store={store} inSheet />
       </DrawerContent>
     </Drawer>

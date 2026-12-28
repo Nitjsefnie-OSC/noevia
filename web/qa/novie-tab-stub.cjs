@@ -7,7 +7,7 @@ const path = require('node:path');
 
 const PREFIX = '/api/novie-tab';
 const COOKIE = 'noevia_novie_pass';
-const STATUS = { bad_request: 400, too_large: 413, locked: 423, touch_refused: 403, challenge_over: 409, not_found: 409, approval_over: 409, already_sent: 409, too_many: 429, bad_thing: 422 };
+const STATUS = { bad_request: 400, too_large: 413, locked: 423, touch_refused: 403, challenge_over: 409, not_found: 409, approval_over: 409, already_sent: 409, too_many: 429, busy: 409, wrong_number: 409, key_known: 409, keys_full: 409, bad_thing: 422 };
 
 /** Mirrors rs/bins/noevia-server/src/novie_tab/things.rs so QA planted-fault checks match the real front. */
 function validThingSnapshot(t) {
@@ -50,11 +50,13 @@ function pageHeaders(open) {
 // no (any of its codes, `lost`, or `ok` again), {"set":{"closed":true}} serves the next page without leave for the microphone.
 module.exports = (on, port, hears = false) => {
   if (!on) return { flag: {}, serve: () => false, hear: () => false, page: () => ({}) };
-  const { makeDoor, signed, PIECE } = require(path.join(__dirname, '..', '..', 'rs', 'contracts', 'novie-door', 'made-up-door.cjs'));
+  const { makeDoor, signed, cbor, PIECE } = require(path.join(__dirname, '..', '..', 'rs', 'contracts', 'novie-door', 'made-up-door.cjs'));
   const door = makeDoor({ rpId: 'localhost', origins: [`http://localhost:${port}`] });
   const ears = require(path.join(__dirname, '..', '..', 'rs', 'contracts', 'novie-hear', 'made-up-ear.cjs'));
   let gone = false, ear = 'ok', closed = false;
   const sounds = [];
+  /** The challenges for a passkey of a new device, each good once. */
+  const given = new Map();
   /** The door's lines for one request, without what belongs to the line itself. */
   const ask = (fields, each, over) => {
     if (gone) { over('lost'); return; }
@@ -109,6 +111,30 @@ module.exports = (on, port, hears = false) => {
       return;
     }
     if (route === 'POST /seen') { if (!pass) { locked(); return; } await one({ do: 'seen', pass, ...b }, (x) => said(200, x)); return; }
+    if (route === 'POST /key') {
+      const { step, ask: which } = b, late = () => refuse({ event: 'error', code: 'challenge_over', retry_after: null });
+      if (['begin', 'answer', 'refuse', 'noted'].includes(step) && !pass) { locked(); return; }
+      if (step === 'can') { const [x] = await all({ do: 'add_key', step: 'wait', ask: `k_${'0'.repeat(22)}` }); said(200, { can: x.event === 'key_state' }); return; }
+      if (step === 'make') {
+        const token = crypto.randomBytes(16).toString('base64url'), challenge = crypto.randomBytes(32).toString('base64url');
+        given.set(token, challenge);
+        said(200, { token, options: { challenge, rp: { name: 'noevia', id: 'localhost' }, user: { id: crypto.randomBytes(32).toString('base64url'), name: 'Novie', displayName: 'Novie' }, pubKeyCredParams: [-8, -7, -257].map((alg) => ({ alg, type: 'public-key' })), timeout: 60000, attestation: 'none', excludeCredentials: [], authenticatorSelection: { residentKey: 'preferred', userVerification: 'required', requireResidentKey: false }, extensions: { credProps: true }, hints: [] } });
+        return;
+      }
+      if (step === 'ask') {
+        // The front checks the registration with the code of its own passkeys and reads the key out of it; this reads the same places.
+        const challenge = given.get(b.token), { response } = b.credential;
+        given.delete(b.token);
+        if (!challenge) { late(); return; }
+        const client = JSON.parse(Buffer.from(response.clientDataJSON, 'base64url')), data = cbor(Buffer.from(response.attestationObject, 'base64url')).value.get('authData'), long = data.readUInt16BE(53);
+        if (client.challenge !== challenge || client.type !== 'webauthn.create' || client.origin !== `http://localhost:${port}` || (data[32] & 0x45) !== 0x45) { refuse({ event: 'error', code: 'touch_refused', retry_after: null }); return; }
+        const rest = data.subarray(55 + long), key = rest.subarray(0, rest.length - cbor(rest).rest.length);
+        await one({ do: 'add_key', step, key: { id: data.subarray(55, 55 + long).toString('base64url'), public: key.toString('base64url') }, name: b.name }, (x) => said(200, { ask: x.ask, number: x.number, until: x.until }));
+        return;
+      }
+      await one({ do: 'add_key', ...b, ...(pass && !['wait', 'drop'].includes(step) ? { pass } : {}), ask: which }, (x) => said(200, x.options ? toSign('add-key', x) : x.state ? { state: x.state } : step === 'answer' ? { name: x.name, at: x.at, count: x.count } : { [step === 'refuse' ? 'refused' : 'noted']: true }));
+      return;
+    }
     if (route === 'GET /things') {
       if (!pass) { locked(); return; }
       const lines = await all({ do: 'things', pass });

@@ -34,9 +34,9 @@ pub fn device_route(path: &str) -> bool {
     device::is_device_api(path) || matches!(path, "/device" | "/device/")
 }
 mod files;
-pub mod mfa;
 mod framing_preferences;
 pub mod memory_settings;
+pub mod mfa;
 mod open;
 pub mod operator;
 mod passkeys;
@@ -45,10 +45,11 @@ mod sharing;
 mod users;
 pub mod vault_mirror;
 
+pub use files::{tool_prefs, try_tool_prefs, ToolPrefs};
 use js_json::JValue;
+pub use passkeys::{other_lock_options, other_lock_verify, OtherLock};
 use server_auth::{Authenticator, Creds};
 use server_store::{RustAuth, StoreError, Writer};
-pub use files::{tool_prefs, try_tool_prefs, ToolPrefs};
 pub use sharing::{configuration as dav_configuration, DavConfig, DavEnv};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};

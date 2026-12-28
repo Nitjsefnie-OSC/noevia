@@ -340,4 +340,6 @@ export const SV_SE_SHELL: Record<ShellKey, string> = {
   "rail.hers.onlyHers": "Hennes svar stoppades, men inte de tidigare uppgifterna. Försök igen.",
   "shell.notLoaded": "Sidan kunde inte läsas in. Noevia försöker igen av sig själv.",
   "settingsPage.mail": "E-post",
+  "rail.hers.keys": "Vad som öppnar henne",
+  "rail.hers.newKey": "Ny nyckel",
 };
