@@ -401,5 +401,6 @@ test('her own question stands on an open list too, before the device, and on the
   await d.click(await d.waitFor(() => d.q('[data-novie-thing-pane] [data-novie-deny]'), { what: 'her question on the list again' }));
   await d.waitFor(() => d.q('[data-novie-new-device]'), { what: 'the device' });
   assert.deepEqual([where('ask'), where('new-device')], [[0, 0], [1, 0]]);
-  await d.settle(600); // the sheet still has a timer of its own
+  await d.act(async () => { tab.things.closeThing(); });
+  await d.waitFor(() => !d.q('[data-novie-thing-pane]') && d.q('.nt [data-novie-new-device]'), { what: 'the page again' });
 }));
