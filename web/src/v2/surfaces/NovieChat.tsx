@@ -139,7 +139,7 @@ function Locked({ state, tab }: { state: NovieState; tab: NovieTab }) {
         {stuck && (
           <div className="nt-key" data-novie-key="">
             <p>{t(why === 'no_passkey' ? 'novie.key.cannot' : phone ? 'novie.key.phone' : 'novie.key.elsewhere')}</p>
-            {phone && <Button type="button" variant="secondary" className="pointer-coarse:min-h-touch" data-novie-phone="" onClick={() => void tab.unlock(false, true)}><Smartphone aria-hidden /> {t('novie.key.button')}</Button>}
+            {phone && why !== 'no_passkey' && <Button type="button" variant="secondary" className="pointer-coarse:min-h-touch" data-novie-phone="" onClick={() => void tab.unlock(false, true)}><Smartphone aria-hidden /> {t('novie.key.button')}</Button>}
           </div>
         )}
         {state.card && <Ask key={state.card.request} card={state.card} state={state} tab={tab} locked />}

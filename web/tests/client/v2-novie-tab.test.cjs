@@ -3443,6 +3443,7 @@ test('a device without her passkey: why it stays locked, and the way over his ph
     await d.click(d.q('[data-novie-phone]')); await d.settle(20); const { hints, ...rest } = asks.at(-1); assert.deepEqual([hints, rest], [['hybrid'], plain], 'the browser begins with its code; everything else is the same');
   });
   await locked('NotAllowedError', { hybridTransport: false }, async ({ d }) => { await d.click(d.q('[data-novie-unlock]')); await d.waitFor(() => d.q('[data-novie-key]')); await d.settle(20); assert.equal(d.q('[data-novie-phone]'), null); assert.match(d.q('[data-novie-key]').textContent, /open her on one that does/); });
+  await locked('SecurityError', false, async ({ d }) => { await d.click(d.q('[data-novie-unlock]')); await d.waitFor(() => d.q('[data-novie-key]')); assert.equal(d.q('[data-novie-phone]'), null, 'not under the sentence that passkeys do not work here'); });
   await locked('Error', null, async ({ d }) => { await d.click(d.q('[data-novie-unlock]')); await d.waitFor(() => d.q('[data-novie-key]')); assert.equal(d.q('[data-novie-phone]'), null); assert.match(d.q('[data-novie-key]').textContent, /don.t work in this browser or app/); });
 });
 
