@@ -280,7 +280,7 @@ export function Models({ models, error, roles, admin, onChanged, onNotice }: { m
       <section aria-labelledby="v2-models-chat" className="flex flex-col gap-4">
         <h2 id="v2-models-chat" className="flex items-baseline gap-2 text-base font-medium text-fg">{t('engine.grp.chat')}<span className="text-xs font-normal tabular-nums text-fg-subtle">{chatModels.length}</span></h2>
         {group('loaded', t('engine.grp.loaded'), t('engine.grp.loadedEmpty'))}
-        {group('ready', t('engine.grp.ready'), t('engine.grp.readyEmpty'))}
+        {(by('ready').length > 0 || (chatModels.length > 0 && by('loaded').length === chatModels.length)) && group('ready', t('engine.grp.ready'), t('engine.grp.readyEmpty'))}
         {by('pending').length > 0 && (
           <section aria-labelledby="v2-models-pending" className="flex flex-col gap-2">
             <h3 id="v2-models-pending" tabIndex={-1} className="flex items-baseline gap-2 text-sm font-medium text-fg outline-none">{t('engine.st.pending')}<span className="text-xs font-normal tabular-nums text-fg-subtle">{by('pending').length}</span></h3>

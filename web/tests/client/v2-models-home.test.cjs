@@ -76,7 +76,7 @@ test('a server without the list of helpers: said so, never "nothing here" and ne
 
 test('what is wrong is said first; what isn\'t known isn\'t made up', async () => {
   await page({ services: SERVICES.map((s) => (s.id === 'ocr' ? { ...s, state: 'missing' } : s)), devices: null, drive: null }, async (t) => {
-    await t.home(); assert.match(t.say(t.q('.mh-hero')), /^This needs a look: Reads scans\.This server doesn.t say how much room is left\.$/); assert.equal(t.q('.mh-hero').dataset.ok, undefined); assert.match(t.say(t.row('sees')), /Not there$/);
+    await t.home(); await t.waitFor(() => /how much room/.test(t.say(t.q('.mh-hero'))), { timeout: 6000, what: 'the second refusal' }); assert.match(t.say(t.q('.mh-hero')), /^This needs a look: Reads scans\.This server doesn.t say how much room is left\.$/); assert.equal(t.q('.mh-hero').dataset.ok, undefined); assert.match(t.say(t.row('sees')), /Not there$/);
   });
   await page({ installed: INSTALLED.map((x) => ({ ...x, loaded: false, status: 'unloaded' })) }, async (t) => { await t.home(); assert.match(t.say(t.q('.mh-hero')), /^No model is loaded right now/); assert.match(t.say(t.row('talks')), /Not loaded$/); });
   await page({ devices: { ...DEVICES, machines: [{ ...DEVICES.machines[0], devices: [card('a', null), card('b', 13 * GIB)] }] } }, async (t) => {
@@ -161,7 +161,7 @@ test('as the live server answers: speed helpers without saying whose, the engine
   let asked = 0; const answer = net({ helpers: HELPERS });
   await withDom(server, { role: 'admin', hash: '#/settings/engine', handler: (rel) => (rel === '/api/model-manager/overview' && (asked += 1) === 1 ? json({ error: 'busy' }, 503) : answer(rel)) }, async (d) => {
     (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache(); const { EngineSurface } = await d.ssr('/src/v2/surfaces/Engine.tsx');
-    await d.mount(d.React.createElement(EngineSurface, { embedded: { section: '', lead: null } })); await d.waitFor(() => d.q('.mh-hero')); assert.doesNotMatch(d.q('.mh-hero').textContent, /on the drive/);
+    await d.mount(d.React.createElement(EngineSurface, { embedded: { section: '', lead: null } })); await d.waitFor(() => d.q('.mh-hero')); assert.doesNotMatch(d.q('.mh-hero').textContent, /on the drive|doesn.t say how much/, 'not said before it is known');
     await d.waitFor(() => /393 GB free on the drive/.test(d.q('.mh-hero').textContent), { timeout: 6000 }); await d.settle(3000); assert.equal(asked, 2, 'once more, not for ever');
   });
 });
@@ -199,9 +199,13 @@ test('a model whose file and settings are here but which the engine does not kno
   });
   await page({ helpers: HELPERS, installed: [INSTALLED[0], NEW] }, async (t) => { await t.home(); await t.click(t.row('talks')); assert.match(t.say(t.role('others')), /FreshHere, but the engine doesn.t know it yet$/); });
   await page({ installed }, async (t) => {
+    assert.doesNotMatch(t.text(), /Every model on this server is loaded/);
     const li = await t.waitFor(() => t.q('li[data-model="Fresh-0.6B-Q4_K_M"]')), part = li.closest('section'); assert.match(t.say(part), /^Here, but the engine doesn.t know it yet1Its file and its settings are here\./); assert.equal(t.q('#v2-models-failed'), null, 'it did not fail');
     await t.click(li.querySelector('button')); const names = [...li.querySelectorAll('button')].map((b) => b.textContent); assert.ok(names.includes('Delete') && !names.includes('Load') && !names.includes('Set role'), names.join('|'));
   }, 'admin', 'free');
+  await page({ installed: [INSTALLED[0], NEW] }, async (t) => { await t.waitFor(() => t.q('li[data-model]')); assert.doesNotMatch(t.text(), /Every model on this server is loaded/, 'one is not'); }, 'admin', 'free');
+  await page({ installed: [INSTALLED[0]] }, async (t) => { await t.waitFor(() => t.q('li[data-model]')); assert.match(t.text(), /Every model on this server is loaded/); }, 'admin', 'free');
+  await page({ devices: null, drive: null }, async (t) => { await t.home(); assert.doesNotMatch(t.say(t.q('.mh-hero')), /doesn.t say how much/); await t.waitFor(() => /doesn.t say how much room is left/.test(t.say(t.q('.mh-hero'))), { timeout: 6000, what: 'after the second refusal it is said' }); });
   await withDom(server, {}, async (d) => {
     const { isListableChatRow, isChatModelRow } = await d.ssr('/src/shared/model-kind.ts'), { offeredForRole } = await d.ssr('/src/v2/lib/auto-roles.ts'), { tunableModels } = await d.ssr('/src/v2/surfaces/Engine.tsx');
     assert.deepEqual([isListableChatRow(NEW), isChatModelRow(NEW), offeredForRole(NEW), tunableModels([NEW]).length], [false, false, false, 0]);
