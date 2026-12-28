@@ -155,7 +155,7 @@ function CardSettings({ repo, file }: { repo: string; file: string }) {
     ...(c.kind ? [[t('ai.models.card.kind'), c.kind] as [string, string]] : []),
   ];
   return (
-    <div data-card-settings className="mx-3 mb-3 flex flex-col gap-2 rounded-md bg-field px-3 py-2 sm:ml-9">
+    <div data-card-settings className="mx-2 mb-3 flex flex-col gap-2 rounded-md bg-field px-3 py-2 sm:ml-9 sm:mr-3">
       <h4 className="text-xs font-medium text-fg">{t('ai.models.card.title')}</h4>
       <dl className="grid grid-cols-1 gap-x-4 gap-y-2 text-xs sm:grid-cols-3">
         {rows.map(([name, value]) => (
@@ -190,7 +190,7 @@ function PlanSection({ answer }: { answer: PlanAnswer | null }) {
   if (answer.state === 'failed') return <p data-plan-failed className="px-3 pb-3 text-xs text-fg-muted sm:pl-9">{t('ai.models.plan.failed')}</p>;
   const p = answer.plan;
   return (
-    <div data-plan={p.fits ? 'fits' : 'no'} className="mx-3 mb-3 flex flex-col gap-1.5 rounded-md bg-field px-3 py-2 text-xs sm:ml-9">
+    <div data-plan={p.fits ? 'fits' : 'no'} className="mx-2 mb-3 flex flex-col gap-1.5 rounded-md bg-field px-3 py-2 text-xs sm:ml-9 sm:mr-3">
       <h4 className="flex flex-wrap items-center gap-2 font-medium text-fg">
         {t('ai.models.plan.title')}
         <Badge variant={p.fits ? 'success' : 'destructive'}>{t(p.fits ? 'ai.models.fit.fits' : 'ai.models.plan.noFit')}</Badge>
@@ -631,7 +631,7 @@ function QuantRows({ repo, owner, trusted, suggested, searchOptions, preview, ha
   return (
     <>
       {notes}
-      <ul id={listId} role="radiogroup" aria-label={t('ai.models.quants', { repo })} className="flex flex-col gap-1 px-3 pb-3 sm:pl-9">
+      <ul id={listId} role="radiogroup" aria-label={t('ai.models.quants', { repo })} className="flex flex-col gap-1 px-2 pb-2 sm:pl-9 sm:pr-3">
         {visibleRows.map(({ c, fit: estimate, verdict, have: on, wanted }) => {
           const left = remainingBytes(c.bytes, on, done[baseName(c.path)] ?? null);
           const isSelected = selected?.c.key === c.key;
@@ -660,7 +660,7 @@ function QuantRows({ repo, owner, trusted, suggested, searchOptions, preview, ha
                   ) : null}
                 </span>
               </label>
-              <Button size="sm" variant={isSelected ? 'brand' : 'secondary'} className="min-h-touch shrink-0 self-start sm:self-auto" data-quant-download disabled={on || !(c.bytes > 0)}
+              <Button size="sm" variant={isSelected ? 'brand' : 'secondary'} className="h-auto min-h-touch max-w-full shrink-0 self-start whitespace-normal py-2 sm:self-auto" data-quant-download disabled={on || !(c.bytes > 0)}
                 aria-label={t('ai.models.downloadName', { name: c.quant ?? baseName(c.path) })} onClick={() => onDownload({ kind: 'file', repo, owner, trusted, choice: c, fit, fitVerdict: verdict })}>
                 {t('ai.models.download')}
               </Button>
@@ -669,7 +669,7 @@ function QuantRows({ repo, owner, trusted, suggested, searchOptions, preview, ha
         })}
       </ul>
       {canFold && (
-        <div className="px-3 pb-2 sm:pl-9">
+        <div className="px-2 pb-2 sm:pl-9 sm:pr-3">
           <Button
             type="button"
             variant="ghost"

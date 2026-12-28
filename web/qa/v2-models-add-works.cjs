@@ -232,10 +232,16 @@ async function runViewport(browser, base, { name, width, height, locale, colorSc
   if (testLargeText) {
     await p.addStyleTag({ content: 'html{font-size:200%!important}' });
     await p.waitForTimeout(200);
-    await p.locator('[data-hub-result="synth-org/Many-19-GGUF"]').scrollIntoViewIfNeeded();
+    await p.locator('[data-hub-result="synth-org/Many-19-GGUF"] [data-quant-row="Q4_K_M"]').scrollIntoViewIfNeeded();
+    await p.waitForTimeout(100);
     await shot(p, `models-add-200pct-${name}`);
     const foldClip = await p.locator('[data-hub-result="synth-org/Many-19-GGUF"] [data-other-sizes="18"]').evaluate((e) => e.scrollWidth - e.clientWidth);
     check(foldClip <= 1, `${name}: fold button text not clipped at 200% text (${foldClip})`);
+    const dlPoke = await p.locator('[data-hub-result="synth-org/Many-19-GGUF"] [data-quant-row="Q4_K_M"]').evaluate((li) => {
+      const btn = li.querySelector('[data-quant-download]');
+      return btn ? btn.getBoundingClientRect().right - li.getBoundingClientRect().right : 0;
+    });
+    check(dlPoke <= 1, `${name}: download button stays inside quant card at 200% text (${Math.round(dlPoke)})`);
     check(await overflow(p) <= 1, `${name}: no horizontal overflow at 200% text (${await overflow(p)})`);
     await p.addStyleTag({ content: 'html{font-size:100%!important}' });
     await p.waitForTimeout(100);

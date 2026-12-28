@@ -87,6 +87,7 @@ async function view(browser, { w, h: tall, phone = false, theme = 'black', lang 
         return { out, badRows, badRoles, bildschirmLines, side: Math.max(document.documentElement.scrollWidth - innerWidth, home.scrollWidth - home.clientWidth) };
       });
       await p.locator('.mh-hero').scrollIntoViewIfNeeded(); await p.waitForTimeout(120); await shot('5-large-text');
+      await p.locator('[data-home-novie]').scrollIntoViewIfNeeded(); await p.waitForTimeout(120); await shot('5c-large-novie');
       await p.locator('[data-home-role=screen]').scrollIntoViewIfNeeded(); await p.waitForTimeout(120); await shot('5b-large-acts');
       check(layout.out.length === 0, `${at}: text twice as large: nothing past the edge ${layout.out.join(' | ')}`);
       check(layout.side <= 1, `${at}: text twice as large: no sideways scroll (${layout.side})`);
