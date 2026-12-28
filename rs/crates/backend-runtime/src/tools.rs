@@ -48,7 +48,14 @@ impl Tool for McpTool {
             let mut session = permit;
             control.check()?;
             session.initialize(control).await?;
-            let result = session.call(&self.name, arguments, control).await;
+            let safety = if self.writes {
+                crate::mcp::CallSafety::MutatingOrUnknown
+            } else {
+                crate::mcp::CallSafety::ReadOnlyIdempotent
+            };
+            let result = session
+                .call_with_safety(&self.name, arguments, safety, control)
+                .await;
             session.disconnect().await;
             result
         })
