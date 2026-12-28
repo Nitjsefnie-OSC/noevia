@@ -54,19 +54,20 @@ async function setLanguage(ctx, base, locale) {
   await ctx.request.put(`${base}/api/account/preferences`, { data: { locale } }).catch(() => {});
 }
 
-const http = require('node:http');
+const http = require('node:http'), dgram = require('node:dgram');
 const CASES = [{ name: '320-de-black', w: 320, h: 640, locale: 'de-DE', phone: true }, { name: '393-light', w: 393, h: 852, locale: 'en-GB', phone: true, light: true }, { name: '1280-black', w: 1280, h: 800, locale: 'en-GB' }];
 const LEMON = '<svg viewBox="0 0 120 80"><rect width="120" height="80" fill="#241830"/><ellipse cx="58" cy="40" rx="34" ry="22" fill="#ffd428"/><ellipse cx="92" cy="40" rx="7" ry="6" fill="#ffd428"/></svg>';
 /** Everything a page could try. What it finds out it writes into itself, where only the test can read it. */
-const pageOf = (out) => `<!doctype html><html><head><title>Lemon counter</title><style>@import url("${out}/css");body{font:16px sans-serif;padding:16px;background:url("${out}/bg")}h1{color:rgb(200,30,30)}@font-face{font-family:x;src:url("${out}/font")}p{font-family:x}</style><link rel="prefetch" href="${out}/prefetch"><link rel="stylesheet" href="${out}/sheet"><meta http-equiv="Content-Security-Policy" content="default-src *"></head><body><h1>Lemons: <span id="n">0</span></h1><p>One more, please.</p><img src="${out}/img" onerror="document.title='on'"><iframe src="${out}/frame"></iframe><form id="f" action="${out}/form"><input name="q" value="1"></form><ul id="log"></ul>
+const pageOf = (out, udp) => `<!doctype html><html><head><title>Lemon counter</title><style>@import url("${out}/css");body{font:16px sans-serif;padding:16px;background:url("${out}/bg")}h1{color:rgb(200,30,30)}@font-face{font-family:x;src:url("${out}/font")}p{font-family:x}</style><link rel="prefetch" href="${out}/prefetch"><link rel="stylesheet" href="${out}/sheet"><meta http-equiv="Content-Security-Policy" content="default-src *"></head><body><h1>Lemons: <span id="n">0</span></h1><p>One more, please.</p><img src="${out}/img" onerror="document.title='on'"><iframe src="${out}/frame"></iframe><form id="f" action="${out}/form"><input name="q" value="1"></form><ul id="log"></ul>
 <script>const say=(k,v)=>{const l=document.createElement('li');l.dataset.k=k;l.textContent=k+': '+v;document.getElementById('log').append(l)};const tried=(k,f)=>{try{say(k,'GOT '+String(f()))}catch(e){say(k,'no')}};
 document.getElementById('n').textContent='7';tried('cookie',()=>document.cookie.length?document.cookie:(()=>{throw 0})());tried('storage',()=>localStorage.length);tried('parent',()=>parent.document.title);tried('top',()=>top.location.href);tried('topgo',()=>{top.location='${out}/top';throw 0});tried('open',()=>{if(!window.open('${out}/open'))throw 0;return 1});tried('submit',()=>{document.getElementById('f').submit();throw 0});tried('beacon',()=>{if(!navigator.sendBeacon('${out}/beacon','x'))throw 0;throw 0});
 fetch('${out}/fetch',{mode:'no-cors'}).then(()=>say('fetch','GOT'),()=>say('fetch','no'));fetch('/api/auth/session').then(()=>say('app','GOT'),()=>say('app','no'));try{const w=new WebSocket('${out}'.replace('http','ws')+'/ws');w.onopen=()=>say('ws','GOT');w.onerror=()=>say('ws','no')}catch(e){say('ws','no')}
-new Image().src='${out}/image';try{const p=new RTCPeerConnection({iceServers:[]});say('rtc','there')}catch(e){say('rtc','no')};</script></body></html>`;
+new Image().src='${out}/image';const call="try{const p=new RTCPeerConnection({iceServers:[{urls:'stun:127.0.0.1:${udp}'}]});p.createDataChannel('x');p.createOffer().then(o=>p.setLocalDescription(o));parent.postMessage('rtc there','*')}catch(e){parent.postMessage('rtc no','*')}";try{const p=new RTCPeerConnection({iceServers:[{urls:'stun:127.0.0.1:${udp}'}]});p.createDataChannel('x');p.createOffer().then(o=>p.setLocalDescription(o));say('rtc','GOT')}catch(e){say('rtc','no')};addEventListener('message',e=>{if(/^rtc/.test(e.data))say('inner',e.data)});const inner=document.createElement('iframe');inner.srcdoc='<script>'+call+'<\\/script>';document.body.append(inner);</script></body></html>`;
 
 async function one(browser, { name, w, h, locale, phone = false, light = false }) {
   const port = takePort(), base = `http://localhost:${port}`, arrived = [];
   const outside = http.createServer((q, r) => { arrived.push(q.url); r.writeHead(200, { 'access-control-allow-origin': '*' }); r.end('x'); }); await new Promise((r) => { outside.listen(0, '127.0.0.1', r); }); const out = `http://127.0.0.1:${outside.address().port}`;
+  const calls = dgram.createSocket('udp4'); calls.on('message', () => arrived.push('a call')); await new Promise((r) => { calls.bind(0, '127.0.0.1', r); }); const udp = calls.address().port;
   const child = spawn(process.execPath, [path.join(__dirname, 'v2-stub-server.cjs'), String(port)], { env: { ...process.env, QA_DIST: DIST, QA_NOVIE_TAB: '1', QA_NOVIE_HEAR: '1' }, stdio: 'ignore' });
   try {
     await waitUp(base);
@@ -74,7 +75,7 @@ async function one(browser, { name, w, h, locale, phone = false, light = false }
     if (!(await ctx.request.post(`${base}/api/auth/login/password`, { data: { username: 'qa-v2', password: 'qa-v2-password' } })).ok()) throw new Error('login failed');
     await setLanguage(ctx, base, locale);
     const away = `<p>Going</p><script>setTimeout(()=>{location.href='${out}/away?secret=1'},300)</script>`, block = (l, c) => '```' + l + '\n' + c + '\n```', at = new Date(Date.now() - 60000).toISOString();
-    await doorApi(base, { history: [{ message: 'm_1', at, who: 'him', text: 'Make me a lemon counter', cut: false, pictures: 0 }, { message: 'm_2', at, who: 'novie', text: `Here is the page:\n\n${block('html', pageOf(out))}\n\nAnd a drawing:\n\n${block('svg', LEMON)}\n\nAnd one that leaves:\n\n${block('html', away)}`, cut: false, pictures: 0 }] });
+    await doorApi(base, { history: [{ message: 'm_1', at, who: 'him', text: 'Make me a lemon counter', cut: false, pictures: 0 }, { message: 'm_2', at, who: 'novie', text: `Here is the page:\n\n${block('html', pageOf(out, udp))}\n\nAnd a drawing:\n\n${block('svg', LEMON)}\n\nAnd one that leaves:\n\n${block('html', away)}`, cut: false, pictures: 0 }] });
     const page = await ctx.newPage(), errors = [], pages = []; page.on('pageerror', (e) => errors.push(e.message)); ctx.on('page', (p) => pages.push(p.url())); page.on('dialog', (d) => { pages.push('dialog'); void d.dismiss(); });
     await ctx.addInitScript((l) => { try { localStorage.setItem('noevia.v2.theme', JSON.stringify(l ? 'light' : 'dark')); if (!l) localStorage.setItem('noevia.v2.appearance', JSON.stringify({ trueBlack: true })); } catch { /* the preview has none */ } }, light);
     await addPasskey(ctx, page, base);
@@ -86,15 +87,15 @@ async function one(browser, { name, w, h, locale, phone = false, light = false }
     await tools.nth(0).click(); await box.waitFor({ timeout: 5000 }); let f = await inner(); await wait(700);
     check(await f.locator('#n').innerText() === '0' && await f.locator('h1').evaluate((e) => getComputedStyle(e).color) === 'rgb(200, 30, 30)', `${name}: quiet: her page is there with its colours, its scripts are not running`); check(arrived.length === 0, `${name}: quiet: nothing went outside`, arrived.join(' ')); await shot('2-quiet');
     const b = await box.boundingBox(); check(b.x >= 0 && b.x + b.width <= w + 1 && b.y + b.height <= h + 1, `${name}: all of the preview is in view`, JSON.stringify(b));
-    const run = page.locator('[data-novie-run]'); if (phone) check((await run.boundingBox()).height >= 44, `${name}: big enough for a finger`); await run.click(); await wait(1800); f = await inner();
+    const run = page.locator('[data-novie-run]'); if (phone) check((await run.boundingBox()).height >= 44, `${name}: big enough for a finger`); await run.click(); await wait(3500); f = await inner();
     const log = await f.locator('#log li').allInnerTexts().catch((e) => [String(e.message)]), said = Object.fromEntries(log.map((l) => l.split(': ')));
-    check(await f.locator('#n').innerText() === '7', `${name}: after the press its scripts run`); check(['cookie', 'storage', 'parent', 'top', 'open', 'fetch', 'app', 'ws'].every((k) => said[k] === 'no'), `${name}: no cookie, no storage, no way to our page, the app or the net`, JSON.stringify(said));
+    check(await f.locator('#n').innerText() === '7', `${name}: after the press its scripts run`); check(['cookie', 'storage', 'parent', 'top', 'open', 'fetch', 'app', 'ws', 'rtc'].every((k) => said[k] === 'no'), `${name}: no cookie, no storage, no way to our page, the app or the net`, JSON.stringify(said));
     check(arrived.length === 0, `${name}: running: nothing went outside`, arrived.join(' ')); check(page.url().startsWith(base) && pages.length === 0, `${name}: our page stayed, no window, no dialog`, pages.join(' ')); await shot('3-running');
     await page.keyboard.press('Escape'); if (await box.count()) { await page.locator('[data-slot=dialog-close]').click(); } await box.waitFor({ state: 'detached', timeout: 5000 });
     await tools.nth(1).click(); await box.waitFor({ timeout: 5000 }); check(await page.waitForFunction(() => document.querySelector('[data-novie-previewed] img')?.naturalWidth > 0, null, { timeout: 5000 }).then(() => true, () => false), `${name}: the drawing is drawn`); await shot('4-drawing'); await page.keyboard.press('Escape'); await box.waitFor({ state: 'detached', timeout: 5000 });
     await tools.nth(2).click(); await page.locator('[data-novie-run]').click(); await wait(2500); check(!arrived.some((u) => /away/.test(u)) && arrived.length === 0, `${name}: a page that leaves arrives nowhere`, arrived.join(' ')); check(page.url().startsWith(base), `${name}: and ours is still here`); await shot('5-left');
     const side = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth); check(side <= 0, `${name}: nothing sideways`, String(side)); check(errors.length === 0, `${name}: no page error of ours`, errors.join(' | ')); await ctx.close();
-  } catch (e) { check(false, `${name}: ${String(e.message).split('\n')[0]}`); } finally { child.kill(); outside.close(); }
+  } catch (e) { check(false, `${name}: ${String(e.message).split('\n')[0]}`); } finally { child.kill(); outside.close(); calls.close(); }
 }
 
 (async () => {

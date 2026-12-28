@@ -724,9 +724,10 @@ async fn history(settings: &Settings, pass: Option<Pass>, query: &str) -> Reply 
 /// The walled page in which a preview of what she wrote may run its scripts, after he has pressed for it. It is always
 /// the same and holds nothing: the words come from our page by `postMessage`, once. `sandbox` in the header gives it an
 /// origin of its own wherever it is opened, so it has no cookies, no storage and no way to this app; the policy lets it
-/// load and send nothing. Only our own page may frame it.
-const STAGE: &str = "<!doctype html><meta charset=\"utf-8\"><title>Preview</title><script>addEventListener('message',function(e){var d=e.data;if(e.source!==parent||!d||typeof d.html!=='string')return;document.open();document.write(d.html);document.close()},{once:true});parent.postMessage('stage','*')</script>";
-const STAGE_CSP: &str = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; frame-ancestors 'self'; base-uri 'none'; form-action 'none'";
+/// load and send nothing. Calls between browsers (WebRTC) aren't covered by the other rules in every browser: they have
+/// a rule of their own, and are taken away before her page comes in. Only our own page may frame it.
+const STAGE: &str = "<!doctype html><meta charset=\"utf-8\"><title>Preview</title><script>['RTCPeerConnection','webkitRTCPeerConnection','RTCDataChannel','WebTransport'].forEach(function(n){try{Object.defineProperty(window,n,{value:undefined,writable:false,configurable:false})}catch(e){}});addEventListener('message',function(e){var d=e.data;if(e.source!==parent||!d||typeof d.html!=='string')return;document.open();document.write(d.html);document.close()},{once:true});parent.postMessage('stage','*')</script>";
+const STAGE_CSP: &str = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; webrtc 'block'; frame-ancestors 'self'; base-uri 'none'; form-action 'none'";
 
 fn stage() -> Response<Body> {
     let mut res = Response::new(Body::from(STAGE));

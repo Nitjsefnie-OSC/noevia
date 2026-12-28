@@ -1756,6 +1756,7 @@ async fn the_stage_for_previews_is_walled_and_holds_nothing() {
     assert_eq!(rules[0], "sandbox allow-scripts", "{policy}");
     assert_eq!(rules[1], "default-src 'none'", "{policy}");
     assert!(rules.contains(&"frame-ancestors 'self'"));
+    assert!(rules.contains(&"webrtc 'block'"));
     for never in [
         "allow-same-origin",
         "allow-top",
@@ -1769,7 +1770,7 @@ async fn the_stage_for_previews_is_walled_and_holds_nothing() {
     ] {
         assert!(!policy.contains(never), "{never}: {policy}");
     }
-    assert_eq!(stage.text, him.get("/stage?x=<script>").await.text);
+    assert_eq!(stage.text, him.get("/stage?x=%3Cscript%3E").await.text);
     assert_eq!(door.heard().len(), heard);
 }
 
