@@ -75,31 +75,32 @@ impl SearchFitBudgets {
     }
 
     /// Three truthful GPU fit verdicts for a model file of `model_gib` GiB:
-    /// - `"beside"`: fits beside the currently loaded model(s) on the cards;
-    /// - `"instead"`: fits on the cards only instead of the currently loaded model(s);
-    /// - `"does_not_fit"`: exceeds usable GPU VRAM even alone.
-    pub fn verdict(&self, model_gib: f64) -> &'static str {
+    /// - `Some("beside")`: fits beside the currently loaded model(s) on the cards;
+    /// - `Some("instead")`: fits on the cards only instead of the currently loaded model(s);
+    /// - `Some("does_not_fit")`: exceeds usable GPU VRAM even alone;
+    /// - `None`: size is unknown, or live used VRAM is unknown (`beside_gb` is `None`) and the
+    ///   model is not larger than all cards (`model_gib <= instead_gb`) — never guess `"instead"`.
+    pub fn verdict(&self, model_gib: f64) -> Option<&'static str> {
         if !model_gib.is_finite() || model_gib <= 0.0 {
-            return "does_not_fit";
+            return None;
         }
-        if self
-            .beside_gb
-            .is_some_and(|beside| beside > 0.0 && model_gib <= beside)
-        {
-            "beside"
-        } else if model_gib <= self.instead_gb {
-            "instead"
-        } else {
-            "does_not_fit"
+        if model_gib > self.instead_gb {
+            return Some("does_not_fit");
+        }
+        match self.beside_gb {
+            Some(beside) if beside > 0.0 && model_gib <= beside => Some("beside"),
+            Some(_) => Some("instead"),
+            None => None,
         }
     }
 
-    /// Verdict directly from exact file byte size (`None` when `bytes <= 0` / size unknown).
+    /// Verdict directly from exact file byte size (`None` when `bytes <= 0` or live used VRAM is
+    /// unknown for a model that does not exceed `instead_gb`).
     pub fn verdict_bytes(&self, bytes: i128) -> Option<&'static str> {
         if bytes <= 0 {
             return None;
         }
-        Some(self.verdict(bytes as f64 / 1_073_741_824.0))
+        self.verdict(bytes as f64 / 1_073_741_824.0)
     }
 
     /// Verdict for the smallest positive-sized option (in GiB) of a search result.
@@ -113,7 +114,7 @@ impl SearchFitBudgets {
                 smallest = Some(gb);
             }
         }
-        smallest.map(|gb| self.verdict(gb))
+        smallest.and_then(|gb| self.verdict(gb))
     }
 
     /// Verdict for the smallest positive-byte option of a search result.

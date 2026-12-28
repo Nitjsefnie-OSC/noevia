@@ -2329,8 +2329,9 @@ mod host_fit_serialization_tests {
         }
         assert_eq!(v["smallestFitVerdict"], "beside");
 
-        // Case B: even when beside_gb is None (no live VRAM probe), smallestFitVerdict must be
-        // "instead" (from the 12 GB / 0.4 GB quants), NEVER "does_not_fit"!
+        // Case B: when beside_gb is None (live used VRAM unknown), anything <= instead_gb must
+        // answer null ("Not checked yet") — never falsely claim "instead" — while oversized
+        // quants (> instead_gb) still truthfully report "does_not_fit".
         let fb_no_live = SearchFitBudgets {
             beside_gb: None,
             instead_gb: 28.8,
@@ -2343,7 +2344,24 @@ mod host_fit_serialization_tests {
         let mut out2 = String::new();
         write_judged(&mut out2, &full_j, "", "[]", Some(&fb_no_live)).unwrap();
         let v2: serde_json::Value = serde_json::from_str(&out2).unwrap();
-        assert_eq!(v2["smallestFitVerdict"], "instead");
+        assert!(v2["smallestFitVerdict"].is_null());
+        let opts2 = v2["options"].as_array().unwrap();
+        assert_eq!(opts2[0]["fitVerdict"], "does_not_fit");
+        assert!(opts2[18]["fitVerdict"].is_null());
+
+        // Oversized-only repo still reports smallestFitVerdict = "does_not_fit" when used is unknown.
+        let oversized_only = Candidate {
+            files: std::sync::Arc::new(vec![
+                File { path: "big-Q8.gguf".into(), size: 70_000_000_000 },
+                File { path: "big-Q4.gguf".into(), size: 40_000_000_000 },
+            ]),
+            ..cand.clone()
+        };
+        let ov_j = discover::judge_with_option_limit(&oversized_only, 0.2, &empty, &empty, now, None).unwrap();
+        let mut out_ov = String::new();
+        write_judged(&mut out_ov, &ov_j, "", "[]", Some(&fb_no_live)).unwrap();
+        let v_ov: serde_json::Value = serde_json::from_str(&out_ov).unwrap();
+        assert_eq!(v_ov["smallestFitVerdict"], "does_not_fit");
 
         // Case C: realistic budget_gb = fb.instead_decimal_gb() with 13 "instead" quants + 1 "beside" quant:
         // legacy take(12) would drop the 14th ("beside") quant and misreport "instead"; full keeps all 14.
