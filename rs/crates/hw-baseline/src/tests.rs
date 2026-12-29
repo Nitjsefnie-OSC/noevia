@@ -253,6 +253,55 @@ fn small_vram_dense_offloads_layers() {
     assert!(n_gpu_layers > 0 && n_gpu_layers < 64);
 }
 
+/// Plain attention with 48 layers of 40 KV heads of 128: 48 * 40 * 256 * 2 bytes a token in f16, so
+/// 3840 MiB for 4096 tokens. No draft layers.
+fn large_kv(file_mib: u64) -> ModelFacts {
+    ModelFacts {
+        arch: "test-plain".into(),
+        file_bytes: file_mib << 20,
+        context_length: 131_072,
+        embedding_length: 5120,
+        block_count: 48,
+        head_count: 40,
+        head_count_kv: 40,
+        key_length: 128,
+        value_length: 128,
+        ..ModelFacts::default()
+    }
+}
+
+/// noevia#3074: 24000 free less 1470 of headroom and 768 to compute leave 21762 MiB. Half of it holds the KV of 8192
+/// tokens (7680 MiB); beside 2000 MiB of weights there is room for that of 16384 (15360 MiB), not of 32768.
+#[test]
+fn a_kv_cache_gets_all_that_whole_weights_leave() {
+    let mut h = one_big_gpu();
+    h.engine.flash_attn = false;
+    let b = baseline(&h, &large_kv(2000), None);
+    assert!(b.fits && b.kv_on_gpu, "{b:?}");
+    assert_eq!(b.offload, Offload::Full { n_gpu_layers: 49 });
+    assert_eq!(b.ctx, 16_384);
+    assert!(b.estimate.gpu_mib <= b.estimate.gpu_usable_mib, "{b:?}");
+    assert_eq!(b.reason("offload").unwrap().value, "all 49 layers on GPU");
+
+    // Weights of more than half leave less than half, so the KV keeps its half and layers move.
+    let b = baseline(&h, &large_kv(16_000), None);
+    assert!(matches!(b.offload, Offload::Partial { .. }), "{b:?}");
+    assert!(b.fits && b.estimate.kv_mib <= 21_762.0 / 2.0, "{b:?}");
+}
+
+/// The same issue: 7800 free less 1024 and 768 leave 6008 MiB, whose half does not hold 3840 MiB of KV. Of 20000 MiB in
+/// 49 parts the GPU takes 14, so 14286 stay in RAM and 16750 of 31548 MiB are left there, enough for 16384 tokens.
+#[test]
+fn a_kv_cache_in_ram_counts_only_the_weights_in_ram() {
+    let mut h = host(vec![gpu(0, 8 * GIB, 7800, 4, 16)]);
+    h.engine.flash_attn = false;
+    let b = baseline(&h, &large_kv(20_000), None);
+    assert!(b.fits && !b.kv_on_gpu, "{b:?}");
+    assert_eq!(b.offload, Offload::Partial { n_gpu_layers: 14 });
+    assert_eq!(b.ctx, 16_384);
+    assert!(b.estimate.ram_mib <= b.estimate.ram_usable_mib, "{b:?}");
+}
+
 #[test]
 fn pcie_x4_link_is_penalised_in_a_split() {
     // MODELHOST: the 27B Q4 holds on neither card alone, so both are used; main GPU is the x16 one.
