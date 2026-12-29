@@ -417,3 +417,23 @@ test('Scheduled tab displays lastResult including busy retry and missed states (
     assert.match(missedRes.textContent, /Last: Missed/);
   });
 });
+
+test('the search finds a schedule with a letter whose accent is beside it (#4704)', async () => {
+  const two = 'Zu\u0308rich', one = 'Z\u00fcrich';
+  const named = (id, over) => ({ ...SAMPLE_SCHEDULES[1], id, ...over });
+  const { handler } = makeServer({ schedules: [named('s-title', { title: one }), named('s-prompt', { prompt: two }), named('s-other', {})] });
+  await withDom(server, { role: 'admin', hash: '#/agents', handler }, async (d) => {
+    await mountAgentsWithInspector(d);
+    const panel = await d.waitFor(() => d.q('[data-tasks-panel]'), { what: 'Tasks panel' });
+    await d.click(panel.querySelector('[data-tasks-tab="scheduled"]'));
+    const listed = () => [...panel.querySelectorAll('[data-schedule-row]')].map((x) => x.getAttribute('data-schedule-row')).sort();
+    await d.waitFor(() => listed().length === 3, { what: 'the schedules' });
+    await d.click(panel.querySelector('[data-tasks-search-toggle]'));
+    await d.settle(30);
+    for (const typed of [two, one]) {
+      await d.setValue(panel.querySelector('[data-tasks-search]'), typed);
+      await d.settle(30);
+      assert.deepEqual(listed(), ['s-prompt', 's-title']);
+    }
+  });
+});

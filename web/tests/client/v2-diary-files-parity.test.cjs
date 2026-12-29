@@ -178,3 +178,18 @@ test('A reversed date range or incomplete search never starts a file scan', asyn
     assert.ok(!d.requests.some((r) => r.url === '/api/diary/file'));
   });
 });
+
+test('the file filter and the [[ suggestions find a name with its accent beside the letter (#4704)', async () => {
+  const two = 'Zu\u0308rich', one = 'Z\u00fcrich';
+  const { handler } = makeHandler({ [`${two}.md`]: '# A', [`${one} later.md`]: '# B', 'Other.md': '# C\n' });
+  await withDom(server, { role: 'member', hash: '#/diary', handler }, async (d) => {
+    await mountDiaryFiles(d);
+    const named = () => d.qa('nav[aria-label="Diary files"] button').map((b) => b.textContent.trim().normalize('NFC')).filter((x) => /\.md$/.test(x)).sort();
+    assert.equal(named().length, 3);
+    for (const typed of [two, one]) {
+      await d.setValue(d.q('#diary-file-filter'), typed);
+      await d.settle(60);
+      assert.deepEqual(named(), [`${one} later.md`, `${one}.md`]);
+    }
+  });
+});

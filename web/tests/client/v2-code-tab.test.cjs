@@ -199,6 +199,16 @@ test('search looks through titles and projects; All projects narrows to one, on 
   await shell({ hash: '#/code', tasks: [], active: [] }, async (d) => assert.ok(!menu(d).querySelector('input[type="search"]'), 'nothing to search'));
 });
 
+test('the search finds a letter with its accent beside it (#4704)', async () => {
+  const two = 'Zu\u0308rich', one = 'Z\u00fcrich';
+  await shell({ hash: '#/code', tasks: [row('a', 'p1', 'completed', 90, { title: one }), row('d', 'p2', 'failed', 3000, { projectName: two }), row('e', 'p2', 'failed', 3100)] }, async (d) => {
+    for (const typed of [two, one]) {
+      await d.setValue(menu(d).querySelector('input[type="search"]'), typed);
+      assert.deepEqual(listed(d), [['Earlier', 'ad']]);
+    }
+  });
+});
+
 test('many earlier tasks: thirty, and the rest on request; the open one is always there', async () => {
   const many = Array.from({ length: 40 }, (_, i) => row(`m${i}`, 'p1', 'completed', i + 1));
   await shell({ hash: '#/code/p1/m39', tasks: many }, async (d) => {

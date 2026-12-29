@@ -254,3 +254,23 @@ test('only a new chat\'s first message asks for a suggestion', async () => {
     assert.equal(d.requests.some((r) => r.url === '/api/chat-framing/suggest'), false);
   });
 });
+
+test('the chat list finds a letter with its accent beside it, in a title, a project and a tag, and asks the server for one sign (#4704)', async () => {
+  const two = 'Zu\u0308rich', one = 'Z\u00fcrich';
+  for (const [typed, stored] of [[two, one], [one, two]]) {
+    const w = world({ chats: [...CHATS, { id: 'c5', title: `${stored} trip`, updatedAt: 9, createdAt: 1, frame: frame([stored]) }] });
+    await withDom(server, { hash: '#/chat', handler: w.handler }, async (d) => {
+      await screen(d);
+      await d.click(d.q(`button[aria-label="Show chats tagged #${stored}"]`));
+      await d.settle(60);
+      const input = d.q('input[aria-label^="Search chats"]');
+      for (const text of [typed, `#${typed}`, `#${typed} ${typed}`]) {
+        await d.setValue(input, text);
+        await d.settle(400);
+        assert.equal(rows(d).length, 1, text);
+        assert.match(rows(d)[0], /trip/);
+      }
+      assert.deepEqual(d.requests.filter((r) => r.url.startsWith('/api/chats/search')).map((r) => new URL(r.url, 'http://x').searchParams.get('q')), ['z\u00fcrich']);
+    });
+  }
+});

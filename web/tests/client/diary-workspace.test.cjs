@@ -186,6 +186,18 @@ test('tag matching reads the tags property as well as prose, and never reads cod
  assert.deepEqual(Array.from(markdownTags('# A heading\n`#inline`\n```\n#hidden\n```\n')),[]);
 });
 
+test('a letter with its accent beside it is found by text and by tag, and a backlink still finds its path (#4704)',async()=>{
+ const {searchMarkdownFolder}=load('diary-file-search.ts');
+ const two='Zu\u0308rich',one='Z\u00fcrich',files={'a.md':`To ${two} #${two}`,'b.md':`To ${one} #${one}`,[`${two}.md`]:'# A place','link.md':`[There](${encodeURIComponent(two)}.md)`};
+ const options={path:'',list:async()=>({files:Object.keys(files).map(path=>({path,name:path,isDir:false}))}),read:async path=>({path,content:files[path],version:'v'})};
+ for(const typed of [two,one]){
+  const text=await searchMarkdownFolder({...options,query:typed});assert.deepEqual(Array.from(text.results,r=>r.path),['a.md','b.md']);
+  assert.match(text.results[0].snippet,/Z\u00fcrich/);
+  const tagged=await searchMarkdownFolder({...options,query:'',filters:{tag:typed}});assert.deepEqual(Array.from(tagged.results,r=>r.path),['a.md','b.md']);
+ }
+ const back=await searchMarkdownFolder({...options,query:`${two}.md`,kind:'backlinks'});assert.deepEqual(Array.from(back.results,r=>r.path),['link.md']);
+});
+
 test('local rescan cancellation refuses before traversal and after a suspended file read',async()=>{
   const api=load('diary-workspace.ts'),controller=new AbortController();let visited=0;
   const root={async *values(){visited++;yield {kind:'file',name:'one.md',async getFile(){return {size:3,async text(){controller.abort();return 'one';}}}};yield {kind:'file',name:'two.md',async getFile(){throw Error('cancelled scan must not reach second file');}};}};

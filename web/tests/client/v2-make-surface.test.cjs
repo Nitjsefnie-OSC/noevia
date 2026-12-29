@@ -732,3 +732,28 @@ test('Make surface boundary guard: zero mock Vault data and Engine/ModeSwitch un
   const dataSrc = fs.readFileSync(path.join(V2, 'data', 'make-data.ts'), 'utf8');
   assert.doesNotMatch(dataSrc, /data\/mock/, 'make-data must use real APIs only');
 });
+
+test('the search finds pages and outputs with a letter whose accent is beside it (#4704)', async () => {
+  const two = 'Zu\u0308rich', one = 'Z\u00fcrich';
+  const page = (id, title) => ({ id, title, version: 'v1', bytes: 1, createdAt: 1, updatedAt: 1, savedBy: 'you' });
+  const output = (id, points) => ({ id, runId: `run-${id}`, kind: 'briefing', title: 'Brief', points, createdAt: 1 });
+  const handler = (rel) => {
+    const p = new URL(rel, 'http://localhost').pathname;
+    if (p === '/api/features') return { flags: { agents: true }, features: [] };
+    if (p === '/api/workspace') return { projects: [], freeChats: [] };
+    if (p === '/api/agents/outputs') return { outputs: [output('o-hit', [two]), output('o-other', ['Quiet'])] };
+    if (p === '/api/spaces') return { revision: 1, spaces: [{ id: 'sp', name: 'Docs', createdAt: 1, updatedAt: 1 }] };
+    if (p === '/api/spaces/sp/pages') return { pages: [page('p-hit', one), page('p-other', 'Quiet')], truncated: false };
+    return undefined;
+  };
+  await withDom(server, { role: 'admin', hash: '#/make', handler }, async (d) => {
+    await mountMake(d, { userId: 'accent', withCodeTasks: false });
+    const shown = () => ['page', 'output'].flatMap((kind) => d.qa(`[data-make-${kind}-card]`).map((x) => x.getAttribute(`data-make-${kind}-card`)));
+    await d.waitFor(() => shown().length === 4, { what: 'the pages and the outputs' });
+    for (const typed of [two, one]) {
+      await d.setValue(d.q('[data-make-search]'), typed);
+      await d.settle(60);
+      assert.deepEqual(shown(), ['p-hit', 'o-hit']);
+    }
+  });
+});

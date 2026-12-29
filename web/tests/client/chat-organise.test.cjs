@@ -57,6 +57,17 @@ test('#tag search: tags filter by frame, the rest by title; a plain query behave
   assert.deepEqual(m(' spaced'),['c'],'without a tag the whole query, spaces included, is matched as before');
 });
 
+test('a letter with its accent beside it is the same letter, in tags and in [[ candidates (#4704)',()=>{
+  const two='Zu\u0308rich',one='Z\u00fcrich';
+  const chats=[chat('a',one,frame([two])),chat('b',two,frame([`${one}/lake`]))];
+  const tree=plain(org.tagTree(chats));
+  assert.deepEqual(tree.map(n=>[n.name,n.count]),[[two,2]],'one tag, shown as it is stored');
+  for(const typed of [two,one]){
+    assert.deepEqual(chats.map(c=>org.hasTag(c,typed)),[true,true]);
+    assert.equal(org.chatLinkCandidates(typed,chats,'x').length,2);
+  }
+});
+
 test('backlinks: only chats in the given lists that link here, newest first, never itself or archived',()=>{
   const chats=[chat('t','Target',frame([],['t'])),chat('x','X',frame([],['t']),{updatedAt:5}),chat('y','Y',frame([],['t','z']),{updatedAt:9}),chat('z','Z',frame([],['q'])),chat('old','Old',frame([],['t']),{archived:true})];
   assert.deepEqual(plain(org.backlinks('t',chats).map(c=>c.id)),['y','x']);
