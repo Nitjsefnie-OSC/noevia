@@ -830,4 +830,5 @@ export const SV_SE_ACCOUNT: Record<AccountKey, string> = {
   "account.storage.newFolderExisted": "”{name}” finns redan här.",
   "account.storage.newFolderPathTooLong": "Den mappsökvägen är för lång. Korta namnet eller skapa mappen högre upp.",
   "account.storage.newFolderNoPermission": "Det här kontot har inte behörighet att skapa en mapp här.",
+  "account.data.importStopped": "Resten kunde inte importeras. Välj samma fil igen: chattar som redan finns hoppas över.",
 };

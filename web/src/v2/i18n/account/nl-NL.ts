@@ -830,4 +830,5 @@ export const NL_NL_ACCOUNT: Record<AccountKey, string> = {
   "account.storage.newFolderExisted": "“{name}” bestaat hier al.",
   "account.storage.newFolderPathTooLong": "Dat mappad is te lang. Kort de naam in of maak de map hogerop aan.",
   "account.storage.newFolderNoPermission": "Dit account heeft geen toestemming om hier een map aan te maken.",
+  "account.data.importStopped": "De rest kon niet worden geïmporteerd. Kies hetzelfde bestand opnieuw: chats die er al zijn, worden overgeslagen.",
 };

@@ -14,7 +14,8 @@
 
 use base64::Engine as _;
 use serde_json::Value;
-use server_export::route::{export, Outcome};
+use server_export::assemble::Limits;
+use server_export::route::{export, export_within, Outcome};
 use sha2::{Digest, Sha256};
 use std::io::Read;
 use std::path::Path;
@@ -96,7 +97,16 @@ fn every_node_case_is_answered_as_node_answers_it() {
         }
         let user = c["user"].as_str().unwrap();
         let now = c["now"].as_i64().unwrap();
-        let got = export(root.path(), user, now);
+        let got = if id == "just-enough-chats" {
+            // noevia#4776: Node wrote them all in one file, which no import takes.
+            let limits = Limits {
+                part_chats: usize::MAX,
+                ..Limits::default()
+            };
+            export_within(root.path(), user, now, limits)
+        } else {
+            export(root.path(), user, now)
+        };
         let node = &c["node"];
         if c.get("refusal").is_some() {
             assert!(
@@ -549,7 +559,6 @@ fn more_chats_than_an_import_takes_come_out_in_several_files() {
 /// Past the limit on a whole export a chat is left out and named; the ones after it still go in.
 #[test]
 fn a_chat_with_no_room_left_is_named_and_the_others_come_out() {
-    use server_export::assemble::Limits;
     let (root, dir, user) = tenant();
     let list = r#"[{"id":"a","title":"A"},{"id":"b","title":"Big\none"},{"id":"z","title":"Z"}]"#;
     std::fs::write(dir.join("free-chats.json"), list).unwrap();
@@ -561,12 +570,7 @@ fn a_chat_with_no_room_left_is_named_and_the_others_come_out() {
         max_bytes: 1024 * 1024,
         ..Limits::default()
     };
-    let (zip, _) = whole(server_export::route::export_within(
-        root.path(),
-        user,
-        0,
-        limits,
-    ));
+    let (zip, _) = whole(export_within(root.path(), user, 0, limits));
     let files = entries(&zip);
     let json = &files["conversations.json"];
     assert_eq!(

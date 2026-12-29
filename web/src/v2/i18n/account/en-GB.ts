@@ -829,5 +829,6 @@ export const EN_GB_ACCOUNT = {
   "account.storage.newFolderExisted": "“{name}” already exists here.",
   "account.storage.newFolderPathTooLong": "That folder path is too long. Shorten the name or create it higher up.",
   "account.storage.newFolderNoPermission": "This account does not have permission to create a folder here.",
+  "account.data.importStopped": "The rest could not be imported. Choose the same file again: chats already here are skipped.",
 };
 export type AccountKey = keyof typeof EN_GB_ACCOUNT;

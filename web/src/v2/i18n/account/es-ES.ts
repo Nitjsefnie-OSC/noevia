@@ -830,4 +830,5 @@ export const ES_ES_ACCOUNT: Record<AccountKey, string> = {
   "account.storage.newFolderExisted": "«{name}» ya existe aquí.",
   "account.storage.newFolderPathTooLong": "Esa ruta de carpeta es demasiado larga. Acorta el nombre o créala más arriba.",
   "account.storage.newFolderNoPermission": "Esta cuenta no tiene permiso para crear una carpeta aquí.",
+  "account.data.importStopped": "El resto no se pudo importar. Elige el mismo archivo otra vez: los chats que ya están se omiten.",
 };

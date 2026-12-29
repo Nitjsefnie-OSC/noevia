@@ -830,4 +830,5 @@ export const FR_FR_ACCOUNT: Record<AccountKey, string> = {
   "account.storage.newFolderExisted": "« {name} » existe déjà ici.",
   "account.storage.newFolderPathTooLong": "Ce chemin de dossier est trop long. Raccourcissez le nom ou créez-le plus haut.",
   "account.storage.newFolderNoPermission": "Ce compte n’a pas l’autorisation de créer un dossier ici.",
+  "account.data.importStopped": "Le reste n’a pas pu être importé. Choisissez à nouveau le même fichier : les discussions déjà présentes sont ignorées.",
 };

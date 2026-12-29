@@ -122,7 +122,7 @@ export async function downloadConversations(): Promise<string> {
 
 export interface ImportResult { imported: number; skipped: unknown[]; projectsCreated: number }
 
-/** `parsed` is the already-parsed conversations.json (see components/data/readExport.ts). */
+/** `parsed` is one already-parsed conversations file (see components/data/readExport.ts). */
 export async function importConversations(parsed: unknown): Promise<ImportResult> {
   const r = await apiFetch('/api/import/conversations', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(parsed) });
   const body = (await r.json().catch(() => ({}))) as { imported?: unknown; skipped?: unknown; projectsCreated?: unknown; error?: unknown };

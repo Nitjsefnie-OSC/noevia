@@ -20,7 +20,7 @@
 //! - the export ([`MAX_BYTES`], for the server's disk and the browser that has to hold the
 //!   download): a chat that no longer fits is left out as a whole, and `README.md` and a short file
 //!   in its place say so. The chats after it still go in when they fit;
-//! - `conversations.json` ([`PART_BYTES`], what an import takes): past it the next chats go to
+//! - `conversations.json` ([`PART_BYTES`] and [`PART_CHATS`], what an import takes): past either the next chats go to
 //!   `conversations-2.json`, …, each a whole file of the same format, imported on its own;
 //! - the server's drive ([`crate::disk`]): an export that would use up its reserve is stopped;
 //! - the number of chats: more than a ZIP of this form holds is still refused, as in Node.
@@ -45,12 +45,15 @@ const MARK: &str = "mid";
 pub const MAX_BYTES: u64 = 1024 * 1024 * 1024;
 /// One `conversations.json`: what an import accepts (server-projects `import::MAX_BYTES`, the same in older versions).
 pub const PART_BYTES: u64 = server_projects::import::MAX_BYTES as u64;
+/// The chats of one `conversations.json`: as many as an import accepts (sbstndalton/noevia#4776).
+pub const PART_CHATS: usize = server_projects::import::MAX_CHATS;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
     pub max_bytes: u64,
     pub max_entries: usize,
     pub part_bytes: u64,
+    pub part_chats: usize,
 }
 
 impl Default for Limits {
@@ -59,6 +62,7 @@ impl Default for Limits {
             max_bytes: MAX_BYTES,
             max_entries: crate::MAX_ENTRIES,
             part_bytes: PART_BYTES,
+            part_chats: PART_CHATS,
         }
     }
 }
@@ -452,7 +456,9 @@ impl Builder {
         let (mut from, mut start, mut before) = (0usize, 0u64, 0u64);
         for (i, end) in self.records.iter().enumerate() {
             let between = 6 * (i - from) as u64;
-            if i > from && end - start + between + around > self.limits.part_bytes {
+            let full = i - from >= self.limits.part_chats
+                || end - start + between + around > self.limits.part_bytes;
+            if i > from && full {
                 parts.push(from..i);
                 (from, start) = (i, before);
             }
@@ -620,9 +626,10 @@ fn readme(
 ) -> String {
     let mut json = if parts > 1 {
         format!(
-            "- `conversations.json` to `{}`: everything above in {parts} files (format {FORMAT}), because an import takes one file of up to {} MB. Import each of them.",
+            "- `conversations.json` to `{}`: everything above in {parts} files (format {FORMAT}), because an import takes one file of up to {} MB and {} chats. Import this ZIP, or each of them.",
             part_name(parts - 1),
-            PART_BYTES / (1024 * 1024)
+            PART_BYTES / (1024 * 1024),
+            thousands(PART_CHATS)
         )
     } else {
         format!("- `conversations.json`: everything above in one file (format {FORMAT}).")

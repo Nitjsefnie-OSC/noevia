@@ -4,9 +4,9 @@ import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
   AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from '../components/ui/alert-dialog';
-import { readConversationsFile } from '../../shared/readExport';
+import { readConversationsFiles } from '../../shared/readExport';
 import { restorePatch } from '../../shared/chat-archive';
-import { downloadConversations, fetchRetention, importConversations, importSummary, saveRetention, type Retention } from '../data/account-data';
+import { downloadConversations, fetchRetention, importConversations, importSummary, saveRetention, type ImportResult, type Retention } from '../data/account-data';
 import { useOptionalWorkspace, type ChatRow } from '../data/workspace';
 import { plainError } from '../lib/errors';
 import { Choice, Row, Section } from './SettingsPanes';
@@ -46,29 +46,41 @@ function ExportImport() {
   const [busy, setBusy] = useState<'' | 'export' | 'import'>('');
   const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
 
-  const run = async (kind: 'export' | 'import', task: () => Promise<string>, failed: string) => {
+  const run = async (kind: 'export' | 'import', task: () => Promise<string>, failed: (e: unknown) => string) => {
     if (busyNow.current) return;
     busyNow.current = true;
     setBusy(kind);
     setMessage(null);
     try { setMessage({ ok: true, text: await task() }); }
-    catch (e) { setMessage({ ok: false, text: plainError(e, failed) }); }
+    catch (e) { setMessage({ ok: false, text: failed(e) }); }
     finally { busyNow.current = false; setBusy(''); if (picker.current) picker.current.value = ''; }
   };
 
-  const doImport = (file: File) => run('import', async () => {
-    const text = await readConversationsFile(file);
-    let parsed: unknown;
-    try { parsed = JSON.parse(text); } catch { throw new Error(t('account.data.notAnExport')); }
-    const result = await importConversations(parsed);
-    await refresh().catch(() => undefined);
-    return importSummary(result);
-  }, t('account.data.importFailed'));
+  const doImport = (file: File) => {
+    const all: ImportResult = { imported: 0, skipped: [], projectsCreated: 0 };
+    let parts = 0;
+    return run('import', async () => {
+      try {
+        for await (const text of readConversationsFiles(file)) {
+          let parsed: unknown;
+          try { parsed = JSON.parse(text); } catch { throw new Error(t('account.data.notAnExport')); }
+          const part = await importConversations(parsed);
+          parts += 1;
+          all.imported += part.imported;
+          all.skipped = all.skipped.concat(part.skipped);
+          all.projectsCreated += part.projectsCreated;
+        }
+      } finally {
+        if (parts) await refresh().catch(() => undefined);
+      }
+      return importSummary(all);
+    }, (e) => (parts ? `${importSummary(all)} ${t('account.data.importStopped')}` : plainError(e, t('account.data.importFailed'))));
+  };
 
   return (
     <Section title={t('account.data.title')} hint={t('account.data.hint')}>
       <Row label={t('account.data.exportLabel')} hint={t('account.data.exportHint')}>
-        <Button variant="secondary" disabled={busy !== ''} onClick={() => void run('export', async () => t('account.data.downloaded', { name: await downloadConversations() }), t('account.data.exportFailed'))}>
+        <Button variant="secondary" disabled={busy !== ''} onClick={() => void run('export', async () => t('account.data.downloaded', { name: await downloadConversations() }), (e) => plainError(e, t('account.data.exportFailed')))}>
           {busy === 'export' ? t('account.data.preparing') : t('account.data.export')}
         </Button>
       </Row>
