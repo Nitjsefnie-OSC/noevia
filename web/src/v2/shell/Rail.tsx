@@ -33,7 +33,7 @@ import { clearGeneratedTitle } from '../data/chat-streams';
 import { archivePatch, restorePatch } from '../../shared/chat-archive';
 import { chatMoveTargets } from '../../shared/chat-move';
 import { hasTag, tagTree, type TagNode } from '../../shared/chat-organise';
-import { parseSidebarQuery } from '../../shared/sidebar-search';
+import { parseSidebarQuery, searchText } from '../../shared/sidebar-search';
 import { useFeature } from '../data/features';
 import { FILTER_TAG_EVENT } from '../components/ChatLinks';
 import { currentRoute, go, goPath, useHashParts, useSubroute, useSurface, type Surface } from './routes';
@@ -538,11 +538,11 @@ function RecentsList({ onOpen, sheet }: { onOpen: (id: string) => void; sheet?: 
     if (activeOnly && !isActive(c)) setActiveOnly(false);
     setRestored(c.id);
   };
-  const q = query?.trim().toLowerCase() ?? '';
+  const q = searchText(query?.trim() ?? '');
   // C19: with chat organising on, `#tag` words filter by the chat's tags (a parent tag also matches the tags under it); the rest is the usual text match.
   const parsed = framing ? parseSidebarQuery(query ?? '') : { tags: [] as string[], text: q };
   const tagQuery = parsed.tags.length > 0;
-  const textQuery = (tagQuery ? parsed.text : q).toLowerCase();
+  const textQuery = searchText(tagQuery ? parsed.text : q);
   // #1450 parity: titles match here, message text on the server (debounced).
   useEffect(() => {
     setSearchFailed(false);
@@ -558,7 +558,7 @@ function RecentsList({ onOpen, sheet }: { onOpen: (id: string) => void; sheet?: 
     .filter((c) => !!c.archived === showArchived)
     .filter((c) => !activeOnly || isActive(c))
     .filter((c) => !tagQuery || parsed.tags.every((tag) => hasTag(c, tag)))
-    .filter((c) => !textQuery || c.title.toLowerCase().includes(textQuery) || projectName(c)?.toLowerCase().includes(textQuery) || (!tagQuery && textHits.has(c.id)));
+    .filter((c) => !textQuery || searchText(c.title).includes(textQuery) || searchText(projectName(c) ?? '').includes(textQuery) || (!tagQuery && textHits.has(c.id)));
   const pinned = visible.filter((c) => c.pinned);
   const rest = visible.filter((c) => !c.pinned);
   const archivedCount = rows.filter((c) => c.archived).length;

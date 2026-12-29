@@ -21,8 +21,9 @@ export function proseOnly(text:string):string {
   }).join('\n').replace(/(`+)[\s\S]*?\1/g,'');
 }
 export function markdownTags(text:string):string[] {
-  const prose=proseOnly(text);
-  return [...new Set([...frontmatterTags(text),
+  // One sign for an accented letter: written as two, the second ends the tag.
+  const whole=text.normalize('NFC'),prose=proseOnly(whole);
+  return [...new Set([...frontmatterTags(whole),
     ...[...prose.matchAll(/(?:^|\s)#([\p{L}\p{N}_][\p{L}\p{N}_/-]*)/gu)].map(m=>m[1].toLocaleLowerCase())])];
 }
 export type FileSearchResult = {path:string;snippet:string};
@@ -33,9 +34,10 @@ export async function searchMarkdownFolder(options: {
   path:string; query:string; kind?:'text'|'backlinks'; signal?:AbortSignal; filters?:FileSearchFilters;
   list:(path:string)=>Promise<{files:FileEntry[]}>; read:(path:string)=>Promise<DiaryFile>;
 }):Promise<FileSearchReport> {
-  const query=options.query.trim().toLocaleLowerCase();
+  // Both sides in NFC (sbstndalton/noevia#4704), but not for backlinks: those compare paths, which stay as they are.
+  const query=options.query.normalize('NFC').trim().toLocaleLowerCase();
   const filters=options.kind==='backlinks'?{}:options.filters || {};
-  const tag=(filters.tag || '').trim().replace(/^#/,'').toLocaleLowerCase();
+  const tag=(filters.tag || '').normalize('NFC').trim().replace(/^#/,'').toLocaleLowerCase();
   const filtering=!!(filters.from || filters.to || tag);
   if((query.length<2 && !(query.length===0 && filtering)) || query.length>(options.kind==='backlinks'?500:200))throw Error('Search needs 2–200 characters, or a date/tag filter.');
   if([filters.from,filters.to].some(day=>day && !validDay(day)))throw Error('Choose valid dates.');
@@ -70,8 +72,9 @@ export async function searchMarkdownFolder(options: {
       }
       scanned++;
       try{
-        const row=await options.read(file.path),text=row.content;
-        if(text===null){skipped++;continue;}
+        const row=await options.read(file.path);
+        if(row.content===null){skipped++;continue;}
+        const text=options.kind==='backlinks'?row.content:row.content.normalize('NFC');
         bytes+=new TextEncoder().encode(text).length;
         if(bytes>4*1024*1024)return {results,scanned,partial:true,skipped,...(options.kind==='backlinks'?{mentions}:{})};
         if(tag && !markdownTags(text).includes(tag))continue;

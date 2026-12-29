@@ -41,8 +41,8 @@ export function CodeList({ surface, onNavigate, member = false }: { surface: Sur
   const here = useMemo(() => foldersHere(user), [tasks, user]); // eslint-disable-line react-hooks/exhaustive-deps -- read again with every new list
   /** Where the work is, then what it is listed under. Without a known folder only the project. */
   const place = (x: CodeTaskRow): string => [folderOf(x, here), x.projectName].filter(Boolean).join(' · ');
-  const find = words.trim().toLocaleLowerCase();
-  const seen = tasks.filter((x) => (!chosen || x.projectId === chosen) && (!find || `${x.title} ${place(x)}`.toLocaleLowerCase().includes(find)));
+  const find = words.normalize('NFC').trim().toLocaleLowerCase();
+  const seen = tasks.filter((x) => (!chosen || x.projectId === chosen) && (!find || `${x.title} ${place(x)}`.normalize('NFC').toLocaleLowerCase().includes(find)));
   const isOpen = (x: CodeTaskRow) => surface === 'code' && x.projectId === projectId && x.id === taskId;
   const stands = (x: CodeTaskRow): string => (x.status === 'waiting_approval' ? [t('projects.code.row.waiting'), sinceWords(x.updatedAt)].filter(Boolean).join(' ') : waitsForEngine(x) ? engineWords() : isActiveCode(x) ? t('projects.code.working') : [rowEnd(x.status, ''), shortAge(x.updatedAt)].filter(Boolean).join(' · '));
   // New follows the project the list is narrowed to.

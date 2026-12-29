@@ -25,6 +25,7 @@ import { Button } from '../components/ui/button';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../components/ui/collapsible';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '../components/ui/dropdown-menu';
 import { cancelTask } from '../../shared/code/api';
+import { searchText } from '../../shared/sidebar-search';
 import { useActiveTasks } from '../data/active-tasks';
 import { AGENTS_CHANGED, startTaskRun } from '../data/agents-api';
 import {
@@ -336,12 +337,12 @@ export function TasksPanel({
 
   const filteredSchedules = useMemo(() => {
     const list = schedules ?? [];
-    const needle = query.trim().toLowerCase();
+    const needle = searchText(query.trim());
     if (!needle) return list;
     return list.filter(
-      (s) => s.title.toLowerCase().includes(needle)
-        || s.description.toLowerCase().includes(needle)
-        || s.prompt.toLowerCase().includes(needle),
+      (s) => searchText(s.title).includes(needle)
+        || searchText(s.description).includes(needle)
+        || searchText(s.prompt).includes(needle),
     );
   }, [schedules, query]);
 

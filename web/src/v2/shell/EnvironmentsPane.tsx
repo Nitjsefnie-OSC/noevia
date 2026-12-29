@@ -3,6 +3,7 @@
 // Nothing here is guessed: a machine without a health reading reads "Not checked". Members are told the page is for administrators.
 import { useEffect, useMemo, useState } from 'react';
 import { Laptop, Search, Server } from 'lucide-react';
+import { searchText } from '../../shared/sidebar-search';
 import { fetchMachines, type Machine, type MachinesView } from '../../shared/machines-api';
 import { useSession } from '../data/session';
 import { useT, type V2Key } from '../i18n';
@@ -64,8 +65,8 @@ export function EnvironmentsPane() {
 
   const all = view?.machines ?? [];
   const shown = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    return q ? all.filter((m) => [machineName(m), m.address ?? '', m.host ?? '', ...(m.roles ?? [])].join(' ').toLowerCase().includes(q)) : all;
+    const q = searchText(query.trim());
+    return q ? all.filter((m) => searchText([machineName(m), m.address ?? '', m.host ?? '', ...(m.roles ?? [])].join(' ')).includes(q)) : all;
   }, [all, query]);
 
   if (!isAdmin) return <p data-env-adminonly="" role="status" className="text-sm text-fg-muted">{t('settings.env.adminOnly')}</p>;

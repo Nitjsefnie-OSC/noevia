@@ -14,6 +14,8 @@ type ChatLike = Pick<ChatMeta, 'id' | 'title' | 'updatedAt'> & { archived?: bool
 export const MAX_FRAME_LINKS = 20;
 const MAX_CANDIDATES = 8;
 
+/** How two texts are compared: without capitals, and an accented letter always as one sign (a Mac's file names write "ü" as two, sbstndalton/noevia#4704). */
+const fold = (text: string): string => text.normalize('NFC').toLocaleLowerCase();
 const live = <T extends ChatLike>(chats: readonly T[]): T[] => chats.filter((c) => c && typeof c.id === 'string' && !c.archived);
 const tagsOf = (chat: { frame?: ChatFrame | null }): string[] => (Array.isArray(chat.frame?.tags) ? chat.frame!.tags.filter((t) => typeof t === 'string' && t) : []);
 const linksOf = (chat: { frame?: ChatFrame | null }): string[] => (Array.isArray(chat.frame?.links) ? chat.frame!.links.filter((l) => typeof l === 'string' && l) : []);
@@ -40,7 +42,7 @@ export function tagTree(chats: readonly ChatLike[]): TagNode[] {
       let level = root, path = '';
       for (const part of segments(tag)) {
         path = path ? `${path}/${part}` : part;
-        const key = part.toLocaleLowerCase();
+        const key = fold(part);
         let node = level.get(key);
         if (!node) { node = { name: part, path, chats: new Set(), children: new Map() }; level.set(key, node); }
         node.chats.add(chat.id);
@@ -57,9 +59,9 @@ export function tagTree(chats: readonly ChatLike[]): TagNode[] {
 
 /** Whether `chat` carries `tag` itself or a tag nested under it ("work" matches "work/clients"). */
 export function hasTag(chat: ChatLike, tag: string): boolean {
-  const want = segments(tag).join('/').toLocaleLowerCase();
+  const want = fold(segments(tag).join('/'));
   if (!want) return false;
-  return tagsOf(chat).some((t) => { const have = segments(t).join('/').toLocaleLowerCase(); return have === want || have.startsWith(`${want}/`); });
+  return tagsOf(chat).some((t) => { const have = fold(segments(t).join('/')); return have === want || have.startsWith(`${want}/`); });
 }
 
 /** Chats whose frame links to `chatId`, newest first. Archived chats and the chat itself are left out. */
@@ -77,10 +79,10 @@ export function outgoingLinks<T extends ChatLike>(chat: ChatLike | null | undefi
 /** Chats a `[[` being typed could mean: titles containing the query (titles starting with it first,
  *  then the newest), never the chat being written in. At most eight. */
 export function chatLinkCandidates<T extends ChatLike>(query: string, chats: readonly T[], selfId: string): T[] {
-  const q = query.trim().toLocaleLowerCase();
+  const q = fold(query.trim());
   return live(chats)
-    .filter((c) => c.id !== selfId && (c.title || '').trim() && (c.title || '').toLocaleLowerCase().includes(q))
-    .sort((a, b) => Number((b.title || '').toLocaleLowerCase().startsWith(q)) - Number((a.title || '').toLocaleLowerCase().startsWith(q)) || (b.updatedAt || 0) - (a.updatedAt || 0))
+    .filter((c) => c.id !== selfId && (c.title || '').trim() && fold(c.title || '').includes(q))
+    .sort((a, b) => Number(fold(b.title || '').startsWith(q)) - Number(fold(a.title || '').startsWith(q)) || (b.updatedAt || 0) - (a.updatedAt || 0))
     .slice(0, MAX_CANDIDATES);
 }
 

@@ -202,8 +202,8 @@ export function DiaryFileEditor({ userId, path, known, listing, managed, onOpen,
   }, [known]);
   const matches = useMemo(() => {
     if (!suggest) return [];
-    const q = suggest.query.trim().toLocaleLowerCase();
-    return names.filter((n) => n.path !== path && (!q || n.name.toLocaleLowerCase().includes(q))).slice(0, 8);
+    const q = suggest.query.normalize('NFC').trim().toLocaleLowerCase();
+    return names.filter((n) => n.path !== path && (!q || n.name.normalize('NFC').toLocaleLowerCase().includes(q))).slice(0, 8);
   }, [suggest, names, path]);
   const updateSuggest = (el: HTMLTextAreaElement) => {
     const found = el.selectionStart === el.selectionEnd ? wikiLinkQueryAt(el.value, el.selectionStart) : null;

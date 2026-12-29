@@ -18,6 +18,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import { searchText } from '../../shared/sidebar-search';
 import { Badge } from '../components/ui/badge';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
@@ -293,19 +294,19 @@ export function MakeSurface() {
     return all.filter((item) => surfaceVisible(item.surface, facts));
   }, [t, facts]);
 
-  const needle = query.trim().toLowerCase();
-  const visibleStarters = starters.filter((s) => !needle || s.title.toLowerCase().includes(needle) || s.desc.toLowerCase().includes(needle));
+  const needle = searchText(query.trim());
+  const visibleStarters = starters.filter((s) => !needle || searchText(s.title).includes(needle) || searchText(s.desc).includes(needle));
   const visiblePages = spacesState.pages.filter(
-    (p) => !needle || p.title.toLowerCase().includes(needle) || p.spaceName.toLowerCase().includes(needle),
+    (p) => !needle || searchText(p.title).includes(needle) || searchText(p.spaceName).includes(needle),
   );
   const visibleOutputs = outputsState.outputs.filter(
     (o) => !needle
-      || o.title.toLowerCase().includes(needle)
-      || o.body.toLowerCase().includes(needle)
-      || o.points.some((pt) => pt.toLowerCase().includes(needle)),
+      || searchText(o.title).includes(needle)
+      || searchText(o.body).includes(needle)
+      || o.points.some((pt) => searchText(pt).includes(needle)),
   );
   const visibleSandbox = liveCodeTasks.filter(
-    (task) => !needle || (task.title ?? '').toLowerCase().includes(needle) || (task.projectName ?? '').toLowerCase().includes(needle),
+    (task) => !needle || searchText(task.title ?? '').includes(needle) || searchText(task.projectName ?? '').includes(needle),
   );
 
   const previewLinks = useMemo(

@@ -120,8 +120,8 @@ export function DiaryFiles({ userId, storage, active }: { userId: string; storag
   const listing = Object.values(dirs).some((d) => d.phase === 'loading');
 
   // ── The tree ─────────────────────────────────────────────────────────────────────────────────
-  const needle = filter.trim().toLocaleLowerCase();
-  const matches = needle ? known.filter((p) => p.toLocaleLowerCase().includes(needle)).sort((a, b) => a.localeCompare(b)).slice(0, 100) : [];
+  const needle = filter.normalize('NFC').trim().toLocaleLowerCase();
+  const matches = needle ? known.filter((p) => p.normalize('NFC').toLocaleLowerCase().includes(needle)).sort((a, b) => a.localeCompare(b)).slice(0, 100) : [];
 
   // A plain function, not a component: a component made here would be a new one on every render and lose the keyboard focus.
   const branch = (dir: string, depth: number) => {
