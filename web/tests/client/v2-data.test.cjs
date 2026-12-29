@@ -20,7 +20,7 @@ const CHATS = () => [
 function world(over = {}) {
   const st = {
     chats: CHATS(), days: 0, preview: { 30: 2, 90: 1, 365: 0 }, previewNext: null, failRetention: false, failRetentionPut: false, failWorkspace: false,
-    failExport: false, importReply: { imported: 2, skipped: [{ reason: 'already in this account' }], projectsCreated: 1 }, importFail: false, failRestore: false, ...over,
+    failExport: false, importsThatWork: Infinity, importReply: { imported: 2, skipped: [{ reason: 'already in this account' }], projectsCreated: 1 }, importFail: false, failRestore: false, ...over,
   };
   const handler = (rel, method, body) => {
     if (rel === '/api/workspace') return st.failWorkspace ? json({}, 500) : { projects: [], freeChats: st.chats };
@@ -39,7 +39,7 @@ function world(over = {}) {
       if (st.failExport) return json({ error: 'GET /api/export/conversations failed: 500' }, 500);
       return new Response('PK-zip-bytes', { status: 200, headers: { 'content-type': 'application/zip', 'content-disposition': 'attachment; filename="noevia-conversations-test.zip"' } });
     }
-    if (rel === '/api/import/conversations') return st.importFail ? json({ error: 'POST /api/import/conversations failed: 500' }, 500) : st.importReply;
+    if (rel === '/api/import/conversations') return st.importFail || --st.importsThatWork < 0 ? json({ error: 'POST /api/import/conversations failed: 500' }, 500) : st.importReply;
     return undefined;
   };
   return { st, handler };
@@ -152,6 +152,49 @@ test('a failed import says nothing was added, with no route or status text', asy
     const t = d.text();
     assert.match(t, /The import did not work\. Nothing was added/);
     assert.doesNotMatch(t, /\/api\/|500|failed:/);
+  });
+});
+
+/** A ZIP of stored files, with what the page's reader needs of its headers. */
+function zipOf(files) {
+  const local = [], central = [];
+  let at = 0;
+  for (const [name, text] of Object.entries(files)) {
+    const called = Buffer.from(name), data = Buffer.from(text);
+    const head = Buffer.alloc(30), entry = Buffer.alloc(46);
+    head.writeUInt32LE(0x04034b50, 0); head.writeUInt16LE(called.length, 26);
+    entry.writeUInt32LE(0x02014b50, 0); entry.writeUInt32LE(data.length, 20); entry.writeUInt16LE(called.length, 28); entry.writeUInt32LE(at, 42);
+    local.push(head, called, data); central.push(entry, called);
+    at += head.length + called.length + data.length;
+  }
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(Object.keys(files).length, 10); end.writeUInt32LE(at, 16);
+  return Buffer.concat([...local, ...central, end]);
+}
+const PARTS = { 'chats/a.md': '# A', 'README.md': 'conversations-9.json', 'conversations.json': '{"chats":[1]}', 'conversations-2.json': '{"chats":[2]}', 'conversations-3.json': '{"chats":[3]}' };
+
+test('every conversations file of an export in parts is imported, and the counts are of all of them', async () => {
+  const { handler } = world();
+  await withDom(server, { role: 'member', handler }, async (d) => {
+    await mountPane(d);
+    await choose(d, 'export.zip', zipOf(PARTS));
+    assert.deepEqual(posts(d.requests, '/api/import/conversations').map((r) => r.body), [{ chats: [1] }, { chats: [2] }, { chats: [3] }]);
+    assert.match(d.text(), /Imported 6 chats\. 3 were already here\. Created 3 projects\./);
+  });
+});
+
+test('an import that stops at a later part says what came in, not that nothing did', async () => {
+  const { handler } = world({ importsThatWork: 1 });
+  await withDom(server, { role: 'member', handler }, async (d) => {
+    await mountPane(d);
+    const before = d.requests.filter((r) => r.url === '/api/workspace').length;
+    await choose(d, 'export.zip', zipOf(PARTS));
+    assert.equal(posts(d.requests, '/api/import/conversations').length, 2, 'it stops there');
+    const said = d.q('[role="alert"]')?.textContent || '';
+    assert.match(said, /Imported 2 chats\./);
+    assert.match(said, /The rest could not be imported\. Choose the same file again/);
+    assert.doesNotMatch(d.text(), /Nothing was added/);
+    assert.ok(d.requests.filter((r) => r.url === '/api/workspace').length > before, 'the chats that came in show');
   });
 });
 

@@ -511,6 +511,41 @@ fn many_large_chats_come_out_in_parts_that_import_again() {
     }
 }
 
+/// More chats than an import takes in one file (noevia#4776): each file has as many as it takes, and none is lost.
+#[test]
+fn more_chats_than_an_import_takes_come_out_in_several_files() {
+    use server_projects::import::MAX_CHATS;
+    let (root, dir, user) = tenant();
+    let list: Vec<String> = (0..=2 * MAX_CHATS)
+        .map(|i| format!(r#"{{"id":"c-{i}","title":"{i}"}}"#))
+        .collect();
+    std::fs::write(dir.join("free-chats.json"), format!("[{}]", list.join(","))).unwrap();
+    let (zip, _) = whole(export(root.path(), user, 0));
+    let files = entries(&zip);
+    let mut ids = Vec::new();
+    let mut counts = Vec::new();
+    for name in [
+        "conversations.json",
+        "conversations-2.json",
+        "conversations-3.json",
+    ] {
+        let part: Value = files
+            .get(name)
+            .map_or(Value::Null, |text| serde_json::from_str(text).unwrap());
+        let chats = part["chats"].as_array().map_or(&[][..], Vec::as_slice);
+        counts.push(chats.len());
+        ids.extend(
+            chats
+                .iter()
+                .map(|chat| chat["id"].as_str().unwrap().to_owned()),
+        );
+    }
+    assert_eq!(counts, [MAX_CHATS, MAX_CHATS, 1]);
+    let want: Vec<String> = (0..=2 * MAX_CHATS).map(|i| format!("c-{i}")).collect();
+    assert!(ids == want, "each chat once, in order");
+    assert!(files["README.md"].contains("up to 64 MB and 2,000 chats"));
+}
+
 /// Past the limit on a whole export a chat is left out and named; the ones after it still go in.
 #[test]
 fn a_chat_with_no_room_left_is_named_and_the_others_come_out() {
