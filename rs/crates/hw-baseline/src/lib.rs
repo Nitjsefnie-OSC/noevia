@@ -40,7 +40,8 @@
 //!   A link under half the best link's bandwidth (PCIe gen x width) is slow: a split crosses it
 //!   every token, so a slow-link GPU joins only when the faster ones are not enough.
 //! - Otherwise the model is split between GPU and RAM: the KV cache keeps at most half of the GPU
-//!   memory, and the rest takes weights; a mixture-of-experts model moves whole layers' experts to
+//!   memory, or all that the weights leave when that is more, and the rest takes weights; a KV cache
+//!   that does not fit there goes to RAM; a mixture-of-experts model moves whole layers' experts to
 //!   the CPU (`--n-cpu-moe`), a dense model moves whole layers (`-ngl`). An engine with `--fit`
 //!   is given `--fit on` to refine that placement. With no usable GPU, everything is in RAM.
 //! - KV type: f16; q8_0 when f16 does not reach the useful context but q8_0 does, or q8_0 at
@@ -1175,17 +1176,55 @@ fn place(
             let spill_cap = target.min(SPILL_CTX_CAP);
             let spill_useful = min_useful.min(spill_cap);
             let gpu_total = usable_of(&gpus) - COMPUTE_GPU_MIB * gpus.len() as f64;
-            let kv_room = gpu_total / 2.0;
+            let kv_room = (gpu_total / 2.0).max(gpu_total - weights);
             let on_gpu = if kv_room > 0.0 {
                 pick_kv(&sizer, spill_cap, spill_useful, spill_cap, q8_ok, kv_room)
             } else {
                 None
             };
+            let moe = model.expert_count > 1;
+            let per_layer_exp = weights * EXPERT_SHARE / f64::from(n_layers);
+            // The weights with `room` MiB of the GPUs for them: the offload, the MiB in RAM, why.
+            let spread = |room: f64| {
+                let deficit = weights - room;
+                let need_moe = (deficit / per_layer_exp).ceil();
+                if deficit <= 0.0 {
+                    (
+                        Offload::Full {
+                            n_gpu_layers: n_layers.saturating_add(1),
+                        },
+                        0.0,
+                        "the weights fit on GPU but the useful context's KV does not".to_string(),
+                    )
+                } else if moe && need_moe <= f64::from(n_layers) {
+                    let n = (need_moe as u32).max(1);
+                    (
+                        Offload::Experts {
+                            n_gpu_layers: n_layers.saturating_add(1),
+                            n_cpu_moe: n,
+                        },
+                        f64::from(n) * per_layer_exp,
+                        format!(
+                            "{} experts: the experts of {n} of {n_layers} layers go to RAM, attention and shared weights stay on GPU",
+                            model.expert_count
+                        ),
+                    )
+                } else {
+                    let per_layer = weights / f64::from(n_layers.saturating_add(1));
+                    let ngl = ((room / per_layer).floor() as u32).min(n_layers);
+                    (
+                        Offload::Partial { n_gpu_layers: ngl },
+                        weights - f64::from(ngl) * per_layer,
+                        format!("{ngl} of {n_layers} layers on GPU, the rest in RAM"),
+                    )
+                }
+            };
             let (kv_on_gpu, t, ctx, weights_room) = match on_gpu {
                 Some((t, ctx)) => (true, t, ctx, gpu_total - sizer.kv_mib(ctx, t)),
                 None => {
-                    // KV in RAM: the context RAM can hold beside all the weights.
-                    let room = ram_usable - COMPUTE_CPU_MIB - weights;
+                    // KV in RAM: the context RAM can hold beside the weights the GPUs do not take.
+                    let (_, cpu_weights, _) = spread(gpu_total);
+                    let room = ram_usable - COMPUTE_CPU_MIB - cpu_weights;
                     match pick_kv(
                         &sizer,
                         spill_cap,
@@ -1201,40 +1240,7 @@ fn place(
             };
             let kv = sizer.kv_mib(ctx, t);
             let weights_room = weights_room.max(0.0);
-            let deficit = weights - weights_room;
-            let moe = model.expert_count > 1;
-            let per_layer_exp = weights * EXPERT_SHARE / f64::from(n_layers);
-            let need_moe = (deficit / per_layer_exp).ceil();
-            let (offload, cpu_weights, off_why) = if deficit <= 0.0 {
-                (
-                    Offload::Full {
-                        n_gpu_layers: n_layers.saturating_add(1),
-                    },
-                    0.0,
-                    "the weights fit on GPU but the useful context's KV does not".to_string(),
-                )
-            } else if moe && need_moe <= f64::from(n_layers) {
-                let n = (need_moe as u32).max(1);
-                (
-                    Offload::Experts {
-                        n_gpu_layers: n_layers.saturating_add(1),
-                        n_cpu_moe: n,
-                    },
-                    f64::from(n) * per_layer_exp,
-                    format!(
-                        "{} experts: the experts of {n} of {n_layers} layers go to RAM, attention and shared weights stay on GPU",
-                        model.expert_count
-                    ),
-                )
-            } else {
-                let per_layer = weights / f64::from(n_layers.saturating_add(1));
-                let ngl = ((weights_room / per_layer).floor() as u32).min(n_layers);
-                (
-                    Offload::Partial { n_gpu_layers: ngl },
-                    weights - f64::from(ngl) * per_layer,
-                    format!("{ngl} of {n_layers} layers on GPU, the rest in RAM"),
-                )
-            };
+            let (offload, cpu_weights, off_why) = spread(weights_room);
             let ram_need = cpu_weights + if kv_on_gpu { 0.0 } else { kv } + COMPUTE_CPU_MIB;
             if ram_need > ram_usable {
                 return Baseline::cpu_safe(
@@ -1259,13 +1265,24 @@ fn place(
                     slow_in.join(", ")
                 )
             };
-            let fit = (eng.fit && deficit > 0.0).then_some(FIT_TARGET_MIB);
+            let fit = (eng.fit && cpu_weights > 0.0).then_some(FIT_TARGET_MIB);
             let off_why = if fit.is_some() {
                 format!("{off_why}; --fit on refines the placement")
             } else {
                 off_why
             };
-            reasons.push(reason("offload", format!("{offload:?}"), off_why));
+            let placed = match &offload {
+                Offload::Cpu => "cpu".to_string(),
+                Offload::Full { n_gpu_layers } => format!("all {n_gpu_layers} layers on GPU"),
+                Offload::Experts {
+                    n_gpu_layers,
+                    n_cpu_moe,
+                } => format!("all {n_gpu_layers} layers on GPU, the experts of {n_cpu_moe} in RAM"),
+                Offload::Partial { n_gpu_layers } => {
+                    format!("{n_gpu_layers} of {n_layers} layers on GPU")
+                }
+            };
+            reasons.push(reason("offload", placed, off_why));
             reasons.push(reason(
                 "kv",
                 format!(
@@ -1273,10 +1290,16 @@ fn place(
                     t.as_str(),
                     if kv_on_gpu { "on GPU" } else { "in RAM" }
                 ),
-                if kv_on_gpu {
+                if !kv_on_gpu {
+                    "in RAM: the GPU memory it may take cannot hold the smallest context"
+                        .to_string()
+                } else if cpu_weights > 0.0 {
                     format!("{}; KV keeps at most half the GPU memory", kv_why(t, q8_ok))
                 } else {
-                    "in RAM: half the GPU memory cannot hold the smallest context".to_string()
+                    format!(
+                        "{}; KV has the GPU memory the weights leave",
+                        kv_why(t, q8_ok)
+                    )
                 },
             ));
             reasons.push(reason(
