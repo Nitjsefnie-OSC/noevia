@@ -12,6 +12,10 @@ on:
         description: 'The package under rs/'
         required: true
         type: string
+      args:
+        description: 'More for cargo test, split at spaces: features, a filter'
+        default: ''
+        type: string
 
 permissions:
   contents: read
@@ -22,6 +26,7 @@ jobs:
     env:
       RUN_JOB: 'true'
       CRATE: ${{ inputs.crate }}
+      ARGS: ${{ inputs.args }}
     defaults:
       run:
         working-directory: rs
@@ -55,6 +60,6 @@ jobs:
       if: env.RUN_JOB == 'true'
       with:
         workspaces: rs
-    - run: cargo test --locked --no-fail-fast -p "$CRATE"
+    - run: cargo test --locked --no-fail-fast -p "$CRATE" $ARGS
     - run: cargo clippy --locked -p "$CRATE" --all-targets -- -D warnings
-      if: always()
+      if: always() && inputs.args == ''
