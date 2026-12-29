@@ -1,0 +1,60 @@
+# One crate of rs/: clippy and its own tests, since upstream's rs-tests names only some crates.
+name: OSC one crate
+
+on:
+  workflow_dispatch:
+    inputs:
+      target_ref:
+        description: 'Git branch, tag, or 40-character commit SHA to validate'
+        required: true
+        type: string
+      crate:
+        description: 'The package under rs/'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+jobs:
+  crate:
+    name: One crate (rs/)
+    runs-on: ubuntu-latest
+    env:
+      RUN_JOB: 'true'
+      CRATE: ${{ inputs.crate }}
+    defaults:
+      run:
+        working-directory: rs
+    steps:
+    - name: Skip (no relevant changes)
+      if: env.RUN_JOB != 'true'
+      working-directory: .
+      run: echo "No rs/ changes; skipping."
+    - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      if: env.RUN_JOB == 'true'
+      with:
+        ref: ${{ inputs.target_ref }}
+        persist-credentials: false
+    - name: Provenance
+      shell: bash
+      run: |
+        set -euo pipefail
+        echo "tested_target_ref=${{ inputs.target_ref }}"
+        checked_out_sha="$(git rev-parse HEAD)"
+        if [[ ! "$checked_out_sha" =~ ^[0-9a-f]{40}$ ]]; then
+          echo "::error::git rev-parse HEAD did not produce a 40-character commit SHA: $checked_out_sha"
+          exit 1
+        fi
+        printf 'checked-out SHA: %s\n' "$checked_out_sha"
+      if: env.RUN_JOB == 'true'
+    - uses: dtolnay/rust-toolchain@70dec6087f2cb6bab9fbac4da23160afbe848e91
+      if: env.RUN_JOB == 'true'
+      with:
+        components: clippy
+    - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6
+      if: env.RUN_JOB == 'true'
+      with:
+        workspaces: rs
+    - run: cargo test --locked --no-fail-fast -p "$CRATE"
+    - run: cargo clippy --locked -p "$CRATE" --all-targets -- -D warnings
+      if: always()
